@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tmdb_image_variants (id,image_variant,tmdb_path,media_id,media_type,width,height,iso_lang,vote_avg,vote_cnt,is_primary) VALUES ($1,'poster',$2,$3,'movie',480,720,NULL,0,0,true) ON CONFLICT (tmdb_path) DO UPDATE SET media_id=EXCLUDED.media_id RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Varchar",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c550990fdf5e10aa8567c6d6f6e3c17bd05053215959c0c502c22bafd5833996"
+}

@@ -1,5 +1,5 @@
 //! Bounded native Home counts/windows on one authorized projection epoch.
-use super::{CatalogReadConnection, catalog};
+use super::{CatalogReadConnection, Finish, catalog};
 use crate::{
     api::{
         ApiResponse,
@@ -26,17 +26,226 @@ use crate::{
     },
 };
 use ferrex_model::{EpisodeID, LibraryId, MediaID, MovieID, SeriesID};
-use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
+use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-const CONTINUE_SQL: &str = include_str!("home_continue.sql");
-const IDENTITY_COLUMNS: &str = "e.kind,e.media_id,e.library_id,NULL::uuid target_id,NULL::boolean resume,NULL::real position,NULL::real duration,NULL::bigint last_watched";
-// Keep the existing ASCII comparator independent of the database locale.
-// Unicode titles were previously rejected; their normalization now comes from
-// the maintained catalog key, with the same UTF-8 byte comparison profile.
-const TITLE_ORDER_KEY: &str = "(CASE WHEN octet_length(e.title)=char_length(e.title) THEN lower(e.title COLLATE \"C\") ELSE e.title_key END) COLLATE \"C\"";
+/// Emits `$cb!($pre <Continue CTE> $post)`. The CTE is a byte-identical copy
+/// of `home_continue.sql` (which plan evidence tests include by path; a unit
+/// test below keeps the two equal) so each statement is a compile-checked
+/// literal. `$1` account, `$2` permitted libraries, `$3` position, `$4` ratio,
+/// `$5` remaining, `$6` completion.
+macro_rules! continue_sql {
+    ($($cb:ident)::+ !($($pre:tt)*) ($($post:tt)*)) => {
+        $($cb)::+!($($pre)* r#"-- Set-based Continue identity/target eligibility. No summary or rich metadata.
+-- $1 account, $2 permitted libraries, $3 position, $4 ratio, $5 remaining,
+-- $6 completion: all thresholds are captured from WatchResumePolicy once.
+WITH permitted AS (
+    SELECT e.kind,e.media_id,e.library_id
+    FROM catalog_index_entries e
+    JOIN catalog_index_ready r
+      ON r.library_id=e.library_id AND r.storage_generation=e.generation
+    WHERE e.library_id=ANY($2::uuid[])
+), movie_aliases AS (
+    SELECT mr.id media_id,mr.library_id,w.position,w.duration,w.last_watched,
+           true logical,w.media_uuid alias_id
+    FROM user_watch_progress w
+    JOIN movie_references mr ON mr.id=w.media_uuid
+    JOIN media_files f ON f.id=mr.file_id AND f.media_id=mr.id
+      AND f.library_id=mr.library_id AND f.media_type='movie'
+      AND f.is_available AND f.tombstoned_at IS NULL
+    JOIN permitted p ON p.kind='movie' AND p.media_id=mr.id
+      AND p.library_id=mr.library_id
+    WHERE w.user_id=$1 AND w.media_type=0
+    UNION ALL
+    SELECT mr.id,mr.library_id,w.position,w.duration,w.last_watched,
+           false,w.media_uuid
+    FROM user_watch_progress w
+    JOIN media_files f ON f.id=w.media_uuid AND f.media_type='movie'
+      AND f.is_available AND f.tombstoned_at IS NULL
+    JOIN movie_references mr ON mr.file_id=f.id AND mr.id=f.media_id
+      AND mr.library_id=f.library_id
+    JOIN permitted p ON p.kind='movie' AND p.media_id=mr.id
+      AND p.library_id=mr.library_id
+    WHERE w.user_id=$1 AND w.media_type=0
+), movie_latest AS (
+    SELECT DISTINCT ON (media_id,library_id) * FROM movie_aliases
+    ORDER BY media_id,library_id,last_watched DESC,logical DESC,alias_id
+), episode_history AS (
+    SELECT er.series_id,er.id episode_id,s.library_id,er.file_id,
+           er.discovered_at,ues.position,ues.duration,ues.last_watched,
+           ues.is_completed
+    FROM user_episode_state ues
+    JOIN episode_references er ON er.tmdb_series_id=ues.tmdb_series_id
+      AND er.season_number=ues.season_number
+      AND er.episode_number=ues.episode_number
+    JOIN series s ON s.id=er.series_id
+    JOIN season_references sr ON sr.id=er.season_id
+      AND sr.series_id=s.id AND sr.library_id=s.library_id
+      AND sr.season_number=er.season_number AND sr.tmdb_series_id=er.tmdb_series_id
+    JOIN permitted p ON p.kind='series' AND p.media_id=s.id
+      AND p.library_id=s.library_id
+    WHERE ues.user_id=$1
+), series_activity AS (
+    SELECT series_id,library_id,bool_or(is_completed) has_completed,
+      max(last_watched) FILTER (WHERE is_completed OR (
+        duration>0 AND duration<'Infinity'::real
+        AND position>=0 AND position<'Infinity'::real AND (
+          position/nullif(duration,0)>=$6::real OR (
+            position>=$3::real AND position/nullif(duration,0)>=$4::real
+            AND duration-position>=$5::real
+            AND position/nullif(duration,0)<$6::real)))) last_watched
+    FROM episode_history GROUP BY series_id,library_id
+), resume_ranked AS (
+    SELECT h.*,row_number() OVER (PARTITION BY h.series_id,h.library_id
+      ORDER BY h.last_watched DESC,h.discovered_at,h.episode_id) ranking
+    FROM episode_history h
+    JOIN media_files f ON f.id=h.file_id AND f.library_id=h.library_id
+      AND f.media_id=h.episode_id AND f.media_type='episode'
+      AND f.is_available AND f.tombstoned_at IS NULL
+    WHERE NOT h.is_completed AND h.duration>0
+      AND h.duration<'Infinity'::real AND h.position<'Infinity'::real
+      AND h.position>=$3::real
+      AND h.position/nullif(h.duration,0)>=$4::real
+      AND h.duration-h.position>=$5::real
+      AND h.position/nullif(h.duration,0)<$6::real
+), next_ranked AS (
+    SELECT er.series_id,s.library_id,er.id episode_id,
+      row_number() OVER (PARTITION BY er.series_id,s.library_id
+        ORDER BY er.season_number,er.episode_number,er.discovered_at,er.id) ranking
+    FROM series_activity a
+    JOIN series s ON s.id=a.series_id AND s.library_id=a.library_id
+    JOIN episode_references er ON er.series_id=s.id
+    JOIN season_references sr ON sr.id=er.season_id
+      AND sr.series_id=s.id AND sr.library_id=s.library_id
+      AND sr.season_number=er.season_number AND sr.tmdb_series_id=er.tmdb_series_id
+    JOIN media_files f ON f.id=er.file_id AND f.media_id=er.id
+      AND f.library_id=s.library_id AND f.media_type='episode'
+      AND f.is_available AND f.tombstoned_at IS NULL
+    LEFT JOIN user_episode_state ues ON ues.user_id=$1
+      AND ues.tmdb_series_id=er.tmdb_series_id
+      AND ues.season_number=er.season_number
+      AND ues.episode_number=er.episode_number
+    WHERE a.has_completed AND ues.is_completed IS DISTINCT FROM true
+), continue_items AS (
+    SELECT 'movie'::text kind,media_id,library_id,media_id target_id,
+      true resume,position,duration,last_watched
+    FROM movie_latest
+    WHERE duration>0 AND duration<'Infinity'::real
+      AND position<'Infinity'::real AND position>=$3::real
+      AND position/nullif(duration,0)>=$4::real
+      AND duration-position>=$5::real
+      AND position/nullif(duration,0)<$6::real
+    UNION ALL
+    SELECT 'series',a.series_id,a.library_id,
+      coalesce(r.episode_id,n.episode_id),r.episode_id IS NOT NULL,
+      coalesce(r.position,0)::real,coalesce(r.duration,0)::real,a.last_watched
+    FROM series_activity a
+    LEFT JOIN resume_ranked r ON r.series_id=a.series_id
+      AND r.library_id=a.library_id AND r.ranking=1
+    LEFT JOIN next_ranked n ON n.series_id=a.series_id
+      AND n.library_id=a.library_id AND n.ranking=1
+    WHERE a.last_watched IS NOT NULL
+      AND coalesce(r.episode_id,n.episode_id) IS NOT NULL
+)
+"# $($post)*)
+    };
+}
+
+/// Count and member selection use this identical parameterized eligibility.
+/// `$1` permitted libraries and `$2` kind. Library rows add the normalized
+/// filters as nullable binds: `$3` genres, `$4`/`$5` year, `$6`/`$7` rating,
+/// `$8`/`$9` resolution, `$10` search pattern with `$11` title and `$12`
+/// overview fields. Ordered Library members bind `$13` sort key, `$14`
+/// descending, `$15` limit and `$16` offset. A watch filter joins the
+/// per-entry watch facts and takes its owner, mode and recent-window seconds
+/// from the placeholders it is given, numbered after the others.
+///
+/// The title order key keeps the existing ASCII comparator independent of the
+/// database locale. Unicode titles were previously rejected; their
+/// normalization now comes from the maintained catalog key, with the same
+/// UTF-8 byte comparison profile. Each sort key has one term per direction
+/// that is NULL unless `$13`/`$14` select it, so the selected term orders
+/// exactly as the former `<key> <direction>,<title> ASC,e.media_id ASC`.
+macro_rules! projection {
+    (count, $($rest:tt)*) => {
+        projection!(@select r#"count(*) AS "count!""#, $($rest)*)
+    };
+    (members, $($rest:tt)*) => {
+        projection!(@select r#"e.kind AS "kind!",e.media_id AS "media_id!",e.library_id AS "library_id!",NULL::uuid AS "target_id?",NULL::boolean AS "resume?",NULL::real AS "position?",NULL::real AS "duration?",NULL::bigint AS "last_watched?""#, $($rest)*)
+    };
+    (ordered_members, library $(watch($owner:tt, $mode:tt, $seconds:tt))?, $mac:ident $([$record:ident])? !( $($arg:expr),* $(,)?)) => {
+        projection!(members, library $(watch($owner, $mode, $seconds))?, $mac $([$record])? !(r#" ORDER BY (CASE WHEN $13::text='title' AND NOT $14::bool THEN (CASE WHEN octet_length(e.title)=char_length(e.title) THEN lower(e.title COLLATE "C") ELSE e.title_key END) COLLATE "C" END) COLLATE "C" ASC NULLS LAST,
+(CASE WHEN $13::text='title' AND $14::bool THEN (CASE WHEN octet_length(e.title)=char_length(e.title) THEN lower(e.title COLLATE "C") ELSE e.title_key END) COLLATE "C" END) COLLATE "C" DESC NULLS FIRST,
+CASE WHEN $13::text='date_added' AND NOT $14::bool THEN e.discovered_at END ASC NULLS LAST,
+CASE WHEN $13::text='date_added' AND $14::bool THEN e.discovered_at END DESC NULLS FIRST,
+CASE WHEN $13::text='created_at' AND NOT $14::bool THEN coalesce(e.created_at,e.discovered_at) END ASC NULLS LAST,
+CASE WHEN $13::text='created_at' AND $14::bool THEN coalesce(e.created_at,e.discovered_at) END DESC NULLS FIRST,
+CASE WHEN $13::text='release_date' AND NOT $14::bool THEN e.home_release_date END ASC NULLS LAST,
+CASE WHEN $13::text='release_date' AND $14::bool THEN e.home_release_date END DESC NULLS FIRST,
+CASE WHEN $13::text='rating' AND NOT $14::bool THEN e.rating::real END ASC NULLS LAST,
+CASE WHEN $13::text='rating' AND $14::bool THEN e.rating::real END DESC NULLS FIRST,
+CASE WHEN $13::text='popularity' AND NOT $14::bool THEN e.popularity::real END ASC NULLS LAST,
+CASE WHEN $13::text='popularity' AND $14::bool THEN e.popularity::real END DESC NULLS FIRST,
+CASE WHEN $13::text='runtime' AND NOT $14::bool THEN CASE WHEN e.kind='movie' AND e.runtime BETWEEN 0 AND 4294967295 THEN e.runtime END END ASC NULLS LAST,
+CASE WHEN $13::text='runtime' AND $14::bool THEN CASE WHEN e.kind='movie' AND e.runtime BETWEEN 0 AND 4294967295 THEN e.runtime END END DESC NULLS FIRST,
+CASE WHEN $13::text='bitrate' AND NOT $14::bool THEN CASE WHEN e.kind='movie' AND e.bitrate>=0 THEN e.bitrate END END ASC NULLS LAST,
+CASE WHEN $13::text='bitrate' AND $14::bool THEN CASE WHEN e.kind='movie' AND e.bitrate>=0 THEN e.bitrate END END DESC NULLS FIRST,
+CASE WHEN $13::text='file_size' AND NOT $14::bool THEN CASE WHEN e.kind='movie' AND e.file_size>=0 THEN e.file_size END END ASC NULLS LAST,
+CASE WHEN $13::text='file_size' AND $14::bool THEN CASE WHEN e.kind='movie' AND e.file_size>=0 THEN e.file_size END END DESC NULLS FIRST,
+(CASE WHEN $13::text='content_rating' AND NOT $14::bool THEN nullif(btrim(e.content_rating,E' \t\n\r\013\014'),'') END) COLLATE "C" ASC NULLS LAST,
+(CASE WHEN $13::text='content_rating' AND $14::bool THEN nullif(btrim(e.content_rating,E' \t\n\r\013\014'),'') END) COLLATE "C" DESC NULLS FIRST,
+CASE WHEN $13::text='resolution' AND NOT $14::bool THEN CASE WHEN e.kind='movie' AND e.resolution>=0 THEN e.resolution END END ASC NULLS LAST,
+CASE WHEN $13::text='resolution' AND $14::bool THEN CASE WHEN e.kind='movie' AND e.resolution>=0 THEN e.resolution END END DESC NULLS FIRST,
+(CASE WHEN octet_length(e.title)=char_length(e.title) THEN lower(e.title COLLATE "C") ELSE e.title_key END) COLLATE "C" ASC,e.media_id ASC LIMIT $15 OFFSET $16"# $(, $arg)*))
+    };
+    (@select $select:tt, recent, $mac:ident $([$record:ident])? !( $tail:tt $(, $arg:expr)* $(,)?)) => {
+        sqlx::$mac!($($record,)? "SELECT " + $select + " FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.library_id=ANY($1) AND e.kind=$2" + $tail $(, $arg)*)
+    };
+    (@select $select:tt, library $(watch($owner:tt, $mode:tt, $seconds:tt))?, $mac:ident $([$record:ident])? !( $tail:tt $(, $arg:expr)* $(,)?)) => {
+        sqlx::$mac!(
+            $($record,)?
+            "SELECT " + $select + " FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation"
+                $( + " CROSS JOIN (SELECT " + $owner + r#"::uuid id) watch_owner LEFT JOIN LATERAL (
+    SELECT CASE WHEN ctx.global_watch_ready THEN coalesce(g.watched,false)
+                ELSE direct.completed_at IS NOT NULL OR facts.completed_count=cardinality(e.watch_ids) END completed,
+           CASE WHEN ctx.global_watch_ready THEN facts.ordinary_partial
+                ELSE direct.completed_at IS NULL AND facts.completed_count<cardinality(e.watch_ids) AND (facts.started OR facts.completed_count>0) END in_progress,
+           CASE WHEN ctx.global_watch_ready THEN NOT coalesce(g.any_watched,false) AND NOT facts.ordinary_partial
+                ELSE direct.completed_at IS NULL AND cardinality(e.watch_ids)>0 AND NOT facts.started AND facts.completed_count=0 END unwatched,
+           CASE WHEN ctx.global_watch_ready THEN g.last_completed_at ELSE GREATEST(direct.completed_at,facts.last_watched) END last_watched
+    FROM (SELECT count(c.media_uuid) completed_count,coalesce(bool_or(p.position>0),false) started,
+                 (coalesce(bool_or(p.position>0 AND c.media_uuid IS NULL),false) OR (e.kind='series' AND count(c.media_uuid)>0 AND count(c.media_uuid)<cardinality(e.watch_ids))) ordinary_partial,
+                 max(GREATEST(c.completed_at,p.last_watched)) last_watched
+          FROM unnest(e.watch_ids) wid
+          LEFT JOIN user_completed_media c ON c.user_id=watch_owner.id AND c.media_uuid=wid AND c.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 3 END
+          LEFT JOIN user_watch_progress p ON p.user_id=watch_owner.id AND p.media_uuid=wid AND p.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 3 END
+          WHERE true) facts
+    LEFT JOIN user_completed_media direct ON direct.user_id=watch_owner.id AND direct.media_uuid=e.media_id AND direct.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END
+    JOIN catalog_index_watch_sequence ctx ON ctx.account_id=watch_owner.id
+    LEFT JOIN LATERAL (
+        SELECT bool_and(coalesce(state.is_watched,false)) watched,bool_or(coalesce(state.is_watched,false)) any_watched,max(state.last_completed_at) last_completed_at
+        FROM (SELECT DISTINCT CASE
+          WHEN e.kind='movie' AND mr.tmdb_id>0 THEN 'v1:tmdb:movie:'||mr.tmdb_id
+          WHEN e.kind='series' AND er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0
+            THEN 'v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number
+          END canonical_key
+          FROM unnest(e.watch_ids) wid
+          LEFT JOIN movie_references mr ON e.kind='movie' AND mr.id=wid AND mr.library_id=e.library_id
+          LEFT JOIN episode_references er ON e.kind='series' AND er.id=wid AND er.series_id=e.media_id
+        ) keys LEFT JOIN user_global_watch_state state ON state.owner_id=watch_owner.id AND state.canonical_media_key=keys.canonical_key
+        WHERE ctx.global_watch_ready AND true
+    ) g ON true
+) w ON true
+"# )?
+                + r#" WHERE e.library_id=ANY($1) AND e.kind=$2 AND ($3::text[] IS NULL OR e.genres && $3) AND ($4::int4 IS NULL OR e.release_year BETWEEN $4 AND $5) AND ($6::real IS NULL OR e.rating::real BETWEEN $6 AND $7) AND ($8::int4 IS NULL OR e.resolution BETWEEN $8 AND $9) AND ($10::text IS NULL OR ($11::bool AND lower(e.title COLLATE "C") LIKE $10 ESCAPE E'\\') OR ($12::bool AND lower(e.overview COLLATE "C") LIKE $10 ESCAPE E'\\'))"#
+                $( + " AND CASE " + $mode + "::text WHEN 'recent' THEN w.last_watched/1000>=extract(epoch FROM now())::bigint-" + $seconds + "::bigint WHEN 'completed' THEN w.completed WHEN 'in_progress' THEN w.in_progress WHEN 'unwatched' THEN w.unwatched END" )?
+                + $tail
+            $(, $arg)*
+        )
+    };
+}
 
 struct Window {
     request: HomeRowWindowRequest,
@@ -46,7 +255,6 @@ struct Window {
     unsupported: bool,
 }
 
-#[derive(FromRow)]
 struct MemberRow {
     kind: String,
     media_id: Uuid,
@@ -251,55 +459,71 @@ fn recent_kind(key: HomeRowKey) -> Option<&'static str> {
     }
 }
 
-/// Count and member selection use this identical parameterized eligibility.
-fn projection_query(
-    select: &str,
-    window: &Window,
-    account: Uuid,
-) -> QueryBuilder<'static, Postgres> {
-    let mut q = QueryBuilder::new(format!(
-        "SELECT {select} FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation "
-    ));
-    let filters = window.request.query.as_ref().map(|v| &v.filters);
-    if filters.is_some_and(|v| v.watch_status.is_some()) {
-        q.push(r#"CROSS JOIN (SELECT "#).push_bind(account).push(r#"::uuid id) watch_owner LEFT JOIN LATERAL (
-    SELECT CASE WHEN ctx.global_watch_ready THEN coalesce(g.watched,false)
-                ELSE direct.completed_at IS NOT NULL OR facts.completed_count=cardinality(e.watch_ids) END completed,
-           CASE WHEN ctx.global_watch_ready THEN facts.ordinary_partial
-                ELSE direct.completed_at IS NULL AND facts.completed_count<cardinality(e.watch_ids) AND (facts.started OR facts.completed_count>0) END in_progress,
-           CASE WHEN ctx.global_watch_ready THEN NOT coalesce(g.any_watched,false) AND NOT facts.ordinary_partial
-                ELSE direct.completed_at IS NULL AND cardinality(e.watch_ids)>0 AND NOT facts.started AND facts.completed_count=0 END unwatched,
-           CASE WHEN ctx.global_watch_ready THEN g.last_completed_at ELSE GREATEST(direct.completed_at,facts.last_watched) END last_watched
-    FROM (SELECT count(c.media_uuid) completed_count,coalesce(bool_or(p.position>0),false) started,
-                 (coalesce(bool_or(p.position>0 AND c.media_uuid IS NULL),false) OR (e.kind='series' AND count(c.media_uuid)>0 AND count(c.media_uuid)<cardinality(e.watch_ids))) ordinary_partial,
-                 max(GREATEST(c.completed_at,p.last_watched)) last_watched
-          FROM unnest(e.watch_ids) wid
-          LEFT JOIN user_completed_media c ON c.user_id=watch_owner.id AND c.media_uuid=wid AND c.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 3 END
-          LEFT JOIN user_watch_progress p ON p.user_id=watch_owner.id AND p.media_uuid=wid AND p.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 3 END
-          WHERE true) facts
-    LEFT JOIN user_completed_media direct ON direct.user_id=watch_owner.id AND direct.media_uuid=e.media_id AND direct.media_type=CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END
-    JOIN catalog_index_watch_sequence ctx ON ctx.account_id=watch_owner.id
-    LEFT JOIN LATERAL (
-        SELECT bool_and(coalesce(state.is_watched,false)) watched,bool_or(coalesce(state.is_watched,false)) any_watched,max(state.last_completed_at) last_completed_at
-        FROM (SELECT DISTINCT CASE
-          WHEN e.kind='movie' AND mr.tmdb_id>0 THEN 'v1:tmdb:movie:'||mr.tmdb_id
-          WHEN e.kind='series' AND er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0
-            THEN 'v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number
-          END canonical_key
-          FROM unnest(e.watch_ids) wid
-          LEFT JOIN movie_references mr ON e.kind='movie' AND mr.id=wid AND mr.library_id=e.library_id
-          LEFT JOIN episode_references er ON e.kind='series' AND er.id=wid AND er.series_id=e.media_id
-        ) keys LEFT JOIN user_global_watch_state state ON state.owner_id=watch_owner.id AND state.canonical_media_key=keys.canonical_key
-        WHERE ctx.global_watch_ready AND true
-    ) g ON true
-) w ON true
-"#);
+/// The normalized Library filters, bound as the nullable `$3..$12` of
+/// [`projection!`].
+struct LibraryFilters {
+    genres: Option<Vec<String>>,
+    year: (Option<i32>, Option<i32>),
+    rating: (Option<f32>, Option<f32>),
+    resolution: (Option<i32>, Option<i32>),
+    pattern: Option<String>,
+    title: bool,
+    overview: bool,
+    /// Watch mode and the recent-window seconds (0 unless `recent`).
+    watch: Option<(&'static str, i64)>,
+}
+
+impl LibraryFilters {
+    fn new(query: &CollectionBrowseQuery) -> Self {
+        let f = &query.filters;
+        let (pattern, title, overview) = match &query.search {
+            Some(search) if !search.text.is_empty() => (
+                Some(format!(
+                    "%{}%",
+                    search
+                        .text
+                        .to_lowercase()
+                        .replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_")
+                )),
+                search.fields.contains(&SearchField::Title),
+                search.fields.contains(&SearchField::Overview),
+            ),
+            _ => (None, false, false),
+        };
+        Self {
+            genres: (!f.genres.is_empty()).then(|| f.genres.clone()),
+            year: f.year_range.map_or((None, None), |v| {
+                (Some(i32::from(v.min)), Some(i32::from(v.max)))
+            }),
+            rating: f.rating_range.map_or((None, None), |v| {
+                (
+                    Some(v.min as f32 / RATING_SCALE_FACTOR as f32),
+                    Some(v.max as f32 / RATING_SCALE_FACTOR as f32),
+                )
+            }),
+            resolution: f.resolution_range.map_or((None, None), |v| {
+                (Some(i32::from(v.min)), Some(i32::from(v.max)))
+            }),
+            pattern,
+            title,
+            overview,
+            watch: f.watch_status.as_ref().map(|watch| match watch {
+                WatchStatusFilter::RecentlyWatched { days } => {
+                    ("recent", i64::from(*days) * 86400)
+                }
+                WatchStatusFilter::Completed => ("completed", 0),
+                WatchStatusFilter::InProgress => ("in_progress", 0),
+                WatchStatusFilter::Unwatched => ("unwatched", 0),
+            }),
+        }
     }
-    q.push("WHERE e.library_id=ANY(")
-        .push_bind(window.scope.clone())
-        .push(") ");
-    let kind = recent_kind(window.request.row_key).or_else(|| {
-        match window.request.row_key {
+}
+
+fn projection_kind(window: &Window) -> Result<&'static str> {
+    recent_kind(window.request.row_key)
+        .or(match window.request.row_key {
             HomeRowKey::Library {
                 media_kind: HomeLibraryMediaKind::Movie,
                 ..
@@ -309,117 +533,29 @@ fn projection_query(
                 ..
             } => Some("series"),
             _ => None,
-        }
-    });
-    if let Some(kind) = kind {
-        q.push("AND e.kind=").push_bind(kind);
-    }
-    if let Some(query) = &window.request.query {
-        let f = &query.filters;
-        if !f.genres.is_empty() {
-            q.push(" AND e.genres && ").push_bind(f.genres.clone());
-        }
-        if let Some(v) = f.year_range {
-            q.push(" AND e.release_year BETWEEN ")
-                .push_bind(i32::from(v.min))
-                .push(" AND ")
-                .push_bind(i32::from(v.max));
-        }
-        if let Some(v) = f.rating_range {
-            q.push(" AND e.rating::real BETWEEN ")
-                .push_bind(v.min as f32 / RATING_SCALE_FACTOR as f32)
-                .push(" AND ")
-                .push_bind(v.max as f32 / RATING_SCALE_FACTOR as f32);
-        }
-        if let Some(v) = f.resolution_range {
-            q.push(" AND e.resolution BETWEEN ")
-                .push_bind(i32::from(v.min))
-                .push(" AND ")
-                .push_bind(i32::from(v.max));
-        }
-        if let Some(watch) = &f.watch_status {
-            match watch {
-                WatchStatusFilter::RecentlyWatched { days } => {
-                    q.push(" AND w.last_watched/1000>=extract(epoch FROM now())::bigint-").push_bind(i64::from(*days)*86400);
-                }
-                WatchStatusFilter::Completed => {
-                    q.push(" AND w.completed");
-                }
-                WatchStatusFilter::InProgress => {
-                    q.push(" AND w.in_progress");
-                }
-                WatchStatusFilter::Unwatched => {
-                    q.push(" AND w.unwatched");
-                }
-            }
-        }
-        if let Some(search) = &query.search {
-            if !search.text.is_empty() {
-                let pattern = format!(
-                    "%{}%",
-                    search
-                        .text
-                        .to_lowercase()
-                        .replace('\\', "\\\\")
-                        .replace('%', "\\%")
-                        .replace('_', "\\_")
-                );
-                q.push(" AND (");
-                let title = search.fields.contains(&SearchField::Title);
-                if title {
-                    q.push("lower(e.title COLLATE \"C\") LIKE ")
-                        .push_bind(pattern.clone())
-                        .push(" ESCAPE E'\\\\'");
-                }
-                if search.fields.contains(&SearchField::Overview) {
-                    if title {
-                        q.push(" OR ");
-                    }
-                    q.push("lower(e.overview COLLATE \"C\") LIKE ")
-                        .push_bind(pattern)
-                        .push(" ESCAPE E'\\\\'");
-                }
-                q.push(")");
-            }
-        }
-    }
-    q
+        })
+        // Continue never reaches the projection statements.
+        .ok_or_else(|| invalid(HOME_ROW_FAILED))
 }
 
-fn library_order(query: &CollectionBrowseQuery) -> String {
-    let expr = match query.sort.primary {
-        SortBy::Title => TITLE_ORDER_KEY,
-        SortBy::DateAdded => "e.discovered_at",
-        SortBy::CreatedAt => "coalesce(e.created_at,e.discovered_at)",
-        SortBy::ReleaseDate => "e.home_release_date",
-        SortBy::Rating => "e.rating::real",
-        SortBy::Popularity => "e.popularity::real",
-        SortBy::Runtime => {
-            "CASE WHEN e.kind='movie' AND e.runtime BETWEEN 0 AND 4294967295 THEN e.runtime END"
-        }
-        SortBy::Bitrate => {
-            "CASE WHEN e.kind='movie' AND e.bitrate>=0 THEN e.bitrate END"
-        }
-        SortBy::FileSize => {
-            "CASE WHEN e.kind='movie' AND e.file_size>=0 THEN e.file_size END"
-        }
-        SortBy::ContentRating => {
-            "nullif(btrim(e.content_rating,E' \\t\\n\\r\\013\\014'),'') COLLATE \"C\""
-        }
-        SortBy::Resolution => {
-            "CASE WHEN e.kind='movie' AND e.resolution>=0 THEN e.resolution END"
-        }
-        // The native comparator returns None for both user-context sorts.
-        SortBy::LastWatched | SortBy::WatchProgress => {
-            return format!("{TITLE_ORDER_KEY} ASC,e.media_id ASC");
-        }
-    };
-    let direction = if query.sort.order == SortOrder::Descending {
-        "DESC NULLS FIRST"
-    } else {
-        "ASC NULLS LAST"
-    };
-    format!("{expr} {direction},{TITLE_ORDER_KEY} ASC,e.media_id ASC")
+/// The `$13` sort key of an ordered Library member statement. The native
+/// comparator returns None for both user-context sorts, which select no key
+/// and keep only the title/id tail.
+fn library_sort_key(query: &CollectionBrowseQuery) -> &'static str {
+    match query.sort.primary {
+        SortBy::Title => "title",
+        SortBy::DateAdded => "date_added",
+        SortBy::CreatedAt => "created_at",
+        SortBy::ReleaseDate => "release_date",
+        SortBy::Rating => "rating",
+        SortBy::Popularity => "popularity",
+        SortBy::Runtime => "runtime",
+        SortBy::Bitrate => "bitrate",
+        SortBy::FileSize => "file_size",
+        SortBy::ContentRating => "content_rating",
+        SortBy::Resolution => "resolution",
+        SortBy::LastWatched | SortBy::WatchProgress => "none",
+    }
 }
 
 async fn comparator_supported(
@@ -432,72 +568,45 @@ async fn comparator_supported(
     // Unicode titles use the authoritative catalog title_key under the existing
     // C comparison profile. Remaining native-only scalar/filter parity boundaries
     // are checked before filtering so a predicate cannot hide one.
-    let mut q: QueryBuilder<'static, Postgres> = QueryBuilder::new(
-        "SELECT 1 FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.library_id=ANY(",
-    );
-    q.push_bind(window.scope.clone())
-        .push(") AND e.kind=")
-        .push_bind(
-            if query.filters.media_type == Some(MediaTypeFilter::Movie) {
-                "movie"
-            } else {
-                "series"
-            },
-        );
-    q.push(" AND (current_setting('server_encoding')<>'UTF8'");
-    if query
+    let kind = if query.filters.media_type == Some(MediaTypeFilter::Movie) {
+        "movie"
+    } else {
+        "series"
+    };
+    // Sorting can use the catalog key, but the retained Title predicate
+    // still uses C lowercase. Even ASCII input can differ for Unicode titles
+    // (for example `k` against the Kelvin sign), so keep that boundary explicit.
+    let title = query
         .search
         .as_ref()
-        .is_some_and(|s| s.fields.contains(&SearchField::Title))
-    {
-        // Sorting can use the catalog key, but the retained Title predicate
-        // still uses C lowercase. Even ASCII input can differ for Unicode titles
-        // (for example `k` against the Kelvin sign), so keep that boundary explicit.
-        q.push(" OR octet_length(e.title)<>char_length(e.title)");
-    }
-    if query.sort.primary == SortBy::ContentRating {
-        q.push(
-            " OR octet_length(e.content_rating)<>char_length(e.content_rating)",
-        );
-    }
-    if query.sort.primary == SortBy::ReleaseDate
-        || query.filters.year_range.is_some()
-    {
-        // The strict Home scalar cannot establish native Library parsing for
-        // a source accepted only by PostgreSQL's more permissive date parser.
-        q.push(" OR e.release_date IS DISTINCT FROM e.home_release_date");
-    }
-    if matches!(query.sort.primary, SortBy::Rating | SortBy::Popularity) {
-        q.push(if query.sort.primary == SortBy::Rating {
-            " OR e.rating='NaN'::float8"
-        } else {
-            " OR e.popularity='NaN'::float8"
-        });
-    }
-    if query
+        .is_some_and(|s| s.fields.contains(&SearchField::Title));
+    let content_rating = query.sort.primary == SortBy::ContentRating;
+    // The strict Home scalar cannot establish native Library parsing for
+    // a source accepted only by PostgreSQL's more permissive date parser.
+    let release_date = query.sort.primary == SortBy::ReleaseDate
+        || query.filters.year_range.is_some();
+    let rating = query.sort.primary == SortBy::Rating;
+    let popularity = query.sort.primary == SortBy::Popularity;
+    let overview = query
         .search
         .as_ref()
-        .is_some_and(|s| s.fields.contains(&SearchField::Overview))
-    {
-        q.push(" OR octet_length(e.overview)<>char_length(e.overview)");
-    }
-    if !query.filters.genres.is_empty() {
-        q.push(" OR EXISTS(SELECT 1 FROM unnest(e.genres) genre WHERE octet_length(genre)<>char_length(genre))");
-    }
-    q.push(") LIMIT 1");
-    Ok(q.build_query_scalar::<i32>()
-        .fetch_optional(&mut **connection)
-        .await?
-        .is_none())
-}
-
-/// A Continue page row carrying the whole row's total next to its member
-/// columns, so one statement answers both the count and the window.
-#[derive(FromRow)]
-struct ContinuePageRow {
-    #[sqlx(flatten)]
-    member: MemberRow,
-    total: i64,
+        .is_some_and(|s| s.fields.contains(&SearchField::Overview));
+    let genres = !query.filters.genres.is_empty();
+    Ok(sqlx::query_scalar!(
+        r#"SELECT 1 AS "one!" FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.library_id=ANY($1) AND e.kind=$2 AND (current_setting('server_encoding')<>'UTF8' OR ($3::bool AND octet_length(e.title)<>char_length(e.title)) OR ($4::bool AND octet_length(e.content_rating)<>char_length(e.content_rating)) OR ($5::bool AND e.release_date IS DISTINCT FROM e.home_release_date) OR ($6::bool AND e.rating='NaN'::float8) OR ($7::bool AND e.popularity='NaN'::float8) OR ($8::bool AND octet_length(e.overview)<>char_length(e.overview)) OR ($9::bool AND EXISTS(SELECT 1 FROM unnest(e.genres) genre WHERE octet_length(genre)<>char_length(genre)))) LIMIT 1"#,
+        &window.scope,
+        kind,
+        title,
+        content_rating,
+        release_date,
+        rating,
+        popularity,
+        overview,
+        genres,
+    )
+    .fetch_optional(&mut **connection)
+    .await?
+    .is_none())
 }
 
 async fn continue_total(
@@ -506,15 +615,15 @@ async fn continue_total(
     account: Uuid,
     policy: WatchResumePolicy,
 ) -> Result<i64> {
-    Ok(sqlx::query_scalar(&format!(
-        "{CONTINUE_SQL} SELECT count(*) FROM continue_items"
+    Ok(continue_sql!(sqlx::query_scalar!()(
+        + r#" SELECT count(*) AS "count!" FROM continue_items"#,
+        account,
+        &window.scope,
+        policy.resume_min_position_seconds,
+        policy.resume_min_progress_ratio,
+        policy.resume_min_remaining_seconds,
+        policy.completion_threshold,
     ))
-    .bind(account)
-    .bind(&window.scope)
-    .bind(policy.resume_min_position_seconds)
-    .bind(policy.resume_min_progress_ratio)
-    .bind(policy.resume_min_remaining_seconds)
-    .bind(policy.completion_threshold)
     .fetch_one(&mut **connection)
     .await?)
 }
@@ -534,17 +643,35 @@ async fn continue_count_and_window(
     let (start, limit) = (window.request.start, window.request.limit);
     if limit > 0 {
         connection.statement_budget(deadline).await?;
-        let rows = sqlx::query_as::<_,ContinuePageRow>(&format!("{CONTINUE_SQL} SELECT kind,media_id,library_id,target_id,resume,position,duration,last_watched,count(*) OVER () AS total FROM continue_items ORDER BY last_watched DESC,CASE kind WHEN 'movie' THEN 0 ELSE 1 END,media_id,library_id LIMIT $7 OFFSET $8"))
-            .bind(account).bind(&window.scope)
-            .bind(policy.resume_min_position_seconds).bind(policy.resume_min_progress_ratio)
-            .bind(policy.resume_min_remaining_seconds).bind(policy.completion_threshold)
-            .bind(i64::from(limit)).bind(i64::from(start))
-            .fetch_all(&mut **connection).await?;
+        let rows = continue_sql!(sqlx::query!()(
+            + r#" SELECT kind AS "kind!",media_id AS "media_id!",library_id AS "library_id!",target_id AS "target_id?",resume AS "resume?",position AS "position?",duration AS "duration?",last_watched AS "last_watched?",count(*) OVER () AS "total!" FROM continue_items ORDER BY last_watched DESC,CASE kind WHEN 'movie' THEN 0 ELSE 1 END,media_id,library_id LIMIT $7 OFFSET $8"#,
+            account,
+            &window.scope,
+            policy.resume_min_position_seconds,
+            policy.resume_min_progress_ratio,
+            policy.resume_min_remaining_seconds,
+            policy.completion_threshold,
+            i64::from(limit),
+            i64::from(start),
+        ))
+        .fetch_all(&mut **connection)
+        .await?;
         if let Some(first) = rows.first() {
             let total = first.total;
             return Ok((
                 total,
-                rows.into_iter().map(|row| row.member).collect(),
+                rows.into_iter()
+                    .map(|row| MemberRow {
+                        kind: row.kind,
+                        media_id: row.media_id,
+                        library_id: row.library_id,
+                        target_id: row.target_id,
+                        resume: row.resume,
+                        position: row.position,
+                        duration: row.duration,
+                        last_watched: row.last_watched,
+                    })
+                    .collect(),
             ));
         }
         if start == 0 {
@@ -576,11 +703,68 @@ async fn count_and_window(
             u32::try_from(count).map_err(|_| invalid(HOME_ROW_FAILED))?;
         return Ok((total, members));
     }
+    let kind = projection_kind(window)?;
+    let scope = &window.scope;
+    let filters = window.request.query.as_ref().map(LibraryFilters::new);
     connection.statement_budget(deadline).await?;
-    let count: i64 = projection_query("count(*)", window, account)
-        .build_query_scalar()
-        .fetch_one(&mut **connection)
-        .await?;
+    let count: i64 = match &filters {
+        None => {
+            projection!(count, recent, query_scalar!("", scope, kind))
+                .fetch_one(&mut **connection)
+                .await?
+        }
+        Some(f) => match f.watch {
+            None => {
+                projection!(
+                    count,
+                    library,
+                    query_scalar!(
+                        "",
+                        scope,
+                        kind,
+                        f.genres.as_deref(),
+                        f.year.0,
+                        f.year.1,
+                        f.rating.0,
+                        f.rating.1,
+                        f.resolution.0,
+                        f.resolution.1,
+                        f.pattern.as_deref(),
+                        f.title,
+                        f.overview,
+                    )
+                )
+                .fetch_one(&mut **connection)
+                .await?
+            }
+            Some((mode, seconds)) => {
+                projection!(
+                    count,
+                    library watch("$13", "$14", "$15"),
+                    query_scalar!(
+                        "",
+                        scope,
+                        kind,
+                        f.genres.as_deref(),
+                        f.year.0,
+                        f.year.1,
+                        f.rating.0,
+                        f.rating.1,
+                        f.resolution.0,
+                        f.resolution.1,
+                        f.pattern.as_deref(),
+                        f.title,
+                        f.overview,
+                        account,
+                        mode,
+                        seconds,
+                    )
+                )
+                .fetch_one(&mut **connection)
+                .await?
+            }
+        },
+    };
     let total = u32::try_from(count).map_err(|_| invalid(HOME_ROW_FAILED))?;
     let total = if recent_kind(window.request.row_key).is_some() {
         total.min(50)
@@ -590,27 +774,100 @@ async fn count_and_window(
     if window.request.limit == 0 || window.request.start >= total {
         return Ok((total, Vec::new()));
     }
-    let limit =
-        u32::from(window.request.limit).min(total - window.request.start);
+    let limit = i64::from(
+        u32::from(window.request.limit).min(total - window.request.start),
+    );
+    let start = i64::from(window.request.start);
     connection.statement_budget(deadline).await?;
-    let mut q = projection_query(IDENTITY_COLUMNS, window, account);
-    q.push(" ORDER BY ");
-    if let Some(query) = &window.request.query {
-        q.push(library_order(query));
-    } else {
-        q.push(match window.request.row_key {
-            HomeRowKey::RecentlyAddedMovies|HomeRowKey::RecentlyAddedSeries => "e.discovered_at DESC NULLS LAST,CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END,e.media_id,e.library_id",
-            _ => "e.home_release_date DESC NULLS LAST,CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END,e.media_id,e.library_id",
-        });
-    }
-    q.push(" LIMIT ")
-        .push_bind(i64::from(limit))
-        .push(" OFFSET ")
-        .push_bind(i64::from(window.request.start));
-    let members = q
-        .build_query_as::<MemberRow>()
-        .fetch_all(&mut **connection)
-        .await?;
+    let members = match (&window.request.query, &filters) {
+        (Some(query), Some(f)) => {
+            let sort = library_sort_key(query);
+            let descending = query.sort.order == SortOrder::Descending;
+            match f.watch {
+                None => projection!(
+                    ordered_members,
+                    library,
+                    query_as[MemberRow]!(
+                        scope,
+                        kind,
+                        f.genres.as_deref(),
+                        f.year.0,
+                        f.year.1,
+                        f.rating.0,
+                        f.rating.1,
+                        f.resolution.0,
+                        f.resolution.1,
+                        f.pattern.as_deref(),
+                        f.title,
+                        f.overview,
+                        sort,
+                        descending,
+                        limit,
+                        start,
+                    )
+                )
+                .fetch_all(&mut **connection)
+                .await?,
+                Some((mode, seconds)) => projection!(
+                    ordered_members,
+                    library watch("$17", "$18", "$19"),
+                    query_as[MemberRow]!(
+                        scope,
+                        kind,
+                        f.genres.as_deref(),
+                        f.year.0,
+                        f.year.1,
+                        f.rating.0,
+                        f.rating.1,
+                        f.resolution.0,
+                        f.resolution.1,
+                        f.pattern.as_deref(),
+                        f.title,
+                        f.overview,
+                        sort,
+                        descending,
+                        limit,
+                        start,
+                        account,
+                        mode,
+                        seconds,
+                    )
+                )
+                .fetch_all(&mut **connection)
+                .await?,
+            }
+        }
+        _ => match window.request.row_key {
+            HomeRowKey::RecentlyAddedMovies | HomeRowKey::RecentlyAddedSeries => {
+                projection!(
+                    members,
+                    recent,
+                    query_as[MemberRow]!(
+                        " ORDER BY e.discovered_at DESC NULLS LAST,CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END,e.media_id,e.library_id LIMIT $3 OFFSET $4",
+                        scope,
+                        kind,
+                        limit,
+                        start,
+                    )
+                )
+                .fetch_all(&mut **connection)
+                .await?
+            }
+            _ => projection!(
+                members,
+                recent,
+                query_as[MemberRow]!(
+                    " ORDER BY e.home_release_date DESC NULLS LAST,CASE e.kind WHEN 'movie' THEN 0 ELSE 1 END,e.media_id,e.library_id LIMIT $3 OFFSET $4",
+                    scope,
+                    kind,
+                    limit,
+                    start,
+                )
+            )
+            .fetch_all(&mut **connection)
+            .await?,
+        },
+    };
     Ok((total, members))
 }
 
@@ -717,7 +974,7 @@ async fn prepare_transaction(
 ) -> Result<Vec<u8>> {
     let windows = normalize(&request, corpus)?;
     let mut connection = CatalogReadConnection(Some(pool.acquire().await?));
-    sqlx::query("BEGIN ISOLATION LEVEL READ COMMITTED")
+    sqlx::query!("BEGIN ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *connection)
         .await?;
     connection.statement_budget(deadline).await?;
@@ -738,13 +995,13 @@ async fn prepare_transaction(
             continue;
         }
         connection.statement_budget(deadline).await?;
-        let dirty: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM unnest($1::uuid[]) scope(library_id) LEFT JOIN catalog_index_ready r USING(library_id) LEFT JOIN catalog_index_dirty d USING(library_id) WHERE r.library_id IS NULL OR d.library_id IS NOT NULL)").bind(&window.scope).fetch_one(&mut *connection).await?;
+        let dirty: bool = sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM unnest($1::uuid[]) scope(library_id) LEFT JOIN catalog_index_ready r USING(library_id) LEFT JOIN catalog_index_dirty d USING(library_id) WHERE r.library_id IS NULL OR d.library_id IS NOT NULL) AS "dirty!""#, &window.scope).fetch_one(&mut *connection).await?;
         if dirty {
             unavailable(&mut row, HomeRowWindowState::Preparing);
             results.push(row);
             continue;
         }
-        sqlx::query("SAVEPOINT home_window")
+        sqlx::query!("SAVEPOINT home_window")
             .execute(&mut *connection)
             .await?;
         let selected = async {
@@ -797,14 +1054,14 @@ async fn prepare_transaction(
             Err(_) => {
                 // Never continue a PostgreSQL transaction after a failed
                 // statement without recovering its per-window savepoint.
-                sqlx::query("ROLLBACK TO SAVEPOINT home_window")
+                sqlx::query!("ROLLBACK TO SAVEPOINT home_window")
                     .execute(&mut *connection)
                     .await?;
                 connection.statement_budget(deadline).await?;
                 unavailable(&mut row, HomeRowWindowState::Failed);
             }
         }
-        sqlx::query("RELEASE SAVEPOINT home_window")
+        sqlx::query!("RELEASE SAVEPOINT home_window")
             .execute(&mut *connection)
             .await?;
         results.push(row);
@@ -864,7 +1121,7 @@ async fn prepare_transaction(
     if Instant::now() >= deadline {
         return Err(MediaError::Conflict(HOME_ROWS_TIMEOUT.into()));
     }
-    connection.finish("COMMIT").await?;
+    connection.finish(Finish::Commit).await?;
     Ok(bytes)
 }
 
@@ -901,4 +1158,14 @@ fn encode(response: ReadHomeRowsResponse) -> Result<Vec<u8>> {
     }
     result?;
     Ok(writer.bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    /// Plan evidence tests include `home_continue.sql` by path; production
+    /// runs the macro's literal copy, which must stay byte-identical.
+    #[test]
+    fn continue_sql_matches_home_continue_file() {
+        continue_sql!(assert_eq!()(, include_str!("home_continue.sql")));
+    }
 }

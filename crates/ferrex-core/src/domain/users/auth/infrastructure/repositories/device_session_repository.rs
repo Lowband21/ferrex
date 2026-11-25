@@ -273,14 +273,14 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
         // never participate in hub decisions or per-frame traffic.
         let mut connection = self.pool.acquire().await?;
         let mut names = sqlx::Connection::begin(&mut *connection).await?;
-        sqlx::query(
+        sqlx::query!(
             "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+            session.user_id().to_string(),
         )
-        .bind(session.user_id().to_string())
         .execute(&mut *names)
         .await?;
-        let stored: Option<String> = sqlx::query_scalar("SELECT device_name FROM auth_device_sessions WHERE id=$1 AND user_id=$2")
-            .bind(session.id()).bind(session.user_id()).fetch_optional(&mut *names).await?;
+        let stored: Option<String> = sqlx::query_scalar!("SELECT device_name FROM auth_device_sessions WHERE id=$1 AND user_id=$2",
+            session.id(), session.user_id()).fetch_optional(&mut *names).await?;
         let name = match stored {
             Some(name) => name, // A later login or stale aggregate cannot undo a rename.
             None => {
@@ -685,8 +685,8 @@ async fn available_name(
     } else {
         base
     };
-    let existing: Vec<String> = sqlx::query_scalar("SELECT device_name FROM auth_device_sessions WHERE user_id=$1 AND id<>$2")
-        .bind(user).bind(device).fetch_all(&mut **tx).await?;
+    let existing: Vec<String> = sqlx::query_scalar!("SELECT device_name FROM auth_device_sessions WHERE user_id=$1 AND id<>$2",
+        user, device).fetch_all(&mut **tx).await?;
     let mut name = base.clone();
     for suffix in 2..=existing.len() + 2 {
         if !existing
@@ -709,23 +709,25 @@ pub async fn rename_device(
     proposed: &str,
 ) -> Result<Option<(Option<Uuid>, String)>> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
-        .bind(user.to_string())
-        .execute(&mut *tx)
-        .await?;
-    let metadata: Option<Value> = sqlx::query_scalar(
-        "SELECT metadata FROM auth_device_sessions WHERE user_id=$1 AND id=$2",
+    sqlx::query!(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+        user.to_string(),
     )
-    .bind(user)
-    .bind(device)
+    .execute(&mut *tx)
+    .await?;
+    let metadata: Option<Value> = sqlx::query_scalar!(
+        "SELECT metadata FROM auth_device_sessions WHERE user_id=$1 AND id=$2",
+        user,
+        device,
+    )
     .fetch_optional(&mut *tx)
     .await?;
     let Some(metadata) = metadata else {
         return Ok(None);
     };
     let name = available_name(&mut tx, user, device, proposed).await?;
-    sqlx::query("UPDATE auth_device_sessions SET device_name=$3, updated_at=NOW() WHERE user_id=$1 AND id=$2")
-        .bind(user).bind(device).bind(&name).execute(&mut *tx).await?;
+    sqlx::query!("UPDATE auth_device_sessions SET device_name=$3, updated_at=NOW() WHERE user_id=$1 AND id=$2",
+        user, device, &name).execute(&mut *tx).await?;
     tx.commit().await?;
     let client = metadata
         .get("device_id")

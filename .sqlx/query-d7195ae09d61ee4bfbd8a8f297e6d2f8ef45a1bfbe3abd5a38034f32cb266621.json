@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT kind,document,receiver_session_id,incarnation,endpoint_identity_version,origin_server_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "document",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "receiver_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "incarnation",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "endpoint_identity_version",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "origin_server_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "receiver_device_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "receiver_client_device_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "d7195ae09d61ee4bfbd8a8f297e6d2f8ef45a1bfbe3abd5a38034f32cb266621"
+}

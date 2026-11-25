@@ -101,68 +101,59 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::NotFound);
         }
-        let identity = sqlx::query("SELECT controller_session_id,receiver_session_id,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
-            .bind(actor.owner_id).bind(id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
-        if identity.try_get::<Option<i16>, _>("endpoint_identity_version")?
-            != Some(1)
-            || identity.try_get::<Option<Uuid>, _>("origin_server_id")?
-                != Some(corpus.server_id())
+        let identity = sqlx::query!("SELECT controller_session_id,receiver_session_id,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2",
+            actor.owner_id, id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
+        if identity.endpoint_identity_version != Some(1)
+            || identity.origin_server_id != Some(corpus.server_id())
         {
             return Err(CompanionError::NotFound);
         }
-        let (endpoint, device, client) = if original
-            == identity.try_get::<Uuid, _>("receiver_session_id")?
-        {
-            (
-                RecoveredEndpoint::Receiver,
-                identity
-                    .try_get::<Option<Uuid>, _>("receiver_device_session_id")?,
-                identity
-                    .try_get::<Option<Uuid>, _>("receiver_client_device_id")?,
-            )
-        } else if original
-            == identity.try_get::<Uuid, _>("controller_session_id")?
-        {
-            (
-                RecoveredEndpoint::Controller,
-                identity.try_get::<Option<Uuid>, _>(
-                    "controller_device_session_id",
-                )?,
-                identity.try_get::<Option<Uuid>, _>(
-                    "controller_client_device_id",
-                )?,
-            )
-        } else {
-            return Err(CompanionError::NotFound);
-        };
+        let (endpoint, device, client) =
+            if original == identity.receiver_session_id {
+                (
+                    RecoveredEndpoint::Receiver,
+                    identity.receiver_device_session_id,
+                    identity.receiver_client_device_id,
+                )
+            } else if original == identity.controller_session_id {
+                (
+                    RecoveredEndpoint::Controller,
+                    identity.controller_device_session_id,
+                    identity.controller_client_device_id,
+                )
+            } else {
+                return Err(CompanionError::NotFound);
+            };
         if device != Some(current.device) || client != Some(current.client) {
             return Err(CompanionError::NotFound);
         }
-        let retired: Option<bool> = sqlx::query_scalar("SELECT revoked OR revoked_at IS NOT NULL OR expires_at<=clock_timestamp() FROM auth_sessions WHERE id=$1 AND user_id=$2 AND device_session_id=$3 AND scope='full' FOR SHARE")
-            .bind(original).bind(actor.owner_id).bind(current.device).fetch_optional(&mut **tx).await?;
+        let retired: Option<bool> = sqlx::query_scalar!("SELECT revoked OR revoked_at IS NOT NULL OR expires_at<=clock_timestamp() AS \"retired!\" FROM auth_sessions WHERE id=$1 AND user_id=$2 AND device_session_id=$3 AND scope='full' FOR SHARE",
+            original, actor.owner_id, current.device).fetch_optional(&mut **tx).await?;
         if retired != Some(true) {
             return Err(CompanionError::NotFound);
         }
         // Used/revoked old rotation rows are valid lineage evidence. Neither
         // absent lineage nor another login on the same device is sufficient.
-        let lineage = sqlx::query("SELECT session_id,family_id,generation,(NOT revoked AND used_count=0 AND expires_at>clock_timestamp()) AS active FROM auth_refresh_tokens WHERE user_id=$1 AND device_session_id=$2 AND session_id IN ($3,$4) AND origin_scope='full' FOR SHARE")
-            .bind(actor.owner_id).bind(current.device).bind(original).bind(actor.auth_session_id).fetch_all(&mut **tx).await?;
+        let lineage = sqlx::query!("SELECT session_id,family_id,generation,(NOT revoked AND used_count=0 AND expires_at>clock_timestamp()) AS active FROM auth_refresh_tokens WHERE user_id=$1 AND device_session_id=$2 AND session_id IN ($3,$4) AND origin_scope='full' FOR SHARE",
+            actor.owner_id, current.device, original, actor.auth_session_id).fetch_all(&mut **tx).await?;
         let mut old = Vec::new();
         let mut new = Vec::new();
         for row in lineage {
-            let Some(family) = row.try_get::<Option<Uuid>, _>("family_id")?
-            else {
+            let Some(family) = row.family_id else {
                 return Err(CompanionError::NotFound);
             };
-            let Some(generation) = row
-                .try_get::<Option<i32>, _>("generation")?
-                .filter(|n| *n > 0)
-            else {
+            let Some(generation) = row.generation.filter(|n| *n > 0) else {
                 return Err(CompanionError::NotFound);
             };
-            if row.try_get::<Option<Uuid>, _>("session_id")? == Some(original) {
+            if row.session_id == Some(original) {
                 old.push((family, generation));
-            } else if row.try_get::<bool, _>("active")? {
+            } else if row.active.ok_or_else(|| {
+                // Nullable via used_count; decoded only on this branch as before.
+                sqlx::Error::ColumnDecode {
+                    index: "\"active\"".to_owned(),
+                    source: Box::new(sqlx::error::UnexpectedNullError),
+                }
+            })? {
                 new.push((family, generation));
             } else {
                 return Err(CompanionError::NotFound);

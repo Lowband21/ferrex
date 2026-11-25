@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT phase FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase IN ('start','resume') AND first_fact IS NOT NULL ORDER BY phase",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "phase",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dd6d559eb995240efc3c1b03d31b9cd775cbcf1848c42273773846ad6c76ebd5"
+}

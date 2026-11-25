@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.source_revision,p.published_revision,p.version,p.content_hash::text AS content_hash,p.payload AS \"payload!\" FROM archive_publications p JOIN archive_eligible e USING(library_id,kind,archive_key) WHERE p.library_id=$1 AND p.kind=$2 AND p.archive_key=$3 AND p.published_revision=p.source_revision AND p.payload IS NOT NULL AND p.format_revision=$4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "published_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "version",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "content_hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "payload!",
+        "type_info": "Bytea"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      true
+    ]
+  },
+  "hash": "a226b21ca1b3984dae5a55b0faa760deade88b5a71a15a52aa4652672a443363"
+}

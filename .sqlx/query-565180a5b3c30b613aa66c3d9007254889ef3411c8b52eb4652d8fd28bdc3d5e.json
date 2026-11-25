@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE((SELECT revision FROM watch_ordinary_mutations WHERE owner_id=$1 AND canonical_media_key=$2),0) AS \"revision!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "565180a5b3c30b613aa66c3d9007254889ef3411c8b52eb4652d8fd28bdc3d5e"
+}

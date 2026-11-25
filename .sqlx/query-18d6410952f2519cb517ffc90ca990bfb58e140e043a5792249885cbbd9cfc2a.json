@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"count!\" FROM companion_connected_grants WHERE owner_id=$1 AND expires_at>clock_timestamp() AND NOT revoked",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "18d6410952f2519cb517ffc90ca990bfb58e140e043a5792249885cbbd9cfc2a"
+}

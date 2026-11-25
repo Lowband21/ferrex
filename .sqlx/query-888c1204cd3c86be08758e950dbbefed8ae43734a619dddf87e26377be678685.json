@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE archive_publications p SET published_revision=source_revision,version=CASE WHEN content_hash IS DISTINCT FROM $5 THEN version+1 ELSE version END,content_hash=$5,payload=$6,format_revision=$7 WHERE library_id=$1 AND kind=$2 AND archive_key=$3 AND source_revision=$4 AND (published_revision<>source_revision OR payload IS NULL OR format_revision<>$7) AND EXISTS(SELECT 1 FROM archive_eligible e WHERE e.library_id=p.library_id AND e.kind=p.kind AND e.archive_key=p.archive_key) RETURNING archive_key,source_revision,published_revision,version,content_hash::text AS content_hash,payload IS NOT NULL AS \"has_payload!\",format_revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "archive_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "source_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "published_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "version",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "content_hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "has_payload!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "format_revision",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8",
+        "Numeric",
+        "Bytea",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "888c1204cd3c86be08758e950dbbefed8ae43734a619dddf87e26377be678685"
+}

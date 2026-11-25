@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO companion_connected_domain_attempts(owner_id,operation_id,phase,domain_command_id,request,input_token_id,origin_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(owner_id,operation_id,phase) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Jsonb",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ae8315629102097ae33bd17b2997f7ae74a903e38fd345447935212221ee788c"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM companion_active_sessions WHERE owner_id=$1 AND session_id=$2 AND incarnation<>$3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ec92532e70ed674205ade3c34e5669ff37662f1098ebdcc456345630eaed7aec"
+}

@@ -194,8 +194,8 @@ impl PostgresCompanionRepository {
             }
             _ => return Err(CompanionError::Conflict("unsupported_context")),
         };
-        let other: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND NOT playback_closed AND delivery_id IS NOT NULL AND delivery_id<>$3)")
-            .bind(actor.owner_id).bind(receiver.client_device_id).bind(delivery).fetch_one(&mut *tx).await?;
+        let other: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND NOT playback_closed AND delivery_id IS NOT NULL AND delivery_id<>$3) AS \"exists!\"",
+            actor.owner_id, receiver.client_device_id, delivery).fetch_one(&mut *tx).await?;
         if other {
             return Err(CompanionError::Conflict(
                 "previous_viewing_unresolved",
@@ -204,11 +204,11 @@ impl PostgresCompanionRepository {
         let mut selection = stored.operation.channel_selection().cloned();
         if let Some(selection) = &selection {
             let target_channel = match selection.request.target { crate::database::repositories::channels::continuation::StartChannelTarget::Finite { channel_id } | crate::database::repositories::channels::continuation::StartChannelTarget::Personal { channel_id } => channel_id };
-            let doc: Value = sqlx::query_scalar(
+            let doc: Value = sqlx::query_scalar!(
                 "SELECT document FROM channels WHERE owner_id=$1 AND id=$2",
+                actor.owner_id,
+                target_channel
             )
-            .bind(actor.owner_id)
-            .bind(target_channel)
             .fetch_one(&mut *tx)
             .await?;
             let definition = doc["definition"]["revision"].as_u64();
@@ -309,10 +309,10 @@ impl PostgresCompanionRepository {
             let selection = selection.as_mut().ok_or(
                 CompanionError::Conflict("domain_phase_evidence_unavailable"),
             )?;
-            let mode: Value = sqlx::query_scalar(
+            let mode: Value = sqlx::query_scalar!(
                 "SELECT document FROM channel_modes WHERE owner_id=$1",
+                actor.owner_id
             )
-            .bind(actor.owner_id)
             .fetch_one(&mut *tx)
             .await?;
             selection.request.expected_mode_revision = mode["revision"]
@@ -320,11 +320,11 @@ impl PostgresCompanionRepository {
                 .ok_or(CompanionError::Conflict("context_changed"))?;
             let target_channel = match selection.request.target { crate::database::repositories::channels::continuation::StartChannelTarget::Finite { channel_id } | crate::database::repositories::channels::continuation::StartChannelTarget::Personal { channel_id } => channel_id };
             if target_channel == source_channel {
-                let doc: Value = sqlx::query_scalar(
+                let doc: Value = sqlx::query_scalar!(
                     "SELECT document FROM channels WHERE owner_id=$1 AND id=$2",
+                    actor.owner_id,
+                    target_channel
                 )
-                .bind(actor.owner_id)
-                .bind(target_channel)
                 .fetch_one(&mut *tx)
                 .await?;
                 selection.request.expected_session_revision =

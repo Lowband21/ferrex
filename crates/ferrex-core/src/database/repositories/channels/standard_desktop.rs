@@ -32,16 +32,16 @@ impl PostgresChannelRepository {
         {
             return Err(conflict("channel_home_authority_changed"));
         }
-        let values: Vec<(Uuid, Value, bool)> = sqlx::query_as(
-            "SELECT id,document,CASE WHEN COALESCE(document->>'kind','finite')='finite' THEN COALESCE(content_account_can_read_channel_preview($1,document->'definition'->'preview') AND content_account_can_read_entries($1,document->'session'->'lineup'->'entries'),false) ELSE true END FROM channels WHERE owner_id=$1 AND id=ANY($2)",
+        let values = sqlx::query!(
+            r#"SELECT id,document,CASE WHEN COALESCE(document->>'kind','finite')='finite' THEN COALESCE(content_account_can_read_channel_preview($1,document->'definition'->'preview') AND content_account_can_read_entries($1,document->'session'->'lineup'->'entries'),false) ELSE true END AS "readable!" FROM channels WHERE owner_id=$1 AND id=ANY($2)"#,
+            current.account_id(),
+            requested_ids,
         )
-        .bind(current.account_id())
-        .bind(requested_ids)
         .fetch_all(&mut **tx)
         .await?;
         let mut documents = values
             .into_iter()
-            .map(|(id, document, readable)| (id, (document, readable)))
+            .map(|r| (r.id, (r.document, r.readable)))
             .collect::<HashMap<_, _>>();
         let libraries = current
             .library_ids()
@@ -72,8 +72,8 @@ impl PostgresChannelRepository {
                             PersonalChannelSource::Collection { collection_id } =>
                                 collection_available_on(tx, &current, collection_id).await?,
                             PersonalChannelSource::Series { media_id: MediaID::Series(series_id) } =>
-                                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM series WHERE id=$1 AND library_id=ANY($2))")
-                                    .bind(series_id.0).bind(&libraries).fetch_one(&mut **tx).await?,
+                                sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM series WHERE id=$1 AND library_id=ANY($2)) AS "readable!""#,
+                                    series_id.0, &libraries).fetch_one(&mut **tx).await?,
                             PersonalChannelSource::Series { .. } => return Err(invalid("channel_source_series_required")),
                         };
                         if !readable {
@@ -143,25 +143,28 @@ impl PostgresChannelRepository {
         let mut tx = self.source_transaction().await?;
         let corpus = corpus_on(&mut tx, owner).await?;
         // Read mode directly; lock_mode would initialize state on an empty read.
-        let mode: ChannelMode = sqlx::query_scalar::<_, Value>(
-            "SELECT document FROM channel_modes WHERE owner_id=$1",
+        let mode: ChannelMode = sqlx::query_scalar!(
+            r#"SELECT document AS "document!" FROM channel_modes WHERE owner_id=$1"#,
+            owner,
         )
-        .bind(owner)
         .fetch_optional(&mut *tx)
         .await?
         .map(serde_json::from_value)
         .transpose()?
         .unwrap_or_default();
-        let watch_revision: Option<i64> = sqlx::query_scalar("SELECT sequence FROM catalog_index_watch_sequence WHERE account_id=$1")
-            .bind(owner).fetch_optional(&mut *tx).await?;
-        let values: Vec<(Uuid, Value)> = sqlx::query_as(
+        let watch_revision: Option<i64> = sqlx::query_scalar!(r#"SELECT sequence AS "sequence!" FROM catalog_index_watch_sequence WHERE account_id=$1"#,
+            owner).fetch_optional(&mut *tx).await?;
+        let values = sqlx::query!(
             "SELECT id,document FROM channels WHERE owner_id=$1 AND id=ANY($2)",
+            owner,
+            &request.channel_ids,
         )
-        .bind(owner)
-        .bind(&request.channel_ids)
         .fetch_all(&mut *tx)
         .await?;
-        let mut documents = values.into_iter().collect::<HashMap<_, _>>();
+        let mut documents = values
+            .into_iter()
+            .map(|r| (r.id, r.document))
+            .collect::<HashMap<_, _>>();
         let mut cards = Vec::new();
         let mut unavailable_channel_ids = Vec::new();
         for id in request.channel_ids {
@@ -175,8 +178,8 @@ impl PostgresChannelRepository {
                     )
                     .await?
                 } else {
-                    let readable: bool = sqlx::query_scalar("SELECT content_account_can_read_channel_preview($1,$2) AND content_account_can_read_entries($1,$3)")
-                        .bind(owner).bind(&value["definition"]["preview"]).bind(&value["session"]["lineup"]["entries"])
+                    let readable: bool = sqlx::query_scalar!(r#"SELECT (content_account_can_read_channel_preview($1,$2) AND content_account_can_read_entries($1,$3)) AS "readable!""#,
+                        owner, &value["definition"]["preview"], &value["session"]["lineup"]["entries"])
                         .fetch_one(&mut *tx).await?;
                     if readable {
                         finite_summary_on(
@@ -215,8 +218,8 @@ async fn collection_available_on(
 ) -> Result<bool> {
     let libraries: Vec<_> =
         corpus.library_ids().iter().map(|id| id.0).collect();
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND kind<>'system' AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($3)))")
-        .bind(id.0).bind(corpus.account_id()).bind(&libraries).fetch_one(&mut **tx).await?)
+    Ok(sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND kind<>'system' AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($3))) AS "available!""#,
+        id.0, corpus.account_id(), &libraries).fetch_one(&mut **tx).await?)
 }
 
 pub(super) async fn item_on(
@@ -242,11 +245,11 @@ pub(super) async fn item_on(
         corpus.library_ids().iter().map(|id| id.0).collect();
     let title: Option<String> = match media_id {
         MediaID::Episode(id) => {
-            sqlx::query_scalar("SELECT COALESCE(em.name,'Episode '||er.episode_number::text) FROM episode_references er JOIN series s ON s.id=er.series_id LEFT JOIN episode_metadata em ON em.episode_id=er.id WHERE er.id=$1 AND s.library_id=ANY($2)")
-                .bind(id.0).bind(&libraries).fetch_optional(&mut **tx).await?
+            sqlx::query_scalar!(r#"SELECT COALESCE(em.name,'Episode '||er.episode_number::text) AS "title!" FROM episode_references er JOIN series s ON s.id=er.series_id LEFT JOIN episode_metadata em ON em.episode_id=er.id WHERE er.id=$1 AND s.library_id=ANY($2)"#,
+                id.0, &libraries).fetch_optional(&mut **tx).await?
         }
-        MediaID::Movie(id) => sqlx::query_scalar("SELECT COALESCE(mm.title,mr.title) FROM movie_references mr LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id WHERE mr.id=$1 AND mr.library_id=ANY($2)")
-            .bind(id.0).bind(&libraries).fetch_optional(&mut **tx).await?,
+        MediaID::Movie(id) => sqlx::query_scalar!(r#"SELECT COALESCE(mm.title,mr.title) AS "title!" FROM movie_references mr LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id WHERE mr.id=$1 AND mr.library_id=ANY($2)"#,
+            id.0, &libraries).fetch_optional(&mut **tx).await?,
         _ => return Ok(None),
     };
     Ok(title.map(|title| ChannelSummaryItemV1 {

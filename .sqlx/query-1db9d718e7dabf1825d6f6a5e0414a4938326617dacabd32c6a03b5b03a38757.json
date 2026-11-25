@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_connected_queues SET revision=$4,document=$5,continuation_token_id=$6,active_operation_id=$7,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2 AND revision=$3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Jsonb",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1db9d718e7dabf1825d6f6a5e0414a4938326617dacabd32c6a03b5b03a38757"
+}

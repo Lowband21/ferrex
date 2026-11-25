@@ -13,47 +13,40 @@ impl PostgresCompanionRepository {
         let current =
             Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
         let original = &request.original_request;
-        let saved_attempt = sqlx::query("SELECT previous_incarnation,endpoint_incarnation,client_device_id,device_session_id,request FROM companion_closure_attempts WHERE owner_id=$1 AND request_id=$2")
-            .bind(actor.owner_id).bind(original.request_id).fetch_optional(&mut *tx).await?;
+        let saved_attempt = sqlx::query!("SELECT previous_incarnation,endpoint_incarnation,client_device_id,device_session_id,request FROM companion_closure_attempts WHERE owner_id=$1 AND request_id=$2",
+            actor.owner_id, original.request_id).fetch_optional(&mut *tx).await?;
         if let Some(saved) = &saved_attempt {
-            if saved.try_get::<Uuid, _>("client_device_id")?
-                != current.client_device_id
-                || saved.try_get::<Uuid, _>("device_session_id")?
-                    != current.device_session_id
+            if saved.client_device_id != current.client_device_id
+                || saved.device_session_id != current.device_session_id
             {
                 return Err(CompanionError::NotFound);
             }
-            if saved.try_get::<Uuid, _>("endpoint_incarnation")?
+            if saved.endpoint_incarnation
                 != request.original_endpoint_incarnation
-                || saved.try_get::<Uuid, _>("previous_incarnation")?
-                    != original.previous_incarnation
-                || saved.try_get::<Value, _>("request")?
-                    != serde_json::to_value(original)?
+                || saved.previous_incarnation != original.previous_incarnation
+                || saved.request != serde_json::to_value(original)?
             {
                 return Err(CompanionError::Conflict(
                     "executor_closure_changed",
                 ));
             }
         }
-        let committed = sqlx::query("SELECT request,facts,client_device_id,device_session_id FROM companion_executor_closures WHERE owner_id=$1 AND previous_incarnation=$2")
-            .bind(actor.owner_id).bind(original.previous_incarnation).fetch_optional(&mut *tx).await?;
+        let committed = sqlx::query!("SELECT request,facts,client_device_id,device_session_id FROM companion_executor_closures WHERE owner_id=$1 AND previous_incarnation=$2",
+            actor.owner_id, original.previous_incarnation).fetch_optional(&mut *tx).await?;
         if let Some(committed) = committed {
-            if committed.try_get::<Uuid, _>("client_device_id")?
-                != current.client_device_id
-                || committed.try_get::<Uuid, _>("device_session_id")?
-                    != current.device_session_id
+            if committed.client_device_id != current.client_device_id
+                || committed.device_session_id != current.device_session_id
             {
                 return Err(CompanionError::NotFound);
             }
-            if committed.try_get::<Value, _>("request")?
-                != serde_json::to_value(original)?
+            if committed.request != serde_json::to_value(original)?
                 && saved_attempt.is_none()
             {
                 return Err(CompanionError::Conflict(
                     "executor_closure_changed",
                 ));
             }
-            let facts = serde_json::from_value(committed.try_get("facts")?)?;
+            let facts = serde_json::from_value(committed.facts)?;
             Self::finish(tx, actor).await?;
             return Ok(ExecutorClosureReconciliation::Facts { facts });
         }
@@ -105,35 +98,32 @@ impl PostgresCompanionRepository {
                     "executor_closure_changed",
                 ));
             }
-            let old_endpoint = sqlx::query("SELECT r.client_device_id,r.device_session_id,r.is_current,e.executor_instance_id FROM companion_receivers r LEFT JOIN companion_receiver_executors e ON e.owner_id=r.owner_id AND e.incarnation=r.incarnation WHERE r.owner_id=$1 AND r.incarnation=$2")
-                .bind(actor.owner_id).bind(request.original_endpoint_incarnation).fetch_optional(&mut *tx).await?;
+            let old_endpoint = sqlx::query!("SELECT r.client_device_id,r.device_session_id,r.is_current,e.executor_instance_id AS \"executor_instance_id?\" FROM companion_receivers r LEFT JOIN companion_receiver_executors e ON e.owner_id=r.owner_id AND e.incarnation=r.incarnation WHERE r.owner_id=$1 AND r.incarnation=$2",
+                actor.owner_id, request.original_endpoint_incarnation).fetch_optional(&mut *tx).await?;
             if let Some(endpoint) = old_endpoint {
-                if endpoint.try_get::<Uuid, _>("client_device_id")?
-                    != current.client_device_id
-                    || endpoint.try_get::<Uuid, _>("device_session_id")?
-                        != current.device_session_id
-                    || endpoint.try_get::<bool, _>("is_current")?
-                    || endpoint
-                        .try_get::<Option<Uuid>, _>("executor_instance_id")?
+                if endpoint.client_device_id != current.client_device_id
+                    || endpoint.device_session_id != current.device_session_id
+                    || endpoint.is_current
+                    || endpoint.executor_instance_id
                         != Some(original.executor_instance_id)
                 {
                     return Err(CompanionError::Conflict(
                         "original_executor_not_fenced",
                     ));
                 }
-                sqlx::query("UPDATE companion_receivers SET withdrawn=true,is_current=false,control_epoch=control_epoch+1 WHERE owner_id=$1 AND incarnation=$2")
-                    .bind(actor.owner_id).bind(request.original_endpoint_incarnation).execute(&mut *tx).await?;
+                sqlx::query!("UPDATE companion_receivers SET withdrawn=true,is_current=false,control_epoch=control_epoch+1 WHERE owner_id=$1 AND incarnation=$2",
+                    actor.owner_id, request.original_endpoint_incarnation).execute(&mut *tx).await?;
             }
             // If the original endpoint was pruned, server UUID allocation never
             // recreates it. Under this lock it cannot have an in-flight commit.
-            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_closure_attempts WHERE owner_id=$1")
-                .bind(actor.owner_id).fetch_one(&mut *tx).await?;
+            let count: i64 = sqlx::query_scalar!("SELECT count(*) AS \"count!\" FROM companion_closure_attempts WHERE owner_id=$1",
+                actor.owner_id).fetch_one(&mut *tx).await?;
             if count >= commands::MAX_OPERATIONS {
                 return Err(CompanionError::Capacity);
             }
-            sqlx::query("INSERT INTO companion_closure_attempts(owner_id,request_id,previous_incarnation,endpoint_incarnation,fenced_by_incarnation,client_device_id,device_session_id,request) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-                .bind(actor.owner_id).bind(original.request_id).bind(original.previous_incarnation).bind(request.original_endpoint_incarnation)
-                .bind(incarnation).bind(current.client_device_id).bind(current.device_session_id).bind(serde_json::to_value(original)?).execute(&mut *tx).await?;
+            sqlx::query!("INSERT INTO companion_closure_attempts(owner_id,request_id,previous_incarnation,endpoint_incarnation,fenced_by_incarnation,client_device_id,device_session_id,request) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+                actor.owner_id, original.request_id, original.previous_incarnation, request.original_endpoint_incarnation,
+                incarnation, current.client_device_id, current.device_session_id, serde_json::to_value(original)?).execute(&mut *tx).await?;
         }
         if let Some(replacement) = &request.replacement {
             let (

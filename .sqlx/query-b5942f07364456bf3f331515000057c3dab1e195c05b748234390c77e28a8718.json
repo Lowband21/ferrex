@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM companion_connected_queues q WHERE q.owner_id=$1 AND q.continuation_token_id IS NULL AND q.active_operation_id IS NULL AND jsonb_array_length(q.document->'entries')=0 AND (q.revision=1 OR q.updated_at<clock_timestamp()-interval '7 days') AND NOT EXISTS(SELECT 1 FROM companion_connected_operations o WHERE o.owner_id=q.owner_id AND o.incarnation=q.incarnation) AND NOT EXISTS(SELECT 1 FROM companion_receivers r WHERE r.owner_id=q.owner_id AND r.incarnation=q.incarnation AND r.is_current AND r.expires_at>clock_timestamp())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b5942f07364456bf3f331515000057c3dab1e195c05b748234390c77e28a8718"
+}

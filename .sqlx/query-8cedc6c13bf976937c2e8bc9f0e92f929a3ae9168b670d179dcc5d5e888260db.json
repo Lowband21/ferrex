@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id,s.ownership_revision FROM companion_playback_sessions s JOIN companion_active_sessions a ON a.owner_id=s.owner_id AND a.session_id=s.id AND a.incarnation=s.owner_incarnation WHERE s.owner_id=$1 AND s.id=$2 AND s.owner_incarnation=$3 AND s.owner_client_device_id=$4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "ownership_revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "8cedc6c13bf976937c2e8bc9f0e92f929a3ae9168b670d179dcc5d5e888260db"
+}

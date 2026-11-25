@@ -30,8 +30,8 @@ impl PostgresCompanionRepository {
         owner: Uuid,
         origin: Uuid,
     ) -> Result<()> {
-        let consumed: bool = sqlx::query_scalar("SELECT o.document->>'queued_recovery_successor' IS NOT NULL OR EXISTS(SELECT 1 FROM companion_connected_domain_attempts a JOIN companion_connected_operations child ON child.owner_id=a.owner_id AND child.id=a.operation_id WHERE a.owner_id=o.owner_id AND a.origin_operation_id=o.id AND a.phase='start' AND a.first_fact IS NOT NULL AND child.kind='command' AND child.document#>>'{queued_playback_recovery,intent,origin_operation_id}'=o.id::text) FROM companion_connected_operations o WHERE o.owner_id=$1 AND o.id=$2 FOR UPDATE OF o")
-            .bind(owner).bind(origin).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
+        let consumed: bool = sqlx::query_scalar!("SELECT o.document->>'queued_recovery_successor' IS NOT NULL OR EXISTS(SELECT 1 FROM companion_connected_domain_attempts a JOIN companion_connected_operations child ON child.owner_id=a.owner_id AND child.id=a.operation_id WHERE a.owner_id=o.owner_id AND a.origin_operation_id=o.id AND a.phase='start' AND a.first_fact IS NOT NULL AND child.kind='command' AND child.document#>>'{queued_playback_recovery,intent,origin_operation_id}'=o.id::text) AS \"consumed!\" FROM companion_connected_operations o WHERE o.owner_id=$1 AND o.id=$2 FOR UPDATE OF o",
+            owner, origin).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
         if consumed {
             return Err(CompanionError::Conflict(
                 "queued_recovery_origin_consumed",
@@ -48,8 +48,8 @@ impl PostgresCompanionRepository {
         Self::queued_recovery_origin_available(tx, owner, origin).await?;
         // The first actual Begin/permit and this private origin tombstone commit
         // together. It survives successor pruning without rewriting old facts.
-        sqlx::query("UPDATE companion_connected_operations SET document=jsonb_set(document,'{queued_recovery_successor}',to_jsonb($3::uuid)) WHERE owner_id=$1 AND id=$2")
-            .bind(owner).bind(origin).bind(successor).execute(&mut **tx).await?;
+        sqlx::query!("UPDATE companion_connected_operations SET document=jsonb_set(document,'{queued_recovery_successor}',to_jsonb($3::uuid)) WHERE owner_id=$1 AND id=$2",
+            owner, origin, successor).execute(&mut **tx).await?;
         Ok(())
     }
     pub(in super::super) async fn retain_queued_recovery_consumption(
@@ -58,8 +58,8 @@ impl PostgresCompanionRepository {
     ) -> Result<()> {
         // Older issued successors may predate the private marker. Seal that
         // evidence before pruning any first fact that currently proves it.
-        sqlx::query("UPDATE companion_connected_operations origin SET document=jsonb_set(origin.document,'{queued_recovery_successor}',to_jsonb(issued.successor)) FROM (SELECT DISTINCT ON(a.owner_id,a.origin_operation_id) a.owner_id,a.origin_operation_id,a.operation_id AS successor FROM companion_connected_domain_attempts a JOIN companion_connected_operations child ON child.owner_id=a.owner_id AND child.id=a.operation_id WHERE a.owner_id=$1 AND a.origin_operation_id IS NOT NULL AND a.phase='start' AND a.first_fact IS NOT NULL AND child.kind='command' AND child.document#>>'{queued_playback_recovery,intent,origin_operation_id}'=a.origin_operation_id::text ORDER BY a.owner_id,a.origin_operation_id,a.operation_id) issued WHERE origin.owner_id=issued.owner_id AND origin.id=issued.origin_operation_id AND origin.kind IN ('command','queue_boundary') AND origin.document->>'queued_recovery_successor' IS NULL")
-            .bind(owner).execute(&mut **tx).await?;
+        sqlx::query!("UPDATE companion_connected_operations origin SET document=jsonb_set(origin.document,'{queued_recovery_successor}',to_jsonb(issued.successor)) FROM (SELECT DISTINCT ON(a.owner_id,a.origin_operation_id) a.owner_id,a.origin_operation_id,a.operation_id AS successor FROM companion_connected_domain_attempts a JOIN companion_connected_operations child ON child.owner_id=a.owner_id AND child.id=a.operation_id WHERE a.owner_id=$1 AND a.origin_operation_id IS NOT NULL AND a.phase='start' AND a.first_fact IS NOT NULL AND child.kind='command' AND child.document#>>'{queued_playback_recovery,intent,origin_operation_id}'=a.origin_operation_id::text ORDER BY a.owner_id,a.origin_operation_id,a.operation_id) issued WHERE origin.owner_id=issued.owner_id AND origin.id=issued.origin_operation_id AND origin.kind IN ('command','queue_boundary') AND origin.document->>'queued_recovery_successor' IS NULL",
+            owner).execute(&mut **tx).await?;
         Ok(())
     }
     async fn queued_recovery_preflight(
@@ -113,8 +113,8 @@ impl PostgresCompanionRepository {
             return Err(CompanionError::NotFound);
         }
         let request = &intent.command;
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2)")
-            .bind(actor.owner_id).bind(request.operation_id).fetch_one(&mut *tx).await?;
+        let exists: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2) AS \"exists!\"",
+            actor.owner_id, request.operation_id).fetch_one(&mut *tx).await?;
         if exists {
             let mut stored = Self::load_command(
                 &mut tx,
@@ -176,20 +176,17 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::NotFound);
         }
-        let row = sqlx::query("SELECT kind,document,receiver_session_id,incarnation,endpoint_identity_version,origin_server_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 FOR UPDATE")
-            .bind(actor.owner_id).bind(intent.origin_operation_id).fetch_optional(&mut *tx).await?.ok_or(CompanionError::NotFound)?;
-        if row.try_get::<Option<i16>, _>("endpoint_identity_version")?
-            != Some(1)
-            || row.try_get::<Option<Uuid>, _>("origin_server_id")?
-                != Some(corpus.server_id())
-            || row.try_get::<Option<Uuid>, _>("receiver_device_session_id")?
+        let row = sqlx::query!("SELECT kind,document,receiver_session_id,incarnation,endpoint_identity_version,origin_server_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 FOR UPDATE",
+            actor.owner_id, intent.origin_operation_id).fetch_optional(&mut *tx).await?.ok_or(CompanionError::NotFound)?;
+        if row.endpoint_identity_version != Some(1)
+            || row.origin_server_id != Some(corpus.server_id())
+            || row.receiver_device_session_id
                 != Some(receiver.device_session_id)
-            || row.try_get::<Option<Uuid>, _>("receiver_client_device_id")?
-                != Some(receiver.client_device_id)
+            || row.receiver_client_device_id != Some(receiver.client_device_id)
         {
             return Err(CompanionError::NotFound);
         }
-        let original_auth: Uuid = row.try_get("receiver_session_id")?;
+        let original_auth: Uuid = row.receiver_session_id;
         if original_auth != receiver.auth_session_id
             && self
                 .retired_operation_authority(
@@ -207,9 +204,9 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::NotFound);
         }
-        let origin_incarnation: Uuid = row.try_get("incarnation")?;
-        let kind: String = row.try_get("kind")?;
-        let document: Value = row.try_get("document")?;
+        let origin_incarnation: Uuid = row.incarnation;
+        let kind: String = row.kind;
+        let document: Value = row.document;
         let (sequence, entry, source_channels, proof, cancellation) = match kind
             .as_str()
         {
@@ -392,10 +389,8 @@ impl PostgresCompanionRepository {
             .map_err(admission)?;
         let payload = serde_json::to_value(request)?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&payload)?));
-        sqlx::query("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11,1,$12,$13,$14,$15,$16)")
-            .bind(actor.owner_id).bind(request.operation_id).bind(actor.auth_session_id).bind(receiver.auth_session_id).bind(receiver.incarnation).bind(grant.grant_id)
-            .bind(payload).bind(&digest).bind(serde_json::to_value(&operation)?).bind(request.expires_at).bind(now+Duration::days(RETENTION_DAYS))
-            .bind(corpus.server_id()).bind(controller.device).bind(controller.client).bind(receiver_authority.device).bind(receiver_authority.client).execute(&mut *tx).await?;
+        sqlx::query!("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11,1,$12,$13,$14,$15,$16)",
+            actor.owner_id, request.operation_id, actor.auth_session_id, receiver.auth_session_id, receiver.incarnation, grant.grant_id, payload, &digest, serde_json::to_value(&operation)?, request.expires_at, now+Duration::days(RETENTION_DAYS), corpus.server_id(), controller.device, controller.client, receiver_authority.device, receiver_authority.client).execute(&mut *tx).await?;
         Self::capture_connected_phase_with_origin(
             &mut tx,
             actor.owner_id,

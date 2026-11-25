@@ -158,8 +158,8 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::NotFound);
         }
-        let server: Option<Uuid> = sqlx::query_scalar("SELECT origin_server_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
-            .bind(actor.owner_id).bind(origin).fetch_one(&mut **tx).await?;
+        let server: Option<Uuid> = sqlx::query_scalar!("SELECT origin_server_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2",
+            actor.owner_id, origin).fetch_one(&mut **tx).await?;
         if server != Some(corpus.server_id()) {
             return Err(CompanionError::NotFound);
         }
@@ -248,8 +248,8 @@ impl PostgresCompanionRepository {
         }
         stored.operation.recovery_successor = Some(successor);
         // Private tombstone only; immutable public receipts/requests do not change.
-        sqlx::query("UPDATE companion_connected_operations SET document=$3 WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND kind='transfer'")
-            .bind(owner).bind(vec![parent, child]).bind(serde_json::to_value(&stored.operation)?).execute(&mut **tx).await?;
+        sqlx::query!("UPDATE companion_connected_operations SET document=$3 WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND kind='transfer'",
+            owner, &[parent, child][..], serde_json::to_value(&stored.operation)?).execute(&mut **tx).await?;
         Ok(())
     }
 
@@ -272,10 +272,10 @@ impl PostgresCompanionRepository {
             stored.accepted.destination.incarnation,
         )
         .await?;
-        let mode: Option<Value> = sqlx::query_scalar(
+        let mode: Option<Value> = sqlx::query_scalar!(
             "SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE",
+            corpus.account_id()
         )
-        .bind(corpus.account_id())
         .fetch_optional(&mut **tx)
         .await?;
         let mut ids =

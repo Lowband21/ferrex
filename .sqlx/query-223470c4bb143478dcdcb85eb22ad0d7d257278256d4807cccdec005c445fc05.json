@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE watch_viewings SET device_id=$3,delivery_id=$4,server_generation=$5,delivery_revision=revision+1,revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "223470c4bb143478dcdcb85eb22ad0d7d257278256d4807cccdec005c445fc05"
+}

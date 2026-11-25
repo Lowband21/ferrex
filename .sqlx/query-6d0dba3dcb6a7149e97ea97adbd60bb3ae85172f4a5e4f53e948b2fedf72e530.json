@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO companion_native_closures(owner_id,incarnation,control_epoch,local_generation,request,authority) VALUES($1,$2,$3,$4,$5,$6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6d0dba3dcb6a7149e97ea97adbd60bb3ae85172f4a5e4f53e948b2fedf72e530"
+}

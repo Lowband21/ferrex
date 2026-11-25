@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE movie_reference_batches b SET version=p.version,batch_hash=p.content_hash FROM archive_publications p WHERE p.library_id=$1 AND p.kind='movie' AND p.archive_key=b.batch_id::text AND b.library_id=p.library_id AND p.published_revision=p.source_revision AND p.format_revision=$2 AND p.payload IS NOT NULL AND (b.version IS DISTINCT FROM p.version OR b.batch_hash IS DISTINCT FROM p.content_hash)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9aae09582e8aa9a611594ecc0936399c6851b8ab711e73d58749281a07e30692"
+}

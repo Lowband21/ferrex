@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM artwork_uploads WHERE iid=$1 AND owner_id=$2 AND (($3='channel' AND channel_id=$4) OR ($3='collection' AND collection_id=$4))) AS \"attached!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "attached!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5a357d396286cbe493454d2d518d1b191c7b88926236cd25b100f2fa2015df7c"
+}

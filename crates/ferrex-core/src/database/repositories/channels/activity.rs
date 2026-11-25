@@ -56,8 +56,9 @@ pub(super) async fn finite_skip(
     if item.occurrence_id != ticket.occurrence_id {
         return Err(conflict("channel_ticket_mismatch"));
     }
-    let viewer:Option<(Uuid,String)>=sqlx::query_as("SELECT viewing_id,canonical_media_key FROM watch_viewings WHERE owner_id=$1 AND channel_id=$2 AND finite_session_id=$3 AND finite_lineup_id=$4 AND finite_occurrence_id=$5")
-        .bind(owner).bind(stored.definition.id).bind(stored.session.id).bind(stored.session.lineup.id).bind(item.occurrence_id).fetch_optional(&mut **tx).await?;
+    let viewer:Option<(Uuid,String)>=sqlx::query!("SELECT viewing_id,canonical_media_key FROM watch_viewings WHERE owner_id=$1 AND channel_id=$2 AND finite_session_id=$3 AND finite_lineup_id=$4 AND finite_occurrence_id=$5",
+        owner, stored.definition.id, stored.session.id, stored.session.lineup.id, item.occurrence_id).fetch_optional(&mut **tx).await?
+        .map(|r| (r.viewing_id, r.canonical_media_key));
     let (viewing, canonical) =
         viewer.map_or((None, None), |(id, key)| (Some(id), Some(key)));
     Ok(SkipScope {
@@ -80,8 +81,8 @@ pub(super) async fn append_skip_on(
     command: Uuid,
     scope: &SkipScope,
 ) -> Result<()> {
-    sqlx::query("INSERT INTO channel_activity_facts(owner_id,channel_id,event_id,kind,channel_kind,session_id,lineup_id,occurrence_id,viewing_id,turn_id,source_id,canonical_media_key,media_id,channel_command_id) VALUES($1,$2,$3,'skipped',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING")
-        .bind(owner).bind(scope.channel).bind(Uuid::now_v7()).bind(scope.kind).bind(scope.session).bind(scope.lineup).bind(scope.occurrence).bind(scope.viewing).bind(scope.turn).bind(scope.source).bind(&scope.canonical).bind(serde_json::to_value(scope.media)?).bind(command).execute(&mut **tx).await?;
+    sqlx::query!("INSERT INTO channel_activity_facts(owner_id,channel_id,event_id,kind,channel_kind,session_id,lineup_id,occurrence_id,viewing_id,turn_id,source_id,canonical_media_key,media_id,channel_command_id) VALUES($1,$2,$3,'skipped',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING",
+        owner, scope.channel, Uuid::now_v7(), scope.kind, scope.session, scope.lineup, scope.occurrence, scope.viewing, scope.turn, scope.source, scope.canonical.as_deref(), serde_json::to_value(scope.media)?, command).execute(&mut **tx).await?;
     Ok(())
 }
 #[derive(Serialize, Deserialize)]
@@ -120,11 +121,11 @@ impl PostgresChannelRepository {
         let limit = query.limit.unwrap_or(20) as usize;
         let mut tx = self.source_transaction().await?;
         let corpus = corpus_on(&mut tx, owner).await?;
-        let owned: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM channels WHERE owner_id=$1 AND id=$2)",
+        let owned: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT 1 FROM channels WHERE owner_id=$1 AND id=$2) AS "owned!""#,
+            owner,
+            channel,
         )
-        .bind(owner)
-        .bind(channel)
         .fetch_one(&mut *tx)
         .await?;
         if !owned {
@@ -150,11 +151,11 @@ impl PostgresChannelRepository {
             }
             (cursor.upper, cursor.before)
         } else {
-            let upper:i64=sqlx::query_scalar("SELECT COALESCE(max(event_order),0) FROM channel_activity_facts WHERE owner_id=$1 AND channel_id=$2").bind(owner).bind(channel).fetch_one(&mut *tx).await?;
+            let upper:i64=sqlx::query_scalar!(r#"SELECT COALESCE(max(event_order),0) AS "upper!" FROM channel_activity_facts WHERE owner_id=$1 AND channel_id=$2"#, owner, channel).fetch_one(&mut *tx).await?;
             (upper, upper.saturating_add(1))
         };
-        let mut facts:Vec<Fact>=sqlx::query_as("SELECT event_id,event_order,(extract(epoch FROM recorded_at)*1000)::bigint AS recorded_at_ms,kind,occurrence_id,viewing_id,turn_id,source_id,media_id,canonical_media_key FROM channel_activity_facts WHERE owner_id=$1 AND channel_id=$2 AND event_order<=$3 AND event_order<$4 ORDER BY event_order DESC LIMIT $5")
-            .bind(owner).bind(channel).bind(upper).bind(before).bind(limit as i64+1).fetch_all(&mut *tx).await?;
+        let mut facts:Vec<Fact>=sqlx::query_as!(Fact, r#"SELECT event_id,event_order,(extract(epoch FROM recorded_at)*1000)::bigint AS "recorded_at_ms!",kind,occurrence_id,viewing_id,turn_id,source_id,media_id,canonical_media_key FROM channel_activity_facts WHERE owner_id=$1 AND channel_id=$2 AND event_order<=$3 AND event_order<$4 ORDER BY event_order DESC LIMIT $5"#,
+            owner, channel, upper, before, limit as i64+1).fetch_all(&mut *tx).await?;
         let has_more = facts.len() > limit;
         facts.truncate(limit);
         let next_cursor = if has_more {

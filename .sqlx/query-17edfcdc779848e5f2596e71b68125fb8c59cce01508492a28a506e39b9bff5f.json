@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT w.position::real AS \"position!\",w.duration::real AS \"duration!\",w.is_completed AS \"completed!\" FROM episode_references e JOIN user_episode_state w ON w.user_id=$1 AND w.tmdb_series_id=e.tmdb_series_id AND w.season_number=e.season_number AND w.episode_number=e.episode_number WHERE e.id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "position!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 1,
+        "name": "duration!",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 2,
+        "name": "completed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "17edfcdc779848e5f2596e71b68125fb8c59cce01508492a28a506e39b9bff5f"
+}

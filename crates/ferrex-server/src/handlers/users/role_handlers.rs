@@ -50,9 +50,10 @@ pub async fn list_roles_handler(
     // For each role, get its permissions
     let mut roles_with_perms = Vec::with_capacity(roles.len());
     for role in roles {
-        let permissions = sqlx::query_scalar::<_, String>(
-            "SELECT p.name FROM permissions p JOIN role_permissions rp ON rp.permission_id = p.id WHERE rp.role_id = $1 ORDER BY p.name"
-        ).bind(role.id).fetch_all(state.postgres().pool()).await?;
+        let permissions: Vec<String> = sqlx::query_scalar!(
+            "SELECT p.name FROM permissions p JOIN role_permissions rp ON rp.permission_id = p.id WHERE rp.role_id = $1 ORDER BY p.name",
+            role.id
+        ).fetch_all(state.postgres().pool()).await?;
 
         roles_with_perms.push(RoleWithPermissions { role, permissions });
     }

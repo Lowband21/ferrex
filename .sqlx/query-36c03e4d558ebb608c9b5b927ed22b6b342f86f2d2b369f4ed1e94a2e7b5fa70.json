@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2) AND NOT EXISTS(SELECT 1 FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2) AS \"allowed!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "allowed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "36c03e4d558ebb608c9b5b927ed22b6b342f86f2d2b369f4ed1e94a2e7b5fa70"
+}

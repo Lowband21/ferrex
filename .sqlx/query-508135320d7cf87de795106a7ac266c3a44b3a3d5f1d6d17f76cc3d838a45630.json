@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM companion_connected_operations o WHERE o.owner_id=$1 AND o.kind<>'transfer' AND o.retained_until<clock_timestamp() AND o.execution NOT IN ('pending','authorized','unknown') AND NOT companion_connected_operation_in_queue(o.owner_id,o.id) AND NOT EXISTS(SELECT 1 FROM companion_connected_domain_attempts a WHERE a.owner_id=o.owner_id AND (a.operation_id=o.id OR a.origin_operation_id=o.id)) AND NOT (o.kind='queue_boundary' AND EXISTS(SELECT 1 FROM watch_viewings w WHERE w.owner_id=o.owner_id AND NOT w.playback_closed AND w.delivery_id::text=COALESCE(o.request#>>'{snapshot,context,binding,delivery_id}',o.request#>>'{snapshot,context,ticket,directive_id}',o.request#>>'{snapshot,context,ticket,ticket,directive_id}')))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "508135320d7cf87de795106a7ac266c3a44b3a3d5f1d6d17f76cc3d838a45630"
+}

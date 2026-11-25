@@ -121,8 +121,8 @@ impl PostgresCompanionRepository {
                 },
             }
         } else {
-            let closure: Option<Value> = sqlx::query_scalar("SELECT request FROM companion_executor_closures WHERE owner_id=$1 AND previous_incarnation=$2")
-                .bind(actor.owner_id).bind(stored.accepted.destination.incarnation).fetch_optional(&mut *tx).await?;
+            let closure: Option<Value> = sqlx::query_scalar!("SELECT request FROM companion_executor_closures WHERE owner_id=$1 AND previous_incarnation=$2",
+                actor.owner_id, stored.accepted.destination.incarnation).fetch_optional(&mut *tx).await?;
             let closure: ClosePreviousExecutor = closure
                 .map(serde_json::from_value)
                 .transpose()?
@@ -385,8 +385,8 @@ impl PostgresCompanionRepository {
         // Capture a linked successor before retiring the destination claim. The
         // source gets exactly one newly allocated execution, under restored owner.
         stored.operation.recovery_successor = Some(successor);
-        sqlx::query("UPDATE companion_receivers SET control_epoch=control_epoch+1 WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(stored.accepted.destination.incarnation).execute(&mut *tx).await?;
+        sqlx::query!("UPDATE companion_receivers SET control_epoch=control_epoch+1 WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, stored.accepted.destination.incarnation).execute(&mut *tx).await?;
         Self::write_connected_snapshot_on(
             &mut tx,
             actor.owner_id,
@@ -397,11 +397,8 @@ impl PostgresCompanionRepository {
         // Retire the original pair first, then reserve the actual current source
         // incarnation for the linked successor under the shared unique index.
         Self::save_transfer(&mut tx, actor.owner_id, &stored).await?;
-        sqlx::query("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id,kind) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'authorized',$10,$11,1,$12,$13,$14,$13,$14,'transfer_compensation')")
-            .bind(actor.owner_id).bind(successor).bind(stored.accepted.controller).bind(actor.auth_session_id).bind(source.incarnation)
-            .bind(stored.accepted.request.source.grant_id).bind(serde_json::to_value(&request)?).bind(&stored.digest)
-            .bind(serde_json::to_value(&stored.operation)?).bind(permit.expires_at).bind(now+Duration::days(commands::RETENTION_DAYS))
-            .bind(corpus.server_id()).bind(source.device_session_id).bind(source.client_device_id).execute(&mut *tx).await?;
+        sqlx::query!("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id,kind) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'authorized',$10,$11,1,$12,$13,$14,$13,$14,'transfer_compensation')",
+            actor.owner_id, successor, stored.accepted.controller, actor.auth_session_id, source.incarnation, stored.accepted.request.source.grant_id, serde_json::to_value(&request)?, &stored.digest, serde_json::to_value(&stored.operation)?, permit.expires_at, now+Duration::days(commands::RETENTION_DAYS), corpus.server_id(), source.device_session_id, source.client_device_id).execute(&mut *tx).await?;
         let receipt = stored.operation.receipt;
         Self::finish(tx, actor).await?;
         Ok(TransferSourceReturnReply::Prepare { receipt, permit })

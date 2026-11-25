@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id FROM season_references r JOIN series s ON s.id = r.series_id WHERE EXISTS (SELECT 1 FROM account_content_policies p JOIN users u ON u.id = p.account_id CROSS JOIN content_access_server s WHERE p.account_id = $1 AND p.revision = $2 AND u.is_active AND s.server_id = $3 AND s.corpus_revision = $4) AND r.id = ANY($5) AND r.library_id = ANY($6) AND s.library_id = r.library_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Int8",
+        "UuidArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "00531a34736f9e5cb2db195088a415198f23626f25d2036405bb98012824488e"
+}

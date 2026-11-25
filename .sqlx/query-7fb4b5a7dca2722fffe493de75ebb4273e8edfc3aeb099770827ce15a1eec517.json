@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "BEGIN ISOLATION LEVEL READ COMMITTED",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "7fb4b5a7dca2722fffe493de75ebb4273e8edfc3aeb099770827ce15a1eec517"
+}

@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT controller_session_id,receiver_session_id,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "controller_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "receiver_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "endpoint_identity_version",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 3,
+        "name": "origin_server_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "controller_device_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "controller_client_device_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "receiver_device_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "receiver_client_device_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "2f4122a6c5c5011724f23fa17315b3ee01510696d26ea96e89661713e06991b9"
+}

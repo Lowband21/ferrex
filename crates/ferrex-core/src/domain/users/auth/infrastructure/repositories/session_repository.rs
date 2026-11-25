@@ -25,6 +25,15 @@ impl fmt::Debug for PostgresAuthSessionRepository {
     }
 }
 
+/// The sessions one revocation statement targets.
+#[derive(Clone, Copy)]
+enum RevokeTarget<'a> {
+    TokenHash(&'a str),
+    User(Uuid),
+    Device(Uuid),
+    Session(Uuid),
+}
+
 impl PostgresAuthSessionRepository {
     pub(crate) fn with_connection(pool: AuthConnection) -> Self {
         Self {
@@ -49,35 +58,49 @@ impl PostgresAuthSessionRepository {
     }
     async fn revoke(
         &self,
-        predicate: &str,
-        uuid: Option<Uuid>,
-        hash: Option<&str>,
+        target: RevokeTarget<'_>,
         reason: RevocationReason,
     ) -> Result<()> {
         // SessionReplaced is also the ordinary refresh implementation detail;
         // Rotation and replacement do not invalidate an authenticated live link.
         let mut connection = self.pool.acquire().await?;
-        let sql = format!(
-            "WITH revoked AS (UPDATE auth_sessions SET revoked=TRUE, revoked_at=NOW(), revoked_reason=COALESCE(revoked_reason,$2) WHERE {predicate} AND revoked=FALSE RETURNING user_id, device_session_id) SELECT DISTINCT r.user_id, d.metadata->>'device_id' AS client FROM revoked r JOIN auth_device_sessions d ON d.id=r.device_session_id AND d.user_id=r.user_id"
-        );
-        let query = sqlx::query(&sql);
-        let query = if let Some(uuid) = uuid {
-            query.bind(uuid)
-        } else {
-            query.bind(hash.unwrap())
+        // One statement per target predicate ($1 target, $2 reason); every
+        // variant revokes and reports exactly as the shared shape below.
+        macro_rules! revoke_where {
+            ($predicate:tt, $target:expr) => {
+                sqlx::query!(
+                    "WITH revoked AS (UPDATE auth_sessions SET revoked=TRUE, revoked_at=NOW(), revoked_reason=COALESCE(revoked_reason,$2) WHERE "
+                        + $predicate
+                        + r#" AND revoked=FALSE RETURNING user_id, device_session_id) SELECT DISTINCT r.user_id AS "user_id?", d.metadata->>'device_id' AS "client?" FROM revoked r JOIN auth_device_sessions d ON d.id=r.device_session_id AND d.user_id=r.user_id"#,
+                    $target,
+                    reason.as_str()
+                )
+                .fetch_all(&mut *connection)
+                .await?
+                .into_iter()
+                .map(|row| (row.user_id, row.client))
+                .collect::<Vec<_>>()
+            };
+        }
+        let rows: Vec<(Option<Uuid>, Option<String>)> = match target {
+            RevokeTarget::TokenHash(hash) => {
+                revoke_where!("session_token_hash=$1", hash)
+            }
+            RevokeTarget::User(user_id) => revoke_where!("user_id=$1", user_id),
+            RevokeTarget::Device(device_session_id) => revoke_where!(
+                "device_session_id=$1 AND ($2 <> 'replaced_by_new_token' OR scope='full')",
+                device_session_id
+            ),
+            RevokeTarget::Session(session_id) => {
+                revoke_where!("id=$1", session_id)
+            }
         };
-        let rows = query
-            .bind(reason.as_str())
-            .fetch_all(&mut *connection)
-            .await?;
         if !matches!(
             reason,
             RevocationReason::Rotation | RevocationReason::SessionReplaced
         ) {
-            use sqlx::Row;
-            let notices=rows.into_iter().filter_map(|row| {
-                let client: Option<String>=row.try_get("client").ok()?;
-                Some(crate::domain::users::auth::domain::services::AuthDeviceRevocation { account: row.try_get("user_id").ok()?, client: Uuid::parse_str(client.as_deref()?).ok()? })
+            let notices=rows.into_iter().filter_map(|(user_id, client)| {
+                Some(crate::domain::users::auth::domain::services::AuthDeviceRevocation { account: user_id?, client: Uuid::parse_str(client.as_deref()?).ok()? })
             }).collect();
             connection.committed_notices(notices, &self.revocations);
         }
@@ -130,17 +153,17 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         user_id: Uuid,
         device_session_id: Uuid,
     ) -> Result<()> {
-        let updated = sqlx::query(
+        let updated = sqlx::query!(
             r#"
             UPDATE auth_sessions
             SET metadata = jsonb_set(metadata, '{ferrex_pin_login_v1}', 'true'::jsonb)
             WHERE id = $1 AND user_id = $2 AND device_session_id = $3
               AND scope = 'playback' AND revoked = FALSE AND revoked_at IS NULL
             "#,
+            session_id,
+            user_id,
+            device_session_id,
         )
-        .bind(session_id)
-        .bind(user_id)
-        .bind(device_session_id)
         .execute(&mut *self.pool.acquire().await?)
         .await?;
         if updated.rows_affected() != 1 {
@@ -237,7 +260,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         token_hash: &str,
         reason: RevocationReason,
     ) -> Result<()> {
-        self.revoke("session_token_hash=$1", None, Some(token_hash), reason)
+        self.revoke(RevokeTarget::TokenHash(token_hash), reason)
             .await
     }
 
@@ -364,7 +387,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         user_id: Uuid,
         reason: RevocationReason,
     ) -> Result<()> {
-        self.revoke("user_id=$1", Some(user_id), None, reason).await
+        self.revoke(RevokeTarget::User(user_id), reason).await
     }
 
     async fn revoke_by_device(
@@ -372,7 +395,8 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         device_session_id: Uuid,
         reason: RevocationReason,
     ) -> Result<()> {
-        self.revoke("device_session_id=$1 AND ($2 <> 'replaced_by_new_token' OR scope='full')", Some(device_session_id), None, reason).await
+        self.revoke(RevokeTarget::Device(device_session_id), reason)
+            .await
     }
 
     async fn revoke_by_id(
@@ -380,6 +404,6 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         session_id: Uuid,
         reason: RevocationReason,
     ) -> Result<()> {
-        self.revoke("id=$1", Some(session_id), None, reason).await
+        self.revoke(RevokeTarget::Session(session_id), reason).await
     }
 }

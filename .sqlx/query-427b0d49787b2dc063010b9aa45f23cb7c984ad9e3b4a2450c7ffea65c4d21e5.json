@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO channel_independent_selections(owner_id,channel_id,canonical_series_key,revision,selection,definition_revision) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(owner_id,channel_id,canonical_series_key) DO UPDATE SET revision=EXCLUDED.revision,selection=EXCLUDED.selection,definition_revision=EXCLUDED.definition_revision,updated_at=now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "427b0d49787b2dc063010b9aa45f23cb7c984ad9e3b4a2450c7ffea65c4d21e5"
+}

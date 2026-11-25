@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_receivers SET sequence=$3,expires_at=$4 WHERE owner_id=$1 AND incarnation=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2b5d263102c3bd32923d7c28233fade47685e8da7f27ec4a51a1ef7072549278"
+}

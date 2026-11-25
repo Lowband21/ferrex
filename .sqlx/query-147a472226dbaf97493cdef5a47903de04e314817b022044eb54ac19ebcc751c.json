@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO companion_session_timelines(owner_id,session_id,incarnation,clock_id,revision,timeline) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(owner_id,session_id) DO UPDATE SET incarnation=EXCLUDED.incarnation,clock_id=EXCLUDED.clock_id,revision=EXCLUDED.revision,timeline=EXCLUDED.timeline,updated_at=clock_timestamp()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "147a472226dbaf97493cdef5a47903de04e314817b022044eb54ac19ebcc751c"
+}

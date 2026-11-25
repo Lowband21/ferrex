@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE auth_device_sessions SET device_name=$3, updated_at=NOW() WHERE user_id=$1 AND id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6fea229eaed8b892dec2a8d28cbd104bc9ca300b03b595bed3150e4982b728d0"
+}

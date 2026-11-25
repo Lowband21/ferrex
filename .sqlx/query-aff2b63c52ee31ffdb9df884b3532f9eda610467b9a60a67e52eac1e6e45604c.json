@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH authority AS MATERIALIZED (SELECT EXISTS (SELECT 1 FROM account_content_policies p JOIN users u ON u.id = p.account_id CROSS JOIN content_access_server s WHERE p.account_id = $1 AND p.revision = $2 AND u.is_active AND s.server_id = $3 AND s.corpus_revision = $4) AS is_current), artwork AS MATERIALIZED (SELECT a.jpeg FROM artwork_uploads a, authority WHERE authority.is_current AND a.token = $5 AND artwork_account_can_read_asset($1, a.iid) LIMIT 1) SELECT (SELECT jpeg FROM artwork) AS jpeg, CASE WHEN authority.is_current AND NOT EXISTS (SELECT 1 FROM artwork) THEN content_account_can_read_catalog_blob($1, $5) ELSE false END AS \"catalog!\" FROM authority",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "jpeg",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 1,
+        "name": "catalog!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "aff2b63c52ee31ffdb9df884b3532f9eda610467b9a60a67e52eac1e6e45604c"
+}

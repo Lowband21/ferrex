@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM companion_separate_starts s JOIN companion_connected_domain_attempts a ON a.owner_id=s.owner_id AND a.operation_id=s.operation_id WHERE s.owner_id=$1 AND s.previous_incarnation=$2 AND s.request#>>'{command,expected,fence,incarnation}'=$3 AND (a.first_fact#>>'{binding,delivery_id}'=$4 OR a.first_fact#>>'{issued,delivery_id}'=$4)) AS \"separate!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "separate!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b4ab8f8dc296019d8b6532bd8525dc40fb4ca2443a0b0912adb78b1987608e07"
+}

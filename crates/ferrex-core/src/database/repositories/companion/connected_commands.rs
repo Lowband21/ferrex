@@ -312,10 +312,10 @@ impl PostgresCompanionRepository {
     ) -> Result<Tx<'_>> {
         let mut tx = self.pool.begin().await?;
         // Identical to source_command_transaction, before the first query.
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *tx)
             .await?;
-        sqlx::query("SET LOCAL statement_timeout = '5s'")
+        sqlx::query!("SET LOCAL statement_timeout = '5s'")
             .execute(&mut *tx)
             .await?;
         Self::begin_on(tx, actor).await
@@ -332,8 +332,8 @@ impl PostgresCompanionRepository {
         if snapshot.fence.incarnation != incarnation {
             return Err(CompanionError::Invalid("receiver_identity_mismatch"));
         }
-        let previous: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
-            .bind(owner).bind(incarnation).fetch_optional(&mut **tx).await?;
+        let previous: Option<Value> = sqlx::query_scalar!("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2",
+            owner, incarnation).fetch_optional(&mut **tx).await?;
         let mut canonical = snapshot.clone();
         if let Some(previous) = previous {
             let previous: ReceiverSnapshot = serde_json::from_value(previous)?;
@@ -356,8 +356,8 @@ impl PostgresCompanionRepository {
         } else if snapshot.native_observation_revision.is_some() {
             canonical.sequence = 1;
         }
-        sqlx::query("INSERT INTO companion_connected_states(owner_id,incarnation,sequence,snapshot) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,incarnation) DO UPDATE SET sequence=EXCLUDED.sequence,snapshot=EXCLUDED.snapshot,updated_at=clock_timestamp()")
-            .bind(owner).bind(incarnation).bind(canonical.sequence as i64).bind(serde_json::to_value(&canonical)?).execute(&mut **tx).await?;
+        sqlx::query!("INSERT INTO companion_connected_states(owner_id,incarnation,sequence,snapshot) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,incarnation) DO UPDATE SET sequence=EXCLUDED.sequence,snapshot=EXCLUDED.snapshot,updated_at=clock_timestamp()",
+            owner, incarnation, canonical.sequence as i64, serde_json::to_value(&canonical)?).execute(&mut **tx).await?;
         Ok(())
     }
 
@@ -366,11 +366,11 @@ impl PostgresCompanionRepository {
         owner: Uuid,
         incarnation: Uuid,
     ) -> Result<ReceiverSnapshot> {
-        let value: Value = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
-            .bind(owner).bind(incarnation).fetch_optional(&mut **tx).await?.ok_or(CompanionError::Conflict("receiver_state_unavailable"))?;
+        let value: Value = sqlx::query_scalar!("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2",
+            owner, incarnation).fetch_optional(&mut **tx).await?.ok_or(CompanionError::Conflict("receiver_state_unavailable"))?;
         let snapshot: ReceiverSnapshot = serde_json::from_value(value)?;
-        let epoch: i64 = sqlx::query_scalar("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
-            .bind(owner).bind(incarnation).fetch_one(&mut **tx).await?;
+        let epoch: i64 = sqlx::query_scalar!("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2",
+            owner, incarnation).fetch_one(&mut **tx).await?;
         if snapshot.fence.control_epoch != epoch as u64 {
             return Err(CompanionError::Conflict("context_changed"));
         }
@@ -395,10 +395,10 @@ impl PostgresCompanionRepository {
         };
         // Establish mode before corpus/source/watch locks, even for an ordinary
         // context. A target-owned active channel cannot be controlled as ordinary.
-        let mode: Option<Value> = sqlx::query_scalar(
+        let mode: Option<Value> = sqlx::query_scalar!(
             "SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE",
+            actor.owner_id
         )
-        .bind(actor.owner_id)
         .fetch_optional(&mut **tx)
         .await?;
         if let Some(mode) = mode {
@@ -445,15 +445,15 @@ impl PostgresCompanionRepository {
         owner: Uuid,
         id: Uuid,
     ) -> Result<StoredCommand> {
-        let row = sqlx::query("SELECT controller_session_id,receiver_session_id,incarnation,digest,delivered,document FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 AND kind='command'")
-            .bind(owner).bind(id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
+        let row = sqlx::query!("SELECT controller_session_id,receiver_session_id,incarnation,digest,delivered,document FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 AND kind='command'",
+            owner, id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
         Ok(StoredCommand {
-            controller: row.try_get("controller_session_id")?,
-            receiver: row.try_get("receiver_session_id")?,
-            incarnation: row.try_get("incarnation")?,
-            digest: row.try_get("digest")?,
-            delivered: row.try_get("delivered")?,
-            operation: serde_json::from_value(row.try_get("document")?)?,
+            controller: row.controller_session_id,
+            receiver: row.receiver_session_id,
+            incarnation: row.incarnation,
+            digest: row.digest,
+            delivered: row.delivered,
+            operation: serde_json::from_value(row.document)?,
         })
     }
     async fn save_command(
@@ -462,12 +462,12 @@ impl PostgresCompanionRepository {
         stored: &StoredCommand,
     ) -> Result<()> {
         let id = stored.operation.receipt().operation_id;
-        sqlx::query("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN companion_execution_authority_retired(o) THEN 'superseded' ELSE $4 END,delivered=$5 WHERE owner_id=$1 AND id=$2")
-            .bind(owner).bind(id).bind(serde_json::to_value(&stored.operation)?).bind(execution_name(stored.operation.receipt().execution)).bind(stored.delivered).execute(&mut **tx).await?;
-        let sequence: i64 = sqlx::query_scalar("INSERT INTO companion_connected_sequences(owner_id,sequence) VALUES($1,1) ON CONFLICT(owner_id) DO UPDATE SET sequence=companion_connected_sequences.sequence+1 RETURNING sequence")
-            .bind(owner).fetch_one(&mut **tx).await?;
-        sqlx::query("INSERT INTO companion_connected_events(owner_id,sequence,incarnation,operation_id) VALUES($1,$2,$3,$4)")
-            .bind(owner).bind(sequence).bind(stored.incarnation).bind(id).execute(&mut **tx).await?;
+        sqlx::query!("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN companion_execution_authority_retired(o) THEN 'superseded' ELSE $4 END,delivered=$5 WHERE owner_id=$1 AND id=$2",
+            owner, id, serde_json::to_value(&stored.operation)?, execution_name(stored.operation.receipt().execution), stored.delivered).execute(&mut **tx).await?;
+        let sequence: i64 = sqlx::query_scalar!("INSERT INTO companion_connected_sequences(owner_id,sequence) VALUES($1,1) ON CONFLICT(owner_id) DO UPDATE SET sequence=companion_connected_sequences.sequence+1 RETURNING sequence",
+            owner).fetch_one(&mut **tx).await?;
+        sqlx::query!("INSERT INTO companion_connected_events(owner_id,sequence,incarnation,operation_id) VALUES($1,$2,$3,$4)",
+            owner, sequence, stored.incarnation, id).execute(&mut **tx).await?;
         Ok(())
     }
     async fn refresh_command(
@@ -593,12 +593,13 @@ impl PostgresCompanionRepository {
             .as_ref()
             .ok_or(CompanionError::Conflict("unsupported_context"))?
             .media_id();
-        let allowed: bool =
-            sqlx::query_scalar("SELECT content_account_can_read_media($1,$2)")
-                .bind(owner)
-                .bind(media.as_uuid())
-                .fetch_one(&mut **tx)
-                .await?;
+        let allowed: bool = sqlx::query_scalar!(
+            r#"SELECT content_account_can_read_media($1,$2) AS "allowed!""#,
+            owner,
+            media.as_uuid()
+        )
+        .fetch_one(&mut **tx)
+        .await?;
         if !allowed {
             return Err(CompanionError::NotFound);
         }
@@ -651,8 +652,8 @@ impl PostgresCompanionRepository {
         reliable_transfer_version: Option<u16>,
     ) -> Result<CommandReceipt> {
         // A historical immutable request reconciles before current expiry/CAS.
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2)")
-            .bind(actor.owner_id).bind(request.operation_id).fetch_one(&mut **tx).await?;
+        let exists: bool = sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2) AS "exists!""#,
+            actor.owner_id, request.operation_id).fetch_one(&mut **tx).await?;
         if exists {
             let mut stored =
                 Self::load_command(tx, actor.owner_id, request.operation_id)
@@ -751,8 +752,8 @@ impl PostgresCompanionRepository {
                 .await?;
         // Account-wide active work is bounded by MAX_ACTIVE. Reconcile retired
         // incarnations too, so never-executable pending rows cannot pin quota.
-        let pending: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM companion_active_execution_claims WHERE owner_id=$1 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id")
-            .bind(actor.owner_id).fetch_all(&mut **tx).await?;
+        let pending: Vec<Uuid> = sqlx::query_scalar!(r#"SELECT id AS "id!" FROM companion_active_execution_claims WHERE owner_id=$1 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id"#,
+            actor.owner_id).fetch_all(&mut **tx).await?;
         for id in pending {
             let mut old = Self::load_command(tx, actor.owner_id, id).await?;
             self.refresh_command(tx, actor, &mut old).await?;
@@ -965,10 +966,10 @@ impl PostgresCompanionRepository {
         }
         let payload = serde_json::to_value(&request)?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&payload)?));
-        sqlx::query("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$17,$10,$11,1,$12,$13,$14,$15,$16)")
-            .bind(actor.owner_id).bind(request.operation_id).bind(actor.auth_session_id).bind(receiver.auth_session_id).bind(receiver.incarnation).bind(grant.grant_id)
-            .bind(payload).bind(&digest).bind(serde_json::to_value(&operation)?).bind(request.expires_at).bind(now+Duration::days(RETENTION_DAYS))
-            .bind(corpus.server_id()).bind(controller_identity.device).bind(controller_identity.client).bind(receiver_identity.device).bind(receiver_identity.client).bind(execution_name(operation.receipt().execution)).execute(&mut **tx).await?;
+        sqlx::query!("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$17,$10,$11,1,$12,$13,$14,$15,$16)",
+            actor.owner_id, request.operation_id, actor.auth_session_id, receiver.auth_session_id, receiver.incarnation, grant.grant_id,
+            payload, &digest, serde_json::to_value(&operation)?, request.expires_at, now+Duration::days(RETENTION_DAYS),
+            corpus.server_id(), controller_identity.device, controller_identity.client, receiver_identity.device, receiver_identity.client, execution_name(operation.receipt().execution)).execute(&mut **tx).await?;
         let stored = StoredCommand {
             controller: actor.auth_session_id,
             receiver: receiver.auth_session_id,
@@ -1006,21 +1007,21 @@ impl PostgresCompanionRepository {
             .map_err(|_| CompanionError::Invalid("invalid_event_cursor"))?;
         let mut tx = self.connected_command_tx(actor).await?;
         Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
-        let ids: Vec<Uuid>=sqlx::query_scalar("SELECT id FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id")
-            .bind(actor.owner_id).bind(incarnation).fetch_all(&mut *tx).await?;
+        let ids: Vec<Uuid>=sqlx::query_scalar!(r#"SELECT id AS "id!" FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id"#,
+            actor.owner_id, incarnation).fetch_all(&mut *tx).await?;
         for id in ids {
             let mut command =
                 Self::load_command(&mut tx, actor.owner_id, id).await?;
             self.refresh_command(&mut tx, actor, &mut command).await?;
         }
-        let rows=sqlx::query("SELECT e.sequence,e.operation_id FROM companion_connected_events e JOIN companion_connected_operations o ON o.owner_id=e.owner_id AND o.id=e.operation_id WHERE e.owner_id=$1 AND e.incarnation=$2 AND e.sequence>$3 AND o.kind='command' ORDER BY e.sequence LIMIT 64")
-            .bind(actor.owner_id).bind(incarnation).bind(after).fetch_all(&mut *tx).await?;
+        let rows=sqlx::query!("SELECT e.sequence,e.operation_id FROM companion_connected_events e JOIN companion_connected_operations o ON o.owner_id=e.owner_id AND o.id=e.operation_id WHERE e.owner_id=$1 AND e.incarnation=$2 AND e.sequence>$3 AND o.kind='command' ORDER BY e.sequence LIMIT 64",
+            actor.owner_id, incarnation, after).fetch_all(&mut *tx).await?;
         let mut next = after as u64;
         let mut events = vec![];
         for row in rows {
-            let seq: i64 = row.try_get("sequence")?;
+            let seq: i64 = row.sequence;
             next = seq as u64;
-            let id: Uuid = row.try_get("operation_id")?;
+            let id: Uuid = row.operation_id;
             let stored =
                 Self::load_command(&mut tx, actor.owner_id, id).await?;
             match Self::command_content(&mut tx, actor.owner_id, &stored).await
@@ -1554,8 +1555,8 @@ impl PostgresCompanionRepository {
         {
             // Ordinary cancellation touches only the issued target. Establish
             // mode before corpus/watch even if a newer local context exists.
-            sqlx::query("SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE")
-                .bind(actor.owner_id).fetch_optional(&mut *tx).await?;
+            sqlx::query!("SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE", actor.owner_id)
+                .fetch_optional(&mut *tx).await?;
             let corpus = crate::database::repositories::collections::channel_source::corpus_on(&mut *tx, actor.owner_id)
                 .await.map_err(domain_error)?;
             stored.operation.fail(&report).map_err(admission)?;
@@ -1577,8 +1578,8 @@ impl PostgresCompanionRepository {
                 )
             )
         {
-            sqlx::query("SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE")
-                .bind(actor.owner_id).fetch_optional(&mut *tx).await?;
+            sqlx::query!("SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE", actor.owner_id)
+                .fetch_optional(&mut *tx).await?;
             let corpus = crate::database::repositories::collections::channel_source::corpus_on(&mut *tx, actor.owner_id)
                 .await.map_err(domain_error)?;
             Self::command_content(&mut tx, actor.owner_id, &stored).await?;
@@ -1632,8 +1633,8 @@ impl PostgresCompanionRepository {
         owner: Uuid,
         incarnation: Uuid,
     ) -> Result<()> {
-        let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id")
-            .bind(owner).bind(incarnation).fetch_all(&mut **tx).await?;
+        let ids:Vec<Uuid>=sqlx::query_scalar!(r#"SELECT id AS "id!" FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id"#,
+            owner, incarnation).fetch_all(&mut **tx).await?;
         for id in ids {
             let mut stored = Self::load_command(tx, owner, id).await?;
             stored.operation.invalidate(true).map_err(admission)?;

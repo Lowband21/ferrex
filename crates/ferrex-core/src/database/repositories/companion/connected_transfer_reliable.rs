@@ -85,21 +85,22 @@ impl PostgresCompanionRepository {
             .media_id();
         let libraries: Vec<Uuid> =
             corpus.library_ids().iter().map(|l| l.0).collect();
-        let query = match media {
+        let file: Uuid = match media {
             ferrex_model::MediaID::Movie(_) => {
-                "SELECT m.file_id FROM movie_references m JOIN media_files f ON f.id=m.file_id WHERE m.id=$1 AND m.library_id=ANY($2::uuid[]) AND f.library_id=m.library_id AND f.media_id=m.id AND f.media_type='movie' AND f.is_available"
+                sqlx::query_scalar!(r#"SELECT m.file_id AS "file_id!" FROM movie_references m JOIN media_files f ON f.id=m.file_id WHERE m.id=$1 AND m.library_id=ANY($2::uuid[]) AND f.library_id=m.library_id AND f.media_id=m.id AND f.media_type='movie' AND f.is_available"#,
+                    media.as_uuid(), &libraries[..])
+                    .fetch_optional(&mut *tx)
+                    .await?
             }
             ferrex_model::MediaID::Episode(_) => {
-                "SELECT e.file_id FROM episode_references e JOIN series s ON s.id=e.series_id JOIN media_files f ON f.id=e.file_id WHERE e.id=$1 AND s.library_id=ANY($2::uuid[]) AND f.library_id=s.library_id AND f.media_id=e.id AND f.media_type='episode' AND f.is_available"
+                sqlx::query_scalar!(r#"SELECT e.file_id AS "file_id!" FROM episode_references e JOIN series s ON s.id=e.series_id JOIN media_files f ON f.id=e.file_id WHERE e.id=$1 AND s.library_id=ANY($2::uuid[]) AND f.library_id=s.library_id AND f.media_id=e.id AND f.media_type='episode' AND f.is_available"#,
+                    media.as_uuid(), &libraries[..])
+                    .fetch_optional(&mut *tx)
+                    .await?
             }
             _ => return Err(CompanionError::Conflict("unsupported_context")),
-        };
-        let file: Uuid = sqlx::query_scalar(query)
-            .bind(media.as_uuid())
-            .bind(libraries)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(CompanionError::NotFound)?;
+        }
+        .ok_or(CompanionError::NotFound)?;
         let descriptor = match &stored.operation.destination_preflight {
             Some(old) if old.file_id == file && old.media_id == media => {
                 old.clone()
@@ -226,12 +227,12 @@ impl PostgresCompanionRepository {
                 ))?;
             // Dormant history is not an active receiver reservation. Preserve
             // the original queue and opaque continuation for later explicit use.
-            sqlx::query("UPDATE companion_playback_sessions SET parked_queue=$3,parked_continuation=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND id=$2 AND ownership_revision=$5")
-                .bind(actor.owner_id).bind(consent.session.id).bind(serde_json::to_value(&stored.accepted.destination_queue)?)
-                .bind(serde_json::to_value(receipt.continuation)?).bind(consent.session.ownership_revision as i64).execute(&mut *tx).await?;
+            sqlx::query!("UPDATE companion_playback_sessions SET parked_queue=$3,parked_continuation=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND id=$2 AND ownership_revision=$5",
+                actor.owner_id, consent.session.id, serde_json::to_value(&stored.accepted.destination_queue)?,
+                serde_json::to_value(receipt.continuation)?, consent.session.ownership_revision as i64).execute(&mut *tx).await?;
         }
-        sqlx::query("DELETE FROM companion_active_sessions WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(destination.incarnation).execute(&mut *tx).await?;
+        sqlx::query!("DELETE FROM companion_active_sessions WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, destination.incarnation).execute(&mut *tx).await?;
         Self::write_connected_snapshot_on(
             &mut tx,
             actor.owner_id,
@@ -255,16 +256,13 @@ impl PostgresCompanionRepository {
         Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
         Self::require_reliable_executor(&mut tx, actor.owner_id, incarnation)
             .await?;
-        let saved = sqlx::query("SELECT request,authority FROM companion_native_closures WHERE owner_id=$1 AND incarnation=$2 AND control_epoch=$3 AND local_generation=$4")
-            .bind(actor.owner_id).bind(incarnation).bind(request.expected.control_epoch as i64).bind(request.expected.local_generation as i64).fetch_optional(&mut *tx).await?;
+        let saved = sqlx::query!("SELECT request,authority FROM companion_native_closures WHERE owner_id=$1 AND incarnation=$2 AND control_epoch=$3 AND local_generation=$4",
+            actor.owner_id, incarnation, request.expected.control_epoch as i64, request.expected.local_generation as i64).fetch_optional(&mut *tx).await?;
         if let Some(saved) = saved {
-            if saved.try_get::<Value, _>("request")?
-                != serde_json::to_value(&request)?
-            {
+            if saved.request != serde_json::to_value(&request)? {
                 return Err(CompanionError::Conflict("native_closure_changed"));
             }
-            let authority =
-                serde_json::from_value(saved.try_get("authority")?)?;
+            let authority = serde_json::from_value(saved.authority)?;
             Self::finish(tx, actor).await?;
             return Ok(authority);
         }
@@ -282,8 +280,8 @@ impl PostgresCompanionRepository {
         request.snapshot.validate().map_err(admission)?;
         let latest =
             Self::snapshot_on(&mut tx, actor.owner_id, incarnation).await?;
-        let epoch: i64 = sqlx::query_scalar("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(incarnation).fetch_one(&mut *tx).await?;
+        let epoch: i64 = sqlx::query_scalar!("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, incarnation).fetch_one(&mut *tx).await?;
         if request.version != 1
             || request.expected != latest.fence
             || request.expected.control_epoch != epoch as u64
@@ -311,13 +309,13 @@ impl PostgresCompanionRepository {
                 "positive_native_stop_closure_required",
             ));
         }
-        sqlx::query("UPDATE companion_receivers SET control_epoch=$3 WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(incarnation).bind(request.snapshot.fence.control_epoch as i64).execute(&mut *tx).await?;
-        let rows = sqlx::query("SELECT id,kind FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown') ORDER BY id")
-            .bind(actor.owner_id).bind(incarnation).fetch_all(&mut *tx).await?;
+        sqlx::query!("UPDATE companion_receivers SET control_epoch=$3 WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, incarnation, request.snapshot.fence.control_epoch as i64).execute(&mut *tx).await?;
+        let rows = sqlx::query!("SELECT id,kind FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown') ORDER BY id",
+            actor.owner_id, incarnation).fetch_all(&mut *tx).await?;
         for row in rows {
-            let id: Uuid = row.try_get("id")?;
-            if row.try_get::<String, _>("kind")? == "transfer" {
+            let id: Uuid = row.id;
+            if row.kind == "transfer" {
                 let mut stored =
                     Self::load_transfer(&mut tx, actor.owner_id, id).await?;
                 stored
@@ -329,12 +327,12 @@ impl PostgresCompanionRepository {
                 stored.operation.automatic_resume_revoked = true;
                 Self::save_transfer(&mut tx, actor.owner_id, &stored).await?;
             } else {
-                sqlx::query("UPDATE companion_connected_operations SET execution='superseded' WHERE owner_id=$1 AND id=$2")
-                    .bind(actor.owner_id).bind(id).execute(&mut *tx).await?;
+                sqlx::query!("UPDATE companion_connected_operations SET execution='superseded' WHERE owner_id=$1 AND id=$2",
+                    actor.owner_id, id).execute(&mut *tx).await?;
             }
         }
-        sqlx::query("DELETE FROM companion_active_sessions WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(incarnation).execute(&mut *tx).await?;
+        sqlx::query!("DELETE FROM companion_active_sessions WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, incarnation).execute(&mut *tx).await?;
         Self::write_connected_snapshot_on(
             &mut tx,
             actor.owner_id,
@@ -348,9 +346,9 @@ impl PostgresCompanionRepository {
             incarnation,
         )
         .await?;
-        sqlx::query("INSERT INTO companion_native_closures(owner_id,incarnation,control_epoch,local_generation,request,authority) VALUES($1,$2,$3,$4,$5,$6)")
-            .bind(actor.owner_id).bind(incarnation).bind(request.expected.control_epoch as i64).bind(request.expected.local_generation as i64)
-            .bind(serde_json::to_value(&request)?).bind(serde_json::to_value(&authority)?).execute(&mut *tx).await?;
+        sqlx::query!("INSERT INTO companion_native_closures(owner_id,incarnation,control_epoch,local_generation,request,authority) VALUES($1,$2,$3,$4,$5,$6)",
+            actor.owner_id, incarnation, request.expected.control_epoch as i64, request.expected.local_generation as i64,
+            serde_json::to_value(&request)?, serde_json::to_value(&authority)?).execute(&mut *tx).await?;
         Self::finish(tx, actor).await?;
         Ok(authority)
     }
@@ -366,29 +364,25 @@ impl PostgresCompanionRepository {
             Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
         // Exact saved closure is historical readback, even if its original
         // successor also restarted or the old presence rows were pruned.
-        let saved = sqlx::query("SELECT request,facts,client_device_id,device_session_id FROM companion_executor_closures WHERE owner_id=$1 AND previous_incarnation=$2")
-            .bind(actor.owner_id).bind(request.previous_incarnation).fetch_optional(&mut *tx).await?;
+        let saved = sqlx::query!("SELECT request,facts,client_device_id,device_session_id FROM companion_executor_closures WHERE owner_id=$1 AND previous_incarnation=$2",
+            actor.owner_id, request.previous_incarnation).fetch_optional(&mut *tx).await?;
         if let Some(saved) = saved {
-            if saved.try_get::<Uuid, _>("client_device_id")?
-                != current.client_device_id
-                || saved.try_get::<Uuid, _>("device_session_id")?
-                    != current.device_session_id
+            if saved.client_device_id != current.client_device_id
+                || saved.device_session_id != current.device_session_id
             {
                 return Err(CompanionError::NotFound);
             }
-            if saved.try_get::<Value, _>("request")?
-                != serde_json::to_value(&request)?
-            {
-                let linked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_closure_attempts WHERE owner_id=$1 AND request_id=$2 AND previous_incarnation=$3 AND client_device_id=$4 AND device_session_id=$5 AND request=$6)")
-                    .bind(actor.owner_id).bind(request.request_id).bind(request.previous_incarnation)
-                    .bind(current.client_device_id).bind(current.device_session_id).bind(serde_json::to_value(&request)?).fetch_one(&mut *tx).await?;
+            if saved.request != serde_json::to_value(&request)? {
+                let linked: bool = sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM companion_closure_attempts WHERE owner_id=$1 AND request_id=$2 AND previous_incarnation=$3 AND client_device_id=$4 AND device_session_id=$5 AND request=$6) AS "linked!""#,
+                    actor.owner_id, request.request_id, request.previous_incarnation,
+                    current.client_device_id, current.device_session_id, serde_json::to_value(&request)?).fetch_one(&mut *tx).await?;
                 if !linked {
                     return Err(CompanionError::Conflict(
                         "executor_closure_changed",
                     ));
                 }
             }
-            let facts = serde_json::from_value(saved.try_get("facts")?)?;
+            let facts = serde_json::from_value(saved.facts)?;
             Self::finish(tx, actor).await?;
             return Ok(facts);
         }
@@ -422,8 +416,8 @@ impl PostgresCompanionRepository {
             incarnation,
         )
         .await?;
-        let old_executor: Option<Uuid> = sqlx::query_scalar("SELECT executor_instance_id FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(previous.incarnation).fetch_optional(&mut *tx).await?;
+        let old_executor: Option<Uuid> = sqlx::query_scalar!("SELECT executor_instance_id FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, previous.incarnation).fetch_optional(&mut *tx).await?;
         let ExecutorClosureProof::ExclusiveProcessLock {
             witness_id,
             exclusive_lock_id,
@@ -453,14 +447,14 @@ impl PostgresCompanionRepository {
         }
         // A native exclusive-lock attestation is necessary. The DB additionally
         // fences all future authorizations against the retired incarnation.
-        sqlx::query("UPDATE companion_receivers SET withdrawn=true,is_current=false,control_epoch=control_epoch+1 WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(previous.incarnation).execute(&mut *tx).await?;
-        let rows = sqlx::query("SELECT id,kind,execution FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown') ORDER BY id")
-            .bind(actor.owner_id).bind(previous.incarnation).fetch_all(&mut *tx).await?;
+        sqlx::query!("UPDATE companion_receivers SET withdrawn=true,is_current=false,control_epoch=control_epoch+1 WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, previous.incarnation).execute(&mut *tx).await?;
+        let rows = sqlx::query!("SELECT id,kind,execution FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown') ORDER BY id",
+            actor.owner_id, previous.incarnation).fetch_all(&mut *tx).await?;
         let mut effect_unknown = false;
         for row in &rows {
-            let id: Uuid = row.try_get("id")?;
-            if row.try_get::<String, _>("kind")? == "transfer" {
+            let id: Uuid = row.id;
+            if row.kind == "transfer" {
                 let mut stored =
                     Self::load_transfer(&mut tx, actor.owner_id, id).await?;
                 effect_unknown |= if previous.incarnation
@@ -476,14 +470,12 @@ impl PostgresCompanionRepository {
                     .map_err(admission)?;
                 Self::save_transfer(&mut tx, actor.owner_id, &stored).await?;
             } else {
-                effect_unknown |= matches!(
-                    row.try_get::<String, _>("execution")?.as_str(),
-                    "authorized" | "unknown"
-                );
+                effect_unknown |=
+                    matches!(row.execution.as_str(), "authorized" | "unknown");
                 // The historical document is deliberately retained. Closure
                 // retires execution authority, not an unknown historical effect.
-                sqlx::query("UPDATE companion_connected_operations SET execution='superseded' WHERE owner_id=$1 AND id=$2")
-                    .bind(actor.owner_id).bind(id).execute(&mut *tx).await?;
+                sqlx::query!("UPDATE companion_connected_operations SET execution='superseded' WHERE owner_id=$1 AND id=$2",
+                    actor.owner_id, id).execute(&mut *tx).await?;
             }
         }
         let facts = ExecutorClosureFacts {
@@ -492,8 +484,8 @@ impl PostgresCompanionRepository {
             requires_fresh_selection: true,
             retired_operations: rows.len() as u64,
         };
-        sqlx::query("INSERT INTO companion_executor_closures(owner_id,previous_incarnation,current_incarnation,request,facts,client_device_id,device_session_id) VALUES($1,$2,$3,$4,$5,$6,$7)")
-            .bind(actor.owner_id).bind(previous.incarnation).bind(incarnation).bind(serde_json::to_value(&request)?).bind(serde_json::to_value(&facts)?).bind(current.client_device_id).bind(current.device_session_id).execute(&mut *tx).await?;
+        sqlx::query!("INSERT INTO companion_executor_closures(owner_id,previous_incarnation,current_incarnation,request,facts,client_device_id,device_session_id) VALUES($1,$2,$3,$4,$5,$6,$7)",
+            actor.owner_id, previous.incarnation, incarnation, serde_json::to_value(&request)?, serde_json::to_value(&facts)?, current.client_device_id, current.device_session_id).execute(&mut *tx).await?;
         Self::finish(tx, actor).await?;
         Ok(facts)
     }

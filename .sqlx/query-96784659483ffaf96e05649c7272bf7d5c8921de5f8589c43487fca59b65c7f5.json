@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.operation_id FROM companion_connected_domain_attempts a JOIN companion_connected_operations o ON o.owner_id=a.owner_id AND o.id=a.operation_id WHERE a.owner_id=$1 AND a.output_token_id=$2 AND a.first_fact IS NOT NULL AND o.incarnation=$3 AND o.origin_server_id=$4 AND o.receiver_device_session_id=$5 AND o.receiver_client_device_id=$6 ORDER BY a.operation_id LIMIT 2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "operation_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "96784659483ffaf96e05649c7272bf7d5c8921de5f8589c43487fca59b65c7f5"
+}

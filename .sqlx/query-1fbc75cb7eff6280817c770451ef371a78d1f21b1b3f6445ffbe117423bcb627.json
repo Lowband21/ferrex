@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.client_device_id,r.device_session_id,r.is_current,e.executor_instance_id AS \"executor_instance_id?\" FROM companion_receivers r LEFT JOIN companion_receiver_executors e ON e.owner_id=r.owner_id AND e.incarnation=r.incarnation WHERE r.owner_id=$1 AND r.incarnation=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "client_device_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "device_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "is_current",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "executor_instance_id?",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "1fbc75cb7eff6280817c770451ef371a78d1f21b1b3f6445ffbe117423bcb627"
+}

@@ -55,10 +55,10 @@ impl PostgresCompanionRepository {
         if !snapshot.capabilities.contexts.contains(&kind) {
             return Err(CompanionError::Conflict("unsupported_context"));
         }
-        let mode: Option<Value> = sqlx::query_scalar(
+        let mode: Option<Value> = sqlx::query_scalar!(
             "SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE",
+            actor.owner_id
         )
-        .bind(actor.owner_id)
         .fetch_optional(&mut **tx)
         .await?;
         if let Some(mode) = mode {
@@ -96,8 +96,8 @@ impl PostgresCompanionRepository {
         .await?;
         // Undelivered viewings retain Resume/history without authorizing a
         // decoder. Channel delivery still belongs to its existing domain owner.
-        let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND NOT playback_closed AND delivery_id IS NOT NULL)")
-            .bind(actor.owner_id).bind(receiver.client_device_id).fetch_one(&mut **tx).await?;
+        let open: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND NOT playback_closed AND delivery_id IS NOT NULL) AS \"exists!\"",
+            actor.owner_id, receiver.client_device_id).fetch_one(&mut **tx).await?;
         if open {
             return Err(CompanionError::Conflict(
                 "previous_viewing_unresolved",
@@ -123,8 +123,8 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::Conflict("receiver_unavailable"));
         }
-        let epoch: i64 = sqlx::query_scalar("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(receiver.incarnation).fetch_one(&mut **tx).await?;
+        let epoch: i64 = sqlx::query_scalar!("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, receiver.incarnation).fetch_one(&mut **tx).await?;
         let published =
             Self::snapshot_on(tx, actor.owner_id, receiver.incarnation).await?;
         if snapshot.fence.control_epoch != epoch as u64
@@ -137,16 +137,16 @@ impl PostgresCompanionRepository {
         // Authorization may carry a newer, freshly allocated empty runtime;
         // it must still descend from the persisted idle target's exact epoch.
         snapshot.admit_after(&published).map_err(admission)?;
-        let deliveries: Vec<Uuid> = sqlx::query_scalar("SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND channel_id IS NULL AND NOT playback_closed AND delivery_id IS NOT NULL AND viewing_id<>$3 ORDER BY viewing_id FOR UPDATE")
-            .bind(actor.owner_id).bind(receiver.client_device_id).bind(held_ordinary_viewing.unwrap_or(Uuid::nil())).fetch_all(&mut **tx).await?;
+        let deliveries: Vec<Uuid> = sqlx::query_scalar!("SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND channel_id IS NULL AND NOT playback_closed AND delivery_id IS NOT NULL AND viewing_id<>$3 ORDER BY viewing_id FOR UPDATE",
+            actor.owner_id, receiver.client_device_id, held_ordinary_viewing.unwrap_or(Uuid::nil())).fetch_all(&mut **tx).await?;
         if deliveries.is_empty() {
             return Ok(());
         }
         // A restarted receiver must not bypass an outstanding ownership move.
         // Inspect both immutable endpoint identities, including retired receiver
         // incarnations; terminal transfer history does not reserve the device.
-        let transferring: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_active_execution_claims WHERE owner_id=$1 AND kind IN ('transfer','transfer_compensation') AND execution IN ('pending','authorized','unknown') AND receiver_client_device_id=$2)")
-            .bind(actor.owner_id).bind(receiver.client_device_id).fetch_one(&mut **tx).await?;
+        let transferring: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_active_execution_claims WHERE owner_id=$1 AND kind IN ('transfer','transfer_compensation') AND execution IN ('pending','authorized','unknown') AND receiver_client_device_id=$2) AS \"exists!\"",
+            actor.owner_id, receiver.client_device_id).fetch_one(&mut **tx).await?;
         if transferring {
             return Err(CompanionError::Conflict("receiver_busy"));
         }

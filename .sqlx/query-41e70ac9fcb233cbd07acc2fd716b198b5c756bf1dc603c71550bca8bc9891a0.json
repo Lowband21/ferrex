@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT controller_session_id,receiver_session_id,incarnation,digest,delivered,document FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 AND kind='command'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "controller_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "receiver_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "incarnation",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "digest",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "delivered",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "document",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "41e70ac9fcb233cbd07acc2fd716b198b5c756bf1dc603c71550bca8bc9891a0"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM companion_active_sessions a JOIN companion_playback_sessions s ON s.owner_id=a.owner_id AND s.id=a.session_id WHERE a.owner_id=$1 AND a.incarnation=$2 AND s.id=$3 AND s.owner_incarnation=$2 AND s.owner_client_device_id=$4 AND s.ownership_revision=$5) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6092074aaab24185267718978b5b824e99b79246975282ce345114a752793a0e"
+}

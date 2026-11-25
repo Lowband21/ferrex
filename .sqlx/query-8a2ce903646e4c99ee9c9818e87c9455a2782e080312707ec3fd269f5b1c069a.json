@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO companion_executor_closures(owner_id,previous_incarnation,current_incarnation,request,facts,client_device_id,device_session_id) VALUES($1,$2,$3,$4,$5,$6,$7)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Jsonb",
+        "Jsonb",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8a2ce903646e4c99ee9c9818e87c9455a2782e080312707ec3fd269f5b1c069a"
+}

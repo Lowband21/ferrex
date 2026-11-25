@@ -20,10 +20,10 @@ impl PostgresCompanionRepository {
         target: &StartTarget,
     ) -> Result<()> {
         let owner = corpus.account_id();
-        let mode: Option<Value> = sqlx::query_scalar(
+        let mode: Option<Value> = sqlx::query_scalar!(
             "SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE",
+            owner
         )
-        .bind(owner)
         .fetch_optional(&mut **tx)
         .await?;
         if let Some(mode) = mode {
@@ -61,17 +61,17 @@ impl PostgresCompanionRepository {
             .map_err(domain_error)?;
         // A normal-first Stop may have closed this row. It must still describe
         // this original delivery; an older receipt cannot replace a new owner.
-        let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2 AND media_id=$3 AND device_id=$4 AND delivery_id=$5 AND server_generation=$6 AND delivery_revision=$7 AND canonical_media_key=$8 AND progress_policy='ordinary' AND channel_id IS NULL)")
-            .bind(owner).bind(binding.viewing_id).bind(serde_json::to_value(binding.media_id)?).bind(receiver.client_device_id)
-            .bind(binding.delivery_id).bind(binding.server_generation as i64).bind(binding.revision as i64).bind(key.storage_key()).fetch_one(&mut **tx).await?;
+        let valid: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2 AND media_id=$3 AND device_id=$4 AND delivery_id=$5 AND server_generation=$6 AND delivery_revision=$7 AND canonical_media_key=$8 AND progress_policy='ordinary' AND channel_id IS NULL) AS \"exists!\"",
+            owner, binding.viewing_id, serde_json::to_value(binding.media_id)?, receiver.client_device_id,
+            binding.delivery_id, binding.server_generation as i64, binding.revision as i64, key.storage_key()).fetch_one(&mut **tx).await?;
         if !valid
             || binding.device_id != receiver.client_device_id
             || key != binding.canonical_media_key
         {
             return Err(CompanionError::Conflict("context_changed"));
         }
-        let other_open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND viewing_id<>$3 AND NOT playback_closed)")
-            .bind(owner).bind(receiver.client_device_id).bind(binding.viewing_id).fetch_one(&mut **tx).await?;
+        let other_open: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND viewing_id<>$3 AND NOT playback_closed) AS \"exists!\"",
+            owner, receiver.client_device_id, binding.viewing_id).fetch_one(&mut **tx).await?;
         if other_open {
             return Err(CompanionError::Conflict(
                 "previous_viewing_unresolved",

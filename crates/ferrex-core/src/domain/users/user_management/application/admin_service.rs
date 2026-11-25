@@ -77,15 +77,15 @@ impl UserAdministrationService {
         user_id: Option<Uuid>,
     ) -> Result<(Self, AuthTransaction), UserAdminError> {
         let mut tx = self.pool.begin().await.map_err(MediaError::from)?;
-        sqlx::query("SELECT id FROM roles WHERE name = 'admin' FOR UPDATE")
+        sqlx::query!("SELECT id FROM roles WHERE name = 'admin' FOR UPDATE")
             .fetch_optional(&mut *tx)
             .await
             .map_err(MediaError::from)?;
         if let Some(id) = user_id {
-            let exists = sqlx::query_scalar::<_, Uuid>(
+            let exists = sqlx::query_scalar!(
                 "SELECT id FROM users WHERE id = $1 FOR UPDATE",
+                id
             )
-            .bind(id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(MediaError::from)?;
@@ -158,8 +158,8 @@ impl UserAdministrationService {
             &mut **guard.as_mut().expect("active account transaction");
         // Only operation identity enters audit records, never credentials.
         if let Some(actor) = actor {
-            sqlx::query("INSERT INTO admin_actions (admin_id, action_type, target_type, target_id) VALUES ($1, $2, 'user', $3)")
-                .bind(actor).bind(format!("user.{action}")).bind(user_id)
+            sqlx::query!("INSERT INTO admin_actions (admin_id, action_type, target_type, target_id) VALUES ($1, $2, 'user', $3)",
+                actor, format!("user.{action}"), user_id)
                 .execute(&mut *connection).await.map_err(MediaError::from)?;
         }
         let event = match action {
@@ -167,9 +167,9 @@ impl UserAdministrationService {
             "delete" => "user_deleted",
             _ => "user_updated",
         };
-        sqlx::query("INSERT INTO security_audit_log (user_id, event_type, severity, event_data, success) VALUES ($1, $2, 'info', $3, true)")
-            .bind(if action == "delete" { None } else { Some(user_id) })
-            .bind(event).bind(serde_json::json!({ "actor_id": actor, "target_user_id": user_id }))
+        sqlx::query!("INSERT INTO security_audit_log (user_id, event_type, severity, event_data, success) VALUES ($1, $2, 'info', $3, true)",
+            if action == "delete" { None } else { Some(user_id) },
+            event, serde_json::json!({ "actor_id": actor, "target_user_id": user_id }))
             .execute(&mut *connection).await.map_err(MediaError::from)?;
         Ok(())
     }

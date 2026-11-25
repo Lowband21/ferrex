@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH eligible AS (SELECT s.id AS source,d.id AS destination FROM companion_connected_operations s JOIN companion_connected_operations d ON d.owner_id=s.owner_id AND d.id::text=s.request->>'destination_operation_id' AND d.kind='transfer' WHERE s.owner_id=$1 AND s.kind='transfer' AND s.id::text=s.request#>>'{request,operation_id}' AND s.retained_until<clock_timestamp() AND d.retained_until<clock_timestamp() AND s.execution NOT IN ('pending','authorized','unknown') AND d.execution NOT IN ('pending','authorized','unknown') AND NOT companion_connected_operation_in_queue(s.owner_id,s.id) AND NOT companion_connected_operation_in_queue(d.owner_id,d.id) AND NOT EXISTS(SELECT 1 FROM companion_connected_domain_attempts a WHERE a.owner_id=s.owner_id AND (a.operation_id IN (s.id,d.id) OR a.origin_operation_id IN (s.id,d.id)))) DELETE FROM companion_connected_operations o USING eligible e WHERE o.owner_id=$1 AND o.kind='transfer' AND o.id IN (e.source,e.destination)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bbae1a78e042b51352bf8fd9cdcbbf9d4efeab1c228e9fcb119b37935c27b25a"
+}

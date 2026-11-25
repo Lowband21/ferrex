@@ -19,8 +19,8 @@ impl PostgresCompanionRepository {
             return Err(CompanionError::NotFound);
         }
         let stored = Self::load_boundary(tx, actor.owner_id, id).await?;
-        let queue_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2)")
-            .bind(actor.owner_id).bind(stored.incarnation).fetch_one(&mut **tx).await?;
+        let queue_exists: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2) AS \"exists!\"",
+            actor.owner_id, stored.incarnation).fetch_one(&mut **tx).await?;
         if !queue_exists {
             return Err(CompanionError::Conflict("queue_evidence_unavailable"));
         }
@@ -217,8 +217,8 @@ impl PostgresCompanionRepository {
                 .as_ref()
                 .is_none_or(|c| c.receipt.is_none())
             {
-                sqlx::query("UPDATE companion_connected_operations SET document=$3,execution=$4 WHERE owner_id=$1 AND id=$2 AND kind='queue_boundary'")
-                    .bind(actor.owner_id).bind(id).bind(serde_json::to_value(&stored.operation)?).bind(execution(&stored.operation)).execute(&mut *tx).await?;
+                sqlx::query!("UPDATE companion_connected_operations SET document=$3,execution=$4 WHERE owner_id=$1 AND id=$2 AND kind='queue_boundary'",
+                    actor.owner_id, id, serde_json::to_value(&stored.operation)?, execution(&stored.operation)).execute(&mut *tx).await?;
                 let receipt =
                     ledger::cancel_unobserved_ordinary_in_transaction(
                         &mut tx, corpus, &request,

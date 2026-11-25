@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "RELEASE SAVEPOINT home_window",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "41a5ab8782624c40e8bbd1822e0dcf6ef8af0755bd8432a017dae53b688d7d61"
+}

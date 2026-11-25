@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.sequence AS \"sequence!\", e.payload->'discovery_progress_v1' AS \"snapshot!\",\n                      d.status, r.finished_at,\n                      r.metadata->'discovery_interrupted_at_epoch_ms' AS \"interrupted_at?\",\n                      cancel.requested_at AS \"requested_at?\", clock_timestamp() AS \"read_at!\"\n               FROM semantic_discovery_runs d\n               JOIN intelligence_runs r ON r.id=d.run_id AND r.user_id=d.owner_id\n               JOIN LATERAL (\n                   SELECT sequence, payload FROM intelligence_run_events\n                   WHERE run_id=d.run_id AND payload ? 'discovery_progress_v1'\n                   ORDER BY sequence DESC LIMIT 1\n               ) e ON true\n               LEFT JOIN LATERAL (\n                   SELECT created_at AS requested_at FROM intelligence_run_events\n                   WHERE run_id=d.run_id AND event_kind='cancel_requested'\n                   ORDER BY sequence LIMIT 1\n               ) cancel ON true\n               WHERE d.id=$1 AND d.owner_id=$2 AND d.server_id=$3\n                 AND d.request_id=$4 AND d.run_id=$5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sequence!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "snapshot!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "finished_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "interrupted_at?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "requested_at?",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "read_at!",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      true,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "b2e92bed95e926f1647c28914e7e6e7a4842b5b2df83477c38aac393e7296b65"
+}

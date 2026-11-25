@@ -1,6 +1,7 @@
 //! Authorized display reads on existing state, with no execution or persistence.
 use super::*;
 
+#[cfg(test)]
 async fn finite_card_definition(f: &Fixture) -> Result<ChannelDefinition> {
     let repo = PostgresChannelRepository::new(f.pool.clone());
     let library: Uuid =

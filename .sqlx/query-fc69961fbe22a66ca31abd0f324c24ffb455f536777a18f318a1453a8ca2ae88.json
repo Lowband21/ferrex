@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT domain_command_id,first_fact,output_token_id FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase='resume' FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "domain_command_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "first_fact",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "output_token_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "fc69961fbe22a66ca31abd0f324c24ffb455f536777a18f318a1453a8ca2ae88"
+}

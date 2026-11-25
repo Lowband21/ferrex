@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (channel_id IS NOT NULL OR collection_id IS NOT NULL) AS \"attached!\" FROM artwork_uploads WHERE id=$1 AND owner_id=$2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "attached!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "fdcb1563ca4d22d35bc8323ab0d9baa71318ee15289d4feb31fa65204724c4f0"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE native_home_preferences SET source_config=$3 WHERE server_id=$1 AND account_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8f52d753e4727b185eeb431f356fc6c4a446278bf55871b7919f7ca5bbad77a8"
+}

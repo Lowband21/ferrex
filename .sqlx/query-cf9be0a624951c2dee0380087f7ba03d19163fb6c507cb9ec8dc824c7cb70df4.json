@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM artwork_commands WHERE owner_id=$1 AND created_at < now()-interval '30 days'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cf9be0a624951c2dee0380087f7ba03d19163fb6c507cb9ec8dc824c7cb70df4"
+}

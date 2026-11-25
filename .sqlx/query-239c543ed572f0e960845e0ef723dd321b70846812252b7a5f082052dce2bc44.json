@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_receiver_executors SET live_run_id=$3 WHERE owner_id=$1 AND incarnation=$2 AND (live_run_id IS NULL OR live_run_id=$3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "239c543ed572f0e960845e0ef723dd321b70846812252b7a5f082052dce2bc44"
+}

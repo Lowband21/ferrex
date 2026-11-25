@@ -53,9 +53,23 @@ impl Drop for CatalogReadConnection {
     }
 }
 
+/// How a catalog read transaction ends.
+#[derive(Clone, Copy)]
+enum Finish {
+    Commit,
+    Rollback,
+}
+
 impl CatalogReadConnection {
-    async fn finish(mut self, statement: &str) -> Result<()> {
-        sqlx::query(statement).execute(&mut *self).await?;
+    async fn finish(mut self, finish: Finish) -> Result<()> {
+        match finish {
+            Finish::Commit => {
+                sqlx::query!("COMMIT").execute(&mut *self).await?
+            }
+            Finish::Rollback => {
+                sqlx::query!("ROLLBACK").execute(&mut *self).await?
+            }
+        };
         // The transaction has ended and its ReadyForQuery was consumed.
         drop(self.0.take());
         Ok(())
@@ -69,10 +83,12 @@ impl CatalogReadConnection {
             .saturating_duration_since(tokio::time::Instant::now())
             .as_millis()
             .clamp(1, 5_000);
-        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-            .bind(format!("{remaining}ms"))
-            .execute(&mut **self)
-            .await?;
+        sqlx::query!(
+            "SELECT set_config('statement_timeout', $1, true)",
+            format!("{remaining}ms")
+        )
+        .fetch_one(&mut **self)
+        .await?;
         Ok(())
     }
 }
@@ -104,7 +120,7 @@ async fn admit_catalog_read(
         let attempt = async {
             let mut connection =
                 CatalogReadConnection(Some(pool.acquire().await?));
-            sqlx::query("BEGIN").execute(&mut *connection).await?;
+            sqlx::query!("BEGIN").execute(&mut *connection).await?;
             sqlx::query!("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                 .execute(&mut *connection)
                 .await?;
@@ -124,7 +140,7 @@ async fn admit_catalog_read(
             match prepared {
                 Ok(stamp) => Ok((connection, stamp)),
                 Err(error) => {
-                    connection.finish("ROLLBACK").await?;
+                    connection.finish(Finish::Rollback).await?;
                     Err(error)
                 }
             }
@@ -425,7 +441,7 @@ impl IndicesRepository for PostgresIndicesRepository {
             if tokio::time::Instant::now() >= deadline {
                 return Err(MediaError::Conflict("media_card_timeout".into()));
             }
-            tx.finish("COMMIT").await?;
+            tx.finish(Finish::Commit).await?;
             Ok(bytes)
         })
         .await
@@ -464,7 +480,7 @@ impl IndicesRepository for PostgresIndicesRepository {
                     "catalog_index_timeout".into(),
                 ));
             }
-            tx.finish("COMMIT").await?;
+            tx.finish(Finish::Commit).await?;
             Ok(bytes)
         })
         .await

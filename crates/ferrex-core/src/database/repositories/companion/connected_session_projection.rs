@@ -171,23 +171,24 @@ impl PostgresCompanionRepository {
         .into_iter()
         .flatten()
         {
-            let allowed: bool = sqlx::query_scalar(
-                "SELECT content_account_can_read_media($1,$2)",
+            let media_id = context.media_id();
+            let allowed: bool = sqlx::query_scalar!(
+                "SELECT content_account_can_read_media($1,$2) AS \"allowed!\"",
+                actor.owner_id,
+                media_id.as_uuid()
             )
-            .bind(actor.owner_id)
-            .bind(context.media_id().as_uuid())
             .fetch_one(&mut **tx)
             .await?;
             if !allowed {
                 return Err(CompanionError::NotFound);
             }
         }
-        let executor_instance_id = sqlx::query_scalar("SELECT executor_instance_id FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(receiver.incarnation).fetch_optional(&mut **tx).await?;
+        let executor_instance_id = sqlx::query_scalar!("SELECT executor_instance_id FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, receiver.incarnation).fetch_optional(&mut **tx).await?;
         let (clock_id, now) = clock();
         let timeline = if let Some(session) = &session {
-            let raw: Option<Value> = sqlx::query_scalar("SELECT timeline FROM companion_session_timelines WHERE owner_id=$1 AND session_id=$2 AND incarnation=$3 AND clock_id=$4")
-                .bind(actor.owner_id).bind(session.id).bind(receiver.incarnation).bind(clock_id).fetch_optional(&mut **tx).await?;
+            let raw: Option<Value> = sqlx::query_scalar!("SELECT timeline FROM companion_session_timelines WHERE owner_id=$1 AND session_id=$2 AND incarnation=$3 AND clock_id=$4",
+                actor.owner_id, session.id, receiver.incarnation, clock_id).fetch_optional(&mut **tx).await?;
             raw.map(serde_json::from_value::<Option<PlaybackTimeline>>)
                 .transpose()?
                 .flatten()
@@ -239,8 +240,8 @@ impl PostgresCompanionRepository {
         state: RuntimeState,
         position: Option<&ConfirmedPosition>,
     ) -> Result<()> {
-        let old: Option<i64> = sqlx::query_scalar("SELECT revision FROM companion_session_timelines WHERE owner_id=$1 AND session_id=$2")
-            .bind(owner).bind(session.id).fetch_optional(&mut **tx).await?;
+        let old: Option<i64> = sqlx::query_scalar!("SELECT revision FROM companion_session_timelines WHERE owner_id=$1 AND session_id=$2",
+            owner, session.id).fetch_optional(&mut **tx).await?;
         let revision = old
             .map_or(Some(1), |old| old.checked_add(1))
             .ok_or(CompanionError::Capacity)?;
@@ -271,8 +272,8 @@ impl PostgresCompanionRepository {
             } else {
                 None
             };
-        sqlx::query("INSERT INTO companion_session_timelines(owner_id,session_id,incarnation,clock_id,revision,timeline) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(owner_id,session_id) DO UPDATE SET incarnation=EXCLUDED.incarnation,clock_id=EXCLUDED.clock_id,revision=EXCLUDED.revision,timeline=EXCLUDED.timeline,updated_at=clock_timestamp()")
-            .bind(owner).bind(session.id).bind(session.owner_incarnation).bind(clock_id).bind(revision).bind(serde_json::to_value(timeline)?)
+        sqlx::query!("INSERT INTO companion_session_timelines(owner_id,session_id,incarnation,clock_id,revision,timeline) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(owner_id,session_id) DO UPDATE SET incarnation=EXCLUDED.incarnation,clock_id=EXCLUDED.clock_id,revision=EXCLUDED.revision,timeline=EXCLUDED.timeline,updated_at=clock_timestamp()",
+            owner, session.id, session.owner_incarnation, clock_id, revision, serde_json::to_value(timeline)?)
             .execute(&mut **tx).await?;
         Ok(())
     }

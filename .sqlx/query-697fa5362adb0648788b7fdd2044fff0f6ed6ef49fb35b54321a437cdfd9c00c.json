@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.sequence,e.operation_id FROM companion_connected_events e JOIN companion_connected_operations o ON o.owner_id=e.owner_id AND o.id=e.operation_id WHERE e.owner_id=$1 AND e.incarnation=$2 AND e.sequence>$3 AND o.kind='transfer' ORDER BY e.sequence LIMIT 65",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sequence",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "operation_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "697fa5362adb0648788b7fdd2044fff0f6ed6ef49fb35b54321a437cdfd9c00c"
+}

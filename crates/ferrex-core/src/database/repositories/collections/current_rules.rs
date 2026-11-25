@@ -43,9 +43,13 @@ impl PostgresCollectionRepository {
             return Ok(HashMap::new());
         }
         self.check_rule_read_authority().await?;
-        let rows: Vec<(Uuid, Value)> = sqlx::query_as(
+        let rows: Vec<(Uuid, Value)> = sqlx::query!(
             "SELECT collection_id,rule_json FROM collection_dynamic_rules WHERE collection_id=ANY($1) AND enabled ORDER BY collection_id",
-        ).bind(&ids).fetch_all(&self.pool).await?;
+            &ids
+        ).fetch_all(&self.pool).await?
+        .into_iter()
+        .map(|r| (r.collection_id, r.rule_json))
+        .collect();
         let rules = rows
             .iter()
             .map(|(_, value)| {
@@ -61,9 +65,13 @@ impl PostgresCollectionRepository {
                 .await?;
         // Definitions and authority can change while candidate evaluation runs.
         // Reject that read rather than label new membership with an old revision.
-        let after: Vec<(Uuid, i64, Value)> = sqlx::query_as(
+        let after: Vec<(Uuid, i64, Value)> = sqlx::query!(
             "SELECT cd.id,cd.revision,r.rule_json FROM collection_definitions cd JOIN collection_dynamic_rules r ON r.collection_id=cd.id WHERE cd.id=ANY($1) AND cd.deleted_at IS NULL AND r.enabled",
-        ).bind(&ids).fetch_all(&self.pool).await?;
+            &ids
+        ).fetch_all(&self.pool).await?
+        .into_iter()
+        .map(|r| (r.id, r.revision, r.rule_json))
+        .collect();
         for (id, rule) in &rows {
             let expected = summaries
                 .iter()

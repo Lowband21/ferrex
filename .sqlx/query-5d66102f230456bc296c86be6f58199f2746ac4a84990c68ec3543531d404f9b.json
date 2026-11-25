@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE auth_sessions\n            SET metadata = jsonb_set(metadata, '{ferrex_pin_login_v1}', 'true'::jsonb)\n            WHERE id = $1 AND user_id = $2 AND device_session_id = $3\n              AND scope = 'playback' AND revoked = FALSE AND revoked_at IS NULL\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5d66102f230456bc296c86be6f58199f2746ac4a84990c68ec3543531d404f9b"
+}

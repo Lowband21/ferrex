@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_connected_states SET publication_receipt=$3 WHERE owner_id=$1 AND incarnation=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d18b8bd4493328d4418beba9d4a2c1874f2f5bf2150730934a5fda2131aa0262"
+}

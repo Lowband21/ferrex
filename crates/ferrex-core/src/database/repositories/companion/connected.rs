@@ -4,7 +4,6 @@ use super::*;
 use crate::{
     api::types::companion::connected::*, domain::companion::connected as rules,
 };
-use sqlx::Row;
 
 fn admission(error: rules::ConnectedError) -> CompanionError {
     use rules::ConnectedError::*;
@@ -34,10 +33,11 @@ impl PostgresCompanionRepository {
             Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
         let presence =
             Self::presence(&mut tx, actor.owner_id, &receiver).await?;
-        let row = sqlx::query("SELECT control_epoch,local_sequence FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(incarnation).fetch_one(&mut *tx).await?;
-        let published: Option<(i64, Value, Option<Value>)> = sqlx::query_as("SELECT sequence,snapshot,publication_receipt FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(incarnation).fetch_optional(&mut *tx).await?;
+        let row = sqlx::query!("SELECT control_epoch,local_sequence FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, incarnation).fetch_one(&mut *tx).await?;
+        let published = sqlx::query!("SELECT sequence,snapshot,publication_receipt FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, incarnation).fetch_optional(&mut *tx).await?
+            .map(|r| (r.sequence, r.snapshot, r.publication_receipt));
         let sequence = if let Some((canonical_sequence, snapshot, receipt)) =
             published
         {
@@ -56,8 +56,8 @@ impl PostgresCompanionRepository {
         let enrollment = ReceiverEnrollment {
             version: rules::VERSION,
             receiver: presence,
-            control_epoch: row.try_get::<i64, _>("control_epoch")? as u64,
-            local_sequence: row.try_get::<i64, _>("local_sequence")? as u64,
+            control_epoch: row.control_epoch as u64,
+            local_sequence: row.local_sequence as u64,
             snapshot_sequence: sequence,
             server_time: Self::now(&mut tx).await?,
         };
@@ -118,8 +118,8 @@ impl PostgresCompanionRepository {
             };
             // Context publication is a domain-linked read. Lock all sources
             // before current_domain_context, which also takes watch-account.
-            sqlx::query("SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE")
-                .bind(owner).fetch_optional(&mut **tx).await?;
+            sqlx::query!("SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE", owner)
+                .fetch_optional(&mut **tx).await?;
             let corpus = crate::database::repositories::collections::channel_source::corpus_on(&mut **tx, owner)
                 .await.map_err(commands::domain_error)?;
             let channel = match context {
@@ -184,18 +184,19 @@ impl PostgresCompanionRepository {
                 Err(CompanionError::Conflict("context_changed"))
             };
         };
-        let readable: bool =
-            sqlx::query_scalar("SELECT content_account_can_read_media($1,$2)")
-                .bind(owner)
-                .bind(binding.media_id.as_uuid())
-                .fetch_one(&mut **tx)
-                .await?;
+        let readable: bool = sqlx::query_scalar!(
+            r#"SELECT content_account_can_read_media($1,$2) AS "readable!""#,
+            owner,
+            binding.media_id.as_uuid()
+        )
+        .fetch_one(&mut **tx)
+        .await?;
         if !readable {
             return Err(CompanionError::NotFound);
         }
-        let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2 AND media_id=$3 AND device_id=$4 AND delivery_id=$5 AND server_generation=$6 AND delivery_revision=$7 AND canonical_media_key=$8 AND progress_policy='ordinary' AND channel_id IS NULL AND NOT playback_closed)")
-            .bind(owner).bind(binding.viewing_id).bind(serde_json::to_value(binding.media_id)?).bind(receiver.client_device_id)
-            .bind(binding.delivery_id).bind(binding.server_generation as i64).bind(binding.revision as i64).bind(binding.canonical_media_key.storage_key())
+        let valid: bool = sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2 AND media_id=$3 AND device_id=$4 AND delivery_id=$5 AND server_generation=$6 AND delivery_revision=$7 AND canonical_media_key=$8 AND progress_policy='ordinary' AND channel_id IS NULL AND NOT playback_closed) AS "valid!""#,
+            owner, binding.viewing_id, serde_json::to_value(binding.media_id)?, receiver.client_device_id,
+            binding.delivery_id, binding.server_generation as i64, binding.revision as i64, binding.canonical_media_key.storage_key())
             .fetch_one(&mut **tx).await?;
         if !valid || binding.device_id != receiver.client_device_id {
             return Err(CompanionError::Conflict("context_changed"));
@@ -242,8 +243,8 @@ impl PostgresCompanionRepository {
         let mut tx = self.connected_command_tx(actor).await?;
         let receiver =
             Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
-        let epoch: i64 = sqlx::query_scalar("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(incarnation).fetch_one(&mut *tx).await?;
+        let epoch: i64 = sqlx::query_scalar!("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, incarnation).fetch_one(&mut *tx).await?;
         if snapshot.fence.control_epoch != epoch as u64 {
             return Err(CompanionError::Conflict("context_changed"));
         }
@@ -254,8 +255,9 @@ impl PostgresCompanionRepository {
             snapshot.context.as_ref(),
         )
         .await?;
-        let previous: Option<(Value, Option<Value>)> = sqlx::query_as("SELECT snapshot,publication_receipt FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(incarnation).fetch_optional(&mut *tx).await?;
+        let previous = sqlx::query!("SELECT snapshot,publication_receipt FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, incarnation).fetch_optional(&mut *tx).await?
+            .map(|r| (r.snapshot, r.publication_receipt));
         if let Some((previous, receipt)) = previous {
             let previous: ReceiverSnapshot = serde_json::from_value(previous)?;
             // Original HTTP cursor/payload is a replay identity. The canonical
@@ -286,8 +288,8 @@ impl PostgresCompanionRepository {
                     )
                     .await?;
                 }
-                sqlx::query("UPDATE companion_connected_states SET publication_receipt=$3 WHERE owner_id=$1 AND incarnation=$2")
-                    .bind(actor.owner_id).bind(incarnation).bind(serde_json::to_value(snapshot)?).execute(&mut *tx).await?;
+                sqlx::query!("UPDATE companion_connected_states SET publication_receipt=$3 WHERE owner_id=$1 AND incarnation=$2",
+                    actor.owner_id, incarnation, serde_json::to_value(snapshot)?).execute(&mut *tx).await?;
                 Self::finish(tx, actor).await?;
                 return Ok(snapshot.clone());
             }
@@ -306,8 +308,8 @@ impl PostgresCompanionRepository {
             snapshot,
         )
         .await?;
-        sqlx::query("UPDATE companion_connected_states SET publication_receipt=$3 WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(incarnation).bind(serde_json::to_value(snapshot)?).execute(&mut *tx).await?;
+        sqlx::query!("UPDATE companion_connected_states SET publication_receipt=$3 WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, incarnation, serde_json::to_value(snapshot)?).execute(&mut *tx).await?;
         Self::finish(tx, actor).await?;
         Ok(snapshot.clone())
     }
@@ -355,16 +357,16 @@ impl PostgresCompanionRepository {
         }
         // Same selection may coexist with another endpoint's grant; never
         // rewrite the phone's visible destination or revoke the source here.
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_grants WHERE owner_id=$1 AND expires_at>clock_timestamp() AND NOT revoked")
-            .bind(actor.owner_id).fetch_one(&mut *tx).await?;
+        let count: i64 = sqlx::query_scalar!(r#"SELECT count(*) AS "count!" FROM companion_connected_grants WHERE owner_id=$1 AND expires_at>clock_timestamp() AND NOT revoked"#,
+            actor.owner_id).fetch_one(&mut *tx).await?;
         if count >= MAX_GRANTS {
             return Err(CompanionError::Capacity);
         }
-        sqlx::query("DELETE FROM companion_connected_grants WHERE owner_id=$1 AND expires_at<clock_timestamp()-interval '7 days'")
-            .bind(actor.owner_id).execute(&mut *tx).await?;
+        sqlx::query!("DELETE FROM companion_connected_grants WHERE owner_id=$1 AND expires_at<clock_timestamp()-interval '7 days'",
+            actor.owner_id).execute(&mut *tx).await?;
         let id = Uuid::now_v7();
-        sqlx::query("INSERT INTO companion_connected_grants(owner_id,id,selection_grant_id,controller_session_id,expires_at) VALUES($1,$2,$3,$4,$5)")
-            .bind(actor.owner_id).bind(id).bind(selected.id).bind(actor.auth_session_id).bind(selected.expires_at).execute(&mut *tx).await?;
+        sqlx::query!("INSERT INTO companion_connected_grants(owner_id,id,selection_grant_id,controller_session_id,expires_at) VALUES($1,$2,$3,$4,$5)",
+            actor.owner_id, id, selected.id, actor.auth_session_id, selected.expires_at).execute(&mut *tx).await?;
         let grant = self.connected_grant_on(&mut tx, actor, id).await?;
         Self::save_receipt(
             &mut tx,
@@ -385,28 +387,28 @@ impl PostgresCompanionRepository {
         actor: CompanionActor,
         id: Uuid,
     ) -> Result<ConnectedGrant> {
-        let row = sqlx::query("SELECT selection_grant_id,controller_session_id,revision,expires_at,revoked FROM companion_connected_grants WHERE owner_id=$1 AND id=$2")
-            .bind(actor.owner_id).bind(id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
-        let controller: Uuid = row.try_get("controller_session_id")?;
+        let row = sqlx::query!("SELECT selection_grant_id,controller_session_id,revision,expires_at,revoked FROM companion_connected_grants WHERE owner_id=$1 AND id=$2",
+            actor.owner_id, id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
+        let controller: Uuid = row.controller_session_id;
         if controller != actor.auth_session_id {
             return Err(CompanionError::NotFound);
         }
-        let selection_id: Uuid = row.try_get("selection_grant_id")?;
+        let selection_id: Uuid = row.selection_grant_id;
         let selected = Self::grant(tx, actor.owner_id, selection_id).await?;
         if selected.controller_session_id != actor.auth_session_id {
             return Err(CompanionError::NotFound);
         }
         let selection = Self::selection(tx, actor.owner_id, &selected).await?;
-        let expires: DateTime<Utc> = row.try_get("expires_at")?;
-        let revoked: bool = row.try_get("revoked")?;
+        let expires: DateTime<Utc> = row.expires_at;
+        let revoked: bool = row.revoked;
         if revoked
             || expires <= Self::now(tx).await?
             || selection.state != SelectionState::Active
         {
             return Err(CompanionError::Conflict("selection_changed"));
         }
-        let snapshot: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(selection.target.incarnation).fetch_optional(&mut **tx).await?;
+        let snapshot: Option<Value> = sqlx::query_scalar!("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, selection.target.incarnation).fetch_optional(&mut **tx).await?;
         let snapshot: Option<ReceiverSnapshot> =
             snapshot.map(serde_json::from_value).transpose()?;
         let actions = match snapshot {
@@ -418,7 +420,7 @@ impl PostgresCompanionRepository {
         };
         Ok(ConnectedGrant {
             grant_id: id,
-            revision: row.try_get::<i64, _>("revision")? as u64,
+            revision: row.revision as u64,
             selection_grant_id: selection_id,
             target_incarnation: selection.target.incarnation,
             expires_at: expires.min(selection.expires_at),
@@ -435,13 +437,13 @@ impl PostgresCompanionRepository {
         let row =
             Self::receiver(&mut tx, actor.owner_id, grant.target_incarnation)
                 .await?;
-        let value: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(grant.target_incarnation).fetch_optional(&mut *tx).await?;
+        let value: Option<Value> = sqlx::query_scalar!("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, grant.target_incarnation).fetch_optional(&mut *tx).await?;
         let mut snapshot: Option<ReceiverSnapshot> =
             value.map(serde_json::from_value).transpose()?;
         if let Some(s) = &snapshot {
-            let epoch: i64 = sqlx::query_scalar("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
-                .bind(actor.owner_id).bind(grant.target_incarnation).fetch_one(&mut *tx).await?;
+            let epoch: i64 = sqlx::query_scalar!("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2",
+                actor.owner_id, grant.target_incarnation).fetch_one(&mut *tx).await?;
             if s.fence.control_epoch != epoch as u64 {
                 return Err(CompanionError::Conflict("context_changed"));
             }
@@ -506,8 +508,8 @@ impl PostgresCompanionRepository {
         receiver: &ReceiverRow,
         recovery_details: bool,
     ) -> Result<CompanionError> {
-        let negotiated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_receivers r JOIN companion_receiver_executors e ON e.owner_id=r.owner_id AND e.incarnation=r.incarnation WHERE r.owner_id=$1 AND r.auth_session_id=$2 AND r.is_current AND NOT r.withdrawn)")
-            .bind(actor.owner_id).bind(actor.auth_session_id).fetch_one(&mut **tx).await?;
+        let negotiated: bool = sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM companion_receivers r JOIN companion_receiver_executors e ON e.owner_id=r.owner_id AND e.incarnation=r.incarnation WHERE r.owner_id=$1 AND r.auth_session_id=$2 AND r.is_current AND NOT r.withdrawn) AS "negotiated!""#,
+            actor.owner_id, actor.auth_session_id).fetch_one(&mut **tx).await?;
         if !recovery_details && !negotiated {
             return Ok(CompanionError::Conflict("receiver_busy"));
         }

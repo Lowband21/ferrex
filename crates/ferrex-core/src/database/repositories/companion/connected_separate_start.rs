@@ -26,8 +26,8 @@ impl PostgresCompanionRepository {
                 "separate_playback_consent_required",
             ));
         }
-        let saved: Option<Value> = sqlx::query_scalar("SELECT request FROM companion_separate_starts WHERE owner_id=$1 AND operation_id=$2")
-            .bind(actor.owner_id).bind(request.command.operation_id).fetch_optional(&mut *tx).await?;
+        let saved: Option<Value> = sqlx::query_scalar!("SELECT request FROM companion_separate_starts WHERE owner_id=$1 AND operation_id=$2",
+            actor.owner_id, request.command.operation_id).fetch_optional(&mut *tx).await?;
         if let Some(saved) = saved {
             if saved != serde_json::to_value(&request)? {
                 return Err(CompanionError::Conflict("command_id_reused"));
@@ -76,14 +76,19 @@ impl PostgresCompanionRepository {
                 "fresh_empty_runtime_required",
             ));
         }
-        let blocker = sqlx::query("SELECT incarnation,receiver_client_device_id,receiver_device_session_id,kind,execution,document FROM companion_active_execution_claims WHERE owner_id=$1 AND id=$2")
-            .bind(actor.owner_id).bind(request.blocker_operation_id).fetch_optional(&mut *tx).await?.ok_or(CompanionError::NotFound)?;
-        let previous: Uuid = blocker.try_get("incarnation")?;
+        let blocker = sqlx::query!("SELECT incarnation AS \"incarnation!\",receiver_client_device_id,receiver_device_session_id,kind AS \"kind!\",execution AS \"execution!\",document AS \"document!\" FROM companion_active_execution_claims WHERE owner_id=$1 AND id=$2",
+            actor.owner_id, request.blocker_operation_id).fetch_optional(&mut *tx).await?.ok_or(CompanionError::NotFound)?;
+        let previous: Uuid = blocker.incarnation;
         if previous == receiver.incarnation
-            || blocker.try_get::<Uuid, _>("receiver_client_device_id")?
-                != receiver.client_device_id
+            // Nullable column, decoded only past the short-circuit as before.
+            || blocker.receiver_client_device_id.ok_or_else(|| {
+                sqlx::Error::ColumnDecode {
+                    index: "\"receiver_client_device_id\"".to_owned(),
+                    source: Box::new(sqlx::error::UnexpectedNullError),
+                }
+            })? != receiver.client_device_id
             || !matches!(
-                blocker.try_get::<String, _>("execution")?.as_str(),
+                blocker.execution.as_str(),
                 "pending" | "authorized" | "unknown"
             )
         {
@@ -93,7 +98,7 @@ impl PostgresCompanionRepository {
         }
         let previous_row =
             Self::receiver(&mut tx, actor.owner_id, previous).await?;
-        if blocker.try_get::<Option<Uuid>, _>("receiver_device_session_id")?
+        if blocker.receiver_device_session_id
             != Some(previous_row.device_session_id)
         {
             return Err(CompanionError::Conflict(
@@ -113,7 +118,7 @@ impl PostgresCompanionRepository {
             )
             .await?);
         }
-        if blocker.try_get::<String, _>("kind")? == "transfer" {
+        if blocker.kind == "transfer" {
             Self::withdraw_transfer_for_separate_start(
                 &mut tx,
                 actor,
@@ -124,7 +129,7 @@ impl PostgresCompanionRepository {
             )
             .await?;
         } else {
-            let document: Value = blocker.try_get("document")?;
+            let document: Value = blocker.document;
             if document
                 .pointer("/receipt/sequence")
                 .and_then(Value::as_u64)
@@ -132,13 +137,13 @@ impl PostgresCompanionRepository {
             {
                 return Err(CompanionError::Conflict("operation_changed"));
             }
-            sqlx::query("UPDATE companion_connected_operations SET execution='superseded' WHERE owner_id=$1 AND id=$2")
-                .bind(actor.owner_id).bind(request.blocker_operation_id).execute(&mut *tx).await?;
+            sqlx::query!("UPDATE companion_connected_operations SET execution='superseded' WHERE owner_id=$1 AND id=$2",
+                actor.owner_id, request.blocker_operation_id).execute(&mut *tx).await?;
         }
-        sqlx::query("UPDATE companion_receivers SET withdrawn=true,is_current=false,control_epoch=control_epoch+1 WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(previous).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO companion_separate_starts(owner_id,operation_id,blocker_operation_id,previous_incarnation,request) VALUES($1,$2,$3,$4,$5)")
-            .bind(actor.owner_id).bind(request.command.operation_id).bind(request.blocker_operation_id).bind(previous).bind(serde_json::to_value(&request)?).execute(&mut *tx).await?;
+        sqlx::query!("UPDATE companion_receivers SET withdrawn=true,is_current=false,control_epoch=control_epoch+1 WHERE owner_id=$1 AND incarnation=$2",
+            actor.owner_id, previous).execute(&mut *tx).await?;
+        sqlx::query!("INSERT INTO companion_separate_starts(owner_id,operation_id,blocker_operation_id,previous_incarnation,request) VALUES($1,$2,$3,$4,$5)",
+            actor.owner_id, request.command.operation_id, request.blocker_operation_id, previous, serde_json::to_value(&request)?).execute(&mut *tx).await?;
         let receipt = self
             .submit_connected_command_on(
                 &mut tx,

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE playback_continuations SET consumed_command_id=$3,consumed_at=now() WHERE owner_id=$1 AND token_id=$2 AND consumed_command_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d7f1999cf715e75a93491fb3c4938c3c6b7e68dbf2a485c151cbac453771c432"
+}

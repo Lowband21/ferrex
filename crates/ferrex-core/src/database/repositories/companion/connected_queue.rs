@@ -95,8 +95,8 @@ impl PostgresCompanionRepository {
                 }
                 _ => unreachable!(),
             };
-            let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channels WHERE owner_id=$1 AND id=$2 AND COALESCE(document->>'kind','finite')=$3 AND NOT COALESCE((document#>>'{definition,archived}')::boolean,false))")
-                .bind(corpus.account_id()).bind(id).bind(kind).fetch_one(&mut **tx).await?;
+            let allowed: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM channels WHERE owner_id=$1 AND id=$2 AND COALESCE(document->>'kind','finite')=$3 AND NOT COALESCE((document#>>'{definition,archived}')::boolean,false)) AS \"exists!\"",
+                corpus.account_id(), id, kind).fetch_one(&mut **tx).await?;
             return if allowed {
                 Ok(target.clone())
             } else {
@@ -108,20 +108,27 @@ impl PostgresCompanionRepository {
         // legacy alias-cleanup footprint or an untyped UUID permission predicate.
         let libraries: Vec<Uuid> =
             corpus.library_ids().iter().map(|id| id.0).collect();
-        let query = match media_id {
+        let allowed: bool = match media_id {
             ferrex_model::MediaID::Movie(_) => {
-                "SELECT EXISTS(SELECT 1 FROM movie_references m JOIN media_files f ON f.id=m.file_id WHERE m.id=$1 AND m.library_id=ANY($2::uuid[]) AND m.tmdb_id>0 AND f.library_id=m.library_id AND f.media_id=m.id AND f.media_type='movie' AND f.is_available)"
+                sqlx::query_scalar!(
+                    "SELECT EXISTS(SELECT 1 FROM movie_references m JOIN media_files f ON f.id=m.file_id WHERE m.id=$1 AND m.library_id=ANY($2::uuid[]) AND m.tmdb_id>0 AND f.library_id=m.library_id AND f.media_id=m.id AND f.media_type='movie' AND f.is_available) AS \"exists!\"",
+                    media_id.as_uuid(),
+                    &libraries
+                )
+                .fetch_one(&mut **tx)
+                .await?
             }
             ferrex_model::MediaID::Episode(_) => {
-                "SELECT EXISTS(SELECT 1 FROM episode_references e JOIN series s ON s.id=e.series_id JOIN season_references r ON r.id=e.season_id JOIN media_files f ON f.id=e.file_id WHERE e.id=$1 AND s.library_id=ANY($2::uuid[]) AND e.tmdb_series_id=s.tmdb_id AND s.tmdb_id>0 AND e.season_number>=0 AND e.episode_number>0 AND r.series_id=s.id AND r.library_id=s.library_id AND r.season_number=e.season_number AND r.tmdb_series_id=e.tmdb_series_id AND f.library_id=s.library_id AND f.media_id=e.id AND f.media_type='episode' AND f.is_available)"
+                sqlx::query_scalar!(
+                    "SELECT EXISTS(SELECT 1 FROM episode_references e JOIN series s ON s.id=e.series_id JOIN season_references r ON r.id=e.season_id JOIN media_files f ON f.id=e.file_id WHERE e.id=$1 AND s.library_id=ANY($2::uuid[]) AND e.tmdb_series_id=s.tmdb_id AND s.tmdb_id>0 AND e.season_number>=0 AND e.episode_number>0 AND r.series_id=s.id AND r.library_id=s.library_id AND r.season_number=e.season_number AND r.tmdb_series_id=e.tmdb_series_id AND f.library_id=s.library_id AND f.media_id=e.id AND f.media_type='episode' AND f.is_available) AS \"exists!\"",
+                    media_id.as_uuid(),
+                    &libraries
+                )
+                .fetch_one(&mut **tx)
+                .await?
             }
             _ => return Err(CompanionError::Conflict("unsupported_action")),
         };
-        let allowed: bool = sqlx::query_scalar(query)
-            .bind(media_id.as_uuid())
-            .bind(libraries)
-            .fetch_one(&mut **tx)
-            .await?;
         if !allowed {
             return Err(CompanionError::NotFound);
         }
@@ -166,8 +173,8 @@ impl PostgresCompanionRepository {
     ) -> Result<QueueSnapshot> {
         let queue = Self::load_connected_queue(tx, owner, incarnation).await?;
         let mut snapshot = queue.snapshot();
-        let loading: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2 AND kind='queue_boundary' AND execution IN ('pending','authorized','unknown'))")
-            .bind(owner).bind(incarnation).fetch_one(&mut **tx).await?;
+        let loading: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2 AND kind='queue_boundary' AND execution IN ('pending','authorized','unknown')) AS \"exists!\"",
+            owner, incarnation).fetch_one(&mut **tx).await?;
         snapshot.boundary_pending |= loading;
         let corpus = crate::database::repositories::collections::channel_source::corpus_on(&mut **tx, owner).await.map_err(super::commands::domain_error)?;
         for entry in &snapshot.entries {
@@ -194,11 +201,11 @@ impl PostgresCompanionRepository {
         incarnation: Uuid,
     ) -> Result<()> {
         // Queue storage is needed only by durable operations, never presence.
-        sqlx::query("DELETE FROM companion_connected_queues q WHERE q.owner_id=$1 AND q.continuation_token_id IS NULL AND q.active_operation_id IS NULL AND jsonb_array_length(q.document->'entries')=0 AND (q.revision=1 OR q.updated_at<clock_timestamp()-interval '7 days') AND NOT EXISTS(SELECT 1 FROM companion_connected_operations o WHERE o.owner_id=q.owner_id AND o.incarnation=q.incarnation) AND NOT EXISTS(SELECT 1 FROM companion_receivers r WHERE r.owner_id=q.owner_id AND r.incarnation=q.incarnation AND r.is_current AND r.expires_at>clock_timestamp())")
-            .bind(owner).execute(&mut **tx).await?;
+        sqlx::query!("DELETE FROM companion_connected_queues q WHERE q.owner_id=$1 AND q.continuation_token_id IS NULL AND q.active_operation_id IS NULL AND jsonb_array_length(q.document->'entries')=0 AND (q.revision=1 OR q.updated_at<clock_timestamp()-interval '7 days') AND NOT EXISTS(SELECT 1 FROM companion_connected_operations o WHERE o.owner_id=q.owner_id AND o.incarnation=q.incarnation) AND NOT EXISTS(SELECT 1 FROM companion_receivers r WHERE r.owner_id=q.owner_id AND r.incarnation=q.incarnation AND r.is_current AND r.expires_at>clock_timestamp())",
+            owner).execute(&mut **tx).await?;
         let queue = ConnectedQueue::default();
-        sqlx::query("INSERT INTO companion_connected_queues(owner_id,incarnation,revision,document) SELECT $1,$2,1,$3 WHERE NOT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2) ON CONFLICT(owner_id,incarnation) DO NOTHING")
-            .bind(owner).bind(incarnation).bind(serde_json::to_value(queue)?).execute(&mut **tx).await?;
+        sqlx::query!("INSERT INTO companion_connected_queues(owner_id,incarnation,revision,document) SELECT $1,$2,1,$3 WHERE NOT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2) ON CONFLICT(owner_id,incarnation) DO NOTHING",
+            owner, incarnation, serde_json::to_value(queue)?).execute(&mut **tx).await?;
         Ok(())
     }
     pub(super) async fn load_connected_queue(
@@ -206,13 +213,13 @@ impl PostgresCompanionRepository {
         owner: Uuid,
         incarnation: Uuid,
     ) -> Result<ConnectedQueue> {
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2)")
-            .bind(owner).bind(incarnation).fetch_one(&mut **tx).await?;
+        let exists: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2) AS \"exists!\"",
+            owner, incarnation).fetch_one(&mut **tx).await?;
         if !exists {
             Self::initialize_connected_queue(tx, owner, incarnation).await?;
         }
-        let value: Value = sqlx::query_scalar("SELECT document FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2 FOR UPDATE")
-            .bind(owner).bind(incarnation).fetch_optional(&mut **tx).await?.ok_or(CompanionError::Conflict("queue_evidence_unavailable"))?;
+        let value: Value = sqlx::query_scalar!("SELECT document FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2 FOR UPDATE",
+            owner, incarnation).fetch_optional(&mut **tx).await?.ok_or(CompanionError::Conflict("queue_evidence_unavailable"))?;
         Ok(serde_json::from_value(value)?)
     }
     pub(super) async fn save_connected_queue(
@@ -222,9 +229,8 @@ impl PostgresCompanionRepository {
         expected_revision: u64,
         queue: &ConnectedQueue,
     ) -> Result<()> {
-        let result = sqlx::query("UPDATE companion_connected_queues SET revision=$4,document=$5,continuation_token_id=$6,active_operation_id=$7,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2 AND revision=$3")
-            .bind(owner).bind(incarnation).bind(i64::try_from(expected_revision).map_err(|_| CompanionError::Invalid("invalid_queue_revision"))?)
-            .bind(queue.snapshot().revision as i64).bind(serde_json::to_value(queue)?).bind(queue.retained_token_id()).bind(queue.boundary_operation_id()).execute(&mut **tx).await?;
+        let result = sqlx::query!("UPDATE companion_connected_queues SET revision=$4,document=$5,continuation_token_id=$6,active_operation_id=$7,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2 AND revision=$3",
+            owner, incarnation, i64::try_from(expected_revision).map_err(|_| CompanionError::Invalid("invalid_queue_revision"))?, queue.snapshot().revision as i64, serde_json::to_value(queue)?, queue.retained_token_id(), queue.boundary_operation_id()).execute(&mut **tx).await?;
         if result.rows_affected() != 1 {
             return Err(CompanionError::Conflict("queue_changed"));
         }
@@ -237,11 +243,11 @@ impl PostgresCompanionRepository {
         Box::pin(Self::retain_queued_recovery_consumption(tx, owner)).await?;
         // Keep all immutable phases of a pending/unknown chain, as well as any
         // token still unconsumed or referenced by a live queue/phase elsewhere.
-        sqlx::query("DELETE FROM companion_connected_domain_attempts a USING companion_connected_operations o WHERE a.owner_id=$1 AND o.owner_id=a.owner_id AND o.id=a.operation_id AND o.retained_until<clock_timestamp() AND o.execution NOT IN ('pending','authorized','unknown') AND a.first_fact IS NOT NULL AND NOT EXISTS(SELECT 1 FROM companion_connected_domain_attempts b WHERE b.owner_id=a.owner_id AND b.operation_id=a.operation_id AND b.first_fact IS NULL) AND NOT EXISTS(SELECT 1 FROM companion_connected_domain_attempts b WHERE b.owner_id=a.owner_id AND b.origin_operation_id=a.operation_id) AND NOT companion_connected_operation_in_queue(a.owner_id,a.operation_id) AND NOT companion_connected_token_live(a.owner_id,a.input_token_id) AND NOT companion_connected_token_live(a.owner_id,a.output_token_id)")
-            .bind(owner).execute(&mut **tx).await?;
+        sqlx::query!("DELETE FROM companion_connected_domain_attempts a USING companion_connected_operations o WHERE a.owner_id=$1 AND o.owner_id=a.owner_id AND o.id=a.operation_id AND o.retained_until<clock_timestamp() AND o.execution NOT IN ('pending','authorized','unknown') AND a.first_fact IS NOT NULL AND NOT EXISTS(SELECT 1 FROM companion_connected_domain_attempts b WHERE b.owner_id=a.owner_id AND b.operation_id=a.operation_id AND b.first_fact IS NULL) AND NOT EXISTS(SELECT 1 FROM companion_connected_domain_attempts b WHERE b.owner_id=a.owner_id AND b.origin_operation_id=a.operation_id) AND NOT companion_connected_operation_in_queue(a.owner_id,a.operation_id) AND NOT companion_connected_token_live(a.owner_id,a.input_token_id) AND NOT companion_connected_token_live(a.owner_id,a.output_token_id)",
+            owner).execute(&mut **tx).await?;
         Self::prune_connected_transfer_pairs(tx, owner).await?;
-        sqlx::query("DELETE FROM companion_connected_operations o WHERE o.owner_id=$1 AND o.kind<>'transfer' AND o.retained_until<clock_timestamp() AND o.execution NOT IN ('pending','authorized','unknown') AND NOT companion_connected_operation_in_queue(o.owner_id,o.id) AND NOT EXISTS(SELECT 1 FROM companion_connected_domain_attempts a WHERE a.owner_id=o.owner_id AND (a.operation_id=o.id OR a.origin_operation_id=o.id)) AND NOT (o.kind='queue_boundary' AND EXISTS(SELECT 1 FROM watch_viewings w WHERE w.owner_id=o.owner_id AND NOT w.playback_closed AND w.delivery_id::text=COALESCE(o.request#>>'{snapshot,context,binding,delivery_id}',o.request#>>'{snapshot,context,ticket,directive_id}',o.request#>>'{snapshot,context,ticket,ticket,directive_id}')))")
-            .bind(owner).execute(&mut **tx).await?;
+        sqlx::query!("DELETE FROM companion_connected_operations o WHERE o.owner_id=$1 AND o.kind<>'transfer' AND o.retained_until<clock_timestamp() AND o.execution NOT IN ('pending','authorized','unknown') AND NOT companion_connected_operation_in_queue(o.owner_id,o.id) AND NOT EXISTS(SELECT 1 FROM companion_connected_domain_attempts a WHERE a.owner_id=o.owner_id AND (a.operation_id=o.id OR a.origin_operation_id=o.id)) AND NOT (o.kind='queue_boundary' AND EXISTS(SELECT 1 FROM watch_viewings w WHERE w.owner_id=o.owner_id AND NOT w.playback_closed AND w.delivery_id::text=COALESCE(o.request#>>'{snapshot,context,binding,delivery_id}',o.request#>>'{snapshot,context,ticket,directive_id}',o.request#>>'{snapshot,context,ticket,ticket,directive_id}')))",
+            owner).execute(&mut **tx).await?;
         Ok(())
     }
 }

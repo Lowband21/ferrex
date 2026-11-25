@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE collection_definitions SET artwork=(artwork - 'poster_iid' - 'backdrop_iid' - 'thumbnail_iid' - 'provider_image_path') || jsonb_build_object('presentation',$2::jsonb,'source',$6::text,'poster_iid',$3::uuid,'backdrop_iid',$4::uuid,'thumbnail_iid',$5::uuid),revision=revision+1,etag=concat('collection:',id::text,':v',revision+1),updated_at=now() WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "013f65f662bef4e2bec54de96932f5d3dc3a8a3ca6930910aa641ed37e28ed1e"
+}

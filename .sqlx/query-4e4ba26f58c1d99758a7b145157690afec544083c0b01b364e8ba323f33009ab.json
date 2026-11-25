@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_playback_sessions SET identity_key=identity_key||':separate-history:'||id::text WHERE owner_id=$1 AND id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4e4ba26f58c1d99758a7b145157690afec544083c0b01b364e8ba323f33009ab"
+}

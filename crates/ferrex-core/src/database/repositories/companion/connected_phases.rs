@@ -104,21 +104,19 @@ impl PostgresCompanionRepository {
         origin: Option<Uuid>,
     ) -> Result<Option<R::Fact>> {
         let exact = envelope(request)?;
-        sqlx::query("INSERT INTO companion_connected_domain_attempts(owner_id,operation_id,phase,domain_command_id,request,input_token_id,origin_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(owner_id,operation_id,phase) DO NOTHING")
-            .bind(owner).bind(operation).bind(R::PHASE.name()).bind(request.command_id()).bind(&exact).bind(request.input_token_id()).bind(origin).execute(&mut **tx).await?;
-        let row = sqlx::query("SELECT version,domain_command_id,request,input_token_id,origin_operation_id,first_fact FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase=$3 FOR UPDATE")
-            .bind(owner).bind(operation).bind(R::PHASE.name()).fetch_one(&mut **tx).await?;
-        if row.try_get::<i16, _>("version")? != 1
-            || row.try_get::<Uuid, _>("domain_command_id")?
-                != request.command_id()
-            || row.try_get::<Value, _>("request")? != exact
-            || row.try_get::<Option<Uuid>, _>("input_token_id")?
-                != request.input_token_id()
-            || row.try_get::<Option<Uuid>, _>("origin_operation_id")? != origin
+        sqlx::query!("INSERT INTO companion_connected_domain_attempts(owner_id,operation_id,phase,domain_command_id,request,input_token_id,origin_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(owner_id,operation_id,phase) DO NOTHING",
+            owner, operation, R::PHASE.name(), request.command_id(), &exact, request.input_token_id(), origin).execute(&mut **tx).await?;
+        let row = sqlx::query!("SELECT version,domain_command_id,request,input_token_id,origin_operation_id,first_fact FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase=$3 FOR UPDATE",
+            owner, operation, R::PHASE.name()).fetch_one(&mut **tx).await?;
+        if row.version != 1
+            || row.domain_command_id != request.command_id()
+            || row.request != exact
+            || row.input_token_id != request.input_token_id()
+            || row.origin_operation_id != origin
         {
             return Err(CompanionError::Conflict("domain_phase_changed"));
         }
-        row.try_get::<Option<Value>, _>("first_fact")?
+        row.first_fact
             .map(serde_json::from_value)
             .transpose()
             .map_err(Into::into)
@@ -128,26 +126,21 @@ impl PostgresCompanionRepository {
         owner: Uuid,
         operation: Uuid,
     ) -> Result<(R, Option<R::Fact>)> {
-        let row = sqlx::query("SELECT version,domain_command_id,request,input_token_id,first_fact FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase=$3 FOR UPDATE")
-            .bind(owner).bind(operation).bind(R::PHASE.name()).fetch_optional(&mut **tx).await?.ok_or(CompanionError::Conflict("domain_phase_evidence_unavailable"))?;
-        let exact: Value = row.try_get("request")?;
+        let row = sqlx::query!("SELECT version,domain_command_id,request,input_token_id,first_fact FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase=$3 FOR UPDATE",
+            owner, operation, R::PHASE.name()).fetch_optional(&mut **tx).await?.ok_or(CompanionError::Conflict("domain_phase_evidence_unavailable"))?;
+        let exact: Value = row.request;
         let request: R =
             serde_json::from_value(exact.get("request").cloned().ok_or(
                 CompanionError::Conflict("domain_phase_evidence_unavailable"),
             )?)?;
-        if row.try_get::<i16, _>("version")? != 1
-            || row.try_get::<Uuid, _>("domain_command_id")?
-                != request.command_id()
+        if row.version != 1
+            || row.domain_command_id != request.command_id()
             || envelope(&request)? != exact
-            || row.try_get::<Option<Uuid>, _>("input_token_id")?
-                != request.input_token_id()
+            || row.input_token_id != request.input_token_id()
         {
             return Err(CompanionError::Conflict("domain_phase_changed"));
         }
-        let fact = row
-            .try_get::<Option<Value>, _>("first_fact")?
-            .map(serde_json::from_value)
-            .transpose()?;
+        let fact = row.first_fact.map(serde_json::from_value).transpose()?;
         Ok((request, fact))
     }
     pub(super) async fn complete_connected_phase<R: PhaseRequest>(
@@ -176,8 +169,8 @@ impl PostgresCompanionRepository {
                 Err(CompanionError::Conflict("domain_phase_fact_changed"))
             };
         }
-        sqlx::query("UPDATE companion_connected_domain_attempts SET first_fact=$4,receipt_command_id=$5,output_token_id=$6 WHERE owner_id=$1 AND operation_id=$2 AND phase=$3 AND first_fact IS NULL")
-            .bind(owner).bind(operation).bind(R::PHASE.name()).bind(serde_json::to_value(fact)?).bind(request.command_id()).bind(fact.output_token_id()).execute(&mut **tx).await?;
+        sqlx::query!("UPDATE companion_connected_domain_attempts SET first_fact=$4,receipt_command_id=$5,output_token_id=$6 WHERE owner_id=$1 AND operation_id=$2 AND phase=$3 AND first_fact IS NULL",
+            owner, operation, R::PHASE.name(), serde_json::to_value(fact)?, request.command_id(), fact.output_token_id()).execute(&mut **tx).await?;
         Ok(())
     }
 }

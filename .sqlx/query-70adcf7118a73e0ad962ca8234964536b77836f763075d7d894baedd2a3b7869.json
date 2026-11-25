@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT d.stable_key, d.id\n            FROM jsonb_to_recordset($1::jsonb) AS x(\n                stable_key text, title text, description text, scope text,\n                library_id uuid, media_scope jsonb, artwork jsonb, theme jsonb,\n                provenance jsonb, rule_json jsonb, rule_hash text,\n                rule_schema_version integer, surface text, shelf_key text,\n                placement_scope text, placement_scope_key text,\n                scope_user_id uuid, scope_library_id uuid, pinned boolean,\n                position integer, position_key text, metadata jsonb\n            )\n            JOIN collection_definitions d ON d.stable_key = x.stable_key\n            JOIN collection_dynamic_rules r ON r.collection_id = d.id\n            JOIN collection_shelf_placements sp\n              ON sp.surface = x.surface\n             AND sp.shelf_key = x.shelf_key\n             AND sp.placement_scope = x.placement_scope\n             AND sp.placement_scope_key = x.placement_scope_key\n             AND sp.collection_id = d.id\n            WHERE d.title IS NOT DISTINCT FROM x.title\n              AND d.description IS NOT DISTINCT FROM x.description\n              AND d.kind = 'system'\n              AND d.source = 'system'\n              AND d.owner_type = 'system'\n              AND d.owner_user_id IS NULL\n              AND d.owner_device_id IS NULL\n              AND d.owner_display_name IS NOT DISTINCT FROM 'Ferrex'\n              AND d.scope IS NOT DISTINCT FROM x.scope\n              AND d.library_id IS NOT DISTINCT FROM x.library_id\n              AND d.visibility = 'system'\n              AND d.presentation = 'shelf'\n              AND d.media_scope IS NOT DISTINCT FROM x.media_scope\n              AND d.duplicate_policy = 'deduplicate_media'\n              AND d.artwork IS NOT DISTINCT FROM x.artwork\n              AND d.theme IS NOT DISTINCT FROM x.theme\n              AND d.provenance IS NOT DISTINCT FROM x.provenance\n              AND d.archived_at IS NULL\n              AND d.deleted_at IS NULL\n              AND d.etag IS NOT NULL\n              AND d.definition_engine = 'legacy'\n              AND r.rule_json IS NOT DISTINCT FROM x.rule_json\n              AND r.rule_hash IS NOT DISTINCT FROM x.rule_hash\n              AND r.rule_schema_version IS NOT DISTINCT FROM x.rule_schema_version\n              AND r.enabled\n              AND r.last_validation_error IS NULL\n              AND sp.collection_stable_key IS NOT DISTINCT FROM x.stable_key\n              AND sp.scope_user_id IS NOT DISTINCT FROM x.scope_user_id\n              AND sp.scope_library_id IS NOT DISTINCT FROM x.scope_library_id\n              AND sp.visibility = 'system'\n              AND sp.presentation = 'shelf'\n              AND sp.pinned IS NOT DISTINCT FROM x.pinned\n              AND (sp.pinned_at IS NOT NULL) IS NOT DISTINCT FROM x.pinned\n              AND sp.position IS NOT DISTINCT FROM x.position\n              -- The column is numeric(38,19), so it stores 10 as 10.000...0 and\n              -- the upsert's text cast rounds to that scale; compare the same.\n              AND sp.position_key IS NOT DISTINCT FROM x.position_key::numeric(38,19)\n              AND sp.hidden_at IS NULL\n              AND sp.metadata IS NOT DISTINCT FROM x.metadata\n              AND NOT EXISTS (\n                  SELECT 1 FROM collection_materializations m\n                  WHERE m.collection_id = d.id\n                    AND m.rule_hash <> x.rule_hash\n                    AND m.state <> 'stale'\n              )\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stable_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "70adcf7118a73e0ad962ca8234964536b77836f763075d7d894baedd2a3b7869"
+}

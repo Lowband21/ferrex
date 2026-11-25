@@ -112,9 +112,11 @@ impl PostgresChannelRepository {
         {
             return Err(conflict("channel_authority_changed"));
         }
-        let saved: Option<(Value, Value, i64, i64)> = sqlx::query_as(
+        let saved: Option<(Value, Value, i64, i64)> = sqlx::query!(
             "SELECT request,response,content_policy_revision,content_corpus_revision FROM channel_receipts WHERE owner_id=$1 AND command_id=$2",
-        ).bind(current.account_id()).bind(command_id).fetch_optional(&mut **tx).await?;
+            current.account_id(),
+            command_id,
+        ).fetch_optional(&mut **tx).await?.map(|r| (r.request, r.response, r.content_policy_revision, r.content_corpus_revision));
         let (input, response, policy, catalog) = saved.ok_or_else(|| {
             MediaError::NotFound("channel_receipt_unavailable".into())
         })?;

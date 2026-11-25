@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM companion_active_execution_claims WHERE owner_id=$1 AND kind IN ('transfer','transfer_compensation') AND execution IN ('pending','authorized','unknown') AND receiver_client_device_id=$2) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "594882f26fca6b866387bfeef7e6a745e56cbba13571b1c4375d01e680fae39d"
+}

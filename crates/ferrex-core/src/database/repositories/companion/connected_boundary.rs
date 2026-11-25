@@ -474,12 +474,12 @@ impl PostgresCompanionRepository {
         owner: Uuid,
         id: Uuid,
     ) -> Result<StoredBoundary> {
-        let row = sqlx::query("SELECT receiver_session_id,incarnation,document FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 AND kind='queue_boundary'")
-            .bind(owner).bind(id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
+        let row = sqlx::query!("SELECT receiver_session_id,incarnation,document FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 AND kind='queue_boundary'",
+            owner, id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
         Ok(StoredBoundary {
-            receiver: row.try_get("receiver_session_id")?,
-            incarnation: row.try_get("incarnation")?,
-            operation: serde_json::from_value(row.try_get("document")?)?,
+            receiver: row.receiver_session_id,
+            incarnation: row.incarnation,
+            operation: serde_json::from_value(row.document)?,
         })
     }
     async fn save_boundary(
@@ -488,12 +488,12 @@ impl PostgresCompanionRepository {
         stored: &StoredBoundary,
     ) -> Result<()> {
         let id = stored.operation.receipt.operation_id;
-        sqlx::query("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN companion_execution_authority_retired(o) THEN 'superseded' ELSE $4 END WHERE owner_id=$1 AND id=$2 AND kind='queue_boundary'")
-            .bind(owner).bind(id).bind(serde_json::to_value(&stored.operation)?).bind(execution(&stored.operation)).execute(&mut **tx).await?;
-        let sequence: i64 = sqlx::query_scalar("INSERT INTO companion_connected_sequences(owner_id,sequence) VALUES($1,1) ON CONFLICT(owner_id) DO UPDATE SET sequence=companion_connected_sequences.sequence+1 RETURNING sequence")
-            .bind(owner).fetch_one(&mut **tx).await?;
-        sqlx::query("INSERT INTO companion_connected_events(owner_id,sequence,incarnation,operation_id) VALUES($1,$2,$3,$4)")
-            .bind(owner).bind(sequence).bind(stored.incarnation).bind(id).execute(&mut **tx).await?;
+        sqlx::query!("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN companion_execution_authority_retired(o) THEN 'superseded' ELSE $4 END WHERE owner_id=$1 AND id=$2 AND kind='queue_boundary'",
+            owner, id, serde_json::to_value(&stored.operation)?, execution(&stored.operation)).execute(&mut **tx).await?;
+        let sequence: i64 = sqlx::query_scalar!("INSERT INTO companion_connected_sequences(owner_id,sequence) VALUES($1,1) ON CONFLICT(owner_id) DO UPDATE SET sequence=companion_connected_sequences.sequence+1 RETURNING sequence",
+            owner).fetch_one(&mut **tx).await?;
+        sqlx::query!("INSERT INTO companion_connected_events(owner_id,sequence,incarnation,operation_id) VALUES($1,$2,$3,$4)",
+            owner, sequence, stored.incarnation, id).execute(&mut **tx).await?;
         Ok(())
     }
     pub(super) async fn queue_preflight(
@@ -503,16 +503,16 @@ impl PostgresCompanionRepository {
     ) -> Result<ConnectedQueue> {
         // Read opaque reference IDs without queue locks before mode/source/watch.
         // The users fence serializes Companion writers; compare again afterwards.
-        let value: Option<Value> = sqlx::query_scalar("SELECT document FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2")
-            .bind(owner).bind(incarnation).fetch_optional(&mut **tx).await?;
+        let value: Option<Value> = sqlx::query_scalar!("SELECT document FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2",
+            owner, incarnation).fetch_optional(&mut **tx).await?;
         if let Some(value) = value {
             return Ok(serde_json::from_value(value)?);
         }
         // A never-used queue is empty without allocating storage during
         // capability discovery. Missing evidence after any durable operation
         // remains an error; it must never masquerade as an empty queue.
-        let history: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2)")
-            .bind(owner).bind(incarnation).fetch_one(&mut **tx).await?;
+        let history: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2) AS \"exists!\"",
+            owner, incarnation).fetch_one(&mut **tx).await?;
         if history {
             return Err(CompanionError::Conflict("queue_evidence_unavailable"));
         }
@@ -532,8 +532,8 @@ impl PostgresCompanionRepository {
                 ticket.ticket.directive_id
             }
         };
-        let revisions: Vec<i64> = sqlx::query_scalar("SELECT revision FROM watch_viewings WHERE owner_id=$1 AND delivery_id=$2 LIMIT 2")
-            .bind(owner).bind(delivery).fetch_all(&mut **tx).await?;
+        let revisions: Vec<i64> = sqlx::query_scalar!("SELECT revision FROM watch_viewings WHERE owner_id=$1 AND delivery_id=$2 LIMIT 2",
+            owner, delivery).fetch_all(&mut **tx).await?;
         let [revision] = revisions.as_slice() else {
             return Err(CompanionError::Conflict("context_changed"));
         };
@@ -581,8 +581,8 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::NotFound);
         }
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2)")
-            .bind(actor.owner_id).bind(request.operation_id).fetch_one(&mut *tx).await?;
+        let exists: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2) AS \"exists!\"",
+            actor.owner_id, request.operation_id).fetch_one(&mut *tx).await?;
         if exists {
             let stored = Self::load_boundary(
                 &mut tx,
@@ -634,8 +634,8 @@ impl PostgresCompanionRepository {
         // A delivery has one terminal completion owner. Later getter samples,
         // reporter UUIDs or receiver incarnations cannot choose another owner
         // while the original normal SDK is still completing that same source.
-        let duplicate: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND kind='queue_boundary' AND ((request#>>'{eof,request,command_id}')=$3 OR COALESCE(request#>>'{snapshot,context,binding,delivery_id}',request#>>'{snapshot,context,ticket,directive_id}',request#>>'{snapshot,context,ticket,ticket,directive_id}')=$2))")
-            .bind(actor.owner_id).bind(delivery.to_string()).bind(eof_id.to_string()).fetch_one(&mut *tx).await?;
+        let duplicate: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND kind='queue_boundary' AND ((request#>>'{eof,request,command_id}')=$3 OR COALESCE(request#>>'{snapshot,context,binding,delivery_id}',request#>>'{snapshot,context,ticket,directive_id}',request#>>'{snapshot,context,ticket,ticket,directive_id}')=$2)) AS \"exists!\"",
+            actor.owner_id, delivery.to_string(), eof_id.to_string()).fetch_one(&mut *tx).await?;
         if duplicate {
             return Err(CompanionError::Conflict(
                 "eof_boundary_already_selected",
@@ -719,10 +719,8 @@ impl PostgresCompanionRepository {
         }
         let payload = serde_json::to_value(&request)?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&payload)?));
-        sqlx::query("INSERT INTO companion_connected_operations(owner_id,id,kind,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) VALUES($1,$2,'queue_boundary',$3,$3,$4,NULL,$5,$6,$7,$8,$9,$10,1,$11,$12,$13,$12,$13)")
-            .bind(actor.owner_id).bind(request.operation_id).bind(actor.auth_session_id).bind(incarnation).bind(payload).bind(digest)
-            .bind(serde_json::to_value(&operation)?).bind(execution(&operation)).bind(request.expires_at).bind(now+Duration::days(7))
-            .bind(corpus.server_id()).bind(identity.device).bind(identity.client).execute(&mut *tx).await?;
+        sqlx::query!("INSERT INTO companion_connected_operations(owner_id,id,kind,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) VALUES($1,$2,'queue_boundary',$3,$3,$4,NULL,$5,$6,$7,$8,$9,$10,1,$11,$12,$13,$12,$13)",
+            actor.owner_id, request.operation_id, actor.auth_session_id, incarnation, payload, digest, serde_json::to_value(&operation)?, execution(&operation), request.expires_at, now+Duration::days(7), corpus.server_id(), identity.device, identity.client).execute(&mut *tx).await?;
         let normal = matches!(chosen, BoundaryChoice::AdvanceNormally);
         let context = request
             .snapshot

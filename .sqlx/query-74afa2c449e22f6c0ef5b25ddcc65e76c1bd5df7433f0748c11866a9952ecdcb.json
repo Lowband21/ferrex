@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO companion_connected_queues(owner_id,incarnation,revision,document) SELECT $1,$2,1,$3 WHERE NOT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2) ON CONFLICT(owner_id,incarnation) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "74afa2c449e22f6c0ef5b25ddcc65e76c1bd5df7433f0748c11866a9952ecdcb"
+}

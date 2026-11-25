@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT o.document->>'queued_recovery_successor' IS NOT NULL OR EXISTS(SELECT 1 FROM companion_connected_domain_attempts a JOIN companion_connected_operations child ON child.owner_id=a.owner_id AND child.id=a.operation_id WHERE a.owner_id=o.owner_id AND a.origin_operation_id=o.id AND a.phase='start' AND a.first_fact IS NOT NULL AND child.kind='command' AND child.document#>>'{queued_playback_recovery,intent,origin_operation_id}'=o.id::text) AS \"consumed!\" FROM companion_connected_operations o WHERE o.owner_id=$1 AND o.id=$2 FOR UPDATE OF o",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "consumed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "154288c1fc526098836f69a7c7ad96edce2cb5a2562fabc63b0b5bb397b629c0"
+}

@@ -161,10 +161,23 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         library: LibraryId,
         kind: &str,
     ) -> Result<Vec<ArchivePublication>> {
-        let rows = sqlx::query_as::<_, PublicationRow>("SELECT p.archive_key,p.source_revision,p.published_revision,p.version,p.content_hash::text,p.payload IS NOT NULL,p.format_revision FROM archive_publications p JOIN archive_eligible e USING(library_id,kind,archive_key) WHERE p.library_id=$1 AND p.kind=$2 ORDER BY p.archive_key")
-            .bind(library.0).bind(kind).fetch_all(&self.pool).await?;
+        let rows = sqlx::query!(r#"SELECT p.archive_key,p.source_revision,p.published_revision,p.version,p.content_hash::text AS content_hash,p.payload IS NOT NULL AS "has_payload!",p.format_revision FROM archive_publications p JOIN archive_eligible e USING(library_id,kind,archive_key) WHERE p.library_id=$1 AND p.kind=$2 ORDER BY p.archive_key"#,
+            library.0, kind).fetch_all(&self.pool).await?;
         rows.into_iter()
-            .map(|r| publication_from_row(kind, r))
+            .map(|r| {
+                publication_from_row(
+                    kind,
+                    (
+                        r.archive_key,
+                        r.source_revision,
+                        r.published_revision,
+                        r.version,
+                        r.content_hash,
+                        r.has_payload,
+                        r.format_revision,
+                    ),
+                )
+            })
             .collect()
     }
     async fn archive_publications_for(
@@ -174,10 +187,23 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         keys: &[ArchiveKey],
     ) -> Result<Vec<ArchivePublication>> {
         let keys = keys.iter().map(|key| key.storage_key()).collect::<Vec<_>>();
-        let rows = sqlx::query_as::<_, PublicationRow>("SELECT p.archive_key,p.source_revision,p.published_revision,p.version,p.content_hash::text,p.payload IS NOT NULL,p.format_revision FROM archive_publications p JOIN archive_eligible e USING(library_id,kind,archive_key) WHERE p.library_id=$1 AND p.kind=$2 AND p.archive_key=ANY($3) ORDER BY p.archive_key")
-            .bind(library.0).bind(kind).bind(&keys).fetch_all(&self.pool).await?;
+        let rows = sqlx::query!(r#"SELECT p.archive_key,p.source_revision,p.published_revision,p.version,p.content_hash::text AS content_hash,p.payload IS NOT NULL AS "has_payload!",p.format_revision FROM archive_publications p JOIN archive_eligible e USING(library_id,kind,archive_key) WHERE p.library_id=$1 AND p.kind=$2 AND p.archive_key=ANY($3) ORDER BY p.archive_key"#,
+            library.0, kind, &keys).fetch_all(&self.pool).await?;
         rows.into_iter()
-            .map(|r| publication_from_row(kind, r))
+            .map(|r| {
+                publication_from_row(
+                    kind,
+                    (
+                        r.archive_key,
+                        r.source_revision,
+                        r.published_revision,
+                        r.version,
+                        r.content_hash,
+                        r.has_payload,
+                        r.format_revision,
+                    ),
+                )
+            })
             .collect()
     }
     /// Compatibility storage used by existing scan lifecycle readers. Public
@@ -190,11 +216,11 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         kind: &str,
     ) -> Result<()> {
         if kind == "movie" {
-            sqlx::query("UPDATE movie_reference_batches b SET version=p.version,batch_hash=p.content_hash FROM archive_publications p WHERE p.library_id=$1 AND p.kind='movie' AND p.archive_key=b.batch_id::text AND b.library_id=p.library_id AND p.published_revision=p.source_revision AND p.format_revision=$2 AND p.payload IS NOT NULL AND (b.version IS DISTINCT FROM p.version OR b.batch_hash IS DISTINCT FROM p.content_hash)")
-                .bind(library.0).bind(ARCHIVE_FORMAT_REVISION).execute(&self.pool).await?;
+            sqlx::query!("UPDATE movie_reference_batches b SET version=p.version,batch_hash=p.content_hash FROM archive_publications p WHERE p.library_id=$1 AND p.kind='movie' AND p.archive_key=b.batch_id::text AND b.library_id=p.library_id AND p.published_revision=p.source_revision AND p.format_revision=$2 AND p.payload IS NOT NULL AND (b.version IS DISTINCT FROM p.version OR b.batch_hash IS DISTINCT FROM p.content_hash)",
+                library.0, ARCHIVE_FORMAT_REVISION).execute(&self.pool).await?;
         } else {
-            sqlx::query("INSERT INTO series_bundle_versioning(library_id,series_id,finalized,version,bundle_hash) SELECT p.library_id,s.id,true,p.version,p.content_hash FROM archive_publications p JOIN series s ON s.library_id=p.library_id AND s.id::text=p.archive_key WHERE p.library_id=$1 AND p.kind='series' AND p.published_revision=p.source_revision AND p.format_revision=$2 AND p.payload IS NOT NULL AND NOT EXISTS(SELECT 1 FROM series_bundle_versioning v WHERE v.library_id=p.library_id AND v.series_id=s.id AND v.finalized AND v.version=p.version AND v.bundle_hash IS NOT DISTINCT FROM p.content_hash) ON CONFLICT(library_id,series_id) DO UPDATE SET finalized=true,version=EXCLUDED.version,bundle_hash=EXCLUDED.bundle_hash")
-                .bind(library.0).bind(ARCHIVE_FORMAT_REVISION).execute(&self.pool).await?;
+            sqlx::query!("INSERT INTO series_bundle_versioning(library_id,series_id,finalized,version,bundle_hash) SELECT p.library_id,s.id,true,p.version,p.content_hash FROM archive_publications p JOIN series s ON s.library_id=p.library_id AND s.id::text=p.archive_key WHERE p.library_id=$1 AND p.kind='series' AND p.published_revision=p.source_revision AND p.format_revision=$2 AND p.payload IS NOT NULL AND NOT EXISTS(SELECT 1 FROM series_bundle_versioning v WHERE v.library_id=p.library_id AND v.series_id=s.id AND v.finalized AND v.version=p.version AND v.bundle_hash IS NOT DISTINCT FROM p.content_hash) ON CONFLICT(library_id,series_id) DO UPDATE SET finalized=true,version=EXCLUDED.version,bundle_hash=EXCLUDED.bundle_hash",
+                library.0, ARCHIVE_FORMAT_REVISION).execute(&self.pool).await?;
         }
         Ok(())
     }
@@ -203,9 +229,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         library: LibraryId,
         key: ArchiveKey,
     ) -> Result<Option<PublishedArchive>> {
-        let row = sqlx::query_as::<_, (i64,i64,i64,Option<String>,Vec<u8>)>("SELECT p.source_revision,p.published_revision,p.version,p.content_hash::text,p.payload FROM archive_publications p JOIN archive_eligible e USING(library_id,kind,archive_key) WHERE p.library_id=$1 AND p.kind=$2 AND p.archive_key=$3 AND p.published_revision=p.source_revision AND p.payload IS NOT NULL AND p.format_revision=$4")
-            .bind(library.0).bind(key.kind()).bind(key.storage_key()).bind(ARCHIVE_FORMAT_REVISION).fetch_optional(&self.pool).await?;
-        row.map(|(source, published, version, hash, bytes)| {
+        let row = sqlx::query!(r#"SELECT p.source_revision,p.published_revision,p.version,p.content_hash::text AS content_hash,p.payload AS "payload!" FROM archive_publications p JOIN archive_eligible e USING(library_id,kind,archive_key) WHERE p.library_id=$1 AND p.kind=$2 AND p.archive_key=$3 AND p.published_revision=p.source_revision AND p.payload IS NOT NULL AND p.format_revision=$4"#,
+            library.0, key.kind(), key.storage_key(), ARCHIVE_FORMAT_REVISION).fetch_optional(&self.pool).await?;
+        row.map(|r| {
+            let (source, published, version, hash, bytes) = (
+                r.source_revision,
+                r.published_revision,
+                r.version,
+                r.content_hash,
+                r.payload,
+            );
             Ok(PublishedArchive {
                 publication: publication_from_row(
                     key.kind(),
@@ -229,8 +262,8 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         library: LibraryId,
         state: &ArchivePublication,
     ) -> Result<()> {
-        sqlx::query("UPDATE archive_publications SET payload=NULL,format_revision=0 WHERE library_id=$1 AND kind=$2 AND archive_key=$3 AND published_revision=$4 AND version=$5")
-            .bind(library.0).bind(state.key.kind()).bind(state.key.storage_key()).bind(state.published_revision).bind(state.version as i64).execute(&self.pool).await?;
+        sqlx::query!("UPDATE archive_publications SET payload=NULL,format_revision=0 WHERE library_id=$1 AND kind=$2 AND archive_key=$3 AND published_revision=$4 AND version=$5",
+            library.0, state.key.kind(), state.key.storage_key(), state.published_revision, state.version as i64).execute(&self.pool).await?;
         Ok(())
     }
     async fn publish_archive(
@@ -245,11 +278,25 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         // same row until their transaction commits. Never lock source/version
         // rows here: Movie assignment already holds them before invalidation.
         // A second publisher of the same source must reload the winner's bytes.
-        let row = sqlx::query_as::<_, PublicationRow>("UPDATE archive_publications p SET published_revision=source_revision,version=CASE WHEN content_hash IS DISTINCT FROM $5 THEN version+1 ELSE version END,content_hash=$5,payload=$6,format_revision=$7 WHERE library_id=$1 AND kind=$2 AND archive_key=$3 AND source_revision=$4 AND (published_revision<>source_revision OR payload IS NULL OR format_revision<>$7) AND EXISTS(SELECT 1 FROM archive_eligible e WHERE e.library_id=p.library_id AND e.kind=p.kind AND e.archive_key=p.archive_key) RETURNING archive_key,source_revision,published_revision,version,content_hash::text,payload IS NOT NULL,format_revision")
-            .bind(library.0).bind(key.kind()).bind(key.storage_key()).bind(source_revision)
-            .bind(BigDecimal::from_biguint(BigUint::from(hash),0)).bind(bytes).bind(ARCHIVE_FORMAT_REVISION)
+        let row = sqlx::query!(r#"UPDATE archive_publications p SET published_revision=source_revision,version=CASE WHEN content_hash IS DISTINCT FROM $5 THEN version+1 ELSE version END,content_hash=$5,payload=$6,format_revision=$7 WHERE library_id=$1 AND kind=$2 AND archive_key=$3 AND source_revision=$4 AND (published_revision<>source_revision OR payload IS NULL OR format_revision<>$7) AND EXISTS(SELECT 1 FROM archive_eligible e WHERE e.library_id=p.library_id AND e.kind=p.kind AND e.archive_key=p.archive_key) RETURNING archive_key,source_revision,published_revision,version,content_hash::text AS content_hash,payload IS NOT NULL AS "has_payload!",format_revision"#,
+            library.0, key.kind(), key.storage_key(), source_revision,
+            BigDecimal::from_biguint(BigUint::from(hash),0), bytes, ARCHIVE_FORMAT_REVISION)
             .fetch_optional(&self.pool).await?;
-        row.map(|r| publication_from_row(key.kind(), r)).transpose()
+        row.map(|r| {
+            publication_from_row(
+                key.kind(),
+                (
+                    r.archive_key,
+                    r.source_revision,
+                    r.published_revision,
+                    r.version,
+                    r.content_hash,
+                    r.has_payload,
+                    r.format_revision,
+                ),
+            )
+        })
+        .transpose()
     }
 
     async fn get_media_reference_authorized(
@@ -488,7 +535,8 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
 
         // created_at falls back to discovered_at exactly as in
         // get_series_reference, so bulk and per-id hydration agree.
-        let rows = sqlx::query_as::<_, SeriesReferenceRow>(
+        let rows = sqlx::query_as!(
+            SeriesReferenceRow,
             r#"
             SELECT
                 sr.id,
@@ -496,14 +544,14 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 sr.tmdb_id,
                 sr.title,
                 sr.theme_color,
-                sr.discovered_at,
-                COALESCE(sr.created_at, sr.discovered_at) AS created_at
+                sr.discovered_at AS "discovered_at!",
+                COALESCE(sr.created_at, sr.discovered_at) AS "created_at!"
             FROM series sr
             WHERE sr.id = ANY($1)
             ORDER BY LOWER(sr.title), sr.id
             "#,
+            uuids.as_slice()
         )
-        .bind(uuids.as_slice())
         .fetch_all(&self.pool)
         .await
         .map_err(|e| {
@@ -832,7 +880,8 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         let uuids: Vec<Uuid> =
             series_ids.iter().map(|id| id.to_uuid()).collect();
         // Same columns and NULL handling as get_series_seasons.
-        let rows = sqlx::query_as::<_, SeasonReferenceRow>(
+        let rows = sqlx::query_as!(
+            SeasonReferenceRow,
             r#"
             SELECT
                 id,
@@ -840,14 +889,14 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 season_number,
                 library_id,
                 tmdb_series_id,
-                discovered_at,
-                created_at,
+                discovered_at AS "discovered_at!",
+                created_at AS "created_at!",
                 theme_color
             FROM season_references
             WHERE series_id = ANY($1)
             "#,
+            uuids.as_slice()
         )
-        .bind(uuids.as_slice())
         .fetch_all(&self.pool)
         .await
         .map_err(|e| {
@@ -870,7 +919,8 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
             series_ids.iter().map(|id| id.to_uuid()).collect();
         // Same columns, availability filter and NULL handling as
         // get_series_episodes.
-        let rows = sqlx::query_as::<_, EpisodeReferenceRow>(
+        let rows = sqlx::query_as!(
+            EpisodeReferenceRow,
             r#"
             SELECT
                 er.id,
@@ -886,16 +936,16 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 mf.file_path,
                 mf.filename,
                 mf.file_size,
-                mf.discovered_at AS file_discovered_at,
-                mf.created_at AS file_created_at,
+                mf.discovered_at AS "file_discovered_at!",
+                mf.created_at AS "file_created_at!",
                 mf.technical_metadata
             FROM episode_references er
             JOIN media_files mf ON er.file_id = mf.id
             WHERE er.series_id = ANY($1)
               AND mf.is_available = TRUE
             "#,
+            uuids.as_slice()
         )
-        .bind(uuids.as_slice())
         .fetch_all(&self.pool)
         .await
         .map_err(|e| {

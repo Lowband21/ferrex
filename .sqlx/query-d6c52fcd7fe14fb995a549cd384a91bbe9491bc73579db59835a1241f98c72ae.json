@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_connected_operations SET document=jsonb_set(document,'{queued_recovery_successor}',to_jsonb($3::uuid)) WHERE owner_id=$1 AND id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d6c52fcd7fe14fb995a549cd384a91bbe9491bc73579db59835a1241f98c72ae"
+}

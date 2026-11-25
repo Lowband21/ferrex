@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT timeline FROM companion_session_timelines WHERE owner_id=$1 AND session_id=$2 AND incarnation=$3 AND clock_id=$4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "timeline",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fa247160c820142221ee30b4b7bbec12a12805b3401de63c437f39579cea37c0"
+}

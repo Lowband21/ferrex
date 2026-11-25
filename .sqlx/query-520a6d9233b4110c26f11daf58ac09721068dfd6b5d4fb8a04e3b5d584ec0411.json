@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH revoked AS (UPDATE auth_sessions SET revoked=TRUE, revoked_at=NOW(), revoked_reason=COALESCE(revoked_reason,$2) WHERE id=$1 AND revoked=FALSE RETURNING user_id, device_session_id) SELECT DISTINCT r.user_id AS \"user_id?\", d.metadata->>'device_id' AS \"client?\" FROM revoked r JOIN auth_device_sessions d ON d.id=r.device_session_id AND d.user_id=r.user_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "client?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "520a6d9233b4110c26f11daf58ac09721068dfd6b5d4fb8a04e3b5d584ec0411"
+}

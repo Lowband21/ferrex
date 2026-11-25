@@ -1236,15 +1236,15 @@ impl PostgresCollectionRepository {
         if !Self::kind_uses_dynamic_materialization(summary.kind) {
             return Ok(());
         }
-        let rules: Vec<(Value,)> = sqlx::query_as(
+        let rules: Vec<Value> = sqlx::query_scalar!(
             "SELECT rule_json FROM collection_dynamic_rules WHERE collection_id=$1 AND enabled",
+            id.to_uuid()
         )
-        .bind(id.to_uuid())
         .fetch_all(&self.pool)
         .await?;
         let evaluator =
             DynamicCollectionEvaluator::authorized(&self.pool, corpus);
-        for (rule,) in rules {
+        for rule in rules {
             evaluator.checked_rule(
                 &Self::from_json::<DynamicCollectionRule>(
                     rule,

@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT count(*) FROM companion_executor_closures WHERE owner_id=$1)+(SELECT count(*) FROM companion_native_closures WHERE owner_id=$1)+(SELECT count(*) FROM companion_separate_starts WHERE owner_id=$1)+(SELECT count(*) FROM companion_closure_attempts WHERE owner_id=$1) AS \"count!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "646119b5dd2f433a8725fbfefe96bcff8efabee00d7ba949a89acb584dbbcb53"
+}

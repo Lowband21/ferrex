@@ -59,12 +59,14 @@ async fn resume_hint(
         return Ok(0);
     }
     let sample: Option<(f32, f32, bool)> = match request.media_id {
-        MediaID::Movie(id) => sqlx::query_as(
-            "SELECT w.position::real,w.duration::real,false FROM user_watch_progress w JOIN movie_references m ON m.id=$2 WHERE w.user_id=$1 AND w.media_type=$3 AND (w.media_uuid=m.id OR EXISTS(SELECT 1 FROM media_files f WHERE f.id=w.media_uuid AND f.media_id=m.id AND f.media_type='movie' AND f.library_id=m.library_id)) ORDER BY w.last_watched DESC LIMIT 1",
-        ).bind(corpus.account_id()).bind(id.0).bind(ferrex_model::VideoMediaType::Movie as i16).fetch_optional(&mut **tx).await?,
-        MediaID::Episode(id) => sqlx::query_as(
-            "SELECT w.position::real,w.duration::real,w.is_completed FROM episode_references e JOIN user_episode_state w ON w.user_id=$1 AND w.tmdb_series_id=e.tmdb_series_id AND w.season_number=e.season_number AND w.episode_number=e.episode_number WHERE e.id=$2",
-        ).bind(corpus.account_id()).bind(id.0).fetch_optional(&mut **tx).await?,
+        MediaID::Movie(id) => sqlx::query!(
+            "SELECT w.position::real AS \"position!\",w.duration::real AS \"duration!\",false AS \"completed!\" FROM user_watch_progress w JOIN movie_references m ON m.id=$2 WHERE w.user_id=$1 AND w.media_type=$3 AND (w.media_uuid=m.id OR EXISTS(SELECT 1 FROM media_files f WHERE f.id=w.media_uuid AND f.media_id=m.id AND f.media_type='movie' AND f.library_id=m.library_id)) ORDER BY w.last_watched DESC LIMIT 1",
+            corpus.account_id(), id.0, ferrex_model::VideoMediaType::Movie as i16,
+        ).fetch_optional(&mut **tx).await?.map(|r| (r.position, r.duration, r.completed)),
+        MediaID::Episode(id) => sqlx::query!(
+            "SELECT w.position::real AS \"position!\",w.duration::real AS \"duration!\",w.is_completed AS \"completed!\" FROM episode_references e JOIN user_episode_state w ON w.user_id=$1 AND w.tmdb_series_id=e.tmdb_series_id AND w.season_number=e.season_number AND w.episode_number=e.episode_number WHERE e.id=$2",
+            corpus.account_id(), id.0,
+        ).fetch_optional(&mut **tx).await?.map(|r| (r.position, r.duration, r.completed)),
         _ => return Err(CompanionError::Conflict("unsupported_context")),
     };
     let Some((position, duration, completed)) = sample else {
@@ -191,8 +193,8 @@ impl PostgresCompanionRepository {
         // Capture the exact typed attempt on the supplied connection before the
         // domain call. The only event is published with the completed fact by
         // the outer caller; any later failure rolls this capture back too.
-        sqlx::query("UPDATE companion_connected_operations SET document=$3,execution=$4 WHERE owner_id=$1 AND id=$2")
-            .bind(corpus.account_id()).bind(id).bind(serde_json::to_value(&operation)?).bind(super::super::commands::execution_name(operation.receipt().execution))
+        sqlx::query!("UPDATE companion_connected_operations SET document=$3,execution=$4 WHERE owner_id=$1 AND id=$2",
+            corpus.account_id(), id, serde_json::to_value(&operation)?, super::super::commands::execution_name(operation.receipt().execution))
             .execute(&mut **tx).await?;
         let receipt = ledger::cancel_unobserved_ordinary_in_transaction(
             tx, corpus, &request,
@@ -279,8 +281,8 @@ impl PostgresCompanionRepository {
         {
             return Ok(None);
         }
-        let historical: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_command_receipts WHERE owner_id=$1 AND command_id=$2)")
-            .bind(corpus.account_id()).bind(phase.request.command_id).fetch_one(&mut **tx).await?;
+        let historical: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM watch_command_receipts WHERE owner_id=$1 AND command_id=$2) AS \"exists!\"",
+            corpus.account_id(), phase.request.command_id).fetch_one(&mut **tx).await?;
         if historical {
             return Err(CompanionError::Conflict(
                 "domain_phase_reconcile_required",

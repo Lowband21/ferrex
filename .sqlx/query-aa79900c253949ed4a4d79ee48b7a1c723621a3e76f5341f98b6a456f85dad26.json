@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_receivers SET control_epoch=$3 WHERE owner_id=$1 AND incarnation=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aa79900c253949ed4a4d79ee48b7a1c723621a3e76f5341f98b6a456f85dad26"
+}

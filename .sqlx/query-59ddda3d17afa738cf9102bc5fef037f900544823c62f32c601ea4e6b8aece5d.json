@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2) AS \"reliable!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "reliable!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "59ddda3d17afa738cf9102bc5fef037f900544823c62f32c601ea4e6b8aece5d"
+}

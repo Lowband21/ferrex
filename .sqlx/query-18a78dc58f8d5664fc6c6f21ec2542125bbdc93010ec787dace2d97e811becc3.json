@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND kind='queue_boundary' AND ((request#>>'{eof,request,command_id}')=$3 OR COALESCE(request#>>'{snapshot,context,binding,delivery_id}',request#>>'{snapshot,context,ticket,directive_id}',request#>>'{snapshot,context,ticket,ticket,directive_id}')=$2)) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "18a78dc58f8d5664fc6c6f21ec2542125bbdc93010ec787dace2d97e811becc3"
+}

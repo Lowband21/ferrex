@@ -12,6 +12,7 @@ use crate::database::repositories::{
 };
 use sqlx::Row;
 
+#[cfg(test)]
 async fn another_episode(f: &mut Fixture, number: i16) -> Result<MediaID> {
     let episode = Uuid::now_v7();
     let file = Uuid::now_v7();
@@ -34,12 +35,14 @@ async fn domain_tx<'a>(
     outer_owner_lock(&mut tx, f.owner).await?;
     Ok(tx)
 }
+#[cfg(test)]
 async fn domain_snapshot(f: &Fixture) -> Result<Value> {
     let mut c = f.pool.acquire().await?;
     let state = snapshot(&mut c, f.owner).await?;
     let tokens: Value=sqlx::query_scalar("SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY token_id),'[]'::jsonb) FROM playback_continuations t WHERE owner_id=$1").bind(f.owner).fetch_one(&mut *c).await?;
     Ok(json!({"state":state,"tokens":tokens}))
 }
+#[cfg(test)]
 async fn row_revision(f: &Fixture, id: Uuid) -> Result<u64> {
     Ok(sqlx::query_scalar::<_,i64>("SELECT revision FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2").bind(f.owner).bind(id).fetch_one(&f.pool).await? as u64)
 }
@@ -70,6 +73,7 @@ async fn ordinary(f: &Fixture, device: Uuid) -> Result<DomainContext> {
         viewing_revision,
     })
 }
+#[cfg(test)]
 async fn channel(
     f: &Fixture,
     personal: bool,

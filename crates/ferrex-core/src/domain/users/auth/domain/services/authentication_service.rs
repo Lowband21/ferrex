@@ -1703,8 +1703,8 @@ impl AuthenticationService {
                     .take()
                     .expect("active auth transaction");
                 if reason == RevocationReason::UserLogout {
-                    sqlx::query("UPDATE users SET preferences = jsonb_set(preferences, '{auto_login_enabled}', 'false'::jsonb, true), updated_at = NOW() WHERE id = $1")
-                        .bind(user_id).execute(&mut *tx).await.map_err(anyhow::Error::from)?;
+                    sqlx::query!("UPDATE users SET preferences = jsonb_set(preferences, '{auto_login_enabled}', 'false'::jsonb, true), updated_at = NOW() WHERE id = $1",
+                        user_id).execute(&mut *tx).await.map_err(anyhow::Error::from)?;
                 }
                 // Auth owns the user lock before channel mode; both changes
                 // commit together, including the fence against queued Start.

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO companion_receiver_executors(owner_id,incarnation,executor_instance_id,registration) VALUES($1,$2,$3,$4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "911dab8d94b1771904859d51cbeb59bd3290aa5b75e59161ace897cce47668f0"
+}

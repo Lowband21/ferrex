@@ -744,8 +744,8 @@ pub(crate) async fn cancel_unobserved_ordinary_in_transaction(
     {
         return Err(conflict("watch_start_receipt_mismatch"));
     }
-    let start: Option<(Value, Value)> = sqlx::query_as("SELECT request,response FROM watch_command_receipts WHERE owner_id=$1 AND command_id=$2")
-        .bind(owner).bind(request.start_command_id).fetch_optional(&mut **tx).await?;
+    let start: Option<(Value, Value)> = sqlx::query!("SELECT request,response FROM watch_command_receipts WHERE owner_id=$1 AND command_id=$2",
+        owner, request.start_command_id).fetch_optional(&mut **tx).await?.map(|r| (r.request, r.response));
     let (saved_request, saved_binding) =
         start.ok_or_else(|| conflict("watch_start_receipt_unavailable"))?;
     let original: BeginOrdinaryViewingRequest = serde_json::from_value(
@@ -800,8 +800,8 @@ pub(crate) async fn cancel_unobserved_ordinary_in_transaction(
     {
         return Err(conflict("watch_unobserved_viewing_changed"));
     }
-    let revision: i64 = sqlx::query_scalar("UPDATE watch_viewings SET playback_closed=true,delivery_id=NULL,server_generation=server_generation+1,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 AND revision=$3 AND delivery_id=$4 RETURNING revision")
-        .bind(owner).bind(row.viewing_id).bind(row.revision).bind(request.binding.delivery_id).fetch_one(&mut **tx).await?;
+    let revision: i64 = sqlx::query_scalar!("UPDATE watch_viewings SET playback_closed=true,delivery_id=NULL,server_generation=server_generation+1,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 AND revision=$3 AND delivery_id=$4 RETURNING revision",
+        owner, row.viewing_id, row.revision, request.binding.delivery_id).fetch_one(&mut **tx).await?;
     let receipt = CancelUnobservedOrdinaryViewingReceipt {
         command_id: request.command_id,
         start_command_id: request.start_command_id,
@@ -1262,9 +1262,9 @@ pub(crate) async fn open_finite_viewing_on(
     ticket: &ferrex_model::channels::ChannelPlaybackTicket,
     device: Uuid,
 ) -> Result<ViewingRow> {
-    let id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND finite_session_id=$2 AND finite_lineup_id=$3 AND finite_occurrence_id=$4 FOR UPDATE")
-        .bind(owner).bind(session.id).bind(session.lineup.id).bind(ticket.occurrence_id)
+    let id: Option<Uuid> = sqlx::query_scalar!(
+        "SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND finite_session_id=$2 AND finite_lineup_id=$3 AND finite_occurrence_id=$4 FOR UPDATE",
+        owner, session.id, session.lineup.id, ticket.occurrence_id)
         .fetch_optional(&mut **tx).await?;
     let row = viewing_on(
         tx,
@@ -1296,8 +1296,8 @@ pub(crate) async fn suspend_viewing_on(
     if row.playback_closed {
         return Err(conflict("playback_domain_superseded"));
     }
-    sqlx::query("UPDATE watch_viewings SET delivery_id=NULL,server_generation=server_generation+1,revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2")
-        .bind(owner).bind(id).execute(&mut **tx).await?;
+    sqlx::query!("UPDATE watch_viewings SET delivery_id=NULL,server_generation=server_generation+1,revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2",
+        owner, id).execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -1318,15 +1318,15 @@ pub(crate) async fn supersede_inactive_ordinary_slot_on(
     if incoming.channel_id.is_some() {
         return Ok(());
     }
-    let existing: Option<(Uuid, Option<Uuid>)> = sqlx::query_as("SELECT viewing_id,delivery_id FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND canonical_media_key=$3 AND channel_id IS NULL AND NOT playback_closed AND viewing_id<>$4 FOR UPDATE")
-        .bind(owner).bind(destination).bind(&incoming.canonical_media_key).bind(incoming_viewing).fetch_optional(&mut **tx).await?;
+    let existing: Option<(Uuid, Option<Uuid>)> = sqlx::query!("SELECT viewing_id,delivery_id FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND canonical_media_key=$3 AND channel_id IS NULL AND NOT playback_closed AND viewing_id<>$4 FOR UPDATE",
+        owner, destination, &incoming.canonical_media_key, incoming_viewing).fetch_optional(&mut **tx).await?.map(|r| (r.viewing_id, r.delivery_id));
     if let Some((viewing, delivery)) = existing {
         // A domain ownership move cannot silently replace a live executor.
         if delivery.is_some() {
             return Err(conflict("playback_domain_superseded"));
         }
-        sqlx::query("UPDATE watch_viewings SET playback_closed=true,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2")
-            .bind(owner).bind(viewing).execute(&mut **tx).await?;
+        sqlx::query!("UPDATE watch_viewings SET playback_closed=true,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2",
+            owner, viewing).execute(&mut **tx).await?;
     }
     Ok(())
 }
@@ -1351,8 +1351,8 @@ pub(crate) async fn rotate_delivery_on(
     if generation <= row.server_generation {
         return Err(conflict("playback_domain_superseded"));
     }
-    sqlx::query("UPDATE watch_viewings SET device_id=$3,delivery_id=$4,server_generation=$5,delivery_revision=revision+1,revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2")
-        .bind(owner).bind(id).bind(device).bind(Uuid::now_v7()).bind(generation).execute(&mut **tx).await?;
+    sqlx::query!("UPDATE watch_viewings SET device_id=$3,delivery_id=$4,server_generation=$5,delivery_revision=revision+1,revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2",
+        owner, id, device, Uuid::now_v7(), generation).execute(&mut **tx).await?;
     viewing_on(tx, owner, id).await
 }
 
@@ -1362,7 +1362,7 @@ pub(crate) async fn acknowledge_channel_issue_on(
     owner: Uuid,
     id: Uuid,
 ) -> Result<ViewingRow> {
-    sqlx::query("UPDATE watch_viewings SET delivery_revision=revision+1,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 AND NOT playback_closed AND delivery_id IS NOT NULL")
-        .bind(owner).bind(id).execute(&mut **tx).await?;
+    sqlx::query!("UPDATE watch_viewings SET delivery_revision=revision+1,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 AND NOT playback_closed AND delivery_id IS NOT NULL",
+        owner, id).execute(&mut **tx).await?;
     viewing_on(tx, owner, id).await
 }

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT jpeg FROM artwork_uploads WHERE token=$1 AND artwork_account_can_read_asset($2,iid) LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "jpeg",
+        "type_info": "Bytea"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2fec79b232852935ee4031b07c42ac58521cb1a1e416fa516e9ed9815fd693e4"
+}

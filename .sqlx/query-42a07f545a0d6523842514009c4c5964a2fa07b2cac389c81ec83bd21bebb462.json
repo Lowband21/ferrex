@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT 1 AS \"one!\" FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.library_id=ANY($1) AND e.kind=$2 AND (current_setting('server_encoding')<>'UTF8' OR ($3::bool AND octet_length(e.title)<>char_length(e.title)) OR ($4::bool AND octet_length(e.content_rating)<>char_length(e.content_rating)) OR ($5::bool AND e.release_date IS DISTINCT FROM e.home_release_date) OR ($6::bool AND e.rating='NaN'::float8) OR ($7::bool AND e.popularity='NaN'::float8) OR ($8::bool AND octet_length(e.overview)<>char_length(e.overview)) OR ($9::bool AND EXISTS(SELECT 1 FROM unnest(e.genres) genre WHERE octet_length(genre)<>char_length(genre)))) LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "one!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Text",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "42a07f545a0d6523842514009c4c5964a2fa07b2cac389c81ec83bd21bebb462"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM companion_separate_starts s WHERE s.owner_id=$1 AND s.created_at<clock_timestamp()-interval '7 days' AND NOT EXISTS(SELECT 1 FROM companion_connected_operations o WHERE o.owner_id=s.owner_id AND o.id IN (s.operation_id,s.blocker_operation_id) AND (o.execution IN ('pending','authorized','unknown') OR o.retained_until>clock_timestamp()))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "381f3d48cc2e0a402fdc6420f6734e6ada0fc49d3ace2941e6b1d13992053518"
+}

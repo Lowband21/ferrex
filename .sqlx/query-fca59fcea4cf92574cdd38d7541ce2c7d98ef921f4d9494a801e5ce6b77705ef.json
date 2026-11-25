@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE closed(incarnation,depth) AS (SELECT $2::uuid,0 UNION ALL SELECT f.current_incarnation,c.depth+1 FROM closed c JOIN companion_executor_closures f ON f.owner_id=$1 AND f.previous_incarnation=c.incarnation WHERE c.depth<64) SELECT EXISTS(SELECT 1 FROM closed WHERE incarnation=$3) AS \"closed!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "closed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "fca59fcea4cf92574cdd38d7541ce2c7d98ef921f4d9494a801e5ce6b77705ef"
+}

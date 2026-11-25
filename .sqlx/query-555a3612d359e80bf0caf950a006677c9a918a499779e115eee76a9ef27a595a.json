@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_connected_operations SET document=$3 WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND kind='transfer'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "555a3612d359e80bf0caf950a006677c9a918a499779e115eee76a9ef27a595a"
+}

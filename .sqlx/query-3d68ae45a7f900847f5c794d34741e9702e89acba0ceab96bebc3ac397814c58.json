@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT request,facts,client_device_id,device_session_id FROM companion_executor_closures WHERE owner_id=$1 AND previous_incarnation=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "request",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "facts",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "client_device_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "device_session_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3d68ae45a7f900847f5c794d34741e9702e89acba0ceab96bebc3ac397814c58"
+}

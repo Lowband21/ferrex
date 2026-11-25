@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND finite_session_id=$2 AND finite_lineup_id=$3 AND NOT playback_closed ORDER BY viewing_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "viewing_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "65250d8ca1669cdd088df78c57be55a43bd35347ee874a78373b63989ebd16c7"
+}

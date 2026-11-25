@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\" FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "1ce22e00198596dee6cb963496f904547f36d5060716f6ecc1fe1676523c2365"
+}

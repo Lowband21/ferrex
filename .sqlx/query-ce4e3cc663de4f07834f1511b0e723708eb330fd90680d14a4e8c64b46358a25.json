@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO companion_playback_sessions(owner_id,id,identity_key,owner_client_device_id,owner_incarnation,ownership_revision,context,queue_revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ce4e3cc663de4f07834f1511b0e723708eb330fd90680d14a4e8c64b46358a25"
+}

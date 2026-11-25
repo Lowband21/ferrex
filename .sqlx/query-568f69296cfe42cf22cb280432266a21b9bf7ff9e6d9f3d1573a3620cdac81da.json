@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO companion_active_sessions(owner_id,incarnation,session_id) VALUES($1,$2,$3) ON CONFLICT(owner_id,incarnation) DO UPDATE SET session_id=EXCLUDED.session_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "568f69296cfe42cf22cb280432266a21b9bf7ff9e6d9f3d1573a3620cdac81da"
+}

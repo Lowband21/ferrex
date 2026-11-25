@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM companion_receivers WHERE incarnation IN (SELECT r.incarnation FROM companion_receivers r WHERE r.owner_id=$1 AND r.expires_at < $2 AND NOT (r.is_current AND EXISTS(SELECT 1 FROM companion_receiver_executors e WHERE e.owner_id=r.owner_id AND e.incarnation=r.incarnation)) AND NOT EXISTS(SELECT 1 FROM companion_connected_operations o WHERE o.owner_id=r.owner_id AND o.incarnation=r.incarnation AND (o.execution IN ('pending','authorized','unknown') OR o.retained_until>clock_timestamp())) AND NOT EXISTS(SELECT 1 FROM companion_playback_sessions s WHERE s.owner_id=r.owner_id AND s.owner_incarnation=r.incarnation AND s.updated_at>clock_timestamp()-interval '7 days') LIMIT 128)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4df15ba9f611a8940afdbee444dc035297b705efedb73a407951cb08884997e5"
+}

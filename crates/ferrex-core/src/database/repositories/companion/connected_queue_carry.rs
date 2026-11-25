@@ -66,21 +66,18 @@ impl PostgresCompanionRepository {
         receiver: &ReceiverRow,
         origin_operation_id: Uuid,
     ) -> Result<(ConnectedQueue, Uuid)> {
-        let row = sqlx::query("SELECT kind,document,receiver_session_id,incarnation,endpoint_identity_version,origin_server_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 FOR UPDATE")
-            .bind(actor.owner_id).bind(origin_operation_id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
-        if row.try_get::<Option<i16>, _>("endpoint_identity_version")?
-            != Some(1)
-            || row.try_get::<Option<Uuid>, _>("origin_server_id")?
-                != Some(corpus.server_id())
-            || row.try_get::<Option<Uuid>, _>("receiver_device_session_id")?
+        let row = sqlx::query!("SELECT kind,document,receiver_session_id,incarnation,endpoint_identity_version,origin_server_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 FOR UPDATE",
+            actor.owner_id, origin_operation_id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
+        if row.endpoint_identity_version != Some(1)
+            || row.origin_server_id != Some(corpus.server_id())
+            || row.receiver_device_session_id
                 != Some(receiver.device_session_id)
-            || row.try_get::<Option<Uuid>, _>("receiver_client_device_id")?
-                != Some(receiver.client_device_id)
+            || row.receiver_client_device_id != Some(receiver.client_device_id)
         {
             return Err(CompanionError::NotFound);
         }
-        let original_auth: Uuid = row.try_get("receiver_session_id")?;
-        let origin: Uuid = row.try_get("incarnation")?;
+        let original_auth: Uuid = row.receiver_session_id;
+        let origin: Uuid = row.incarnation;
         if origin == receiver.incarnation {
             return Err(CompanionError::Conflict("retired_queue_unavailable"));
         }
@@ -101,8 +98,8 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::NotFound);
         }
-        let kind: String = row.try_get("kind")?;
-        let document: Value = row.try_get("document")?;
+        let kind: String = row.kind;
+        let document: Value = row.document;
         let known_waiting = match kind.as_str() {
             "queue_boundary" => {
                 let old: BoundaryOperation = serde_json::from_value(document)?;
@@ -130,8 +127,9 @@ impl PostgresCompanionRepository {
         let token = source
             .retained_token_id()
             .ok_or(CompanionError::Conflict("continuation_unavailable"))?;
-        let phase: Option<(Uuid, Option<Value>, Option<Uuid>)> = sqlx::query_as("SELECT domain_command_id,first_fact,output_token_id FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase='resume' FOR UPDATE")
-            .bind(actor.owner_id).bind(origin_operation_id).fetch_optional(&mut **tx).await?;
+        let phase: Option<(Uuid, Option<Value>, Option<Uuid>)> = sqlx::query!("SELECT domain_command_id,first_fact,output_token_id FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase='resume' FOR UPDATE",
+            actor.owner_id, origin_operation_id).fetch_optional(&mut **tx).await?
+            .map(|r| (r.domain_command_id, r.first_fact, r.output_token_id));
         let Some((command_id, Some(fact), Some(output))) = phase else {
             return Err(CompanionError::Conflict("queue_evidence_unavailable"));
         };
@@ -195,8 +193,8 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::Conflict("queue_changed"));
         }
-        let unresolved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown'))")
-            .bind(actor.owner_id).bind(origin).fetch_one(&mut **tx).await?;
+        let unresolved:bool=sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown')) AS \"exists!\"",
+            actor.owner_id, origin).fetch_one(&mut **tx).await?;
         if unresolved {
             return Err(CompanionError::Conflict(
                 "old_queue_execution_unresolved",

@@ -8,7 +8,6 @@ use crate::{
     },
     domain::{content_access::AuthorizedCorpus, watch::*},
 };
-use sqlx::Row;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 type DomainResult<T> = std::result::Result<T, DomainHookError>;
@@ -522,8 +521,8 @@ impl PostgresChannelRepository {
         owner: Uuid,
         id: Uuid,
     ) -> Result<StoredChannel> {
-        let value: Value = sqlx::query_scalar("SELECT document FROM channels WHERE owner_id=$1 AND id=$2 AND COALESCE(document->>'kind','finite')='finite'")
-            .bind(owner).bind(id).fetch_optional(&mut **tx).await?.ok_or_else(not_found)?;
+        let value: Value = sqlx::query_scalar!("SELECT document FROM channels WHERE owner_id=$1 AND id=$2 AND COALESCE(document->>'kind','finite')='finite'",
+            owner, id).fetch_optional(&mut **tx).await?.ok_or_else(not_found)?;
         Ok(serde_json::from_value(value)?)
     }
     async fn domain_locks_on(
@@ -623,11 +622,11 @@ impl PostgresChannelRepository {
             return Err(DomainHookError::InvalidRequest);
         }
         for id in ids {
-            let value: Option<Value> = sqlx::query_scalar(
+            let value: Option<Value> = sqlx::query_scalar!(
                 "SELECT document FROM channels WHERE owner_id=$1 AND id=$2",
+                owner,
+                id,
             )
-            .bind(owner)
-            .bind(id)
             .fetch_optional(&mut **tx)
             .await?;
             let value = value.ok_or(DomainHookError::Superseded)?;
@@ -669,8 +668,8 @@ impl PostgresChannelRepository {
         histories.sort_unstable();
         histories.dedup();
         for (id, revision, source_id) in histories {
-            let value: Option<Value> = sqlx::query_scalar("SELECT document FROM channel_definition_versions WHERE owner_id=$1 AND channel_id=$2 AND revision=$3 FOR SHARE")
-                .bind(owner).bind(id).bind(ledger::signed(revision)?).fetch_optional(&mut **tx).await?;
+            let value: Option<Value> = sqlx::query_scalar!("SELECT document FROM channel_definition_versions WHERE owner_id=$1 AND channel_id=$2 AND revision=$3 FOR SHARE",
+                owner, id, ledger::signed(revision)?).fetch_optional(&mut **tx).await?;
             let value = value.ok_or(DomainHookError::Superseded)?;
             if let Some(source_id) = source_id {
                 let definition: PersonalChannelDefinitionV2 =
@@ -703,8 +702,8 @@ impl PostgresChannelRepository {
         // Every source is acquired in one stable set before the watch fence.
         // Missing mutable future sources retain existing unavailable semantics;
         // missing sealed/committed evidence cannot reconstruct authority.
-        let locked: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM collection_definitions WHERE id=ANY($1) ORDER BY id FOR SHARE")
-            .bind(&collections).fetch_all(&mut **tx).await?;
+        let locked: Vec<Uuid> = sqlx::query_scalar!("SELECT id FROM collection_definitions WHERE id=ANY($1) ORDER BY id FOR SHARE",
+            &collections).fetch_all(&mut **tx).await?;
         if retained.iter().any(|id| !locked.contains(id)) {
             return Err(DomainHookError::Superseded);
         }
@@ -739,8 +738,8 @@ impl PostgresChannelRepository {
             return Ok(DomainHookResult::Replayed { receipt });
         }
         // A raw normal Start receipt cannot become a first connected issuance.
-        let historical: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channel_receipts WHERE owner_id=$1 AND command_id=$2)")
-            .bind(owner).bind(request.command_id).fetch_one(&mut **tx).await?;
+        let historical: bool = sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM channel_receipts WHERE owner_id=$1 AND command_id=$2) AS "historical!""#,
+            owner, request.command_id).fetch_one(&mut **tx).await?;
         if historical || mode.revision != request.expected_mode_revision {
             return Err(DomainHookError::Superseded);
         }
@@ -1436,21 +1435,31 @@ impl PostgresChannelRepository {
         reference: ContinuationRef,
         lock: bool,
     ) -> DomainResult<(TokenPayload, bool)> {
-        let sql = if lock {
-            "SELECT payload,consumed_command_id FROM playback_continuations WHERE owner_id=$1 AND token_id=$2 FOR UPDATE"
-        } else {
-            "SELECT payload,consumed_command_id FROM playback_continuations WHERE owner_id=$1 AND token_id=$2"
-        };
-        let row = sqlx::query(sql)
-            .bind(owner)
-            .bind(reference.token_id)
+        // Two static statements: the lock clause cannot be a bind parameter.
+        let row: Option<(Value, Option<Uuid>)> = if lock {
+            sqlx::query!(
+                "SELECT payload,consumed_command_id FROM playback_continuations WHERE owner_id=$1 AND token_id=$2 FOR UPDATE",
+                owner,
+                reference.token_id,
+            )
             .fetch_optional(&mut **tx)
             .await?
-            .ok_or(DomainHookError::Superseded)?;
+            .map(|r| (r.payload, r.consumed_command_id))
+        } else {
+            sqlx::query!(
+                "SELECT payload,consumed_command_id FROM playback_continuations WHERE owner_id=$1 AND token_id=$2",
+                owner,
+                reference.token_id,
+            )
+            .fetch_optional(&mut **tx)
+            .await?
+            .map(|r| (r.payload, r.consumed_command_id))
+        };
+        let (payload, consumed_command_id) =
+            row.ok_or(DomainHookError::Superseded)?;
         Ok((
-            serde_json::from_value(row.try_get::<Value, _>("payload")?)?,
-            row.try_get::<Option<Uuid>, _>("consumed_command_id")?
-                .is_some(),
+            serde_json::from_value(payload)?,
+            consumed_command_id.is_some(),
         ))
     }
     async fn create_token_on(
@@ -1463,8 +1472,8 @@ impl PostgresChannelRepository {
         let reference = ContinuationRef {
             token_id: Uuid::now_v7(),
         };
-        sqlx::query("INSERT INTO playback_continuations(owner_id,token_id,kind,payload,created_command_id) VALUES($1,$2,$3,$4,$5)")
-            .bind(owner).bind(reference.token_id).bind(match payload.kind {TokenKind::AfterEof=>"after_eof",TokenKind::OpenItem=>"open_item"}).bind(serde_json::to_value(payload)?).bind(command).execute(&mut **tx).await?;
+        sqlx::query!("INSERT INTO playback_continuations(owner_id,token_id,kind,payload,created_command_id) VALUES($1,$2,$3,$4,$5)",
+            owner, reference.token_id, match payload.kind {TokenKind::AfterEof=>"after_eof",TokenKind::OpenItem=>"open_item"}, serde_json::to_value(payload)?, command).execute(&mut **tx).await?;
         Ok(reference)
     }
     async fn consume_token_on(
@@ -1474,8 +1483,8 @@ impl PostgresChannelRepository {
         reference: ContinuationRef,
         command: Uuid,
     ) -> DomainResult<()> {
-        let changed=sqlx::query("UPDATE playback_continuations SET consumed_command_id=$3,consumed_at=now() WHERE owner_id=$1 AND token_id=$2 AND consumed_command_id IS NULL")
-            .bind(owner).bind(reference.token_id).bind(command).execute(&mut **tx).await?.rows_affected();
+        let changed=sqlx::query!("UPDATE playback_continuations SET consumed_command_id=$3,consumed_at=now() WHERE owner_id=$1 AND token_id=$2 AND consumed_command_id IS NULL",
+            owner, reference.token_id, command).execute(&mut **tx).await?.rows_affected();
         if changed != 1 {
             return Err(DomainHookError::Consumed);
         }
@@ -1489,8 +1498,8 @@ impl PostgresChannelRepository {
         turn: &CommittedTurn,
         current: &PersonalChannelDefinitionV2,
     ) -> DomainResult<SourceEntry> {
-        let value: Value=sqlx::query_scalar("SELECT document FROM channel_definition_versions WHERE owner_id=$1 AND channel_id=$2 AND revision=$3")
-            .bind(owner).bind(channel).bind(ledger::signed(turn.definition_revision)?).fetch_optional(&mut **tx).await?.ok_or(DomainHookError::Superseded)?;
+        let value: Value=sqlx::query_scalar!("SELECT document FROM channel_definition_versions WHERE owner_id=$1 AND channel_id=$2 AND revision=$3",
+            owner, channel, ledger::signed(turn.definition_revision)?).fetch_optional(&mut **tx).await?.ok_or(DomainHookError::Superseded)?;
         let definition: PersonalChannelDefinitionV2 =
             serde_json::from_value(value)?;
         let original = definition
@@ -1561,7 +1570,7 @@ impl PostgresChannelRepository {
                             })
                             .map(|s| (s.source_id, s.source.clone())),
                     );
-                    cursor_ids=sqlx::query_scalar("SELECT cursor_id FROM channel_shared_cursors WHERE owner_id=$1 AND channel_id=$2 ORDER BY cursor_id").bind(owner).bind(channel_id).fetch_all(&mut **tx).await?;
+                    cursor_ids=sqlx::query_scalar!("SELECT cursor_id FROM channel_shared_cursors WHERE owner_id=$1 AND channel_id=$2 ORDER BY cursor_id", owner, channel_id).fetch_all(&mut **tx).await?;
                 }
                 Some(ChannelFence::Personal {
                     channel_id,
@@ -1573,8 +1582,8 @@ impl PostgresChannelRepository {
                 let stored =
                     self.connected_finite_on(tx, owner, channel_id).await?;
                 // Capture already identified pending occurrences; no creation here.
-                let pending: Vec<Uuid>=sqlx::query_scalar("SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND finite_session_id=$2 AND finite_lineup_id=$3 AND NOT playback_closed ORDER BY viewing_id")
-                    .bind(owner).bind(stored.session.id).bind(stored.session.lineup.id).fetch_all(&mut **tx).await?;
+                let pending: Vec<Uuid>=sqlx::query_scalar!("SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND finite_session_id=$2 AND finite_lineup_id=$3 AND NOT playback_closed ORDER BY viewing_id",
+                    owner, stored.session.id, stored.session.lineup.id).fetch_all(&mut **tx).await?;
                 ids.extend(pending);
                 Some(ChannelFence::Finite {
                     channel_id,
@@ -1595,12 +1604,12 @@ impl PostgresChannelRepository {
         let mut viewings = Vec::new();
         let mut mutations = Vec::new();
         for id in ids {
-            let value: Value=sqlx::query_scalar("SELECT to_jsonb(v) FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE").bind(owner).bind(id).fetch_optional(&mut **tx).await?.ok_or(DomainHookError::Superseded)?;
+            let value: Value=sqlx::query_scalar!(r#"SELECT to_jsonb(v) AS "value!" FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE"#, owner, id).fetch_optional(&mut **tx).await?.ok_or(DomainHookError::Superseded)?;
             let key = value["canonical_media_key"]
                 .as_str()
                 .ok_or(DomainHookError::Unsupported)?
                 .to_owned();
-            let revision: i64=sqlx::query_scalar("SELECT COALESCE((SELECT revision FROM watch_ordinary_mutations WHERE owner_id=$1 AND canonical_media_key=$2),0)").bind(owner).bind(&key).fetch_one(&mut **tx).await?;
+            let revision: i64=sqlx::query_scalar!(r#"SELECT COALESCE((SELECT revision FROM watch_ordinary_mutations WHERE owner_id=$1 AND canonical_media_key=$2),0) AS "revision!""#, owner, &key).fetch_one(&mut **tx).await?;
             if value["playback_closed"] != true {
                 mutations.push((key, revision));
             }
@@ -1612,8 +1621,8 @@ impl PostgresChannelRepository {
                 let (_, key) =
                     ledger::resolve_on(tx, &corpus, entry.media_id).await?;
                 let key = key.storage_key();
-                let revision: i64 = sqlx::query_scalar("SELECT COALESCE((SELECT revision FROM watch_ordinary_mutations WHERE owner_id=$1 AND canonical_media_key=$2),0)")
-                    .bind(owner).bind(&key).fetch_one(&mut **tx).await?;
+                let revision: i64 = sqlx::query_scalar!(r#"SELECT COALESCE((SELECT revision FROM watch_ordinary_mutations WHERE owner_id=$1 AND canonical_media_key=$2),0) AS "revision!""#,
+                    owner, &key).fetch_one(&mut **tx).await?;
                 if !mutations.iter().any(|(old, _)| old == &key) {
                     mutations.push((key, revision));
                 }
@@ -1621,7 +1630,7 @@ impl PostgresChannelRepository {
         }
         let mut cursors = Vec::new();
         for id in cursor_ids {
-            let value: Value=sqlx::query_scalar("SELECT to_jsonb(c) FROM channel_shared_cursors c WHERE owner_id=$1 AND cursor_id=$2 FOR UPDATE").bind(owner).bind(id).fetch_one(&mut **tx).await?;
+            let value: Value=sqlx::query_scalar!(r#"SELECT to_jsonb(c) AS "value!" FROM channel_shared_cursors c WHERE owner_id=$1 AND cursor_id=$2 FOR UPDATE"#, owner, id).fetch_one(&mut **tx).await?;
             cursors.push(value);
         }
         Ok(TokenPayload {
@@ -1700,7 +1709,7 @@ impl PostgresChannelRepository {
             }
         }
         for (id, value) in &payload.viewings {
-            let current: Option<Value>=sqlx::query_scalar("SELECT to_jsonb(v) FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE").bind(corpus.account_id()).bind(id).fetch_optional(&mut **tx).await?;
+            let current: Option<Value>=sqlx::query_scalar!(r#"SELECT to_jsonb(v) AS "value!" FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE"#, corpus.account_id(), id).fetch_optional(&mut **tx).await?;
             if current.as_ref() != Some(value) {
                 return Err(DomainHookError::Superseded);
             }
@@ -1718,14 +1727,14 @@ impl PostgresChannelRepository {
             }
         }
         for (key, revision) in &payload.mutations {
-            let current: i64=sqlx::query_scalar("SELECT COALESCE((SELECT revision FROM watch_ordinary_mutations WHERE owner_id=$1 AND canonical_media_key=$2),0)").bind(corpus.account_id()).bind(key).fetch_one(&mut **tx).await?;
+            let current: i64=sqlx::query_scalar!(r#"SELECT COALESCE((SELECT revision FROM watch_ordinary_mutations WHERE owner_id=$1 AND canonical_media_key=$2),0) AS "revision!""#, corpus.account_id(), key).fetch_one(&mut **tx).await?;
             if current != *revision {
                 return Err(DomainHookError::Superseded);
             }
         }
         for value in &payload.cursors {
             let id: Uuid = serde_json::from_value(value["cursor_id"].clone())?;
-            let current: Option<Value>=sqlx::query_scalar("SELECT to_jsonb(c) FROM channel_shared_cursors c WHERE owner_id=$1 AND cursor_id=$2 FOR UPDATE").bind(corpus.account_id()).bind(id).fetch_optional(&mut **tx).await?;
+            let current: Option<Value>=sqlx::query_scalar!(r#"SELECT to_jsonb(c) AS "value!" FROM channel_shared_cursors c WHERE owner_id=$1 AND cursor_id=$2 FOR UPDATE"#, corpus.account_id(), id).fetch_optional(&mut **tx).await?;
             if current.as_ref() != Some(value) {
                 return Err(DomainHookError::Superseded);
             }
@@ -1779,7 +1788,7 @@ impl PostgresChannelRepository {
             bump_counter(&mut stored.session.revision)?;
             self.store(owner, &stored, tx).await?;
         }
-        sqlx::query("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1").bind(owner).bind(serde_json::to_value(mode)?).execute(&mut **tx).await?;
+        sqlx::query!("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1", owner, serde_json::to_value(mode)?).execute(&mut **tx).await?;
         Ok(())
     }
     /// EOF closes only this viewing and retains committed continuation before load.
@@ -2341,11 +2350,11 @@ impl PostgresChannelRepository {
                         request.destination_device_id,
                     )
                     .await?;
-                    sqlx::query("UPDATE watch_viewings SET device_id=$3,server_generation=server_generation+1,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 AND delivery_id IS NULL AND NOT playback_closed")
-                        .bind(owner).bind(payload.original_viewing).bind(request.destination_device_id).execute(&mut **tx).await?;
+                    sqlx::query!("UPDATE watch_viewings SET device_id=$3,server_generation=server_generation+1,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 AND delivery_id IS NULL AND NOT playback_closed",
+                        owner, payload.original_viewing, request.destination_device_id).execute(&mut **tx).await?;
                     for (id, value) in &mut payload.viewings {
-                        *value = sqlx::query_scalar("SELECT to_jsonb(v) FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2")
-                            .bind(owner).bind(*id).fetch_one(&mut **tx).await?;
+                        *value = sqlx::query_scalar!(r#"SELECT to_jsonb(v) AS "value!" FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2"#,
+                            owner, *id).fetch_one(&mut **tx).await?;
                     }
                 }
                 payload.eligible_device = request.destination_device_id;
@@ -2492,10 +2501,10 @@ impl PostgresChannelRepository {
                     request.destination_device_id,
                 )
                 .await?;
-                sqlx::query("UPDATE watch_viewings SET device_id=$3,server_generation=server_generation+1,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 AND delivery_id IS NULL AND NOT playback_closed")
-                    .bind(corpus.account_id()).bind(payload.original_viewing).bind(request.destination_device_id).execute(&mut **tx).await?;
+                sqlx::query!("UPDATE watch_viewings SET device_id=$3,server_generation=server_generation+1,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 AND delivery_id IS NULL AND NOT playback_closed",
+                    corpus.account_id(), payload.original_viewing, request.destination_device_id).execute(&mut **tx).await?;
                 for (id, value) in &mut payload.viewings {
-                    *value=sqlx::query_scalar("SELECT to_jsonb(v) FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2").bind(corpus.account_id()).bind(*id).fetch_one(&mut **tx).await?;
+                    *value=sqlx::query_scalar!(r#"SELECT to_jsonb(v) AS "value!" FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2"#, corpus.account_id(), *id).fetch_one(&mut **tx).await?;
                 }
             }
             payload.eligible_device = request.destination_device_id;
@@ -2642,7 +2651,7 @@ impl PostgresChannelRepository {
             }
             _ => unreachable!(),
         };
-        sqlx::query("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1").bind(owner).bind(serde_json::to_value(mode)?).execute(&mut **tx).await?;
+        sqlx::query!("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1", owner, serde_json::to_value(mode)?).execute(&mut **tx).await?;
         Ok((prepared, row))
     }
 }
@@ -2656,8 +2665,8 @@ impl PostgresChannelRepository {
         owner: Uuid,
         command: Uuid,
     ) -> DomainResult<()> {
-        let historical: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channel_receipts WHERE owner_id=$1 AND command_id=$2)")
-            .bind(owner).bind(command).fetch_one(&mut **tx).await?;
+        let historical: bool = sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM channel_receipts WHERE owner_id=$1 AND command_id=$2) AS "historical!""#,
+            owner, command).fetch_one(&mut **tx).await?;
         if historical {
             return Err(DomainHookError::Superseded);
         }
@@ -2987,8 +2996,8 @@ impl PostgresChannelRepository {
             .iter()
             .map(|id| id.0)
             .collect::<Vec<_>>();
-        let readable: bool = sqlx::query_scalar("SELECT count(*)=(SELECT count(DISTINCT id) FROM unnest($1::uuid[]) id) FROM collection_definitions WHERE id=ANY($1) AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND kind<>'system' AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($3))")
-            .bind(&collections).bind(corpus.account_id()).bind(&libraries).fetch_one(&mut **tx).await?;
+        let readable: bool = sqlx::query_scalar!(r#"SELECT count(*)=(SELECT count(DISTINCT id) FROM unnest($1::uuid[]) id) AS "readable!" FROM collection_definitions WHERE id=ANY($1) AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND kind<>'system' AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($3))"#,
+            &collections, corpus.account_id(), &libraries).fetch_one(&mut **tx).await?;
         if !readable {
             return Err(DomainHookError::Superseded);
         }
@@ -3302,13 +3311,14 @@ impl PostgresChannelRepository {
         owner: Uuid,
         request: &RetainNoDispatchChannelRequest,
     ) -> DomainResult<()> {
-        let saved: Option<(Value, Value)> = sqlx::query_as(
+        let saved: Option<(Value, Value)> = sqlx::query!(
             "SELECT request,response FROM channel_receipts WHERE owner_id=$1 AND command_id=$2",
+            owner,
+            request.origin.command_id(),
         )
-        .bind(owner)
-        .bind(request.origin.command_id())
         .fetch_optional(&mut **tx)
-        .await?;
+        .await?
+        .map(|r| (r.request, r.response));
         let (saved_input, response) =
             saved.ok_or(DomainHookError::Superseded)?;
         let (
@@ -3526,8 +3536,8 @@ impl PostgresChannelRepository {
                 let (payload, consumed) = self
                     .saved_token_on(tx, owner, origin.continuation, true)
                     .await?;
-                let consumed_by: Option<Uuid> = sqlx::query_scalar("SELECT consumed_command_id FROM playback_continuations WHERE owner_id=$1 AND token_id=$2")
-                        .bind(owner).bind(origin.continuation.token_id).fetch_one(&mut **tx).await?;
+                let consumed_by: Option<Uuid> = sqlx::query_scalar!("SELECT consumed_command_id FROM playback_continuations WHERE owner_id=$1 AND token_id=$2",
+                        owner, origin.continuation.token_id).fetch_one(&mut **tx).await?;
                 let original = payload
                     .viewings
                     .iter()
@@ -3608,8 +3618,9 @@ impl PostgresChannelRepository {
             }
             _ => return Err(DomainHookError::Unsupported),
         };
-        let saved: Option<(Value, Value)> = sqlx::query_as("SELECT request,response FROM channel_receipts WHERE owner_id=$1 AND command_id=$2")
-            .bind(owner).bind(request.origin.command_id()).fetch_optional(&mut **tx).await?;
+        let saved: Option<(Value, Value)> = sqlx::query!("SELECT request,response FROM channel_receipts WHERE owner_id=$1 AND command_id=$2",
+            owner, request.origin.command_id()).fetch_optional(&mut **tx).await?
+            .map(|r| (r.request, r.response));
         let (saved_input, response) =
             saved.ok_or(DomainHookError::Superseded)?;
         if saved_input != raw_input

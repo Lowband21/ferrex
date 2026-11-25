@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_connected_operations origin SET document=jsonb_set(origin.document,'{queued_recovery_successor}',to_jsonb(issued.successor)) FROM (SELECT DISTINCT ON(a.owner_id,a.origin_operation_id) a.owner_id,a.origin_operation_id,a.operation_id AS successor FROM companion_connected_domain_attempts a JOIN companion_connected_operations child ON child.owner_id=a.owner_id AND child.id=a.operation_id WHERE a.owner_id=$1 AND a.origin_operation_id IS NOT NULL AND a.phase='start' AND a.first_fact IS NOT NULL AND child.kind='command' AND child.document#>>'{queued_playback_recovery,intent,origin_operation_id}'=a.origin_operation_id::text ORDER BY a.owner_id,a.origin_operation_id,a.operation_id) issued WHERE origin.owner_id=issued.owner_id AND origin.id=issued.origin_operation_id AND origin.kind IN ('command','queue_boundary') AND origin.document->>'queued_recovery_successor' IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cf46d70173b68271462a547bfe5fb0ea9221c0298efab8139c1bbc62a4b36b89"
+}

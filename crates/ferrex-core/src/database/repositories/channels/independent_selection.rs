@@ -105,9 +105,10 @@ pub(super) async fn load_on(
     owner: Uuid,
     channel: Uuid,
 ) -> Result<SelectorMap> {
-    let rows:Vec<(String,i64,Value)>=sqlx::query_as("SELECT canonical_series_key,revision,selection FROM channel_independent_selections WHERE owner_id=$1 AND channel_id=$2 ORDER BY canonical_series_key")
-        .bind(owner).bind(channel).fetch_all(&mut **tx).await?;
+    let rows=sqlx::query!("SELECT canonical_series_key,revision,selection FROM channel_independent_selections WHERE owner_id=$1 AND channel_id=$2 ORDER BY canonical_series_key",
+        owner, channel).fetch_all(&mut **tx).await?;
     rows.into_iter()
+        .map(|r| (r.canonical_series_key, r.revision, r.selection))
         .map(|(text, revision, value)| {
             Ok((
                 text.clone(),
@@ -155,8 +156,8 @@ async fn requested_key_on(
     };
     let libraries: Vec<_> =
         corpus.library_ids().iter().map(|id| id.0).collect();
-    let provider:Option<i64>=sqlx::query_scalar("SELECT tmdb_id FROM series WHERE id=$1 AND library_id=ANY($2) AND tmdb_id>0")
-        .bind(id.0).bind(&libraries).fetch_optional(&mut **tx).await?;
+    let provider:Option<i64>=sqlx::query_scalar!(r#"SELECT tmdb_id AS "tmdb_id!" FROM series WHERE id=$1 AND library_id=ANY($2) AND tmdb_id>0"#,
+        id.0, &libraries).fetch_optional(&mut **tx).await?;
     let provider = provider.ok_or_else(not_found)?;
     let key = CanonicalSeriesKey {
         provider: CanonicalProvider::Tmdb,
@@ -236,8 +237,8 @@ pub(super) async fn persist_on(
             .checked_add(1)
             .filter(|r| *r <= i64::MAX as u64)
             .ok_or_else(|| conflict("channel_revision_exhausted"))?;
-        sqlx::query("INSERT INTO channel_independent_selections(owner_id,channel_id,canonical_series_key,revision,selection,definition_revision) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(owner_id,channel_id,canonical_series_key) DO UPDATE SET revision=EXCLUDED.revision,selection=EXCLUDED.selection,definition_revision=EXCLUDED.definition_revision,updated_at=now()")
-            .bind(owner).bind(channel).bind(text).bind(revision as i64).bind(serde_json::to_value(&selector.selection)?).bind(i64::try_from(definition_revision).map_err(|_|conflict("channel_revision_exhausted"))?).execute(&mut **tx).await?;
+        sqlx::query!("INSERT INTO channel_independent_selections(owner_id,channel_id,canonical_series_key,revision,selection,definition_revision) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(owner_id,channel_id,canonical_series_key) DO UPDATE SET revision=EXCLUDED.revision,selection=EXCLUDED.selection,definition_revision=EXCLUDED.definition_revision,updated_at=now()",
+            owner, channel, text, revision as i64, serde_json::to_value(&selector.selection)?, i64::try_from(definition_revision).map_err(|_|conflict("channel_revision_exhausted"))?).execute(&mut **tx).await?;
     }
     Ok(())
 }
@@ -324,8 +325,9 @@ async fn qualified_rows_on(
         corpus.library_ids().iter().map(|id| id.0).collect();
     let mut items = Vec::new();
     for (text, selector) in selectors {
-        let locator:Option<(Uuid,String)>=sqlx::query_as("SELECT s.id,COALESCE(sm.name,s.title) FROM series s LEFT JOIN series_metadata sm ON sm.series_id=s.id WHERE s.tmdb_id=$1 AND s.library_id=ANY($2) ORDER BY s.id LIMIT 1")
-            .bind(i64::try_from(selector.key.series_id).map_err(|_|not_found())?).bind(&libraries).fetch_optional(&mut **tx).await?;
+        let locator:Option<(Uuid,String)>=sqlx::query!(r#"SELECT s.id,COALESCE(sm.name,s.title) AS "title!" FROM series s LEFT JOIN series_metadata sm ON sm.series_id=s.id WHERE s.tmdb_id=$1 AND s.library_id=ANY($2) ORDER BY s.id LIMIT 1"#,
+            i64::try_from(selector.key.series_id).map_err(|_|not_found())?, &libraries).fetch_optional(&mut **tx).await?
+            .map(|r| (r.id, r.title));
         let editable = locator.is_some() && members.contains(text);
         let (series_id, title) = locator.map_or((None, None), |(id, title)| {
             (

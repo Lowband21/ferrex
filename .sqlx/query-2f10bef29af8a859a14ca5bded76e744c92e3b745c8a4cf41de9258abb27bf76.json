@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.archive_key,p.source_revision,p.published_revision,p.version,p.content_hash::text AS content_hash,p.payload IS NOT NULL AS \"has_payload!\",p.format_revision FROM archive_publications p JOIN archive_eligible e USING(library_id,kind,archive_key) WHERE p.library_id=$1 AND p.kind=$2 ORDER BY p.archive_key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "archive_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "source_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "published_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "version",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "content_hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "has_payload!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "format_revision",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "2f10bef29af8a859a14ca5bded76e744c92e3b745c8a4cf41de9258abb27bf76"
+}

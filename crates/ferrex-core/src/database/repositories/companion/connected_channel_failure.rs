@@ -75,8 +75,8 @@ impl PostgresCompanionRepository {
         issue: ChannelIssueFailure<'_>,
     ) -> Result<ChannelNoDispatchHold> {
         let owner = corpus.account_id();
-        let phases: Vec<String> = sqlx::query_scalar("SELECT phase FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase IN ('start','resume') AND first_fact IS NOT NULL ORDER BY phase")
-            .bind(owner).bind(issue.operation).fetch_all(&mut **tx).await?;
+        let phases: Vec<String> = sqlx::query_scalar!("SELECT phase FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase IN ('start','resume') AND first_fact IS NOT NULL ORDER BY phase",
+            owner, issue.operation).fetch_all(&mut **tx).await?;
         let (origin, negotiation, fact) = match phases.as_slice() {
             [phase] if phase == "start" => {
                 let (saved, fact) =
@@ -164,8 +164,8 @@ impl PostgresCompanionRepository {
             .lock_connected_sources_in_transaction(tx, corpus, &channels, &refs)
             .await
             .map_err(domain_failure)?;
-        let occupied: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase='suspend')")
-            .bind(owner).bind(issue.operation).fetch_one(&mut **tx).await?;
+        let occupied: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase='suspend') AS \"exists!\"",
+            owner, issue.operation).fetch_one(&mut **tx).await?;
         let mut hold = ChannelNoDispatchHold {
             request,
             negotiation,

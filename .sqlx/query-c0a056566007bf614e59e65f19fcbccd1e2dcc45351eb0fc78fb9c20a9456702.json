@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT request,response,content_policy_revision,content_corpus_revision FROM channel_receipts WHERE owner_id=$1 AND command_id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "request",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "response",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "content_policy_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "content_corpus_revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c0a056566007bf614e59e65f19fcbccd1e2dcc45351eb0fc78fb9c20a9456702"
+}

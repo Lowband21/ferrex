@@ -91,8 +91,8 @@ impl PostgresCompanionRepository {
             return Err(CompanionError::NotFound);
         }
         let request = &intent.command;
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2)")
-            .bind(actor.owner_id).bind(request.operation_id).fetch_one(&mut *tx).await?;
+        let exists: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2) AS \"exists!\"",
+            actor.owner_id, request.operation_id).fetch_one(&mut *tx).await?;
         if exists {
             let mut stored = Self::load_command(
                 &mut tx,
@@ -266,10 +266,8 @@ impl PostgresCompanionRepository {
             .map_err(admission)?;
         let payload = serde_json::to_value(request)?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&payload)?));
-        sqlx::query("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11,1,$12,$13,$14,$15,$16)")
-            .bind(actor.owner_id).bind(request.operation_id).bind(actor.auth_session_id).bind(receiver.auth_session_id).bind(receiver.incarnation).bind(grant.grant_id)
-            .bind(payload).bind(&digest).bind(serde_json::to_value(&operation)?).bind(request.expires_at).bind(now+Duration::days(RETENTION_DAYS))
-            .bind(corpus.server_id()).bind(controller.device).bind(controller.client).bind(receiver_authority.device).bind(receiver_authority.client).execute(&mut *tx).await?;
+        sqlx::query!("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11,1,$12,$13,$14,$15,$16)",
+            actor.owner_id, request.operation_id, actor.auth_session_id, receiver.auth_session_id, receiver.incarnation, grant.grant_id, payload, &digest, serde_json::to_value(&operation)?, request.expires_at, now+Duration::days(RETENTION_DAYS), corpus.server_id(), controller.device, controller.client, receiver_authority.device, receiver_authority.client).execute(&mut *tx).await?;
         Self::capture_connected_phase_with_origin(
             &mut tx,
             actor.owner_id,

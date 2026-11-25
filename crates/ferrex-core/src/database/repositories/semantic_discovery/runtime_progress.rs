@@ -1,6 +1,5 @@
 //! Owner/request/run-bound runtime readback from the existing durable event log.
 use super::*;
-use sqlx::Row;
 
 impl SemanticDiscoveryRepository {
     pub(super) async fn runtime_progress(
@@ -13,11 +12,11 @@ impl SemanticDiscoveryRepository {
         // The latest snapshot is bounded independently of event history. Keep
         // all authority fences here even though operation_for_proposal has
         // already authorized the record. No caller chooses a different run.
-        let row = sqlx::query(
-            r#"SELECT e.sequence, e.payload->'discovery_progress_v1' AS snapshot,
+        let row = sqlx::query!(
+            r#"SELECT e.sequence AS "sequence!", e.payload->'discovery_progress_v1' AS "snapshot!",
                       d.status, r.finished_at,
-                      r.metadata->'discovery_interrupted_at_epoch_ms' AS interrupted_at,
-                      cancel.requested_at, clock_timestamp() AS read_at
+                      r.metadata->'discovery_interrupted_at_epoch_ms' AS "interrupted_at?",
+                      cancel.requested_at AS "requested_at?", clock_timestamp() AS "read_at!"
                FROM semantic_discovery_runs d
                JOIN intelligence_runs r ON r.id=d.run_id AND r.user_id=d.owner_id
                JOIN LATERAL (
@@ -32,16 +31,16 @@ impl SemanticDiscoveryRepository {
                ) cancel ON true
                WHERE d.id=$1 AND d.owner_id=$2 AND d.server_id=$3
                  AND d.request_id=$4 AND d.run_id=$5"#,
+            proposal_id,
+            corpus.account_id(),
+            corpus.server_id(),
+            request_id,
+            run_id,
         )
-        .bind(proposal_id)
-        .bind(corpus.account_id())
-        .bind(corpus.server_id())
-        .bind(request_id)
-        .bind(run_id)
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else { return Ok(None) };
-        let value: serde_json::Value = row.try_get("snapshot")?;
+        let value: serde_json::Value = row.snapshot;
         let Ok(mut snapshot) =
             serde_json::from_value::<DiscoveryRuntimeProgress>(value)
         else {
@@ -51,25 +50,21 @@ impl SemanticDiscoveryRepository {
             return Ok(None);
         }
         let requested_at: Option<chrono::DateTime<chrono::Utc>> =
-            row.try_get("requested_at")?;
+            row.requested_at;
         snapshot.cancel_requested_at_epoch_ms =
             requested_at.map(|t| t.timestamp_millis());
-        let interrupted_at: Option<serde_json::Value> =
-            row.try_get("interrupted_at")?;
+        let interrupted_at: Option<serde_json::Value> = row.interrupted_at;
         let finished_at: Option<chrono::DateTime<chrono::Utc>> =
-            row.try_get("finished_at")?;
+            row.finished_at;
         reconcile_terminal(
             &mut snapshot,
-            row.try_get("status")?,
+            &row.status,
             finished_at.map(|t| t.timestamp_millis()),
             interrupted_at.as_ref().and_then(serde_json::Value::as_i64),
         );
         Ok(Some(DiscoveryProgressReadback {
-            sequence: row.try_get("sequence")?,
-            server_observed_at_epoch_ms: Some(
-                row.try_get::<chrono::DateTime<chrono::Utc>, _>("read_at")?
-                    .timestamp_millis(),
-            ),
+            sequence: row.sequence,
+            server_observed_at_epoch_ms: Some(row.read_at.timestamp_millis()),
             snapshot,
         }))
     }

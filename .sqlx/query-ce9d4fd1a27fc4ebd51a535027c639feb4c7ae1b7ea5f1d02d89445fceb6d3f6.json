@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE archive_publications SET payload=NULL,format_revision=0 WHERE library_id=$1 AND kind=$2 AND archive_key=$3 AND published_revision=$4 AND version=$5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ce9d4fd1a27fc4ebd51a535027c639feb4c7ae1b7ea5f1d02d89445fceb6d3f6"
+}

@@ -131,9 +131,10 @@ impl HomeRepository {
         tx: &mut PgConnection,
         c: &AuthorizedCorpus,
     ) -> Result<Option<HomeChannelsConfigV1>> {
-        let value: serde_json::Value = sqlx::query_scalar(
+        let value: serde_json::Value = sqlx::query_scalar!(
             "SELECT source_config FROM native_home_preferences WHERE server_id=$1 AND account_id=$2",
-        ).bind(c.server_id()).bind(c.account_id()).fetch_one(tx).await?;
+            c.server_id(), c.account_id(),
+        ).fetch_one(tx).await?;
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Sources {
@@ -586,8 +587,8 @@ impl HomeRepository {
                 .as_ref()
                 .map(|channels| serde_json::json!({"channels": channels}))
                 .unwrap_or_else(|| serde_json::json!({}));
-            sqlx::query("UPDATE native_home_preferences SET source_config=$3 WHERE server_id=$1 AND account_id=$2")
-                .bind(c.server_id()).bind(c.account_id()).bind(config).execute(&mut *tx).await?;
+            sqlx::query!("UPDATE native_home_preferences SET source_config=$3 WHERE server_id=$1 AND account_id=$2",
+                c.server_id(), c.account_id(), config).execute(&mut *tx).await?;
         }
         let catalog_revision = if source_aware {
             self.catalog.revision_for_sources(&merged, sources.as_ref())
@@ -791,8 +792,9 @@ impl HomeRepository {
             .map(|system| system.stable_key.clone())
             .collect::<Vec<_>>();
         ids.extend(
-            sqlx::query_as::<_, (String, Uuid)>("SELECT stable_key,id FROM collection_definitions WHERE stable_key=ANY($1) AND deleted_at IS NULL")
-                .bind(&stable_keys).fetch_all(&self.pool).await?,
+            sqlx::query!("SELECT stable_key,id FROM collection_definitions WHERE stable_key=ANY($1) AND deleted_at IS NULL",
+                &stable_keys).fetch_all(&self.pool).await?
+                .into_iter().map(|r| (r.stable_key, r.id)),
         );
         Ok(ids)
     }
@@ -860,7 +862,7 @@ impl HomeRepository {
                 }),
             });
         }
-        let rows = sqlx::query_as::<_, (String, Uuid)>(
+        let rows = sqlx::query!(
             r#"
             SELECT d.stable_key, d.id
             FROM jsonb_to_recordset($1::jsonb) AS x(
@@ -926,11 +928,11 @@ impl HomeRepository {
                     AND m.state <> 'stale'
               )
             "#,
+            serde_json::to_value(&expected)?,
         )
-        .bind(serde_json::to_value(&expected)?)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().collect())
+        Ok(rows.into_iter().map(|r| (r.stable_key, r.id)).collect())
     }
 
     /// Card fields for many Movie and Series members in one statement.
@@ -966,14 +968,14 @@ impl HomeRepository {
         if uuids.is_empty() {
             return Ok(HashMap::new());
         }
-        let rows = sqlx::query_as::<_, MediaCardRow>(
+        let rows = sqlx::query!(
             r#"
             SELECT
-                m.kind,
-                m.id,
-                ref.title,
-                ref.library_id,
-                ref.batch_id,
+                m.kind AS "kind!",
+                m.id AS "id!",
+                ref.title AS "title?",
+                ref.library_id AS "library_id?",
+                ref.batch_id AS "batch_id?",
                 CASE WHEN snap.media_id IS NOT NULL THEN jsonb_build_object(
                     'primary_poster_iid', snap.payload->'primary_poster_iid',
                     'primary_backdrop_iid', snap.payload->'primary_backdrop_iid',
@@ -985,12 +987,12 @@ impl HomeRepository {
                         THEN snap.payload->'runtime'
                     END,
                     'vote_average', snap.payload->'vote_average'
-                ) END AS snapshot,
-                md.poster,
-                md.backdrop,
-                md.date,
-                md.runtime,
-                md.vote_average
+                ) END AS "snapshot?",
+                md.poster AS "poster?",
+                md.backdrop AS "backdrop?",
+                md.date AS "date?",
+                md.runtime AS "runtime?",
+                md.vote_average AS "vote_average?"
             FROM unnest($1::text[], $2::uuid[]) WITH ORDINALITY AS m(kind, id, ord)
             LEFT JOIN LATERAL (
                 SELECT mr.title::text AS title, mr.library_id, mr.batch_id
@@ -1018,12 +1020,29 @@ impl HomeRepository {
             ) md ON TRUE
             ORDER BY m.ord
             "#,
+            &kinds,
+            &uuids,
         )
-        .bind(&kinds)
-        .bind(&uuids)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(media_card_fields_from_row).collect())
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                media_card_fields_from_row((
+                    r.kind,
+                    r.id,
+                    r.title,
+                    r.library_id,
+                    r.batch_id,
+                    r.snapshot,
+                    r.poster,
+                    r.backdrop,
+                    r.date,
+                    r.runtime,
+                    r.vote_average,
+                ))
+            })
+            .collect())
     }
     pub async fn copy(
         &self,

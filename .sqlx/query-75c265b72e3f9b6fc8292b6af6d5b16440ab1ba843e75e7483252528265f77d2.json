@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM channel_receipts WHERE owner_id=$1 AND command_id=$2) AS \"historical!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "historical!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "75c265b72e3f9b6fc8292b6af6d5b16440ab1ba843e75e7483252528265f77d2"
+}

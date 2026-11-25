@@ -49,7 +49,7 @@ async fn main() -> Result<()> {
         .max_connections(2)
         .after_connect(|connection, _| {
             Box::pin(async move {
-                sqlx::query("SET search_path=ferrex,public")
+                sqlx::query!("SET search_path=ferrex,public")
                     .execute(connection)
                     .await?;
                 Ok(())
@@ -57,18 +57,20 @@ async fn main() -> Result<()> {
         })
         .connect(&std::env::var("DATABASE_URL")?)
         .await?;
-    let database: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await?;
+    let database: String =
+        sqlx::query_scalar!(r#"SELECT current_database() AS "database!""#)
+            .fetch_one(&pool)
+            .await?;
     ensure!(
         database == "ferrex_remote_staging",
         "fixture seeder is staging-only"
     );
-    let library_path: serde_json::Value =
-        sqlx::query_scalar("SELECT to_jsonb(paths) FROM libraries WHERE id=$1")
-            .bind(args.library_id)
-            .fetch_one(&pool)
-            .await?;
+    let library_path: serde_json::Value = sqlx::query_scalar!(
+        r#"SELECT to_jsonb(paths) AS "paths!" FROM libraries WHERE id=$1"#,
+        args.library_id
+    )
+    .fetch_one(&pool)
+    .await?;
     ensure!(
         library_path
             .to_string()
@@ -82,10 +84,10 @@ async fn main() -> Result<()> {
     let title = format!("Ferrex sync {} seconds", args.duration_seconds);
     // The released catalog schema requires a primary poster identity. This
     // staging-owned placeholder is not an imported image or artwork acceptance.
-    let poster: Uuid = sqlx::query_scalar(
-        "INSERT INTO tmdb_image_variants (id,image_variant,tmdb_path,media_id,media_type,width,height,iso_lang,vote_avg,vote_cnt,is_primary) VALUES ($1,'poster',$2,$3,'movie',480,720,NULL,0,0,true) ON CONFLICT (tmdb_path) DO UPDATE SET media_id=EXCLUDED.media_id RETURNING id"
-    ).bind(Uuid::new_v4()).bind(format!("/fx-{}-{}.png",args.library_id.simple(),args.duration_seconds))
-        .bind(id.0).fetch_one(&pool).await?;
+    let poster: Uuid = sqlx::query_scalar!(
+        "INSERT INTO tmdb_image_variants (id,image_variant,tmdb_path,media_id,media_type,width,height,iso_lang,vote_avg,vote_cnt,is_primary) VALUES ($1,'poster',$2,$3,'movie',480,720,NULL,0,0,true) ON CONFLICT (tmdb_path) DO UPDATE SET media_id=EXCLUDED.media_id RETURNING id",
+        Uuid::new_v4(), format!("/fx-{}-{}.png",args.library_id.simple(),args.duration_seconds),
+        id.0).fetch_one(&pool).await?;
     let movie = MovieReference {
         id,
         library_id,

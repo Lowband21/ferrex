@@ -66,9 +66,10 @@ impl PostgresCompanionRepository {
         tx: &mut Tx<'_>,
         owner: Uuid,
     ) -> Result<()> {
-        let document = sqlx::query_scalar::<_, Value>(
-            "SELECT c.document FROM channel_modes m JOIN channels c ON c.owner_id=m.owner_id AND c.id::text=m.document->>'active_channel_id' WHERE m.owner_id=$1"
-        ).bind(owner).fetch_optional(&mut **tx).await?;
+        let document = sqlx::query_scalar!(
+            "SELECT c.document AS \"document!: Value\" FROM channel_modes m JOIN channels c ON c.owner_id=m.owner_id AND c.id::text=m.document->>'active_channel_id' WHERE m.owner_id=$1",
+            owner
+        ).fetch_optional(&mut **tx).await?;
         if let Some(document) = document {
             require_finite_pause_document(&document)?;
         }

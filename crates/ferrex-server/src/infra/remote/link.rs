@@ -15,7 +15,6 @@ use axum::{
 use ferrex_core::domain::users::user::User;
 use ferrex_remote_core::{Event, wire::*};
 use futures_util::{SinkExt, StreamExt};
-use sqlx::Row;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -30,11 +29,11 @@ pub async fn upgrade(
     // Discover only the stable natural key first. Register its committed-revocation
     // observation before the final auth eligibility read so neither side of that
     // read, the HTTP upgrade, nor a delayed Hello can lose a revocation.
-    let row=sqlx::query("SELECT d.metadata FROM auth_sessions s JOIN auth_device_sessions d ON d.id=s.device_session_id AND d.user_id=s.user_id WHERE s.id=$1 AND s.user_id=$2")
-        .bind(auth.session_id).bind(user.id).fetch_optional(state.postgres().pool()).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::FORBIDDEN)?;
-    let metadata: serde_json::Value = row
-        .try_get("metadata")
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // The macro reads metadata as nullable so a NULL keeps mapping to 500.
+    let row=sqlx::query!(r#"SELECT d.metadata AS "metadata?" FROM auth_sessions s JOIN auth_device_sessions d ON d.id=s.device_session_id AND d.user_id=s.user_id WHERE s.id=$1 AND s.user_id=$2"#,
+        auth.session_id, user.id).fetch_optional(state.postgres().pool()).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::FORBIDDEN)?;
+    let metadata: serde_json::Value =
+        row.metadata.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
     let client_device_id = metadata
         .get("device_id")
         .and_then(|v| v.as_str())
@@ -47,26 +46,19 @@ pub async fn upgrade(
     };
     let hub = state.context().remote();
     let registration = hub.register(key);
-    let row = sqlx::query("SELECT d.metadata, d.device_name FROM auth_sessions s JOIN users u ON u.id=s.user_id AND u.is_active JOIN auth_device_sessions d ON d.id=s.device_session_id AND d.user_id=s.user_id WHERE s.id=$1 AND s.user_id=$2 AND NOT s.revoked AND s.revoked_at IS NULL AND s.expires_at>NOW() AND (s.scope='full' OR (s.scope='playback' AND s.metadata->>'ferrex_pin_login_v1'='true')) AND d.status::text IN ('pending','trusted') AND d.revoked_at IS NULL AND (d.locked_until IS NULL OR d.locked_until<=NOW())")
-        .bind(auth.session_id).bind(user.id).fetch_optional(state.postgres().pool()).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::FORBIDDEN)?;
-    if row
-        .try_get::<serde_json::Value, _>("metadata")
-        .ok()
-        .and_then(|m| {
-            m.get("device_id")
-                .and_then(|v| v.as_str())
-                .and_then(|s| Uuid::parse_str(s).ok())
-        })
-        != Some(client_device_id)
+    // Both columns are read as nullable: a NULL stays a best-effort miss.
+    let row = sqlx::query!(r#"SELECT d.metadata AS "metadata?", d.device_name AS "device_name?" FROM auth_sessions s JOIN users u ON u.id=s.user_id AND u.is_active JOIN auth_device_sessions d ON d.id=s.device_session_id AND d.user_id=s.user_id WHERE s.id=$1 AND s.user_id=$2 AND NOT s.revoked AND s.revoked_at IS NULL AND s.expires_at>NOW() AND (s.scope='full' OR (s.scope='playback' AND s.metadata->>'ferrex_pin_login_v1'='true')) AND d.status::text IN ('pending','trusted') AND d.revoked_at IS NULL AND (d.locked_until IS NULL OR d.locked_until<=NOW())"#,
+        auth.session_id, user.id).fetch_optional(state.postgres().pool()).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::FORBIDDEN)?;
+    if row.metadata.as_ref().and_then(|m| {
+        m.get("device_id")
+            .and_then(|v| v.as_str())
+            .and_then(|s| Uuid::parse_str(s).ok())
+    }) != Some(client_device_id)
     {
         return Err(StatusCode::FORBIDDEN);
     }
     // Name decoding is best effort and cannot change link eligibility.
-    if let Some(name) = row
-        .try_get::<String, _>("device_name")
-        .ok()
-        .and_then(|name| Text::new(name).ok())
-    {
+    if let Some(name) = row.device_name.and_then(|name| Text::new(name).ok()) {
         registration
             .display_name
             .lock()

@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id,ownership_revision,owner_client_device_id,owner_incarnation,context,queue_revision FROM companion_playback_sessions WHERE owner_id=$1 AND identity_key=$2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "ownership_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_client_device_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "owner_incarnation",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "context",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "queue_revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "77bb426586df1e0ae0ed850f19e821c5a2da1a1b79a50af2ddea73d28ca6dab1"
+}

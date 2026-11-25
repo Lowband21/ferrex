@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_receivers SET live_observation_sequence=$3,live_output_generation=$4 WHERE owner_id=$1 AND incarnation=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "22ee480ed3f2fb0fb3d16ab8d87777b8f675f095bb31834f6a97800d44209e80"
+}

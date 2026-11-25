@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT request FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 AND kind='transfer'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "request",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f28a3d9e0a73dc3189ba6e40370a593f68a5671272a784a858f2b0cabb78327b"
+}

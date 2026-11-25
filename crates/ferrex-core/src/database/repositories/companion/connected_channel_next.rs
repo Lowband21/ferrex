@@ -188,8 +188,8 @@ impl PostgresCompanionRepository {
             }
             _ => return Err(CompanionError::Conflict("unsupported_context")),
         };
-        let other: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND NOT playback_closed AND delivery_id IS NOT NULL AND delivery_id<>$3)")
-            .bind(actor.owner_id).bind(receiver.client_device_id).bind(delivery).fetch_one(&mut *tx).await?;
+        let other: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND NOT playback_closed AND delivery_id IS NOT NULL AND delivery_id<>$3) AS \"exists!\"",
+            actor.owner_id, receiver.client_device_id, delivery).fetch_one(&mut *tx).await?;
         if other {
             return Err(CompanionError::Conflict(
                 "previous_viewing_unresolved",

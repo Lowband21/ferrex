@@ -224,8 +224,8 @@ impl PostgresCompanionRepository {
     ) -> Result<()> {
         // Either pinned leg keeps the entire pair. Generic history pruning must
         // not remove the unpinned destination while the source phase/token lives.
-        sqlx::query("WITH eligible AS (SELECT s.id AS source,d.id AS destination FROM companion_connected_operations s JOIN companion_connected_operations d ON d.owner_id=s.owner_id AND d.id::text=s.request->>'destination_operation_id' AND d.kind='transfer' WHERE s.owner_id=$1 AND s.kind='transfer' AND s.id::text=s.request#>>'{request,operation_id}' AND s.retained_until<clock_timestamp() AND d.retained_until<clock_timestamp() AND s.execution NOT IN ('pending','authorized','unknown') AND d.execution NOT IN ('pending','authorized','unknown') AND NOT companion_connected_operation_in_queue(s.owner_id,s.id) AND NOT companion_connected_operation_in_queue(d.owner_id,d.id) AND NOT EXISTS(SELECT 1 FROM companion_connected_domain_attempts a WHERE a.owner_id=s.owner_id AND (a.operation_id IN (s.id,d.id) OR a.origin_operation_id IN (s.id,d.id)))) DELETE FROM companion_connected_operations o USING eligible e WHERE o.owner_id=$1 AND o.kind='transfer' AND o.id IN (e.source,e.destination)")
-            .bind(owner).execute(&mut **tx).await?;
+        sqlx::query!("WITH eligible AS (SELECT s.id AS source,d.id AS destination FROM companion_connected_operations s JOIN companion_connected_operations d ON d.owner_id=s.owner_id AND d.id::text=s.request->>'destination_operation_id' AND d.kind='transfer' WHERE s.owner_id=$1 AND s.kind='transfer' AND s.id::text=s.request#>>'{request,operation_id}' AND s.retained_until<clock_timestamp() AND d.retained_until<clock_timestamp() AND s.execution NOT IN ('pending','authorized','unknown') AND d.execution NOT IN ('pending','authorized','unknown') AND NOT companion_connected_operation_in_queue(s.owner_id,s.id) AND NOT companion_connected_operation_in_queue(d.owner_id,d.id) AND NOT EXISTS(SELECT 1 FROM companion_connected_domain_attempts a WHERE a.owner_id=s.owner_id AND (a.operation_id IN (s.id,d.id) OR a.origin_operation_id IN (s.id,d.id)))) DELETE FROM companion_connected_operations o USING eligible e WHERE o.owner_id=$1 AND o.kind='transfer' AND o.id IN (e.source,e.destination)",
+            owner).execute(&mut **tx).await?;
         Ok(())
     }
 
@@ -253,31 +253,28 @@ impl PostgresCompanionRepository {
         owner: Uuid,
         leg: Uuid,
     ) -> Result<StoredTransfer> {
-        let row = sqlx::query("SELECT request FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 AND kind='transfer'")
-            .bind(owner).bind(leg).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
-        let accepted: AcceptedTransfer =
-            serde_json::from_value(row.try_get("request")?)?;
+        let row = sqlx::query!("SELECT request FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 AND kind='transfer'",
+            owner, leg).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
+        let accepted: AcceptedTransfer = serde_json::from_value(row.request)?;
         if leg != accepted.request.operation_id
             && leg != accepted.destination_operation_id
         {
             return Err(CompanionError::NotFound);
         }
-        let rows = sqlx::query("SELECT id,document,digest,delivered,request FROM companion_connected_operations WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND kind='transfer' ORDER BY id")
-            .bind(owner).bind(vec![accepted.request.operation_id, accepted.destination_operation_id]).fetch_all(&mut **tx).await?;
+        let rows = sqlx::query!("SELECT id,document,digest,delivered,request FROM companion_connected_operations WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND kind='transfer' ORDER BY id",
+            owner, &[accepted.request.operation_id, accepted.destination_operation_id][..]).fetch_all(&mut **tx).await?;
         if rows.len() != 2 {
             return Err(CompanionError::Conflict(
                 "transfer_evidence_unavailable",
             ));
         }
         let exact = serde_json::to_value(&accepted)?;
-        if rows.iter().any(|r| {
-            r.try_get::<Value, _>("request").ok().as_ref() != Some(&exact)
-        }) {
+        if rows.iter().any(|r| r.request != exact) {
             return Err(CompanionError::Conflict("transfer_evidence_changed"));
         }
         // Compare persisted evidence before serde defaults can normalize it.
-        let document: Value = rows[0].try_get("document")?;
-        if rows[1].try_get::<Value, _>("document")? != document {
+        let document: Value = rows[0].document.clone();
+        if rows[1].document != document {
             return Err(CompanionError::Conflict("transfer_evidence_changed"));
         }
         let operation: TransferOperation = serde_json::from_value(document)?;
@@ -294,20 +291,14 @@ impl PostgresCompanionRepository {
         }
         let source = rows
             .iter()
-            .find(|r| {
-                r.try_get::<Uuid, _>("id").ok()
-                    == Some(accepted.request.operation_id)
-            })
+            .find(|r| r.id == accepted.request.operation_id)
             .ok_or(CompanionError::NotFound)?;
         let destination = rows
             .iter()
-            .find(|r| {
-                r.try_get::<Uuid, _>("id").ok()
-                    == Some(accepted.destination_operation_id)
-            })
+            .find(|r| r.id == accepted.destination_operation_id)
             .ok_or(CompanionError::NotFound)?;
-        let digest: String = source.try_get("digest")?;
-        if destination.try_get::<String, _>("digest")? != digest {
+        let digest: String = source.digest.clone();
+        if destination.digest != digest {
             return Err(CompanionError::Conflict("transfer_evidence_changed"));
         }
         Ok(StoredTransfer {
@@ -315,8 +306,8 @@ impl PostgresCompanionRepository {
             accepted,
             operation,
             digest,
-            source_delivered: source.try_get("delivered")?,
-            destination_delivered: destination.try_get("delivered")?,
+            source_delivered: source.delivered,
+            destination_delivered: destination.delivered,
         })
     }
 
@@ -337,12 +328,12 @@ impl PostgresCompanionRepository {
                 stored.accepted.destination_operation_id,
             ),
         ] {
-            sqlx::query("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN companion_execution_authority_retired(o) THEN 'superseded' ELSE $4 END WHERE owner_id=$1 AND id=$2 AND kind='transfer'")
-                .bind(owner).bind(id).bind(serde_json::to_value(&stored.operation)?).bind(sql_execution(&stored.operation, destination)).execute(&mut **tx).await?;
-            let sequence: i64 = sqlx::query_scalar("INSERT INTO companion_connected_sequences(owner_id,sequence) VALUES($1,1) ON CONFLICT(owner_id) DO UPDATE SET sequence=companion_connected_sequences.sequence+1 RETURNING sequence")
-                .bind(owner).fetch_one(&mut **tx).await?;
-            sqlx::query("INSERT INTO companion_connected_events(owner_id,sequence,incarnation,operation_id) VALUES($1,$2,$3,$4)")
-                .bind(owner).bind(sequence).bind(endpoint.incarnation).bind(id).execute(&mut **tx).await?;
+            sqlx::query!("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN companion_execution_authority_retired(o) THEN 'superseded' ELSE $4 END WHERE owner_id=$1 AND id=$2 AND kind='transfer'",
+                owner, id, serde_json::to_value(&stored.operation)?, sql_execution(&stored.operation, destination)).execute(&mut **tx).await?;
+            let sequence: i64 = sqlx::query_scalar!("INSERT INTO companion_connected_sequences(owner_id,sequence) VALUES($1,1) ON CONFLICT(owner_id) DO UPDATE SET sequence=companion_connected_sequences.sequence+1 RETURNING sequence",
+                owner).fetch_one(&mut **tx).await?;
+            sqlx::query!("INSERT INTO companion_connected_events(owner_id,sequence,incarnation,operation_id) VALUES($1,$2,$3,$4)",
+                owner, sequence, endpoint.incarnation, id).execute(&mut **tx).await?;
         }
         if let Some(compensation) = stored
             .operation
@@ -356,8 +347,8 @@ impl PostgresCompanionRepository {
                 CompensationState::Unknown => "unknown",
                 CompensationState::Observed => "observed",
             };
-            sqlx::query("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN companion_execution_authority_retired(o) THEN 'superseded' ELSE $4 END WHERE o.owner_id=$1 AND o.id=$2 AND o.kind='transfer_compensation'")
-                .bind(owner).bind(compensation.operation_id).bind(serde_json::to_value(&stored.operation)?).bind(execution).execute(&mut **tx).await?;
+            sqlx::query!("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN companion_execution_authority_retired(o) THEN 'superseded' ELSE $4 END WHERE o.owner_id=$1 AND o.id=$2 AND o.kind='transfer_compensation'",
+                owner, compensation.operation_id, serde_json::to_value(&stored.operation)?, execution).execute(&mut **tx).await?;
         }
         Ok(())
     }
@@ -529,8 +520,8 @@ impl PostgresCompanionRepository {
         reliable_intent: Option<SubmitReliableTransfer>,
     ) -> Result<TransferReceipt> {
         let mut tx = self.connected_command_tx(actor).await?;
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2)")
-            .bind(actor.owner_id).bind(request.operation_id).fetch_one(&mut *tx).await?;
+        let exists: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2) AS \"exists!\"",
+            actor.owner_id, request.operation_id).fetch_one(&mut *tx).await?;
         if exists {
             let stored = Self::load_transfer(
                 &mut tx,
@@ -836,10 +827,8 @@ impl PostgresCompanionRepository {
                 request.destination.grant_id,
             ),
         ] {
-            sqlx::query("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id,kind) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1,$13,$14,$15,$16,$17,'transfer')")
-                .bind(actor.owner_id).bind(id).bind(actor.auth_session_id).bind(endpoint.auth).bind(endpoint.incarnation).bind(grant)
-                .bind(serde_json::to_value(&stored.accepted)?).bind(&stored.digest).bind(serde_json::to_value(&stored.operation)?).bind(sql_execution(&stored.operation,is_destination))
-                .bind(request.expires_at).bind(now+Duration::days(commands::RETENTION_DAYS)).bind(corpus.server_id()).bind(controller.device).bind(controller.client).bind(endpoint.device_session).bind(endpoint.client).execute(&mut *tx).await?;
+            sqlx::query!("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id,kind) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1,$13,$14,$15,$16,$17,'transfer')",
+                actor.owner_id, id, actor.auth_session_id, endpoint.auth, endpoint.incarnation, grant, serde_json::to_value(&stored.accepted)?, &stored.digest, serde_json::to_value(&stored.operation)?, sql_execution(&stored.operation,is_destination), request.expires_at, now+Duration::days(commands::RETENTION_DAYS), corpus.server_id(), controller.device, controller.client, endpoint.device_session, endpoint.client).execute(&mut *tx).await?;
         }
         Self::save_transfer(&mut tx, actor.owner_id, &stored).await?;
         let receipt = stored.operation.receipt;
@@ -895,8 +884,8 @@ impl PostgresCompanionRepository {
         if request.payload_digest != stored.digest {
             return Err(CompanionError::Conflict("delivery_digest_changed"));
         }
-        sqlx::query("UPDATE companion_connected_operations SET delivered=true WHERE owner_id=$1 AND id=$2 AND kind='transfer'")
-            .bind(actor.owner_id).bind(id).execute(&mut *tx).await?;
+        sqlx::query!("UPDATE companion_connected_operations SET delivered=true WHERE owner_id=$1 AND id=$2 AND kind='transfer'",
+            actor.owner_id, id).execute(&mut *tx).await?;
         let receipt = stored.operation.receipt;
         Self::finish(tx, actor).await?;
         Ok(receipt)
@@ -913,13 +902,13 @@ impl PostgresCompanionRepository {
         Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
         let after = i64::try_from(after)
             .map_err(|_| CompanionError::Invalid("invalid_cursor"))?;
-        let rows = sqlx::query("SELECT e.sequence,e.operation_id FROM companion_connected_events e JOIN companion_connected_operations o ON o.owner_id=e.owner_id AND o.id=e.operation_id WHERE e.owner_id=$1 AND e.incarnation=$2 AND e.sequence>$3 AND o.kind='transfer' ORDER BY e.sequence LIMIT 65")
-            .bind(actor.owner_id).bind(incarnation).bind(after).fetch_all(&mut *tx).await?;
+        let rows = sqlx::query!("SELECT e.sequence,e.operation_id FROM companion_connected_events e JOIN companion_connected_operations o ON o.owner_id=e.owner_id AND o.id=e.operation_id WHERE e.owner_id=$1 AND e.incarnation=$2 AND e.sequence>$3 AND o.kind='transfer' ORDER BY e.sequence LIMIT 65",
+            actor.owner_id, incarnation, after).fetch_all(&mut *tx).await?;
         let more = rows.len() > 64;
         let mut events = Vec::new();
         let mut next = after as u64;
         for row in rows.into_iter().take(64) {
-            let id: Uuid = row.try_get("operation_id")?;
+            let id: Uuid = row.operation_id;
             let stored =
                 Self::load_transfer(&mut tx, actor.owner_id, id).await?;
             let endpoint = if id == stored.accepted.request.operation_id {
@@ -929,7 +918,7 @@ impl PostgresCompanionRepository {
             };
             Self::transfer_endpoint(&mut tx, actor, endpoint).await?;
             Self::transfer_content(&mut tx, corpus, &stored).await?;
-            next = row.try_get::<i64, _>("sequence")? as u64;
+            next = row.sequence as u64;
             events.push(TransferEvent {
                 sequence: next,
                 delivery: TransferDelivery {
@@ -1053,8 +1042,8 @@ impl PostgresCompanionRepository {
             .superseded_native_observation_by(&latest)
             .map_err(admission)?;
         if overtaken {
-            let opted_in: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2 AND registration->>'passive_quiescence_version'='1')")
-                .bind(actor.owner_id).bind(source.incarnation).fetch_one(&mut *tx).await?;
+            let opted_in: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2 AND registration->>'passive_quiescence_version'='1') AS \"exists!\"",
+                actor.owner_id, source.incarnation).fetch_one(&mut *tx).await?;
             let same_position = packet
                 .snapshot
                 .position
@@ -1069,8 +1058,8 @@ impl PostgresCompanionRepository {
                 .logical_session
                 .as_ref()
                 .ok_or(CompanionError::Conflict("session_owner_changed"))?;
-            let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_active_sessions a JOIN companion_playback_sessions s ON s.owner_id=a.owner_id AND s.id=a.session_id WHERE a.owner_id=$1 AND a.incarnation=$2 AND s.id=$3 AND s.owner_incarnation=$2 AND s.owner_client_device_id=$4 AND s.ownership_revision=$5)")
-                .bind(actor.owner_id).bind(source.incarnation).bind(session.id).bind(source.client_device_id).bind(session.ownership_revision as i64).fetch_one(&mut *tx).await?;
+            let owned: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM companion_active_sessions a JOIN companion_playback_sessions s ON s.owner_id=a.owner_id AND s.id=a.session_id WHERE a.owner_id=$1 AND a.incarnation=$2 AND s.id=$3 AND s.owner_incarnation=$2 AND s.owner_client_device_id=$4 AND s.ownership_revision=$5) AS \"exists!\"",
+                actor.owner_id, source.incarnation, session.id, source.client_device_id, session.ownership_revision as i64).fetch_one(&mut *tx).await?;
             if !opted_in
                 || !owned
                 || packet.snapshot.fence != latest.fence

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM companion_receivers r JOIN companion_receiver_executors e ON e.owner_id=r.owner_id AND e.incarnation=r.incarnation WHERE r.owner_id=$1 AND r.auth_session_id=$2 AND r.is_current AND NOT r.withdrawn) AS \"negotiated!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "negotiated!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "33aaa9c53b00c585d30dd77f1bfd3a6b8846aa6a831eaafcdad5606522733704"
+}

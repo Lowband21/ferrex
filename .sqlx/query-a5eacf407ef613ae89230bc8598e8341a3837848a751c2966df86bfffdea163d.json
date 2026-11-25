@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_connected_operations SET delivered=true WHERE owner_id=$1 AND id=$2 AND kind='transfer'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a5eacf407ef613ae89230bc8598e8341a3837848a751c2966df86bfffdea163d"
+}

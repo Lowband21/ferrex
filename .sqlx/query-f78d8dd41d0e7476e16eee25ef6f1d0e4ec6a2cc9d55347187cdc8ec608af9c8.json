@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_connected_domain_attempts SET first_fact=$4,receipt_command_id=$5,output_token_id=$6 WHERE owner_id=$1 AND operation_id=$2 AND phase=$3 AND first_fact IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f78d8dd41d0e7476e16eee25ef6f1d0e4ec6a2cc9d55347187cdc8ec608af9c8"
+}

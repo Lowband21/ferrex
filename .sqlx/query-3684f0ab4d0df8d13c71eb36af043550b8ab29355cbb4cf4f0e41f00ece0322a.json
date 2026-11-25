@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT revoked OR revoked_at IS NOT NULL OR expires_at<=clock_timestamp() AS \"retired!\" FROM auth_sessions WHERE id=$1 AND user_id=$2 AND device_session_id=$3 AND scope='full' FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "retired!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3684f0ab4d0df8d13c71eb36af043550b8ab29355cbb4cf4f0e41f00ece0322a"
+}

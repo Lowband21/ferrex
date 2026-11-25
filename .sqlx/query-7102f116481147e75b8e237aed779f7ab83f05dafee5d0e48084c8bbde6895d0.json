@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(mm.title,mr.title) AS \"title!\" FROM movie_references mr LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id WHERE mr.id=$1 AND mr.library_id=ANY($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "title!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7102f116481147e75b8e237aed779f7ab83f05dafee5d0e48084c8bbde6895d0"
+}

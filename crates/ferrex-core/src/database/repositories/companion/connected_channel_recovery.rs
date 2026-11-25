@@ -94,8 +94,8 @@ impl PostgresCompanionRepository {
             return Err(CompanionError::NotFound);
         }
         let request = &intent.command;
-        if let Some(value) = sqlx::query_scalar::<_,Value>("SELECT document FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 AND kind='command'")
-            .bind(actor.owner_id).bind(request.operation_id).fetch_optional(&mut *tx).await?
+        if let Some(value) = sqlx::query_scalar!("SELECT document FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 AND kind='command'",
+            actor.owner_id, request.operation_id).fetch_optional(&mut *tx).await?
         {
             let operation: ConnectedOperation = serde_json::from_value(value)?;
             let mut stored = Self::load_command(&mut tx, actor.owner_id, request.operation_id).await?;
@@ -146,20 +146,17 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::NotFound);
         }
-        let row = sqlx::query("SELECT kind,document,receiver_session_id,incarnation,endpoint_identity_version,origin_server_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 FOR UPDATE")
-            .bind(actor.owner_id).bind(intent.origin_operation_id).fetch_optional(&mut *tx).await?.ok_or(CompanionError::NotFound)?;
-        if row.try_get::<Option<i16>, _>("endpoint_identity_version")?
-            != Some(1)
-            || row.try_get::<Option<Uuid>, _>("origin_server_id")?
-                != Some(corpus.server_id())
-            || row.try_get::<Option<Uuid>, _>("receiver_device_session_id")?
+        let row = sqlx::query!("SELECT kind,document,receiver_session_id,incarnation,endpoint_identity_version,origin_server_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 FOR UPDATE",
+            actor.owner_id, intent.origin_operation_id).fetch_optional(&mut *tx).await?.ok_or(CompanionError::NotFound)?;
+        if row.endpoint_identity_version != Some(1)
+            || row.origin_server_id != Some(corpus.server_id())
+            || row.receiver_device_session_id
                 != Some(receiver.device_session_id)
-            || row.try_get::<Option<Uuid>, _>("receiver_client_device_id")?
-                != Some(receiver.client_device_id)
+            || row.receiver_client_device_id != Some(receiver.client_device_id)
         {
             return Err(CompanionError::NotFound);
         }
-        let original_auth: Uuid = row.try_get("receiver_session_id")?;
+        let original_auth: Uuid = row.receiver_session_id;
         if original_auth != receiver.auth_session_id
             && self
                 .retired_operation_authority(
@@ -177,8 +174,8 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::NotFound);
         }
-        let kind: String = row.try_get("kind")?;
-        let document: Value = row.try_get("document")?;
+        let kind: String = row.kind;
+        let document: Value = row.document;
         let (sequence, positive, hold) = match kind.as_str() {
             "command" => {
                 let old: ConnectedOperation = serde_json::from_value(document)?;
@@ -215,8 +212,7 @@ impl PostgresCompanionRepository {
         };
         if proof.operation_id != intent.origin_operation_id
             || proof.execution_id != positive.execution_id
-            || proof.receiver_incarnation
-                != row.try_get::<Uuid, _>("incarnation")?
+            || proof.receiver_incarnation != row.incarnation
             || proof.receiver_incarnation != positive.expected.incarnation
             || proof.control_epoch != positive.expected.control_epoch
             || proof.local_generation != positive.expected.local_generation
@@ -316,10 +312,10 @@ impl PostgresCompanionRepository {
             .map_err(admission)?;
         let payload = serde_json::to_value(request)?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&payload)?));
-        sqlx::query("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11,1,$12,$13,$14,$15,$16)")
-            .bind(actor.owner_id).bind(request.operation_id).bind(actor.auth_session_id).bind(receiver.auth_session_id).bind(receiver.incarnation).bind(grant.grant_id)
-            .bind(payload).bind(&digest).bind(serde_json::to_value(&operation)?).bind(request.expires_at).bind(now+Duration::days(RETENTION_DAYS))
-            .bind(corpus.server_id()).bind(controller.device).bind(controller.client).bind(receiver_authority.device).bind(receiver_authority.client).execute(&mut *tx).await?;
+        sqlx::query!("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11,1,$12,$13,$14,$15,$16)",
+            actor.owner_id, request.operation_id, actor.auth_session_id, receiver.auth_session_id, receiver.incarnation, grant.grant_id,
+            payload, &digest, serde_json::to_value(&operation)?, request.expires_at, now+Duration::days(RETENTION_DAYS),
+            corpus.server_id(), controller.device, controller.client, receiver_authority.device, receiver_authority.client).execute(&mut *tx).await?;
         if let Some(resume) = &selection.resume {
             Self::capture_connected_phase_with_origin(
                 &mut tx,

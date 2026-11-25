@@ -86,11 +86,11 @@ impl PostgresCompanionRepository {
             )
             .await?;
         }
-        let document: Value = sqlx::query_scalar(
+        let document: Value = sqlx::query_scalar!(
             "SELECT document FROM channels WHERE owner_id=$1 AND id=$2",
+            actor.owner_id,
+            id
         )
-        .bind(actor.owner_id)
-        .bind(id)
         .fetch_one(&mut **tx)
         .await?;
         let revision = |part: &str| {

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM companion_executor_closures c WHERE c.owner_id=$1 AND c.created_at<clock_timestamp()-interval '7 days' AND NOT EXISTS(SELECT 1 FROM companion_playback_sessions s WHERE s.owner_id=c.owner_id AND s.owner_incarnation=c.previous_incarnation) AND NOT EXISTS(SELECT 1 FROM companion_executor_closures p WHERE p.owner_id=c.owner_id AND p.current_incarnation=c.previous_incarnation) AND NOT EXISTS(SELECT 1 FROM companion_connected_operations o WHERE o.owner_id=c.owner_id AND o.incarnation=c.previous_incarnation AND (o.execution IN ('pending','authorized','unknown') OR o.retained_until>clock_timestamp()))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "540ff0508241495b10418622938575a0fbbba11778a072d1acf51bdd600e04e7"
+}

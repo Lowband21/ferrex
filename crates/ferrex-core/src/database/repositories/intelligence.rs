@@ -3999,7 +3999,7 @@ impl IntelligenceRepository for PostgresIntelligenceRepository {
             internal_err(format!("begin stale run transaction failed: {e}"))
         })?;
 
-        let run_ids: Vec<Uuid> = sqlx::query_scalar::<_, Uuid>(
+        let run_ids: Vec<Uuid> = sqlx::query_scalar!(
             r#"
             UPDATE intelligence_runs
             SET status = 'failed',
@@ -4012,9 +4012,9 @@ impl IntelligenceRepository for PostgresIntelligenceRepository {
                 updated_at = now()
             WHERE status IN ('queued', 'running')
             RETURNING id
-            "#
+            "#,
+            &reason
         )
-        .bind(&reason)
         .fetch_all(&mut *tx)
         .await
         .map_err(|e| {

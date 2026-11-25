@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO companion_separate_starts(owner_id,operation_id,blocker_operation_id,previous_incarnation,request) VALUES($1,$2,$3,$4,$5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4b656d7c4003d8af917dfb664d3da5d840a0189ec20a7f93da9a8bf2bc31c871"
+}

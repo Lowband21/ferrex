@@ -37,8 +37,9 @@ impl PostgresCompanionRepository {
             return Err(CompanionError::Conflict("unsupported_context"));
         };
         let ids: Vec<Uuid> = corpus.library_ids().iter().map(|l| l.0).collect();
-        let next: Option<(Uuid,i16,i16)> = sqlx::query_as("SELECT e.id,e.season_number,e.episode_number FROM episode_references e JOIN series s ON s.id=e.series_id JOIN media_files f ON f.id=e.file_id WHERE e.tmdb_series_id=$1 AND (e.season_number,e.episode_number)>($2,$3) AND s.library_id=ANY($4::uuid[]) AND f.library_id=s.library_id AND f.media_id=e.id AND f.media_type='episode' AND f.is_available ORDER BY e.season_number,e.episode_number,e.id LIMIT 1")
-            .bind(series_id as i64).bind(season_number as i16).bind(episode_number as i16).bind(ids).fetch_optional(&mut **tx).await?;
+        let next: Option<(Uuid,i16,i16)> = sqlx::query!("SELECT e.id AS \"id!\",e.season_number AS \"season_number!\",e.episode_number AS \"episode_number!\" FROM episode_references e JOIN series s ON s.id=e.series_id JOIN media_files f ON f.id=e.file_id WHERE e.tmdb_series_id=$1 AND (e.season_number,e.episode_number)>($2,$3) AND s.library_id=ANY($4::uuid[]) AND f.library_id=s.library_id AND f.media_id=e.id AND f.media_type='episode' AND f.is_available ORDER BY e.season_number,e.episode_number,e.id LIMIT 1",
+            series_id as i64, season_number as i16, episode_number as i16, &ids).fetch_optional(&mut **tx).await?
+            .map(|r| (r.id, r.season_number, r.episode_number));
         let (id, season, episode) =
             next.ok_or(CompanionError::Conflict("next_episode_unavailable"))?;
         let media = MediaID::Episode(EpisodeID(id));

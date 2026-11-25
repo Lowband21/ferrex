@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT receiver_session_id,incarnation,document FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 AND kind='queue_boundary'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "receiver_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "incarnation",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "document",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "1497cbdc154d03b52165d859592afb7c72b27798228675ccd5694b6a4e4e3f24"
+}

@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE intelligence_runs\n            SET status = 'failed',\n                error_excerpt = $1,\n                finished_at = COALESCE(finished_at, now()),\n                metadata = CASE WHEN metadata->'request_metadata' ? 'semantic_discovery' THEN\n                    jsonb_set(metadata, '{discovery_interrupted_at_epoch_ms}',\n                        to_jsonb((extract(epoch FROM now()) * 1000)::bigint), true)\n                    ELSE metadata END,\n                updated_at = now()\n            WHERE status IN ('queued', 'running')\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Varchar"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2490613605cb399914286599a94f76b5186f3a3bb457605966d28a571cbaa838"
+}

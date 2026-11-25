@@ -27,6 +27,7 @@ struct Fixture {
     collection: CollectionId,
 }
 
+#[cfg(test)]
 async fn fixture(pool: &PgPool) -> Result<Fixture> {
     // A hook taking another pool transaction would stall while its caller owns
     // this sole connection, even without an additional account-lock deadlock.
@@ -79,6 +80,7 @@ async fn fixture(pool: &PgPool) -> Result<Fixture> {
     })
 }
 
+#[cfg(test)]
 async fn snapshot(connection: &mut PgConnection, owner: Uuid) -> Result<Value> {
     Ok(sqlx::query_scalar(r#"SELECT jsonb_build_object(
         'channels',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM channels t WHERE owner_id=$1),
@@ -101,6 +103,7 @@ async fn snapshot(connection: &mut PgConnection, owner: Uuid) -> Result<Value> {
         .bind(owner).fetch_one(connection).await?)
 }
 
+#[cfg(test)]
 async fn outer_owner_lock(
     tx: &mut Transaction<'_, Postgres>,
     owner: Uuid,

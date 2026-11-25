@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id,document,digest,delivered,request FROM companion_connected_operations WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND kind='transfer' ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "document",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "digest",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "delivered",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "request",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "dcc6d5f88247dd74e0af3bb2aa54efa9ffe2c5adb46ae3df713de71b99884cb7"
+}

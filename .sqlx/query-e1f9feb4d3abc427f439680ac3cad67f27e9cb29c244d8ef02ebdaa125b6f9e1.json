@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO admin_actions (admin_id, action_type, target_type, target_id) VALUES ($1, $2, 'user', $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Varchar",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e1f9feb4d3abc427f439680ac3cad67f27e9cb29c244d8ef02ebdaa125b6f9e1"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO series_bundle_versioning(library_id,series_id,finalized,version,bundle_hash) SELECT p.library_id,s.id,true,p.version,p.content_hash FROM archive_publications p JOIN series s ON s.library_id=p.library_id AND s.id::text=p.archive_key WHERE p.library_id=$1 AND p.kind='series' AND p.published_revision=p.source_revision AND p.format_revision=$2 AND p.payload IS NOT NULL AND NOT EXISTS(SELECT 1 FROM series_bundle_versioning v WHERE v.library_id=p.library_id AND v.series_id=s.id AND v.finalized AND v.version=p.version AND v.bundle_hash IS NOT DISTINCT FROM p.content_hash) ON CONFLICT(library_id,series_id) DO UPDATE SET finalized=true,version=EXCLUDED.version,bundle_hash=EXCLUDED.bundle_hash",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "42d1a4618f8e81938fbd0b4faaf7e98d724b56cad84d0ad15da0b930bda77d17"
+}

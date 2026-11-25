@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO security_audit_log (user_id, event_type, severity, event_data, success) VALUES ($1, $2, 'info', $3, true)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b866ac6454098caa77c545dbddd17ee8075a514d63edab1ba5847fe1a8d0cd06"
+}

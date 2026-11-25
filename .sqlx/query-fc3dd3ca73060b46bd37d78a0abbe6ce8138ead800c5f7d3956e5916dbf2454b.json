@@ -1,0 +1,80 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT event_id,event_order,(extract(epoch FROM recorded_at)*1000)::bigint AS \"recorded_at_ms!\",kind,occurrence_id,viewing_id,turn_id,source_id,media_id,canonical_media_key FROM channel_activity_facts WHERE owner_id=$1 AND channel_id=$2 AND event_order<=$3 AND event_order<$4 ORDER BY event_order DESC LIMIT $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "event_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "event_order",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "recorded_at_ms!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "occurrence_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "viewing_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "turn_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "source_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 8,
+        "name": "media_id",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 9,
+        "name": "canonical_media_key",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "fc3dd3ca73060b46bd37d78a0abbe6ce8138ead800c5f7d3956e5916dbf2454b"
+}

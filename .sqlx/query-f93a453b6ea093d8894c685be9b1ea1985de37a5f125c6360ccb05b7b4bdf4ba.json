@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM artwork_uploads a WHERE channel_id IS NULL AND collection_id IS NULL AND expires_at<=now() AND id IN (SELECT id FROM artwork_uploads WHERE channel_id IS NULL AND collection_id IS NULL AND expires_at<=now() LIMIT 1000)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "f93a453b6ea093d8894c685be9b1ea1985de37a5f125c6360ccb05b7b4bdf4ba"
+}

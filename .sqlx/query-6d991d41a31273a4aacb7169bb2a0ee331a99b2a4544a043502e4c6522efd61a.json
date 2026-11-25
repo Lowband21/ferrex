@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id,s.ownership_revision,s.owner_client_device_id,s.owner_incarnation,s.context,s.queue_revision FROM companion_active_sessions a JOIN companion_playback_sessions s ON s.owner_id=a.owner_id AND s.id=a.session_id WHERE a.owner_id=$1 AND a.incarnation=$2 FOR UPDATE OF s",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "ownership_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_client_device_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "owner_incarnation",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "context",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "queue_revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6d991d41a31273a4aacb7169bb2a0ee331a99b2a4544a043502e4c6522efd61a"
+}

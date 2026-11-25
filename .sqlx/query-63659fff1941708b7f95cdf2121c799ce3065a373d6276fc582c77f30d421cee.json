@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT token,octet_length(jpeg) AS \"len!\" FROM artwork_uploads WHERE iid=$1 AND (channel_id IS NOT NULL OR collection_id IS NOT NULL)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "token",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "len!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "63659fff1941708b7f95cdf2121c799ce3065a373d6276fc582c77f30d421cee"
+}
