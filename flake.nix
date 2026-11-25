@@ -950,7 +950,9 @@
           };
           gst = pkgsPlayer.gst_1_28_4;
 
-          rustToolchain = pkgs.rust-bin.stable."1.92.0".default;
+          # Stable 1.92 plus a pinned Cranelift nightly behind one `cargo`, with
+          # optimised dependencies and mold; see nix/dev-toolchain.nix.
+          rustToolchain = pkgs.callPackage ./nix/dev-toolchain.nix { };
           # Android targets for the shared presentation FFI (cargo-ndk builds and
           # the purity guard's `cargo check --target aarch64-linux-android`). The
           # ABI set matches decoder-ffmpeg and JNA so 32-bit devices keep working.
@@ -960,7 +962,7 @@
             "i686-linux-android"
             "x86_64-linux-android"
           ];
-          rustToolchainPlayer = pkgsPlayer.rust-bin.stable."1.92.0".default.override {
+          rustToolchainPlayer = pkgsPlayer.callPackage ./nix/dev-toolchain.nix {
             targets = androidRustTargets;
           };
 
@@ -982,6 +984,9 @@
               rustToolchain
               pkg-config
               llvmPackages.clang
+              # Host linker for dev builds (nix/dev-toolchain.nix). The nixpkgs
+              # package is wrapped, so it keeps the Nix rpaths and dynamic linker.
+              mold
               just
               # Node includes Corepack; docs/package.json pins the pnpm version.
               nodejs_24
@@ -1023,6 +1028,7 @@
               cargo-ndk
               pkg-config
               llvmPackages.clang
+              mold
               just
               # Node includes Corepack; docs/package.json pins the pnpm version.
               nodejs_24
