@@ -447,6 +447,19 @@ END $$;
 SQL
 }
 
+# The server keeps its migration ledger in ferrex._sqlx_migrations and still
+# reads the legacy public one (migration_bootstrap.rs); `cargo sqlx migrate run`
+# only writes the public ledger, so give the canonical one the same shape.
+create_sqlx_canonical_ledger() {
+	psql_as "$ADMIN_USER" "$DB_NAME" <<'SQL'
+CREATE TABLE IF NOT EXISTS ferrex._sqlx_migrations (LIKE public._sqlx_migrations INCLUDING ALL);
+-- Same rows too: a later `migrate run` may resolve the ledger through the
+-- search path and must not see an empty one.
+INSERT INTO ferrex._sqlx_migrations SELECT * FROM public._sqlx_migrations
+ON CONFLICT DO NOTHING;
+SQL
+}
+
 grant_app_privileges() {
 	local app_ident
 	app_ident="$(quote_ident "$APP_USER")"
@@ -507,6 +520,7 @@ cmd_prepare() {
 	export_local_env
 
 	create_sqlx_public_shadow_tables
+	create_sqlx_canonical_ledger
 	grant_app_privileges
 
 	info "running cargo sqlx prepare with disposable local database"
