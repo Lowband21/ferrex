@@ -611,13 +611,14 @@ def scan_file(path: Path, root: Path, external_test_files: set[Path]) -> list[Fi
                 mod_name = toks[j].text
                 k2 = j + 1
                 if k2 < len(toks) and toks[k2].kind == "punct" and toks[k2].text == ";":
-                    base = path.parent
-                    cand_file = base / f"{mod_name}.rs"
-                    cand_mod = base / mod_name / "mod.rs"
-                    if cand_file.exists():
-                        external_test_files.add(cand_file.resolve())
-                    if cand_mod.exists():
-                        external_test_files.add(cand_mod.resolve())
+                    # Beside the file (`#[path]` and mod.rs layouts) and in its module directory.
+                    for base in {path.parent, _child_module_dir(path)}:
+                        cand_file = base / f"{mod_name}.rs"
+                        cand_mod = base / mod_name / "mod.rs"
+                        if cand_file.exists():
+                            external_test_files.add(cand_file.resolve())
+                        if cand_mod.exists():
+                            external_test_files.add(cand_mod.resolve())
                     pending_test_attr = False
                     i = k2 + 1
                     continue
@@ -758,6 +759,13 @@ def check_repo(root: Path, allowlist_path: Path) -> Report:
             continue
         _collect_external_test_mods(f, src, external_test_files)
 
+    # Everything below a test module is test code too: its child modules live in
+    # the module's directory.
+    for test_file in list(external_test_files):
+        directory = _child_module_dir(test_file)
+        if directory != test_file.parent and directory.is_dir():
+            external_test_files.update(p.resolve() for p in directory.rglob("*.rs"))
+
     # Pass 2: scan every file.
     for f in all_files:
         report.scanned_files += 1
@@ -797,6 +805,17 @@ def check_repo(root: Path, allowlist_path: Path) -> Report:
     return report
 
 
+def _child_module_dir(path: Path) -> Path:
+    """Where the modules declared by `mod x;` in this file live.
+
+    `lib.rs`, `main.rs` and `mod.rs` declare children beside themselves; any other
+    file `foo.rs` declares them in `foo/`.
+    """
+    if path.name in ("lib.rs", "main.rs", "mod.rs"):
+        return path.parent
+    return path.parent / path.stem
+
+
 def _collect_external_test_mods(
     path: Path, src: str, out: set[Path]
 ) -> None:
@@ -825,13 +844,14 @@ def _collect_external_test_mods(
                 name = toks[j].text
                 k = j + 1
                 if k < len(toks) and toks[k].kind == "punct" and toks[k].text == ";":
-                    base = path.parent
-                    cf = base / f"{name}.rs"
-                    cm = base / name / "mod.rs"
-                    if cf.exists():
-                        out.add(cf.resolve())
-                    if cm.exists():
-                        out.add(cm.resolve())
+                    # Beside the file (`#[path]` and mod.rs layouts) and in its module directory.
+                    for base in {path.parent, _child_module_dir(path)}:
+                        cf = base / f"{name}.rs"
+                        cm = base / name / "mod.rs"
+                        if cf.exists():
+                            out.add(cf.resolve())
+                        if cm.exists():
+                            out.add(cm.resolve())
                     i = k + 1
                     pending_test = False
                     continue

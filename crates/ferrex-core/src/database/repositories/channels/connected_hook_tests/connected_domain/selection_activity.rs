@@ -19,7 +19,6 @@ fn only(first: u16, last: u16) -> IndependentSeriesSelectionV1 {
         }],
     }
 }
-#[cfg(test)]
 async fn snapshot_all(f: &Fixture) -> Result<Value> {
     let domain = domain_snapshot(f).await?;
     let extra:Value=sqlx::query_scalar("SELECT jsonb_build_object('selectors',(SELECT jsonb_agg(to_jsonb(s) ORDER BY canonical_series_key) FROM channel_independent_selections s WHERE owner_id=$1),'activity',(SELECT jsonb_agg(to_jsonb(a) ORDER BY event_order) FROM channel_activity_facts a WHERE owner_id=$1))").bind(f.owner).fetch_one(&f.pool).await?;

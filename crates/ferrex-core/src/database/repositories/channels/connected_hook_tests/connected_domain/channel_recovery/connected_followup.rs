@@ -1,7 +1,6 @@
 //! Changed authorization, mutation identity and caller rollback boundaries only.
 use super::*;
 
-#[cfg(test)]
 async fn current_viewing(f: &Fixture, context: &DomainContext) -> Result<Uuid> {
     Ok(match context {
         DomainContext::Ordinary { binding, .. } => binding.viewing_id,
