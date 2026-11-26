@@ -602,6 +602,7 @@
 
           serverCargoArtifacts = craneLib.buildDepsOnly (commonArgs // {
             pname = "ferrex-server-deps";
+            CARGO_PROFILE = "release-server";
             cargoExtraArgs = "-p ferrex-server";
           });
 
@@ -787,6 +788,7 @@
           ferrexServerBin = craneLib.buildPackage (commonArgs // {
             cargoArtifacts = serverCargoArtifacts;
             pname = "ferrex-server";
+            CARGO_PROFILE = "release-server";
             # Reported by /health; only the final package sees it, so the dependency layer is unaffected.
             FERREX_BUILD_REVISION = self.rev or self.dirtyRev or "unknown";
             cargoExtraArgs = "-p ferrex-server";
@@ -796,6 +798,7 @@
           ferrexServerDiagnosticsBin = craneLib.buildPackage (commonArgs // {
             cargoArtifacts = serverCargoArtifacts;
             pname = "ferrex-server-discovery-diagnostics";
+            CARGO_PROFILE = "release-server";
             # Reported by /health; only the final package sees it, so the dependency layer is unaffected.
             FERREX_BUILD_REVISION = self.rev or self.dirtyRev or "unknown";
             cargoExtraArgs = "--locked -p ferrex-server --features discovery-diagnostics";

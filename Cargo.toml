@@ -344,6 +344,14 @@ debug = false
 panic = "abort"
 incremental = false
 
+# The server's Nix packages. Thin LTO over 16 codegen units builds about five
+# times faster than fat LTO with one unit after an edit in ferrex-core (153 s
+# against 736 s, measured 2026-11-26) and keeps most of the optimisation.
+[profile.release-server]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+
 [profile.release-lite]
 inherits = "release"
 codegen-units = 256
