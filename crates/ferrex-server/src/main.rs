@@ -1542,6 +1542,8 @@ async fn health_handler(
         "status": "healthy",
         "timestamp": chrono::Utc::now().to_rfc3339(),
         "version": env!("CARGO_PKG_VERSION"),
+        // Set by the Nix package build to the exact commit; absent in dev builds.
+        "revision": option_env!("FERREX_BUILD_REVISION").unwrap_or("unknown"),
         "checks": {}
     });
 
