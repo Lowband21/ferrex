@@ -270,10 +270,25 @@ pub async fn stream_with_progress_handler(
         PlaybackHttpError::from_open_error(&e)
     })?;
 
-    if let Some(range_header) = headers.get(header::RANGE)
-        && let Ok(range_str) = range_header.to_str()
-        && let Some(range) = parse_range_header(range_str, file_size)
-    {
+    let range_request = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map_or(RangeRequest::Ignored, |range_str| {
+            parse_range_header(range_str, file_size)
+        });
+
+    if range_request == RangeRequest::Unsatisfiable {
+        debug!("Unsatisfiable range request for {} bytes", file_size);
+        return Ok(Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{file_size}"))
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header("Cache-Control", "private, no-store")
+            .body(axum::body::Body::empty())
+            .expect("failed to build RANGE_NOT_SATISFIABLE response"));
+    }
+
+    if let RangeRequest::Satisfiable(range) = range_request {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
         debug!("Range request: {}-{}/{}", range.start, range.end, file_size);
@@ -454,54 +469,74 @@ pub async fn report_progress_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ByteRange {
     start: u64,
     end: u64,
 }
 
-fn parse_range_header(range_str: &str, file_size: u64) -> Option<ByteRange> {
+/// How a `Range` header applies to a file of a known size.
+#[derive(Debug, PartialEq, Eq)]
+enum RangeRequest {
+    /// Serve these bytes with 206.
+    Satisfiable(ByteRange),
+    /// A valid single range that selects no byte of the file: answer 416.
+    Unsatisfiable,
+    /// Not a single byte range this handler serves: send the full body.
+    Ignored,
+}
+
+fn parse_range_header(range_str: &str, file_size: u64) -> RangeRequest {
     if !range_str.starts_with("bytes=") {
-        return None;
+        return RangeRequest::Ignored;
     }
 
     let range_part = &range_str[6..];
     let parts: Vec<&str> = range_part.split('-').collect();
-    if parts.len() != 2 {
-        return None;
+    if parts.len() != 2 || range_part.contains(',') {
+        return RangeRequest::Ignored;
     }
 
     if parts[0].is_empty() {
         // Suffix form `bytes=-N`: the last N bytes; N is a length, not an end.
-        let suffix_len = parts[1].parse::<u64>().ok()?;
-        if suffix_len == 0 || file_size == 0 {
-            return None;
+        let Ok(suffix_len) = parts[1].parse::<u64>() else {
+            return RangeRequest::Ignored;
+        };
+        if file_size == 0 {
+            return RangeRequest::Ignored;
         }
-        return Some(ByteRange {
+        if suffix_len == 0 {
+            return RangeRequest::Unsatisfiable;
+        }
+        return RangeRequest::Satisfiable(ByteRange {
             start: file_size.saturating_sub(suffix_len),
             end: file_size - 1,
         });
     }
 
-    let start = if let Ok(start) = parts[0].parse::<u64>() {
-        start
-    } else {
-        return None;
+    let Ok(start) = parts[0].parse::<u64>() else {
+        return RangeRequest::Ignored;
     };
 
+    // An open end (`bytes=N-`) runs to the end of the file.
     let end = if parts[1].is_empty() {
-        file_size.saturating_sub(1)
+        u64::MAX
     } else if let Ok(end) = parts[1].parse::<u64>() {
-        std::cmp::min(end, file_size.saturating_sub(1))
+        end
     } else {
-        return None;
+        return RangeRequest::Ignored;
     };
 
-    if start <= end && start < file_size {
-        Some(ByteRange { start, end })
-    } else {
-        None
+    if start > end || file_size == 0 {
+        return RangeRequest::Ignored;
     }
+    if start >= file_size {
+        return RangeRequest::Unsatisfiable;
+    }
+    RangeRequest::Satisfiable(ByteRange {
+        start,
+        end: end.min(file_size - 1),
+    })
 }
 
 #[cfg(test)]
@@ -509,7 +544,10 @@ mod tests {
     use super::*;
 
     fn range(header: &str, file_size: u64) -> Option<(u64, u64)> {
-        parse_range_header(header, file_size).map(|r| (r.start, r.end))
+        match parse_range_header(header, file_size) {
+            RangeRequest::Satisfiable(r) => Some((r.start, r.end)),
+            _ => None,
+        }
     }
 
     #[test]
@@ -522,5 +560,35 @@ mod tests {
     #[test]
     fn bounded_range_is_unchanged() {
         assert_eq!(range("bytes=2-5", 10), Some((2, 5)));
+        assert_eq!(range("bytes=9-", 10), Some((9, 9)));
+    }
+
+    #[test]
+    fn range_selecting_no_byte_is_unsatisfiable() {
+        for header in ["bytes=10-", "bytes=20-25", "bytes=-0"] {
+            assert_eq!(
+                parse_range_header(header, 10),
+                RangeRequest::Unsatisfiable,
+                "{header}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_or_multi_ranges_are_ignored() {
+        for (header, file_size) in [
+            ("bytes=5-2", 10),
+            ("bytes=0-1,4-5", 10),
+            ("bytes=0-1,4", 10),
+            ("items=0-1", 10),
+            ("bytes=-4", 0),
+            ("bytes=0-", 0),
+        ] {
+            assert_eq!(
+                parse_range_header(header, file_size),
+                RangeRequest::Ignored,
+                "{header} on {file_size} bytes"
+            );
+        }
     }
 }

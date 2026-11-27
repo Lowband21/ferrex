@@ -299,6 +299,21 @@ async fn playback_ticket_and_range_stream_ignore_corrupt_technical_metadata(
     assert_eq!(bearer_range.as_bytes().as_ref(), b"2345");
     assert_success_has_no_media_error(&bearer_range);
 
+    let past_end = server
+        .get(&playback_stream_path(file_id))
+        .add_header("Authorization", bearer(&access_token))
+        .add_header("Range", "bytes=10-")
+        .await;
+    past_end.assert_status(StatusCode::RANGE_NOT_SATISFIABLE);
+    assert!(past_end.as_bytes().is_empty());
+    assert_eq!(
+        past_end
+            .maybe_header(header::CONTENT_RANGE)
+            .context("Content-Range header missing")?
+            .to_str()?,
+        "bytes */10",
+    );
+
     Ok(())
 }
 
