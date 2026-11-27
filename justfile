@@ -707,8 +707,3 @@ release-workspace version:
 [no-cd]
 release-init version:
     ferrexctl package release-init {{ version }}
-
-# Local source and real-socket gates. Physical M1-M19 are a separate staging/root gate.
-[no-cd]
-remote-e2e *args:
-    python3 scripts/remote/e2e.py {{args}}
