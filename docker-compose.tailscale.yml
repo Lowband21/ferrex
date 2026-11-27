@@ -12,6 +12,8 @@ services:
     # Force the server to talk to Postgres/Redis via localhost within the
     # shared namespace.
     environment:
+      DATABASE_URL: postgresql://${DATABASE_APP_USER:-ferrex_app}:${DATABASE_APP_PASSWORD}@127.0.0.1:${DATABASE_PORT:-5432}/${DATABASE_NAME:-ferrex}
+      DATABASE_URL_ADMIN: postgresql://${DATABASE_ADMIN_USER:-postgres}:${DATABASE_ADMIN_PASSWORD}@127.0.0.1:${DATABASE_PORT:-5432}/${DATABASE_NAME:-ferrex}
       DATABASE_HOST: 127.0.0.1
       REDIS_URL: redis://127.0.0.1:6379
     depends_on:
@@ -27,7 +29,7 @@ services:
   #
   # ferrex:
   #   network_mode: "service:tailscale"   # share network namespace with tailscale
-  #   repository_ports: []                            # ensure no host repository_ports are exposed
+  #   ports: []                           # ensure no host ports are exposed
   #   depends_on:
   #     tailscale:
   #       condition: service_healthy       # wait for tailscale to be ready
@@ -55,7 +57,7 @@ services:
       retries: 5
 
   # When running with tailscale, you typically don't want to expose
-  # database/cache host repository_ports. The following overrides clear them.
+  # database/cache host ports. The following overrides clear them.
   db:
     network_mode: "service:tailscale"
     ports: [ ]
