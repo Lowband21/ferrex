@@ -139,8 +139,10 @@ static SEASON_FOLDER_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 /// Episode-number patterns tried when the parent folder names the season
 static FOLDER_EPISODE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     vec![
-        // Episode patterns with various formats
-        Regex::new(r"(?i)(?:e|ep|episode)(?:\s|\.)*(\d{1,3})").unwrap(),
+        // Episode patterns with various formats; the marker must start a
+        // word so "The 4th" or "Since 1999" do not match
+        Regex::new(r"(?i)(?:^|[^a-z])(?:e|ep|episode)(?:\s|\.)*(\d{1,3})")
+            .unwrap(),
         Regex::new(r"^\s*(\d{1,3})\s*[-_.]").unwrap(),
         Regex::new(r"^(\d{1,3})\s").unwrap(), // "01 Title"
         Regex::new(r"^(\d{1,3})$").unwrap(),  // Just "01" or "05"
@@ -667,6 +669,15 @@ mod tests {
         let path =
             PathBuf::from("/media/Show Name/Season 2/03 - Episode Name.mkv");
         assert_eq!(TvParser::parse_episode(&path), Some((2, 3)));
+    }
+
+    #[test]
+    fn folder_fallback_ignores_title_words_ending_in_e() {
+        let wall = PathBuf::from("/media/Show/Season 2/03 - The 4th Wall.mkv");
+        assert_eq!(TvParser::parse_episode(&wall), Some((2, 3)));
+
+        let since = PathBuf::from("/media/Show/Season 1/07 - Since 1999.mkv");
+        assert_eq!(TvParser::parse_episode(&since), Some((1, 7)));
     }
 
     #[test]
