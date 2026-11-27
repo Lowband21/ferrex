@@ -67,6 +67,11 @@ EXCLUDE_DIR_NAMES = {"target", "target-nix", ".jj", ".git", ".sqlx", "dist-windo
 _RE_ATTR_TEST_BARE = re.compile(r"(^|::)\s*test\s*(\(|$)")
 _RE_ATTR_CFG_TEST = re.compile(r"\bcfg\s*\(")
 
+# Cheap textual prefilters, so most files are tokenized once or not at all.
+# Both fail closed: a file they skip cannot produce a finding or declare a test
+# module, and a miss would only make the guard stricter.
+_RE_EXTERNAL_MOD = re.compile(r"\bmod\s+[A-Za-z_][A-Za-z0-9_]*\s*;")
+
 
 def _attr_is_test_scoping(attr_inner: str) -> bool:
     """Return True for `#[test]`, `#[tokio::test]`, `#[cfg(test)]`, etc."""
@@ -517,6 +522,9 @@ def scan_file(path: Path, root: Path, external_test_files: set[Path]) -> list[Fi
         src = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return []
+    # Every finding resolves through `sqlx` or an alias imported from it.
+    if "sqlx" not in src:
+        return []
 
     toks = tokenize(src)
     lines = src.splitlines()
@@ -757,7 +765,8 @@ def check_repo(root: Path, allowlist_path: Path) -> Report:
             src = f.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        _collect_external_test_mods(f, src, external_test_files)
+        if "test" in src and _RE_EXTERNAL_MOD.search(src):
+            _collect_external_test_mods(f, src, external_test_files)
 
     # Everything below a test module is test code too: its child modules live in
     # the module's directory.
