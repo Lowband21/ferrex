@@ -132,6 +132,27 @@ async fn seed_media_file(
     path: &Path,
     is_available: bool,
 ) {
+    seed_media_file_with_size(
+        pool,
+        library_id,
+        logical_media_id,
+        file_id,
+        path,
+        is_available,
+        10,
+    )
+    .await;
+}
+
+async fn seed_media_file_with_size(
+    pool: &PgPool,
+    library_id: Uuid,
+    logical_media_id: Uuid,
+    file_id: Uuid,
+    path: &Path,
+    is_available: bool,
+    file_size: i64,
+) {
     let filename = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -149,7 +170,7 @@ async fn seed_media_file(
     .bind(logical_media_id)
     .bind(path.to_string_lossy().to_string())
     .bind(filename)
-    .bind(10_i64)
+    .bind(file_size)
     .bind(json!({ "duration": "legacy-invalid-shape" }))
     .bind(is_available)
     .execute(pool)
@@ -313,6 +334,67 @@ async fn playback_ticket_and_range_stream_ignore_corrupt_technical_metadata(
             .to_str()?,
         "bytes */10",
     );
+
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn playback_stream_is_sized_from_the_file_not_the_scanned_size(
+    pool: PgPool,
+) -> Result<()> {
+    let (server, state, tempdir) = build_server(pool.clone()).await?;
+    let access_token =
+        seed_user_and_login(&server, &state, "playback_stale_size").await?;
+    let library_id = Uuid::new_v4();
+    seed_library(&pool, library_id).await;
+    let media_bytes = b"0123456789";
+
+    // The last scan saw an older version of the file: shorter, then longer.
+    for scanned_size in [7_i64, 20] {
+        let file_id = Uuid::new_v4();
+        let media_path =
+            tempdir.path().join(format!("rescanned-{scanned_size}.mkv"));
+        tokio::fs::write(&media_path, media_bytes).await?;
+        seed_media_file_with_size(
+            &pool,
+            library_id,
+            Uuid::new_v4(),
+            file_id,
+            &media_path,
+            true,
+            scanned_size,
+        )
+        .await;
+
+        let full = server
+            .get(&playback_stream_path(file_id))
+            .add_header("Authorization", bearer(&access_token))
+            .await;
+        full.assert_status_ok();
+        assert_eq!(full.as_bytes().as_ref(), media_bytes, "{scanned_size}");
+        assert_eq!(
+            full.maybe_header(header::CONTENT_LENGTH)
+                .context("Content-Length header missing")?
+                .to_str()?,
+            "10",
+            "{scanned_size}"
+        );
+
+        let tail = server
+            .get(&playback_stream_path(file_id))
+            .add_header("Authorization", bearer(&access_token))
+            .add_header("Range", "bytes=8-")
+            .await;
+        tail.assert_status(StatusCode::PARTIAL_CONTENT);
+        assert_eq!(tail.as_bytes().as_ref(), b"89", "{scanned_size}");
+        assert_eq!(
+            tail.maybe_header(header::CONTENT_RANGE)
+                .context("Content-Range header missing")?
+                .to_str()?,
+            "bytes 8-9/10",
+            "{scanned_size}"
+        );
+    }
 
     Ok(())
 }

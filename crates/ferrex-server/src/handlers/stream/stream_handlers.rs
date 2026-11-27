@@ -277,7 +277,6 @@ pub async fn stream_with_progress_handler(
     );
     ensure_playback_source_available(&state, &media_file)?;
 
-    let file_size = media_file.size;
     let extension = media_file.path.extension().and_then(|ext| ext.to_str());
     let content_type = match extension {
         Some("mp4") => "video/mp4",
@@ -301,6 +300,21 @@ pub async fn stream_with_progress_handler(
         warn!("Failed to open file {:?}: {}", media_file.path, e);
         PlaybackHttpError::from_open_error(&e)
     })?;
+
+    // Size the response from the handle that supplies the body: the scanned
+    // size is stale once a file is replaced in place or still being written.
+    let file_size = file
+        .metadata()
+        .await
+        .map_err(|e| {
+            warn!("Failed to stat file {:?}: {}", media_file.path, e);
+            PlaybackHttpError::from_open_error(&e)
+        })?
+        .len();
+    if file_size != media_file.size {
+        debug!(%media_id, scanned = media_file.size, actual = file_size,
+            "media file size changed since the last scan");
+    }
 
     let range_request = headers
         .get(header::RANGE)
@@ -355,8 +369,10 @@ pub async fn stream_with_progress_handler(
             .expect("failed to build PARTIAL_CONTENT response"));
     }
 
+    // Bounded as well, so a file that grows mid-stream cannot overrun the
+    // declared Content-Length.
     let body = media_stream_body(
-        file,
+        tokio::io::AsyncReadExt::take(file, file_size),
         state.context().shutdown_token(),
         media_id,
         0,
