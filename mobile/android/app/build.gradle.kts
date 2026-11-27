@@ -21,7 +21,9 @@ android {
         applicationId = "com.ferrex.android"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
+        // Release builds take both from the landing queue's version of the landed commit:
+        // ferrexVersionCode is that version's rank, so it only ever increases.
+        versionCode = providers.gradleProperty("ferrexVersionCode").orElse("1").get().toInt()
         versionName = providers.gradleProperty("ferrexVersionName").orElse("0.1.0").get()
         // The ABIs every native module ships (decoder-ffmpeg, presentation FFI). JNA's AAR
         // also carries legacy armeabi/mips libraries, which would otherwise be packaged.
