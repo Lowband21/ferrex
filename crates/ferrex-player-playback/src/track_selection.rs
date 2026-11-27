@@ -241,10 +241,13 @@ impl PlayerDomainState {
             }
             self.select_subtitle_track(None)
         } else {
-            let target =
-                self.last_subtitle_track.clone().unwrap_or_else(|| {
-                    self.available_subtitle_tracks[0].id.clone()
-                });
+            let Some(target) = subtitle_enable_target(
+                None,
+                self.last_subtitle_track.as_ref(),
+                &self.available_subtitle_tracks,
+            ) else {
+                return Ok(());
+            };
             self.select_subtitle_track(Some(target))
         }
     }
