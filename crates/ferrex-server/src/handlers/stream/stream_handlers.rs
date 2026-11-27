@@ -193,7 +193,7 @@ async fn load_playback_source(
         .ok_or_else(PlaybackHttpError::media_not_found)
 }
 
-fn ensure_playback_source_available(
+async fn ensure_playback_source_available(
     state: &AppState,
     source: &PlaybackMediaSource,
 ) -> Result<(), PlaybackHttpError> {
@@ -202,10 +202,12 @@ fn ensure_playback_source_available(
         return Err(PlaybackHttpError::media_unavailable());
     }
 
-    if !source.path.exists() {
+    // tokio::fs runs the stat on the blocking pool: a hung network mount
+    // (the offline case this reports) must not stall a runtime worker.
+    if !tokio::fs::try_exists(&source.path).await.unwrap_or(false) {
         warn!(media_id = %source.id, path = ?source.path, "playback file not found on disk");
         if let Some(media_root) = state.config().media.root.as_ref()
-            && !media_root.exists()
+            && !tokio::fs::try_exists(media_root).await.unwrap_or(false)
         {
             warn!(media_root = ?media_root, "media library root is offline");
             return Err(PlaybackHttpError::library_offline());
@@ -275,7 +277,7 @@ pub async fn stream_with_progress_handler(
         "Found playback source: {:?} (path: {:?})",
         media_file.filename, media_file.path
     );
-    ensure_playback_source_available(&state, &media_file)?;
+    ensure_playback_source_available(&state, &media_file).await?;
 
     let extension = media_file.path.extension().and_then(|ext| ext.to_str());
     let content_type = match extension {
@@ -467,7 +469,7 @@ pub async fn playback_ticket_handler(
     }
 
     let media_file = load_playback_source(&state, media_id).await?;
-    ensure_playback_source_available(&state, &media_file)?;
+    ensure_playback_source_available(&state, &media_file).await?;
 
     // Lifetime: 6 hours — long enough for extended playback/seeks
     let lifetime = chrono::Duration::hours(6);
