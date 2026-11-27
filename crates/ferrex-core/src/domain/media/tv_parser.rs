@@ -4,6 +4,10 @@ use std::path::Path;
 use std::sync::LazyLock;
 use tracing::debug;
 
+/// Bracketed release tags such as `[HorribleSubs]`, `[720p]` or `(1080p)`.
+static BRACKET_TAGS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[[^\]]*\]|\([^)]*\)").unwrap());
+
 /// TV show parsing utilities for Jellyfin-compatible patterns
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TvParser;
@@ -277,9 +281,13 @@ impl TvParser {
                     }
                     "absolute_3digit" | "absolute_2digit" => {
                         // Only use absolute numbering if no other pattern matched
-                        // and we're in an anime-like structure
+                        // and we're in an anime-like structure. Bracketed tags
+                        // carry resolution/codec numbers ([720p], [x264]), so
+                        // the episode number is taken from outside them.
+                        let untagged = BRACKET_TAGS.replace_all(filename, " ");
                         if Self::is_likely_anime(path)
-                            && let Ok(abs_ep) = captures[1].parse::<u16>()
+                            && let Some(abs) = pattern.captures(&untagged)
+                            && let Ok(abs_ep) = abs[1].parse::<u16>()
                             && abs_ep > 0
                             && abs_ep < 10000
                         {
@@ -837,5 +845,20 @@ mod tests {
         let regular_path =
             PathBuf::from("/media/Shows/Breaking Bad/S01E01.mkv");
         assert!(!TvParser::is_likely_anime(&regular_path));
+    }
+
+    #[test]
+    fn anime_absolute_number_ignores_bracket_tags() {
+        let cases = [
+            ("[HorribleSubs] Attack on Titan - 01 [720p].mkv", 1),
+            ("[SubsPlease] Show - 05 (1080p) [x264].mkv", 5),
+            ("[Group] Show - 105 [480p].mkv", 105),
+        ];
+        for (name, episode) in cases {
+            let path = PathBuf::from(format!("/media/Anime/Show/{name}"));
+            let info = TvParser::parse_episode_info(&path).unwrap();
+            assert_eq!(info.episode, episode, "{name}");
+            assert_eq!(info.absolute_episode, Some(episode), "{name}");
+        }
     }
 }
