@@ -147,6 +147,27 @@ class DiagnosticsCoreTest {
     }
 
     @Test
+    fun exportBuildKeepsTheNewExportAndOnlyTheNewestOlderOnes() {
+        val files = DiagnosticsFiles(temporaryFolder.newFolder("diagnostics"))
+        val store = CrashRetentionStore(files.rootDir, clockMillis = { 10L })
+        var now = 100L
+        val builder = DiagnosticsExportBuilder(files, store, clockMillis = { now })
+        val unrelated = files.exportDir.resolve("old.zip").apply { writeText("export") }
+        fun exports() = files.exportDir.listFiles { file -> file.name.startsWith("ferrex-diagnostics-") }.orEmpty().map { it.name }.sorted()
+
+        val built = (1..5).map { now += 1; builder.build(testSnapshot()) }
+
+        assertEquals(built.takeLast(3).map { it.name }.sorted(), exports())
+        // Same-millisecond exports get "-n" suffixes, which sort below the bare name; the new one must survive.
+        repeat(3) {
+            val export = builder.build(testSnapshot())
+            assertTrue(export.isFile)
+            assertEquals(3, exports().size)
+        }
+        assertTrue(unrelated.isFile)
+    }
+
+    @Test
     fun authAndCacheSummariesAvoidRawIdentityAndCountCheapCacheFacts() {
         val storage = FakeAuthStorage().apply {
             serverUrl = "https://ferrex.local/base"

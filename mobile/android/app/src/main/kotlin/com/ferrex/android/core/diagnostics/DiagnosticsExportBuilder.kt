@@ -48,7 +48,19 @@ class DiagnosticsExportBuilder(
                 zip.putText("crashes/${crash.name}", crash.readText())
             }
         }
+        pruneOldExports(keep = target)
         return target
+    }
+
+    /** Exports are shared right after they are built; keep [keep] and only the newest few before it. */
+    private fun pruneOldExports(keep: File) {
+        files.exportDir
+            .listFiles { file -> file.isFile && file.name.startsWith(EXPORT_PREFIX) && file.extension == "zip" }
+            .orEmpty()
+            .filter { it.canonicalFile != keep.canonicalFile }
+            .sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+            .drop(MAX_RETAINED_EXPORTS - 1)
+            .forEach { runCatching { it.delete() } }
     }
 
     private fun renderHumanSummary(manifest: DiagnosticsBundleManifest): String = DiagnosticsRedactor.redactText(
@@ -121,7 +133,7 @@ class DiagnosticsExportBuilder(
     )
 
     private fun uniqueExportFile(timestampMs: Long): File {
-        val base = "ferrex-diagnostics-${timestampMs.toString().padStart(13, '0')}"
+        val base = "$EXPORT_PREFIX${timestampMs.toString().padStart(13, '0')}"
         var candidate = File(files.exportDir, "$base.zip")
         var index = 1
         while (candidate.exists()) {
@@ -139,6 +151,8 @@ class DiagnosticsExportBuilder(
     }
 
     companion object {
+        private const val EXPORT_PREFIX = "ferrex-diagnostics-"
+        private const val MAX_RETAINED_EXPORTS = 3
         private val JSON = Json {
             prettyPrint = true
             encodeDefaults = true
