@@ -322,7 +322,7 @@ private fun tvGridTopActions(
     add(
         TvButtonAction(
             key = "library",
-            label = selectedLibrary?.name?.let { "Library: $it" } ?: "Choose library",
+            label = selectedLibrary?.name?.let { "Library: ${it.ifBlank { "Untitled library" }}" } ?: "Choose library",
             role = if (selectedLibrary != null) TvActionRole.Primary else TvActionRole.Cache,
             enabled = libraries.isNotEmpty(),
             onSelect = { onOpenPanel(TvGridControlPanel.Library) },
@@ -460,9 +460,11 @@ private fun TvGridControlPanelOverlay(
             supportingText = "Cached libraries open immediately; uncached selections can be retried."
             actions = libraries.map { library ->
                 val cached = library.id in cachedIds
+                // The server accepts blank names, but TvActionPanelAction requires a non-blank label.
+                val name = library.name.ifBlank { "Untitled library" }
                 TvActionPanelAction(
                     key = library.id,
-                    label = if (cached) library.name else "${library.name} (not cached)",
+                    label = if (cached) name else "$name (not cached)",
                     role = if (library.id == selectedId) TvActionRole.Primary else TvActionRole.Cache,
                     onSelect = { onSelectedLibrary(library.id) },
                 )
