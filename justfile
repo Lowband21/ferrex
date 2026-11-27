@@ -689,7 +689,7 @@ bench-commands:
 [no-cd]
 package-windows target="x86_64-pc-windows-gnu" profile="release" gst_root="" out_dir=".":
     # For MinGW builds, set gst_root or GST_MINGW_ROOT to .../gstreamer/1.0/mingw_x86_64
-    ferrexctl package windows --target {{ target }} --profile {{ profile }} --gst-root={{ gst_root }} --out {{ out_dir }}
+    ferrexctl package windows --target {{ target }} --profile {{ profile }} {{ if gst_root == "" { "" } else { "--gst-root=" + gst_root } }} --out {{ out_dir }}
 
 [no-cd]
 package-windows-msvc profile="release" gst_root="" out_dir=".":
