@@ -34,7 +34,9 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{Mutex, Notify, Semaphore, broadcast, mpsc};
+use tokio::sync::{
+    Mutex, Notify, Semaphore, broadcast, futures::OwnedNotified, mpsc,
+};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
@@ -1001,10 +1003,10 @@ impl ImageService {
         // Key by iid + TMDB size param so multiple callers converge on a single leader.
         let vkey =
             format!("{}:{}", variant.iid.as_hyphenated(), imz.to_tmdb_param());
-        let (is_leader, notify) = self.subscribe_variant(&vkey).await;
+        let (is_leader, waiter) = self.subscribe_variant(&vkey).await;
 
-        if !is_leader {
-            notify.notified().await;
+        if let Some(waiter) = waiter {
+            waiter.await;
             if let Some(existing) =
                 self.images.lookup_cached_image(iid, imz).await?
             {
@@ -1051,10 +1053,10 @@ impl ImageService {
             .map(|w| w.to_string())
             .unwrap_or_else(|| imz.to_tmdb_param().to_string());
         let vkey = format!("{}:{}", variant.iid.as_hyphenated(), size_key);
-        let (is_leader, notify) = self.subscribe_variant(&vkey).await;
+        let (is_leader, waiter) = self.subscribe_variant(&vkey).await;
 
-        if !is_leader {
-            notify.notified().await;
+        if let Some(waiter) = waiter {
+            waiter.await;
             if let Some(existing) =
                 self.images.lookup_cached_image(variant.iid, imz).await?
             {
@@ -1072,7 +1074,13 @@ impl ImageService {
         result
     }
 
-    async fn subscribe_variant(&self, key: &str) -> (bool, Arc<Notify>) {
+    /// Returns `(is_leader, waiter)`. A follower's waiter is created while the
+    /// map lock is held, so the leader's `notify_waiters()` cannot run before
+    /// it exists and be missed.
+    async fn subscribe_variant(
+        &self,
+        key: &str,
+    ) -> (bool, Option<OwnedNotified>) {
         let mut map = self.in_flight_variants.lock().await;
         if let Some(n) = map.get(key) {
             let waiters =
@@ -1082,10 +1090,9 @@ impl ImageService {
                 "singleflight-variant wait: key={}, leaders={}, waiters={}",
                 key, leaders, waiters
             );
-            return (false, Arc::clone(n));
+            return (false, Some(Arc::clone(n).notified_owned()));
         }
-        let notify = Arc::new(Notify::new());
-        map.insert(key.to_string(), Arc::clone(&notify));
+        map.insert(key.to_string(), Arc::new(Notify::new()));
         let leaders =
             self.sf_variant_leaders.fetch_add(1, Ordering::Relaxed) + 1;
         let waiters = self.sf_variant_waiters.load(Ordering::Relaxed);
@@ -1093,7 +1100,7 @@ impl ImageService {
             "singleflight-variant lead: key={}, leaders={}, waiters={}",
             key, leaders, waiters
         );
-        (true, notify)
+        (true, None)
     }
 
     async fn complete_variant(&self, key: &str) {
