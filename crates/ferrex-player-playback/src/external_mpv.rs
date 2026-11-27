@@ -290,10 +290,9 @@ See mpv log for details: {}",
                 loop {
                     let mut line = String::new();
                     match reader.read_line(&mut line) {
-                        Ok(0) => {
-                            // EOF or no more data; small sleep to avoid spin if pipe is idle
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
+                        // The pipe read blocks, so Ok(0) is EOF: std maps
+                        // ERROR_BROKEN_PIPE (mpv exited) to Ok(0).
+                        Ok(0) => break,
                         Ok(_) => {
                             if let Ok(msg) =
                                 serde_json::from_str::<Value>(&line)
