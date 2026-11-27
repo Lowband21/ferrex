@@ -12,10 +12,16 @@ path today is running the provided Compose stack (server + Postgres + Redis).
 
 ## Recommended: Compose stack
 
-1) Copy these files into a persistent app folder, e.g.:
+1) Copy these files into a persistent app folder, keeping their relative paths
+   (the Compose files refer to them that way), e.g.:
 
 - `/mnt/user/appdata/ferrex/docker-compose.yml`
+- `/mnt/user/appdata/ferrex/docker/initdb/01-init.sh` (required: creates the
+  application database role; it runs only when the Postgres volume is first
+  initialized)
 - `/mnt/user/appdata/ferrex/docker-compose.perf.yml` (optional)
+- `/mnt/user/appdata/ferrex/seccomp-allow-iouring.json` (required with the perf
+  overlay)
 - `/mnt/user/appdata/ferrex/.env` (create from `.env.example`)
 
 2) Edit `.env`:
