@@ -14,12 +14,15 @@ val repository = file("../../..")
 sourceSets {
     main {
         kotlin.srcDir(repository.resolve("mobile/android/app/src/main/kotlin/com/ferrex/android/core/remote"))
-        kotlin.include("RemoteWire.kt", "RemoteClock.kt", "IntentSender.kt", "RosterStore.kt", "SessionIdentity.kt")
+        kotlin.include("RemoteWire.kt", "RemoteClock.kt", "IntentSender.kt", "RosterStore.kt", "SessionIdentity.kt", "Acquisition.kt")
     }
     test {
         kotlin.srcDir(repository.resolve("mobile/android/app/src/test/kotlin/com/ferrex/android/core/remote"))
         kotlin.srcDir(repository.resolve("scripts/remote"))
-        kotlin.exclude("kotlin-gate/**", "RemoteAdapterCancellationTest.kt", "RemoteLinkTest.kt", "RemoteRuntimeProjectionTest.kt")
+        kotlin.exclude(
+            "kotlin-gate/**", "RemoteAdapterCancellationTest.kt", "RemoteLinkTest.kt", "RemoteRuntimeProjectionTest.kt",
+            "PlaybackAdmissionIntegrationTest.kt", "RemoteRuntimeIdentityIntegrationTest.kt",
+        )
         resources.srcDir(repository.resolve("fixtures"))
     }
 }
