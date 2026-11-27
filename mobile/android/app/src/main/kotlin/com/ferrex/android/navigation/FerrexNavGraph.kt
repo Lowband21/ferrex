@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -98,7 +99,8 @@ internal fun FerrexNavGraph(
     val setup by connection.setup.collectAsState()
     val picking by connection.pickerOpen.collectAsState()
     val notice by connection.notice.collectAsState()
-    var diagnosticsOpen by remember { mutableStateOf(false) }
+    // Kept across Activity recreation (theme, font, locale or display-size change, process restore).
+    var diagnosticsOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(connection) { connection.diagnostics.collect { diagnosticsOpen = true } }
     val route = routeOf(view, session, picking)
     val phoneTvState by tvAuthorization?.phone?.collectAsState() ?: remember { mutableStateOf(PhoneTvAuthorizationRootState()) }
