@@ -283,7 +283,9 @@ fn invalid() -> RepositoryError {
     )
 }
 impl ApiClient {
-    /// Capture before polling. One bounded GET; no refresh, retry, redirect or mutation.
+    /// Capture before polling. With source negotiation, two bounded GETs
+    /// (native capabilities, then Home) share one deadline; no refresh, retry,
+    /// redirect or mutation.
     pub fn read_home_layout(
         &self,
         mut request: HomeLayoutReadRequest,
