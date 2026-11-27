@@ -77,11 +77,13 @@ impl TvParser {
             // Part/Chapter patterns
             (
                 "part",
-                Regex::new(r"(?i)(?:part|pt)\.?\s*(\d{1,3})").unwrap(),
+                Regex::new(r"(?i)(?:^|[^a-z])(?:part|pt)\.?\s*(\d{1,3})")
+                    .unwrap(),
             ),
             (
                 "chapter",
-                Regex::new(r"(?i)(?:chapter|ch)\.?\s*(\d{1,3})").unwrap(),
+                Regex::new(r"(?i)(?:^|[^a-z])(?:chapter|ch)\.?\s*(\d{1,3})")
+                    .unwrap(),
             ),
             // Absolute episode number (common in anime)
             (
@@ -630,6 +632,23 @@ mod tests {
         let path =
             PathBuf::from("/media/Show Name/Season 2/03 - Episode Name.mkv");
         assert_eq!(TvParser::parse_episode(&path), Some((2, 3)));
+    }
+
+    #[test]
+    fn test_part_chapter_require_word_start() {
+        let catch = PathBuf::from("/media/Show/Season 1/05 - Catch 22.mkv");
+        assert_eq!(TvParser::parse_episode(&catch), Some((1, 5)));
+
+        let script =
+            PathBuf::from("/media/Show/Season 1/03 - The Script 2.mkv");
+        assert_eq!(TvParser::parse_episode(&script), Some((1, 3)));
+
+        let part = PathBuf::from("/media/Show/Season 1/Show.Part.2.mkv");
+        assert_eq!(TvParser::parse_episode(&part), Some((1, 2)));
+
+        let chapter =
+            PathBuf::from("/media/Show/Season 1/Show - Chapter 3.mkv");
+        assert_eq!(TvParser::parse_episode(&chapter), Some((1, 3)));
     }
 
     #[test]
