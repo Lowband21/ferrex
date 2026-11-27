@@ -51,15 +51,13 @@ class FerrexPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val owner = PlaybackServiceConnection.current()
-        if (owner == null) {
-            // A system/cold service start cannot restore an executable route or a remote selection.
-            stopSelf()
-            return
-        }
-        host = owner
+        // Created first: a foreground start must be answered even when no owner exists.
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW))
+        // A system/cold service start cannot restore an executable route or a remote selection.
+        // It is answered and stopped in onStartCommand instead of here.
+        val owner = PlaybackServiceConnection.current() ?: return
+        host = owner
         val empty = ExoPlayer.Builder(this).build().also { idle = it }
         session = MediaSession.Builder(this, guarded(empty))
             .setCallback(object : MediaSession.Callback {
@@ -151,6 +149,17 @@ class FerrexPlaybackService : MediaSessionService() {
         // are not authenticated controllers and cannot become a media-button load/control path.
         super.onStartCommand(null, flags, startId)
         val owner = host
+        if (owner == null) {
+            answerForegroundStart()
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (!foreground && intent?.action == Intent.ACTION_MEDIA_BUTTON) {
+            // A platform media-button start of the exported service is a foreground start.
+            answerForegroundStart()
+            lastNotification = null; foregroundState = null
+            updateNotification()
+        }
         if (intent != null && (intent.action == ACTION_TOGGLE || intent.action == ACTION_NEXT) && owner != null &&
             intent.getLongExtra(EXTRA_GENERATION, -1) == owner.controlGeneration &&
             intent.getLongExtra(EXTRA_LAUNCH, -1) == owner.launchId &&
@@ -161,6 +170,14 @@ class FerrexPlaybackService : MediaSessionService() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    /** A foreground start (for example a remembered media button after process death) must reach
+     * startForeground before the service stops or ignores it, or the platform kills the process. */
+    private fun answerForegroundStart() {
+        val placeholder = Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("Ferrex").build()
+        if (runCatching { startForeground(NOTIFICATION_ID, placeholder) }.isSuccess) stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
     /** Default Media3 foreground handling only follows the delegated player, overlooking the local one. */

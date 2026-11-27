@@ -37,8 +37,13 @@ class PlaybackMediaServiceTest {
         assertNull(PlaybackServiceConnection.current())
         val controller = Robolectric.buildService(FerrexPlaybackService::class.java).create()
         try {
-            assertTrue(org.robolectric.Shadows.shadowOf(controller.get()).isStoppedBySelf)
+            val shadow = org.robolectric.Shadows.shadowOf(controller.get())
             assertEquals(android.app.Service.START_NOT_STICKY, controller.get().onStartCommand(null, 0, 1))
+            // The possible foreground start is answered before the ownerless service stops itself.
+            assertEquals(1001, shadow.lastForegroundNotificationId)
+            assertTrue(shadow.isForegroundStopped)
+            assertTrue(shadow.isStoppedBySelf)
+            assertEquals(1, shadow.stopSelfId)
             assertNull(PlaybackServiceConnection.current())
         } finally { controller.destroy() }
     }
