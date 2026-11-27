@@ -52,7 +52,7 @@ pub async fn stack_db_preflight(
         let _ = wait_for_services(
             opts,
             &project_name,
-            &["postgres"],
+            &["db"],
             Duration::from_secs(90),
             compose_root,
         )
@@ -113,7 +113,7 @@ pub async fn stack_db_migrate(
         let _ = wait_for_services(
             opts,
             &project_name,
-            &["postgres"],
+            &["db"],
             Duration::from_secs(90),
             compose_root,
         )

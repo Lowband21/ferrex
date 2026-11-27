@@ -32,6 +32,10 @@ use tokio::{
 };
 use tracing::{debug, error, info, trace, warn};
 
+/// Compose service keys (not container or image names) that host server mode
+/// starts and then waits for.
+const HOST_MODE_SERVICES: [&str; 2] = ["db", "cache"];
+
 /// Abstract command representation so we can test without spawning processes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSpec {
@@ -399,7 +403,9 @@ pub async fn wait_for_services(
         let (status, out) = run_spec_with_output(&spec).await?;
         if status.success() {
             trace!("Services status from spec:\n`{}`\nOutput:\n{}", spec, out);
-            let all_running = services.iter().all(|svc| out.contains(svc));
+            // `ps --services` prints one compose service key per line.
+            let running: Vec<&str> = out.lines().map(str::trim).collect();
+            let all_running = services.iter().all(|svc| running.contains(svc));
             if all_running {
                 return Ok(());
             }
@@ -678,7 +684,7 @@ pub async fn stack_up(opts: &options::StackOptions) -> Result<StackOutcome> {
                 let down = compose_down_services_spec(
                     opts,
                     &project_name,
-                    &["db", "cache"],
+                    &HOST_MODE_SERVICES,
                     compose_root,
                 );
                 let _ = run_spec_inherit(&down).await?;
@@ -686,7 +692,7 @@ pub async fn stack_up(opts: &options::StackOptions) -> Result<StackOutcome> {
             let up = compose_up_services_spec(
                 opts,
                 &project_name,
-                &["db", "cache"],
+                &HOST_MODE_SERVICES,
                 compose_root,
             );
             // Capture output for better error reporting
@@ -701,7 +707,7 @@ pub async fn stack_up(opts: &options::StackOptions) -> Result<StackOutcome> {
             if let Err(err) = wait_for_services(
                 opts,
                 &project_name,
-                &["postgres", "redis"],
+                &HOST_MODE_SERVICES,
                 Duration::from_secs(5),
                 compose_root,
             )
