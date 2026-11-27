@@ -197,6 +197,12 @@ impl TvParser {
                     _ => continue,
                 };
 
+                // Audio/resolution tags like "5.1.1080p" also look like
+                // dates, so only accept plausible air-date years.
+                if !(1900..=2100).contains(&year) {
+                    continue;
+                }
+
                 // Validate date
                 if NaiveDate::from_ymd_opt(
                     year as i32,
@@ -700,6 +706,18 @@ mod tests {
         assert_eq!(info2.year, Some(2024));
         assert_eq!(info2.month, Some(1));
         assert_eq!(info2.day, Some(15));
+    }
+
+    #[test]
+    fn audio_channel_tags_are_not_dates() {
+        for name in [
+            "Show.S01E02.DTS.5.1.1080p.mkv",
+            "Show.S01E02.DDP5.1.1080p.WEB.mkv",
+            "Show.S01E02.DD.5.1.2160p.HDR.mkv",
+        ] {
+            let path = PathBuf::from(format!("/media/Show/Season 1/{name}"));
+            assert_eq!(TvParser::parse_episode(&path), Some((1, 2)), "{name}");
+        }
     }
 
     #[test]
