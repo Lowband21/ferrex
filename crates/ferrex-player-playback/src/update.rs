@@ -81,6 +81,11 @@ pub trait PlaybackWatchProgressPort {
 pub trait PlaybackEpisodeNavigator {
     fn next_episode(&self, current: EpisodeID) -> Option<EpisodeID>;
     fn previous_episode(&self, current: EpisodeID) -> Option<EpisodeID>;
+    /// Whether a natural end of stream continues into the next episode.
+    /// Manual next/previous controls are not gated by this.
+    fn auto_advance_enabled(&self) -> bool {
+        true
+    }
 }
 
 /// Message factories supplied by the embedding app shell.
@@ -1582,7 +1587,9 @@ where
                 let (position, duration) = current_playback_progress(state);
 
                 // If current is an episode, attempt to play the next; else exit
-                if let MediaID::Episode(current_ep) = media_id {
+                if let MediaID::Episode(current_ep) = media_id
+                    && context.episodes.auto_advance_enabled()
+                {
                     let next_opt = context.episodes.next_episode(current_ep);
 
                     if let Some(next_ep) = next_opt {
@@ -2439,12 +2446,17 @@ where
                 );
             };
 
-            // Only a natural end advances; closing mpv mid-episode stops.
+            // Only a natural end advances, and only when the viewer has
+            // automatic next-episode playback on; closing mpv mid-episode
+            // stops.
             let reached_eof = final_snapshot.as_ref().is_none_or(|snapshot| {
                 snapshot.end_reason == Some(EndReason::Eof)
             });
             let next_episode = match media_id {
-                MediaID::Episode(current) if reached_eof => {
+                MediaID::Episode(current)
+                    if reached_eof
+                        && context.episodes.auto_advance_enabled() =>
+                {
                     context.episodes.next_episode(current)
                 }
                 _ => None,
@@ -4973,6 +4985,93 @@ mod tests {
                 .any(|record| matches!(record, RecordedMessage::Play(..)))
         );
         assert!(playback.external_mpv_snapshot.is_none());
+    }
+
+    struct ManualOnlyEpisodes {
+        next: EpisodeID,
+    }
+
+    impl PlaybackEpisodeNavigator for ManualOnlyEpisodes {
+        fn next_episode(&self, _current: EpisodeID) -> Option<EpisodeID> {
+            Some(self.next)
+        }
+
+        fn previous_episode(&self, _current: EpisodeID) -> Option<EpisodeID> {
+            None
+        }
+
+        fn auto_advance_enabled(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn disabled_auto_advance_stops_at_eof_but_keeps_manual_next() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let current = EpisodeID::new();
+        let next = EpisodeID::new();
+        let episodes = ManualOnlyEpisodes { next };
+
+        for (label, message, advances) in [
+            ("end of stream", PlayerMessage::EndOfStream, false),
+            ("external end", PlayerMessage::ExternalPlaybackEnded, false),
+            ("manual next", PlayerMessage::NextEpisode, true),
+        ] {
+            RECORDS.lock().unwrap().clear();
+            let mut snapshot = PlaybackSnapshot::new(
+                crate::contract::SessionGeneration::new(13),
+                crate::contract::PlaybackTarget::EXTERNAL_MPV,
+                crate::contract::PlaybackCapabilities::default(),
+            );
+            snapshot.state = PlaybackState::Ended;
+            snapshot.end_reason = Some(EndReason::Eof);
+            snapshot.position = Duration::from_secs(100);
+            snapshot.duration = Some(Duration::from_secs(100));
+            let mut playback = PlayerDomainState {
+                current_media_id: Some(MediaID::Episode(current)),
+                external_mpv_snapshot: Some(snapshot),
+                ..PlayerDomainState::default()
+            };
+            let mut watch_progress = NoopWatchProgress;
+            let mut ui = TestUi {
+                player: true,
+                ..TestUi::default()
+            };
+            let api_service: Arc<dyn ApiService> =
+                Arc::new(TestApiService::new("https://ferrex.example"));
+            let mut context = PlaybackUpdateContext {
+                playback: &mut playback,
+                watch_progress: &mut watch_progress,
+                ui: &mut ui,
+                episodes: &episodes,
+                api_service,
+                server_url: "https://ferrex.example",
+                window_size: iced::Size::new(1280.0, 720.0),
+                window_position: None,
+            };
+
+            drop(update_player::<RecordingPort>(&mut context, message));
+            let records = std::mem::take(&mut *RECORDS.lock().unwrap());
+
+            if advances {
+                assert!(
+                    records.contains(&RecordedMessage::Play(
+                        MediaID::Episode(next),
+                        PlaybackStartMode::External,
+                    )),
+                    "{label}: {records:?}"
+                );
+            } else {
+                let played = records
+                    .iter()
+                    .any(|record| matches!(record, RecordedMessage::Play(..)));
+                assert!(!played, "{label}: {records:?}");
+                assert!(
+                    records.contains(&RecordedMessage::Back),
+                    "{label}: {records:?}"
+                );
+            }
+        }
     }
 
     #[test]
