@@ -1889,38 +1889,42 @@ pub fn synchronize_follow(state: &mut State) -> Task<DomainMessage> {
 mod polish_tests {
     use super::*;
     use crate::domains::ui::home_rows::runtime::{self, layout};
-    use futures::StreamExt;
-    use std::sync::{Arc, Mutex};
 
     #[tokio::test]
-    async fn d6_desktop_home_inside_editor_reads_then_returns_to_couch_with_authority_fence()
+    async fn desktop_home_reselection_reuses_accepted_rows_without_a_read() {
+        let (mut state, server) =
+            layout::tests::fixture_transport(|_| {}, vec![]).await;
+        server.join().unwrap();
+        state.windows.set(
+            crate::domains::ui::windows::WindowKind::Main,
+            iced::window::Id::unique(),
+        );
+        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        assert!(layout::begin(&mut state).is_none());
+        let visit = layout::visit(&state);
+        drop(super::super::destinations::select(
+            &mut state,
+            Destination::Collections,
+        ));
+        assert_ne!(state.domains.ui.state.scope, super::super::Scope::Home);
+        assert!(layout::snapshot(&state).is_some(), "leaving keeps Home");
+        drop(super::super::destinations::select(
+            &mut state,
+            Destination::Home,
+        ));
+        assert!(layout::snapshot(&state).is_some(), "Home is drawn at once");
+        assert_eq!(layout::visit(&state), visit);
+        assert!(
+            layout::begin(&mut state).is_none(),
+            "selecting Home again does not read it again"
+        );
+    }
+
+    #[tokio::test]
+    async fn d6_desktop_home_inside_editor_reuses_rows_then_returns_to_couch_with_authority_fence()
      {
-        let body = Arc::new(Mutex::new(Vec::new()));
-        let capability = Arc::new(Mutex::new(Vec::new()));
-        let prepared = body.clone();
-        let prepared_capability = capability.clone();
-        let capability_response = capability.clone();
-        let response = body.clone();
-        let (mut state, server) = layout::tests::fixture_transport(
-            move |wire| {
-                *prepared_capability.lock().unwrap() = serde_json::to_vec(&serde_json::json!({
-                    "status": "success", "data": {"schema_version": 1, "server_id": wire.server_id, "home": {"version": 1}}
-                })).unwrap();
-                *prepared.lock().unwrap() = serde_json::to_vec(
-                    &ferrex_core::api::types::ApiResponse::success(wire.clone()),
-                ).unwrap();
-            },
-            vec![
-                Box::new(move |request| {
-                    assert!(request.starts_with(b"GET /api/v1/native-capabilities HTTP/1.1\r\n"));
-                    capability_response.lock().unwrap().clone()
-                }),
-                Box::new(move |request| {
-                    assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20 HTTP/1.1\r\n"));
-                    response.lock().unwrap().clone()
-                }),
-            ],
-        ).await;
+        let (mut state, server) =
+            layout::tests::fixture_transport(|_| {}, vec![]).await;
         let main = iced::window::Id::unique();
         state
             .windows
@@ -1944,24 +1948,11 @@ mod polish_tests {
             &mut state,
             Destination::Home,
         ));
-        let task = layout::reconcile(&mut state);
         assert!(
-            layout::loading(&state),
-            "Desktop Home must read while the couch caller is retained"
+            layout::begin(&mut state).is_none(),
+            "Desktop Home reuses the accepted rows while the couch caller is retained"
         );
         assert!(runtime::channels::eligible(&state));
-        if let Some(mut stream) = iced_runtime::task::into_stream(task) {
-            while let Some(iced_runtime::Action::Output(DomainMessage::Ui(
-                UiMessage::Library(
-                    crate::domains::ui::library_ui::LibraryUiMessage::HomeRows(
-                        message,
-                    ),
-                ),
-            ))) = stream.next().await
-            {
-                drop(runtime::update(&mut state, message));
-            }
-        }
         server.join().unwrap();
         assert!(layout::snapshot(&state).is_some());
         assert!(!layout::loading(&state));

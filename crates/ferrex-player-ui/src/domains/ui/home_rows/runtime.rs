@@ -69,7 +69,14 @@ pub fn controller(state: &State) -> &Controller {
 fn controller_mut(state: &mut State) -> &mut Controller {
     &mut state.domains.ui.state.home_rows
 }
+/// Selecting Home starts a new visit only when there is no accepted Home to
+/// show. A current snapshot is reused exactly as Back reuses it: rows, cards
+/// and channel rows stay drawn with no new read. Invalidations still refresh
+/// it, and a changed authority still revokes it.
 pub fn start_visit(state: &mut State) {
+    if layout::snapshot(state).is_some() {
+        return;
+    }
     channels::start_visit(state);
     layout::revoke(state);
     let home = controller_mut(state);
