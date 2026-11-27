@@ -9,9 +9,11 @@ use ferrex_core::api::types::ApiResponse;
 use ferrex_core::database::repository_ports::media_files::PlaybackMediaSource;
 use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::domain::{
+    users::auth::domain::services::AuthenticationError,
     users::user::User,
     watch::{WatchProgressInput, WatchProgressValidation},
 };
+use ferrex_core::error::MediaError;
 use ferrex_model::VideoMediaType;
 use serde::Deserialize;
 use serde::Serialize;
@@ -145,6 +147,36 @@ impl IntoResponse for PlaybackHttpError {
     }
 }
 
+/// Same split as the auth middleware: a database failure is a server error,
+/// not an expired sign-in.
+fn stream_auth_error(err: AuthenticationError) -> PlaybackHttpError {
+    match err {
+        AuthenticationError::InvalidCredentials
+        | AuthenticationError::InvalidPin
+        | AuthenticationError::TooManyFailedAttempts
+        | AuthenticationError::DeviceNotFound
+        | AuthenticationError::DeviceNotTrusted
+        | AuthenticationError::SessionExpired
+        | AuthenticationError::UserNotFound => {
+            PlaybackHttpError::invalid_token()
+        }
+        AuthenticationError::DatabaseError(err) => {
+            error!(?err, "failed to validate stream session");
+            PlaybackHttpError::internal()
+        }
+    }
+}
+
+fn stream_corpus_error(err: MediaError) -> PlaybackHttpError {
+    match err {
+        MediaError::NotFound(_) => PlaybackHttpError::invalid_token(),
+        err => {
+            error!(?err, "failed to resolve stream content access");
+            PlaybackHttpError::internal()
+        }
+    }
+}
+
 async fn load_playback_source(
     state: &AppState,
     media_id: Uuid,
@@ -221,13 +253,13 @@ pub async fn stream_with_progress_handler(
         .auth_service()
         .validate_session_token(&token)
         .await
-        .map_err(|_| PlaybackHttpError::invalid_token())?;
+        .map_err(stream_auth_error)?;
     let corpus = state
         .unit_of_work()
         .content_access
         .resolve_corpus(validated.user_id)
         .await
-        .map_err(|_| PlaybackHttpError::invalid_token())?;
+        .map_err(stream_corpus_error)?;
     if !state
         .unit_of_work()
         .content_access
@@ -548,6 +580,33 @@ mod tests {
             RangeRequest::Satisfiable(r) => Some((r.start, r.end)),
             _ => None,
         }
+    }
+
+    #[test]
+    fn stream_auth_database_failures_are_server_errors() {
+        let db = stream_auth_error(AuthenticationError::DatabaseError(
+            anyhow::anyhow!("pool timed out"),
+        ));
+        assert_eq!(db.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(db.media_error, Some("internal"));
+        for err in [
+            AuthenticationError::SessionExpired,
+            AuthenticationError::InvalidCredentials,
+        ] {
+            assert_eq!(
+                stream_auth_error(err),
+                PlaybackHttpError::invalid_token()
+            );
+        }
+
+        assert_eq!(
+            stream_corpus_error(MediaError::NotFound("user".into())),
+            PlaybackHttpError::invalid_token()
+        );
+        assert_eq!(
+            stream_corpus_error(MediaError::Internal("pool".into())).status,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 
     #[test]
