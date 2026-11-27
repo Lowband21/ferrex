@@ -752,6 +752,8 @@ def _iter_rust_files(root: Path) -> Iterator[Path]:
 
 
 def check_repo(root: Path, allowlist_path: Path) -> Report:
+    # Test module files are recorded resolved; walk resolved paths so they match.
+    root = root.resolve()
     allowlist = load_allowlist(allowlist_path)
     report = Report()
 
