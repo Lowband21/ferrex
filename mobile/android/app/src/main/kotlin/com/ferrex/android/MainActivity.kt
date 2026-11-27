@@ -68,7 +68,11 @@ class MainActivity : ComponentActivity() {
         )
         val dependencies = this.dependencies
         val connectedPlayback = dependencies.connectedPlayback().also { playbackRoot=it }
-        dependencies.tvAuthorization.acceptLink(intent?.dataString)
+        // The coordinator outlives this Activity, so a recreated Activity or a Recents relaunch
+        // must not replay the link it was first opened with; onNewIntent delivers each new one.
+        val freshIntent = savedInstanceState == null &&
+            ((intent?.flags ?: 0) and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+        if (freshIntent) dependencies.tvAuthorization.acceptLink(intent?.dataString)
         val shell = ViewModelProvider(this, viewModelFactory {
             initializer {
                 PhoneShellViewModel(createSavedStateHandle(), dependencies.connection.session,
