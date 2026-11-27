@@ -117,19 +117,20 @@ impl PostgresWatchStatusRepository {
         }
 
         let total_seconds = seconds.ceil() as i64;
-        if total_seconds >= 3600 {
-            let hours = total_seconds / 3600;
-            let minutes = (total_seconds % 3600 + 59) / 60;
-            if minutes > 0 {
-                Some(format!("{hours}h {minutes}m"))
-            } else {
-                Some(format!("{hours}h"))
-            }
-        } else if total_seconds >= 60 {
-            Some(format!("{}m", (total_seconds + 59) / 60))
-        } else {
-            Some(format!("{total_seconds}s"))
+        if total_seconds < 60 {
+            return Some(format!("{total_seconds}s"));
         }
+
+        // Round up to whole minutes before splitting off hours, so a
+        // remainder such as 59m30s rolls into the next hour instead of
+        // rendering as "60m".
+        let total_minutes = (total_seconds + 59) / 60;
+        let (hours, minutes) = (total_minutes / 60, total_minutes % 60);
+        Some(match (hours, minutes) {
+            (0, minutes) => format!("{minutes}m"),
+            (hours, 0) => format!("{hours}h"),
+            (hours, minutes) => format!("{hours}h {minutes}m"),
+        })
     }
 
     fn movie_action(media_id: Uuid) -> ContinueWatchingActionTarget {
@@ -2470,5 +2471,16 @@ mod tests {
             items.iter().map(|item| item.series_id).collect::<Vec<_>>(),
             vec![alpha_tie_low_id, alpha_late, beta]
         );
+    }
+
+    #[test]
+    fn remaining_label_rolls_sixty_minutes_into_hours() {
+        let label = PostgresWatchStatusRepository::format_remaining_label;
+
+        assert_eq!(label(7_170.0).as_deref(), Some("2h"));
+        assert_eq!(label(3_599.0).as_deref(), Some("1h"));
+        assert_eq!(label(3_661.0).as_deref(), Some("1h 2m"));
+        assert_eq!(label(59.0).as_deref(), Some("59s"));
+        assert_eq!(label(600.0).as_deref(), Some("10m"));
     }
 }
