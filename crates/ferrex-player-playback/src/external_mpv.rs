@@ -212,17 +212,28 @@ impl ExternalMpvHandle {
 
         let mut process = child;
 
-        // Wait a moment for MPV to create the socket
+        // Wait a moment for MPV to create the named pipe
+        #[cfg(windows)]
         std::thread::sleep(Duration::from_millis(300));
 
         // Connect to IPC socket
         #[cfg(unix)]
         let connection = {
-            let stream = match UnixStream::connect(&socket_path) {
-                Ok(stream) => stream,
-                Err(error) => {
-                    let _ = process.kill();
-                    return Err(error.into());
+            // mpv creates the socket asynchronously; retry until it accepts,
+            // and stop early if mpv has already exited.
+            let mut attempts = 0u32;
+            let stream = loop {
+                match UnixStream::connect(&socket_path) {
+                    Ok(stream) => break stream,
+                    Err(error) => {
+                        let exited = matches!(process.try_wait(), Ok(Some(_)));
+                        if exited || attempts >= 100 {
+                            let _ = process.kill();
+                            return Err(error.into());
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                        attempts += 1;
+                    }
                 }
             };
             // Set non-blocking mode to prevent UI freezing
