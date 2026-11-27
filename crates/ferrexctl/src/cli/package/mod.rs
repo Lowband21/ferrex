@@ -903,24 +903,59 @@ fn ghcr_login() -> Result<()> {
     Ok(())
 }
 
-fn build_ferrexctl_binary(version: &str, output_path: &Path) -> Result<()> {
-    let workspace = workspace_root();
-    let script_path = workspace.join("scripts/build/ferrexctl-binary.sh");
+fn build_ferrexctl_binary(output_path: &Path) -> Result<()> {
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    if os != "linux" || arch != "x86_64" {
+        bail!("release tarball is linux x86_64; this host is {os}/{arch}");
+    }
 
-    let status = Command::new("bash")
-        .arg(&script_path)
-        .args([version, output_path.to_str().unwrap_or("")])
+    let workspace = workspace_root();
+
+    let status = Command::new("cargo")
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "-p",
+            "ferrexctl",
+            "--bin",
+            "ferrexctl",
+        ])
+        .env("SQLX_OFFLINE", "true")
         .current_dir(&workspace)
         .status()
-        .with_context(|| {
-            format!(
-                "failed to run ferrexctl-binary.sh script at {}",
-                script_path.display()
-            )
-        })?;
+        .context("failed to run cargo build for ferrexctl")?;
 
     if !status.success() {
-        bail!("ferrexctl-binary.sh build failed");
+        bail!("cargo build of ferrexctl failed");
+    }
+
+    // Cargo resolves a relative CARGO_TARGET_DIR against its working
+    // directory, which is the workspace here.
+    let target_dir = match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) if !dir.is_empty() => workspace.join(dir),
+        _ => workspace.join("target"),
+    };
+    let release_dir = target_dir.join("release");
+    let binary = release_dir.join("ferrexctl");
+    if !binary.is_file() {
+        bail!("built ferrexctl binary not found at {}", binary.display());
+    }
+
+    let status = Command::new("tar")
+        .arg("-czf")
+        .arg(output_path)
+        .arg("-C")
+        .arg(&release_dir)
+        .arg("ferrexctl")
+        .status()
+        .context("failed to run tar for the ferrexctl tarball")?;
+
+    if !status.success() {
+        bail!(
+            "failed to create ferrexctl tarball at {}",
+            output_path.display()
+        );
     }
 
     Ok(())
@@ -1183,7 +1218,7 @@ pub async fn package_release_init(
         println!("[dry-run] would build tarball → {}", tarball_path.display());
         assets.push(tarball_path.clone());
     } else {
-        build_ferrexctl_binary(version, &tarball_path)?;
+        build_ferrexctl_binary(&tarball_path)?;
         assets.push(tarball_path.clone());
     }
 
