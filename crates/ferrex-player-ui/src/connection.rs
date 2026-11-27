@@ -828,6 +828,8 @@ fn restored(state: &mut State, authority: Authority) -> DomainUpdateResult {
     publish_access(state);
     let bind = crate::domains::ui::shell_ui::navigation::bind(state);
     crate::domains::ui::library_ui::all_libraries::invalidate(state);
+    // A Home read issued during the outage is not waited for.
+    crate::domains::ui::home_rows::runtime::layout::restart(state);
     DomainUpdateResult::task(Task::batch([
         resumed(),
         bind,

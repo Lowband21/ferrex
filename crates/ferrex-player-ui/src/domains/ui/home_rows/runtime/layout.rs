@@ -396,7 +396,25 @@ pub fn revoke(state: &mut State) {
         ..Default::default()
     };
 }
+/// Home must be read again. A read already in flight is kept: it lands, and
+/// `begin` then issues one follow-up, so a burst of changes (a scan's media
+/// events) costs one read in flight plus one trailing read, not a discarded
+/// read per change.
 pub fn invalidate(state: &mut State) {
+    if is_preview(state) {
+        return;
+    }
+    let layout = &mut state.domains.ui.state.home_rows.layout;
+    if layout.pending.is_some() {
+        layout.error = None;
+        layout.refresh_required = true;
+        return;
+    }
+    restart(state);
+}
+/// [`invalidate`] that also drops a read in flight, for one that must not be
+/// waited for, such as a read issued during an outage.
+pub fn restart(state: &mut State) {
     if is_preview(state) {
         return;
     }
@@ -541,6 +559,9 @@ pub fn install(
             layout.snapshot = Some(snapshot);
             layout.error = None;
         }
+        // A read superseded while in flight is followed by another, so its
+        // failure is not shown.
+        Err(_) if layout.refresh_required => {}
         Err(_) => {
             layout.error =
                 Some("Your Home rows could not be loaded. Try again.".into())

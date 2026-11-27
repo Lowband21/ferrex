@@ -37,7 +37,7 @@ use uuid::Uuid;
 // Extend the existing real Home fixture, without manufacturing its opaque
 // admission fence. Each reentry below performs the negotiated production GET2.
 async fn read_source_home(state: &mut crate::state::State) {
-    super::super::layout::invalidate(state);
+    super::super::layout::restart(state);
     let (read, request) =
         super::super::layout::begin(state).expect("fresh Home request");
     let result = state

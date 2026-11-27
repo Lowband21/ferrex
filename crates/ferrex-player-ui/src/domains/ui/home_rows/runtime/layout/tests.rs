@@ -1040,6 +1040,32 @@ async fn home_refresh_left_mid_read_is_read_again_on_return() {
     );
 }
 
+#[tokio::test]
+async fn home_invalidations_during_a_read_coalesce_into_one_follow_up() {
+    let mut state = fixture().await;
+    invalidate(&mut state);
+    let (first, _) = begin(&mut state).expect("the invalidation reads");
+    invalidate(&mut state);
+    invalidate(&mut state);
+    assert!(begin(&mut state).is_none(), "the read in flight is kept");
+    install(&mut state, first, Err("superseded".into()));
+    let (trailing, _) =
+        begin(&mut state).expect("one follow-up for the whole burst");
+    assert!(begin(&mut state).is_none());
+    install(&mut state, trailing, Err("failed".into()));
+    assert!(
+        state.domains.ui.state.home_rows.layout.error.is_some(),
+        "a failure nothing superseded is shown"
+    );
+    invalidate(&mut state);
+    assert!(begin(&mut state).is_some());
+    restart(&mut state);
+    assert!(
+        begin(&mut state).is_some(),
+        "a restart does not wait for the read in flight"
+    );
+}
+
 /// Six visible rows of forty supplied occurrences. Row 0 is Continue Watching
 /// with admitted exact Play targets so the wide/primary/secondary/menu paths
 /// run; the remaining rows are ordinary collection rails.
