@@ -96,6 +96,9 @@ internal class OrdinaryPlaybackOwner(
                 var failures = 0
                 while (isActive && record.phase !in setOf(OrdinaryJournalPhase.Closed, OrdinaryJournalPhase.Rejected)) {
                     delay(if (failures == 0) 1_000 else (1_000L shl failures.coerceAtMost(5)).coerceAtMost(30_000))
+                    // A replaced installed viewing with nothing queued or in flight has no further observation to drain.
+                    if (issued.installed && host.context !== issued.context && !serial.isLocked && record.pending == null &&
+                        staged == null && record.terminalIntent == null && latestCheckpoint.get() == null) break
                     if ((record.pending != null || staged != null || record.terminalIntent != null || latestCheckpoint.get() != null) && (current() || terminalReconciliationCurrent(this@Session))) {
                         val result = retryObservation(issued.operationId)
                         failures = if (result is ApiResult.Success) 0 else failures + 1
