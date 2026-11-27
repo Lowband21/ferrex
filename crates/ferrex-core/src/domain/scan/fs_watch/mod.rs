@@ -27,7 +27,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use notify::event::{EventKind, ModifyKind, RemoveKind, RenameMode};
+use notify::event::{
+    AccessKind, AccessMode, EventKind, ModifyKind, RemoveKind, RenameMode,
+};
 use notify::{
     Config as NotifyConfig, Event, PollWatcher, RecommendedWatcher,
     RecursiveMode, Watcher,
@@ -1119,6 +1121,14 @@ fn convert_event(
     roots: &[(LibraryRootsId, PathBuf)],
     event: Event,
 ) -> Option<NormalizedWatchEvent> {
+    // inotify reports every open (ffprobe, playback, thumbnailing, read_dir)
+    // as an access event. Only a close after write means the content changed.
+    if let EventKind::Access(access) = &event.kind
+        && !matches!(access, AccessKind::Close(AccessMode::Write))
+    {
+        return None;
+    }
+
     let (root_id, root_path) = locate_root(&event, roots)?;
 
     let (path, old_path) = extract_paths(&event, root_path)?;
@@ -1648,7 +1658,9 @@ mod tests {
     use async_trait::async_trait;
     use chrono::Utc;
     use notify::Event;
-    use notify::event::{CreateKind, DataChange, EventKind, ModifyKind};
+    use notify::event::{
+        AccessKind, AccessMode, CreateKind, DataChange, EventKind, ModifyKind,
+    };
     use tempfile::tempdir;
     use tokio::sync::Mutex;
     use tokio::time;
@@ -1658,8 +1670,8 @@ mod tests {
     use super::network_filesystem_type_from_mountinfo;
     use super::{
         EVENT_VERSION, FsWatchConfig, FsWatchService, NoopFsWatchObserver,
-        WatchConfig, WatchMessage, WatchStrategy, effective_watch_strategy,
-        encode_hash,
+        WatchConfig, WatchMessage, WatchStrategy, convert_event,
+        effective_watch_strategy, encode_hash,
     };
     use crate::database::traits::{FileWatchEvent, FileWatchEventType};
     use crate::domain::scan::MediaCandidate;
@@ -1748,6 +1760,37 @@ mod tests {
             None,
             "a nested local mount must override its network parent"
         );
+    }
+
+    #[test]
+    fn convert_event_ignores_access_except_close_after_write() {
+        let root = tempdir().unwrap();
+        let roots = vec![(LibraryRootsId(0), root.path().to_path_buf())];
+        let file = root.path().join("Show/S01E01.mkv");
+        let library = LibraryId::new();
+
+        for access in [
+            AccessKind::Open(AccessMode::Any),
+            AccessKind::Close(AccessMode::Read),
+            AccessKind::Read,
+        ] {
+            let event =
+                Event::new(EventKind::Access(access)).add_path(file.clone());
+            assert!(
+                convert_event(library, &roots, event).is_none(),
+                "{access:?} must not be treated as a modification"
+            );
+        }
+
+        let event =
+            Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write)))
+                .add_path(file.clone());
+        let normalized = convert_event(library, &roots, event)
+            .expect("close after write still reports a change");
+        assert!(matches!(
+            normalized.event.kind,
+            FileSystemEventKind::Modified
+        ));
     }
 
     #[derive(Clone, Debug)]
