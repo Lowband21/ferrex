@@ -571,7 +571,7 @@ fn execute_search<C: SearchUpdateContext + 'static>(
         return DomainUpdateResult::task(DomainTask::none());
     }
     if switch_to_fullscreen {
-        context.search_state_mut().mode = SearchMode::FullScreen;
+        context.search_state_mut().set_mode(SearchMode::FullScreen);
     }
     execute_page(context, false)
 }
@@ -640,4 +640,47 @@ fn execute_page<C: SearchUpdateContext + 'static>(
             },
         ),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Context {
+        state: crate::SearchState,
+        service: Arc<crate::SearchService>,
+    }
+
+    impl SearchUpdateContext for Context {
+        type AppMessage = SearchMessage;
+
+        fn search_state(&self) -> &crate::SearchState {
+            &self.state
+        }
+        fn search_state_mut(&mut self) -> &mut crate::SearchState {
+            &mut self.state
+        }
+        fn search_service(&self) -> Arc<crate::SearchService> {
+            Arc::clone(&self.service)
+        }
+        fn search_message(message: SearchMessage) -> Self::AppMessage {
+            message
+        }
+    }
+
+    #[test]
+    fn execute_search_requests_the_full_screen_page_size() {
+        let mut context = Context {
+            state: crate::SearchState {
+                query: "x".into(),
+                ..Default::default()
+            },
+            service: Arc::new(crate::SearchService::new(None, None)),
+        };
+
+        let _ = update(&mut context, SearchMessage::ExecuteSearch);
+
+        assert_eq!(context.state.mode, SearchMode::FullScreen);
+        assert_eq!(context.state.page_size, 50);
+    }
 }
