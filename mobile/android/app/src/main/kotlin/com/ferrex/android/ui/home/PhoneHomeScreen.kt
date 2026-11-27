@@ -457,7 +457,7 @@ internal fun PhoneHomeScreen(
     LaunchedEffect(playIntent, routes.caller) { playIntent.synchronize() }
     DisposableEffect(playIntent) { onDispose { playIntent.back() } }
     var homePlayRequest by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
-    val detailHydrations = remember(routePersistenceScope, scope) { androidx.compose.runtime.mutableStateMapOf<MediaRouteArgs, DetailLoadResult>() }
+    val detailHydrations = remember(routePersistenceScope, scope) { DetailHydrations() }
     var detailHydrationRetry by remember(routePersistenceScope, selectedDetailRoute, routes.caller) { mutableStateOf(0) }
     var hydratedDetail by remember(routePersistenceScope, scope) { mutableStateOf<DetailLoadResult?>(null) }
     var collectionActionId by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
@@ -911,14 +911,14 @@ internal fun PhoneHomeScreen(
         fun current() = routes.isCurrent(hydrationVisit) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         suspend fun hydrate(target: MediaRouteArgs) {
             if (!current() || target.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } != true) return
-            if (detailHydrations.size >= 24) detailHydrations.remove(detailHydrations.keys.first())
-            detailHydrations[target] = DetailLoadResult.Missing(target, "Loading details…", "Loading media information.", target.libraryId)
+            detailHydrations.put(target, DetailLoadResult.Missing(target, "Loading details…", "Loading media information.", target.libraryId), route, hydrationParent)
             val result = collectionOccurrenceResolver?.resolve(authority, CollectionMediaId(target.mediaType.routeValue, target.mediaId))
             if (!current()) return
             val resolved = (result as? com.ferrex.android.core.api.ApiResult.Success)?.data?.withSourceSurface(target.sourceSurface)
-            detailHydrations[target] = if (resolved != null && resolved !is DetailLoadResult.Missing && resolved.route == target &&
+            detailHydrations.put(target, if (resolved != null && resolved !is DetailLoadResult.Missing && resolved.route == target &&
                 resolved.route.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true) resolved
-            else DetailLoadResult.Missing(target, "Details unavailable", "Couldn't load this media. Retry details or check the connection.", target.libraryId)
+            else DetailLoadResult.Missing(target, "Details unavailable", "Couldn't load this media. Retry details or check the connection.", target.libraryId),
+                route, hydrationParent)
         }
         if (detailResult is DetailLoadResult.Missing || detailHydrationRetry != 0) hydrate(route)
         // The immediate caller also supplies its title after Activity/process recreation.

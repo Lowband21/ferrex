@@ -178,7 +178,7 @@ internal fun TvHomeScreen(
     var collectionActionError by remember { mutableStateOf<String?>(null) }
     var collectionActionRetry by remember { mutableStateOf<(() -> Unit)?>(null) }
     var hydratedDetail by remember(collectionAuthority) { mutableStateOf<DetailLoadResult?>(null) }
-    val detailHydrations = remember(collectionAuthority) { androidx.compose.runtime.mutableStateMapOf<MediaRouteArgs, DetailLoadResult>() }
+    val detailHydrations = remember(collectionAuthority) { com.ferrex.android.ui.home.DetailHydrations() }
     val headerFocus = remember { FocusRequester() }
     val emptyLayoutState = remember { mutableStateOf(com.ferrex.android.core.browse.LayoutPreferenceState()) }
     val layoutPreferenceState by layoutPreferences?.state?.collectAsState() ?: emptyLayoutState
@@ -596,8 +596,7 @@ internal fun TvHomeScreen(
                 CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) != authority)
                 return@LaunchedEffect
             if (result is com.ferrex.android.core.api.ApiResult.Success && result.data !is DetailLoadResult.Missing) {
-                if (detailHydrations.size >= 24) detailHydrations.remove(detailHydrations.keys.first())
-                detailHydrations[captured.route] = result.data.tvWithRoute(captured.route)
+                detailHydrations.put(captured.route, result.data.tvWithRoute(captured.route))
             } else detailHydrationFailed = true
         }
     }
