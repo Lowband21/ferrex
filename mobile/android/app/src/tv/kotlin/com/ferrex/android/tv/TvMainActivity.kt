@@ -28,24 +28,29 @@ class TvMainActivity : ComponentActivity() {
             captureHomePlay = { key, card, callerCurrent, refused ->
                 val destination = com.ferrex.android.ui.home.PhonePlaybackDestination.capture(
                     connectedPlayback.companion.state.value, connectedPlayback.localPlaybackSelected)
-                val board = connectedPlayback.channelFeature.snapshot().board
                 val sdk = connectedPlayback.channelFeature.controller.admittedState()
                 val loader = sdk.binding == key.binding && sdk.recoveryRestored && sdk.pending == null && !sdk.sending &&
                     sdk.capabilities?.let { if (card.kind == com.ferrex.android.core.channels.HomeChannelKindV1.Personal)
                         it.personalSupported else it.finiteSupported } == true
-                val resume = when (board) {
-                    is com.ferrex.android.core.channels.ChannelBoardReadModel.Finite ->
-                        board.definition.id == card.channelId && board.definition.revision == card.definitionRevision &&
-                            board.localPlay.action == com.ferrex.android.core.channels.ChannelLocalPlayAction.Resume
-                    is com.ferrex.android.core.channels.ChannelBoardReadModel.Personal ->
-                        board.definition.id == card.channelId && board.definition.revision == card.definitionRevision &&
-                            board.localPlay.action == com.ferrex.android.core.channels.ChannelLocalPlayAction.Resume
-                    null -> false
-                }
-                if (!destination.local || !loader) null else com.ferrex.android.ui.home.HomeChannelLocalPlayAction(if (resume) "Resume" else "Play") {
-                    fun current() = callerCurrent() && destination.isCurrent(
-                        connectedPlayback.companion.state.value, connectedPlayback.localPlaybackSelected)
-                    current() && connectedPlayback.playHomeChannel(key, card, ::current, onAdmitted = {}, onRefused = refused)
+                if (!destination.local || !loader) null else {
+                    // Runs per Home card on each recomposition: only the card whose board is open may project it.
+                    val board = sdk.scene.takeIf {
+                        it.surface == com.ferrex.android.core.channels.ChannelSurface.TurnBoard && it.channelId == card.channelId
+                    }?.let { connectedPlayback.channelFeature.snapshot().board }
+                    val resume = when (board) {
+                        is com.ferrex.android.core.channels.ChannelBoardReadModel.Finite ->
+                            board.definition.id == card.channelId && board.definition.revision == card.definitionRevision &&
+                                board.localPlay.action == com.ferrex.android.core.channels.ChannelLocalPlayAction.Resume
+                        is com.ferrex.android.core.channels.ChannelBoardReadModel.Personal ->
+                            board.definition.id == card.channelId && board.definition.revision == card.definitionRevision &&
+                                board.localPlay.action == com.ferrex.android.core.channels.ChannelLocalPlayAction.Resume
+                        null -> false
+                    }
+                    com.ferrex.android.ui.home.HomeChannelLocalPlayAction(if (resume) "Resume" else "Play") {
+                        fun current() = callerCurrent() && destination.isCurrent(
+                            connectedPlayback.companion.state.value, connectedPlayback.localPlaybackSelected)
+                        current() && connectedPlayback.playHomeChannel(key, card, ::current, onAdmitted = {}, onRefused = refused)
+                    }
                 }
             })
         val playbackSession = ViewModelProvider(this, viewModelFactory {
