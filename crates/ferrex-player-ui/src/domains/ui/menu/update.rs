@@ -240,8 +240,9 @@ pub fn poster_menu_update(
                 .or_insert_with(|| PosterMenuState::new(now));
             entry.mark_begin(now);
 
-            // Always set poster_menu_open to the provided target
-            ui_state.poster_menu_open = Some(instance_key);
+            // A press on an open poster flips it back, which releases the menu.
+            let opening = entry.target_face == PosterFace::Back;
+            ui_state.poster_menu_open = opening.then_some(instance_key);
             ui_state.tenfoot_home.clear_poster_menu_state();
         }
         PosterMenuMessage::End(instance_key) => {
@@ -336,5 +337,40 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn right_press_on_open_poster_releases_the_menu_latch() {
+        let mut state = State::default();
+        let key = PosterInstanceKey::standalone(Uuid::from_u128(1));
+        drop(poster_menu_update(
+            &mut state,
+            PosterMenuMessage::Start(key.clone()),
+        ));
+        drop(poster_menu_update(
+            &mut state,
+            PosterMenuMessage::End(key.clone()),
+        ));
+        assert_eq!(state.domains.ui.state.poster_menu_open, Some(key.clone()));
+        let menu = state.domains.ui.state.poster_menu_states.get_mut(&key);
+        let menu = menu.expect("an opening press tracks the flip");
+        let mut now = Instant::now();
+        for _ in 0..600 {
+            if menu.is_settled() {
+                break;
+            }
+            now += std::time::Duration::from_millis(16);
+            menu.step(now);
+        }
+        assert!(menu.is_settled());
+        assert_eq!(menu.face_from_angle(), PosterFace::Back);
+        // Home channel rows stay suspended while the latch is held.
+        drop(poster_menu_update(
+            &mut state,
+            PosterMenuMessage::Start(key.clone()),
+        ));
+        assert!(state.domains.ui.state.poster_menu_open.is_none());
+        let menu = &state.domains.ui.state.poster_menu_states[&key];
+        assert_eq!(menu.target_face, PosterFace::Front);
     }
 }
