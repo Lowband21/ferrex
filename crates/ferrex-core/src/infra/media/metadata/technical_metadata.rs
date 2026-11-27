@@ -100,6 +100,8 @@ impl TechnicalMetadataExtractor {
             // Find video and audio streams - prioritize main streams over thumbnails
             let mut best_video_stream = None;
             let mut best_video_width = 0;
+            let mut fallback_video_stream = None;
+            let mut fallback_video_width = 0;
             let mut best_audio_stream = None;
 
             for (i, stream) in input.streams().enumerate() {
@@ -123,18 +125,24 @@ impl TechnicalMetadataExtractor {
                                 i, width, height, codec_name
                             );
 
-                            // Skip thumbnail streams (MJPEG, small dimensions, attached pictures)
-                            let is_thumbnail = codec_name == "mjpeg"
-                            || width < 400
-                            || height < 400
-                            || stream
-                                .disposition()
-                                .contains(ffmpeg::format::stream::Disposition::ATTACHED_PIC);
+                            // MJPEG and attached pictures are cover art, never the video
+                            let is_attached_pic = codec_name == "mjpeg"
+                                || stream.disposition().contains(
+                                    ffmpeg::format::stream::Disposition::ATTACHED_PIC,
+                                );
+                            // Small streams are usually thumbnails, but an SD encode
+                            // (e.g. 640x352) has nothing larger, so keep one as fallback
+                            let is_small = width < 400 || height < 400;
 
-                            // Use this stream if it's not a thumbnail and has better resolution
-                            if !is_thumbnail && width > best_video_width {
+                            if is_attached_pic {
+                                continue;
+                            }
+                            if !is_small && width > best_video_width {
                                 best_video_width = width;
                                 best_video_stream = Some((stream, video));
+                            } else if is_small && width > fallback_video_width {
+                                fallback_video_width = width;
+                                fallback_video_stream = Some((stream, video));
                             }
                         }
                     }
@@ -155,7 +163,9 @@ impl TechnicalMetadataExtractor {
             }
 
             // Extract metadata from the best video stream
-            if let Some((stream, video)) = best_video_stream {
+            if let Some((stream, video)) =
+                best_video_stream.or(fallback_video_stream)
+            {
                 technical.width = Some(video.width());
                 technical.height = Some(video.height());
 
