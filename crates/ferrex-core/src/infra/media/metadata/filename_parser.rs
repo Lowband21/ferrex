@@ -258,8 +258,10 @@ impl FilenameParser {
 
         // Remove everything after the first occurrence of common quality/format indicators
         // This handles cases like "Movie Title (2014) (1080p..." by cutting at the second parenthesis
+        // Each indicator must stand between delimiters, so short ones like
+        // "TS" or "DV" do not cut titles such as "Boogie Nights" mid-word.
         let quality_cutoff_regex = Regex::new(
-            r"(?i)\s*[\(\[]?\s*(BluRay|Bluray|BDRip|BRRip|WEBRip|WEB-DL|WEBDL-1080p|WebDl|SDTV|HDTV|DVDRip|CAM|TS|HC|HDCAM|HDRip|dvd|dvdrip|xvid|divx|x264|x265|h264|h265|hevc|10bit|10\s*bit|HDR|HDR10|DV|AC3|AAC|DTS|FLAC|Remux|REMUX|1080p|720p|480p|2160p|4K|UHD|[\(\[]?\d{3,4}p).*$"
+            r"(?i)[\s._\-\(\[]+(?:BluRay|Bluray|BDRip|BRRip|WEBRip|WEB-DL|WEBDL-1080p|WebDl|SDTV|HDTV|DVDRip|CAM|TS|HC|HDCAM|HDRip|dvd|dvdrip|xvid|divx|x264|x265|h264|h265|hevc|10bit|10\s*bit|HDR|HDR10|DV|AC3|AAC|DTS|FLAC|Remux|REMUX|1080p|720p|480p|2160p|4K|UHD|\d{3,4}p)(?:[\s._\-\)\]]|$).*$"
         ).unwrap();
         cleaned = quality_cutoff_regex.replace(&cleaned, "").to_string();
 
@@ -497,6 +499,33 @@ mod tests {
             assert_eq!(info.resolution, Some("1080p".to_string()));
         } else {
             panic!("Expected Movie variant");
+        }
+    }
+
+    #[test]
+    fn parse_as_movie_keeps_titles_containing_quality_substrings() {
+        let parser = FilenameParser::new();
+
+        let cases = [
+            (
+                "Boogie.Nights.1997.1080p.BluRay.x264-GRP.mkv",
+                "Boogie Nights",
+            ),
+            ("Cats.2019.1080p.WEB-DL.mkv", "Cats"),
+            (
+                "The.Adventures.of.Tintin.2011.1080p.BluRay.x264-GRP.mkv",
+                "The Adventures of Tintin",
+            ),
+            ("Lights Out (2016).mkv", "Lights Out"),
+            ("Movie_Title_2014_1080p_BluRay.mkv", "Movie Title"),
+        ];
+        for (filename, expected) in cases {
+            match parser.parse_as_movie(filename, Path::new("")) {
+                Some(ParsedMediaInfo::Movie(info)) => {
+                    assert_eq!(info.title, expected, "{filename}")
+                }
+                other => panic!("Expected Movie variant, got {other:?}"),
+            }
         }
     }
 }
