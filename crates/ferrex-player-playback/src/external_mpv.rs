@@ -565,9 +565,10 @@ See mpv log for details: {}",
         *self.last_window_size.lock().unwrap()
     }
 
-    /// Kill the MPV process
+    /// Kill the MPV process and reap it so it does not linger as a zombie
     pub fn kill(&mut self) {
         let _ = self.process.kill();
+        let _ = self.process.wait();
     }
 }
 
