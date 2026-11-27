@@ -2439,8 +2439,12 @@ where
                 );
             };
 
+            // Only a natural end advances; closing mpv mid-episode stops.
+            let reached_eof = final_snapshot.as_ref().is_none_or(|snapshot| {
+                snapshot.end_reason == Some(EndReason::Eof)
+            });
             let next_episode = match media_id {
-                MediaID::Episode(current) => {
+                MediaID::Episode(current) if reached_eof => {
                     context.episodes.next_episode(current)
                 }
                 _ => None,
@@ -2567,7 +2571,7 @@ where
                     position,
                     duration,
                     fullscreen,
-                    EndReason::Eof,
+                    external_end_reason(position, duration),
                 );
                 state.last_valid_position = position;
                 state.last_valid_duration = duration;
@@ -3436,6 +3440,24 @@ where
             state.clear_external_playback();
             DomainUpdateResult::task(load_video::<P>(state, context.ui))
         }
+    }
+}
+
+/// How far before the known duration an external mpv exit still counts as
+/// end of file. The last observed `time-pos` trails the true end slightly.
+const EXTERNAL_EOF_TOLERANCE_SECS: f64 = 5.0;
+
+/// Classify an external mpv process exit. mpv runs with `--keep-open=no`, so
+/// a user quit and a natural end both end the process; only an exit near the
+/// known duration is end of file. An unknown duration keeps the EOF fallback.
+fn external_end_reason(position: f64, duration: f64) -> EndReason {
+    if duration.is_finite()
+        && duration > 0.0
+        && position + EXTERNAL_EOF_TOLERANCE_SECS < duration
+    {
+        EndReason::Closed
+    } else {
+        EndReason::Eof
     }
 }
 
@@ -4889,6 +4911,76 @@ mod tests {
         )));
         assert!(!records.contains(&RecordedMessage::Back));
         assert!(playback.external_mpv_snapshot.is_none());
+    }
+
+    #[test]
+    fn external_closed_mid_episode_stops_instead_of_advancing() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        RECORDS.lock().unwrap().clear();
+        let current = EpisodeID::new();
+        let episodes = TestEpisodes {
+            next: EpisodeID::new(),
+            previous: EpisodeID::new(),
+        };
+        let mut snapshot = PlaybackSnapshot::new(
+            crate::contract::SessionGeneration::new(13),
+            crate::contract::PlaybackTarget::EXTERNAL_MPV,
+            crate::contract::PlaybackCapabilities::default(),
+        );
+        snapshot.state = PlaybackState::Ended;
+        snapshot.end_reason = Some(EndReason::Closed);
+        snapshot.position = Duration::from_millis(42_500);
+        snapshot.duration = Some(Duration::from_secs(100));
+
+        let mut playback = PlayerDomainState {
+            current_media_id: Some(MediaID::Episode(current)),
+            external_mpv_snapshot: Some(snapshot),
+            ..PlayerDomainState::default()
+        };
+        let mut watch_progress = NoopWatchProgress;
+        let mut ui = TestUi {
+            player: true,
+            ..TestUi::default()
+        };
+        let api_service: Arc<dyn ApiService> =
+            Arc::new(TestApiService::new("https://ferrex.example"));
+        let mut context = PlaybackUpdateContext {
+            playback: &mut playback,
+            watch_progress: &mut watch_progress,
+            ui: &mut ui,
+            episodes: &episodes,
+            api_service,
+            server_url: "https://ferrex.example",
+            window_size: iced::Size::new(1280.0, 720.0),
+            window_position: None,
+        };
+
+        drop(update_player::<RecordingPort>(
+            &mut context,
+            PlayerMessage::ExternalPlaybackEnded,
+        ));
+        let records = std::mem::take(&mut *RECORDS.lock().unwrap());
+
+        assert!(records.contains(&RecordedMessage::Progress(
+            MediaID::Episode(current),
+            42.5,
+            100.0,
+        )));
+        assert!(records.contains(&RecordedMessage::Back));
+        assert!(
+            !records
+                .iter()
+                .any(|record| matches!(record, RecordedMessage::Play(..)))
+        );
+        assert!(playback.external_mpv_snapshot.is_none());
+    }
+
+    #[test]
+    fn external_exit_is_eof_only_near_known_duration() {
+        assert_eq!(external_end_reason(600.0, 2700.0), EndReason::Closed);
+        assert_eq!(external_end_reason(2699.5, 2700.0), EndReason::Eof);
+        assert_eq!(external_end_reason(2700.0, 2700.0), EndReason::Eof);
+        assert_eq!(external_end_reason(10.0, 0.0), EndReason::Eof);
     }
 
     #[test]
