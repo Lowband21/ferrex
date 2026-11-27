@@ -85,33 +85,42 @@ impl ImageFileStore {
                 tmp
             ))
         })?;
-        file.write_all(bytes).await.map_err(|err| {
-            MediaError::Internal(format!(
-                "failed to write temp image blob {:?}: {err}",
-                tmp
-            ))
-        })?;
-        file.flush().await.map_err(|err| {
-            MediaError::Internal(format!(
-                "failed to flush temp image blob {:?}: {err}",
-                tmp
-            ))
-        })?;
-        drop(file);
 
-        // If another writer won the race, discard our temp.
-        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+        let result: Result<()> = async {
+            file.write_all(bytes).await.map_err(|err| {
+                MediaError::Internal(format!(
+                    "failed to write temp image blob {:?}: {err}",
+                    tmp
+                ))
+            })?;
+            file.flush().await.map_err(|err| {
+                MediaError::Internal(format!(
+                    "failed to flush temp image blob {:?}: {err}",
+                    tmp
+                ))
+            })?;
+            drop(file);
+
+            // If another writer won the race, discard our temp.
+            if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return Ok(());
+            }
+
+            tokio::fs::rename(&tmp, &path).await.map_err(|err| {
+                MediaError::Internal(format!(
+                    "failed to move image blob {:?} -> {:?}: {err}",
+                    tmp, path
+                ))
+            })
+        }
+        .await;
+
+        // Do not leave a partial temp blob behind when a step failed.
+        if result.is_err() {
             let _ = tokio::fs::remove_file(&tmp).await;
-            return Ok(());
         }
 
-        tokio::fs::rename(&tmp, &path).await.map_err(|err| {
-            MediaError::Internal(format!(
-                "failed to move image blob {:?} -> {:?}: {err}",
-                tmp, path
-            ))
-        })?;
-
-        Ok(())
+        result
     }
 }
