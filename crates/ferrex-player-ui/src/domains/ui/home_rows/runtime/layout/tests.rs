@@ -989,6 +989,41 @@ async fn desktop_server_rows_retain_carousels_and_skip_home_read_after_details_b
     assert!(begin(&mut state).is_some());
 }
 
+#[tokio::test]
+async fn desktop_home_cards_stay_measurable_while_home_revalidates() {
+    use crate::domains::ui::windows::WindowKind;
+    let mut state = fixture().await;
+    state
+        .windows
+        .set(WindowKind::Main, iced::window::Id::unique());
+    state.interface_mode = crate::state::InterfaceMode::Desktop;
+    assert!(
+        begin(&mut state).is_none(),
+        "mode change reuses accepted rows"
+    );
+    let key = {
+        let snapshot = snapshot(&state).expect("accepted Home");
+        let row = &snapshot.wire().rows[0];
+        snapshot.occurrences(row).next().expect("an occurrence").0
+    };
+    let report = |state: &State| DesktopVisibility {
+        context: desktop_visibility_context(state)
+            .expect("drawn desktop Home is measurable"),
+        visible: vec![key.clone()],
+    };
+    let before = report(&state);
+    install_desktop_visibility(&mut state, before);
+    assert_eq!(desktop_visible(&state), std::slice::from_ref(&key));
+
+    invalidate(&mut state);
+    assert!(begin(&mut state).is_some(), "the invalidation reads again");
+    assert!(snapshot(&state).is_some(), "the retained rows stay drawn");
+    // Their cards stay measurable during the read, so they are not blanked.
+    let during = report(&state);
+    install_desktop_visibility(&mut state, during);
+    assert_eq!(desktop_visible(&state), std::slice::from_ref(&key));
+}
+
 /// Six visible rows of forty supplied occurrences. Row 0 is Continue Watching
 /// with admitted exact Play targets so the wide/primary/secondary/menu paths
 /// run; the remaining rows are ordinary collection rails.

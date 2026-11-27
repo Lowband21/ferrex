@@ -132,11 +132,10 @@ pub(crate) fn desktop_visibility_context(
 ) -> Option<DesktopVisibilityContext> {
     use crate::domains::ui::windows::WindowKind;
     let layout = &state.domains.ui.state.home_rows.layout;
-    if state.interface_mode.is_tenfoot()
-        || layout.pending.is_some()
-        || layout.refresh_required
-        || !current_scene(state)
-    {
+    // A refresh keeps the retained cards drawn: the key below carries the
+    // snapshot and generation, so reports from before an invalidation are
+    // still refused.
+    if state.interface_mode.is_tenfoot() || !current_scene(state) {
         return None;
     }
     Some(DesktopVisibilityContext {
