@@ -260,17 +260,16 @@ pub fn write_env_atomically(path: &Path, contents: &str) -> Result<()> {
         })
         .unwrap_or_else(|| Path::new("."));
 
+    // The temp file is created in the target directory, so it must exist first.
+    fs::create_dir_all(dir).with_context(|| {
+        format!("failed to create parent directory {}", dir.display())
+    })?;
+
     let mut builder = Builder::new();
     builder.prefix(".env.tmp");
     let mut tmp = builder
         .tempfile_in(dir)
         .context("failed to create temp file for env write")?;
-
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| {
-            format!("failed to create parent directory {}", parent.display())
-        })?;
-    }
 
     tmp.as_file_mut()
         .write_all(contents.as_bytes())
@@ -304,4 +303,17 @@ pub fn read_env_map(path: &Path) -> Result<HashMap<String, String>> {
         map.insert(k, v);
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_env_atomically_creates_missing_parent_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("deploy/prod/.env");
+        write_env_atomically(&path, "A=1\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "A=1\n");
+    }
 }
