@@ -354,13 +354,21 @@ impl FilenameParser {
             "HDRip",
         ];
 
-        for source in sources {
-            if filename.contains(source) {
-                return Some(source.to_string());
-            }
-        }
-
-        None
+        // Only a whole token counts, so a title word such as `CAMERA` is not a
+        // camera rip and `HDCAM` is not reported as the shorter `CAM`.
+        let delimiter =
+            |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric());
+        sources
+            .into_iter()
+            .find(|source| {
+                filename.match_indices(source).any(|(at, _)| {
+                    delimiter(filename[..at].chars().next_back())
+                        && delimiter(
+                            filename[at + source.len()..].chars().next(),
+                        )
+                })
+            })
+            .map(str::to_string)
     }
 
     /// Extract release group (usually at the end after a dash)
@@ -434,6 +442,24 @@ mod tests {
         assert_eq!(parser.extract_year("Movie 2023"), Some(2023));
         assert_eq!(parser.extract_year("Movie.mkv"), None);
         assert_eq!(parser.extract_year("12345.mkv"), None); // Not a valid year
+    }
+
+    #[test]
+    fn extract_source_matches_whole_tokens_only() {
+        let parser = FilenameParser::new();
+        let source = |name| parser.extract_source(name);
+
+        assert_eq!(source("Movie.2019.HDCAM.x264.mkv"), Some("HDCAM".into()));
+        assert_eq!(
+            source("Hidden.CAMERA.2019.BluRay.mkv"),
+            Some("BluRay".into())
+        );
+        assert_eq!(
+            source("STATS.2020.1080p.WEB-DL.mkv"),
+            Some("WEB-DL".into())
+        );
+        assert_eq!(source("Movie.2019.TS.mkv"), Some("TS".into()));
+        assert_eq!(source("THE.CAMERAMAN.1928.mkv"), None);
     }
 
     #[test]
