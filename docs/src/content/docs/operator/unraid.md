@@ -53,8 +53,10 @@ docker compose -f docker-compose.yml -f docker-compose.perf.yml up -d
 Notes:
 - `docker-compose.perf.yml` sets very large Postgres memory defaults (e.g.
   `shared_buffers=16GB`) and `/dev/shm` size. Adjust to your machine.
-- Huge pages are host-managed. Ferrex’s Postgres config uses `huge_pages=try`
-  so it will fall back safely when not configured.
+- Huge pages are host-managed. The perf overlay sets `huge_pages=on`, so
+  Postgres will not start unless the host has huge pages reserved. Set
+  `FERREX_POSTGRES_HUGE_PAGES=try` in `.env` to fall back to normal pages (the
+  base `docker-compose.yml` already uses `try`).
 
 ## Alternative: single-container template
 
