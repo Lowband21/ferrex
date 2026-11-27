@@ -1,6 +1,7 @@
 use chrono::NaiveDate;
 use regex::Regex;
 use std::path::Path;
+use std::sync::LazyLock;
 use tracing::debug;
 
 /// TV show parsing utilities for Jellyfin-compatible patterns
@@ -20,118 +21,159 @@ pub struct EpisodeInfo {
     pub is_special: bool,              // Season 0 episodes
 }
 
+type NamedPattern = (&'static str, Regex);
+
+static EPISODE_PATTERNS: LazyLock<Vec<NamedPattern>> = LazyLock::new(|| {
+    vec![
+        // Multi-episode patterns (must check before single episode)
+        (
+            "multi_episode_dash",
+            Regex::new(r"[Ss](\d{1,3})[Ee](\d{1,3})(?:-[Ee]?(\d{1,3}))").unwrap(),
+        ),
+        (
+            "multi_episode_concat",
+            Regex::new(r"[Ss](\d{1,3})[Ee](\d{1,3})[Ee](\d{1,3})").unwrap(),
+        ),
+        (
+            "multi_episode_x",
+            Regex::new(r"(\d{1,2})[xX](\d{1,3})(?:-[xX]?(\d{1,3}))").unwrap(),
+        ),
+        // Standard patterns with boundary checks
+        (
+            "s00e00",
+            Regex::new(r"(?i)(?:^|[^a-z])s(\d{1,3})e(\d{1,3})(?:[^0-9]|$)").unwrap(),
+        ),
+        (
+            "s00e00_dots",
+            Regex::new(r"(?i)s(\d{1,3})\.e(\d{1,3})").unwrap(),
+        ),
+        (
+            "season_episode",
+            Regex::new(r"(?i)season\s*(\d{1,3})\s*episode\s*(\d{1,3})").unwrap(),
+        ),
+        (
+            "s00_e00",
+            Regex::new(r"(?i)s(\d{1,3})\s+e(\d{1,3})").unwrap(),
+        ),
+        (
+            "0x00",
+            Regex::new(r"(?:^|[^0-9])(\d{1,2})x(\d{1,3})(?:[^0-9]|$)").unwrap(),
+        ),
+        // Episode patterns with word boundaries
+        (
+            "ep000",
+            Regex::new(r"(?i)(?:^|[^a-z])(?:ep|episode)(?:\s|\.)*(\d{1,3})(?:[^0-9]|$)")
+                .unwrap(),
+        ),
+        (
+            "e00",
+            Regex::new(r"(?i)(?:^|[^a-z])e(\d{1,3})(?:[^0-9]|$)").unwrap(),
+        ),
+        // Season folder with episode number only
+        (
+            "folder_episode",
+            Regex::new(r"(?:^|[^0-9])(\d{1,3})(?:\s*-|\.|\s|_|$)").unwrap(),
+        ),
+        // Part/Chapter patterns
+        (
+            "part",
+            Regex::new(r"(?i)(?:^|[^a-z])(?:part|pt)\.?\s*(\d{1,3})")
+                .unwrap(),
+        ),
+        (
+            "chapter",
+            Regex::new(r"(?i)(?:^|[^a-z])(?:chapter|ch)\.?\s*(\d{1,3})")
+                .unwrap(),
+        ),
+        // Absolute episode number (common in anime)
+        (
+            "absolute_3digit",
+            Regex::new(r"(?:^|[^0-9])(\d{3})(?:[^0-9]|$)").unwrap(),
+        ),
+        (
+            "absolute_2digit",
+            Regex::new(r"(?:^|[^0-9])(\d{2})(?:[^0-9]|$)").unwrap(),
+        ),
+    ]
+});
+
+static DATE_PATTERNS: LazyLock<Vec<NamedPattern>> = LazyLock::new(|| {
+    vec![
+        // YYYY-MM-DD or YYYY.MM.DD
+        (
+            "date_ymd",
+            Regex::new(r"(\d{4})[\-\.](\d{1,2})[\-\.](\d{1,2})").unwrap(),
+        ),
+        // DD-MM-YYYY or DD.MM.YYYY
+        (
+            "date_dmy",
+            Regex::new(r"(\d{1,2})[\-\.](\d{1,2})[\-\.](\d{4})").unwrap(),
+        ),
+        // YYYYMMDD
+        (
+            "date_compact",
+            Regex::new(r"(\d{4})(\d{2})(\d{2})").unwrap(),
+        ),
+    ]
+});
+
+static SEASON_FOLDER_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    vec![
+        // Season 01, Season 1
+        Regex::new(r"(?i)^season\s*(\d+)$").unwrap(),
+        // S01, S1, S02, etc.
+        Regex::new(r"(?i)^s(\d{1,2})$").unwrap(),
+        // Season01, Season1
+        Regex::new(r"(?i)^season(\d+)$").unwrap(),
+        // Specials
+        Regex::new(r"(?i)^specials?$").unwrap(),
+        // Series 1 (British convention)
+        Regex::new(r"(?i)^series\s*(\d+)$").unwrap(),
+    ]
+});
+
+/// Episode-number patterns tried when the parent folder names the season
+static FOLDER_EPISODE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    vec![
+        // Episode patterns with various formats
+        Regex::new(r"(?i)(?:e|ep|episode)(?:\s|\.)*(\d{1,3})").unwrap(),
+        Regex::new(r"^\s*(\d{1,3})\s*[-_.]").unwrap(),
+        Regex::new(r"^(\d{1,3})\s").unwrap(), // "01 Title"
+        Regex::new(r"^(\d{1,3})$").unwrap(),  // Just "01" or "05"
+        // Extract from common naming patterns
+        Regex::new(r"^(?:[^0-9]*?)(\d{1,3})(?:[^0-9]|$)").unwrap(),
+    ]
+});
+
+/// Patterns that strip the episode marker to leave the episode title
+static EPISODE_TITLE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    vec![
+        // S01E01 - Title
+        Regex::new(r"^.*?[Ss]\d+[Ee]\d+(?:[Ee]\d+)?\s*-\s*(.+)$").unwrap(),
+        // 1x01 - Title
+        Regex::new(r"^.*?\d+[xX]\d+\s*-\s*(.+)$").unwrap(),
+        // 01 - Title
+        Regex::new(r"^\d+\s*-\s*(.+)$").unwrap(),
+        // S01E01.Title format (dot separator)
+        Regex::new(r"^.*?[Ss]\d+[Ee]\d+\.(.+)$").unwrap(),
+    ]
+});
+
 impl TvParser {
     /// Episode naming patterns in order of preference
     /// Based on Jellyfin's episode parsing logic with enhanced robustness
-    pub fn episode_patterns() -> Vec<(&'static str, Regex)> {
-        vec![
-            // Multi-episode patterns (must check before single episode)
-            (
-                "multi_episode_dash",
-                Regex::new(r"[Ss](\d{1,3})[Ee](\d{1,3})(?:-[Ee]?(\d{1,3}))").unwrap(),
-            ),
-            (
-                "multi_episode_concat",
-                Regex::new(r"[Ss](\d{1,3})[Ee](\d{1,3})[Ee](\d{1,3})").unwrap(),
-            ),
-            (
-                "multi_episode_x",
-                Regex::new(r"(\d{1,2})[xX](\d{1,3})(?:-[xX]?(\d{1,3}))").unwrap(),
-            ),
-            // Standard patterns with boundary checks
-            (
-                "s00e00",
-                Regex::new(r"(?i)(?:^|[^a-z])s(\d{1,3})e(\d{1,3})(?:[^0-9]|$)").unwrap(),
-            ),
-            (
-                "s00e00_dots",
-                Regex::new(r"(?i)s(\d{1,3})\.e(\d{1,3})").unwrap(),
-            ),
-            (
-                "season_episode",
-                Regex::new(r"(?i)season\s*(\d{1,3})\s*episode\s*(\d{1,3})").unwrap(),
-            ),
-            (
-                "s00_e00",
-                Regex::new(r"(?i)s(\d{1,3})\s+e(\d{1,3})").unwrap(),
-            ),
-            (
-                "0x00",
-                Regex::new(r"(?:^|[^0-9])(\d{1,2})x(\d{1,3})(?:[^0-9]|$)").unwrap(),
-            ),
-            // Episode patterns with word boundaries
-            (
-                "ep000",
-                Regex::new(r"(?i)(?:^|[^a-z])(?:ep|episode)(?:\s|\.)*(\d{1,3})(?:[^0-9]|$)")
-                    .unwrap(),
-            ),
-            (
-                "e00",
-                Regex::new(r"(?i)(?:^|[^a-z])e(\d{1,3})(?:[^0-9]|$)").unwrap(),
-            ),
-            // Season folder with episode number only
-            (
-                "folder_episode",
-                Regex::new(r"(?:^|[^0-9])(\d{1,3})(?:\s*-|\.|\s|_|$)").unwrap(),
-            ),
-            // Part/Chapter patterns
-            (
-                "part",
-                Regex::new(r"(?i)(?:^|[^a-z])(?:part|pt)\.?\s*(\d{1,3})")
-                    .unwrap(),
-            ),
-            (
-                "chapter",
-                Regex::new(r"(?i)(?:^|[^a-z])(?:chapter|ch)\.?\s*(\d{1,3})")
-                    .unwrap(),
-            ),
-            // Absolute episode number (common in anime)
-            (
-                "absolute_3digit",
-                Regex::new(r"(?:^|[^0-9])(\d{3})(?:[^0-9]|$)").unwrap(),
-            ),
-            (
-                "absolute_2digit",
-                Regex::new(r"(?:^|[^0-9])(\d{2})(?:[^0-9]|$)").unwrap(),
-            ),
-        ]
+    pub fn episode_patterns() -> &'static [NamedPattern] {
+        &EPISODE_PATTERNS
     }
 
     /// Date-based episode patterns
-    pub fn date_patterns() -> Vec<(&'static str, Regex)> {
-        vec![
-            // YYYY-MM-DD or YYYY.MM.DD
-            (
-                "date_ymd",
-                Regex::new(r"(\d{4})[\-\.](\d{1,2})[\-\.](\d{1,2})").unwrap(),
-            ),
-            // DD-MM-YYYY or DD.MM.YYYY
-            (
-                "date_dmy",
-                Regex::new(r"(\d{1,2})[\-\.](\d{1,2})[\-\.](\d{4})").unwrap(),
-            ),
-            // YYYYMMDD
-            (
-                "date_compact",
-                Regex::new(r"(\d{4})(\d{2})(\d{2})").unwrap(),
-            ),
-        ]
+    pub fn date_patterns() -> &'static [NamedPattern] {
+        &DATE_PATTERNS
     }
 
     /// Season folder patterns
-    pub fn season_folder_patterns() -> Vec<Regex> {
-        vec![
-            // Season 01, Season 1
-            Regex::new(r"(?i)^season\s*(\d+)$").unwrap(),
-            // S01, S1, S02, etc.
-            Regex::new(r"(?i)^s(\d{1,2})$").unwrap(),
-            // Season01, Season1
-            Regex::new(r"(?i)^season(\d+)$").unwrap(),
-            // Specials
-            Regex::new(r"(?i)^specials?$").unwrap(),
-            // Series 1 (British convention)
-            Regex::new(r"(?i)^series\s*(\d+)$").unwrap(),
-        ]
+    pub fn season_folder_patterns() -> &'static [Regex] {
+        &SEASON_FOLDER_PATTERNS
     }
 
     /// Extract detailed episode information from a file path
@@ -141,7 +183,7 @@ impl TvParser {
         // First, try date-based patterns (common for daily shows)
         for (pattern_name, pattern) in Self::date_patterns() {
             if let Some(captures) = pattern.captures(filename) {
-                let (year, month, day) = match pattern_name {
+                let (year, month, day) = match *pattern_name {
                     "date_ymd" | "date_compact" => (
                         captures[1].parse::<u16>().ok()?,
                         captures[2].parse::<u16>().ok()?,
@@ -184,7 +226,7 @@ impl TvParser {
         // Try standard episode patterns
         for (pattern_name, pattern) in Self::episode_patterns() {
             if let Some(captures) = pattern.captures(filename) {
-                match pattern_name {
+                match *pattern_name {
                     "multi_episode_dash" | "multi_episode_x" => {
                         if captures.len() >= 4 {
                             let season: u16 = captures[1].parse().ok()?;
@@ -406,17 +448,7 @@ impl TvParser {
             && let Some(season) = Self::parse_season_from_parent(parent)
         {
             // Look for just episode number in filename
-            let ep_patterns = vec![
-                // Episode patterns with various formats
-                Regex::new(r"(?i)(?:e|ep|episode)(?:\s|\.)*(\d{1,3})").unwrap(),
-                Regex::new(r"^\s*(\d{1,3})\s*[-_.]").unwrap(),
-                Regex::new(r"^(\d{1,3})\s").unwrap(), // "01 Title"
-                Regex::new(r"^(\d{1,3})$").unwrap(),  // Just "01" or "05"
-                // Extract from common naming patterns
-                Regex::new(r"^(?:[^0-9]*?)(\d{1,3})(?:[^0-9]|$)").unwrap(),
-            ];
-
-            for pattern in ep_patterns {
+            for pattern in FOLDER_EPISODE_PATTERNS.iter() {
                 if let Some(captures) = pattern.captures(filename)
                     && let Ok(episode) = captures[1].parse::<u16>()
                 {
@@ -578,18 +610,7 @@ impl TvParser {
         let filename = path.file_stem()?.to_str()?;
 
         // Remove common patterns to get to the title
-        let title_patterns = vec![
-            // S01E01 - Title
-            Regex::new(r"^.*?[Ss]\d+[Ee]\d+(?:[Ee]\d+)?\s*-\s*(.+)$").unwrap(),
-            // 1x01 - Title
-            Regex::new(r"^.*?\d+[xX]\d+\s*-\s*(.+)$").unwrap(),
-            // 01 - Title
-            Regex::new(r"^\d+\s*-\s*(.+)$").unwrap(),
-            // S01E01.Title format (dot separator)
-            Regex::new(r"^.*?[Ss]\d+[Ee]\d+\.(.+)$").unwrap(),
-        ];
-
-        for pattern in title_patterns {
+        for pattern in EPISODE_TITLE_PATTERNS.iter() {
             if let Some(captures) = pattern.captures(filename)
                 && let Some(title) = captures.get(1)
             {

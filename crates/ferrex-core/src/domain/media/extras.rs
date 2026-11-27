@@ -1,15 +1,17 @@
 use crate::types::files::ExtraType;
 use regex::Regex;
 use std::path::Path;
+use std::sync::LazyLock;
 use tracing::debug;
 
 /// Extras parsing utilities for detecting and categorizing movie/TV show extras
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ExtrasParser;
 
-impl ExtrasParser {
-    /// Known extras folder patterns
-    pub fn extras_folder_patterns() -> Vec<(&'static str, Regex, ExtraType)> {
+type ExtraPattern = (&'static str, Regex, ExtraType);
+
+static EXTRAS_FOLDER_PATTERNS: LazyLock<Vec<ExtraPattern>> =
+    LazyLock::new(|| {
         vec![
             // Common folder names
             (
@@ -99,10 +101,10 @@ impl ExtrasParser {
                 ExtraType::Other,
             ),
         ]
-    }
+    });
 
-    /// Filename patterns for extras (when not in dedicated folders)
-    pub fn extras_filename_patterns() -> Vec<(&'static str, Regex, ExtraType)> {
+static EXTRAS_FILENAME_PATTERNS: LazyLock<Vec<ExtraPattern>> =
+    LazyLock::new(|| {
         vec![
             // Filename contains extra type
             (
@@ -163,6 +165,17 @@ impl ExtrasParser {
                 ExtraType::Other,
             ),
         ]
+    });
+
+impl ExtrasParser {
+    /// Known extras folder patterns
+    pub fn extras_folder_patterns() -> &'static [ExtraPattern] {
+        &EXTRAS_FOLDER_PATTERNS
+    }
+
+    /// Filename patterns for extras (when not in dedicated folders)
+    pub fn extras_filename_patterns() -> &'static [ExtraPattern] {
+        &EXTRAS_FILENAME_PATTERNS
     }
 
     /// Determine if a path is within an extras folder structure
@@ -183,7 +196,7 @@ impl ExtrasParser {
                             "Detected extras folder '{}' as {:?}",
                             folder_str, extra_type
                         );
-                        return Some(extra_type);
+                        return Some(extra_type.clone());
                     }
                 }
             }
@@ -204,7 +217,7 @@ impl ExtrasParser {
                     "Detected extra type {:?} from filename: {}",
                     extra_type, filename
                 );
-                return Some(extra_type);
+                return Some(extra_type.clone());
             }
         }
 
