@@ -144,6 +144,9 @@ type ContentAccessReceipt = crate::content_access::ContentAccessReceipt;
 #[derive(Clone)]
 pub struct ApiClient {
     pub(crate) client: Client,
+    /// Shared by every captured personal lineage, so reads reuse one pool.
+    /// The lineage's generation/owner fence, not this client, gates sends.
+    personal_http: Client,
     base_url: String,
     api_version: String,
     token_store: Arc<RwLock<Option<AuthToken>>>,
@@ -249,6 +252,13 @@ impl ApiClient {
             .danger_accept_invalid_certs(cfg!(debug_assertions)) // Accept self-signed certs in dev
             .build()
             .expect("Failed to create HTTP client");
+        let personal_http = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .danger_accept_invalid_certs(cfg!(debug_assertions))
+            .build()
+            .expect("Failed to create personal HTTP client");
 
         info!(
             "[ApiClient] Creating new API client with base URL: {}",
@@ -257,6 +267,7 @@ impl ApiClient {
 
         Self {
             client,
+            personal_http,
             base_url,
             api_version: "v1".to_string(),
             token_store: Arc::new(RwLock::new(None)),
@@ -399,22 +410,10 @@ impl ApiClient {
     pub(crate) fn capture_personal_lineage(
         &self,
     ) -> std::result::Result<NativeLineage, crate::history::HistoryError> {
-        let generation = self.session_generation.load(Ordering::SeqCst);
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .danger_accept_invalid_certs(cfg!(debug_assertions))
-            .build()
-            .map_err(|_| {
-                crate::history::HistoryError::local(
-                    crate::history::HistoryFailure::Unavailable,
-                )
-            })?;
         Ok(NativeLineage {
-            generation,
+            generation: self.session_generation.load(Ordering::SeqCst),
             owner: self.session_generation.clone(),
-            client,
+            client: self.personal_http.clone(),
         })
     }
 
