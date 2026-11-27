@@ -29,12 +29,11 @@ corepack pnpm --dir docs run preview
 
 If your Node.js distribution does not include Corepack, install Node.js `>=22.12.0` plus PNPM `>=11.8.0` and run the same commands as `pnpm --dir docs ...`.
 
-## Checks and link validation
+## Checks
 
 - `just docs-check` runs `astro check` for the Starlight/TypeScript content model.
-- `just docs-build` runs `astro build`; the build fails on invalid internal Starlight links and produces static output under `docs/dist/`.
-- `just docs-link-check` is a documented alias for the build-time internal link validation.
-- External-link crawling is not configured in this build-only workflow; verify external URLs manually when adding or changing them.
+- `just docs-build` runs `astro build` and produces static output under `docs/dist/`.
+- No link validator is configured, so neither command catches broken internal links or external URLs. Verify links manually when adding, moving or changing pages and URLs.
 
 ## Deployment scope
 

@@ -239,10 +239,6 @@ docs-build:
 docs-preview *args:
     {{ docs_pnpm }} run preview {{ args }}
 
-[no-cd]
-docs-link-check: docs-build
-    @echo "✅ Starlight build completed; internal docs links were validated."
-
 # # Check
 [no-cd]
 check *args="":

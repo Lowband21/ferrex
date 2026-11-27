@@ -91,12 +91,12 @@ The Starlight documentation app lives under `docs/`. The Nix `.#server` and `.#f
 nix develop .#server
 just docs-install
 just docs-check      # astro check
-just docs-build      # static build and internal Starlight link validation
+just docs-build      # static build (links are not validated)
 just docs-dev        # local authoring server
 just docs-preview    # preview docs/dist after a build
 ```
 
-Without Nix, install Node.js `>=22.12.0` with Corepack and use the documented `corepack pnpm --dir docs ...` commands in [`docs/README.md`](../docs/README.md). External-link crawling is not part of CI; manually review external URLs when adding or changing them.
+Without Nix, install Node.js `>=22.12.0` with Corepack and use the documented `corepack pnpm --dir docs ...` commands in [`docs/README.md`](../docs/README.md). No link validation is configured, locally or in CI; manually review internal links and external URLs when adding or changing them.
 
 ## Database and SQLx
 
