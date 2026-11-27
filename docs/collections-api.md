@@ -51,4 +51,3 @@ Manual membership rows intentionally do not cascade to media files. Listing in e
 - SQLx offline metadata is checked in for the collection queries added by the stack.
 - Core repository coverage exercises rule validation, deterministic sorting/limits, availability filtering, preserved unavailable members, TMDB/person filtering, pagination, materialization, and revision conflicts.
 - Server route coverage exercises auth, create/add/duplicate/list pagination, availability filters, stale revision conflicts, and archive routing when a PostgreSQL test database with create-database permissions is available.
-- Desktop UI coverage is tracked in `docs/player-collections-tab-visual-qa.md`.
