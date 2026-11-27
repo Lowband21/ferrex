@@ -457,7 +457,13 @@ impl AuthManager {
             device_id: identity.id,
             device_name: identity.name.clone(),
             platform: get_current_platform(),
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            // The release version from the package wrapper, else the crate version.
+            app_version: std::env::var("FERREX_VERSION")
+                .ok()
+                .filter(|version| {
+                    !version.is_empty() && version != "unversioned"
+                })
+                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
             hardware_id: Some(identity.fingerprint.clone()),
         }
     }

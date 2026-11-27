@@ -4,10 +4,25 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   inputs.rust-overlay.url = "github:oxalica/rust-overlay";
   inputs.crane.url = "github:ipetkov/crane";
+  # Release identity for the outermost package layer only (see nix/build-info/README.md).
+  inputs.build-info = {
+    url = "path:./nix/build-info";
+    flake = false;
+  };
 
   outputs =
-    { self, nixpkgs, rust-overlay, crane }:
+    # build-info is optional so callers that invoke `outputs` by hand with an explicit input
+    # set (such as a host configuration's adapter) keep evaluating: without it, packages are
+    # simply unversioned.
+    { self, nixpkgs, rust-overlay, crane, build-info ? null }:
     let
+      # The landing queue assigns versions outside the tree; controllers pass them in by
+      # overriding the build-info input. Compiled packages never see these values.
+      buildInfo =
+        if build-info == null then { } else builtins.fromJSON (builtins.readFile "${build-info}/build-info.json");
+      releaseVersion = if (buildInfo.version or null) != null then buildInfo.version else "unversioned";
+      releaseRevision =
+        if (buildInfo.revision or null) != null then buildInfo.revision else (self.rev or self.dirtyRev or "unknown");
       systems = [
         "x86_64-linux"
         "aarch64-linux"
@@ -789,8 +804,6 @@
             cargoArtifacts = serverCargoArtifacts;
             pname = "ferrex-server";
             CARGO_PROFILE = "release-server";
-            # Reported by /health; only the final package sees it, so the dependency layer is unaffected.
-            FERREX_BUILD_REVISION = self.rev or self.dirtyRev or "unknown";
             cargoExtraArgs = "-p ferrex-server";
             doCheck = false;
           });
@@ -799,11 +812,22 @@
             cargoArtifacts = serverCargoArtifacts;
             pname = "ferrex-server-discovery-diagnostics";
             CARGO_PROFILE = "release-server";
-            # Reported by /health; only the final package sees it, so the dependency layer is unaffected.
-            FERREX_BUILD_REVISION = self.rev or self.dirtyRev or "unknown";
             cargoExtraArgs = "--locked -p ferrex-server --features discovery-diagnostics";
             doCheck = false;
           });
+
+          # The server binary carries no revision, so it is identical across landings that do not
+          # change its sources; this wrapper adds the release identity /health reports.
+          releaseWrapped = bin: name:
+            pkgs.runCommand "${name}-${releaseVersion}" {
+              nativeBuildInputs = [ pkgs.makeWrapper ];
+              meta.mainProgram = "ferrex-server";
+            } ''
+              mkdir -p "$out/bin"
+              makeWrapper "${bin}/bin/ferrex-server" "$out/bin/ferrex-server" \
+                --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
+                --set FERREX_BUILD_REVISION ${nixpkgs.lib.escapeShellArg releaseRevision}
+            '';
 
           ferrexCtlBin = craneLib.buildPackage (commonArgs // {
             cargoArtifacts = ctlCargoArtifacts;
@@ -846,7 +870,9 @@
               --run ${nixpkgs.lib.escapeShellArg playerRuntime.gpuEnvironment} \
               --set GST_PLUGIN_SYSTEM_PATH_1_0 "${playerRuntime.gstPluginPath}" \
               --set GST_PLUGIN_PATH_1_0 "${playerRuntime.gstPluginPath}" \
-              --prefix LD_LIBRARY_PATH : "${playerRuntime.gpuLibraryPath}"
+              --prefix LD_LIBRARY_PATH : "${playerRuntime.gpuLibraryPath}" \
+              --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
+              --set FERREX_BUILD_REVISION ${nixpkgs.lib.escapeShellArg releaseRevision}
           '';
 
           # Opt-in caller-owned Vulkan/libmpv composition package. Its wrapper
@@ -863,7 +889,9 @@
                 --run ${nixpkgs.lib.escapeShellArg vulkanPlayerRuntime.gpuEnvironment} \
                 --set GST_PLUGIN_SYSTEM_PATH_1_0 "${vulkanPlayerRuntime.gstPluginPath}" \
                 --set GST_PLUGIN_PATH_1_0 "${vulkanPlayerRuntime.gstPluginPath}" \
-                --prefix LD_LIBRARY_PATH : "${vulkanPlayerRuntime.gpuLibraryPath}"
+                --prefix LD_LIBRARY_PATH : "${vulkanPlayerRuntime.gpuLibraryPath}" \
+                --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
+                --set FERREX_BUILD_REVISION ${nixpkgs.lib.escapeShellArg releaseRevision}
             '';
 
           ferrex-player-discovery-diagnostics =
@@ -877,11 +905,15 @@
                 --run ${nixpkgs.lib.escapeShellArg vulkanPlayerRuntime.gpuEnvironment} \
                 --set GST_PLUGIN_SYSTEM_PATH_1_0 "${vulkanPlayerRuntime.gstPluginPath}" \
                 --set GST_PLUGIN_PATH_1_0 "${vulkanPlayerRuntime.gstPluginPath}" \
-                --prefix LD_LIBRARY_PATH : "${vulkanPlayerRuntime.gpuLibraryPath}"
+                --prefix LD_LIBRARY_PATH : "${vulkanPlayerRuntime.gpuLibraryPath}" \
+                --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
+                --set FERREX_BUILD_REVISION ${nixpkgs.lib.escapeShellArg releaseRevision}
             '';
 
-          ferrex-server-discovery-diagnostics = ferrexServerDiagnosticsBin;
-          ferrex-server = ferrexServerBin;
+          ferrex-server-discovery-diagnostics =
+            releaseWrapped ferrexServerDiagnosticsBin "ferrex-server-discovery-diagnostics";
+          ferrex-server = releaseWrapped ferrexServerBin "ferrex-server";
+          ferrex-server-unwrapped = ferrexServerBin;
           ferrexctl = ferrexCtlBin;
         }
       );

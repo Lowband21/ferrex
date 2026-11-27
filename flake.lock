@@ -1,5 +1,17 @@
 {
   "nodes": {
+    "build-info": {
+      "flake": false,
+      "locked": {
+        "path": "./nix/build-info",
+        "type": "path"
+      },
+      "original": {
+        "path": "./nix/build-info",
+        "type": "path"
+      },
+      "parent": []
+    },
     "crane": {
       "locked": {
         "lastModified": 1780532242,
@@ -49,6 +61,7 @@
     },
     "root": {
       "inputs": {
+        "build-info": "build-info",
         "crane": "crane",
         "nixpkgs": "nixpkgs",
         "rust-overlay": "rust-overlay"

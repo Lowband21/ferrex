@@ -1525,13 +1525,31 @@ pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
     app.with_state(state)
 }
 
+/// The release version the landing queue assigned, set by the package wrapper; the crate
+/// version for builds outside the release tooling.
+fn release_version() -> String {
+    std::env::var("FERREX_VERSION")
+        .ok()
+        .filter(|version| !version.is_empty() && version != "unversioned")
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// The exact commit, set by the package wrapper at run time so the binary stays the same
+/// across landings; "unknown" in development builds.
+fn release_revision() -> String {
+    std::env::var("FERREX_BUILD_REVISION")
+        .ok()
+        .filter(|revision| !revision.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
 async fn ping_handler() -> Result<Json<Value>, StatusCode> {
     info!("Ping endpoint called");
     Ok(Json(json!({
         "status": "ok",
         "message": "Rusty Media Server is running",
         "timestamp": chrono::Utc::now().to_rfc3339(),
-        "version": env!("CARGO_PKG_VERSION")
+        "version": release_version()
     })))
 }
 
@@ -1541,9 +1559,8 @@ async fn health_handler(
     let mut health_status = json!({
         "status": "healthy",
         "timestamp": chrono::Utc::now().to_rfc3339(),
-        "version": env!("CARGO_PKG_VERSION"),
-        // Set by the Nix package build to the exact commit; absent in dev builds.
-        "revision": option_env!("FERREX_BUILD_REVISION").unwrap_or("unknown"),
+        "version": release_version(),
+        "revision": release_revision(),
         "checks": {}
     });
 
