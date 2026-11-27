@@ -413,7 +413,8 @@ pub fn begin(state: &mut State) -> Option<(Read, HomeLayoutReadRequest)> {
     let Some(scene) = home_scene(state) else {
         let layout = &mut state.domains.ui.state.home_rows.layout;
         if layout.scene.take().is_some() {
-            layout.pending = None;
+            // A read dropped here is issued again when Home is current again.
+            layout.refresh_required |= layout.pending.take().is_some();
             layout.generation = layout.generation.wrapping_add(1);
             layout.desktop_visibility = None;
             layout.error = None;
@@ -448,7 +449,7 @@ pub fn begin(state: &mut State) -> Option<(Read, HomeLayoutReadRequest)> {
         state.domains.ui.state.home_rows.layout.scene != Some(scene);
     if changed_scene {
         let layout = &mut state.domains.ui.state.home_rows.layout;
-        layout.pending = None;
+        layout.refresh_required |= layout.pending.take().is_some();
         layout.generation = layout.generation.wrapping_add(1);
         layout.desktop_visibility = None;
         layout.error = None;

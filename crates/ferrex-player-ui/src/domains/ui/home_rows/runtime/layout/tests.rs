@@ -1024,6 +1024,22 @@ async fn desktop_home_cards_stay_measurable_while_home_revalidates() {
     assert_eq!(desktop_visible(&state), std::slice::from_ref(&key));
 }
 
+#[tokio::test]
+async fn home_refresh_left_mid_read_is_read_again_on_return() {
+    let mut state = fixture().await;
+    invalidate(&mut state);
+    assert!(begin(&mut state).is_some(), "the invalidation reads");
+    state.domains.ui.state.view = ViewState::MovieDetail {
+        movie_id: MovieID(Uuid::from_u128(7)),
+    };
+    assert!(begin(&mut state).is_none(), "no Home read while away");
+    state.domains.ui.state.view = ViewState::Library;
+    assert!(
+        begin(&mut state).is_some(),
+        "the refresh dropped by leaving is issued again"
+    );
+}
+
 /// Six visible rows of forty supplied occurrences. Row 0 is Continue Watching
 /// with admitted exact Play targets so the wide/primary/secondary/menu paths
 /// run; the remaining rows are ordinary collection rails.
