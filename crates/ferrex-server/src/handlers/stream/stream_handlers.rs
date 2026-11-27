@@ -471,13 +471,19 @@ fn parse_range_header(range_str: &str, file_size: u64) -> Option<ByteRange> {
         return None;
     }
 
-    let start = if parts[0].is_empty() {
-        if let Ok(suffix_len) = parts[1].parse::<u64>() {
-            file_size.saturating_sub(suffix_len)
-        } else {
+    if parts[0].is_empty() {
+        // Suffix form `bytes=-N`: the last N bytes; N is a length, not an end.
+        let suffix_len = parts[1].parse::<u64>().ok()?;
+        if suffix_len == 0 || file_size == 0 {
             return None;
         }
-    } else if let Ok(start) = parts[0].parse::<u64>() {
+        return Some(ByteRange {
+            start: file_size.saturating_sub(suffix_len),
+            end: file_size - 1,
+        });
+    }
+
+    let start = if let Ok(start) = parts[0].parse::<u64>() {
         start
     } else {
         return None;
@@ -495,5 +501,26 @@ fn parse_range_header(range_str: &str, file_size: u64) -> Option<ByteRange> {
         Some(ByteRange { start, end })
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn range(header: &str, file_size: u64) -> Option<(u64, u64)> {
+        parse_range_header(header, file_size).map(|r| (r.start, r.end))
+    }
+
+    #[test]
+    fn suffix_range_selects_the_last_bytes() {
+        assert_eq!(range("bytes=-4", 10), Some((6, 9)));
+        assert_eq!(range("bytes=-6", 10), Some((4, 9)));
+        assert_eq!(range("bytes=-500", 100), Some((0, 99)));
+    }
+
+    #[test]
+    fn bounded_range_is_unchanged() {
+        assert_eq!(range("bytes=2-5", 10), Some((2, 5)));
     }
 }
