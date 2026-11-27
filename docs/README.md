@@ -48,7 +48,6 @@ Starlight content lives in `src/content/docs/` and is grouped by reader intent:
 - `operator/` covers configuration, authentication/security, Unraid, demo mode, and common operator questions.
 - `developer/` covers architecture, the backend intelligence foundation, player crate boundaries, UI testing, and SQLx/database workflows.
 - `reference/mobile/` covers generated mobile contract references.
-- `reference/qa/` preserves Android/TV QA packets, playback/auth evidence, visual/a11y runbooks, and stale/manual-hardware status labels.
 - `reference/` also links canonical GitHub policies, crate READMEs, and legacy Markdown pointer paths.
 - `release/` covers packaging references such as Flathub submission.
 
