@@ -21,8 +21,8 @@
       <li>Responsive UI across sorting, filtering, and searching</li>
     </ul>
     <p>
-      Status: Pre-alpha (0.1.0-alpha). The player is under active development
-      and best suited for self-hosters and performance-minded enthusiasts.
+      Status: alpha. The player is under active development and best suited
+      for self-hosters and performance-minded enthusiasts.
     </p>
   </description>
 
@@ -54,18 +54,10 @@
     <category>Player</category>
   </categories>
 
+  <!-- Release builds replace this list with the versions the landing queue assigned
+       (rendered from its changelog); the in-tree entry only keeps plain builds valid. -->
   <releases>
-    <release version="0.1.0-alpha" date="2026-01-22">
-      <description>
-        <p>Initial alpha release featuring:</p>
-        <ul>
-          <li>Zero-copy HDR playback on Wayland via GStreamer 1.28 stable</li>
-          <li>Animated poster grid UI with GPU-accelerated rendering</li>
-          <li>Keyboard navigation and smooth scrolling</li>
-          <li>MPV hand-off for cross-platform playback</li>
-        </ul>
-      </description>
-    </release>
+    <release version="0.1.0-alpha" date="2026-03-09"/>
   </releases>
 
   <content_rating type="oars-1.1"/>
