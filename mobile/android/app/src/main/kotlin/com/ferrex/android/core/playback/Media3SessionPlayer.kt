@@ -127,7 +127,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     override fun prepare(playback: PreparedPlayback) {
         renderers.resetForMediaItem()
         audioRecovery.resetForMediaItem()
-        recoveringAudio = false
+        endAudioRecovery()
         errorDelivered = false
         renderingObserved = false
         firstVideoFrame = false; audioAdvancing = false; hasVideo = false
@@ -160,10 +160,11 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             override fun onPlaybackStateChanged(state: Int) {
                 if (state != Player.STATE_BUFFERING) readiness.clear()
                 if (state == Player.STATE_READY) {
-                    if (recoveringAudio) { recoveringAudio = false; events.audioDecoderRetryCompleted() }
+                    endAudioRecovery()
                     events.ready()
                 }
-                if (!recoveringAudio && state == Player.STATE_ENDED) events.ended()
+                // A retried item may reach its end without passing READY; its EOF is still real.
+                if (state == Player.STATE_ENDED) { endAudioRecovery(); events.ended() }
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (recoveringAudio) return
@@ -223,7 +224,12 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             lastByteAtMs = sample.lastByteAtMs, throughputBps = sample.rateBps, bitrateBps = bitrate,
             retryCount = sample.retryCount, loadFailure = sample.failure)
     }
+    /** Every exit from a software audio retry releases the host's matching recovery fence. */
+    private fun endAudioRecovery() {
+        if (recoveringAudio) { recoveringAudio = false; callbacks?.audioDecoderRetryCompleted() }
+    }
     private fun deliverFailure(failure: PlaybackFailure) {
+        endAudioRecovery()
         if (errorDelivered) return
         errorDelivered = true
         // Synthetic track/output failures must silence native playback just like a Media3
