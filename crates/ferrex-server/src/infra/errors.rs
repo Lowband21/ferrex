@@ -125,6 +125,10 @@ impl From<MediaError> for AppError {
                 Self::new(StatusCode::REQUEST_TIMEOUT, msg)
             }
             MediaError::Internal(msg) => Self::internal(msg),
+            MediaError::Database(err) => {
+                tracing::error!(error = ?err, "database operation failed");
+                Self::internal("Database operation failed")
+            }
             _ => Self::internal(err.to_string()),
         }
     }
@@ -216,6 +220,14 @@ mod tests {
         ProviderFailure, ProviderFailurePhase, ProviderFailureProvider,
         ProviderFailureStage, ProviderFailureType, ProviderMessageCategory,
     };
+
+    #[test]
+    fn media_database_errors_do_not_expose_sqlx_text() {
+        let result =
+            AppError::from(MediaError::Database(sqlx::Error::PoolTimedOut));
+        assert_eq!(result.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(result.message, "Database operation failed");
+    }
 
     #[test]
     fn typed_provider_envelopes_surface_failure_instead_of_outer_http_status() {
