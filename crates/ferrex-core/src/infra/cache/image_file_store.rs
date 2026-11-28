@@ -62,7 +62,7 @@ impl ImageFileStore {
         Ok(tokio::fs::try_exists(path).await.unwrap_or(false))
     }
 
-    /// Best-effort atomic write (tmp + rename). If the blob already exists, this is a no-op.
+    /// Best-effort atomic write (tmp + fsync + rename). If the blob already exists, this is a no-op.
     pub async fn write_if_missing(
         &self,
         token: &str,
@@ -96,6 +96,15 @@ impl ImageFileStore {
             file.flush().await.map_err(|err| {
                 MediaError::Internal(format!(
                     "failed to flush temp image blob {:?}: {err}",
+                    tmp
+                ))
+            })?;
+            // Make the data durable before the rename publishes the token
+            // path; otherwise a crash can leave an empty blob that every
+            // later existence check treats as complete.
+            file.sync_all().await.map_err(|err| {
+                MediaError::Internal(format!(
+                    "failed to sync temp image blob {:?}: {err}",
                     tmp
                 ))
             })?;
