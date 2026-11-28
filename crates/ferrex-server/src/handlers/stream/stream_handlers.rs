@@ -239,6 +239,33 @@ async fn ensure_playback_source_available(
     Ok(())
 }
 
+/// Content-Type for a media file, from its extension.
+///
+/// The scanner indexes extensions case-insensitively (`Movie.MKV`), so the
+/// lookup lowercases too; otherwise those files go out as octet-stream.
+fn stream_content_type(path: &std::path::Path) -> &'static str {
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("mp4") => "video/mp4",
+        Some("mkv") => "video/x-matroska",
+        Some("avi") => "video/x-msvideo",
+        Some("mov") => "video/quicktime",
+        Some("webm") => "video/webm",
+        Some("flv") => "video/x-flv",
+        Some("wmv") => "video/x-ms-wmv",
+        Some("m4v") => "video/x-m4v",
+        Some("mpg") | Some("mpeg") => "video/mpeg",
+        Some("3gp") => "video/3gpp",
+        Some("ogv") => "video/ogg",
+        Some("ts") => "video/mp2t",
+        Some("mts") | Some("m2ts") => "video/mp2t",
+        _ => "application/octet-stream",
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ProgressReport {
     pub position: f32,
@@ -299,23 +326,7 @@ pub async fn stream_with_progress_handler(
     );
     ensure_playback_source_available(&state, &media_file).await?;
 
-    let extension = media_file.path.extension().and_then(|ext| ext.to_str());
-    let content_type = match extension {
-        Some("mp4") => "video/mp4",
-        Some("mkv") => "video/x-matroska",
-        Some("avi") => "video/x-msvideo",
-        Some("mov") => "video/quicktime",
-        Some("webm") => "video/webm",
-        Some("flv") => "video/x-flv",
-        Some("wmv") => "video/x-ms-wmv",
-        Some("m4v") => "video/x-m4v",
-        Some("mpg") | Some("mpeg") => "video/mpeg",
-        Some("3gp") => "video/3gpp",
-        Some("ogv") => "video/ogg",
-        Some("ts") => "video/mp2t",
-        Some("mts") | Some("m2ts") => "video/mp2t",
-        _ => "application/octet-stream",
-    };
+    let content_type = stream_content_type(&media_file.path);
     debug!("Content-Type: {}", content_type);
 
     let file = tokio::fs::File::open(&media_file.path).await.map_err(|e| {
@@ -667,6 +678,18 @@ mod tests {
         ));
         assert_eq!(denied.status, StatusCode::FORBIDDEN);
         assert_eq!(denied.media_error, Some("file-inaccessible"));
+    }
+
+    #[test]
+    fn content_type_ignores_extension_case() {
+        let content_type =
+            |path: &str| stream_content_type(std::path::Path::new(path));
+        assert_eq!(content_type("/m/Movie.MKV"), "video/x-matroska");
+        assert_eq!(content_type("/m/Clip.Mp4"), "video/mp4");
+        assert_eq!(content_type("/m/a.M2TS"), "video/mp2t");
+        assert_eq!(content_type("/m/a.mkv"), "video/x-matroska");
+        assert_eq!(content_type("/m/payload.bin"), "application/octet-stream");
+        assert_eq!(content_type("/m/noext"), "application/octet-stream");
     }
 
     #[test]
