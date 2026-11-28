@@ -643,6 +643,37 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
             Some(CardStatus::Unavailable)
         );
         assert_eq!(card_status(&state, keys[1]), Some(CardStatus::Idle));
+        // A poster menu fences channel actions, never the published cards.
+        let Message::Action(pressed) =
+            bound(action(&state, keys[0], ChannelAction::Open).unwrap())
+        else {
+            panic!()
+        };
+        assert!(pressed.current(&state));
+        state.domains.ui.state.poster_menu_open = Some(
+            crate::infra::shader_widgets::poster::PosterInstanceKey::standalone(
+                Uuid::from_u128(7),
+            ),
+        );
+        drop(reconcile(&mut state));
+        assert!(
+            !pressed.current(&state),
+            "an open poster menu admits no channel action"
+        );
+        assert_eq!(status(&state), Some(Status::Ready));
+        assert_eq!(
+            super::slots(&state).len(),
+            25,
+            "the rows keep their channel cards, so no poster index shifts"
+        );
+        assert!(card(&state, keys[0]).is_some());
+        state.domains.ui.state.poster_menu_open = None;
+        drop(reconcile(&mut state));
+        assert!(
+            data(&state).directory.is_none(),
+            "closing the menu reads no channel directory again"
+        );
+        assert!(card(&state, keys[0]).is_some());
         let body = bound(action(&state, keys[0], ChannelAction::Open).unwrap());
         let Message::Action(body_capture) = body.clone() else {
             panic!()

@@ -120,6 +120,7 @@ pub struct Action {
 impl Action {
     fn current(&self, state: &State) -> bool {
         self.token.current(state)
+            && state.domains.ui.state.poster_menu_open.is_none()
             && state.windows.get(WindowKind::Main) == Some(self.window)
             && state.windows.focused == Some(self.window)
             && state.focus.input_generation() == self.input
@@ -879,7 +880,6 @@ pub fn eligible(state: &State) -> bool {
             || !state.interface_mode.is_tenfoot())
         && !crate::domains::ui::views::tenfoot::access::server_editing(state)
         && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
-        && state.domains.ui.state.poster_menu_open.is_none()
         && state
             .domains
             .ui
@@ -1117,6 +1117,7 @@ pub(crate) fn release_moved_native_focus(
     };
     let current = if state.interface_mode.is_tenfoot()
         && eligible(state)
+        && state.domains.ui.state.poster_menu_open.is_none()
         && state.domains.ui.state.tenfoot_shell.header_focus.is_none()
     {
         crate::domains::ui::views::tenfoot::home::focused_channel_action(state)
@@ -1168,6 +1169,10 @@ pub fn reconcile(state: &mut State) -> Task<DomainMessage> {
         cancel_return_focus(state);
         suspend(state);
         return native;
+    }
+    // A poster menu holds input, not channel data: the cards stay published.
+    if state.domains.ui.state.poster_menu_open.is_some() {
+        cancel_return_focus(state);
     }
     if state.domains.ui.state.home_rows.layout.error.is_some() {
         cancel_return_focus(state);
@@ -1690,6 +1695,7 @@ fn restore_focus(state: &mut State) -> Task<DomainMessage> {
     };
     if !pending.saved.is_current(state)
         || !eligible(state)
+        || state.domains.ui.state.poster_menu_open.is_some()
         || pending
             .input
             .is_some_and(|g| g != state.focus.input_generation())
