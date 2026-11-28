@@ -1073,7 +1073,20 @@ where
                 Err(err) => return classify_media_error(err),
             }
 
-            if listing_unchanged {
+            // A series root lists only its season directories, whose name,
+            // size and mtime stay the same when an episode inside is
+            // rewritten in place or keeps growing after a mid-copy flush.
+            // Watcher events under a series always target the root, so those
+            // scans must still reach the seasons; each season short-circuits
+            // on its own cursor.
+            let watcher_series_scan =
+                matches!(context, FolderScanContext::Series(_))
+                    && matches!(
+                        job.scan_reason,
+                        ScanReason::HotChange | ScanReason::WatcherOverflow
+                    );
+
+            if listing_unchanged && !watcher_series_scan {
                 debug!("listing hash unchanged, refreshing cursor + emitting completion");
 
                 // Even when we short-circuit, we still emit `FolderScanCompleted` so
@@ -1083,7 +1096,9 @@ where
                 // We intentionally do *not* discover media, publish FolderDiscovered,
                 // or enqueue series/analyze/metadata/index follow-ups here. An unchanged
                 // listing only refreshes the cursor timestamp and emits folder completion
-                // for progress accounting.
+                // for progress accounting. Watcher scans of a series root are
+                // the exception above: they take the changed path to reach
+                // the seasons.
                 let mut summary = match self.actors.folder.finalize(
                     &context,
                     &plan,
@@ -4233,6 +4248,164 @@ mod tests {
             }
         }
         assert!(observed_marked_discoveries > 0);
+    }
+
+    #[tokio::test]
+    async fn watcher_scan_of_unchanged_series_root_reaches_seasons() {
+        const SEASON_PATH: &str = "/library/Show/Season 1";
+
+        async fn scan_unchanged_series_root(
+            reason: ScanReason,
+        ) -> (Vec<EnqueueRequest>, Vec<ScanEvent>) {
+            let library_id =
+                LibraryId(Uuid::from_u128(0x57600000000000000000000000000041));
+            let series_root_path = SeriesRootPath::try_new_under_library_root(
+                "/library",
+                "/library/Show",
+            )
+            .unwrap();
+            let (season_folder_path, season_number) =
+                SeasonFolderPath::try_new_under_series_root(
+                    &series_root_path,
+                    SEASON_PATH,
+                )
+                .unwrap();
+            let context = FolderScanContext::Series(SeriesFolderScanContext {
+                library_id,
+                series_root_path: series_root_path.clone(),
+            });
+            let listing_hash = "stable-series-listing".to_string();
+
+            let cursors = Arc::new(MemoryCursorRepository::default());
+            cursors
+                .upsert(ScanCursor {
+                    id: ScanCursorId::new(
+                        library_id,
+                        &vec![PathBuf::from(context.folder_path_norm())],
+                    ),
+                    folder_path_norm: context.folder_path_norm().to_string(),
+                    listing_hash: listing_hash.clone(),
+                    entry_count: 1,
+                    last_scan_at: Utc::now(),
+                    last_modified_at: None,
+                    device_id: None,
+                })
+                .await
+                .expect("seed matching cursor");
+            let folder_actor = Arc::new(StubFolderActor {
+                plan: FolderListingPlan {
+                    directories: vec![PathBuf::from(SEASON_PATH)],
+                    media_files: vec![],
+                    ancillary_files: vec![],
+                    generated_listing_hash: listing_hash.clone(),
+                    total_entries: 1,
+                    folder_missing: false,
+                },
+                discovered: vec![],
+                children: vec![FolderScanContext::Season(
+                    SeasonFolderScanContext {
+                        library_id,
+                        series_root_path,
+                        season_folder_path,
+                        season_number,
+                    },
+                )],
+                summary: FolderScanSummary {
+                    context: context.clone(),
+                    discovered_files: 0,
+                    enqueued_subfolders: 1,
+                    listing_hash,
+                    outcome: FolderScanOutcome::Changed,
+                    completed_at: Utc::now(),
+                },
+            }) as Arc<dyn FolderScanActor>;
+            let actors = DispatcherActors::new(
+                folder_actor,
+                Arc::new(StubAnalyzeActor),
+                Arc::new(StubMetadataActor),
+                Arc::new(StubIndexActor),
+                Arc::new(StubImageActor),
+            );
+
+            let queue = Arc::new(RecordingQueue::default());
+            let events = Arc::new(InProcJobEventBus::new(16));
+            let mut scan_rx = events.subscribe_scan();
+            let series_states: Arc<Box<dyn SeriesScanStateRepository>> =
+                Arc::new(
+                    Box::new(InMemorySeriesScanStateRepository::default()),
+                );
+            let series_resolver =
+                Arc::new(StubSeriesResolver::new(Arc::clone(&series_states)));
+            let dispatcher = DefaultJobDispatcher::new(
+                Arc::clone(&queue),
+                Arc::clone(&events),
+                cursors,
+                series_states,
+                series_resolver,
+                actors,
+                CorrelationCache::default(),
+            );
+
+            let status = dispatcher
+                .dispatch(&lease_for_payload(JobPayload::FolderScan(
+                    FolderScanJob {
+                        context,
+                        scan_reason: reason,
+                        enqueue_time: Utc::now(),
+                        device_id: None,
+                    },
+                )))
+                .await;
+            assert_eq!(status, DispatchStatus::Success, "{reason:?}");
+
+            let mut published = Vec::new();
+            while let Ok(event) = scan_rx.try_recv() {
+                published.push(event);
+            }
+            (queue.enqueued().await, published)
+        }
+
+        fn folder_scan_paths(enqueued: &[EnqueueRequest]) -> Vec<String> {
+            enqueued
+                .iter()
+                .filter_map(|request| match &request.payload {
+                    JobPayload::FolderScan(job) => {
+                        Some(job.context.folder_path_norm().to_string())
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        for reason in [ScanReason::HotChange, ScanReason::WatcherOverflow] {
+            let (enqueued, published) =
+                scan_unchanged_series_root(reason).await;
+            assert_eq!(
+                folder_scan_paths(&enqueued),
+                vec![SEASON_PATH.to_string()],
+                "{reason:?} must rescan the season under an unchanged root"
+            );
+            assert!(
+                published.iter().any(|event| matches!(
+                    event,
+                    ScanEvent::FolderDiscovered { context, .. }
+                        if context.folder_path_norm() == SEASON_PATH
+                )),
+                "{reason:?} must publish the season discovery"
+            );
+        }
+
+        let (enqueued, published) =
+            scan_unchanged_series_root(ScanReason::MaintenanceSweep).await;
+        assert!(
+            enqueued.is_empty(),
+            "maintenance still short-circuits an unchanged series root"
+        );
+        assert!(published.iter().any(|event| matches!(
+            event,
+            ScanEvent::FolderScanCompleted(summary)
+                if summary.outcome == FolderScanOutcome::UnchangedCursor
+        )));
     }
 
     #[tokio::test]
