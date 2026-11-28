@@ -85,6 +85,10 @@ impl SetupRateLimiter {
         let now = Utc::now();
         let window_start = now - Duration::minutes(self.window_minutes);
 
+        // Forget IPs with no attempts left in the window so the map stays
+        // bounded by recent callers instead of every address ever seen
+        attempts.retain(|_, list| list.iter().any(|t| *t > window_start));
+
         // Get or create attempt list for this IP
         let ip_attempts =
             attempts.entry(ip.to_string()).or_insert_with(Vec::new);
@@ -678,5 +682,35 @@ mod tests {
         ));
         assert_eq!(claim.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(claim.message, "Claim persistence failure");
+    }
+
+    #[tokio::test]
+    async fn setup_rate_limiter_forgets_stale_ips() {
+        let limiter = SetupRateLimiter {
+            attempts: Default::default(),
+            max_attempts: 5,
+            window_minutes: 0,
+        };
+        limiter.check_rate_limit("a").await.unwrap();
+        limiter.check_rate_limit("b").await.unwrap();
+
+        let attempts = limiter.attempts.read().await;
+        assert_eq!(attempts.len(), 1);
+        assert!(attempts.contains_key("b"));
+    }
+
+    #[tokio::test]
+    async fn setup_rate_limiter_still_limits_recent_ips() {
+        let limiter = SetupRateLimiter {
+            attempts: Default::default(),
+            max_attempts: 2,
+            window_minutes: 15,
+        };
+        limiter.check_rate_limit("a").await.unwrap();
+        limiter.check_rate_limit("a").await.unwrap();
+        limiter.check_rate_limit("b").await.unwrap();
+
+        let err = limiter.check_rate_limit("a").await.unwrap_err();
+        assert_eq!(err.status, StatusCode::TOO_MANY_REQUESTS);
     }
 }
