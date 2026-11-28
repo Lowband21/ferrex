@@ -5,13 +5,16 @@ matching the application's Media3 version. The four Java files come from that
 tag. The internal decoder adds a standalone lint opt-in annotation and skips an
 empty sample that FFmpeg would otherwise reject, ending playback. If its
 constructor fails, it stops the decode thread that SimpleDecoder already started.
-The JNI source has three local fixes. TrueHD reset captures the requested PCM
+The JNI source has four local fixes. TrueHD reset captures the requested PCM
 format before releasing its old codec context. When a decoder such as AC-3
 changes channel layout or sample format mid-stream (5.1 to 2.0 at the credits),
 the resampler is rebuilt for the new input and keeps the PCM output format
 already given to the audio sink; a frame at a different sample rate is skipped.
 When a packet decodes to more PCM than the output buffer holds, the grown
 buffer is filled after the frames already decoded instead of over them.
+The resampler reads every channel plane through `extended_data`, so planar
+audio with more than eight channels (ambisonic Opus, Vorbis) does not read past
+the eight `AVFrame.data` pointers.
 Gradle refuses a Media3 version mismatch; update those sources deliberately when
 upgrading Media3.
 No experimental FFmpeg video renderer is bundled.

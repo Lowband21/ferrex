@@ -402,8 +402,10 @@ int decodePacket(AVCodecContext *context, AVPacket *packet,
       // The new buffer holds a copy of the output so far; append after it.
       outputBuffer += outSize;
     }
+    // extended_data holds every channel plane; data[] holds only the first 8.
     result = swr_convert(resampleContext, &outputBuffer, outSamples,
-                         (const uint8_t **)frame->data, frame->nb_samples);
+                         (const uint8_t **)frame->extended_data,
+                         frame->nb_samples);
     av_frame_free(&frame);
     if (result < 0) {
       logError("swr_convert", result);
