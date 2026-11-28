@@ -3,6 +3,7 @@ use std::time::Instant;
 use iced::Task;
 use iced::widget::{operation::scroll_to, scrollable::AbsoluteOffset};
 
+use crate::domains::ui::home_rows;
 use crate::domains::ui::messages::UiMessage;
 use crate::domains::ui::tabs::{self, TabId, TabState};
 use crate::state::State;
@@ -48,6 +49,10 @@ pub fn handle_home_scrolled(
     profiling::function
 )]
 pub fn handle_home_focus_next(state: &mut State) -> Task<UiMessage> {
+    // A key queued before leaving Home must not move its rail selection.
+    if !home_rows::runtime::active(state) {
+        return Task::none();
+    }
     // Build ordered keys without holding a mutable borrow
     let ordered = tabs::ordered_keys_for_home(state);
     let main_h = super::super::home_rows::runtime::section_height(state);
@@ -121,6 +126,9 @@ pub fn handle_home_focus_next(state: &mut State) -> Task<UiMessage> {
     profiling::function
 )]
 pub fn handle_home_focus_prev(state: &mut State) -> Task<UiMessage> {
+    if !home_rows::runtime::active(state) {
+        return Task::none();
+    }
     let ordered = tabs::ordered_keys_for_home(state);
     if let Some(TabState::Home(home_state)) =
         state.tab_manager.get_tab_mut(TabId::Home)
@@ -278,4 +286,69 @@ pub fn handle_home_focus_tick(
     }
 
     Task::none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domains::ui::shell_ui::Scope;
+    use crate::domains::ui::types::ViewState;
+    use crate::domains::ui::views::virtual_carousel::types::CarouselKey;
+
+    fn rail(state: &State) -> (Option<CarouselKey>, Option<CarouselKey>) {
+        let Some(TabState::Home(home)) = state.tab_manager.get_tab(TabId::Home)
+        else {
+            unreachable!("the Home tab always exists");
+        };
+        (
+            home.focus.active_carousel.clone(),
+            state
+                .domains
+                .ui
+                .state
+                .carousel_focus
+                .keyboard_active_key
+                .clone(),
+        )
+    }
+
+    #[tokio::test]
+    async fn arrow_keys_move_the_home_rail_only_while_home_is_shown() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        let [a, b, c] = ["a", "b", "c"].map(|k| CarouselKey::HomeRow(k.into()));
+        let Some(TabState::Home(home)) =
+            state.tab_manager.get_tab_mut(TabId::Home)
+        else {
+            unreachable!("the Home tab always exists");
+        };
+        home.focus.ordered_keys = vec![a.clone(), b.clone(), c.clone()];
+        home.focus.active_carousel = Some(b.clone());
+        state
+            .domains
+            .ui
+            .state
+            .carousel_focus
+            .set_keyboard_active(Some(b.clone()));
+        state.domains.ui.state.scope = Scope::Home;
+
+        // Scope stays Home on these views; Home itself is not on screen.
+        for view in [
+            ViewState::Player,
+            ViewState::Channels,
+            ViewState::UserSettings,
+        ] {
+            state.domains.ui.state.view = view;
+            drop(handle_home_focus_next(&mut state));
+            drop(handle_home_focus_prev(&mut state));
+            drop(handle_home_focus_prev(&mut state));
+            assert_eq!(rail(&state), (Some(b.clone()), Some(b.clone())));
+        }
+
+        state.domains.ui.state.view = ViewState::Library;
+        drop(handle_home_focus_next(&mut state));
+        assert_eq!(rail(&state), (Some(c.clone()), Some(c)));
+        drop(handle_home_focus_prev(&mut state));
+        drop(handle_home_focus_prev(&mut state));
+        assert_eq!(rail(&state), (Some(a.clone()), Some(a)));
+    }
 }

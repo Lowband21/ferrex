@@ -210,7 +210,12 @@ pub fn subscription_with_keyboard(
         && !tenfoot_playback_surface_active
         && matches!(state.domains.ui.state.scope, Scope::Home)
         && matches!(state.tab_manager.active_tab_id(), TabId::Home);
-    if keyboard_enabled && in_all_curated {
+    // Scope and tab stay Home on detail pages, Settings, Channels and the
+    // desktop player, so also require Home to be the shown view.
+    if keyboard_enabled
+        && in_all_curated
+        && crate::domains::ui::home_rows::runtime::active(state)
+    {
         subscriptions.push(event::listen_with(home_focus_key_handler));
         if crate::domains::ui::home_rows::runtime::row_info_visible(state) {
             subscriptions.push(event::listen_with(home_row_info_key_handler));
