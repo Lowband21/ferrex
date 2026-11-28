@@ -189,6 +189,12 @@ impl TvParser {
         // First, try date-based patterns (common for daily shows)
         for (pattern_name, pattern) in Self::date_patterns() {
             if let Some(captures) = pattern.captures(filename) {
+                // An air date next to an explicit marker, as in
+                // "Show - S01E05 - 2019-01-15 - Title", is not the episode.
+                if Self::has_explicit_episode_marker(filename) {
+                    break;
+                }
+
                 let (year, month, day) = match *pattern_name {
                     "date_ymd" | "date_compact" => (
                         captures[1].parse::<u16>().ok()?,
@@ -383,6 +389,21 @@ impl TvParser {
 
         // Fallback to folder-based parsing
         Self::parse_from_folder_structure(path)
+    }
+
+    /// Whether the name carries an explicit SxxEyy-style season and episode
+    fn has_explicit_episode_marker(filename: &str) -> bool {
+        Self::episode_patterns().iter().any(|(name, pattern)| {
+            matches!(
+                *name,
+                "multi_episode_dash"
+                    | "multi_episode_concat"
+                    | "s00e00"
+                    | "s00e00_dots"
+                    | "season_episode"
+                    | "s00_e00"
+            ) && pattern.is_match(filename)
+        })
     }
 
     /// Extract season and episode numbers from a file path (simplified version)
@@ -737,6 +758,23 @@ mod tests {
             let path = PathBuf::from(format!("/media/Show/Season 1/{name}"));
             assert_eq!(TvParser::parse_episode(&path), Some((1, 2)), "{name}");
         }
+    }
+
+    #[test]
+    fn explicit_episode_marker_wins_over_air_date() {
+        for name in [
+            "Show - S01E05 - 2019-01-15 - Title.mkv",
+            "Show.S01E05.2019.01.15.mkv",
+        ] {
+            let path = PathBuf::from(format!("/media/Show/Season 01/{name}"));
+            assert_eq!(TvParser::parse_episode(&path), Some((1, 5)), "{name}");
+        }
+
+        // A four-digit season is not an explicit marker; the date still wins
+        let daily = PathBuf::from(
+            "/media/Daily/Season 2019/Daily - S2019E15 - 2019-01-15.mkv",
+        );
+        assert_eq!(TvParser::parse_episode_info(&daily).unwrap().season, 2019);
     }
 
     #[test]
