@@ -14,14 +14,30 @@ use std::{
 use anyhow::{Context, Result};
 use tempfile::Builder;
 
+/// Keys this run rewrites: every key in `managed_keys` plus every key that
+/// init emitted in `managed`, such as the `--postgres-preset` values, which are
+/// not managed by default so that a plain init keeps them.
+fn owned_keys(
+    managed: &[(String, String)],
+    managed_keys: &HashSet<String>,
+) -> HashSet<String> {
+    managed_keys
+        .iter()
+        .cloned()
+        .chain(managed.iter().map(|(key, _)| key.clone()))
+        .collect()
+}
+
 /// Merge managed key/value pairs into an existing `.env` content, preserving
 /// unknown/user-managed lines verbatim and appending managed entries in a
-/// stable order.
+/// stable order. Keys emitted in `managed` replace their existing lines even
+/// when they are not in `managed_keys`.
 pub fn merge_env_contents(
     existing: &str,
     managed: &[(String, String)],
     managed_keys: &HashSet<String>,
 ) -> String {
+    let owned = owned_keys(managed, managed_keys);
     let mut merged: Vec<String> = Vec::new();
 
     for line in existing.lines() {
@@ -37,7 +53,7 @@ pub fn merge_env_contents(
 
         let key = line.split_once('=').map(|(k, _)| k.trim()).unwrap_or(" ");
 
-        if managed_keys.contains(key) {
+        if owned.contains(key) {
             // Skip managed keys so we can re-append them with fresh values.
             continue;
         }
@@ -65,6 +81,9 @@ pub fn merge_env_contents(
 /// - Managed keys present in the template are rendered using `managed` values.
 /// - For non-managed keys present in the template, user overrides in
 ///   `existing` take precedence, otherwise the template value is used.
+/// - Keys emitted in `managed` are treated as managed for this run even when
+///   they are not in `managed_keys`; those missing from the template are
+///   appended after it.
 /// - Keys and comments that do not appear in the template are appended verbatim
 ///   in a `Custom overrides` section at the end.
 pub fn merge_env_with_template(
@@ -73,6 +92,8 @@ pub fn merge_env_with_template(
     managed_keys: &HashSet<String>,
     template: &str,
 ) -> String {
+    let owned = owned_keys(managed, managed_keys);
+
     // Build a map of managed key/value pairs for quick lookup.
     let mut managed_map: HashMap<String, String> = HashMap::new();
     for (key, value) in managed {
@@ -140,7 +161,7 @@ pub fn merge_env_with_template(
             continue;
         }
 
-        if managed_keys.contains(key) {
+        if owned.contains(key) {
             // Old managed values are discarded in favor of the fresh set.
             continue;
         }
@@ -187,7 +208,7 @@ pub fn merge_env_with_template(
             continue;
         }
 
-        if managed_keys.contains(key) {
+        if owned.contains(key) {
             if let Some(value) = managed_map.get(key) {
                 output.push(format!("{key}={value}"));
                 used_managed.insert(key.to_string());
@@ -208,7 +229,7 @@ pub fn merge_env_with_template(
     // Append any managed keys that are not present in the template.
     let mut extra_managed: Vec<String> = Vec::new();
     for (key, value) in managed {
-        if managed_keys.contains(key) && !used_managed.contains(key) {
+        if owned.contains(key) && !used_managed.contains(key) {
             extra_managed.push(format!("{key}={value}"));
         }
     }
@@ -315,5 +336,61 @@ mod tests {
         let path = root.path().join("deploy/prod/.env");
         write_env_atomically(&path, "A=1\n").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "A=1\n");
+    }
+
+    #[test]
+    fn template_merge_writes_emitted_keys_the_template_only_comments() {
+        let template = "\
+SERVER_HOST=localhost
+# FERREX_POSTGRES_PRESET=medium
+# FERREX_POSTGRES_SHARED_BUFFERS=4GB
+# FERREX_POSTGRES_WORK_MEM=64MB
+";
+        let managed_keys: HashSet<String> =
+            ["SERVER_HOST".to_string()].into_iter().collect();
+        let kv = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let live = |merged: &str, line: &str| {
+            merged.lines().filter(|l| *l == line).count()
+        };
+
+        // First `init --postgres-preset medium`: the user already set
+        // WORK_MEM, so init emits the other preset values only.
+        let existing = "FERREX_POSTGRES_WORK_MEM=128MB\n";
+        let first_run = kv(&[
+            ("SERVER_HOST", "0.0.0.0"),
+            ("FERREX_POSTGRES_SHARED_BUFFERS", "4GB"),
+            ("FERREX_POSTGRES_PRESET", "medium"),
+        ]);
+        let first = merge_env_with_template(
+            existing,
+            &first_run,
+            &managed_keys,
+            template,
+        );
+        assert_eq!(live(&first, "SERVER_HOST=0.0.0.0"), 1);
+        assert_eq!(live(&first, "FERREX_POSTGRES_SHARED_BUFFERS=4GB"), 1);
+        assert_eq!(live(&first, "FERREX_POSTGRES_PRESET=medium"), 1);
+        assert_eq!(live(&first, "FERREX_POSTGRES_WORK_MEM=128MB"), 1);
+
+        // Re-running init finds the preset values in `.env` and emits only
+        // the preset name, which must replace the old line, not repeat it.
+        let second_run = kv(&[
+            ("SERVER_HOST", "0.0.0.0"),
+            ("FERREX_POSTGRES_PRESET", "medium"),
+        ]);
+        let second = merge_env_with_template(
+            &first,
+            &second_run,
+            &managed_keys,
+            template,
+        );
+        assert_eq!(live(&second, "FERREX_POSTGRES_SHARED_BUFFERS=4GB"), 1);
+        assert_eq!(live(&second, "FERREX_POSTGRES_PRESET=medium"), 1);
+        assert_eq!(live(&second, "FERREX_POSTGRES_WORK_MEM=128MB"), 1);
     }
 }
