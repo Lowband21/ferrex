@@ -956,49 +956,21 @@ impl QueryRepository for PostgresQueryRepository {
             MediaError::Internal(format!("Database query failed: {}", e))
         })?;
 
-        let mut media_ids: HashSet<MediaID> = HashSet::new();
-        let mut results = Vec::new();
+        let media_ids = tv_show_media_ids(
+            rows.into_iter()
+                .map(|row| (row.series_id, row.season_id, row.episode_id)),
+        );
 
-        for row in rows {
-            let id: MediaID = MediaID::Series(SeriesID(row.series_id));
-
-            if !media_ids.contains(&id) {
-                media_ids.insert(id);
-                results.push(MediaWithStatus {
-                    id,
-                    watch_status: None,
-                });
-            }
-
-            if let Some(season_id) = row.season_id {
-                let season_id = MediaID::Season(SeasonID(season_id));
-
-                if media_ids.contains(&id) {
-                    media_ids.insert(season_id);
-                    results.push(MediaWithStatus {
-                        id: season_id,
-                        watch_status: None,
-                    });
+        let mut results = Vec::with_capacity(media_ids.len());
+        for id in media_ids {
+            let watch_status = match (id, query.user_context) {
+                (MediaID::Episode(episode_id), Some(user_id)) => {
+                    self.get_episode_watch_status(user_id, &episode_id).await?
                 }
-            }
+                _ => None,
+            };
 
-            if let Some(episode_id) = row.episode_id {
-                let episode_media_id = MediaID::Episode(EpisodeID(episode_id));
-                let watch_status = if let Some(user_id) = query.user_context {
-                    self.get_episode_watch_status(
-                        user_id,
-                        &EpisodeID(episode_id),
-                    )
-                    .await?
-                } else {
-                    None
-                };
-
-                results.push(MediaWithStatus {
-                    id: episode_media_id,
-                    watch_status,
-                });
-            }
+            results.push(MediaWithStatus { id, watch_status });
         }
 
         let start = query.pagination.offset;
@@ -1388,6 +1360,35 @@ impl QueryRepository for PostgresQueryRepository {
     }
 }
 
+/// Flatten `(series, season, episode)` rows into result order: each series
+/// and each season once, where it first appears, then every episode.
+fn tv_show_media_ids(
+    rows: impl IntoIterator<Item = (Uuid, Option<Uuid>, Option<Uuid>)>,
+) -> Vec<MediaID> {
+    let mut seen: HashSet<MediaID> = HashSet::new();
+    let mut ids = Vec::new();
+
+    for (series_id, season_id, episode_id) in rows {
+        let series = MediaID::Series(SeriesID(series_id));
+        if seen.insert(series) {
+            ids.push(series);
+        }
+
+        if let Some(season_id) = season_id {
+            let season = MediaID::Season(SeasonID(season_id));
+            if seen.insert(season) {
+                ids.push(season);
+            }
+        }
+
+        if let Some(episode_id) = episode_id {
+            ids.push(MediaID::Episode(EpisodeID(episode_id)));
+        }
+    }
+
+    ids
+}
+
 fn compute_candidate_limit(fetch_limit: usize) -> i64 {
     // Keep this bounded: candidates are scored in Rust to provide fzf/skim-like ordering,
     // while Postgres is used to keep the candidate set reasonable via indexes.
@@ -1493,6 +1494,39 @@ mod tests {
             .expect("episode kind should map");
 
         assert_eq!(media_id, MediaID::Episode(EpisodeID(media_uuid)));
+    }
+
+    #[test]
+    fn tv_show_rows_emit_each_season_once() {
+        let series = Uuid::new_v4();
+        let (s1, s2) = (Uuid::new_v4(), Uuid::new_v4());
+        let (e1, e2, e3, e4) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+
+        // One row per episode, as query_tv_shows' SQL returns them.
+        let ids = tv_show_media_ids([
+            (series, Some(s1), Some(e1)),
+            (series, Some(s1), Some(e2)),
+            (series, Some(s1), Some(e3)),
+            (series, Some(s2), Some(e4)),
+        ]);
+
+        assert_eq!(
+            ids,
+            vec![
+                MediaID::Series(SeriesID(series)),
+                MediaID::Season(SeasonID(s1)),
+                MediaID::Episode(EpisodeID(e1)),
+                MediaID::Episode(EpisodeID(e2)),
+                MediaID::Episode(EpisodeID(e3)),
+                MediaID::Season(SeasonID(s2)),
+                MediaID::Episode(EpisodeID(e4)),
+            ]
+        );
     }
 
     #[tokio::test]
