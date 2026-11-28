@@ -2583,6 +2583,14 @@ where
                     "External MPV process ended at {:.3}s / {:.3}s",
                     position, duration
                 );
+                let duration = external_exit_duration(
+                    duration,
+                    state
+                        .external_mpv_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.duration),
+                    state.last_valid_duration,
+                );
                 state.finish_external_playback(
                     position,
                     duration,
@@ -3491,6 +3499,23 @@ fn external_end_reason(position: f64, duration: f64) -> EndReason {
         EndReason::Closed
     } else {
         EndReason::Eof
+    }
+}
+
+/// The duration to classify an external mpv exit against. mpv can quit
+/// before it reports `duration` over IPC (closed while opening, or a failed
+/// load with `--idle=once`), so fall back to the snapshot's duration, which
+/// starts from the server metadata, and then to the last known duration.
+fn external_exit_duration(
+    ipc_duration: f64,
+    snapshot_duration: Option<Duration>,
+    last_valid_duration: f64,
+) -> f64 {
+    if ipc_duration > 0.0 {
+        ipc_duration
+    } else {
+        snapshot_duration
+            .map_or(last_valid_duration, |duration| duration.as_secs_f64())
     }
 }
 
@@ -5101,6 +5126,30 @@ mod tests {
         assert_eq!(external_end_reason(2699.5, 2700.0), EndReason::Eof);
         assert_eq!(external_end_reason(2700.0, 2700.0), EndReason::Eof);
         assert_eq!(external_end_reason(10.0, 0.0), EndReason::Eof);
+
+        // mpv quit before reporting a duration over IPC: the metadata
+        // duration still classifies an early exit as a close.
+        let metadata = Some(Duration::from_secs(2700));
+        assert_eq!(
+            external_end_reason(
+                0.0,
+                external_exit_duration(0.0, metadata, 0.0)
+            ),
+            EndReason::Closed
+        );
+        assert_eq!(
+            external_end_reason(
+                2698.0,
+                external_exit_duration(0.0, metadata, 0.0)
+            ),
+            EndReason::Eof
+        );
+        assert_eq!(external_exit_duration(1500.0, metadata, 2700.0), 1500.0);
+        assert_eq!(external_exit_duration(0.0, None, 2700.0), 2700.0);
+        assert_eq!(
+            external_end_reason(0.0, external_exit_duration(0.0, None, 0.0)),
+            EndReason::Eof
+        );
     }
 
     #[test]
