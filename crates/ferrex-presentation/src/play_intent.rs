@@ -261,15 +261,17 @@ pub fn not_playable_copy() -> CopyText {
     text(copy::NO_PLAYABLE_EPISODE)
 }
 
-/// A position as whole hours and minutes, `1h 05m` or `8m`, rounded to the
-/// nearest second first.
+/// A position as whole hours and minutes, `1h 05m` or `8m`, or as seconds,
+/// `45s`, under a minute; rounded to the nearest second first.
 pub fn position_label(ms: Ms) -> String {
     let seconds = (ms + 500) / 1000;
     let (hours, minutes) = (seconds / 3600, (seconds % 3600) / 60);
     if hours > 0 {
         format!("{hours}h {minutes:02}m")
-    } else {
+    } else if minutes > 0 {
         format!("{minutes}m")
+    } else {
+        format!("{seconds}s")
     }
 }
 

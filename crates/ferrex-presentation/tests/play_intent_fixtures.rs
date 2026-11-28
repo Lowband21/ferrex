@@ -851,6 +851,23 @@ fn host_seconds_round_half_up_to_milliseconds() {
 }
 
 #[test]
+fn resume_labels_under_a_minute_show_seconds() {
+    assert_eq!(position_label(45_000), "45s");
+    assert_eq!(position_label(59_400), "59s");
+    assert_eq!(position_label(59_600), "1m");
+    assert_eq!(position_label(3_930_000), "1h 05m");
+    // 45 s of a 22-minute episode resumes under the server defaults.
+    let label = |duration_ms| {
+        progress_label(&row(45_000, duration_ms), &POLICY).map(|copy| copy.en)
+    };
+    assert_eq!(
+        label(Some(1_320_000)),
+        Some("Resume at 45s • 3% watched".into())
+    );
+    assert_eq!(label(None), Some("Resume at 45s".into()));
+}
+
+#[test]
 fn transport_beginning_uses_only_shared_starting_bounds() {
     let policy = ResumePolicy::SERVER_DEFAULT;
     // Both time and share must reach their lower bounds, including equality.
