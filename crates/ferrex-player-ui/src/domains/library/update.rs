@@ -396,10 +396,10 @@ pub fn update_library(
                 .remove(&outcome.series_id);
 
             for season_id in outcome.season_ids.iter() {
-                state.domains.ui.state.series_yoke_cache.remove(season_id);
+                state.domains.ui.state.season_yoke_cache.remove(season_id);
             }
             for episode_id in outcome.episode_ids.iter() {
-                state.domains.ui.state.series_yoke_cache.remove(episode_id);
+                state.domains.ui.state.episode_yoke_cache.remove(episode_id);
             }
 
             if let Err(err) = state
