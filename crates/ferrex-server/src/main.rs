@@ -1416,7 +1416,11 @@ pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
             async move {
                 use axum::http::header;
 
-                let is_https = if trust_proxy_for_hsts {
+                // The rustls listener is the only one when TLS terminates
+                // here, and HTTP/1.1 origin-form URIs carry no scheme.
+                let is_https = if https_terminates_here {
+                    true
+                } else if trust_proxy_for_hsts {
                     req.headers()
                         .get("x-forwarded-proto")
                         .and_then(|v| v.to_str().ok())
