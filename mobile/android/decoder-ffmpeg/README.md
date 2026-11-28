@@ -71,11 +71,6 @@ Network, output-sink, video, DRM, unsupported-software and stale errors remain
 on the existing error path. Both helpers reset only on a genuinely new prepared
 item, never during that decoder retry.
 
-The active redesign Runtime owner reserves the shared player/lifecycle seam.
-This lane delivers the helpers and module with an owner-applied hook proposal
-in `docs/developer/native-migration/handoffs/android-audio-ffmpeg.md`; it does
-not independently change that owner's shared lifecycle/controller/journal.
-
 ## Focused checks
 
 `AudioDecoderRecoveryTest` checks paused-state/position/item preservation, one

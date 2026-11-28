@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# I1 purity guard for the shared presentation crates
-# (docs/developer/shared-presentation/user-plan.md, section 2.1).
+# I1 purity guard for the shared presentation crates.
 #
 # 1. Direct dependency allowlist for ferrex-presentation and its FFI wrapper.
 # 2. No banned runtime crate anywhere in their normal dependency trees.
