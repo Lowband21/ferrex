@@ -32,7 +32,7 @@ use ferrex_model::DEFAULT_SCAN_INTERVAL_MINUTES;
 use crate::infra::app_state::AppState;
 use crate::infra::demo_mode;
 use crate::infra::scan::scan_manager::{
-    ScanBroadcastFrame, ScanCommandAccepted, ScanControlError,
+    MediaEventFrame, ScanBroadcastFrame, ScanCommandAccepted, ScanControlError,
     ScanControlPlane, ScanHistoryEntry,
 };
 use ferrex_core::api::scan::{
@@ -1029,9 +1029,21 @@ pub async fn media_events_sse_handler(
             }
         }
         let mut live = BroadcastStream::new(receiver);
+        // Set when the receiver lagged: the last sequence seen before the
+        // frames the channel dropped for this reader.
+        let mut gap_after: Option<u64> = None;
         while let Some(item) = live.next().await {
             match item {
                 Ok(frame) => {
+                    if let Some(after) = gap_after.take() {
+                        let retained = scan_control.media_event_history_since_sequence(after);
+                        for missed in lag_replay(retained, after, frame.sequence) {
+                            last_seen_sequence = last_seen_sequence.max(missed.sequence);
+                            let Ok(current) = state.unit_of_work().content_access.resolve_corpus(corpus.account_id()).await else { return; };
+                            if media_event_permitted(&current, &missed.event)
+                                && let Some(event) = media_frame_to_sse(missed) { yield Ok::<Event, Infallible>(event); }
+                        }
+                    }
                     if frame.sequence <= last_seen_sequence { continue; }
                     last_seen_sequence = frame.sequence;
                     let Ok(current) = state.unit_of_work().content_access.resolve_corpus(corpus.account_id()).await else { break; };
@@ -1039,7 +1051,10 @@ pub async fn media_events_sse_handler(
                         if let Some(event) = media_frame_to_sse(frame) { yield Ok::<Event, Infallible>(event); }
                     }
                 }
-                Err(err) => warn!("media event broadcast error: {err}"),
+                Err(err) => {
+                    warn!("media event reader lagged, replaying retained catalog events: {err}");
+                    gap_after.get_or_insert(last_seen_sequence);
+                }
             }
         }
     };
@@ -1070,6 +1085,22 @@ fn media_frame_to_sse(
             .id(frame.sequence.to_string())
             .data(data)
     })
+}
+
+/// Retained catalog frames that a lagged media-event reader never received.
+///
+/// A lagged broadcast receiver resumes at its oldest buffered frame, so every
+/// retained frame after the last sequence the reader saw and before the
+/// first frame it got again was dropped for that reader.
+fn lag_replay(
+    history: Vec<MediaEventFrame>,
+    after: u64,
+    before: u64,
+) -> Vec<MediaEventFrame> {
+    history
+        .into_iter()
+        .filter(|frame| frame.sequence > after && frame.sequence < before)
+        .collect()
 }
 
 // Legacy helper: prefetch primary posters using now-deprecated ImageLookupParams.
@@ -1165,7 +1196,7 @@ fn default_keep_alive() -> KeepAlive {
 mod sse_tests {
     use super::*;
     use chrono::Utc;
-    use ferrex_core::types::ScanStageLatencySummary;
+    use ferrex_core::types::{MovieBatchId, ScanStageLatencySummary};
 
     use crate::infra::scan::scan_manager::ScanEventKind;
 
@@ -1238,6 +1269,28 @@ mod sse_tests {
             2
         );
         assert_eq!(scan_progress_history_events(history, Some(3)).len(), 0);
+    }
+
+    #[test]
+    fn lag_replay_returns_only_frames_inside_the_skipped_span() {
+        let emitted_at = std::time::Instant::now();
+        let history: Vec<MediaEventFrame> = [3, 5, 7, 9]
+            .map(|sequence| MediaEventFrame {
+                sequence,
+                emitted_at,
+                event: MediaEvent::MovieBatchFinalized {
+                    library_id: LibraryId::new(),
+                    batch_id: MovieBatchId(sequence as u32),
+                },
+            })
+            .into();
+
+        let replayed: Vec<u64> = lag_replay(history.clone(), 3, 9)
+            .iter()
+            .map(|frame| frame.sequence)
+            .collect();
+        assert_eq!(replayed, [5, 7]);
+        assert!(lag_replay(history, 7, 9).is_empty());
     }
 
     #[tokio::test]
