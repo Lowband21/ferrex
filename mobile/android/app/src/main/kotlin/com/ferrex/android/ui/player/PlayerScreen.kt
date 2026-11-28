@@ -1092,6 +1092,9 @@ private fun TvPlayerOverlay(
     val queue by session.queue.collectAsState()
     val rootFocusRequester = remember(player) { FocusRequester() }
     val safeControlFocusRequester = remember(player) { FocusRequester() }
+    // Focus moves to Play/Pause between the down and up of an OK press that the root consumed, so the
+    // root swallows that release; otherwise the button's key-up activation toggles playback back.
+    val consumedActivationKey = remember(player) { arrayOfNulls<Key>(1) }
 
     val audioOptions = remember(currentTracks, trackSelectionParameters) {
         buildMedia3TrackOptions(currentTracks, C.TRACK_TYPE_AUDIO, trackSelectionParameters)
@@ -1196,13 +1199,20 @@ private fun TvPlayerOverlay(
             .focusRequester(rootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyUp && event.key.isTvActivationKey()) {
+                    if (consumedActivationKey[0] != event.key) return@onPreviewKeyEvent false
+                    consumedActivationKey[0] = null
+                    return@onPreviewKeyEvent true
+                }
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (event.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         if (!overlayState.controlsVisible && overlayState.picker == null) {
+                            consumedActivationKey[0] = event.key
                             dispatch(TvPlaybackOverlayEvent.DpadCenter)
                             true
                         } else {
+                            if (event.nativeKeyEvent.repeatCount == 0) consumedActivationKey[0] = null
                             false
                         }
                     }
