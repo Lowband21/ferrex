@@ -143,7 +143,52 @@ class DiagnosticsCoreTest {
             assertTrue(logs.contains("ticket=<redacted>"))
             assertFalse(logs.contains("playback-ticket"))
             assertFalse(crash.contains("crash-secret"))
+            assertTrue(crash.contains("ticket=<redacted>"))
+            assertFalse(crash.contains("playback-ticket"))
         }
+    }
+
+    @Test
+    fun crashReportKeepsThePlaybackTrailOutsideTheAppLog() {
+        val files = DiagnosticsFiles(temporaryFolder.newFolder("diagnostics"))
+        val store = CrashRetentionStore(files.rootDir, clockMillis = { 1L })
+        DiagnosticLog.clear()
+        DiagnosticLog.info("Media3Playback", "State -> ENDED", source = DiagnosticLog.Source.Playback)
+
+        val crash = store.writeCrash(
+            threadName = "main",
+            threadId = 1L,
+            throwable = RuntimeException("boom"),
+            snapshot = testSnapshot(),
+        ).readText()
+
+        val playbackLog = crash.substringAfter("--- Recent Redacted Playback Log ---")
+        assertTrue(playbackLog.substringBefore("--- Recent Redacted Diagnostic Log ---").contains("State -> ENDED"))
+    }
+
+    @Test
+    fun crashReportKeepsTheNewestPlaybackLinesAndTheAppLogUnderTheFileCap() {
+        val files = DiagnosticsFiles(temporaryFolder.newFolder("diagnostics"))
+        val store = CrashRetentionStore(files.rootDir, maxCrashFileBytes = 4_000, clockMillis = { 1L })
+        DiagnosticLog.clear()
+        DiagnosticLog.info("App", "retained app event")
+        repeat(100) { index ->
+            PlaybackDiagnosticLog.debug("PlaybackSample", "positionMs=$index " + "x".repeat(200))
+        }
+        DiagnosticLog.info("Media3Playback", "State -> ENDED", source = DiagnosticLog.Source.Playback)
+
+        val crash = store.writeCrash(
+            threadName = "main",
+            threadId = 1L,
+            throwable = RuntimeException("boom").apply { stackTrace = emptyArray() },
+            snapshot = testSnapshot(),
+        )
+
+        val text = crash.readText()
+        assertTrue(crash.length() <= 4_000)
+        assertTrue(text.contains("playbackEntriesOmitted="))
+        assertTrue(text.contains("State -> ENDED"))
+        assertTrue(text.substringAfter("--- Recent Redacted Diagnostic Log ---").contains("retained app event"))
     }
 
     @Test

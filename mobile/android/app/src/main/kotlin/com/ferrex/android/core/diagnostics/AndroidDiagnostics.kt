@@ -86,6 +86,8 @@ object DiagnosticsCrashHandler {
                         app = AndroidAppDiagnostics.summary(appContext),
                         runtime = RuntimeDiagnosticsSummary.capture(),
                         device = AndroidDeviceDiagnostics.summary(),
+                        playback = runCatching { PlaybackDiagnosticsSummaryProvider.summarize() }
+                            .getOrDefault(PlaybackDiagnosticsSummary()),
                     ),
                 )
             } catch (_: Throwable) {

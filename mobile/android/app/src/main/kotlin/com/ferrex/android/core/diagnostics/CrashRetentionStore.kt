@@ -16,12 +16,14 @@ class CrashRetentionStore(
         throwable: Throwable,
         snapshot: DiagnosticsSnapshot,
         recentEntries: List<DiagnosticLog.Entry> = DiagnosticLog.recentEntries(limit = 200),
+        playbackEntries: List<DiagnosticLog.Entry> = recentPlaybackEntries(),
     ): File = writeCrash(
         threadName = thread.name,
         threadId = thread.id,
         throwable = throwable,
         snapshot = snapshot,
         recentEntries = recentEntries,
+        playbackEntries = playbackEntries,
     )
 
     fun writeCrash(
@@ -30,11 +32,12 @@ class CrashRetentionStore(
         throwable: Throwable,
         snapshot: DiagnosticsSnapshot,
         recentEntries: List<DiagnosticLog.Entry> = DiagnosticLog.recentEntries(limit = 200),
+        playbackEntries: List<DiagnosticLog.Entry> = recentPlaybackEntries(),
     ): File {
         crashDir.mkdirs()
         val generatedAt = clockMillis()
         val file = uniqueCrashFile(generatedAt)
-        val report = renderCrashReport(generatedAt, threadName, threadId, throwable, snapshot, recentEntries)
+        val report = renderCrashReport(generatedAt, threadName, threadId, throwable, snapshot, recentEntries, playbackEntries)
         file.writeBytes(report.toBoundedUtf8(maxCrashFileBytes))
         file.setLastModified(generatedAt)
         pruneOldCrashes()
@@ -67,6 +70,7 @@ class CrashRetentionStore(
         throwable: Throwable,
         snapshot: DiagnosticsSnapshot,
         recentEntries: List<DiagnosticLog.Entry>,
+        playbackEntries: List<DiagnosticLog.Entry>,
     ): String = DiagnosticsRedactor.redactText(
         buildString {
             appendLine("=== Ferrex Crash Report ===")
@@ -149,10 +153,33 @@ class CrashRetentionStore(
             appendLine("--- Throwable ---")
             appendLine(DiagnosticsRedactor.redactThrowable(throwable, maxChars = maxCrashFileBytes))
             appendLine()
+            appendLine("--- Recent Redacted Playback Log ---")
+            val playback = playbackEntries.takeLast(PLAYBACK_CRASH_ENTRIES)
+            val playbackLines = newestLinesWithin(playback, maxBytes = maxCrashFileBytes / 4)
+            if (playbackLines.size < playback.size) appendLine("playbackEntriesOmitted=${playback.size - playbackLines.size}")
+            playbackLines.forEach { line -> appendLine(line) }
+            appendLine()
             appendLine("--- Recent Redacted Diagnostic Log ---")
             recentEntries.takeLast(200).forEach { entry -> appendLine(entry.format()) }
         },
     )
+
+    /**
+     * The newest [entries] whose formatted lines fit in [maxBytes] of UTF-8, oldest first. The playback log
+     * gets its own budget so the head-keeping file cap cannot cut its newest lines or the app log after it.
+     */
+    private fun newestLinesWithin(entries: List<DiagnosticLog.Entry>, maxBytes: Int): List<String> {
+        val kept = ArrayList<String>()
+        var usedBytes = 0
+        for (entry in entries.asReversed()) {
+            val line = entry.format()
+            val lineBytes = line.toByteArray(StandardCharsets.UTF_8).size + 1
+            if (usedBytes + lineBytes > maxBytes) break
+            usedBytes += lineBytes
+            kept += line
+        }
+        return kept.asReversed()
+    }
 
     private fun uniqueCrashFile(timestampMs: Long): File {
         val base = "crash-${timestampMs.toString().padStart(13, '0')}"
@@ -187,5 +214,10 @@ class CrashRetentionStore(
     companion object {
         const val DEFAULT_MAX_CRASH_FILES = 8
         const val DEFAULT_MAX_CRASH_FILE_BYTES = 128 * 1024
+        const val PLAYBACK_CRASH_ENTRIES = 150
+
+        private fun recentPlaybackEntries(): List<DiagnosticLog.Entry> = runCatching {
+            DiagnosticLog.recentEntries(limit = PLAYBACK_CRASH_ENTRIES, source = DiagnosticLog.Source.Playback)
+        }.getOrDefault(emptyList())
     }
 }
