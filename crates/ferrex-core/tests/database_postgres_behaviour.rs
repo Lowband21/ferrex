@@ -22,12 +22,13 @@ use ferrex_core::domain::scan::orchestration::{
     FolderDeltaRepository, PostgresCursorRepository, ScanCursor, ScanCursorId,
     ScanCursorRepository,
 };
+use ferrex_core::domain::watch::WatchStatusFilter;
 use ferrex_core::player_prelude::{MediaID, MovieID};
 use ferrex_core::query::{
     MediaQueryBuilder,
     types::{SortBy, SortOrder},
 };
-use ferrex_core::types::LibraryId;
+use ferrex_core::types::{EpisodeID, LibraryId};
 use sqlx::PgPool;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -561,6 +562,163 @@ async fn query_repository_movie_filters_sorting_and_pagination_are_bound(
         .await?;
     assert_eq!(paged.len(), 1);
     assert_eq!(paged[0].id, MediaID::Movie(MovieID(alpha_movie)));
+
+    Ok(())
+}
+
+async fn watch_filter_ids(
+    repo: &PostgresQueryRepository,
+    user_id: Uuid,
+    filter: WatchStatusFilter,
+    library_ids: Vec<Uuid>,
+    limit: usize,
+    offset: usize,
+) -> Result<Vec<MediaID>> {
+    let rows = repo
+        .query_media(
+            &MediaQueryBuilder::new()
+                .for_user(user_id)
+                .watch_status(filter)
+                .in_libraries(library_ids)
+                .limit(limit)
+                .offset(offset)
+                .build(),
+        )
+        .await?;
+    Ok(rows.into_iter().map(|row| row.id).collect())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn query_repository_watch_status_filters_are_library_scoped_and_stably_paged(
+    pool: PgPool,
+) -> Result<()> {
+    let repo = PostgresQueryRepository::new(pool.clone());
+    let library_a = fixture_library_id();
+    let library_b =
+        LibraryId(Uuid::parse_str("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")?);
+    let library_c = Uuid::parse_str("cccccccc-cccc-cccc-cccc-cccccccccccc")?;
+    let alpha_movie = Uuid::parse_str("41000000-0000-0000-0000-000000000001")?;
+    let beta_movie = Uuid::parse_str("41000000-0000-0000-0000-000000000002")?;
+    let other_library_movie =
+        Uuid::parse_str("41000000-0000-0000-0000-000000000003")?;
+    let series = Uuid::parse_str("42000000-0000-0000-0000-000000000001")?;
+    let season = Uuid::parse_str("42000000-0000-0000-0000-000000000002")?;
+    let episode = Uuid::parse_str("42000000-0000-0000-0000-000000000003")?;
+    let episode_file = Uuid::parse_str("52000000-0000-0000-0000-000000000003")?;
+    let user_id = Uuid::new_v4();
+
+    for (library, movie, file, tmdb_id, title) in [
+        (
+            library_a,
+            alpha_movie,
+            "51000000-0000-0000-0000-000000000001",
+            21_001,
+            "Alpha Watch",
+        ),
+        (
+            library_a,
+            beta_movie,
+            "51000000-0000-0000-0000-000000000002",
+            21_002,
+            "Beta Watch",
+        ),
+        (
+            library_b,
+            other_library_movie,
+            "51000000-0000-0000-0000-000000000003",
+            21_003,
+            "Other Watch",
+        ),
+    ] {
+        seed_query_movie(
+            &pool,
+            library,
+            movie,
+            Uuid::parse_str(file)?,
+            tmdb_id,
+            title,
+            1,
+            "Drama",
+        )
+        .await?;
+    }
+    sqlx::query("INSERT INTO series(id,library_id,tmdb_id,title) VALUES($1,$2,31001,'Watch Series')")
+        .bind(series).bind(library_c).execute(&pool).await?;
+    sqlx::query("INSERT INTO season_references(id,series_id,season_number,tmdb_series_id,library_id) VALUES($1,$2,1,31001,$3)")
+        .bind(season).bind(series).bind(library_c).execute(&pool).await?;
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size,is_available) VALUES($1,$2,$3,'episode','/fixture/library/c/s01e01.mkv','s01e01.mkv',100,TRUE)")
+        .bind(episode_file).bind(library_c).bind(episode).execute(&pool).await?;
+    sqlx::query("INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id) VALUES($1,$2,$3,$4,1,1,31001)")
+        .bind(episode).bind(series).bind(season).bind(episode_file).execute(&pool).await?;
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Watch scope fixture')")
+        .bind(user_id).bind(format!("watch-scope-{user_id}")).execute(&pool).await?;
+
+    // Every row shares one timestamp, so only the tiebreaker orders them.
+    for (media, media_type) in [
+        (episode, 3_i16),
+        (other_library_movie, 0),
+        (beta_movie, 0),
+        (alpha_movie, 0),
+    ] {
+        sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,$3,100,1000,1000,1000)")
+            .bind(user_id).bind(media).bind(media_type).execute(&pool).await?;
+        sqlx::query("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) VALUES($1,$2,$3,1000)")
+            .bind(user_id).bind(media).bind(media_type).execute(&pool).await?;
+    }
+
+    let requested = vec![library_a.to_uuid(), library_c];
+    let scoped = vec![
+        MediaID::Movie(MovieID(alpha_movie)),
+        MediaID::Movie(MovieID(beta_movie)),
+        MediaID::Episode(EpisodeID(episode)),
+    ];
+    for filter in [WatchStatusFilter::InProgress, WatchStatusFilter::Completed]
+    {
+        let all = watch_filter_ids(
+            &repo,
+            user_id,
+            filter.clone(),
+            requested.clone(),
+            10,
+            0,
+        )
+        .await?;
+        assert_eq!(all, scoped, "{filter:?}");
+
+        let mut paged = Vec::new();
+        for offset in 0..scoped.len() {
+            paged.extend(
+                watch_filter_ids(
+                    &repo,
+                    user_id,
+                    filter.clone(),
+                    requested.clone(),
+                    1,
+                    offset,
+                )
+                .await?,
+            );
+        }
+        assert_eq!(paged, scoped, "{filter:?} pages");
+
+        let other = watch_filter_ids(
+            &repo,
+            user_id,
+            filter.clone(),
+            vec![library_b.to_uuid()],
+            10,
+            0,
+        )
+        .await?;
+        assert_eq!(
+            other,
+            vec![MediaID::Movie(MovieID(other_library_movie))],
+            "{filter:?}"
+        );
+    }
 
     Ok(())
 }

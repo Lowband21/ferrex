@@ -1121,6 +1121,7 @@ impl QueryRepository for PostgresQueryRepository {
                     0::int4 AS media_kind
                 FROM inprog
                 JOIN movie_references mr ON inprog.media_uuid = mr.id AND inprog.media_type = 0
+                WHERE (cardinality($5::uuid[]) = 0 OR mr.library_id = ANY($5))
 
                 UNION ALL
 
@@ -1132,14 +1133,20 @@ impl QueryRepository for PostgresQueryRepository {
                     3::int4 AS media_kind
                 FROM inprog
                 JOIN episode_references er ON inprog.media_uuid = er.id AND inprog.media_type = 3
+                JOIN series s ON s.id = er.series_id
+                WHERE (cardinality($5::uuid[]) = 0 OR s.library_id = ANY($5))
             ) AS inprog_rows
-            ORDER BY inprog_rows.last_watched DESC
+            ORDER BY
+                inprog_rows.last_watched DESC,
+                inprog_rows.media_kind ASC,
+                inprog_rows.id ASC
             LIMIT $2 OFFSET $3
             "#,
             user_id,
             query.pagination.limit as i64,
             query.pagination.offset as i64,
-            WatchResumePolicy::from_env().completion_threshold
+            WatchResumePolicy::from_env().completion_threshold,
+            &query.filters.library_ids
         )
         .fetch_all(&self.pool)
         .await
@@ -1183,6 +1190,7 @@ impl QueryRepository for PostgresQueryRepository {
                     0::int4                  AS "media_kind!"
                 FROM completed
                 JOIN movie_references mr ON completed.media_uuid = mr.id AND completed.media_type = 0
+                WHERE (cardinality($4::uuid[]) = 0 OR mr.library_id = ANY($4))
 
                 UNION ALL
 
@@ -1192,13 +1200,19 @@ impl QueryRepository for PostgresQueryRepository {
                     3::int4                  AS "media_kind!"
                 FROM completed
                 JOIN episode_references er ON completed.media_uuid = er.id AND completed.media_type = 3
+                JOIN series s ON s.id = er.series_id
+                WHERE (cardinality($4::uuid[]) = 0 OR s.library_id = ANY($4))
             ) AS completed_rows
-            ORDER BY completed_rows."last_watched!" DESC
+            ORDER BY
+                completed_rows."last_watched!" DESC,
+                completed_rows."media_kind!" ASC,
+                completed_rows."id!" ASC
             LIMIT $2 OFFSET $3
             "#,
             user_id,
             query.pagination.limit as i64,
-            query.pagination.offset as i64
+            query.pagination.offset as i64,
+            &query.filters.library_ids
         )
             .fetch_all(&self.pool)
             .await
