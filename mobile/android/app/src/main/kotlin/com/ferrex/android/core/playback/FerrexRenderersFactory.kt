@@ -85,23 +85,31 @@ internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactor
             context, EXTENSION_RENDERER_MODE_OFF, mediaCodecSelector, enableDecoderFallback,
             audioSink, eventHandler, eventListener, out,
         )
-        for (index in first until out.size) {
-            val platform = out[index]
-            // A device can claim support and then fail. On the one authorized
-            // retry, remapping the same item must actually select FFmpeg, even
-            // if the platform advertises encoded passthrough for that MIME.
-            val capabilities = object : RendererCapabilities by platform.capabilities {
-                override fun supportsFormat(format: Format): Int =
-                    if (format.sampleMimeType == softwareMime) RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE)
-                    else platform.capabilities.supportsFormat(format)
-            }
-            out[index] = object : Renderer by platform {
-                override fun getCapabilities(): RendererCapabilities = capabilities
-            }
-        }
+        for (index in first until out.size) out[index] = softwareGated(out[index]) { softwareMime }
         // PCM goes through Media3's existing AudioTrack sink and Android's
         // route mixer. Preserve all channels, including dialogue in the centre;
         // do not truncate 5.1 to its first two channels or force TVs to stereo.
         out += FfmpegAudioRenderer(eventHandler, eventListener, audioSink)
+    }
+}
+
+/**
+ * A device can claim support and then fail. On the one authorized retry, remapping the same
+ * item must actually select FFmpeg, even if the platform advertises encoded passthrough for
+ * that MIME. Kotlin `by` does not delegate Java default methods, so the lifecycle defaults
+ * the platform renderer implements (release of its audio sink, capability listeners) are
+ * forwarded explicitly. Its speed and scheduling defaults keep their previous no-op behaviour.
+ */
+internal fun softwareGated(platform: Renderer, softwareMime: () -> String?): Renderer {
+    val capabilities = object : RendererCapabilities by platform.capabilities {
+        override fun supportsFormat(format: Format): Int =
+            if (format.sampleMimeType == softwareMime()) RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE)
+            else platform.capabilities.supportsFormat(format)
+        override fun setListener(listener: RendererCapabilities.Listener) = platform.capabilities.setListener(listener)
+        override fun clearListener() = platform.capabilities.clearListener()
+    }
+    return object : Renderer by platform {
+        override fun getCapabilities(): RendererCapabilities = capabilities
+        override fun release() = platform.release()
     }
 }
