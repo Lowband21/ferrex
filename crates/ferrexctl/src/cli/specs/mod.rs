@@ -608,6 +608,26 @@ pub async fn stack_up(opts: &options::StackOptions) -> Result<StackOutcome> {
         bail!("Host server mode is not supported with tailscale overlay");
     }
 
+    // Confirm the destructive reset before touching anything: the init below
+    // rotates the DB and auth secrets on the assumption that the volume is
+    // about to be deleted, so declining after it would leave the env file
+    // with credentials the kept volume has never seen.
+    if opts.reset_db && !opts.init_non_interactive && !opts.skip_confirmation {
+        let auto_confirm = std::env::var("FERREXCTL_AUTO_CONFIRM").is_ok();
+        if !auto_confirm {
+            use dialoguer::{Confirm, console::Term};
+            let confirmed = Confirm::new()
+                .with_prompt(
+                    "WARNING: This will delete the database volume and all data. Continue?"
+                )
+                .default(false)
+                .interact_on(&Term::stderr())?;
+            if !confirmed {
+                bail!("Database reset cancelled by user");
+            }
+        }
+    }
+
     init_spec::ensure_env_initialized(opts).await?;
 
     if !opts.env_file.exists() {
@@ -639,22 +659,7 @@ pub async fn stack_up(opts: &options::StackOptions) -> Result<StackOutcome> {
     }
 
     if opts.reset_db {
-        // Confirmation prompt for destructive operation
-        if !opts.init_non_interactive && !opts.skip_confirmation {
-            let auto_confirm = std::env::var("FERREXCTL_AUTO_CONFIRM").is_ok();
-            if !auto_confirm {
-                use dialoguer::{Confirm, console::Term};
-                let confirmed = Confirm::new()
-                    .with_prompt(
-                        "WARNING: This will delete the database volume and all data. Continue?"
-                    )
-                    .default(false)
-                    .interact_on(&Term::stderr())?;
-                if !confirmed {
-                    bail!("Database reset cancelled by user");
-                }
-            }
-        }
+        // Already confirmed above, before init rotated any secrets.
         info!("Resetting Database Volume!");
         let reset = reset_db_volume_spec(&project_name);
         let _ = run_spec(&reset).await?;
