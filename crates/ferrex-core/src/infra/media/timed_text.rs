@@ -6,6 +6,7 @@
 //! upserts without exposing user paths in logs or API surfaces.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fmt,
     path::{Path, PathBuf},
@@ -813,7 +814,7 @@ impl TimedTextExtractor {
                 stream_index: None,
                 source_path_hash: Some(candidate.path_hash.clone()),
                 source_content_bytes: &bytes,
-                subtitle_text: &String::from_utf8_lossy(&bytes),
+                subtitle_text: &decode_subtitle_bytes(&bytes),
                 format: candidate.format,
                 source_locator: json!({
                     "kind": "sidecar_hash",
@@ -1230,6 +1231,30 @@ pub fn parse_srt(input: &str) -> SubtitleParseReport {
 /// Parse WebVTT subtitle text into normalized cues.
 pub fn parse_webvtt(input: &str) -> SubtitleParseReport {
     parse_subtitle_blocks(input, SubtitleFormat::WebVtt)
+}
+
+/// Decode sidecar subtitle bytes, honouring a UTF-16 byte-order mark.
+///
+/// Windows tools (Subtitle Edit's "Unicode" option, Notepad) save subtitles as
+/// UTF-16 with a BOM. Read as UTF-8, every character is followed by a NUL, so
+/// no timing line or blank separator is recognised. Without a UTF-16 BOM the
+/// bytes are decoded as UTF-8.
+fn decode_subtitle_bytes(bytes: &[u8]) -> Cow<'_, str> {
+    let (body, unit_from_bytes): (&[u8], fn([u8; 2]) -> u16) = match bytes {
+        [0xFF, 0xFE, rest @ ..] => (rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => (rest, u16::from_be_bytes),
+        _ => return String::from_utf8_lossy(bytes),
+    };
+    let pairs = body.chunks_exact(2);
+    let odd_tail = !pairs.remainder().is_empty();
+    let units = pairs.map(|pair| unit_from_bytes([pair[0], pair[1]]));
+    let mut text: String = char::decode_utf16(units)
+        .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    if odd_tail {
+        text.push(char::REPLACEMENT_CHARACTER);
+    }
+    Cow::Owned(text)
 }
 
 fn parse_subtitle_blocks(
@@ -1946,6 +1971,46 @@ mod tests {
             max_text_chars_per_cue: DEFAULT_MAX_TEXT_CHARS_PER_CUE,
             redactor: Arc::new(NoopTimedTextRedactor),
         }
+    }
+
+    const TWO_CUE_SRT: &str = "\
+1\r\n00:00:01,000 --> 00:00:02,000\r\nOne\r\n\r\n\
+2\r\n00:00:03,000 --> 00:00:04,000\r\nTwo\r\n";
+
+    fn assert_two_cue_srt(text: &str) {
+        let report = parse_srt(text);
+        assert_eq!(report.warnings.len(), 0);
+        let texts: Vec<&str> =
+            report.cues.iter().map(|cue| cue.text.as_str()).collect();
+        assert_eq!(texts, ["One", "Two"]);
+    }
+
+    #[test]
+    fn decode_subtitle_bytes_reads_utf16_with_bom() {
+        let utf16 = |bom: [u8; 2], to_bytes: fn(u16) -> [u8; 2]| -> Vec<u8> {
+            bom.into_iter()
+                .chain(TWO_CUE_SRT.encode_utf16().flat_map(to_bytes))
+                .collect()
+        };
+        let le = utf16([0xFF, 0xFE], u16::to_le_bytes);
+        let be = utf16([0xFE, 0xFF], u16::to_be_bytes);
+
+        // Read as UTF-8, the NUL after every character hides every cue.
+        assert!(parse_srt(&String::from_utf8_lossy(&le)).cues.is_empty());
+        assert_two_cue_srt(&decode_subtitle_bytes(&le));
+        assert_two_cue_srt(&decode_subtitle_bytes(&be));
+    }
+
+    #[test]
+    fn decode_subtitle_bytes_keeps_utf8_and_marks_odd_utf16_tail() {
+        assert_two_cue_srt(&decode_subtitle_bytes(TWO_CUE_SRT.as_bytes()));
+        let utf8_bom =
+            [&[0xEF, 0xBB, 0xBF][..], TWO_CUE_SRT.as_bytes()].concat();
+        assert_two_cue_srt(&decode_subtitle_bytes(&utf8_bom));
+        assert_eq!(
+            decode_subtitle_bytes(&[0xFF, 0xFE, b'A', 0x00, b'B']),
+            "A\u{fffd}"
+        );
     }
 
     #[test]
