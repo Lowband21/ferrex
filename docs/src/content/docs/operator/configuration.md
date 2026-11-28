@@ -308,7 +308,7 @@ Advanced (optional):
 Notes:
 - Default behavior is TLS 1.3 (Ferrex Player is the primary client).
 - If you set `TLS_MIN_VERSION=1.3`, very old clients that only support TLS 1.2 will fail to connect — this is expected and desired for hardening.
-- Certificate hot‑reload is supported: when `cert.pem`/`key.pem` contents change, the server reloads them (checked every ~5 minutes).
+- The certificate and key are read once at startup. After renewing or replacing `cert.pem`/`key.pem` (for example a Let's Encrypt renewal), restart Ferrex to serve the new certificate, or terminate TLS at a reverse proxy that reloads certificates on its own.
 
 ## Security Notes
 
