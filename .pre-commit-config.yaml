@@ -71,6 +71,9 @@ repos:
         args: ["--fix=lf"]
       - id: check-merge-conflict
       - id: check-yaml
+        # docker-compose.tailscale.yml uses the Compose `!reset` tag, which the
+        # safe YAML loader rejects.
+        exclude: ^docker-compose\.tailscale\.yml$
       - id: check-toml
       - id: check-json
       - id: detect-private-key

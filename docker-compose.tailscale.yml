@@ -2,11 +2,12 @@ version: '3.9'
 
 # Optional Tailscale sidecar to provide private tailnet access.
 # Use with: docker compose -f docker-compose.yml -f docker-compose.tailscale.yml up -d
+# Needs Docker Compose 2.18 or newer for the `!reset` tag below.
 
 services:
   ferrex:
     network_mode: "service:tailscale"
-    ports: [ ]
+    ports: !reset []
     # In Tailscale mode all services share the tailscale network namespace.
     # This removes inter-service DNS names like 'db' and 'cache'.
     # Force the server to talk to Postgres/Redis via localhost within the
@@ -29,7 +30,7 @@ services:
   #
   # ferrex:
   #   network_mode: "service:tailscale"   # share network namespace with tailscale
-  #   ports: []                           # ensure no host ports are exposed
+  #   ports: !reset []                    # drop the host ports it inherits
   #   depends_on:
   #     tailscale:
   #       condition: service_healthy       # wait for tailscale to be ready
@@ -60,13 +61,13 @@ services:
   # database/cache host ports. The following overrides clear them.
   db:
     network_mode: "service:tailscale"
-    ports: [ ]
+    ports: !reset []
     depends_on:
       tailscale:
         condition: service_healthy
   cache:
     network_mode: "service:tailscale"
-    ports: [ ]
+    ports: !reset []
     depends_on:
       tailscale:
         condition: service_healthy
