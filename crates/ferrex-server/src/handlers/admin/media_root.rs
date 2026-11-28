@@ -184,7 +184,18 @@ async fn collect_entries(
                 err
             ))
         })?;
-        let file_type = metadata.file_type();
+        let own_type = metadata.file_type();
+        let is_symlink = own_type.is_symlink();
+        // `DirEntry::metadata` does not follow symlinks; classify a link by
+        // its target so symlinked folders can be opened and selected. A
+        // broken link keeps its own type and is listed as `Other`.
+        let file_type = if is_symlink {
+            fs::metadata(entry.path())
+                .await
+                .map_or(own_type, |target| target.file_type())
+        } else {
+            own_type
+        };
 
         let mut entry_segments = current_segments.to_vec();
         entry_segments.push(file_name.clone());
@@ -202,7 +213,7 @@ async fn collect_entries(
             name: file_name,
             relative_path,
             kind,
-            is_symlink: file_type.is_symlink(),
+            is_symlink,
         });
     }
 
@@ -218,4 +229,59 @@ async fn collect_entries(
     }
 
     Ok(entries)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    fn find<'a>(
+        entries: &'a [MediaRootEntry],
+        name: &str,
+    ) -> &'a MediaRootEntry {
+        entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .unwrap_or_else(|| panic!("missing entry {name}"))
+    }
+
+    #[tokio::test]
+    async fn symlinks_are_classified_by_their_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("real")).unwrap();
+        std::fs::write(root.join("f.mkv"), b"").unwrap();
+        symlink(root.join("real"), root.join("link_dir")).unwrap();
+        symlink(root.join("f.mkv"), root.join("link_file")).unwrap();
+        symlink(root.join("missing"), root.join("dangling")).unwrap();
+
+        let entries = collect_entries(fs::read_dir(root).await.unwrap(), &[])
+            .await
+            .unwrap();
+        let expected = [
+            ("real", MediaRootEntryKind::Directory, false),
+            ("f.mkv", MediaRootEntryKind::File, false),
+            ("link_dir", MediaRootEntryKind::Directory, true),
+            ("link_file", MediaRootEntryKind::File, true),
+            ("dangling", MediaRootEntryKind::Other, true),
+        ];
+        assert_eq!(entries.len(), expected.len());
+        for (name, kind, is_symlink) in expected {
+            let entry = find(&entries, name);
+            assert_eq!(entry.kind, kind, "{name}");
+            assert_eq!(entry.is_symlink, is_symlink, "{name}");
+        }
+
+        let segments = vec!["sub".to_string()];
+        let entries =
+            collect_entries(fs::read_dir(root).await.unwrap(), &segments)
+                .await
+                .unwrap();
+        assert_eq!(find(&entries, "link_dir").relative_path, "sub/link_dir");
+        let parent = find(&entries, "..");
+        assert_eq!(parent.kind, MediaRootEntryKind::Directory);
+        assert_eq!(parent.relative_path, "");
+    }
 }
