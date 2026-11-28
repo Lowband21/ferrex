@@ -274,7 +274,8 @@ pub fn handle_show_library_form(
                     .map(|path| {
                         String::from(path.to_str().unwrap_or("Invalid Path"))
                     })
-                    .collect(),
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 scan_interval_minutes: lib.scan_interval_minutes.to_string(),
                 enabled: lib.enabled,
                 auto_scan: lib.auto_scan,
@@ -449,6 +450,15 @@ pub fn handle_toggle_library_form_start_scan(
     Task::none()
 }
 
+fn form_paths(paths: &str) -> Vec<PathBuf> {
+    paths
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
 pub fn handle_submit_library_form(state: &mut State) -> Task<LibraryMessage> {
     if let Some(ref form_data) = state.domains.library.state.library_form_data {
         // Validate form
@@ -517,13 +527,7 @@ pub fn handle_submit_library_form(state: &mut State) -> Task<LibraryMessage> {
             },
             name: form_data.name.trim().to_string(),
             library_type,
-            paths: form_data
-                .paths
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .collect(),
+            paths: form_paths(&form_data.paths),
             scan_interval_minutes: form_data
                 .scan_interval_minutes
                 .parse()
@@ -673,4 +677,47 @@ async fn save_library_once(
         ));
     }
     Ok(actual)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn show_library_form_keeps_every_root_through_the_paths_field() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        let roots = vec![
+            PathBuf::from("/media/movies"),
+            PathBuf::from("/media/films"),
+        ];
+        let library = Library {
+            id: LibraryId::new(),
+            name: "Movies".to_string(),
+            library_type: LibraryType::Movies,
+            paths: roots.clone(),
+            scan_interval_minutes: DEFAULT_SCAN_INTERVAL_MINUTES,
+            last_scan: None,
+            enabled: true,
+            auto_scan: true,
+            watch_for_changes: true,
+            analyze_on_scan: true,
+            max_retry_attempts: 3,
+            movie_ref_batch_size: MovieReferenceBatchSize::default(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            media: None,
+        };
+
+        drop(handle_show_library_form(&mut state, Some(library)));
+
+        let form = state
+            .domains
+            .library
+            .state
+            .library_form_data
+            .as_ref()
+            .expect("the edit form is open");
+        assert_eq!(form.paths, "/media/movies, /media/films");
+        assert_eq!(form_paths(&form.paths), roots);
+    }
 }
