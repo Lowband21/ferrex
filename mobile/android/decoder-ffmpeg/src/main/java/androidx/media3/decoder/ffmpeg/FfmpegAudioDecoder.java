@@ -109,6 +109,13 @@ import java.util.List;
     }
     ByteBuffer inputData = Util.castNonNull(inputBuffer.data);
     int inputSize = inputData.limit();
+    if (inputSize == 0) {
+      // avcodec_send_packet rejects an empty packet with a data pointer (EINVAL), which would end
+      // playback, and a null pointer would drain the decoder. An empty sample has no audio, so
+      // skip it as MediaCodec does.
+      outputBuffer.shouldBeSkipped = true;
+      return null;
+    }
     ByteBuffer outputData = outputBuffer.init(inputBuffer.timeUs, outputBufferSize);
     int result =
         ffmpegDecode(

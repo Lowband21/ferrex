@@ -2,7 +2,8 @@
 
 This is the audio-only AndroidX Media3 FFmpeg extension from upstream **1.5.1**,
 matching the application's Media3 version. The four Java files come from that
-tag; only a standalone lint opt-in annotation was added to the internal decoder.
+tag. The internal decoder adds a standalone lint opt-in annotation and skips an
+empty sample that FFmpeg would otherwise reject, ending playback.
 The JNI source has two local fixes. TrueHD reset captures the requested PCM
 format before releasing its old codec context. When a decoder such as AC-3
 changes channel layout or sample format mid-stream (5.1 to 2.0 at the credits),
