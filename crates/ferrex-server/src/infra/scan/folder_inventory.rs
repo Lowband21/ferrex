@@ -45,6 +45,37 @@ fn default_per_page() -> u32 {
     50
 }
 
+/// Largest page size a folder inventory listing returns.
+const MAX_PER_PAGE: u32 = 500;
+
+/// One page of a listing, with the requested page and page size clamped so
+/// out-of-range query values cannot underflow, overflow or divide by zero.
+#[derive(Debug, Clone, Copy)]
+struct PageWindow {
+    page: u32,
+    per_page: u32,
+    skip: usize,
+    total_pages: u32,
+}
+
+impl PageWindow {
+    fn new(page: u32, per_page: u32, total_items: usize) -> Self {
+        let page = page.max(1);
+        let per_page = per_page.clamp(1, MAX_PER_PAGE);
+        let skip = (page as usize - 1).saturating_mul(per_page as usize);
+        let total_pages =
+            u32::try_from(total_items.div_ceil(per_page as usize))
+                .unwrap_or(u32::MAX)
+                .max(1);
+        Self {
+            page,
+            per_page,
+            skip,
+            total_pages,
+        }
+    }
+}
+
 /// Response for folder inventory listing
 #[derive(Debug, Serialize)]
 pub struct FolderInventoryResponse {
@@ -166,17 +197,14 @@ pub async fn get_folder_inventory(
             .retain(|f| f.folder_path.to_lowercase().contains(&search_lower));
     }
 
-    // Calculate pagination
+    // Calculate and apply pagination
     let total_items = filtered.len();
-    let total_pages =
-        ((total_items as f32) / (params.per_page as f32)).ceil() as u32;
-    let total_pages = total_pages.max(1);
-
-    // Apply pagination
-    let skip = ((params.page - 1) * params.per_page) as usize;
-    let take = params.per_page as usize;
-    let paginated: Vec<FolderInventory> =
-        filtered.into_iter().skip(skip).take(take).collect();
+    let window = PageWindow::new(params.page, params.per_page, total_items);
+    let paginated: Vec<FolderInventory> = filtered
+        .into_iter()
+        .skip(window.skip)
+        .take(window.per_page as usize)
+        .collect();
 
     // Convert to response items
     let folders: Vec<FolderInventoryItem> = paginated
@@ -187,10 +215,10 @@ pub async fn get_folder_inventory(
     let response = FolderInventoryResponse {
         folders,
         pagination: PaginationInfo {
-            current_page: params.page,
-            per_page: params.per_page,
+            current_page: window.page,
+            per_page: window.per_page,
             total_items,
-            total_pages,
+            total_pages: window.total_pages,
         },
     };
 
@@ -280,4 +308,31 @@ pub async fn get_scan_progress(
     };
 
     Ok(Json(response))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_window_clamps_zero_page_and_page_size() {
+        let window = PageWindow::new(0, 0, 3);
+        assert_eq!(window.page, 1);
+        assert_eq!(window.per_page, 1);
+        assert_eq!(window.skip, 0);
+        assert_eq!(window.total_pages, 3);
+
+        assert_eq!(PageWindow::new(0, 0, 0).total_pages, 1);
+    }
+
+    #[test]
+    fn page_window_caps_page_size_and_far_pages() {
+        let window = PageWindow::new(1, u32::MAX, 1_001);
+        assert_eq!(window.per_page, MAX_PER_PAGE);
+        assert_eq!(window.total_pages, 3);
+
+        let far = PageWindow::new(u32::MAX, u32::MAX, 10);
+        assert_eq!(far.page, u32::MAX);
+        assert!(far.skip >= 10);
+    }
 }
