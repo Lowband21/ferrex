@@ -1393,30 +1393,46 @@ pub fn normalize_subtitle_text(input: &str) -> String {
 }
 
 fn strip_ass_overrides(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut depth = 0usize;
-    for ch in input.chars() {
-        match ch {
-            '{' => depth += 1,
-            '}' if depth > 0 => depth -= 1,
-            _ if depth == 0 => out.push(ch),
-            _ => {}
-        }
-    }
-    out
+    strip_enclosed(input, '{', '}', |_| true)
 }
 
 fn strip_angle_tags(input: &str) -> String {
+    // "x < 5" is text, not a tag.
+    strip_enclosed(input, '<', '>', |inner| {
+        !inner.starts_with(char::is_whitespace)
+    })
+}
+
+/// Removes `open`..`close` spans that close on the same line before another
+/// `open` and whose inner text passes `is_markup`. Any other `open` (such as
+/// "I <3 you" or a stray '{') stays as text instead of swallowing the rest of
+/// the cue.
+fn strip_enclosed(
+    input: &str,
+    open: char,
+    close: char,
+    is_markup: impl Fn(&str) -> bool,
+) -> String {
     let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
-    for ch in input.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
+    let mut rest = input;
+    while let Some(start) = rest.find(open) {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + open.len_utf8()..];
+        let end = after.find([close, open, '\n', '\r']);
+        match end {
+            Some(end)
+                if after[end..].starts_with(close)
+                    && is_markup(&after[..end]) =>
+            {
+                rest = &after[end + close.len_utf8()..];
+            }
+            _ => {
+                out.push(open);
+                rest = after;
+            }
         }
     }
+    out.push_str(rest);
     out
 }
 
@@ -1987,6 +2003,22 @@ nope\n";
             report.warnings[0].kind,
             SubtitleParseWarningKind::InvalidTiming
         );
+    }
+
+    #[test]
+    fn normalize_keeps_unclosed_tag_openers_as_text() {
+        for (input, expected) in [
+            ("I <3 you", "I <3 you"),
+            ("<3 you", "<3 you"),
+            ("x < 5 and y > 2", "x < 5 and y > 2"),
+            ("I <3 <i>you</i>", "I <3 you"),
+            ("I <3 you\n<i>Hi</i>", "I <3 you\nHi"),
+            ("<i>Hi</i> a { b", "Hi a { b"),
+            ("x { y\n{\\an8}z", "x { y\nz"),
+            ("<00:00:01.000><c>word</c>", "word"),
+        ] {
+            assert_eq!(normalize_subtitle_text(input), expected, "{input:?}");
+        }
     }
 
     #[cfg(unix)]
