@@ -171,7 +171,7 @@ impl ChannelDraft {
                 });
             }
             if !self.max_runtime.trim().is_empty() {
-                let minutes = self.max_runtime.parse::<i64>().map_err(
+                let minutes = self.max_runtime.trim().parse::<i64>().map_err(
                     |_| "Runtime must be a positive number of minutes",
                 )?;
                 if minutes <= 0 {
