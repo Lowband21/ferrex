@@ -6,6 +6,7 @@ use crate::{
     },
     state::InterfaceMode,
 };
+use ferrex_player_playback::contract::EndReason;
 
 fn emitted(
     state: &mut State,
@@ -105,4 +106,39 @@ async fn ordinary_legacy_same_title_new_external_or_tenfoot_delivery_keeps_progr
         );
         assert_eq!(state.domains.media.state.last_progress_sent, 34.0);
     }
+}
+
+#[tokio::test]
+async fn ordinary_legacy_external_mpv_exit_keeps_delivery_for_final_progress() {
+    let (mut state, begin, binding) = super::super::tests::fixture().await;
+    let media = binding.media_id;
+    let player = &mut state.domains.player.state;
+    player.current_media_id = Some(media);
+    player.current_media = Some(begin.start.media.clone());
+    player.is_loading_video = true;
+    after_player_update(&mut state);
+    let started = capture(&mut state).unwrap();
+
+    // While mpv runs only its process handle keeps the delivery live. The
+    // PollExternalMpv turn that sees the exit drops the handle and keeps the
+    // final snapshot for ExternalPlaybackFinished in the next turn.
+    let player = &mut state.domains.player.state;
+    player.is_loading_video = false;
+    player.is_resolving_stream_url = false;
+    let generation = player.playback_generation.next().unwrap();
+    player.playback_generation = generation;
+    player.begin_external_playback(generation, 0.0, 100.0, false);
+    player.finish_external_playback(42.0, 100.0, false, EndReason::Closed);
+    assert!(player.video_opt.is_none());
+    assert!(player.external_mpv_handle.is_none());
+    after_player_update(&mut state);
+
+    // ExternalPlaybackEnded reports the final sample through the port.
+    let last = capture(&mut state)
+        .expect("the external exit turn still stamps its final progress");
+    assert_eq!(last.delivery, started.delivery);
+    state.domains.player.state.clear_external_playback();
+    after_player_update(&mut state);
+    assert!(capture(&mut state).is_none());
+    assert!(emitted(&mut state, last, media, 42.0).task.units() > 0);
 }
