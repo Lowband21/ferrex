@@ -374,16 +374,34 @@ fn filter_collection_response(
     source_filter: Option<CollectionSource>,
     shelf_filter: Option<&HashSet<CollectionId>>,
 ) {
-    response.collections.retain(|summary| {
-        source_filter.is_none_or(|source| source == summary.source)
-            && shelf_filter.is_none_or(|ids| ids.contains(&summary.identity.id))
-            && collection_visible_to_user(summary, user_id, is_admin, is_admin)
-            && collection_visible_in_demo(state, summary)
-    });
-    response.page.total = response.collections.len() as u64;
-    if response.collections.is_empty() {
-        response.page.next_cursor = None;
-    }
+    retain_page_rows(
+        &mut response.collections,
+        &mut response.page,
+        |summary| {
+            source_filter.is_none_or(|source| source == summary.source)
+                && shelf_filter
+                    .is_none_or(|ids| ids.contains(&summary.identity.id))
+                && collection_visible_to_user(
+                    summary, user_id, is_admin, is_admin,
+                )
+                && collection_visible_in_demo(state, summary)
+        },
+    );
+}
+
+/// Drops the rows of one repository page that `keep` rejects. `page.total`
+/// counts every match across all pages, so it only loses the rows dropped
+/// here, and `next_cursor` is kept even when the page ends up empty so later
+/// pages that do match are still fetched.
+fn retain_page_rows<T>(
+    rows: &mut Vec<T>,
+    page: &mut CollectionPageInfo,
+    keep: impl FnMut(&T) -> bool,
+) {
+    let before = rows.len();
+    rows.retain(keep);
+    let dropped = (before - rows.len()) as u64;
+    page.total = page.total.saturating_sub(dropped);
 }
 
 async fn filter_shelf_placements(
@@ -511,4 +529,49 @@ fn normalize_optional_string(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(total: u64, next_cursor: Option<&str>) -> CollectionPageInfo {
+        CollectionPageInfo {
+            next_cursor: next_cursor.map(str::to_string),
+            limit: 250,
+            total,
+        }
+    }
+
+    #[test]
+    fn filtered_page_keeps_repository_total_and_cursor() {
+        let mut rows: Vec<u32> = (0..250).collect();
+        let mut info = page(300, Some("250"));
+        retain_page_rows(&mut rows, &mut info, |_| true);
+        assert_eq!(info, page(300, Some("250")));
+
+        let mut rows: Vec<u32> = (0..250).collect();
+        let mut info = page(300, Some("250"));
+        retain_page_rows(&mut rows, &mut info, |row| *row >= 2);
+        assert_eq!(rows.len(), 248);
+        assert_eq!(info, page(298, Some("250")));
+    }
+
+    #[test]
+    fn emptied_page_still_points_at_the_next_page() {
+        let mut rows: Vec<u32> = (0..250).collect();
+        let mut info = page(300, Some("250"));
+        retain_page_rows(&mut rows, &mut info, |_| false);
+        assert!(rows.is_empty());
+        assert_eq!(info, page(50, Some("250")));
+    }
+
+    #[test]
+    fn filtered_single_page_counts_the_kept_rows() {
+        let mut rows = vec![1_u32, 2, 3];
+        let mut info = page(3, None);
+        retain_page_rows(&mut rows, &mut info, |row| *row == 2);
+        assert_eq!(rows, vec![2]);
+        assert_eq!(info, page(1, None));
+    }
 }
