@@ -47,12 +47,17 @@ impl MultiSelection {
         self.view.limit_reached = false;
         if range {
             let end = ordered.iter().position(|k| k == &key).unwrap();
-            let start = self
+            let anchored = self
                 .view
                 .anchor
                 .as_ref()
-                .and_then(|a| ordered.iter().position(|k| k == a))
-                .unwrap_or(end);
+                .and_then(|a| ordered.iter().position(|k| k == a));
+            // A range with no usable anchor starts one at the clicked row, so
+            // the next Shift-click extends from it.
+            let start = anchored.unwrap_or_else(|| {
+                self.view.anchor = Some(key.clone());
+                end
+            });
             if !toggle {
                 self.view.keys.clear();
             }
@@ -105,6 +110,15 @@ mod tests {
         assert_eq!(
             s.activate("c".into(), rows(), true, false).keys,
             ["b", "d", "e"]
+        );
+    }
+    #[test]
+    fn first_range_click_sets_the_anchor() {
+        let mut s = MultiSelection::default();
+        s.activate("b".into(), rows(), false, true);
+        assert_eq!(
+            s.activate("d".into(), rows(), false, true).keys,
+            ["b", "c", "d"]
         );
     }
     #[test]
