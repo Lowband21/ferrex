@@ -1252,9 +1252,11 @@ impl QueryRepository for PostgresQueryRepository {
         _user_id: Uuid,
         _query: &MediaQuery,
     ) -> Result<Vec<MediaWithStatus>> {
-        // Query media that doesn't have watch progress or completion records
-        // This is more complex as it requires exclusion joins
-        todo!("Implement unwatched media query")
+        // Not implemented yet (it needs exclusion joins). This filter is
+        // client-supplied, so reject it rather than panic the server.
+        Err(MediaError::InvalidMedia(
+            "Unwatched watch status filter is not supported".into(),
+        ))
     }
 
     async fn query_recently_watched_media(
@@ -1263,8 +1265,11 @@ impl QueryRepository for PostgresQueryRepository {
         _recent_days: u32,
         _query: &MediaQuery,
     ) -> Result<Vec<MediaWithStatus>> {
-        // Query media watched within the specified number of days
-        todo!("Implement recently watched media query")
+        // Not implemented yet. This filter is client-supplied, so reject it
+        // rather than panic the server.
+        Err(MediaError::InvalidMedia(
+            "RecentlyWatched watch status filter is not supported".into(),
+        ))
     }
 
     async fn get_movie_watch_status(
@@ -1488,5 +1493,39 @@ mod tests {
             .expect("episode kind should map");
 
         assert_eq!(media_id, MediaID::Episode(EpisodeID(media_uuid)));
+    }
+
+    #[tokio::test]
+    async fn unsupported_watch_filters_are_rejected_instead_of_panicking() {
+        // A lazy pool: the rejection must happen before any DB/network IO.
+        let repo = PostgresQueryRepository::new(
+            sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgresql://localhost/unused")
+                .unwrap(),
+        );
+
+        for (filter, expected) in [
+            (
+                WatchStatusFilter::Unwatched,
+                "Unwatched watch status filter is not supported",
+            ),
+            (
+                WatchStatusFilter::RecentlyWatched { days: 7 },
+                "RecentlyWatched watch status filter is not supported",
+            ),
+        ] {
+            let mut query = MediaQuery {
+                user_context: Some(Uuid::nil()),
+                ..MediaQuery::default()
+            };
+            query.filters.watch_status = Some(filter);
+
+            match repo.query_media(&query).await {
+                Err(MediaError::InvalidMedia(message)) => {
+                    assert_eq!(message, expected);
+                }
+                other => panic!("expected InvalidMedia, got {other:?}"),
+            }
+        }
     }
 }
