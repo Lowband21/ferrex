@@ -959,6 +959,7 @@ impl QueryRepository for PostgresQueryRepository {
         let media_ids = tv_show_media_ids(
             rows.into_iter()
                 .map(|row| (row.series_id, row.season_id, row.episode_id)),
+            query.filters.media_type,
         );
 
         let start = query.pagination.offset;
@@ -1362,9 +1363,11 @@ impl QueryRepository for PostgresQueryRepository {
 }
 
 /// Flatten `(series, season, episode)` rows into result order: each series
-/// and each season once, where it first appears, then every episode.
+/// and each season once, where it first appears, then every episode. A season
+/// or episode filter keeps only that kind, so paging counts only those items.
 fn tv_show_media_ids(
     rows: impl IntoIterator<Item = (Uuid, Option<Uuid>, Option<Uuid>)>,
+    media_type: Option<MediaTypeFilter>,
 ) -> Vec<MediaID> {
     let mut seen: HashSet<MediaID> = HashSet::new();
     let mut ids = Vec::new();
@@ -1385,6 +1388,16 @@ fn tv_show_media_ids(
         if let Some(episode_id) = episode_id {
             ids.push(MediaID::Episode(EpisodeID(episode_id)));
         }
+    }
+
+    match media_type {
+        Some(MediaTypeFilter::Season) => {
+            ids.retain(|id| matches!(id, MediaID::Season(_)));
+        }
+        Some(MediaTypeFilter::Episode) => {
+            ids.retain(|id| matches!(id, MediaID::Episode(_)));
+        }
+        _ => {}
     }
 
     ids
@@ -1509,12 +1522,15 @@ mod tests {
         );
 
         // One row per episode, as query_tv_shows' SQL returns them.
-        let ids = tv_show_media_ids([
-            (series, Some(s1), Some(e1)),
-            (series, Some(s1), Some(e2)),
-            (series, Some(s1), Some(e3)),
-            (series, Some(s2), Some(e4)),
-        ]);
+        let ids = tv_show_media_ids(
+            [
+                (series, Some(s1), Some(e1)),
+                (series, Some(s1), Some(e2)),
+                (series, Some(s1), Some(e3)),
+                (series, Some(s2), Some(e4)),
+            ],
+            Some(MediaTypeFilter::Series),
+        );
 
         assert_eq!(
             ids,
@@ -1526,6 +1542,37 @@ mod tests {
                 MediaID::Episode(EpisodeID(e3)),
                 MediaID::Season(SeasonID(s2)),
                 MediaID::Episode(EpisodeID(e4)),
+            ]
+        );
+    }
+
+    #[test]
+    fn tv_show_rows_keep_only_the_filtered_kind() {
+        let (series, season) = (Uuid::new_v4(), Uuid::new_v4());
+        let (e1, e2) = (Uuid::new_v4(), Uuid::new_v4());
+        let rows = [
+            (series, Some(season), Some(e1)),
+            (series, Some(season), Some(e2)),
+        ];
+
+        assert_eq!(
+            tv_show_media_ids(rows, Some(MediaTypeFilter::Episode)),
+            vec![
+                MediaID::Episode(EpisodeID(e1)),
+                MediaID::Episode(EpisodeID(e2)),
+            ]
+        );
+        assert_eq!(
+            tv_show_media_ids(rows, Some(MediaTypeFilter::Season)),
+            vec![MediaID::Season(SeasonID(season))]
+        );
+        assert_eq!(
+            tv_show_media_ids(rows, None),
+            vec![
+                MediaID::Series(SeriesID(series)),
+                MediaID::Season(SeasonID(season)),
+                MediaID::Episode(EpisodeID(e1)),
+                MediaID::Episode(EpisodeID(e2)),
             ]
         );
     }
