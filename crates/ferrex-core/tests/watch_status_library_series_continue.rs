@@ -27,7 +27,10 @@ use ferrex_core::{
             watch_status::WatchStatusRepository,
         },
     },
-    domain::watch::{ContinueWatchingActionHint, ContinueWatchingItem},
+    domain::{
+        content_access::AuthorizedCorpus,
+        watch::{ContinueWatchingActionHint, ContinueWatchingItem},
+    },
 };
 use ferrex_model::{LibraryId, VideoMediaType};
 use sqlx::{
@@ -1404,6 +1407,157 @@ async fn continue_watching_bounded_build_matches_full_build_prefixes()
             .collect::<Vec<_>>();
         assert_eq!(actual, expected, "authorized limit {limit}");
     }
+
+    drop(repo);
+    database.cleanup().await?;
+    Ok(())
+}
+
+async fn set_file_available(
+    pool: &PgPool,
+    file_id: Uuid,
+    available: bool,
+) -> Result<()> {
+    sqlx::query("UPDATE media_files SET is_available = $2, tombstoned_at = CASE WHEN $2 THEN NULL ELSE now() END WHERE id = $1")
+        .bind(file_id)
+        .bind(available)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// (card, target, hint) of each authorized Continue Watching item.
+async fn continue_targets(
+    repo: &PostgresWatchStatusRepository,
+    corpus: &AuthorizedCorpus,
+) -> Result<Vec<(Uuid, Uuid, ContinueWatchingActionHint)>> {
+    Ok(repo
+        .get_continue_watching_authorized(corpus, 20, false)
+        .await?
+        .into_iter()
+        .map(|item| (item.card_media_id, item.media_id, item.action_hint))
+        .collect())
+}
+
+/// A scan tombstones a deleted file but keeps its reference and progress
+/// rows; Continue Watching must not offer it.
+#[tokio::test]
+async fn continue_watching_skips_unavailable_files() -> Result<()> {
+    use ContinueWatchingActionHint::{NextEpisode, Resume};
+
+    let database = TestDatabase::create().await?;
+    let pool = database.pool.clone();
+    let id = Uuid::from_u128;
+    let episode_file = |episode: Uuid| id(100_000 + episode.as_u128());
+
+    let user_id = id(8);
+    seed_user(&pool, user_id).await?;
+    let series_library = id(80);
+    let movie_library = id(81);
+    seed_library(&pool, series_library, "unavailable-series").await?;
+    seed_movie_library(&pool, movie_library, "unavailable-movies").await?;
+
+    // Logical progress and legacy progress keyed by the file id.
+    let (logical_movie, logical_file) = (id(8_101), id(8_102));
+    let (alias_movie, alias_file) = (id(8_201), id(8_202));
+    seed_movie(
+        &pool,
+        movie_library,
+        logical_movie,
+        logical_file,
+        81_001,
+        "Logical",
+    )
+    .await?;
+    seed_movie(
+        &pool,
+        movie_library,
+        alias_movie,
+        alias_file,
+        81_002,
+        "Alias",
+    )
+    .await?;
+    seed_movie_progress(&pool, user_id, logical_movie, 500.0, 1_000.0, 9_000)
+        .await?;
+    seed_movie_progress(&pool, user_id, alias_file, 400.0, 1_000.0, 8_900)
+        .await?;
+
+    // E1 completed and E2 in progress; E1 completed and E2 unwatched.
+    let resume_series = id(8_300);
+    let resume_episodes = [id(8_311), id(8_312), id(8_313)];
+    seed_series_with_episodes(
+        &pool,
+        series_library,
+        resume_series,
+        id(8_301),
+        83_000,
+        "Resume Show",
+        &resume_episodes,
+    )
+    .await?;
+    seed_episode_state(&pool, user_id, 83_000, 1, 1.0, 1.0, 8_000, true)
+        .await?;
+    seed_episode_state(&pool, user_id, 83_000, 2, 300.0, 1_000.0, 8_100, false)
+        .await?;
+    let next_series = id(8_400);
+    let next_episodes = [id(8_411), id(8_412), id(8_413)];
+    seed_series_with_episodes(
+        &pool,
+        series_library,
+        next_series,
+        id(8_401),
+        84_000,
+        "Next Show",
+        &next_episodes,
+    )
+    .await?;
+    seed_episode_state(&pool, user_id, 84_000, 1, 1.0, 1.0, 7_000, true)
+        .await?;
+
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(user_id)
+        .await?;
+    let repo = PostgresWatchStatusRepository::new(pool.clone());
+
+    assert_eq!(
+        continue_targets(&repo, &corpus).await?,
+        vec![
+            (logical_movie, logical_movie, Resume),
+            (alias_movie, alias_movie, Resume),
+            (resume_series, resume_episodes[1], Resume),
+            (next_series, next_episodes[1], NextEpisode),
+        ]
+    );
+
+    for file in [
+        logical_file,
+        alias_file,
+        episode_file(resume_episodes[1]),
+        episode_file(next_episodes[1]),
+    ] {
+        set_file_available(&pool, file, false).await?;
+    }
+    assert_eq!(
+        continue_targets(&repo, &corpus).await?,
+        vec![
+            (resume_series, resume_episodes[2], NextEpisode),
+            (next_series, next_episodes[2], NextEpisode),
+        ],
+        "tombstoned movies drop out and next-up skips tombstoned episodes"
+    );
+
+    set_file_available(&pool, logical_file, true).await?;
+    set_file_available(&pool, episode_file(resume_episodes[1]), true).await?;
+    assert_eq!(
+        continue_targets(&repo, &corpus).await?,
+        vec![
+            (logical_movie, logical_movie, Resume),
+            (resume_series, resume_episodes[1], Resume),
+            (next_series, next_episodes[2], NextEpisode),
+        ],
+        "restored files return"
+    );
 
     drop(repo);
     database.cleanup().await?;

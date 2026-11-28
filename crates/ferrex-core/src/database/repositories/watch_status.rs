@@ -487,6 +487,11 @@ impl PostgresWatchStatusRepository {
                AND er.episode_number = ues.episode_number
             JOIN series s
                 ON s.id = er.series_id
+            JOIN media_files f
+                ON f.id = er.file_id
+               AND f.library_id = s.library_id
+               AND f.is_available
+               AND f.tombstoned_at IS NULL
             LEFT JOIN series_metadata sm
                 ON sm.series_id = s.id
             WHERE ues.user_id = $1
@@ -597,6 +602,11 @@ impl PostgresWatchStatusRepository {
             FROM episode_references er
             JOIN series s
                 ON s.id = er.series_id
+            JOIN media_files f
+                ON f.id = er.file_id
+               AND f.library_id = s.library_id
+               AND f.is_available
+               AND f.tombstoned_at IS NULL
             LEFT JOIN series_metadata sm
                 ON sm.series_id = s.id
             LEFT JOIN user_episode_state ues
@@ -807,7 +817,7 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         .collect();
         let ids: Vec<Uuid> =
             corpus.library_ids().iter().map(|id| id.0).collect();
-        let rows = sqlx::query!(r#"SELECT mr.id, mr.title, mm.primary_poster_image_id AS "poster_iid?", w.position, w.duration, w.last_watched FROM user_watch_progress w JOIN movie_references mr ON (mr.id = w.media_uuid OR mr.id = (SELECT f.media_id FROM media_files f WHERE f.id = w.media_uuid)) LEFT JOIN movie_metadata mm ON mm.movie_id = mr.id AND mm.library_id = mr.library_id AND mm.batch_id = mr.batch_id WHERE w.user_id = $1 AND mr.library_id = ANY($2) AND (
+        let rows = sqlx::query!(r#"SELECT mr.id, mr.title, mm.primary_poster_image_id AS "poster_iid?", w.position, w.duration, w.last_watched FROM user_watch_progress w JOIN movie_references mr ON (mr.id = w.media_uuid OR mr.id = (SELECT f.media_id FROM media_files f WHERE f.id = w.media_uuid)) JOIN media_files cf ON cf.id = mr.file_id AND cf.library_id = mr.library_id AND cf.is_available AND cf.tombstoned_at IS NULL LEFT JOIN movie_metadata mm ON mm.movie_id = mr.id AND mm.library_id = mr.library_id AND mm.batch_id = mr.batch_id WHERE w.user_id = $1 AND mr.library_id = ANY($2) AND (
             NOT $3::boolean OR NOT EXISTS (SELECT 1 FROM watch_viewings v WHERE v.owner_id=$1 AND v.channel_id IS NOT NULL AND v.progress_policy = 'ordinary'
                 AND (v.event_sequence IS NOT NULL OR v.duration_ms IS NOT NULL OR v.position_ms > 0 OR v.completion_recorded)
                 AND v.canonical_media_key=concat('v1:tmdb:movie:',mr.tmdb_id))
