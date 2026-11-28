@@ -509,6 +509,10 @@ impl PlayerDomainState {
         self.last_subtitle_track = None;
         self.subtitles_enabled = false;
         self.track_notification = None;
+        self.queue_open = false;
+        self.show_settings = false;
+        self.show_subtitle_menu = false;
+        self.show_quality_menu = false;
         self.is_hdr_content = false;
         self.is_loading_video = false;
         self.source_duration = None;
@@ -794,6 +798,21 @@ mod tests {
         assert_eq!(state.native_presenter_unavailable_generation, None);
         assert!(state.current_url.is_none());
         assert!(state.current_source.is_none());
+    }
+
+    #[test]
+    fn reset_closes_player_menus() {
+        let mut state = PlayerDomainState {
+            queue_open: true,
+            show_settings: true,
+            show_subtitle_menu: true,
+            show_quality_menu: true,
+            ..PlayerDomainState::default()
+        };
+
+        state.reset();
+
+        assert!(!state.menu_is_open());
     }
 
     #[test]
