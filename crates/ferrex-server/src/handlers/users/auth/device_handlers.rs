@@ -36,11 +36,8 @@ use sha2::{Digest, Sha256};
 use tracing::info;
 use uuid::Uuid;
 
-use crate::handlers::users::{
-    map_auth_facade_error,
-    security_settings_handlers::{
-        DeviceTrustPolicyResponse, PinPolicyResponse,
-    },
+use crate::handlers::users::security_settings_handlers::{
+    DeviceTrustPolicyResponse, PinPolicyResponse,
 };
 use crate::{
     application::auth::AuthFacadeError,
@@ -351,12 +348,12 @@ pub async fn pin_challenge(
     let session = facade
         .get_device_by_id(request.device_id)
         .await
-        .map_err(map_auth_facade_error)?;
+        .map_err(map_facade_error)?;
     let user_id = session.user_id();
     let pin_salt = facade
         .get_pin_client_salt(user_id)
         .await
-        .map_err(map_auth_facade_error)?;
+        .map_err(map_facade_error)?;
     // 2 minute TTL
     let (id, nonce) = state
         .auth_service()
