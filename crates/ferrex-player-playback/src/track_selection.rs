@@ -452,8 +452,14 @@ fn format_language_code(code: &str) -> String {
 fn format_audio_codec(codec: &str) -> String {
     match codec.to_lowercase().as_str() {
         codec if codec.contains("aac") => "AAC",
+        codec
+            if codec.contains("eac3")
+                || codec.contains("eac-3")
+                || codec.contains("e-ac-3") =>
+        {
+            "E-AC3"
+        }
         codec if codec.contains("ac3") || codec.contains("ac-3") => "AC3",
-        codec if codec.contains("eac3") || codec.contains("eac-3") => "E-AC3",
         codec if codec.contains("dts") => "DTS",
         codec if codec.contains("truehd") => "TrueHD",
         codec if codec.contains("mp3") => "MP3",
@@ -468,7 +474,7 @@ fn format_audio_codec(codec: &str) -> String {
 
 fn format_subtitle_codec(codec: &str) -> String {
     match codec.to_lowercase().as_str() {
-        codec if codec.contains("srt") => "SRT",
+        codec if codec.contains("srt") || codec.contains("subrip") => "SRT",
         codec if codec.contains("webvtt") || codec.contains("vtt") => "WebVTT",
         codec if codec.contains("ass") || codec.contains("ssa") => "ASS/SSA",
         codec if codec.contains("pgs") => "PGS",
@@ -555,5 +561,15 @@ mod tests {
             Some(&chapters[1].id)
         );
         assert_eq!(format_chapter(&chapters[1], 1), "Chapter 2 (00:10)");
+    }
+
+    #[test]
+    fn codec_labels_distinguish_eac3_and_recognize_subrip() {
+        assert_eq!(format_audio_codec("eac3"), "E-AC3");
+        assert_eq!(format_audio_codec("E-AC-3"), "E-AC3");
+        assert_eq!(format_audio_codec("ac3"), "AC3");
+        assert_eq!(format_audio_codec("aac"), "AAC");
+        assert_eq!(format_subtitle_codec("subrip"), "SRT");
+        assert_eq!(format_subtitle_codec("srt"), "SRT");
     }
 }
