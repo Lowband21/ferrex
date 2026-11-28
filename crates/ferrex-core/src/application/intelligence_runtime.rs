@@ -412,6 +412,20 @@ impl IntelligenceRunManager {
                 return Err(err);
             }
         };
+        if run_id != reserved_run_id {
+            // A replayed idempotency key names the run it created first.
+            // Report that run instead of queueing and driving it again;
+            // run_status keeps another account's run hidden.
+            drop(slot);
+            let existing = self.run_status(run_id, user_id).await?;
+            return Ok(IntelligenceRunStartResponse {
+                run_id,
+                status: existing.status,
+                provider: existing.provider,
+                model: existing.model,
+                queued_at_epoch_seconds: existing.queued_at_epoch_seconds,
+            });
+        }
         self.register_active(run_id, slot, token.clone());
 
         let manager = self.clone();
@@ -470,6 +484,10 @@ impl IntelligenceRunManager {
                 return Err(err);
             }
         };
+        if run_id != reserved_run_id {
+            drop(slot);
+            return self.run_status(run_id, user_id).await;
+        }
         self.register_active(run_id, slot, token.clone());
         let outcome = self
             .drive_existing_run(run_id, request, user_id, token)
@@ -708,6 +726,8 @@ impl IntelligenceRunManager {
         Ok(())
     }
 
+    /// Returns the stored run id. When the request's idempotency key already
+    /// names a run, that run's id comes back and nothing is appended to it.
     async fn create_queued_run(
         &self,
         run_id: Uuid,
@@ -719,7 +739,7 @@ impl IntelligenceRunManager {
         let prompt_excerpt =
             redacted_excerpt(&request.prompt, MAX_AUDIT_EXCERPT_CHARS);
         let model = selected_model(&self.config, request);
-        let run_id = self
+        let stored_run_id = self
             .store
             .create_run(IntelligenceRunCreate {
                 run_id: Some(run_id),
@@ -748,6 +768,9 @@ impl IntelligenceRunManager {
                 })),
             })
             .await?;
+        if stored_run_id != run_id {
+            return Ok(stored_run_id);
+        }
 
         self.append_event(
             run_id,
@@ -2164,11 +2187,18 @@ mod tests {
             if let Some(delay) = delay {
                 time::sleep(delay).await;
             }
-            let run_id = create.run_id.unwrap_or_else(|| {
-                Uuid::from_u128(10 + self.runs.lock().unwrap().len() as u128)
-            });
+            let mut runs = self.runs.lock().unwrap();
+            if let Some(existing) = runs.iter().find(|run| {
+                create.idempotency_key.is_some()
+                    && run.idempotency_key == create.idempotency_key
+            }) {
+                return Ok(existing.run_id.expect("fake runs keep their id"));
+            }
+            let run_id = create
+                .run_id
+                .unwrap_or_else(|| Uuid::from_u128(10 + runs.len() as u128));
             create.run_id = Some(run_id);
-            self.runs.lock().unwrap().push(create);
+            runs.push(create);
             Ok(run_id)
         }
 
@@ -2184,8 +2214,20 @@ mod tests {
         async fn run_audit(
             &self,
             request: &IntelligenceRunAuditRequest,
-            _user_id: Option<Uuid>,
+            user_id: Option<Uuid>,
         ) -> Result<IntelligenceRunAuditResponse> {
+            let owner = self
+                .runs
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|run| run.run_id == Some(request.run_id))
+                .and_then(|run| run.user_id);
+            if owner.is_some_and(|owner| user_id != Some(owner)) {
+                return Err(MediaError::NotFound(
+                    "intelligence run not found".to_string(),
+                ));
+            }
             let status = self.last_run_status(request.run_id);
             Ok(IntelligenceRunAuditResponse {
                 run: crate::api::types::intelligence::IntelligenceRunAudit {
@@ -2740,6 +2782,46 @@ mod tests {
             .start_run(run_request(), user_id)
             .await
             .expect("a dropped start must not keep the user's slot");
+    }
+
+    #[tokio::test]
+    async fn replayed_idempotency_key_returns_existing_run() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let manager =
+            runtime.manager(Arc::new(FakeIntelligenceProvider::default()));
+        let user_id = Some(Uuid::from_u128(200));
+        let request = IntelligenceRunStartRequest {
+            idempotency_key: Some("retry-after-lost-response".to_string()),
+            ..run_request()
+        };
+        let first = manager
+            .run_to_completion(request.clone(), user_id)
+            .await
+            .unwrap();
+        assert!(first.terminal);
+
+        let replay = manager.start_run(request.clone(), user_id).await.unwrap();
+        assert_eq!(replay.run_id, first.run_id);
+        assert_eq!(replay.status, first.status);
+
+        let foreign = manager
+            .start_run(request, Some(Uuid::from_u128(201)))
+            .await
+            .expect_err("another account's run must stay hidden");
+        assert!(matches!(foreign, MediaError::NotFound(_)));
+
+        // Give a wrongly spawned driver the chance to write its events.
+        time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(runtime.runs.lock().unwrap().len(), 1);
+        let events = runtime.events.lock().unwrap();
+        let count = |kind: IntelligenceRunEventKind| {
+            events
+                .iter()
+                .filter(|event| event.event_kind == kind)
+                .count()
+        };
+        assert_eq!(count(IntelligenceRunEventKind::Queued), 1);
+        assert_eq!(count(IntelligenceRunEventKind::Started), 1);
     }
 
     #[tokio::test]
