@@ -42,12 +42,8 @@ pub(super) async fn resolve_watch_target(
     )
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to resolve playable media id: {e}"),
-        )
-    })? {
+    .map_err(|e| watch_internal("Failed to resolve playable media id", e))?
+    {
         let logical_media_id = row.media_id;
         let resolved_media_type = parse_media_type_label(&row.media_type)
             .ok_or_else(|| {
@@ -91,12 +87,7 @@ pub(super) async fn resolve_watch_target(
     )
     .fetch_one(pool)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to resolve movie watch target: {e}"),
-        )
-    })? {
+    .map_err(|e| watch_internal("Failed to resolve movie watch target", e))? {
         return Ok(ResolvedWatchTarget {
             logical_media_id: media_id,
             media_type: VideoMediaType::Movie,
@@ -110,12 +101,7 @@ pub(super) async fn resolve_watch_target(
     )
     .fetch_one(pool)
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to resolve episode watch target: {e}"),
-        )
-    })? {
+    .map_err(|e| watch_internal("Failed to resolve episode watch target", e))? {
         return Ok(ResolvedWatchTarget {
             logical_media_id: media_id,
             media_type: VideoMediaType::Episode,
@@ -130,6 +116,16 @@ pub(super) async fn resolve_watch_target(
             media_id
         ),
     ))
+}
+
+/// Log `err` and answer 500 with the fixed `context`, so repository and
+/// driver error text never reaches the caller.
+pub(super) fn watch_internal(
+    context: &'static str,
+    err: impl std::fmt::Debug,
+) -> (StatusCode, String) {
+    tracing::error!(error = ?err, "{context}");
+    (StatusCode::INTERNAL_SERVER_ERROR, context.to_string())
 }
 
 /// Keep private repository failures out of HTTP bodies and hide denied targets.
@@ -151,5 +147,27 @@ pub(super) fn progress_write_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Watch progress unavailable".into(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::watch_internal;
+    use axum::http::StatusCode;
+    use ferrex_core::error::MediaError;
+
+    #[test]
+    fn watch_internal_keeps_error_text_out_of_the_body() {
+        for err in [
+            MediaError::Database(sqlx::Error::PoolTimedOut),
+            MediaError::Internal(
+                "Failed to get watch progress: pool timed out".into(),
+            ),
+        ] {
+            let (status, body) =
+                watch_internal("Failed to get watch state", err);
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(body, "Failed to get watch state");
+        }
     }
 }

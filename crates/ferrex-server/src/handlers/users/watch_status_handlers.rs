@@ -22,6 +22,7 @@ use uuid::Uuid;
 use crate::{
     handlers::watch_target::{
         ResolvedWatchTarget, progress_write_error, resolve_watch_target,
+        watch_internal,
     },
     infra::app_state::AppState,
 };
@@ -90,12 +91,9 @@ async fn mark_system_discovery_watch_state_stale(
         .await
         .map(|_| ())
         .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!(
-                    "Failed to mark system discovery collections stale: {}",
-                    e
-                ),
+            watch_internal(
+                "Failed to mark system discovery collections stale",
+                e,
             )
         })
 }
@@ -115,12 +113,7 @@ async fn resolve_episode_key_for_logical_media(
     )
     .fetch_optional(postgres.pool())
     .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to resolve episode identity: {e}"),
-        )
-    })?
+    .map_err(|e| watch_internal("Failed to resolve episode identity", e))?
     .ok_or_else(|| {
         (
             StatusCode::BAD_REQUEST,
@@ -225,12 +218,7 @@ pub async fn get_watch_state_handler(
         .watch_status
         .get_user_watch_state_authorized(&corpus)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to get watch state: {}", e),
-            )
-        })?;
+        .map_err(|e| watch_internal("Failed to get watch state", e))?;
 
     Ok(Json(ApiResponse::success(watch_state)))
 }
@@ -248,12 +236,7 @@ pub async fn get_continue_watching_handler(
         .watch_status
         .get_continue_watching_authorized(&corpus, params.limit.min(100), false)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to get continue watching: {}", e),
-            )
-        })?;
+        .map_err(|e| watch_internal("Failed to get continue watching", e))?;
 
     Ok(Json(ApiResponse::success(items)))
 }
@@ -273,12 +256,7 @@ pub async fn clear_progress_handler(
         .watch_status
         .clear_watch_progress(user.id, &target.logical_media_id)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to clear progress: {}", e),
-            )
-        })?;
+        .map_err(|e| watch_internal("Failed to clear progress", e))?;
     mark_system_discovery_watch_state_stale(&state, user.id).await?;
 
     Ok(StatusCode::NO_CONTENT)
@@ -308,12 +286,7 @@ pub async fn mark_movie_watched_handler(
             target.last_media_uuid,
         )
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to mark movie as watched: {}", e),
-            )
-        })?;
+        .map_err(|e| watch_internal("Failed to mark movie as watched", e))?;
     mark_system_discovery_watch_state_stale(&state, user.id).await?;
 
     Ok(StatusCode::NO_CONTENT)
@@ -342,12 +315,7 @@ pub async fn mark_movie_unwatched_handler(
             target.media_type,
         )
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to mark movie as unwatched: {}", e),
-            )
-        })?;
+        .map_err(|e| watch_internal("Failed to mark movie as unwatched", e))?;
     mark_system_discovery_watch_state_stale(&state, user.id).await?;
 
     Ok(StatusCode::NO_CONTENT)
@@ -380,12 +348,7 @@ pub async fn mark_episode_watched_handler(
             target.last_media_uuid,
         )
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to mark episode as watched: {}", e),
-            )
-        })?;
+        .map_err(|e| watch_internal("Failed to mark episode as watched", e))?;
     mark_system_discovery_watch_state_stale(&state, user.id).await?;
 
     Ok(StatusCode::NO_CONTENT)
@@ -418,10 +381,7 @@ pub async fn mark_episode_unwatched_handler(
         )
         .await
         .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to mark episode as unwatched: {}", e),
-            )
+            watch_internal("Failed to mark episode as unwatched", e)
         })?;
     mark_system_discovery_watch_state_stale(&state, user.id).await?;
 
@@ -492,12 +452,7 @@ pub async fn get_media_progress_handler(
         .watch_status
         .get_user_watch_state_authorized(&corpus)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to get watch state: {}", e),
-            )
-        })?;
+        .map_err(|e| watch_internal("Failed to get watch state", e))?;
 
     let is_completed = watch_state.completed.contains(&logical_media_id);
 
@@ -549,12 +504,7 @@ pub async fn mark_completed_handler(
             target.last_media_uuid,
         )
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to mark as completed: {}", e),
-            )
-        })?;
+        .map_err(|e| watch_internal("Failed to mark as completed", e))?;
     mark_system_discovery_watch_state_stale(&state, user.id).await?;
 
     Ok(StatusCode::NO_CONTENT)
@@ -575,12 +525,7 @@ pub async fn is_completed_handler(
         .watch_status
         .is_media_completed(user.id, &target.logical_media_id)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to check completion status: {}", e),
-            )
-        })?;
+        .map_err(|e| watch_internal("Failed to check completion status", e))?;
 
     Ok(Json(is_completed))
 }
