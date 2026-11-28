@@ -88,6 +88,13 @@ impl LibraryRepository for PostgresLibraryRepository {
         .execute(self.pool())
         .await
         .map_err(|e| {
+            if e.as_database_error()
+                .is_some_and(|db| db.constraint() == Some("libraries_name_key"))
+            {
+                return MediaError::Conflict(
+                    "A library with this name already exists".into(),
+                );
+            }
             MediaError::Internal(format!("Failed to create library: {}", e))
         })?;
 
@@ -269,6 +276,13 @@ impl LibraryRepository for PostgresLibraryRepository {
         .execute(self.pool())
         .await
         .map_err(|e| {
+            if e.as_database_error()
+                .is_some_and(|db| db.constraint() == Some("libraries_name_key"))
+            {
+                return MediaError::Conflict(
+                    "A library with this name already exists".into(),
+                );
+            }
             MediaError::Internal(format!("Failed to update library: {}", e))
         })?;
 
