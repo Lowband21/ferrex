@@ -425,13 +425,15 @@ impl From<RotateArg> for RotateTarget {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Initialize tracing subscriber
+    // Initialize tracing subscriber. Logs go to stderr: stdout carries
+    // `init --print-only` KEY=VALUE output that scripts and the docker runner
+    // parse.
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info".into()),
         )
-        .with(tracing_subscriber::fmt::layer())
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
         .init();
 
     let cli = Cli::parse();

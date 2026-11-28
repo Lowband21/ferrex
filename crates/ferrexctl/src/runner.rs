@@ -132,17 +132,30 @@ pub fn run_docker_init(
         bail!("docker runner exited with status {}", output.status);
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut kv = Vec::new();
-    for line in stdout.lines() {
-        if let Some((k, v)) = line.split_once('=') {
-            kv.push((k.to_string(), v.to_string()));
-        }
-    }
+    let kv = parse_kv_output(&String::from_utf8_lossy(&output.stdout));
     if kv.is_empty() {
         return Err(anyhow!("docker runner produced no key/value output"));
     }
     Ok(kv)
+}
+
+/// Collect the `KEY=VALUE` lines of `init --print-only` output.
+///
+/// Lines whose key is not an env var name are skipped, so log lines from an
+/// image that writes tracing output to stdout never reach the env file.
+fn parse_kv_output(stdout: &str) -> Vec<(String, String)> {
+    stdout
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(key, _)| is_env_key(key))
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+fn is_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn docker_init_args(
@@ -207,6 +220,27 @@ mod tests {
     fn choose_runner_prefers_host_when_available() {
         let r = choose_runner(RunnerChoice::Auto);
         assert!(matches!(r, Runner::Host | Runner::Docker));
+    }
+
+    #[test]
+    fn parse_kv_output_skips_log_lines() {
+        let stdout = "\
+\x1b[2m2026-11-27T10:00:00.000000Z\x1b[0m \x1b[33m WARN\x1b[0m \
+ferrexctl::cli: No existing credential found, generating new secret. \
+\x1b[3mkey\x1b[0m\x1b[2m=\x1b[0mAUTH_TOKEN_KEY
+2026-11-27T10:00:00.000000Z  WARN ferrexctl::cli: No existing credential \
+found, generating new secret. key=DATABASE_APP_PASSWORD
+DATABASE_URL=postgresql://db/ferrex?sslmode=disable
+TMDB_API_KEY=
+_PRIVATE=1
+";
+        let expected = [
+            ("DATABASE_URL", "postgresql://db/ferrex?sslmode=disable"),
+            ("TMDB_API_KEY", ""),
+            ("_PRIVATE", "1"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        assert_eq!(parse_kv_output(stdout), expected);
     }
 
     #[test]
