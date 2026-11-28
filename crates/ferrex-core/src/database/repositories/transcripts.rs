@@ -1490,15 +1490,15 @@ impl TranscriptRepository for PostgresTranscriptRepository {
               AND (cardinality($6::text[]) = 0 OR src.source_kind::text = ANY($6::text[]))
               AND (
                   seg.search_vector @@ query.tsq
-                  OR seg.cue_text ILIKE ('%' || $1 || '%')
+                  OR strpos(lower(seg.cue_text), lower($1)) > 0
                   OR similarity(seg.cue_text::text, $1) > 0.1
               )
             ORDER BY
-                (seg.cue_text ILIKE ('%' || $1 || '%')) DESC,
+                (strpos(lower(seg.cue_text), lower($1)) > 0) DESC,
                 ts_rank_cd(seg.search_vector, query.tsq) DESC,
                 CASE
                     WHEN seg.search_vector @@ query.tsq
-                      OR seg.cue_text ILIKE ('%' || $1 || '%')
+                      OR strpos(lower(seg.cue_text), lower($1)) > 0
                     THEN seg.start_ms
                     ELSE NULL
                 END ASC NULLS LAST,

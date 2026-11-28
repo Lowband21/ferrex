@@ -154,6 +154,31 @@ async fn snippet_search_uses_fixture_rows_and_filters_scope(pool: PgPool) {
         scripts("test_libraries", "intelligence_base", "transcript_base")
     )
 )]
+async fn snippet_search_matches_like_wildcards_literally(pool: PgPool) {
+    let repo = transcript_repo(&pool);
+
+    // No fixture cue contains these characters; as ILIKE wildcards they
+    // matched every cue.
+    for query in ["_", "%"] {
+        let response = repo
+            .search_snippets(&snippet_request(query), None)
+            .await
+            .unwrap();
+        assert!(
+            response.snippets.is_empty(),
+            "{query:?} must match literally, got {:?}",
+            response.snippets
+        );
+    }
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(
+        path = "../fixtures",
+        scripts("test_libraries", "intelligence_base", "transcript_base")
+    )
+)]
 async fn transcript_artifact_summaries_do_not_return_raw_content(pool: PgPool) {
     let intelligence = PostgresIntelligenceRepository::new(pool.clone());
     let artifact_id = Uuid::parse_str(FIXTURE_ARTIFACT).unwrap();
