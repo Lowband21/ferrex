@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::cli::utils::workspace_root;
@@ -60,6 +60,21 @@ fn check_required_tools() -> Result<()> {
     Ok(())
 }
 
+/// Where the rewritten manifest goes inside the sanitized source tree.
+///
+/// flatpak-builder resolves a source's relative `path:` against the
+/// manifest's own directory, so the copy keeps the original's position
+/// relative to the workspace root. Otherwise sources such as the mpv
+/// patches at `../spikes/...` resolve outside the tree. Returns `None` when
+/// `manifest_rel` does not name a location inside the tree.
+fn local_manifest_path(src_dir: &Path, manifest_rel: &Path) -> Option<PathBuf> {
+    let parent = manifest_rel.parent()?;
+    parent
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        .then(|| src_dir.join(parent).join("manifest.local.yml"))
+}
+
 /// Build Flatpak bundle for ferrex-player
 pub async fn package_flatpak(
     output: Option<&Path>,
@@ -91,7 +106,11 @@ pub async fn package_flatpak(
     let repo_dir = tmp_dir.path().join("repo");
     let state_dir = tmp_dir.path().join("state");
     let src_dir = tmp_dir.path().join("src");
-    let manifest_tmp = tmp_dir.path().join("manifest.local.yml");
+    let manifest_tmp = manifest_path
+        .strip_prefix(&workspace)
+        .ok()
+        .and_then(|rel| local_manifest_path(&src_dir, rel))
+        .unwrap_or_else(|| tmp_dir.path().join("manifest.local.yml"));
 
     println!("Building Flatpak bundle...");
     println!("  manifest:  {}", manifest_path.display());
@@ -159,6 +178,10 @@ pub async fn package_flatpak(
 
     if !untar_status.success() {
         bail!("failed to create sanitized source tree");
+    }
+
+    if let Some(parent) = manifest_tmp.parent() {
+        fs::create_dir_all(parent)?;
     }
 
     let manifest_path_str = manifest_path
@@ -1497,4 +1520,53 @@ pub async fn package_windows(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{TAR_EXCLUDES, local_manifest_path};
+
+    const MANIFEST: &str = "flatpak/io.github.lowband21.FerrexPlayer.yml";
+
+    #[test]
+    fn local_manifest_finds_relative_sources_in_sanitized_tree() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let manifest = std::fs::read_to_string(root.join(MANIFEST)).unwrap();
+        // Every relative source except the `path: ..` that gets rewritten.
+        let sources: Vec<&str> = manifest
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("path:"))
+            .map(str::trim)
+            .filter(|value| *value != "..")
+            .collect();
+        assert!(sources.len() >= 3, "expected the mpv patches: {sources:?}");
+
+        let local = local_manifest_path(&root, Path::new(MANIFEST)).unwrap();
+        let base = local.parent().unwrap();
+        for source in sources {
+            let resolved = base
+                .join(source)
+                .canonicalize()
+                .unwrap_or_else(|err| panic!("{source}: {err}"));
+            let top = resolved
+                .strip_prefix(&root)
+                .unwrap_or_else(|_| panic!("{source} is outside the tree"))
+                .components()
+                .next()
+                .unwrap();
+            let exclude =
+                format!("--exclude=./{}", top.as_os_str().to_string_lossy());
+            assert!(
+                !TAR_EXCLUDES.contains(&exclude.as_str()),
+                "{source} is not copied into the sanitized tree"
+            );
+        }
+    }
 }
