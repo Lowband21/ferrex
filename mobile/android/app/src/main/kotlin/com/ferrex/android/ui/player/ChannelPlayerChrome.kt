@@ -31,7 +31,9 @@ internal fun ChannelStatusChrome(channel: ChannelPlayerStatus, onRetry: () -> Un
     onDiscard: () -> Unit, modifier: Modifier = Modifier, tv: Boolean = false) {
     val recoveryFocus = remember { FocusRequester() }
     var focused by remember { mutableIntStateOf(0) }
+    var pressed by remember { mutableIntStateOf(-1) }
     val count = if (channel.pending && !channel.sending) 4 else 3
+    LaunchedEffect(count) { focused = focused.coerceAtMost(count - 1) }
     BackHandler(enabled = channel.problem != null) { onExit() }
     LaunchedEffect(tv, channel.problem != null, channel.sending) {
         if (tv && channel.problem != null) { focused = if (channel.sending) 2 else 0; withFrameNanos { }; recoveryFocus.requestFocus() }
@@ -39,14 +41,20 @@ internal fun ChannelStatusChrome(channel: ChannelPlayerStatus, onRetry: () -> Un
     val focusColor = MaterialTheme.colorScheme.primary
     fun actionFocus(index: Int) = if (!tv) Modifier else Modifier.focusProperties { canFocus = false }
         .border(2.dp, if (focused == index) focusColor else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(24.dp))
+    // Activation runs on the release of a press that began here on the same action, and the release is consumed;
+    // acting on the press let its release reach whichever control took focus after Exit, Retry or Skip.
     val input = if (!tv || channel.problem == null) Modifier else Modifier.onPreviewKeyEvent { event ->
-        if (event.type != KeyEventType.KeyDown) false else when (event.key) {
-            Key.DirectionLeft, Key.DirectionUp -> { focused = (focused + count - 1) % count; true }
-            Key.DirectionRight, Key.DirectionDown -> { focused = (focused + 1) % count; true }
-            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                when (focused) { 0 -> if (!channel.sending) onRetry(); 1 -> if (!channel.sending) onSkip(); 2 -> onExit(); 3 -> if (!channel.sending) onDiscard() }
+        if (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter) when (event.type) {
+            KeyEventType.KeyDown -> { if (event.nativeKeyEvent.repeatCount == 0) pressed = focused; true }
+            KeyEventType.KeyUp -> {
+                val index = pressed; pressed = -1
+                if (index == focused) when (index) { 0 -> if (!channel.sending) onRetry(); 1 -> if (!channel.sending) onSkip(); 2 -> onExit(); 3 -> if (!channel.sending) onDiscard() }
                 true
             }
+            else -> false
+        } else if (event.type != KeyEventType.KeyDown) false else when (event.key) {
+            Key.DirectionLeft, Key.DirectionUp -> { focused = (focused + count - 1) % count; true }
+            Key.DirectionRight, Key.DirectionDown -> { focused = (focused + 1) % count; true }
             else -> false
         }
     }.focusRequester(recoveryFocus).focusable()
