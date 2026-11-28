@@ -1304,6 +1304,34 @@ pub enum CachePolicy {
     Refresh,
 }
 
+/// Display size of a frame stored with non-square pixels, given its sample
+/// aspect ratio. It only ever shrinks one dimension, so the result is never
+/// larger than the storage size the decoder accepted, and it ignores ratios
+/// beyond 4:1 or 1:4, which only corrupt or crafted files carry.
+#[cfg(any(feature = "ffmpeg", test))]
+fn display_dimensions(
+    width: u32,
+    height: u32,
+    sar_num: i32,
+    sar_den: i32,
+) -> (u32, u32) {
+    if sar_num <= 0 || sar_den <= 0 || sar_num == sar_den {
+        return (width, height);
+    }
+    let (num, den) = (sar_num as u64, sar_den as u64);
+    if num > 4 * den || den > 4 * num {
+        return (width, height);
+    }
+    if num > den {
+        // Wide pixels: reduce the height rather than enlarge the width.
+        let h = ((height as u64 * den + num / 2) / num).max(1);
+        (width, u32::try_from(h).unwrap_or(height))
+    } else {
+        let w = ((width as u64 * num + den / 2) / den).max(1);
+        (u32::try_from(w).unwrap_or(width), height)
+    }
+}
+
 #[cfg(feature = "ffmpeg")]
 fn extract_frame_at_percentage(
     input_path: &str,
@@ -1395,13 +1423,27 @@ fn extract_frame_at_percentage(
         )
     })?;
 
+    // Anamorphic video (such as a 720x480 DVD at SAR 32:27) is stored with
+    // non-square pixels; scale to its display shape so the thumbnail crop
+    // and resize see the real picture.
+    let mut sar = frame.aspect_ratio();
+    if sar.numerator() <= 0 || sar.denominator() <= 0 {
+        sar = decoder.aspect_ratio();
+    }
+    let (out_w, out_h) = display_dimensions(
+        decoder.width(),
+        decoder.height(),
+        sar.numerator(),
+        sar.denominator(),
+    );
+
     let mut scaler = ffmpeg::software::scaling::Context::get(
         decoder.format(),
         decoder.width(),
         decoder.height(),
         ffmpeg::format::Pixel::RGB24,
-        decoder.width(),
-        decoder.height(),
+        out_w,
+        out_h,
         ffmpeg::software::scaling::flag::Flags::BILINEAR,
     )
     .map_err(|e| {
@@ -1682,6 +1724,41 @@ mod tests {
             image::load_from_memory(&encoded).expect("decode thumbnail jpeg");
         assert_eq!(decoded.width(), target_w);
         assert_eq!(decoded.height(), target_h);
+    }
+
+    #[test]
+    fn display_dimensions_applies_sample_aspect_ratio_without_enlarging() {
+        let cases = [
+            // NTSC DVD 16:9 and 4:3, HDV 1440x1080, PAL DVD 16:9.
+            ((720, 480, 32, 27), (720, 405)),
+            ((720, 480, 8, 9), (640, 480)),
+            ((1440, 1080, 4, 3), (1440, 810)),
+            ((720, 576, 16, 11), (720, 396)),
+            // Square, unset and implausible ratios keep the storage size.
+            ((1920, 1080, 1, 1), (1920, 1080)),
+            ((1920, 1080, 0, 1), (1920, 1080)),
+            ((1920, 1080, 1080, 1), (1920, 1080)),
+            ((1920, 1080, 1, 1080), (1920, 1080)),
+        ];
+        for ((w, h, num, den), expected) in cases {
+            assert_eq!(display_dimensions(w, h, num, den), expected);
+        }
+
+        let ratios = [
+            (4, 1),
+            (1, 4),
+            (3, 2),
+            (2, 3),
+            (i32::MAX, i32::MAX - 1),
+            (i32::MAX - 1, i32::MAX),
+        ];
+        for (w, h) in [(1, 1), (720, 480), (u32::MAX, u32::MAX)] {
+            for (num, den) in ratios {
+                let (dw, dh) = display_dimensions(w, h, num, den);
+                assert!((1..=w).contains(&dw));
+                assert!((1..=h).contains(&dh));
+            }
+        }
     }
 
     #[test]
