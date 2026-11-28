@@ -15,7 +15,8 @@ The guard resolves imports and aliases so that `use sqlx::query as dq; dq(...)`,
 
 Test code is excluded by design:
   - files under any `tests/` directory (integration tests)
-  - `#[cfg(test)]` / `#[cfg(any(test, ...))]` modules (inline or external `mod x;`)
+  - `#[cfg(test)]` / `#[cfg(any(test, ...))]` modules (inline or external `mod x;`);
+    a `test` inside `not(...)`, as in `#[cfg(not(test))]`, selects non-test code
   - `#[test]`, `#[tokio::test]`, and equivalent `::test`-suffixed attributes on
     functions/modules
 
@@ -66,6 +67,7 @@ EXCLUDE_DIR_NAMES = {"target", "target-nix", ".jj", ".git", ".sqlx", "dist-windo
 # Attributes that scope an item as test code.
 _RE_ATTR_TEST_BARE = re.compile(r"(^|::)\s*test\s*(\(|$)")
 _RE_ATTR_CFG_TEST = re.compile(r"\bcfg\s*\(")
+_RE_CFG_NOT = re.compile(r"\bnot\s*\(")
 
 # Cheap textual prefilters, so most files are tokenized once or not at all.
 # Both fail closed: a file they skip cannot produce a finding or declare a test
@@ -73,13 +75,40 @@ _RE_ATTR_CFG_TEST = re.compile(r"\bcfg\s*\(")
 _RE_EXTERNAL_MOD = re.compile(r"\bmod\s+[A-Za-z_][A-Za-z0-9_]*\s*;")
 
 
+def _strip_cfg_not(text: str) -> str:
+    """Remove every balanced `not( ... )` group from a cfg predicate.
+
+    An unbalanced group is cut to the end, which can only drop a `test` and so
+    fails closed.
+    """
+    while True:
+        m = _RE_CFG_NOT.search(text)
+        if not m:
+            return text
+        depth = 1
+        j = m.end()
+        while j < len(text) and depth:
+            if text[j] == "(":
+                depth += 1
+            elif text[j] == ")":
+                depth -= 1
+            j += 1
+        text = text[: m.start()] + text[j:]
+
+
 def _attr_is_test_scoping(attr_inner: str) -> bool:
-    """Return True for `#[test]`, `#[tokio::test]`, `#[cfg(test)]`, etc."""
+    """Return True for `#[test]`, `#[tokio::test]`, `#[cfg(test)]`, etc.
+
+    A `test` under `not(...)` does not count: `#[cfg(not(test))]` and
+    `#[cfg(all(not(test), unix))]` select code that ships.
+    """
     # Strip string-literal contents so `cfg(feature = "test")` is not mistaken.
     stripped = re.sub(r'"(\\.|[^"\\])*"', '""', attr_inner)
     if _RE_ATTR_TEST_BARE.search(stripped):
         return True
-    if _RE_ATTR_CFG_TEST.search(stripped) and re.search(r"\btest\b", stripped):
+    if _RE_ATTR_CFG_TEST.search(stripped) and re.search(
+        r"\btest\b", _strip_cfg_not(stripped)
+    ):
         return True
     return False
 
@@ -1057,6 +1086,36 @@ async fn t() { sqlx::query("SELECT 1").execute(&pool).await; }
 """,
     )
 
+    # 5b. `not(test)` selects code that ships, so it is scanned; a `not(...)`
+    # beside `test` leaves the test scope in place.
+    expect_findings(
+        "cfg_not_test_fn",
+        """\
+#[cfg(not(test))]
+fn f() { sqlx::query("SELECT 1").execute(&pool); }
+""",
+        1,
+    )
+    expect_findings(
+        "cfg_nested_not_test",
+        """\
+#[cfg(all(not(test), unix))]
+fn f() { sqlx::query("SELECT 1"); }
+#[cfg(not(any(all(unix, windows), test)))]
+fn g() { sqlx::query("SELECT 1"); }
+""",
+        2,
+    )
+    expect_test_excluded(
+        "cfg_all_test_not_unix_mod",
+        """\
+#[cfg(all(test, not(unix)))]
+mod t {
+    fn f() { sqlx::query("x"); }
+}
+""",
+    )
+
     # 6. String/comment exclusion.
     expect_findings(
         "string_comment",
@@ -1165,13 +1224,22 @@ expires = "2000-01-01"
     if not rep.expired:
         failures.append("[expired] expected an expired exception")
 
-    # 8d. External test mod exclusion (#[cfg(test)] mod tests; -> tests.rs).
+    # 8d. External test mod exclusion (#[cfg(test)] mod tests; -> tests.rs), and
+    # no exclusion for a `#[cfg(not(test))] mod prod_only;` file.
     extmod = write_repo(
         "crates/demo/src/extmod.rs",
         """\
 pub fn real() { sqlx::query!("SELECT 1"); }
+#[cfg(not(test))]
+mod prod_only;
 #[cfg(test)]
 mod tests;
+""",
+    )
+    write_repo(
+        "crates/demo/src/prod_only.rs",
+        """\
+async fn f() { sqlx::query("SELECT 1").execute(&pool).await; }
 """,
     )
     write_repo(
@@ -1186,6 +1254,8 @@ fn t() { sqlx::query("SELECT 1"); }
     bad = [f for f in ext_rep.findings if f.path == "crates/demo/src/tests.rs"]
     if bad:
         failures.append(f"[external-mod] tests.rs should be excluded, got {bad}")
+    if not any(f.path == "crates/demo/src/prod_only.rs" for f in ext_rep.findings):
+        failures.append("[external-mod] cfg(not(test)) prod_only.rs should be scanned")
 
     # Cleanup.
     import shutil
