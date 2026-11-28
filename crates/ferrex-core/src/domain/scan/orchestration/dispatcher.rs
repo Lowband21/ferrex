@@ -1327,10 +1327,20 @@ where
                 }
             }
 
+            // Only remember the listing once every discovered file reached
+            // the pipeline. A matching hash short-circuits later scans before
+            // discovery, so a file whose follow-up failed would never be
+            // retried; an empty hash never matches and keeps the folder
+            // rescannable while the cursor still tracks its children.
+            let listing_hash = if followup_errors.is_empty() {
+                plan.generated_listing_hash.clone()
+            } else {
+                String::new()
+            };
             let cursor = ScanCursor {
                 id: cursor_id,
                 folder_path_norm: context.folder_path_norm().to_string(),
-                listing_hash: plan.generated_listing_hash.clone(),
+                listing_hash,
                 entry_count: plan.directories.len()
                     + plan.media_files.len()
                     + plan.ancillary_files.len(),
@@ -2284,6 +2294,7 @@ mod tests {
     };
     use sqlx::PgPool;
     use std::collections::{HashMap, HashSet};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::sync::Mutex;
     use tokio::time::Duration;
     use uuid::Uuid;
@@ -2848,6 +2859,7 @@ mod tests {
         series_states: Mutex<Option<Arc<Box<dyn SeriesScanStateRepository>>>>,
         terminal_release_pause: Mutex<Option<TerminalReleasePause>>,
         dependency_operation_order: Mutex<Vec<&'static str>>,
+        fail_media_analyze: AtomicBool,
     }
 
     impl RecordingQueue {
@@ -2885,6 +2897,11 @@ mod tests {
     impl QueueService for RecordingQueue {
         async fn enqueue(&self, request: EnqueueRequest) -> Result<JobHandle> {
             request.validate()?;
+            if matches!(request.payload, JobPayload::MediaAnalyze(_))
+                && self.fail_media_analyze.load(Ordering::SeqCst)
+            {
+                return Err(MediaError::Internal("connection reset".into()));
+            }
             let resolution =
                 if matches!(request.payload, JobPayload::EpisodeMatch(_)) {
                     self.resolve_before_episode_insert.lock().await.take()
@@ -3948,6 +3965,139 @@ mod tests {
         assert_eq!(completion_count, 1);
         assert_eq!(media_discovered_count, 0);
         assert_eq!(folder_discovered_count, 0);
+    }
+
+    #[tokio::test]
+    async fn failed_analyze_enqueue_keeps_folder_rescannable() {
+        let library_id =
+            LibraryId(Uuid::from_u128(0x57600000000000000000000000000031));
+        let movie_root_path = MovieRootPath::try_new_under_library_root(
+            "/library",
+            "/library/Flaky Movie",
+        )
+        .unwrap();
+        let context = FolderScanContext::Movie(MovieFolderScanContext {
+            library_id,
+            movie_root_path: movie_root_path.clone(),
+        });
+        let listing_hash = "flaky-listing".to_string();
+
+        let queue = Arc::new(RecordingQueue::default());
+        queue.fail_media_analyze.store(true, Ordering::SeqCst);
+        let events = Arc::new(InProcJobEventBus::new(16));
+        let mut scan_rx = events.subscribe_scan();
+        let cursors = Arc::new(MemoryCursorRepository::default());
+        let folder_actor = Arc::new(StubFolderActor {
+            plan: FolderListingPlan {
+                directories: vec![],
+                media_files: vec![PathBuf::from(
+                    "/library/Flaky Movie/feature.mkv",
+                )],
+                ancillary_files: vec![],
+                generated_listing_hash: listing_hash.clone(),
+                total_entries: 1,
+                folder_missing: false,
+            },
+            discovered: vec![MediaFileDiscovered {
+                library_id,
+                path_norm: "/library/Flaky Movie/feature.mkv".into(),
+                fingerprint: MediaFingerprint {
+                    device_id: None,
+                    inode: None,
+                    size: 1,
+                    mtime: 1,
+                    weak_hash: None,
+                },
+                classified_as: MediaKindHint::Movie,
+                media_id: MediaID::new(VideoMediaType::Movie),
+                variant: VideoMediaType::Movie,
+                node: ScanNodeKind::MovieFolder,
+                hierarchy: AnalyzeScanHierarchy::Movie(MovieScanHierarchy {
+                    movie_root_path,
+                    movie_id: None,
+                    extra_tag: None,
+                }),
+                context: context.clone(),
+                scan_reason: ScanReason::HotChange,
+            }],
+            children: vec![],
+            summary: FolderScanSummary {
+                context: context.clone(),
+                discovered_files: 1,
+                enqueued_subfolders: 0,
+                listing_hash: listing_hash.clone(),
+                outcome: FolderScanOutcome::Changed,
+                completed_at: Utc::now(),
+            },
+        }) as Arc<dyn FolderScanActor>;
+        let actors = DispatcherActors::new(
+            folder_actor,
+            Arc::new(StubAnalyzeActor),
+            Arc::new(StubMetadataActor),
+            Arc::new(StubIndexActor),
+            Arc::new(StubImageActor),
+        );
+        let series_states: Arc<Box<dyn SeriesScanStateRepository>> =
+            Arc::new(Box::new(InMemorySeriesScanStateRepository::default()));
+        let series_resolver =
+            Arc::new(StubSeriesResolver::new(Arc::clone(&series_states)));
+        let dispatcher = DefaultJobDispatcher::new(
+            Arc::clone(&queue),
+            Arc::clone(&events),
+            Arc::clone(&cursors),
+            Arc::clone(&series_states),
+            series_resolver,
+            actors,
+            CorrelationCache::default(),
+        );
+        let scan = || {
+            lease_for_payload(JobPayload::FolderScan(FolderScanJob {
+                context: context.clone(),
+                scan_reason: ScanReason::HotChange,
+                enqueue_time: Utc::now(),
+                device_id: None,
+            }))
+        };
+        let cursor_id = ScanCursorId::new(
+            library_id,
+            &vec![PathBuf::from(context.folder_path_norm())],
+        );
+
+        assert_eq!(dispatcher.dispatch(&scan()).await, DispatchStatus::Success);
+        assert!(queue.enqueued().await.is_empty());
+        let cursor = cursors
+            .get(&cursor_id)
+            .await
+            .expect("cursor read")
+            .expect("folder keeps a cursor for child tracking");
+        assert!(
+            cursor.listing_hash.is_empty(),
+            "a folder with an unqueued file must not look unchanged"
+        );
+        while scan_rx.try_recv().is_ok() {}
+
+        queue.fail_media_analyze.store(false, Ordering::SeqCst);
+        assert_eq!(dispatcher.dispatch(&scan()).await, DispatchStatus::Success);
+
+        let enqueued = queue.enqueued().await;
+        assert_eq!(enqueued.len(), 1);
+        let JobPayload::MediaAnalyze(analyze) = &enqueued[0].payload else {
+            panic!("expected the missed file to be analyzed on rescan");
+        };
+        assert_eq!(analyze.path_norm, "/library/Flaky Movie/feature.mkv");
+        let mut outcomes = Vec::new();
+        while let Ok(event) = scan_rx.try_recv() {
+            if let ScanEvent::FolderScanCompleted(summary) = event {
+                outcomes.push(summary.outcome);
+            }
+        }
+        assert_eq!(outcomes, vec![FolderScanOutcome::Changed]);
+        let cursor = cursors
+            .get(&cursor_id)
+            .await
+            .expect("cursor read")
+            .expect("cursor present");
+        assert_eq!(cursor.listing_hash, listing_hash);
     }
 
     #[tokio::test]
