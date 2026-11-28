@@ -160,7 +160,7 @@ fn map_claim_error(error: SetupClaimError) -> AppError {
             ))
         }
         SetupClaimError::Storage(err) => {
-            AppError::internal(format!("Setup claim persistence failed: {err}"))
+            AppError::internal_logged("Setup claim persistence failed", err)
         }
     }
 }
@@ -173,6 +173,8 @@ pub async fn reset_claim_rate_limiter_for_tests() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
+    use ferrex_core::error::MediaError;
 
     #[test]
     fn ipv4_mapped_peers_are_judged_as_ipv4() {
@@ -188,5 +190,14 @@ mod tests {
             let ip: IpAddr = addr.parse().unwrap();
             assert_eq!(is_lan_ip(ip), lan, "{addr}");
         }
+    }
+
+    #[test]
+    fn storage_errors_do_not_expose_driver_text() {
+        let mapped = map_claim_error(SetupClaimError::Storage(
+            MediaError::Database(sqlx::Error::PoolTimedOut),
+        ));
+        assert_eq!(mapped.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(mapped.message, "Setup claim persistence failed");
     }
 }

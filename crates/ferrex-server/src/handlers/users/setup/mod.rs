@@ -239,33 +239,25 @@ pub async fn check_setup_status(
     let needs_setup = user_service.needs_setup().await?;
 
     // Get user and library counts
-    let users =
-        state
-            .unit_of_work()
-            .users
-            .get_all_users()
-            .await
-            .map_err(|e| {
-                AppError::internal(format!("Failed to get users: {}", e))
-            })?;
+    let users = state
+        .unit_of_work()
+        .users
+        .get_all_users()
+        .await
+        .map_err(|e| AppError::internal_logged("Failed to get users", e))?;
 
     let libraries = state
         .unit_of_work()
         .libraries
         .list_libraries()
         .await
-        .map_err(|e| {
-            AppError::internal(format!("Failed to get libraries: {}", e))
-        })?;
+        .map_err(|e| AppError::internal_logged("Failed to get libraries", e))?;
     let libraries = demo_mode::filter_libraries(&state, libraries);
 
     let security_repo = state.unit_of_work().security_settings.clone();
     let security_settings =
         security_repo.get_settings().await.map_err(|e| {
-            AppError::internal(format!(
-                "Failed to load security settings: {}",
-                e
-            ))
+            AppError::internal_logged("Failed to load security settings", e)
         })?;
 
     let requires_setup_token = state
@@ -388,10 +380,7 @@ pub async fn create_initial_admin(
     let security_repo = state.unit_of_work().security_settings.clone();
     let security_settings =
         security_repo.get_settings().await.map_err(|e| {
-            AppError::internal(format!(
-                "Failed to load security settings: {}",
-                e
-            ))
+            AppError::internal_logged("Failed to load security settings", e)
         })?;
 
     let admin_policy = security_settings.admin_password_policy.clone();
@@ -441,9 +430,7 @@ pub async fn create_initial_admin(
         .rbac
         .get_all_roles()
         .await
-        .map_err(|e| {
-            AppError::internal(format!("Failed to load roles: {}", e))
-        })?
+        .map_err(|e| AppError::internal_logged("Failed to load roles", e))?
         .into_iter()
         .find(|role| role.name == roles::ADMIN)
         .ok_or_else(|| {
@@ -494,33 +481,25 @@ async fn check_setup_status_internal(
         .or_else(|| std::env::var("FERREX_SETUP_TOKEN").ok())
         .is_some_and(|value| !value.trim().is_empty());
 
-    let users =
-        state
-            .unit_of_work()
-            .users
-            .get_all_users()
-            .await
-            .map_err(|e| {
-                AppError::internal(format!("Failed to get users: {}", e))
-            })?;
+    let users = state
+        .unit_of_work()
+        .users
+        .get_all_users()
+        .await
+        .map_err(|e| AppError::internal_logged("Failed to get users", e))?;
 
     let libraries = state
         .unit_of_work()
         .libraries
         .list_libraries()
         .await
-        .map_err(|e| {
-            AppError::internal(format!("Failed to get libraries: {}", e))
-        })?;
+        .map_err(|e| AppError::internal_logged("Failed to get libraries", e))?;
     let libraries = demo_mode::filter_libraries(state, libraries);
 
     let security_repo = state.unit_of_work().security_settings.clone();
     let security_settings =
         security_repo.get_settings().await.map_err(|e| {
-            AppError::internal(format!(
-                "Failed to load security settings: {}",
-                e
-            ))
+            AppError::internal_logged("Failed to load security settings", e)
         })?;
 
     Ok(SetupStatus {
@@ -622,7 +601,7 @@ fn auth_error_to_app(err: AuthenticationError) -> AppError {
             AppError::not_found("User not found".to_string())
         }
         AuthenticationError::DatabaseError(e) => {
-            AppError::internal(format!("Authentication failed: {e}"))
+            AppError::internal_logged("Authentication failed", e)
         }
     }
 }
@@ -673,7 +652,31 @@ fn map_claim_error(error: SetupClaimError) -> AppError {
             AppError::conflict("A claim is still pending; restart the flow")
         }
         SetupClaimError::Storage(err) => {
-            AppError::internal(format!("Claim persistence failure: {err}"))
+            AppError::internal_logged("Claim persistence failure", err)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+    use ferrex_core::error::MediaError;
+
+    #[test]
+    fn database_errors_do_not_expose_driver_text() {
+        let auth = auth_error_to_app(AuthenticationError::DatabaseError(
+            anyhow::anyhow!(
+                "pool timed out while waiting for an open connection"
+            ),
+        ));
+        assert_eq!(auth.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(auth.message, "Authentication failed");
+
+        let claim = map_claim_error(SetupClaimError::Storage(
+            MediaError::Database(sqlx::Error::PoolTimedOut),
+        ));
+        assert_eq!(claim.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(claim.message, "Claim persistence failure");
     }
 }

@@ -9,7 +9,8 @@ use ferrex_core::{
     api::types::ApiResponse,
     domain::users::{
         auth::domain::services::{
-            AuthenticationError, PasswordChangeActor, PasswordChangeRequest,
+            AuthenticationError, DeviceTrustError, PasswordChangeActor,
+            PasswordChangeRequest, PinManagementError,
         },
         rbac::{self, UserPermissions},
         user::User,
@@ -270,7 +271,9 @@ pub async fn delete_user(
 pub fn map_auth_facade_error(err: AuthFacadeError) -> AppError {
     match err {
         AuthFacadeError::UserNotFound => AppError::not_found("User not found"),
-        AuthFacadeError::Storage(inner) => AppError::from(inner),
+        AuthFacadeError::Storage(inner) => {
+            AppError::internal_logged("Storage error", inner)
+        }
         AuthFacadeError::Authentication(inner) => match inner {
             AuthenticationError::InvalidCredentials => {
                 AppError::bad_request("Invalid credentials")
@@ -281,14 +284,23 @@ pub fn map_auth_facade_error(err: AuthFacadeError) -> AppError {
             AuthenticationError::TooManyFailedAttempts => {
                 AppError::forbidden("Too many failed attempts")
             }
+            AuthenticationError::DatabaseError(e) => {
+                AppError::internal_logged("Authentication failed", e)
+            }
             other => AppError::internal(other.to_string()),
         },
-        AuthFacadeError::DeviceTrust(inner) => {
-            AppError::internal(inner.to_string())
-        }
-        AuthFacadeError::PinManagement(inner) => {
-            AppError::internal(inner.to_string())
-        }
+        AuthFacadeError::DeviceTrust(inner) => match inner {
+            DeviceTrustError::DatabaseError(e) => {
+                AppError::internal_logged("Device trust error", e)
+            }
+            other => AppError::internal(other.to_string()),
+        },
+        AuthFacadeError::PinManagement(inner) => match inner {
+            PinManagementError::DatabaseError(e) => {
+                AppError::internal_logged("PIN management error", e)
+            }
+            other => AppError::internal(other.to_string()),
+        },
     }
 }
 
@@ -316,5 +328,43 @@ fn require_permission(
         Ok(())
     } else {
         Err(AppError::forbidden("Insufficient permissions"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn driver_error() -> anyhow::Error {
+        anyhow::anyhow!("pool timed out while waiting for an open connection")
+    }
+
+    #[test]
+    fn database_errors_do_not_expose_driver_text() {
+        for (err, public) in [
+            (AuthFacadeError::Storage(driver_error()), "Storage error"),
+            (
+                AuthFacadeError::Authentication(
+                    AuthenticationError::DatabaseError(driver_error()),
+                ),
+                "Authentication failed",
+            ),
+            (
+                AuthFacadeError::DeviceTrust(DeviceTrustError::DatabaseError(
+                    driver_error(),
+                )),
+                "Device trust error",
+            ),
+            (
+                AuthFacadeError::PinManagement(
+                    PinManagementError::DatabaseError(driver_error()),
+                ),
+                "PIN management error",
+            ),
+        ] {
+            let mapped = map_auth_facade_error(err);
+            assert_eq!(mapped.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(mapped.message, public);
+        }
     }
 }

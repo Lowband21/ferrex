@@ -172,7 +172,7 @@ pub(super) async fn load_security_settings(
         .get_settings()
         .await
         .map_err(|e| {
-            AppError::internal(format!("Failed to load security settings: {e}"))
+            AppError::internal_logged("Failed to load security settings", e)
         })
 }
 
@@ -704,7 +704,7 @@ fn map_core_auth_error(err: CoreAuthError) -> AppError {
             AppError::not_found("User not found".to_string())
         }
         CoreAuthError::DatabaseError(e) => {
-            AppError::internal(format!("Auth error: {e}"))
+            AppError::internal_logged("Authentication failed", e)
         }
     }
 }
@@ -913,7 +913,7 @@ fn map_authentication_error(err: AuthenticationError) -> AppError {
             AppError::not_found("User not found".to_string())
         }
         AuthenticationError::DatabaseError(e) => {
-            AppError::internal(format!("Authentication failed: {e}"))
+            AppError::internal_logged("Authentication failed", e)
         }
     }
 }
@@ -938,7 +938,7 @@ fn map_device_trust_error(err: DeviceTrustError) -> AppError {
             AppError::forbidden("Device is not trusted".to_string())
         }
         E::DatabaseError(e) => {
-            AppError::internal(format!("Device trust error: {e}"))
+            AppError::internal_logged("Device trust error", e)
         }
     }
 }
@@ -969,7 +969,7 @@ fn map_pin_error(err: PinManagementError) -> AppError {
             AppError::rate_limited("Too many failed PIN attempts".to_string())
         }
         E::DatabaseError(e) => {
-            AppError::internal(format!("PIN management error: {e}"))
+            AppError::internal_logged("PIN management error", e)
         }
     }
 }
@@ -983,7 +983,7 @@ fn map_facade_error(err: AuthFacadeError) -> AppError {
             AppError::not_found("User not found".to_string())
         }
         AuthFacadeError::Storage(err) => {
-            AppError::internal(format!("Storage error: {err}"))
+            AppError::internal_logged("Storage error", err)
         }
     }
 }
@@ -1037,4 +1037,43 @@ pub async fn rename_device(
         device_id: request.device_id,
         device_name: name,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    fn driver_error() -> anyhow::Error {
+        anyhow::anyhow!("pool timed out while waiting for an open connection")
+    }
+
+    #[test]
+    fn database_errors_do_not_expose_driver_text() {
+        for (err, public) in [
+            (AuthFacadeError::Storage(driver_error()), "Storage error"),
+            (
+                AuthFacadeError::Authentication(
+                    AuthenticationError::DatabaseError(driver_error()),
+                ),
+                "Authentication failed",
+            ),
+            (
+                AuthFacadeError::DeviceTrust(DeviceTrustError::DatabaseError(
+                    driver_error(),
+                )),
+                "Device trust error",
+            ),
+            (
+                AuthFacadeError::PinManagement(
+                    PinManagementError::DatabaseError(driver_error()),
+                ),
+                "PIN management error",
+            ),
+        ] {
+            let mapped = map_facade_error(err);
+            assert_eq!(mapped.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(mapped.message, public);
+        }
+    }
 }

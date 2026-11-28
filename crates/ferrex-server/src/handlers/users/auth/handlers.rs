@@ -90,7 +90,7 @@ pub async fn refresh(
         .get_settings()
         .await
         .map_err(|e| {
-            AppError::internal(format!("Failed to load security settings: {e}"))
+            AppError::internal_logged("Failed to load security settings", e)
         })?;
     let trust_policy = &security_settings.device_trust_policy;
 
@@ -222,7 +222,23 @@ fn map_auth_error(err: AuthenticationError) -> AppError {
             AppError::not_found("User not found".to_string())
         }
         AuthenticationError::DatabaseError(e) => {
-            AppError::internal(format!("Authentication failed: {e}"))
+            AppError::internal_logged("Authentication failed", e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn database_errors_do_not_expose_driver_text() {
+        let mapped = map_auth_error(AuthenticationError::DatabaseError(
+            anyhow::anyhow!(
+                "pool timed out while waiting for an open connection"
+            ),
+        ));
+        assert_eq!(mapped.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(mapped.message, "Authentication failed");
     }
 }

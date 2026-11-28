@@ -33,6 +33,16 @@ impl AppError {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, message)
     }
 
+    /// Log `err` and answer 500 with the fixed `public` message, so storage
+    /// and driver text never reaches the caller.
+    pub fn internal_logged(
+        public: &'static str,
+        err: impl std::fmt::Debug,
+    ) -> Self {
+        tracing::error!(error = ?err, "{public}");
+        Self::internal(public)
+    }
+
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
     }
