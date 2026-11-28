@@ -694,9 +694,6 @@ package-windows-msvc profile="release" gst_root="" out_dir=".":
     ferrexctl package windows --target x86_64-pc-windows-msvc --profile {{ profile }} --gst-root={{ gst_root }} --out {{ out_dir }}
 
 [no-cd]
-build-player-appimage version:
-
-[no-cd]
 release-workspace version:
     ferrexctl package release --version {{ version }}
 
