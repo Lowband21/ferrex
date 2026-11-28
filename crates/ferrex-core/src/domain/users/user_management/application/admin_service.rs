@@ -147,6 +147,28 @@ impl UserAdministrationService {
         Ok(record)
     }
 
+    /// Set only the auto-login preference. The row is re-read under the
+    /// account lock, so a concurrent deactivation or profile edit is kept
+    /// instead of being overwritten from a copy loaded earlier.
+    pub async fn set_auto_login_enabled(
+        &self,
+        user_id: Uuid,
+        enabled: bool,
+    ) -> Result<(), UserAdminError> {
+        let (service, tx) = self.begin_operation(Some(user_id)).await?;
+        let mut user = service
+            .users
+            .get_user_by_id(user_id)
+            .await?
+            .ok_or(UserAdminError::UserNotFound)?;
+        if user.preferences.auto_login_enabled != enabled {
+            user.preferences.auto_login_enabled = enabled;
+            service.users.update_user(&user).await?;
+        }
+        Self::commit(tx).await?;
+        Ok(())
+    }
+
     async fn audit(
         tx: &AuthTransaction,
         actor: Option<Uuid>,

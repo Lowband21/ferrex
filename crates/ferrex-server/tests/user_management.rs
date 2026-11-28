@@ -1083,3 +1083,75 @@ async fn self_sessions_enforce_ownership_and_logout_rolls_back_on_failure(
         .assert_status(StatusCode::UNAUTHORIZED);
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn preference_update_keeps_a_concurrent_deactivation(
+    pool: PgPool,
+) -> Result<()> {
+    use axum::{Extension, Json, extract::State};
+    use ferrex_server::handlers::users::auth::user_preferences::{
+        UpdatePreferencesRequest, update_preferences,
+    };
+    let app =
+        build_test_app_with_hooks(pool.clone(), &NoopStartupHooks).await?;
+    let (router, state, _tempdir) = app.into_parts();
+    let server = TestServer::builder()
+        .http_transport()
+        .build(
+            router
+                .with_state(state.clone())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (user_id, access, _) =
+        register_user(&server, &state, "prefs", "Prefs#Pass123").await?;
+    let saved: Value = server
+        .put(routes::v1::users::CURRENT_PREFERENCES)
+        .add_header("Authorization", bearer(&access))
+        .json(&json!({"auto_login_enabled": true}))
+        .await
+        .json();
+    assert_eq!(saved["data"]["auto_login_enabled"], true);
+    let read: Value = server
+        .get(routes::v1::users::CURRENT_PREFERENCES)
+        .add_header("Authorization", bearer(&access))
+        .await
+        .json();
+    assert_eq!(read["data"]["auto_login_enabled"], true);
+
+    // The middleware loaded this copy before an admin renamed and
+    // deactivated the account; the preference write must not restore it.
+    let id = Uuid::parse_str(&user_id)?;
+    let snapshot = state
+        .unit_of_work()
+        .users
+        .get_user_by_id(id)
+        .await?
+        .unwrap();
+    sqlx::query(
+        "UPDATE users SET display_name = 'Renamed', is_active = false WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await?;
+    let Json(response) = update_preferences(
+        State(state.clone()),
+        Extension(snapshot),
+        Extension(None),
+        Json(UpdatePreferencesRequest {
+            auto_login_enabled: Some(false),
+        }),
+    )
+    .await?;
+    assert!(!response.data.unwrap().auto_login_enabled);
+    let stored = state
+        .unit_of_work()
+        .users
+        .get_user_by_id(id)
+        .await?
+        .unwrap();
+    assert!(!stored.is_active);
+    assert_eq!(stored.display_name, "Renamed");
+    assert!(!stored.preferences.auto_login_enabled);
+    Ok(())
+}

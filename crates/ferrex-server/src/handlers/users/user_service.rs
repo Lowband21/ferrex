@@ -175,6 +175,17 @@ impl<'a> UserService<'a> {
         Ok(record.user)
     }
 
+    pub async fn set_auto_login_enabled(
+        &self,
+        user_id: Uuid,
+        enabled: bool,
+    ) -> AppResult<()> {
+        self.admin()
+            .set_auto_login_enabled(user_id, enabled)
+            .await
+            .map_err(map_admin_error)
+    }
+
     pub async fn delete_user(
         &self,
         user_id: Uuid,

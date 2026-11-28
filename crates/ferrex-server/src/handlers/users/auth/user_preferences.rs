@@ -1,7 +1,5 @@
-use crate::infra::{
-    app_state::AppState,
-    errors::{AppError, AppResult},
-};
+use crate::handlers::users::UserService;
+use crate::infra::{app_state::AppState, errors::AppResult};
 use axum::{Extension, Json, extract::State};
 use ferrex_core::{api::types::ApiResponse, domain::users::user::User};
 use serde::{Deserialize, Serialize};
@@ -28,33 +26,18 @@ pub async fn update_preferences(
     Extension(_device_id): Extension<Option<Uuid>>,
     Json(request): Json<UpdatePreferencesRequest>,
 ) -> AppResult<Json<ApiResponse<PreferencesResponse>>> {
-    let mut updated_user = user.clone();
-    let mut changed = false;
-
-    // Update auto-login preference if provided
-    if let Some(auto_login) = request.auto_login_enabled
-        && updated_user.preferences.auto_login_enabled != auto_login
-    {
-        updated_user.preferences.auto_login_enabled = auto_login;
-        changed = true;
-    }
-
-    // Only update if something changed
-    if changed {
-        updated_user.updated_at = chrono::Utc::now();
-
-        state
-            .unit_of_work()
-            .users
-            .update_user(&updated_user)
-            .await
-            .map_err(|_| {
-                AppError::internal("Failed to update user preferences")
-            })?;
+    let mut auto_login_enabled = user.preferences.auto_login_enabled;
+    // Write only the preference, on the row as it is now: the middleware's
+    // copy of the user may predate a concurrent deactivation or profile edit.
+    if let Some(enabled) = request.auto_login_enabled {
+        UserService::new(&state)
+            .set_auto_login_enabled(user.id, enabled)
+            .await?;
+        auto_login_enabled = enabled;
     }
 
     Ok(Json(ApiResponse::success(PreferencesResponse {
-        auto_login_enabled: updated_user.preferences.auto_login_enabled,
+        auto_login_enabled,
     })))
 }
 
