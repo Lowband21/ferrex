@@ -13,13 +13,7 @@ pub fn navigate(
     *current_section = section;
 
     if section != SettingsSection::Security {
-        security.clear_sensitive_data();
-        security.password_error = None;
-        security.pin_error = None;
-        security.password_loading = false;
-        security.pin_loading = false;
-        security.showing_password_change = false;
-        security.showing_pin_change = false;
+        leave_security(security);
     }
 
     match section {
@@ -32,6 +26,19 @@ pub fn navigate(
         }
         _ => SettingsUpdate::none(),
     }
+}
+
+/// Close Security's password and PIN forms and drop their drafts. Every
+/// switch to another settings section calls this, including the ones that
+/// never reach [`navigate`].
+pub fn leave_security(security: &mut SecurityState) {
+    security.clear_sensitive_data();
+    security.password_error = None;
+    security.pin_error = None;
+    security.password_loading = false;
+    security.pin_loading = false;
+    security.showing_password_change = false;
+    security.showing_pin_change = false;
 }
 
 /// Clear sensitive settings state without changing the current section.

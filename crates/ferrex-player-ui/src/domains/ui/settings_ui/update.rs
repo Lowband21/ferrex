@@ -42,7 +42,7 @@ pub fn update_settings_ui(
         SettingsUiMessage::NavigateToSection(section) => {
             use crate::domains::settings::{SettingsSection, workspace::{self,Route}};
             if state.domains.settings.workspace.busy { return DomainUpdateResult::task(Task::none()); }
-            state.domains.settings.current_section = section;
+            select_section(state, section);
             let account_route = match section { SettingsSection::Profile=>Some(Route::Profile), SettingsSection::Users=>Some(Route::Users),SettingsSection::Server=>Some(Route::Policy),SettingsSection::Devices=>Some(Route::Devices),_=>None };
             if let Some(route)=account_route { return workspace::enter(state,route); }
             let scroll = workspace::begin_root_section(state);
@@ -68,12 +68,12 @@ pub fn update_settings_ui(
         SettingsUiMessage::ShowAdminDashboard => {
             let opened = crate::domains::ui::shell_ui::navigation::open_settings(state);
             if crate::domains::settings::workspace::allowed(state,"users:create") || crate::domains::settings::workspace::allowed(state,"users:update") || crate::domains::settings::workspace::allowed(state,"users:manage_roles") || crate::domains::settings::workspace::allowed(state,"users:delete") {
-                state.domains.settings.current_section = crate::domains::settings::SettingsSection::Users;
+                select_section(state, crate::domains::settings::SettingsSection::Users);
                 let mut entered = crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Users);
                 entered.task = Task::batch([opened, entered.task]);
                 entered
             } else {
-                state.domains.settings.current_section = crate::domains::settings::SettingsSection::Libraries;
+                select_section(state, crate::domains::settings::SettingsSection::Libraries);
                 let scroll = crate::domains::settings::workspace::begin_root_section(state);
                 DomainUpdateResult::task(Task::batch([opened, Task::done(DomainMessage::Library(LibraryMessage::FetchActiveScans)), scroll]))
             }
@@ -88,7 +88,7 @@ pub fn update_settings_ui(
         SettingsUiMessage::ShowLibraryManagement => {
             let opened = crate::domains::ui::shell_ui::navigation::open_settings(state);
             state.domains.library.state.library_form_success = None;
-            state.domains.settings.current_section = crate::domains::settings::SettingsSection::Libraries;
+            select_section(state, crate::domains::settings::SettingsSection::Libraries);
             state.domains.library.state.show_library_management = true;
             let scroll = crate::domains::settings::workspace::begin_root_section(state);
 
@@ -155,7 +155,7 @@ pub fn update_settings_ui(
             }
         SettingsUiMessage::ShowUserManagement => {
             state.domains.ui.state.view = ViewState::UserSettings;
-            state.domains.settings.current_section = crate::domains::settings::SettingsSection::Users;
+            select_section(state, crate::domains::settings::SettingsSection::Users);
             crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Users)
         }
         SettingsUiMessage::HideUserManagement => {
@@ -538,6 +538,21 @@ pub fn update_settings_ui(
             crate::domains::settings::update::update_settings(state, SettingsMessage::Theme(msg))
         }
     }
+}
+
+/// Switch the settings section. Account sections and Libraries never reach the
+/// settings reducer, so leaving Security closes its PIN and password forms
+/// here; otherwise their drafts would reappear on return.
+fn select_section(
+    state: &mut State,
+    section: crate::domains::settings::SettingsSection,
+) {
+    if section != crate::domains::settings::SettingsSection::Security {
+        ferrex_player_settings::update::navigation::leave_security(
+            &mut state.domains.settings.security,
+        );
+    }
+    state.domains.settings.current_section = section;
 }
 
 /// Handle RuntimeConfig updates - modifies state directly (values take effect immediately)

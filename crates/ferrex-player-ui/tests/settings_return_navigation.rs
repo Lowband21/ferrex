@@ -890,3 +890,83 @@ async fn library_editor_resize_retains_draft_identity_and_header_back_caller() {
     let _ = dispatch(&mut state, Message::Scrolled(editor_scope, 9999.0));
     assert_eq!(offset(&state), 0.0);
 }
+
+fn return_to_security(state: &mut State) {
+    // An account page's load holds settings navigation until it settles.
+    if state.domains.settings.workspace.busy {
+        loaded(state);
+    }
+    let _ = update_settings_ui(
+        state,
+        SettingsUiMessage::NavigateToSection(SettingsSection::Security),
+    );
+    assert_eq!(
+        state.domains.settings.current_section,
+        SettingsSection::Security
+    );
+}
+
+fn open_pin_form(state: &mut State) {
+    return_to_security(state);
+    let security = &mut state.domains.settings.security;
+    security.showing_pin_change = true;
+    security.pin_current = "0000".into();
+    security.pin_new = "1234".into();
+    security.pin_confirm = "1234".into();
+}
+
+fn assert_pin_form_closed(state: &State, after: &str) {
+    let security = &state.domains.settings.security;
+    assert!(
+        !security.showing_pin_change
+            && security.pin_current.is_empty()
+            && security.pin_new.is_empty()
+            && security.pin_confirm.is_empty(),
+        "{after} left the Security PIN form open with its digits"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn leaving_security_closes_the_pin_form_for_every_section() {
+    let mut state = isolated_state();
+    state.domains.ui.state.scope = Scope::Home;
+    ferrex_player_ui::domains::ui::shell_ui::navigation::stack(
+        &mut state,
+        &[ViewState::Library, ViewState::UserSettings],
+    );
+    // Account sections and Libraries skip the settings reducer; Playback
+    // goes through it. All must close the form before Security returns.
+    for section in [
+        SettingsSection::Libraries,
+        SettingsSection::Profile,
+        SettingsSection::Devices,
+        SettingsSection::Users,
+        SettingsSection::Server,
+        SettingsSection::Playback,
+    ] {
+        open_pin_form(&mut state);
+        let _ = update_settings_ui(
+            &mut state,
+            SettingsUiMessage::NavigateToSection(section),
+        );
+        assert_eq!(state.domains.settings.current_section, section);
+        assert_pin_form_closed(&state, &format!("{section:?}"));
+        return_to_security(&mut state);
+        assert_pin_form_closed(&state, &format!("returning from {section:?}"));
+    }
+    // The header and ten-foot shortcuts switch sections in place.
+    for message in [
+        SettingsUiMessage::ShowLibraryManagement,
+        SettingsUiMessage::ShowUserManagement,
+        SettingsUiMessage::ShowAdminDashboard,
+    ] {
+        let name = format!("{message:?}");
+        open_pin_form(&mut state);
+        let _ = update_settings_ui(&mut state, message);
+        assert_ne!(
+            state.domains.settings.current_section,
+            SettingsSection::Security
+        );
+        assert_pin_form_closed(&state, &name);
+    }
+}
