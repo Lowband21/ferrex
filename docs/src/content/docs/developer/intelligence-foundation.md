@@ -140,11 +140,12 @@ Repository access is behind `crates/ferrex-core/src/database/repository_ports/in
 ```bash
 cargo fmt --all --check
 nix develop .#ferrex-player --command env cargo check --workspace --all-targets
-nix develop .#ferrex-player --command env cargo test -p ferrex-core --lib
 
-# Server route contracts are DB-backed; use the per-worktree disposable SQLx database.
+# The ferrex-core lib #[sqlx::test] cases and the server route contracts are
+# DB-backed; use the per-worktree disposable SQLx database.
 nix develop .#ferrex-player --command ./scripts/dev/sqlx-db.sh start
 set -a; source .env.sqlx; set +a
+nix develop .#ferrex-player --command env SQLX_OFFLINE=true DATABASE_URL="$DATABASE_URL_ADMIN" cargo test -p ferrex-core --lib
 nix develop .#ferrex-player --command env SQLX_OFFLINE=true DATABASE_URL="$DATABASE_URL_ADMIN" cargo test -p ferrex-server --test intelligence_routes -- --test-threads=1
 ```
 

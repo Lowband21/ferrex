@@ -120,8 +120,13 @@ Use these commands after player crate graph or UI/app changes:
 ./scripts/check-player-crate-boundaries.sh
 cargo fmt --all --check
 nix develop --command env cargo check --workspace --all-targets
-nix develop --command env cargo test -p ferrex-core --lib
 cargo test -p ferrex-player-app --test ui_end_to_end
+
+# The ferrex-core lib suite includes #[sqlx::test] cases that need DATABASE_URL.
+# Use the disposable SQLx database's admin URL: sqlx::test creates a database per test.
+nix develop --command ./scripts/dev/sqlx-db.sh start
+set -a; source .env.sqlx; set +a
+nix develop --command env SQLX_OFFLINE=true DATABASE_URL="$DATABASE_URL_ADMIN" cargo test -p ferrex-core --lib
 ```
 
 For focused extracted-domain checks, run the changed player crates directly, for

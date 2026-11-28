@@ -216,7 +216,13 @@ Validation commands for transcript changes:
 ```bash
 cargo fmt --all --check
 nix develop .#ferrex-player --command env cargo check --workspace --all-targets
-nix develop .#ferrex-player --command env cargo test -p ferrex-core --lib
+
+# The ferrex-core lib suite includes #[sqlx::test] cases that need DATABASE_URL.
+# Use the disposable SQLx database's admin URL: sqlx::test creates a database per test.
+nix develop .#ferrex-player --command ./scripts/dev/sqlx-db.sh start
+set -a; source .env.sqlx; set +a
+nix develop .#ferrex-player --command env SQLX_OFFLINE=true DATABASE_URL="$DATABASE_URL_ADMIN" cargo test -p ferrex-core --lib
+
 DATABASE_URL=postgres://... cargo test -p ferrex-core --test transcript_repository
 DATABASE_URL=postgres://... cargo test -p ferrex-server --test intelligence_routes transcript_purge_and_rebuild_routes_remove_searchable_segments
 ```
