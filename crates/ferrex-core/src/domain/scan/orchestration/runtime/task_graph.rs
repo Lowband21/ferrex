@@ -1002,12 +1002,35 @@ impl RuntimeTaskGraph {
                             );
                             let _ = e.publish(dequeue_event).await;
 
+                            // Renew from the moment the job is leased: the
+                            // budget wait below is unbounded, and a lease that
+                            // expires while waiting is resurrected by the
+                            // housekeeper and dispatched a second time.
+                            let renew_task = LeaseRenewalTask::spawn(
+                                LeaseRenewalParams {
+                                    queue: Arc::clone(&q),
+                                    events: Arc::clone(&e),
+                                    correlations: correlation_cache.clone(),
+                                    lease_id,
+                                    worker_id: worker_id.clone(),
+                                    ttl: chrono::Duration::seconds(
+                                        lease_cfg.lease_ttl_secs,
+                                    ),
+                                    renew_margin: std::time::Duration::from_millis(
+                                        lease_cfg.renew_min_margin_ms,
+                                    ),
+                                    renew_fraction: lease_cfg.renew_at_fraction,
+                                    initial_expires_at: current_expires_at,
+                                },
+                            );
+
                             let token = match b
                                 .acquire(workload_for(worker_kind), library_id)
                                 .await
                             {
                                 Ok(t) => t,
                                 Err(err) => {
+                                    renew_task.stop().await;
                                     tracing::error!(
                                         "budget acquire error: {err}"
                                     );
@@ -1037,24 +1060,6 @@ impl RuntimeTaskGraph {
                                     continue;
                                 }
                             };
-
-                            let renew_task = LeaseRenewalTask::spawn(
-                                LeaseRenewalParams {
-                                    queue: Arc::clone(&q),
-                                    events: Arc::clone(&e),
-                                    correlations: correlation_cache.clone(),
-                                    lease_id,
-                                    worker_id: worker_id.clone(),
-                                    ttl: chrono::Duration::seconds(
-                                        lease_cfg.lease_ttl_secs,
-                                    ),
-                                    renew_margin: std::time::Duration::from_millis(
-                                        lease_cfg.renew_min_margin_ms,
-                                    ),
-                                    renew_fraction: lease_cfg.renew_at_fraction,
-                                    initial_expires_at: current_expires_at,
-                                },
-                            );
 
                             let dispatch_timeout =
                                 std::time::Duration::from_millis(

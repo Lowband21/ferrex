@@ -574,7 +574,7 @@ where
 mod tests {
     use super::*;
     use crate::domain::scan::orchestration::budget::{
-        InMemoryBudget, WorkloadType,
+        BudgetToken, InMemoryBudget, WorkloadType,
     };
     use crate::domain::scan::orchestration::context::{
         FolderScanContext, MovieFolderScanContext, MovieRootPath,
@@ -1149,6 +1149,44 @@ mod tests {
         JobRecord::new(payload, priority)
     }
 
+    /// Passes every worker through the `has_budget` preflight so several can
+    /// lease jobs and then wait in `acquire` for the wrapped budget's slots.
+    struct AlwaysAdmitBudget(InMemoryBudget);
+
+    #[async_trait]
+    impl WorkloadBudget for AlwaysAdmitBudget {
+        async fn try_acquire(
+            &self,
+            workload: WorkloadType,
+            library_id: LibraryId,
+        ) -> Result<Option<Arc<BudgetToken>>> {
+            self.0.try_acquire(workload, library_id).await
+        }
+
+        async fn acquire(
+            &self,
+            workload: WorkloadType,
+            library_id: LibraryId,
+        ) -> Result<Arc<BudgetToken>> {
+            self.0.acquire(workload, library_id).await
+        }
+
+        async fn release(&self, token: Arc<BudgetToken>) -> Result<()> {
+            self.0.release(token).await
+        }
+
+        async fn utilization(
+            &self,
+            workload: WorkloadType,
+        ) -> Result<(usize, usize)> {
+            self.0.utilization(workload).await
+        }
+
+        async fn has_budget(&self, _workload: WorkloadType) -> Result<bool> {
+            Ok(true)
+        }
+    }
+
     fn single_scan_worker_config() -> OrchestratorConfig {
         let mut config = OrchestratorConfig::default();
         config.queue.max_parallel_scans = 1;
@@ -1395,6 +1433,92 @@ mod tests {
             (0, 0),
             "scheduler inflight and ready accounting returns to zero"
         );
+
+        runtime.shutdown().await.expect("runtime shutdown succeeds");
+    }
+
+    #[tokio::test]
+    async fn waiting_worker_keeps_its_lease_renewed() {
+        let library_id = LibraryId::new();
+        let mut config = OrchestratorConfig::default();
+        config.queue.max_parallel_scans = 2;
+        config.queue.max_parallel_series_resolve = 0;
+        config.queue.max_parallel_analyses = 0;
+        config.queue.max_parallel_metadata = 0;
+        config.queue.max_parallel_index = 0;
+        config.queue.max_parallel_image_fetch = 0;
+        config.queue.max_parallel_transcript_extract = 0;
+        config.budget.library_scan_limit = 1;
+        config.lease.lease_ttl_secs = 1;
+        config.lease.renew_at_fraction = 0.5;
+        config.lease.renew_min_margin_ms = 100;
+        config.lease.housekeeper_interval_ms = 10_000;
+
+        let queue = Arc::new(RecordingQueue::with_ready(vec![
+            folder_scan_record(library_id, "/library/movie-a", JobPriority::P1),
+            folder_scan_record(library_id, "/library/movie-b", JobPriority::P1),
+        ]));
+        let events = Arc::new(InProcJobEventBus::new(64));
+        let budget = Arc::new(AlwaysAdmitBudget(InMemoryBudget::new(
+            config.budget.clone(),
+        )));
+        let dispatcher = Arc::new(ScriptedDispatcher::new(
+            Duration::from_millis(2_500),
+            Vec::new(),
+        ));
+
+        let runtime = OrchestratorRuntimeBuilder::new(config)
+            .with_queue(queue.clone())
+            .with_events(events)
+            .with_budget(budget.clone())
+            .with_dispatcher(dispatcher)
+            .build()
+            .expect("runtime build");
+
+        runtime.start().await.expect("runtime start");
+
+        time::timeout(Duration::from_secs(1), async {
+            loop {
+                let (in_use, _) = budget
+                    .utilization(WorkloadType::LibraryScan)
+                    .await
+                    .expect("budget utilization");
+                if queue.stats().await.leased == 2 && in_use == 1 {
+                    break;
+                }
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both workers lease a job while one holds the budget");
+
+        // Outlive the 1 s TTL while the first dispatch (2.5 s) still holds the
+        // only LibraryScan slot and the second worker waits in acquire.
+        time::sleep(Duration::from_millis(1_300)).await;
+
+        assert_eq!(
+            budget
+                .utilization(WorkloadType::LibraryScan)
+                .await
+                .expect("budget utilization"),
+            (1, 1),
+            "one worker holds the only slot and the other is still waiting"
+        );
+        {
+            let state = queue.state.lock().await;
+            assert_eq!(state.leased.len(), 2, "both jobs are still leased");
+            let now = chrono::Utc::now();
+            for lease in state.leased.values() {
+                assert!(
+                    lease.renewals > 0 && lease.expires_at > now,
+                    "lease {} must stay renewed while its worker waits for \
+                     budget (renewals {}, expires_at {})",
+                    lease.lease_id.0,
+                    lease.renewals,
+                    lease.expires_at
+                );
+            }
+        }
 
         runtime.shutdown().await.expect("runtime shutdown succeeds");
     }
