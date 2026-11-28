@@ -1,5 +1,6 @@
 use super::MetadataMessage;
 
+use crate::domains::metadata::image_service::UnifiedImageService;
 use crate::infra::cache::handle_from_encoded_bytes;
 use crate::infra::image_log::log_fetch_failure_once;
 use crate::infra::service_registry::get_image_service;
@@ -22,7 +23,8 @@ use futures::{
 
 use iced::Subscription;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 /// Creates a subscription for loading images from the server
@@ -87,6 +89,7 @@ pub(crate) fn image_loading(
 }
 
 fn cache_theater_plate_analysis_from_encoded_bytes(
+    image_service: &UnifiedImageService,
     request: &ImageRequest,
     bytes: &[u8],
     epoch: u64,
@@ -97,10 +100,6 @@ fn cache_theater_plate_analysis_from_encoded_bytes(
     ) {
         return;
     }
-
-    let Some(image_service) = get_image_service() else {
-        return;
-    };
 
     if image_service.get_theater_plate_analysis(request).is_some() {
         return;
@@ -145,6 +144,44 @@ fn cache_theater_plate_analysis_from_encoded_bytes(
             );
         }
     }
+}
+
+/// Bounds the decodes that run at once. Up to 128 fetches can be in flight,
+/// and each decode holds a full RGBA buffer on its own blocking thread.
+static DECODE_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| {
+    Semaphore::new(std::thread::available_parallelism().map_or(4, |n| n.get()))
+});
+
+/// Decode fetched bytes into a display handle and cache their Theater Plate
+/// analysis on the blocking pool, so the CPU work does not stall the API, SSE
+/// and playback tasks that share the async runtime.
+async fn decode_off_runtime(
+    request: ImageRequest,
+    bytes: Vec<u8>,
+    epoch: u64,
+) -> Result<(iced::widget::image::Handle, u64), String> {
+    // Resolve the service here: the registry is per thread in unit tests.
+    let image_service = get_image_service();
+    let permit = DECODE_SLOTS
+        .acquire()
+        .await
+        .map_err(|e| format!("Image decode gate closed: {e}"))?;
+
+    tokio::task::spawn_blocking(move || {
+        // Keep the slot until the decode ends, even if the fetch is cancelled.
+        let _permit = permit;
+        if let Some(image_service) = image_service {
+            cache_theater_plate_analysis_from_encoded_bytes(
+                &image_service,
+                &request,
+                &bytes,
+                epoch,
+            );
+        }
+        handle_from_encoded_bytes(&request, bytes)
+    })
+    .await
+    .map_err(|e| format!("Image decode task failed: {e}"))
 }
 
 fn image_loader_stream_concurrent(
@@ -364,13 +401,10 @@ fn image_loader_stream_concurrent(
                                             .read_bytes(&request_for_fetch)
                                             .await
                                     {
-                                        cache_theater_plate_analysis_from_encoded_bytes(&request_for_fetch, &bytes, authority_epoch);
-                                        let (handle, estimated_bytes) =
-                                            handle_from_encoded_bytes(
-                                                &request_for_fetch,
-                                                bytes,
-                                            );
-                                        return MetadataMessage::UnifiedImageLoaded(request_for_fetch, handle, estimated_bytes, authority_epoch);
+                                        return match decode_off_runtime(request_for_fetch.clone(), bytes, authority_epoch).await {
+                                            Ok((handle, estimated_bytes)) => MetadataMessage::UnifiedImageLoaded(request_for_fetch, handle, estimated_bytes, authority_epoch),
+                                            Err(e) => MetadataMessage::UnifiedImageLoadFailed(request_for_fetch, e),
+                                        };
                                     }
 
                                     let blob_path = replace_param(
@@ -478,12 +512,6 @@ fn image_loader_stream_concurrent(
                                         );
                                     }
 
-                                    cache_theater_plate_analysis_from_encoded_bytes(
-                                        &request_for_fetch,
-                                        &bytes,
-                                        authority_epoch,
-                                    );
-
                                     if let Some(cache) = disk_cache.as_ref() {
                                         cache
                                             .write_bytes(
@@ -493,17 +521,28 @@ fn image_loader_stream_concurrent(
                                             .await;
                                     }
 
-                                    let (handle, estimated_bytes) =
-                                        crate::infra::cache::handle_from_encoded_bytes(
-                                            &request_for_fetch,
-                                            bytes,
-                                        );
-                                    MetadataMessage::UnifiedImageLoaded(
-                                        request_for_fetch,
-                                        handle,
-                                        estimated_bytes,
+                                    match decode_off_runtime(
+                                        request_for_fetch.clone(),
+                                        bytes,
                                         authority_epoch,
                                     )
+                                    .await
+                                    {
+                                        Ok((handle, estimated_bytes)) => {
+                                            MetadataMessage::UnifiedImageLoaded(
+                                                request_for_fetch,
+                                                handle,
+                                                estimated_bytes,
+                                                authority_epoch,
+                                            )
+                                        }
+                                        Err(e) => {
+                                            MetadataMessage::UnifiedImageLoadFailed(
+                                                request_for_fetch,
+                                                e,
+                                            )
+                                        }
+                                    }
                                 };
 
                                 tokio::select! {
@@ -637,5 +676,41 @@ mod tests {
         assert!(stream.next().now_or_never().is_none());
         drop(sender);
         assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn off_runtime_decode_keeps_the_rgba_handle_and_plate_analysis() {
+        use crate::infra::service_registry::init_registry;
+        use ferrex_model::image::PosterSize;
+        use image::ImageEncoder;
+        use image::codecs::png::PngEncoder;
+
+        let (service, _wake) = UnifiedImageService::new(8);
+        let service = Arc::new(service);
+        init_registry(Arc::clone(&service));
+
+        let (width, height) = (32u32, 18u32);
+        let rgba: Vec<u8> = (0..width * height)
+            .flat_map(|i| [(i % 256) as u8, 96, 160, 255])
+            .collect();
+        let mut encoded = Vec::new();
+        PngEncoder::new(&mut encoded)
+            .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+            .expect("encode png");
+
+        let request =
+            ImageRequest::new(Uuid::nil(), ImageSize::Poster(PosterSize::W185));
+        let (_handle, estimated_bytes) = decode_off_runtime(
+            request.clone(),
+            encoded,
+            service.authority_epoch(),
+        )
+        .await
+        .expect("decode on the blocking pool");
+
+        assert_eq!(estimated_bytes, u64::from(width * height * 4));
+        // The blocking thread has no test registry of its own, so this fails
+        // if the service is looked up there instead of passed in.
+        assert!(service.get_theater_plate_analysis(&request).is_some());
     }
 }
