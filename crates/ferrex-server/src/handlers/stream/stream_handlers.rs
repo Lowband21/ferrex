@@ -193,6 +193,20 @@ async fn load_playback_source(
         .ok_or_else(PlaybackHttpError::media_not_found)
 }
 
+/// Whether the availability probe's stat counts the file as present.
+///
+/// `PermissionDenied` means a directory above the file is not searchable by
+/// the server user, so the file may well be on disk: it is not missing. The
+/// stream's `open()` then answers 403 `file-inaccessible`, as it already does
+/// for an unreadable file. The probe must not answer that itself, because it
+/// also gates the ticket, and clients read a 403 there as an access refusal.
+fn probe_treats_as_present(probe: &std::io::Result<bool>) -> bool {
+    match probe {
+        Ok(present) => *present,
+        Err(err) => err.kind() == ErrorKind::PermissionDenied,
+    }
+}
+
 async fn ensure_playback_source_available(
     state: &AppState,
     source: &PlaybackMediaSource,
@@ -204,7 +218,13 @@ async fn ensure_playback_source_available(
 
     // tokio::fs runs the stat on the blocking pool: a hung network mount
     // (the offline case this reports) must not stall a runtime worker.
-    if !tokio::fs::try_exists(&source.path).await.unwrap_or(false) {
+    let probe = tokio::fs::try_exists(&source.path).await;
+    if let Err(err) = &probe
+        && err.kind() == ErrorKind::PermissionDenied
+    {
+        warn!(media_id = %source.id, path = ?source.path, "playback file is not accessible to the server");
+    }
+    if !probe_treats_as_present(&probe) {
         warn!(media_id = %source.id, path = ?source.path, "playback file not found on disk");
         if let Some(media_root) = state.config().media.root.as_ref()
             && !tokio::fs::try_exists(media_root).await.unwrap_or(false)
@@ -625,6 +645,28 @@ mod tests {
             stream_corpus_error(MediaError::Internal("pool".into())).status,
             StatusCode::INTERNAL_SERVER_ERROR
         );
+    }
+
+    #[test]
+    fn permission_denied_probe_is_left_to_the_stream_open() {
+        use std::io::Error;
+
+        assert!(probe_treats_as_present(&Ok(true)));
+        assert!(probe_treats_as_present(&Err(Error::from(
+            ErrorKind::PermissionDenied
+        ))));
+        assert!(!probe_treats_as_present(&Ok(false)));
+        assert!(!probe_treats_as_present(&Err(Error::from(
+            ErrorKind::NotFound
+        ))));
+        assert!(!probe_treats_as_present(&Err(Error::other("io"))));
+
+        // The stream's open() is what reports the fault to the client.
+        let denied = PlaybackHttpError::from_open_error(&Error::from(
+            ErrorKind::PermissionDenied,
+        ));
+        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+        assert_eq!(denied.media_error, Some("file-inaccessible"));
     }
 
     #[test]
