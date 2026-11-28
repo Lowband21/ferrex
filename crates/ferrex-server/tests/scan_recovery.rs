@@ -330,3 +330,54 @@ async fn limited_library_scan_admin_can_recover_without_global_monitoring_or_cal
     );
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn transcript_operator_routes_require_scan_permission(
+    pool: PgPool,
+) -> Result<()> {
+    let (server, state, _dir) = server(&pool).await?;
+    let (owner, owner_token) =
+        common::create_test_account(&server, &state, "transcript_owner")
+            .await?;
+    let (_viewer, viewer_token) =
+        common::create_test_account(&server, &state, "transcript_viewer")
+            .await?;
+    grant_admin(&state, owner).await?;
+    let lib = library(&pool).await?;
+    let owner_auth = format!("Bearer {owner_token}");
+    let viewer_auth = format!("Bearer {viewer_token}");
+    let media_id = Uuid::now_v7();
+    let refresh = format!("/api/v1/media/movie/{media_id}/refresh-transcripts");
+    for action in ["purge", "rebuild"] {
+        server
+            .post(&format!(
+                "{}/media/movie/{media_id}/transcripts:{action}",
+                base(lib)
+            ))
+            .add_header("authorization", viewer_auth.as_str())
+            .json(&json!({"reason":"t"}))
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+    server
+        .post(&refresh)
+        .add_header("authorization", viewer_auth.as_str())
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let purge = server
+        .post(&format!(
+            "{}/media/movie/{media_id}/transcripts:purge",
+            base(lib)
+        ))
+        .add_header("authorization", owner_auth.as_str())
+        .json(&json!({"reason":"t"}))
+        .await;
+    purge.assert_status_ok();
+    assert_eq!(purge.json::<Value>()["data"]["purged_sources"], 0);
+    server
+        .post(&refresh)
+        .add_header("authorization", owner_auth.as_str())
+        .await
+        .assert_status_ok();
+    Ok(())
+}

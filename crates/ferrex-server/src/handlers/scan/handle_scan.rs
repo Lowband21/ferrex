@@ -398,8 +398,18 @@ pub async fn scan_progress_sse_handler(
 
 pub async fn refresh_transcript_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(permissions): Extension<
+        ferrex_core::domain::users::rbac::UserPermissions,
+    >,
     Path((media_type, media_id)): Path<(String, Uuid)>,
 ) -> Result<impl IntoResponse, ScanHttpError> {
+    if !permissions.has_permission("libraries:scan") {
+        return Err(ScanHttpError::new(
+            StatusCode::FORBIDDEN,
+            "scan_permission_required",
+        ));
+    }
     let (typed_media_id, variant) =
         parse_transcript_refresh_media_id(&media_type, media_id)?;
     let normalized_media_type = transcript_media_type_label(variant);
@@ -427,6 +437,13 @@ pub async fn refresh_transcript_handler(
         .get_by_media_id(&typed_media_id)
         .await
         .map_err(internal_scan_error)?
+        // Media in a library the caller cannot see is reported exactly like
+        // missing media, so the response does not reveal that it exists.
+        .filter(|file| {
+            corpus.permits_library(file.library_id)
+                && (!demo_mode::is_demo_mode(&state)
+                    || demo_mode::is_demo_library(&file.library_id))
+        })
         .ok_or_else(|| ScanHttpError {
             status: StatusCode::NOT_FOUND,
             message: "Playable media file not found for transcript refresh"
@@ -478,9 +495,20 @@ pub async fn refresh_transcript_handler(
 
 pub async fn purge_transcript_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(permissions): Extension<
+        ferrex_core::domain::users::rbac::UserPermissions,
+    >,
     Path((library_id, media_type, media_id)): Path<(Uuid, String, Uuid)>,
     Json(request): Json<TranscriptPurgeRequest>,
 ) -> Result<impl IntoResponse, ScanHttpError> {
+    super::recovery::require_scan_library(
+        &state,
+        &corpus,
+        &permissions,
+        LibraryId(library_id),
+    )
+    .await?;
     let (typed_media_id, variant) =
         parse_transcript_refresh_media_id(&media_type, media_id)?;
     let normalized_media_type = transcript_media_type_label(variant);
@@ -514,9 +542,20 @@ pub async fn purge_transcript_handler(
 
 pub async fn rebuild_transcript_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(permissions): Extension<
+        ferrex_core::domain::users::rbac::UserPermissions,
+    >,
     Path((library_id, media_type, media_id)): Path<(Uuid, String, Uuid)>,
     Json(request): Json<TranscriptPurgeRequest>,
 ) -> Result<impl IntoResponse, ScanHttpError> {
+    super::recovery::require_scan_library(
+        &state,
+        &corpus,
+        &permissions,
+        LibraryId(library_id),
+    )
+    .await?;
     let (typed_media_id, variant) =
         parse_transcript_refresh_media_id(&media_type, media_id)?;
     let normalized_media_type = transcript_media_type_label(variant);
