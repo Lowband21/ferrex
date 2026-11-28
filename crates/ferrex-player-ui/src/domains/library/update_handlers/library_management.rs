@@ -483,7 +483,7 @@ pub fn handle_submit_library_form(state: &mut State) -> Task<LibraryMessage> {
                 .push("At least one path is required".to_string());
         }
 
-        match form_data.scan_interval_minutes.parse::<u32>() {
+        match form_data.scan_interval_minutes.trim().parse::<u32>() {
             Ok(0) => state
                 .domains
                 .library
@@ -530,6 +530,7 @@ pub fn handle_submit_library_form(state: &mut State) -> Task<LibraryMessage> {
             paths: form_paths(&form_data.paths),
             scan_interval_minutes: form_data
                 .scan_interval_minutes
+                .trim()
                 .parse()
                 .unwrap_or(DEFAULT_SCAN_INTERVAL_MINUTES),
             last_scan: None,
@@ -719,5 +720,35 @@ mod tests {
             .expect("the edit form is open");
         assert_eq!(form.paths, "/media/movies, /media/films");
         assert_eq!(form_paths(&form.paths), roots);
+    }
+
+    fn submit_scan_interval(interval: &str) -> Vec<String> {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.domains.library.state.library_form_data =
+            Some(crate::domains::library::types::LibraryFormData {
+                id: LibraryId::new(),
+                name: "Movies".to_string(),
+                library_type: "Movies".to_string(),
+                paths: "/media/movies".to_string(),
+                scan_interval_minutes: interval.to_string(),
+                enabled: true,
+                auto_scan: true,
+                watch_for_changes: true,
+                editing: false,
+                start_scan: false,
+            });
+
+        drop(handle_submit_library_form(&mut state));
+
+        state.domains.library.state.library_form_errors.clone()
+    }
+
+    #[tokio::test]
+    async fn submit_accepts_a_scan_interval_padded_with_spaces() {
+        assert!(submit_scan_interval(" 30 ").is_empty());
+        assert_eq!(
+            submit_scan_interval("3x"),
+            vec!["Scan interval must be a valid number".to_string()]
+        );
     }
 }
