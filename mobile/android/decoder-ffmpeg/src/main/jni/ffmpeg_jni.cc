@@ -103,6 +103,14 @@ int decodePacket(AVCodecContext *context, AVPacket *packet,
                  GrowOutputBufferCallback growBuffer);
 
 /**
+ * Makes the resampler in context->opaque accept the frame's channel layout and
+ * sample format, keeping the output format it was created with. A frame at a
+ * different sample rate is rejected. Returns the resampler's output channel
+ * count, or a negative AVERROR value.
+ */
+int updateResampler(AVCodecContext *context, AVFrame *frame);
+
+/**
  * Transforms ffmpeg AVERROR into a negative AUDIO_DECODER_ERROR constant value.
  */
 int transformError(int errorNumber);
@@ -339,11 +347,8 @@ int decodePacket(AVCodecContext *context, AVPacket *packet,
 
     // Resample output.
     AVSampleFormat sampleFormat = context->sample_fmt;
-    int channelCount = context->ch_layout.nb_channels;
     int sampleRate = context->sample_rate;
     int sampleCount = frame->nb_samples;
-    int dataSize = av_samples_get_buffer_size(NULL, channelCount, sampleCount,
-                                              sampleFormat, 1);
     SwrContext *resampleContext = static_cast<SwrContext *>(context->opaque);
     if (!resampleContext) {
       result =
@@ -370,10 +375,18 @@ int decodePacket(AVCodecContext *context, AVPacket *packet,
       }
       context->opaque = resampleContext;
     }
+    // Decoders such as AC-3 follow a mid-stream change from 5.1 to 2.0, but
+    // the audio sink keeps the format of the first decoded frame.
+    int outChannelCount = updateResampler(context, frame);
+    if (outChannelCount < 0) {
+      av_frame_free(&frame);
+      return AUDIO_DECODER_ERROR_INVALID_DATA;
+    }
+    resampleContext = static_cast<SwrContext *>(context->opaque);
 
     int outSampleSize = av_get_bytes_per_sample(context->request_sample_fmt);
     int outSamples = swr_get_out_samples(resampleContext, sampleCount);
-    int bufferOutSize = outSampleSize * channelCount * outSamples;
+    int bufferOutSize = outSampleSize * outChannelCount * outSamples;
     if (outSize + bufferOutSize > outputSize) {
       LOGD(
           "Output buffer size (%d) too small for output data (%d), "
@@ -387,7 +400,7 @@ int decodePacket(AVCodecContext *context, AVPacket *packet,
         return AUDIO_DECODER_ERROR_OTHER;
       }
     }
-    result = swr_convert(resampleContext, &outputBuffer, bufferOutSize,
+    result = swr_convert(resampleContext, &outputBuffer, outSamples,
                          (const uint8_t **)frame->data, frame->nb_samples);
     av_frame_free(&frame);
     if (result < 0) {
@@ -400,10 +413,76 @@ int decodePacket(AVCodecContext *context, AVPacket *packet,
            available);
       return AUDIO_DECODER_ERROR_INVALID_DATA;
     }
-    outputBuffer += bufferOutSize;
-    outSize += bufferOutSize;
+    int convertedSize = outSampleSize * outChannelCount * result;
+    outputBuffer += convertedSize;
+    outSize += convertedSize;
   }
   return outSize;
+}
+
+int updateResampler(AVCodecContext *context, AVFrame *frame) {
+  SwrContext *resampleContext = static_cast<SwrContext *>(context->opaque);
+  AVChannelLayout inLayout = {};
+  AVChannelLayout outLayout = {};
+  AVSampleFormat inFormat = AV_SAMPLE_FMT_NONE;
+  int64_t outSampleRate = 0;
+  int result =
+      av_opt_get_chlayout(resampleContext, "in_chlayout", 0, &inLayout);
+  if (result >= 0) {
+    result =
+        av_opt_get_chlayout(resampleContext, "out_chlayout", 0, &outLayout);
+  }
+  if (result >= 0) {
+    result = av_opt_get_sample_fmt(resampleContext, "in_sample_fmt", 0,
+                                   &inFormat);
+  }
+  if (result >= 0) {
+    result = av_opt_get_int(resampleContext, "out_sample_rate", 0,
+                            &outSampleRate);
+  }
+  if (result < 0) {
+    logError("av_opt_get", result);
+  } else if (frame->sample_rate != outSampleRate) {
+    // decodePacket requires every input sample to be output at once, which
+    // rate conversion does not do, so such frames are skipped.
+    LOGE("Sample rate changed from %d to %d Hz.", (int)outSampleRate,
+         frame->sample_rate);
+    result = AVERROR_INVALIDDATA;
+  } else if (av_channel_layout_compare(&inLayout, &frame->ch_layout) != 0 ||
+             inFormat != frame->format) {
+    LOGD("Decoded audio changed to %d channels, format %d.",
+         frame->ch_layout.nb_channels, frame->format);
+    // Build the replacement first, so a failure keeps the current resampler.
+    SwrContext *newResampleContext = NULL;
+    result = swr_alloc_set_opts2(
+        &newResampleContext,            // ps
+        &outLayout,                     // out_ch_layout
+        context->request_sample_fmt,    // out_sample_fmt
+        (int)outSampleRate,             // out_sample_rate
+        &frame->ch_layout,              // in_ch_layout
+        (AVSampleFormat)frame->format,  // in_sample_fmt
+        frame->sample_rate,             // in_sample_rate
+        0,                              // log_offset
+        NULL                            // log_ctx
+    );
+    if (result < 0) {
+      logError("swr_alloc_set_opts2", result);
+    } else if ((result = swr_init(newResampleContext)) < 0) {
+      logError("swr_init", result);
+    }
+    if (result < 0) {
+      swr_free(&newResampleContext);
+    } else {
+      swr_free(&resampleContext);
+      context->opaque = newResampleContext;
+    }
+  }
+  if (result >= 0) {
+    result = outLayout.nb_channels;
+  }
+  av_channel_layout_uninit(&inLayout);
+  av_channel_layout_uninit(&outLayout);
+  return result;
 }
 
 int transformError(int errorNumber) {

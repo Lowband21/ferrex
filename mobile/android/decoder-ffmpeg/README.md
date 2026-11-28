@@ -3,9 +3,13 @@
 This is the audio-only AndroidX Media3 FFmpeg extension from upstream **1.5.1**,
 matching the application's Media3 version. The four Java files come from that
 tag; only a standalone lint opt-in annotation was added to the internal decoder.
-The JNI source has one local lifetime fix: TrueHD reset captures the requested
-PCM format before releasing its old codec context. Gradle refuses a
-Media3 version mismatch; update those sources deliberately when upgrading Media3.
+The JNI source has two local fixes. TrueHD reset captures the requested PCM
+format before releasing its old codec context. When a decoder such as AC-3
+changes channel layout or sample format mid-stream (5.1 to 2.0 at the credits),
+the resampler is rebuilt for the new input and keeps the PCM output format
+already given to the audio sink; a frame at a different sample rate is skipped.
+Gradle refuses a Media3 version mismatch; update those sources deliberately when
+upgrading Media3.
 No experimental FFmpeg video renderer is bundled.
 
 `native-config.json` pins FFmpeg **6.1.6**, its official source checksum, Android
@@ -71,7 +75,9 @@ not independently change that owner's shared lifecycle/controller/journal.
 retry, unrelated failures, stale callbacks and authority loss during Stop.
 `AudioDecoderInstrumentation` exercises the packaged JNI decoder on generated
 centre-only 5.1 DTS, AC-3, E-AC-3 and TrueHD packets at 48 kHz and checks output
-PCM/channel count and decoder availability. Regenerate the tiny synthetic
+PCM/channel count and decoder availability. It also decodes an AC-3 stream that
+drops from 5.1 to 2.0 mid-stream and requires every frame to stay 6-channel PCM
+with both sections audible. Regenerate the tiny synthetic
 fixtures with `scripts/generate-smoke-fixtures.py` (requires host FFmpeg/ffprobe).
 The packet-length files reproduce the extractor boundary, including DTS encoder
 priming silence. These fixtures contain no library media.

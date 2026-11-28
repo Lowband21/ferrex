@@ -16,7 +16,10 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 
-/** Runs the real packaged JNI decoder on generated 48 kHz, centre-only 5.1 packets. */
+/**
+ * Runs the real packaged JNI decoder on generated 48 kHz, centre-only 5.1 packets, and on AC-3
+ * that drops from 5.1 to 2.0 mid-stream.
+ */
 @androidx.media3.common.util.UnstableApi
 public final class AudioDecoderInstrumentation extends Instrumentation {
   private boolean truehdResetOnly;
@@ -46,7 +49,8 @@ public final class AudioDecoderInstrumentation extends Instrumentation {
         decode(item[0], item[1]);
         decoded.append(item[0]).append(" ");
       }
-      result.putString("stream", "PASS: " + decoded + "6ch 48000Hz; centre-channel PCM preserved; " + FfmpegLibrary.getVersion());
+      decodeLayoutSwitch();
+      result.putString("stream", "PASS: " + decoded + "6ch 48000Hz; centre-channel PCM preserved; ac3 5.1-to-2.0 switch kept 6ch PCM; " + FfmpegLibrary.getVersion());
       finish(Activity.RESULT_OK, result);
     } catch (Throwable error) {
       result.putString("stream", "FAIL: " + error);
@@ -55,14 +59,7 @@ public final class AudioDecoderInstrumentation extends Instrumentation {
   }
 
   private void decode(String suffix, String mime) throws Exception {
-    byte[] packet;
-    try (InputStream input = getContext().getAssets().open("centre-5.1." + suffix)) {
-      ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-      byte[] chunk = new byte[4096];
-      int count;
-      while ((count = input.read(chunk)) != -1) bytes.write(chunk, 0, count);
-      packet = bytes.toByteArray();
-    }
+    byte[] packet = readAsset("centre-5.1." + suffix);
     FfmpegAudioDecoder decoder = new FfmpegAudioDecoder(
         new Format.Builder().setSampleMimeType(mime).setChannelCount(6).setSampleRate(48000).build(),
         2, 2, packet.length, false);
@@ -121,6 +118,67 @@ public final class AudioDecoderInstrumentation extends Instrumentation {
     }
     require(frames > 0 && centreEnergy / frames > 10000, "Centre dialogue channel lost: " + mime);
     return decoded.toByteArray();
+  }
+
+  /**
+   * Four centre-only 5.1 frames followed by four left-only 2.0 frames. The decoder must keep
+   * producing the 6-channel PCM format it first reported, with each frame filling all 6 channels.
+   */
+  private void decodeLayoutSwitch() throws Exception {
+    String name = "switch-5.1-2.0.ac3";
+    byte[] packet = readAsset(name);
+    FfmpegAudioDecoder decoder = new FfmpegAudioDecoder(
+        new Format.Builder().setSampleMimeType("audio/ac3").setChannelCount(6).setSampleRate(48000).build(),
+        2, 2, packet.length, false);
+    long centreEnergy = 0;
+    long leftEnergy = 0;
+    int frames = 0;
+    int offset = 0;
+    try (BufferedReader sizes = new BufferedReader(new InputStreamReader(
+        getContext().getAssets().open(name + ".packets")))) {
+      String size;
+      while ((size = sizes.readLine()) != null) {
+        int length = Integer.parseInt(size);
+        long deadline = SystemClock.elapsedRealtime() + 5000;
+        DecoderInputBuffer input;
+        while ((input = decoder.dequeueInputBuffer()) == null && SystemClock.elapsedRealtime() < deadline) Thread.sleep(5);
+        require(input != null, "Input timeout: AC-3 layout switch");
+        input.ensureSpaceForWrite(length);
+        input.data.put(packet, offset, length);
+        offset += length;
+        input.flip();
+        decoder.queueInputBuffer(input);
+        SimpleDecoderOutputBuffer output;
+        while ((output = decoder.dequeueOutputBuffer()) == null && SystemClock.elapsedRealtime() < deadline) Thread.sleep(5);
+        require(output != null && output.data != null, "Output timeout: AC-3 layout switch");
+        try {
+          require(decoder.getChannelCount() == 6 && decoder.getSampleRate() == 48000, "AC-3 layout switch changed the PCM format");
+          ByteBuffer pcm = output.data.order(ByteOrder.nativeOrder());
+          require(pcm.remaining() == 1536 * 6 * 2, "AC-3 layout switch produced " + pcm.remaining() + " bytes for a 1536-sample frame");
+          while (pcm.remaining() >= 12) {
+            for (int channel = 0; channel < 6; channel++) {
+              int sample = pcm.getShort();
+              if (channel == 0) leftEnergy += (long) sample * sample;
+              if (channel == 2) centreEnergy += (long) sample * sample;
+            }
+            frames++;
+          }
+        } finally { output.release(); }
+      }
+    } finally {
+      decoder.release();
+    }
+    require(frames > 0 && centreEnergy / frames > 10000 && leftEnergy / frames > 10000, "AC-3 layout switch lost the 5.1 centre or the 2.0 left channel");
+  }
+
+  private byte[] readAsset(String name) throws Exception {
+    try (InputStream input = getContext().getAssets().open(name)) {
+      ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+      byte[] chunk = new byte[4096];
+      int count;
+      while ((count = input.read(chunk)) != -1) bytes.write(chunk, 0, count);
+      return bytes.toByteArray();
+    }
   }
   private static void require(boolean condition, String message) {
     if (!condition) throw new AssertionError(message);
