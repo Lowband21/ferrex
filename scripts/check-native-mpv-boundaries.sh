@@ -93,7 +93,8 @@ fi
 # and the app's Vulkan GPU-host implementation. The two receiver probe modules
 # classify typed native replies; they do not own libmpv or rendering. The
 # host-availability test device also lives inside the compositor bridge, keeping
-# the rest of video policy independent of the wrapper crate.
+# the rest of video policy independent of the wrapper crate. The app's GPU-host
+# startup test (included only into quit.rs's test module) drives the same seam.
 mpv_wrapper_matches="$(
   rg -n --glob '*.rs' '\bferrex_player_mpv\b' \
     crates/ferrex-player-playback \
@@ -104,6 +105,7 @@ mpv_wrapper_matches="$(
     | rg -v '^crates/ferrex-player-playback/src/companion_receiver/(control_probe|pause_probe)\.rs:' \
     | rg -v '^crates/ferrex-player-playback/src/vulkan_compositor\.rs:' \
     | rg -v '^crates/ferrex-player-app/src/app/gpu_host\.rs:' \
+    | rg -v '^crates/ferrex-player-app/src/app/quit/native_startup_tests\.rs:' \
     || true
 )"
 if [[ -n "$mpv_wrapper_matches" ]]; then
