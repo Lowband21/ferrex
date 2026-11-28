@@ -68,6 +68,15 @@ pub(crate) struct IntelligenceRunEventsQuery {
 
 const LAST_EVENT_ID_HEADER: &str = "last-event-id";
 const RUN_EVENTS_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Extra polls (about 1s) a run-events stream makes when the run reports a
+/// terminal status before its terminal event is visible: the runtime commits
+/// the status first and appends the event afterwards.
+const TERMINAL_EVENT_GRACE_POLLS: u8 = 4;
+const TERMINAL_EVENT_KINDS: [IntelligenceRunEventKind; 3] = [
+    IntelligenceRunEventKind::Completed,
+    IntelligenceRunEventKind::Failed,
+    IntelligenceRunEventKind::Cancelled,
+];
 
 type IntelligenceSseStream = Pin<
     Box<
@@ -781,6 +790,8 @@ fn build_run_events_stream(
         let run_id = request.run_id;
         let limit = request.limit;
         let mut last_seen = request.after_sequence;
+        let mut terminal_event_seen = false;
+        let mut grace_polls = 0u8;
         loop {
             let events = runtime
                 .run_events(
@@ -801,6 +812,8 @@ fn build_run_events_stream(
                                 .map(|sequence| sequence.max(event.sequence))
                                 .unwrap_or(event.sequence),
                         );
+                        terminal_event_seen |=
+                            TERMINAL_EVENT_KINDS.contains(&event.event_kind);
                         if let Some(sse) = run_event_to_sse(&event) {
                             yield Ok::<Event, Infallible>(sse);
                         }
@@ -819,7 +832,30 @@ fn build_run_events_stream(
             }
 
             match runtime.run_status(run_id, user_id).await {
-                Ok(status) if status.terminal => break,
+                Ok(status) if status.terminal => {
+                    if terminal_event_seen
+                        || grace_polls >= TERMINAL_EVENT_GRACE_POLLS
+                    {
+                        break;
+                    }
+                    // A terminal event already in the log is either behind
+                    // the cursor (a resume) or arrives on the next poll, so
+                    // poll once more right away and then stop.
+                    let committed =
+                        status.current_phase.as_deref().is_some_and(|phase| {
+                            TERMINAL_EVENT_KINDS
+                                .iter()
+                                .any(|kind| kind.as_db_str() == phase)
+                        });
+                    if committed {
+                        grace_polls = TERMINAL_EVENT_GRACE_POLLS;
+                        continue;
+                    }
+                    // The status is committed but the terminal event append
+                    // may still be in flight.
+                    grace_polls += 1;
+                    tokio::time::sleep(RUN_EVENTS_POLL_INTERVAL).await;
+                }
                 Ok(_) => tokio::time::sleep(RUN_EVENTS_POLL_INTERVAL).await,
                 Err(error) => {
                     yield Ok::<Event, Infallible>(error_sse_event(
