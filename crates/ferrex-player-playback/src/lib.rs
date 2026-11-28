@@ -89,7 +89,7 @@ pub use diagnostics::{
 /// Playback message type.
 pub use messages::PlayerMessage;
 /// Playback state and track-notification DTOs.
-pub use state::{PlayerDomainState, TrackNotification};
+pub use state::{PlayerDomainState, SeekAmounts, TrackNotification};
 
 /// Cross-domain event view needed by the playback data domain.
 pub trait PlaybackExternalEvent {

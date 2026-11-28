@@ -9,7 +9,6 @@ use super::track_selection::{
 };
 use super::view::playback_menu_picker;
 use crate::{
-    constants::seeking::*,
     contract::{ChapterId, EditionId, TrackId},
     messages::PlayerMessage,
     state::PlayerDomainState,
@@ -337,7 +336,9 @@ impl PlayerDomainState {
                 icon_button(
                     Icon::Rewind,
                     self.seek_controls_enabled().then_some(
-                        PlayerMessage::SeekRelative(SEEK_BACKWARD_COURSE)
+                        PlayerMessage::SeekRelative(
+                            -self.seek_amounts.backward_coarse
+                        )
                     ),
                     scale
                 ),
@@ -369,7 +370,9 @@ impl PlayerDomainState {
                 icon_button(
                     Icon::FastForward,
                     self.seek_controls_enabled().then_some(
-                        PlayerMessage::SeekRelative(SEEK_FORWARD_COURSE)
+                        PlayerMessage::SeekRelative(
+                            self.seek_amounts.forward_coarse
+                        )
                     ),
                     scale
                 ),

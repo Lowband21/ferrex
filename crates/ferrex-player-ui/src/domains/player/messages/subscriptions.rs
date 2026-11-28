@@ -44,6 +44,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
             || crate::domains::ui::channels::player_recovery_visible(state)
             || (state.domains.ui.state.collection_save.visible
             || crate::domains::ui::collections::authoring::browse_save_visible(state)),
+        seek_amounts: state.runtime_config.seek_amounts(),
     };
 
     let mut subscriptions =

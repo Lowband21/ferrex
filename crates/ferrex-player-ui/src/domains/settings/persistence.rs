@@ -81,6 +81,8 @@ pub fn restore(state: &mut State) {
     s.preferences.user_scale =
         ferrex_core::player_prelude::UserScale::Custom(scale);
     state.runtime_config = prefs.runtime;
+    state.domains.player.state.seek_amounts =
+        state.runtime_config.seek_amounts();
     state.domains.ui.state.scaling_context.set_user_scale(scale);
     state.domains.ui.state.scale_text_input = format!("{scale:.2}");
     crate::infra::theme::set_accent(s.theme.effective_accent());

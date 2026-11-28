@@ -34,6 +34,43 @@ pub const SEEK_BAR_VISUAL_HEIGHT: f32 = 4.0;
 /// Click tolerance multiplier around the visible seek bar height.
 pub const SEEK_BAR_CLICK_TOLERANCE_MULTIPLIER: f32 = 7.0;
 
+/// Relative seek distances for the desktop shortcuts and skip buttons, in
+/// seconds. Backward distances are positive, as the settings store them.
+#[derive(Debug, Clone, Copy)]
+pub struct SeekAmounts {
+    pub forward_coarse: f64,
+    pub backward_coarse: f64,
+    pub forward_fine: f64,
+    pub backward_fine: f64,
+}
+
+impl Default for SeekAmounts {
+    fn default() -> Self {
+        use crate::constants::seeking::*;
+        Self {
+            forward_coarse: SEEK_FORWARD_COURSE,
+            backward_coarse: SEEK_BACKWARD_COURSE.abs(),
+            forward_fine: SEEK_FORWARD_FINE,
+            backward_fine: SEEK_BACKWARD_FINE.abs(),
+        }
+    }
+}
+
+/// The amounts are part of the keyboard subscription's identity, so a changed
+/// setting replaces the running listener.
+impl std::hash::Hash for SeekAmounts {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for amount in [
+            self.forward_coarse,
+            self.backward_coarse,
+            self.forward_fine,
+            self.backward_fine,
+        ] {
+            amount.to_bits().hash(state);
+        }
+    }
+}
+
 /// Mutable playback state owned by the playback domain.
 pub struct PlayerDomainState {
     pub(crate) companion_worker_joins:
@@ -131,6 +168,9 @@ pub struct PlayerDomainState {
     pub is_muted: bool,
     pub playback_speed: f64,
     pub content_fit: ContentFit,
+    /// Configured skip distances for the transport buttons; the app shell
+    /// keeps this in step with its settings.
+    pub seek_amounts: SeekAmounts,
 
     // Playlist control (NEW - for Phase 2 direct commands)
     pub is_shuffle_enabled: bool,
@@ -346,6 +386,7 @@ impl Default for PlayerDomainState {
             is_muted: false,
             playback_speed: 1.0,
             content_fit: ContentFit::Contain,
+            seek_amounts: SeekAmounts::default(),
             is_shuffle_enabled: false,
             is_repeat_enabled: false,
             show_settings: false,

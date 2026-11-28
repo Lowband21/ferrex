@@ -588,6 +588,11 @@ fn update_runtime_config(
             | RuntimeConfigMessage::AnimationDuration(_)
             | RuntimeConfigMessage::TextureFadeInitial(_)
             | RuntimeConfigMessage::TextureFade(_)
+            // Player seeking - keyboard subscription and transport buttons
+            | RuntimeConfigMessage::SeekForwardCoarse(_)
+            | RuntimeConfigMessage::SeekBackwardCoarse(_)
+            | RuntimeConfigMessage::SeekForwardFine(_)
+            | RuntimeConfigMessage::SeekBackwardFine(_)
     );
 
     match msg {
@@ -720,7 +725,7 @@ fn update_runtime_config(
             }
         }
 
-        // Player Seeking (not yet wired to consumers)
+        // Player Seeking (IN USE)
         RuntimeConfigMessage::SeekForwardCoarse(v) => {
             config.seek_forward_coarse = Some(v)
         }
@@ -734,6 +739,8 @@ fn update_runtime_config(
             config.seek_backward_fine = Some(v)
         }
     }
+    // The transport buttons render from the player's copy of the amounts.
+    state.domains.player.state.seek_amounts = config.seek_amounts();
 
     // Only mark dirty if this setting is actually being consumed
     if is_in_use {

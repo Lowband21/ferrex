@@ -1,7 +1,7 @@
 use crate::{
-    constants::seeking::*,
     contract::{BackendKind, PlaybackEventSignal, PlaybackTarget},
     messages::PlayerMessage,
+    state::SeekAmounts,
 };
 use futures::{StreamExt, stream::BoxStream};
 use iced::Subscription;
@@ -25,6 +25,8 @@ pub struct PlaybackSubscriptionState {
     pub is_playing: bool,
     pub tenfoot_mode: bool,
     pub keyboard_owned_by_overlay: bool,
+    /// Configured distances for the arrow-key seek shortcuts.
+    pub seek_amounts: SeekAmounts,
 }
 
 /// Creates all core playback subscriptions (keyboard + overlay timers).
@@ -179,9 +181,9 @@ fn keyboard_shortcuts(
         return Subscription::none();
     };
     event::listen_with(|event, status, id| Some((event, status, id)))
-        .with(window)
-        .filter_map(|(window, (event, status, id))| {
-            player_key_event(window, id, event, status)
+        .with((window, state.seek_amounts))
+        .filter_map(|((window, amounts), (event, status, id))| {
+            player_key_event(window, id, event, status, amounts)
         })
 }
 
@@ -190,6 +192,7 @@ fn player_key_event(
     event_window: iced::window::Id,
     event: iced::Event,
     status: iced::event::Status,
+    amounts: SeekAmounts,
 ) -> Option<PlayerMessage> {
     if input_window != event_window || status == iced::event::Status::Captured {
         return None;
@@ -206,27 +209,28 @@ fn player_key_event(
     if repeat && key == Key::Named(Named::Escape) {
         return None;
     }
-    handle_player_key_press(key, modifiers)
+    handle_player_key_press(key, modifiers, amounts)
 }
 
 fn handle_player_key_press(
     key: Key,
     modifiers: Modifiers,
+    amounts: SeekAmounts,
 ) -> Option<PlayerMessage> {
     match key {
         Key::Named(Named::Space) => Some(PlayerMessage::PlayPause),
         Key::Named(Named::ArrowLeft) => {
             if modifiers.shift() {
-                Some(PlayerMessage::SeekRelative(SEEK_BACKWARD_FINE))
+                Some(PlayerMessage::SeekRelative(-amounts.backward_fine))
             } else {
-                Some(PlayerMessage::SeekRelative(SEEK_BACKWARD_COURSE))
+                Some(PlayerMessage::SeekRelative(-amounts.backward_coarse))
             }
         }
         Key::Named(Named::ArrowRight) => {
             if modifiers.shift() {
-                Some(PlayerMessage::SeekRelative(SEEK_FORWARD_FINE))
+                Some(PlayerMessage::SeekRelative(amounts.forward_fine))
             } else {
-                Some(PlayerMessage::SeekRelative(SEEK_FORWARD_COURSE))
+                Some(PlayerMessage::SeekRelative(amounts.forward_coarse))
             }
         }
         Key::Named(Named::ArrowUp) => Some(PlayerMessage::AdjustVolume(0.05)),
@@ -283,7 +287,8 @@ mod tests {
                 owner,
                 owner,
                 event(false),
-                iced::event::Status::Ignored
+                iced::event::Status::Ignored,
+                SeekAmounts::default()
             ),
             Some(PlayerMessage::NavigateBack)
         ));
@@ -292,7 +297,8 @@ mod tests {
                 owner,
                 other,
                 event(false),
-                iced::event::Status::Ignored
+                iced::event::Status::Ignored,
+                SeekAmounts::default()
             )
             .is_none()
         );
@@ -301,7 +307,8 @@ mod tests {
                 owner,
                 owner,
                 event(false),
-                iced::event::Status::Captured
+                iced::event::Status::Captured,
+                SeekAmounts::default()
             )
             .is_none()
         );
@@ -310,10 +317,74 @@ mod tests {
                 owner,
                 owner,
                 event(true),
-                iced::event::Status::Ignored
+                iced::event::Status::Ignored,
+                SeekAmounts::default()
             )
             .is_none()
         );
+    }
+
+    fn seek_for(
+        key: Named,
+        modifiers: Modifiers,
+        amounts: SeekAmounts,
+    ) -> Option<f64> {
+        match handle_player_key_press(Key::Named(key), modifiers, amounts) {
+            Some(PlayerMessage::SeekRelative(seconds)) => Some(seconds),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn player_key_press_uses_configured_seek_amounts() {
+        let amounts = SeekAmounts {
+            forward_coarse: 10.0,
+            backward_coarse: 20.0,
+            forward_fine: 3.0,
+            backward_fine: 4.0,
+        };
+        let none = Modifiers::default();
+        let shift = Modifiers::SHIFT;
+        assert_eq!(seek_for(Named::ArrowRight, none, amounts), Some(10.0));
+        assert_eq!(seek_for(Named::ArrowRight, shift, amounts), Some(3.0));
+        assert_eq!(seek_for(Named::ArrowLeft, none, amounts), Some(-20.0));
+        assert_eq!(seek_for(Named::ArrowLeft, shift, amounts), Some(-4.0));
+    }
+
+    #[test]
+    fn player_key_default_seek_amounts_match_constants() {
+        use crate::constants::seeking::*;
+        let amounts = SeekAmounts::default();
+        let none = Modifiers::default();
+        let shift = Modifiers::SHIFT;
+        assert_eq!(
+            seek_for(Named::ArrowRight, none, amounts),
+            Some(SEEK_FORWARD_COURSE)
+        );
+        assert_eq!(
+            seek_for(Named::ArrowRight, shift, amounts),
+            Some(SEEK_FORWARD_FINE)
+        );
+        assert_eq!(
+            seek_for(Named::ArrowLeft, none, amounts),
+            Some(SEEK_BACKWARD_COURSE)
+        );
+        assert_eq!(
+            seek_for(Named::ArrowLeft, shift, amounts),
+            Some(SEEK_BACKWARD_FINE)
+        );
+    }
+
+    #[test]
+    fn player_key_listener_identity_follows_seek_amounts() {
+        use std::hash::{BuildHasher, RandomState};
+        let hasher = RandomState::new();
+        let default = SeekAmounts::default();
+        let changed = SeekAmounts {
+            forward_coarse: 10.0,
+            ..default
+        };
+        assert_ne!(hasher.hash_one(default), hasher.hash_one(changed));
     }
 
     #[test]

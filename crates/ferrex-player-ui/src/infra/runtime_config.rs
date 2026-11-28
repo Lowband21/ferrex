@@ -11,6 +11,7 @@ use crate::infra::{
     units::ByteSize,
 };
 use ferrex_player_metadata::constants::memory_usage;
+use ferrex_player_playback::SeekAmounts;
 
 /// Easing function type for animations
 #[derive(
@@ -395,6 +396,15 @@ impl RuntimeConfig {
         // Return positive value, constant stores negative
         self.seek_backward_fine
             .unwrap_or(player::seeking::SEEK_BACKWARD_FINE.abs())
+    }
+
+    pub fn seek_amounts(&self) -> SeekAmounts {
+        SeekAmounts {
+            forward_coarse: self.seek_forward_coarse(),
+            backward_coarse: self.seek_backward_coarse(),
+            forward_fine: self.seek_forward_fine(),
+            backward_fine: self.seek_backward_fine(),
+        }
     }
 }
 
