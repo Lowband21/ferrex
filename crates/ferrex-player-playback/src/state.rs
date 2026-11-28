@@ -146,8 +146,9 @@ pub struct PlayerDomainState {
     pub last_queue_episode: Option<SeriesQueueReturnOrigin>,
     pub show_diagnostics: bool,
 
-    // Click tracking for double-click
-    pub last_click_time: Option<Instant>,
+    // Click tracking for double-click, with the pause state before the
+    // first click so a double-click can restore it
+    pub last_click_time: Option<(Instant, Option<bool>)>,
 
     // Track selection (NEW)
     pub available_audio_tracks: Vec<AudioTrack>,

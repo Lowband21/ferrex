@@ -1958,19 +1958,23 @@ where
 
         PlayerMessage::VideoClicked => {
             let now = std::time::Instant::now();
-            if let Some(last_click) = state.last_click_time {
-                if now.duration_since(last_click).as_millis() < 300 {
-                    // Double click detected
-                    state.last_click_time = None;
-                    update_player::<P>(context, PlayerMessage::ToggleFullscreen)
-                } else {
-                    // Single click
-                    state.last_click_time = Some(now);
-                    update_player::<P>(context, PlayerMessage::PlayPause)
+            if let Some((last_click, was_paused)) = state.last_click_time
+                && now.duration_since(last_click).as_millis() < 300
+            {
+                // Double click: undo the first click's pause toggle by
+                // restoring the recorded state, since a second toggle could
+                // read a pause state the backend has not applied yet.
+                state.last_click_time = None;
+                if let Some(was_paused) = was_paused
+                    && let Some(video) = state.video_opt.as_mut()
+                {
+                    video.set_paused(was_paused);
                 }
+                update_player::<P>(context, PlayerMessage::ToggleFullscreen)
             } else {
-                // First click
-                state.last_click_time = Some(now);
+                // Single click
+                let was_paused = state.video_opt.as_ref().map(|v| v.paused());
+                state.last_click_time = Some((now, was_paused));
                 update_player::<P>(context, PlayerMessage::PlayPause)
             }
         }
