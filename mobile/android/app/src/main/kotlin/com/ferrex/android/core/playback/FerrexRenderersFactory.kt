@@ -80,16 +80,20 @@ internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactor
         eventListener: AudioRendererEventListener,
         out: ArrayList<Renderer>,
     ) {
+        // PCM goes through Media3's existing AudioTrack sink and Android's
+        // route mixer. Preserve all channels, including dialogue in the centre;
+        // do not truncate 5.1 to its first two channels or force TVs to stereo.
+        // The shared sink keeps one listener, owned by the last renderer constructed.
+        // Build FFmpeg first so the platform renderer owns it: only its listener
+        // forwards audio capability changes (HDMI, ARC, Bluetooth) to track selection.
+        val software = FfmpegAudioRenderer(eventHandler, eventListener, audioSink)
         val first = out.size
         super.buildAudioRenderers(
             context, EXTENSION_RENDERER_MODE_OFF, mediaCodecSelector, enableDecoderFallback,
             audioSink, eventHandler, eventListener, out,
         )
         for (index in first until out.size) out[index] = softwareGated(out[index]) { softwareMime }
-        // PCM goes through Media3's existing AudioTrack sink and Android's
-        // route mixer. Preserve all channels, including dialogue in the centre;
-        // do not truncate 5.1 to its first two channels or force TVs to stereo.
-        out += FfmpegAudioRenderer(eventHandler, eventListener, audioSink)
+        out += software
     }
 }
 
