@@ -120,6 +120,11 @@ fn require_lan(ip: IpAddr) -> AppResult<()> {
 }
 
 fn is_lan_ip(ip: IpAddr) -> bool {
+    // A dual-stack listener reports IPv4 peers as ::ffff:a.b.c.d.
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        other => other,
+    };
     match ip {
         IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || is_cgnat(v4),
         IpAddr::V6(v6) => {
@@ -163,4 +168,25 @@ fn map_claim_error(error: SetupClaimError) -> AppError {
 #[doc(hidden)]
 pub async fn reset_claim_rate_limiter_for_tests() {
     // No-op: rate limiting is now enforced by global middleware
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipv4_mapped_peers_are_judged_as_ipv4() {
+        for (addr, lan) in [
+            ("::ffff:192.168.1.20", true),
+            ("::ffff:127.0.0.1", true),
+            ("::ffff:100.64.0.1", true),
+            ("::ffff:8.8.8.8", false),
+            ("2001:4860::8888", false),
+            ("::1", true),
+            ("fd00::1", true),
+        ] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert_eq!(is_lan_ip(ip), lan, "{addr}");
+        }
+    }
 }
