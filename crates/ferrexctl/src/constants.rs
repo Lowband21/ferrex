@@ -12,7 +12,6 @@ pub const MANAGED_KEYS: &[&str] = &[
     "TMDB_API_KEY",
     "MEDIA_ROOT",
     "CACHE_DIR",
-    "IMAGE_CACHE_DIR",
     "TRANSCODE_CACHE_DIR",
     "THUMBNAIL_CACHE_DIR",
     "SQLX_OFFLINE",
@@ -20,7 +19,6 @@ pub const MANAGED_KEYS: &[&str] = &[
     "DATABASE_HOST_CONTAINER",
     "DATABASE_PORT",
     "DATABASE_NAME",
-    "DEMO_DATABASE_NAME",
     "DATABASE_ADMIN_USER",
     "DATABASE_ADMIN_PASSWORD",
     "DATABASE_APP_USER",
@@ -49,8 +47,6 @@ pub const MANAGED_KEYS: &[&str] = &[
     "SCANNER_CONFIG_JSON",
     "FFMPEG_PATH",
     "FFPROBE_PATH",
-    "TMDB_LANG",
-    "TMDB_REGION",
     "FERREX_DEMO_ROOT",
     "FERREX_DEMO_LANGUAGE",
     "FERREX_DEMO_REGION",
@@ -68,6 +64,9 @@ pub const MANAGED_KEYS: &[&str] = &[
 
 /// Keys present in `.env.example` but intentionally left for the user or other tooling.
 pub const IGNORED_KEYS: &[&str] = &[
+    "DEMO_DATABASE_NAME",
+    "TMDB_LANG",
+    "TMDB_REGION",
     "TLS_CERT_PATH",
     "TLS_KEY_PATH",
     "FERREX_DISCOVERY_ENABLED",

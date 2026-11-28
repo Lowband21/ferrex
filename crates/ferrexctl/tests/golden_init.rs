@@ -298,6 +298,58 @@ CUSTOM_VAR=1
 }
 
 #[tokio::test]
+async fn init_keeps_user_values_for_keys_it_does_not_generate() {
+    let _guard = ENV_LOCK.lock().await;
+    clear_host_overrides();
+
+    let dir = tempdir().expect("tempdir");
+    let env_path = dir.path().join(".env");
+    let user_lines = [
+        "TMDB_LANG=de-DE",
+        "TMDB_REGION=DE",
+        "DEMO_DATABASE_NAME=my_demo",
+        "IMAGE_CACHE_DIR=/srv/ferrex/images",
+    ];
+    let existing = format!(
+        "CACHE_DIR={}\n{}\n",
+        dir.path().join("cache").display(),
+        user_lines.join("\n")
+    );
+    fs::write(&env_path, &existing).expect("write env");
+
+    let opts = InitOptions::new_non_interactive(env_path, false);
+    let kv = generate_init_kv(&opts).await.expect("generate init");
+
+    // The merge discards a managed key's old line, so a managed key that init
+    // never emits is reset to the template default or dropped on every run.
+    let emitted: HashSet<&str> = kv.iter().map(|(k, _)| k.as_str()).collect();
+    for key in MANAGED_KEYS {
+        assert!(emitted.contains(key), "init never emits managed key {key}");
+    }
+
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let example_path =
+        std::path::Path::new(&manifest_dir).join("../../.env.example");
+    let template = fs::read_to_string(example_path).expect("read .env.example");
+    let managed_keys: HashSet<String> =
+        MANAGED_KEYS.iter().map(|s: &&str| s.to_string()).collect();
+
+    for merged in [
+        merge_env_with_template(&existing, &kv, &managed_keys, &template),
+        merge_env_contents(&existing, &kv, &managed_keys),
+    ] {
+        for user_line in user_lines {
+            let (key, _) = user_line.split_once('=').unwrap();
+            let lines: Vec<&str> = merged
+                .lines()
+                .filter(|l| l.split_once('=').is_some_and(|(k, _)| k == key))
+                .collect();
+            assert_eq!(lines, [user_line], "{key} not preserved:\n{merged}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn rotate_db_only_changes_database_secrets() {
     let _guard = ENV_LOCK.lock().await;
     clear_host_overrides();
