@@ -203,6 +203,14 @@ impl FilenameParser {
                 .replace(&cleaned_title, "")
                 .to_string();
 
+        // Remove a trailing release group ("Movie.2019-GRP", "x264-GRP").
+        // Only a dash after a digit or a closing bracket counts, so a
+        // hyphenated title such as "Spider-Man" keeps its last word.
+        cleaned_title = Regex::new(r"([0-9\)\]])-\w+$")
+            .unwrap()
+            .replace(&cleaned_title, "${1}")
+            .to_string();
+
         // Handle multi-language titles (e.g., "Il Gladiatore II - Gladiator II")
         // If there's a dash with potential duplicate title, take the part after the dash
         if let Some(dash_pos) = cleaned_title.find(" - ") {
@@ -290,12 +298,6 @@ impl FilenameParser {
         cleaned = Regex::new(r"\b(19|20)\d{2}\b")
             .unwrap()
             .replace_all(&cleaned, "")
-            .to_string();
-
-        // Remove release group patterns (dash followed by group name at end)
-        cleaned = Regex::new(r"\s*-\s*\w+$")
-            .unwrap()
-            .replace(&cleaned, "")
             .to_string();
 
         // Clean up extra whitespace and punctuation
@@ -544,6 +546,10 @@ mod tests {
             ),
             ("Lights Out (2016).mkv", "Lights Out"),
             ("Movie_Title_2014_1080p_BluRay.mkv", "Movie Title"),
+            ("Spider-Man.2002.1080p.BluRay.x264-GRP.mkv", "Spider-Man"),
+            ("X-Men.2000.1080p.BluRay.mkv", "X-Men"),
+            ("Ant-Man.2015.mkv", "Ant-Man"),
+            ("Movie.2019-GRP.mkv", "Movie"),
         ];
         for (filename, expected) in cases {
             match parser.parse_as_movie(filename, Path::new("")) {
