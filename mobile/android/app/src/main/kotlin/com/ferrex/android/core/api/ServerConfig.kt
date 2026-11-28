@@ -21,6 +21,10 @@ class ServerConfig {
     }
 
     companion object {
-        fun normalize(url: String): String = url.trim().trimEnd('/')
+        /** Trimmed, without a trailing slash, and with `http://` added when no scheme was typed (as `localhost:3000`). */
+        fun normalize(url: String): String {
+            val trimmed = url.trim().trimEnd('/')
+            return if (trimmed.isEmpty() || trimmed.contains("://")) trimmed else "http://$trimmed"
+        }
     }
 }

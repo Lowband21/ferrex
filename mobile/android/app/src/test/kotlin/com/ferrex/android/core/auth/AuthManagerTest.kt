@@ -220,6 +220,19 @@ class AuthManagerTest {
     }
 
     @Test
+    fun serverTypedWithoutASchemeIsStoredAsHttp() = runTest {
+        val fixture = Fixture()
+
+        // "localhost:3000" as most people type it: without a scheme no request URL could be built.
+        assertEquals(ConnectResult.Success("http://new.local:3000"), fixture.manager.chooseServer(" new.local:3000/ "))
+        assertEquals("http://new.local:3000", fixture.storage.serverUrl)
+        assertTrue(fixture.manager.chooseServer("new.local:3000") is ConnectResult.Error)
+        assertTrue(fixture.manager.chooseServer("http://new.local:3000/") is ConnectResult.Error)
+        assertEquals("", ServerConfig.normalize("  /  "))
+        assertEquals("HTTPS://new.local", ServerConfig.normalize("HTTPS://new.local/"))
+    }
+
+    @Test
     fun loginGenerationSurvivesRestartAndRotatesOnSameAccountRelogin() = runTest {
         val f = Fixture(commandScope = backgroundScope)
         f.storage.serverUrl = "http://ferrex.local"
