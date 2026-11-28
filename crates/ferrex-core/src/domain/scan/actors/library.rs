@@ -486,6 +486,7 @@ where
             .map(|event| ScanFilesystemEvent {
                 correlation_id: event.correlation_id,
                 path: event.path,
+                old_path: event.old_path,
                 kind: Self::planning_event_kind(event.kind),
             })
             .collect();

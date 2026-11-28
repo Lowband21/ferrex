@@ -5,7 +5,7 @@
 //! stable `EnqueueRequest`/`FolderScanJob` plans. Runtime actors remain
 //! responsible for mailbox state, outstanding-job admission, and throttling.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -48,6 +48,7 @@ pub enum ScanFilesystemEventKind {
 pub struct ScanFilesystemEvent {
     pub correlation_id: Option<Uuid>,
     pub path: PathBuf,
+    pub old_path: Option<PathBuf>,
     pub kind: ScanFilesystemEventKind,
 }
 
@@ -230,15 +231,21 @@ pub async fn plan_fs_event_burst(
     let root_path = input.root.path;
     let root_path_norm = input.root.path_norm;
     let total_changes = changes.len();
+    let renamed_within_root = rename_sources_within_root(&changes);
+    let classify_root = root_path.clone();
     // Watched roots may be NFS/SMB mounts where a stat can stall, so classify
     // the whole burst in one trip to the blocking pool.
-    let classified: Vec<(ScanFilesystemEvent, bool)> =
+    let classified: Vec<(ScanFilesystemEvent, EventPathState)> =
         tokio::task::spawn_blocking(move || {
             changes
                 .into_iter()
                 .map(|event| {
-                    let is_dir = event.path.is_dir();
-                    (event, is_dir)
+                    let state = EventPathState::of(
+                        &classify_root,
+                        &event,
+                        &renamed_within_root,
+                    );
+                    (event, state)
                 })
                 .collect()
         })
@@ -248,19 +255,29 @@ pub async fn plan_fs_event_burst(
                 "fs event classification failed: {err}"
             ))
         })?;
-    let filtered: Vec<(ScanFilesystemEvent, bool)> = classified
+    let filtered: Vec<(ScanFilesystemEvent, EventPathState)> = classified
         .into_iter()
-        .filter(|(event, is_dir)| {
-            *is_dir || input.file_filters.is_media_file_path(&event.path)
+        .filter(|(event, state)| {
+            *state != EventPathState::Other
+                || input.file_filters.is_media_file_path(&event.path)
         })
         .collect();
     plan.dropped_events += total_changes.saturating_sub(filtered.len());
 
     let mut targets = BTreeSet::new();
-    for (event, is_dir) in &filtered {
-        if let Some(target) =
-            scan_target_under_root(&root_path, &event.path, *is_dir)
-        {
+    for (event, state) in &filtered {
+        let target = match state {
+            EventPathState::MovedOutRootChild => {
+                moved_out_root_child_target(&root_path_norm, &event.path)
+            }
+            EventPathState::Directory => {
+                scan_target_under_root(&root_path, &event.path, true)
+            }
+            EventPathState::Other => {
+                scan_target_under_root(&root_path, &event.path, false)
+            }
+        };
+        if let Some(target) = target {
             targets.insert(target);
         }
     }
@@ -269,11 +286,22 @@ pub async fn plan_fs_event_burst(
         if plan.requests.len() >= input.limits.max_jobs {
             break;
         }
-        let context = build_root_scan_context(
+        // A batch is retried as a unit, so one target that is not a valid
+        // scan unit (a vanished "Season 1" directly under a series root)
+        // must not hold back the others.
+        let context = match build_root_scan_context(
             input.library,
             &root_path_norm,
-            folder_path_norm,
-        )?;
+            folder_path_norm.clone(),
+        ) {
+            Ok(context) => context,
+            Err(err) => {
+                plan.errors.push(format!(
+                    "skipping watcher target {folder_path_norm}: {err}"
+                ));
+                continue;
+            }
+        };
         plan.requests.push(folder_scan_enqueue_request(
             context,
             JobPriority::P0,
@@ -468,6 +496,69 @@ async fn enumerate_first_level_folders(
     enumeration
 }
 
+/// What one watcher event path is on disk when its burst is planned.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EventPathState {
+    Directory,
+    /// A root child that a move took out of the root: it is gone and is not
+    /// the source of a rename whose destination this burst reports inside
+    /// the root. Its folder scan reconciles the stored media as missing.
+    MovedOutRootChild,
+    Other,
+}
+
+impl EventPathState {
+    fn of(
+        root_path: &Path,
+        event: &ScanFilesystemEvent,
+        renamed_within_root: &HashSet<PathBuf>,
+    ) -> Self {
+        match std::fs::metadata(&event.path) {
+            Ok(metadata) if metadata.is_dir() => Self::Directory,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::NotFound
+                    && event.kind == ScanFilesystemEventKind::Moved
+                    && event.path.parent() == Some(root_path)
+                    && !renamed_within_root.contains(&event.path) =>
+            {
+                Self::MovedOutRootChild
+            }
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Source paths of renames whose destination this burst reports inside the
+/// root. inotify reports such a rename as `From` (path and old path are the
+/// source) followed by `Both` (path is the destination). The destination's
+/// folder scan moves the stored media, so the source must not also be
+/// reconciled as missing.
+fn rename_sources_within_root(
+    events: &[ScanFilesystemEvent],
+) -> HashSet<PathBuf> {
+    events
+        .iter()
+        .filter(|event| event.kind == ScanFilesystemEventKind::Moved)
+        .filter_map(|event| {
+            event
+                .old_path
+                .as_ref()
+                .filter(|old| **old != event.path)
+                .cloned()
+        })
+        .collect()
+}
+
+/// The path no longer exists, so build it on the normalized root rather
+/// than resolving it; stored folder paths use the normalized root too.
+fn moved_out_root_child_target(
+    root_path_norm: &str,
+    path: &Path,
+) -> Option<String> {
+    let name = path.file_name()?;
+    normalize_path(&Path::new(root_path_norm).join(name)).ok()
+}
+
 fn scan_target_under_root(
     root_path: &Path,
     path: &Path,
@@ -522,6 +613,7 @@ mod tests {
         ScanFilesystemEvent {
             correlation_id: None,
             path,
+            old_path: None,
             kind,
         }
     }
@@ -585,6 +677,7 @@ mod tests {
                 ScanFilesystemEvent {
                     correlation_id: Some(event_correlation),
                     path: media.clone(),
+                    old_path: None,
                     kind: ScanFilesystemEventKind::Created,
                 },
                 event(media.clone(), ScanFilesystemEventKind::Modified),
@@ -640,6 +733,125 @@ mod tests {
         let jobs = folder_jobs(&plan);
         assert_eq!(jobs[0].scan_reason, ScanReason::WatcherOverflow);
         assert_eq!(jobs[0].context.folder_path_norm(), normalize_path(&movie)?);
+
+        Ok(())
+    }
+
+    fn moved(path: PathBuf, old_path: PathBuf) -> ScanFilesystemEvent {
+        ScanFilesystemEvent {
+            correlation_id: None,
+            path,
+            old_path: Some(old_path),
+            kind: ScanFilesystemEventKind::Moved,
+        }
+    }
+
+    async fn plan_watcher_burst(
+        library: &LibraryReference,
+        root: PathBuf,
+        events: Vec<ScanFilesystemEvent>,
+    ) -> Result<ScanWorkPlan> {
+        plan_fs_event_burst(FsEventPlanningInput {
+            library,
+            root: ScanPlanningRoot::new(0, root),
+            events,
+            command_correlation_id: None,
+            state_correlation_id: None,
+            file_filters: &ScannerFileFilterPolicy::default(),
+            limits: ScanPlanningLimits::new(8, 8),
+            now: Utc::now(),
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn watcher_burst_rescans_root_child_moved_out_of_root() -> Result<()>
+    {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().to_path_buf();
+        let gone = root.join("Gone Movie");
+        let library = test_library(root.clone());
+
+        // A folder moved out of the root (or to the trash) reports only its
+        // old path. Deleted non-media paths stay ignored.
+        let plan = plan_watcher_burst(
+            &library,
+            root.clone(),
+            vec![
+                moved(gone.clone(), gone.clone()),
+                event(
+                    root.join("Kept Movie/poster.jpg"),
+                    ScanFilesystemEventKind::Deleted,
+                ),
+                event(root.join(".DS_Store"), ScanFilesystemEventKind::Deleted),
+            ],
+        )
+        .await?;
+
+        assert_eq!(plan.planned_jobs(), 1);
+        assert_eq!(plan.dropped_events, 2);
+        assert_eq!(plan.requests[0].priority, JobPriority::P0);
+        let jobs = folder_jobs(&plan);
+        assert_eq!(jobs[0].scan_reason, ScanReason::HotChange);
+        assert_eq!(jobs[0].context.folder_path_norm(), normalize_path(&gone)?);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watcher_burst_scans_only_destination_of_rename_within_root()
+    -> Result<()> {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().to_path_buf();
+        let old = root.join("Movie Typo");
+        let new = root.join("Movie (2001)");
+        std::fs::create_dir_all(&new).expect("renamed movie dir");
+        let library = test_library(root.clone());
+
+        // inotify reports the rename as From (old path) then Both (new path).
+        // The destination's scan moves the stored media; scanning the source
+        // as missing would tombstone it first.
+        let plan = plan_watcher_burst(
+            &library,
+            root.clone(),
+            vec![moved(old.clone(), old.clone()), moved(new.clone(), old)],
+        )
+        .await?;
+
+        assert_eq!(plan.planned_jobs(), 1);
+        let jobs = folder_jobs(&plan);
+        assert_eq!(jobs[0].context.folder_path_norm(), normalize_path(&new)?);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watcher_burst_skips_invalid_target_and_plans_the_rest()
+    -> Result<()> {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().to_path_buf();
+        let season = root.join("Season 1");
+        let show = root.join("Show A");
+        std::fs::create_dir_all(&show).expect("show dir");
+        let library = LibraryReference {
+            library_type: LibraryType::Series,
+            ..test_library(root.clone())
+        };
+
+        let plan = plan_watcher_burst(
+            &library,
+            root.clone(),
+            vec![
+                moved(season.clone(), season),
+                event(show.clone(), ScanFilesystemEventKind::Created),
+            ],
+        )
+        .await?;
+
+        assert!(plan.has_errors());
+        assert_eq!(plan.planned_jobs(), 1);
+        let jobs = folder_jobs(&plan);
+        assert_eq!(jobs[0].context.folder_path_norm(), normalize_path(&show)?);
 
         Ok(())
     }
