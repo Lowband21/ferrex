@@ -2946,6 +2946,20 @@ fn request_ordinary_recovery<P: PlaybackUpdatePort + 'static>(
     };
     let progress =
         ordinary_current_task::<P>(state, OrdinaryViewingTerminal::Heartbeat);
+    // Recovery restarts from the restart hint, and closing zeroes the last
+    // valid position. Keep the last observed position so the recovered
+    // session resumes where playback was, not at its original start.
+    let observed = state
+        .playback_snapshot()
+        .filter(|snapshot| {
+            snapshot.generation == state.playback_generation
+                && snapshot.last_position_sequence.is_some()
+        })
+        .map(|snapshot| snapshot.position.as_secs_f32())
+        .filter(|position| *position > 0.0);
+    if let Some(position) = observed {
+        state.pending_resume_position = Some(position);
+    }
     state.ordinary_recovery_pending = true;
     state.begin_playback_attempt();
     close_video(state);
@@ -6804,6 +6818,7 @@ mod tests {
         assert_eq!(state.playback_generation, generation);
         assert!(state.playback_snapshot().is_none());
         assert!(state.ordinary_recovery_pending);
+        assert_eq!(state.pending_resume_position, Some(10.0));
         assert!(
             record_update(&mut state, &mut ui, PlayerMessage::Reload)
                 .is_empty()
@@ -6831,5 +6846,41 @@ mod tests {
         );
         assert!(state.playback_snapshot().is_none());
         assert!(state.ordinary_recovery_pending);
+    }
+
+    #[test]
+    fn m1_ordinary_runtime_fallback_resumes_from_the_observed_position() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut snapshot = m1_snapshot(40_000, Some(100_000));
+        snapshot.state = PlaybackState::Failed;
+        let mut state = m1_ordinary_state(snapshot.clone());
+        state.pending_resume_position = Some(5.0);
+        let mut ui = TestUi::default();
+        RECORDS.lock().unwrap().clear();
+        drop(handle_synchronized_terminal::<RecordingPort>(
+            &mut state, &mut ui, &snapshot,
+        ));
+        assert!(matches!(
+            RECORDS.lock().unwrap().as_slice(),
+            [.., RecordedMessage::Recovery(_)]
+        ));
+        assert!(state.ordinary_recovery_pending);
+        assert_eq!(state.pending_resume_position, Some(40.0));
+    }
+
+    #[test]
+    fn m1_ordinary_runtime_fallback_keeps_the_hint_without_a_position() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut snapshot = m1_snapshot(0, Some(100_000));
+        snapshot.state = PlaybackState::Failed;
+        let mut state = m1_ordinary_state(snapshot.clone());
+        state.pending_resume_position = Some(5.0);
+        let mut ui = TestUi::default();
+        RECORDS.lock().unwrap().clear();
+        drop(handle_synchronized_terminal::<RecordingPort>(
+            &mut state, &mut ui, &snapshot,
+        ));
+        assert!(state.ordinary_recovery_pending);
+        assert_eq!(state.pending_resume_position, Some(5.0));
     }
 }
