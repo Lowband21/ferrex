@@ -28,6 +28,45 @@ fn owned_keys(
         .collect()
 }
 
+/// Render one `KEY=value` line that dotenv readers parse back to `value`.
+///
+/// Plain values are written bare. A value with whitespace, a quote, `\`, `$`
+/// or `#` is single-quoted, which dotenv readers take literally, unless it
+/// holds `'`, `\` or a newline: dotenv readers treat `\'` inside single quotes
+/// as an escaped quote, so those values are double-quoted with `\`, `"`, `$`
+/// and newlines backslash-escaped. A value already wrapped in matching quotes,
+/// such as the `POSTGRES_INITDB_ARGS` default, is written as is.
+fn render_env_line(key: &str, value: &str) -> String {
+    let bytes = value.as_bytes();
+    let pre_quoted = bytes.len() >= 2
+        && [b'"', b'\''].iter().any(|&quote| {
+            bytes[0] == quote
+                && bytes[bytes.len() - 1] == quote
+                && !bytes[1..bytes.len() - 1].contains(&quote)
+        });
+    let needs_quotes = !pre_quoted
+        && value.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '$' | '#')
+        });
+    if !needs_quotes {
+        return format!("{key}={value}");
+    }
+    if !value.contains(['\'', '\\', '\n']) {
+        return format!("{key}='{value}'");
+    }
+    let mut escaped = String::with_capacity(value.len() + 2);
+    for c in value.chars() {
+        match c {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '$' => escaped.push_str("\\$"),
+            '\n' => escaped.push_str("\\n"),
+            _ => escaped.push(c),
+        }
+    }
+    format!("{key}=\"{escaped}\"")
+}
+
 /// Merge managed key/value pairs into an existing `.env` content, preserving
 /// unknown/user-managed lines verbatim and appending managed entries in a
 /// stable order. Keys emitted in `managed` replace their existing lines even
@@ -62,7 +101,7 @@ pub fn merge_env_contents(
     }
 
     for (key, value) in managed {
-        merged.push(format!("{key}={value}"));
+        merged.push(render_env_line(key, value));
     }
 
     // Ensure file terminates with a newline for POSIX friendliness.
@@ -210,7 +249,7 @@ pub fn merge_env_with_template(
 
         if owned.contains(key) {
             if let Some(value) = managed_map.get(key) {
-                output.push(format!("{key}={value}"));
+                output.push(render_env_line(key, value));
                 used_managed.insert(key.to_string());
             } else {
                 // Managed key in template without a computed value; keep the
@@ -230,7 +269,7 @@ pub fn merge_env_with_template(
     let mut extra_managed: Vec<String> = Vec::new();
     for (key, value) in managed {
         if owned.contains(key) && !used_managed.contains(key) {
-            extra_managed.push(format!("{key}={value}"));
+            extra_managed.push(render_env_line(key, value));
         }
     }
 
@@ -392,5 +431,66 @@ SERVER_HOST=localhost
         assert_eq!(live(&second, "FERREX_POSTGRES_SHARED_BUFFERS=4GB"), 1);
         assert_eq!(live(&second, "FERREX_POSTGRES_PRESET=medium"), 1);
         assert_eq!(live(&second, "FERREX_POSTGRES_WORK_MEM=128MB"), 1);
+    }
+
+    #[test]
+    fn written_values_read_back_unchanged() {
+        let initdb = "--auth-host=scram-sha-256 --auth-local=scram-sha-256";
+        let tricky = [
+            ("MEDIA_ROOT", "/srv/My Media"),
+            ("RATE_LIMITS_JSON", r#"{"login": {"limit": 5}}"#),
+            ("SCANNER_CONFIG_JSON", r#"{"name":"it's"}"#),
+            ("TLS_CIPHER_SUITES", r"C:\Media\"),
+            ("FERREX_DEMO_PASSWORD", "pa$word"),
+            ("FERREX_DEMO_USERNAME", "it's $HOME #1"),
+        ];
+        // A plain key follows each tricky one, so a value that swallows the
+        // next line drops that key from the map read back.
+        let mut managed: Vec<(String, String)> = Vec::new();
+        for (i, (key, value)) in tricky.iter().enumerate() {
+            managed.push((key.to_string(), value.to_string()));
+            managed.push((format!("PLAIN_{i}"), format!("plain{i}")));
+        }
+        managed.push(("POSTGRES_INITDB_ARGS".into(), format!("\"{initdb}\"")));
+        managed.push(("DATABASE_HOST".into(), "newhost".into()));
+        let managed_keys: HashSet<String> =
+            managed.iter().map(|(key, _)| key.clone()).collect();
+        let mut expected: HashMap<String, String> =
+            managed.iter().cloned().collect();
+        expected.insert("POSTGRES_INITDB_ARGS".into(), initdb.into());
+
+        // Some tricky keys are in the template, the rest are appended.
+        let template = "\
+MEDIA_ROOT=/change/me
+PLAIN_0=
+TLS_CIPHER_SUITES=
+PLAIN_3=
+POSTGRES_INITDB_ARGS=
+";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        let merges: [&dyn Fn(&str) -> String; 2] = [
+            &|existing| merge_env_contents(existing, &managed, &managed_keys),
+            &|existing| {
+                merge_env_with_template(
+                    existing,
+                    &managed,
+                    &managed_keys,
+                    template,
+                )
+            },
+        ];
+        for merge in merges {
+            let merged = merge("");
+            assert!(merged.lines().any(|l| l == "DATABASE_HOST=newhost"));
+            assert!(
+                merged
+                    .lines()
+                    .any(|l| l == format!("POSTGRES_INITDB_ARGS=\"{initdb}\""))
+            );
+            write_env_atomically(&path, &merged).unwrap();
+            assert_eq!(read_env_map(&path).unwrap(), expected, "{merged}");
+            assert_eq!(merge(&merged), merged);
+        }
     }
 }
