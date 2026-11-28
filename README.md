@@ -59,6 +59,14 @@ cp .env.example .env
 ${EDITOR:-nano} .env
 ```
 
+Before the first start, also replace the `changeme_*` placeholders and choose an HTTPS mode. With the template values the server exits at startup:
+
+- `AUTH_PASSWORD_PEPPER` and `AUTH_TOKEN_KEY`: random values of at least 32 characters, e.g. `openssl rand -hex 32`.
+- `DATABASE_ADMIN_PASSWORD`, `DATABASE_APP_PASSWORD` and `FERREX_SETUP_TOKEN`: your own values. Postgres keeps the passwords from its first start, and Compose puts them into `postgresql://` URLs, so use URL-safe values such as hex. Compose builds the container's database URLs itself; update the `DATABASE_URL*` lines only for host-side tools.
+- HTTPS: `ENFORCE_HTTPS` defaults to true outside dev mode, and the server will not start without TLS or a trusted proxy. Uncomment `ENFORCE_HTTPS=false` for plain HTTP on a LAN, set `TRUST_PROXY_HEADERS=true` behind a TLS reverse proxy, or point `TLS_CERT_PATH`/`TLS_KEY_PATH` at certificates mounted into the container.
+
+From a source checkout, `just config` (`ferrexctl init`) can write `.env` with fresh secrets instead. It defaults to dev mode, so turn that off for a real deployment.
+
 2) Start the stack (Postgres, Redis, Ferrex server):
 
 ```bash
