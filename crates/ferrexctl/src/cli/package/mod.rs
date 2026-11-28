@@ -1364,12 +1364,17 @@ fn copy_dir_contents(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn create_zip_archive(stage_dir: &Path, zip_path: &Path) -> Result<()> {
+    // zip stores input paths as given, so run it from inside the staging
+    // directory to put the package files at the archive root. The output
+    // path must be absolute first because the default `--out` is ".".
+    let zip_path = std::path::absolute(zip_path).with_context(|| {
+        format!("failed to resolve zip path {}", zip_path.display())
+    })?;
     let status = Command::new("zip")
-        .args([
-            "-r",
-            zip_path.to_str().unwrap_or(""),
-            stage_dir.to_str().unwrap_or(""),
-        ])
+        .current_dir(stage_dir)
+        .arg("-r")
+        .arg(zip_path)
+        .arg(".")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
