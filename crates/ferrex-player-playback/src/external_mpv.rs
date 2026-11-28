@@ -228,7 +228,7 @@ impl ExternalMpvHandle {
                     Err(error) => {
                         let exited = matches!(process.try_wait(), Ok(Some(_)));
                         if exited || attempts >= 100 {
-                            let _ = process.kill();
+                            kill_and_reap(&mut process);
                             return Err(error.into());
                         }
                         std::thread::sleep(Duration::from_millis(50));
@@ -238,7 +238,7 @@ impl ExternalMpvHandle {
             };
             // Set non-blocking mode to prevent UI freezing
             if let Err(error) = stream.set_nonblocking(true) {
-                let _ = process.kill();
+                kill_and_reap(&mut process);
                 return Err(error.into());
             }
             Arc::new(Mutex::new(BufReader::new(stream)))
@@ -270,7 +270,7 @@ impl ExternalMpvHandle {
                                 .as_ref()
                                 .map(|p| p.to_string_lossy().to_string())
                                 .unwrap_or_else(|| "(no log file)".to_string());
-                            let _ = process.kill();
+                            kill_and_reap(&mut process);
                             return Err(format!(
                                 "Failed to connect to MPV named pipe after retries: {}. \
 IPC may be blocked or mpv failed to start. If antivirus is running, add an exception. \
@@ -567,8 +567,7 @@ See mpv log for details: {}",
 
     /// Kill the MPV process and reap it so it does not linger as a zombie
     pub fn kill(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
+        kill_and_reap(&mut self.process);
     }
 }
 
@@ -576,6 +575,13 @@ impl Drop for ExternalMpvHandle {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// Kill an MPV child and wait for it. A `Child` does not reap itself on drop,
+/// so a killed child that is never waited on stays a zombie until Ferrex exits.
+fn kill_and_reap(process: &mut Child) {
+    let _ = process.kill();
+    let _ = process.wait();
 }
 
 #[cfg(unix)]
