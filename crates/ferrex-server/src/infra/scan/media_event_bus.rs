@@ -47,6 +47,15 @@ impl MediaEventBus {
     }
 
     pub fn publish(&self, event: MediaEvent) -> MediaEventFrame {
+        // SSE readers drop any live frame whose sequence is at or below the
+        // last one they delivered, so frames must reach the channel in
+        // sequence order. Allocating the sequence and sending under one
+        // guard keeps concurrent publishers from interleaving. `send` never
+        // blocks, so holding a std mutex across it is fine.
+        let mut guard = self
+            .history
+            .lock()
+            .expect("media event history mutex poisoned");
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let frame = MediaEventFrame {
             sequence,
@@ -55,10 +64,6 @@ impl MediaEventBus {
         };
 
         if Self::is_replayable(&frame.event) {
-            let mut guard = self
-                .history
-                .lock()
-                .expect("media event history mutex poisoned");
             if guard.len() == self.history_capacity {
                 guard.pop_front();
             }
@@ -66,6 +71,7 @@ impl MediaEventBus {
         }
 
         let _ = self.tx.send(frame.clone());
+        drop(guard);
         frame
     }
 
@@ -124,7 +130,8 @@ mod tests {
         ScanEventMetadata, ScanProgressEvent, ScanStageLatencySummary,
         SeriesID,
     };
-    use std::time::Duration;
+    use std::{sync::Barrier, time::Duration};
+    use tokio::sync::broadcast::error::TryRecvError;
     use uuid::Uuid;
 
     fn metadata(library_id: LibraryId) -> ScanEventMetadata {
@@ -263,5 +270,51 @@ mod tests {
             history[0].event,
             MediaEvent::SeriesBundleFinalized { .. }
         ));
+    }
+
+    #[test]
+    fn concurrent_publishers_reach_subscribers_in_sequence_order() {
+        const THREADS: usize = 8;
+        const PER_THREAD: usize = 2_000;
+
+        let bus = MediaEventBus::new(8, 1 << 15);
+        let mut rx = bus.subscribe();
+        let library_id = LibraryId(Uuid::from_u128(1));
+        let start = Barrier::new(THREADS);
+
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    start.wait();
+                    for index in 0..PER_THREAD {
+                        let event = if index % 2 == 0 {
+                            MediaEvent::ScanCompleted {
+                                scan_id: Uuid::from_u128(99),
+                                metadata: metadata(library_id),
+                            }
+                        } else {
+                            MediaEvent::MovieBatchFinalized {
+                                library_id,
+                                batch_id: MovieBatchId(2),
+                            }
+                        };
+                        bus.publish(event);
+                    }
+                });
+            }
+        });
+
+        let mut expected = 0;
+        loop {
+            match rx.try_recv() {
+                Ok(frame) => {
+                    expected += 1;
+                    assert_eq!(frame.sequence, expected);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(err) => panic!("media event receiver failed: {err}"),
+            }
+        }
+        assert_eq!(expected, (THREADS * PER_THREAD) as u64);
     }
 }
