@@ -2,7 +2,6 @@
 .git
 .gitignore
 .dockerignore
-Cargo.lock
 **/target
 config/
 cache/

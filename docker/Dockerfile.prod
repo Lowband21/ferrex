@@ -48,7 +48,7 @@ RUN set -eux; \
     # Map Cargo profile name to the corresponding directory name
     PROFILE_DIR="${BUILD_PROFILE}"; \
     if [ "${BUILD_PROFILE}" = "dev" ]; then PROFILE_DIR="debug"; fi; \
-    cargo build --profile "${BUILD_PROFILE}" -p ferrex-server --bin ferrex-server; \
+    cargo build --locked --profile "${BUILD_PROFILE}" -p ferrex-server --bin ferrex-server; \
     BIN_PATH=""; \
     if [ -f "${CARGO_TARGET_DIR}/${PROFILE_DIR}/ferrex-server" ]; then BIN_PATH="${CARGO_TARGET_DIR}/${PROFILE_DIR}/ferrex-server"; \
     elif [ -f "${CARGO_TARGET_DIR}/${PROFILE_DIR}/ferrex_server" ]; then BIN_PATH="${CARGO_TARGET_DIR}/${PROFILE_DIR}/ferrex_server"; \
