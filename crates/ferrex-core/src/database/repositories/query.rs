@@ -961,8 +961,15 @@ impl QueryRepository for PostgresQueryRepository {
                 .map(|row| (row.series_id, row.season_id, row.episode_id)),
         );
 
-        let mut results = Vec::with_capacity(media_ids.len());
-        for id in media_ids {
+        let start = query.pagination.offset;
+        if start >= media_ids.len() {
+            return Ok(Vec::new());
+        }
+        let end = (start + query.pagination.limit).min(media_ids.len());
+
+        // Look up watch status only for the page being returned.
+        let mut results = Vec::with_capacity(end - start);
+        for &id in &media_ids[start..end] {
             let watch_status = match (id, query.user_context) {
                 (MediaID::Episode(episode_id), Some(user_id)) => {
                     self.get_episode_watch_status(user_id, &episode_id).await?
@@ -973,13 +980,7 @@ impl QueryRepository for PostgresQueryRepository {
             results.push(MediaWithStatus { id, watch_status });
         }
 
-        let start = query.pagination.offset;
-        if start >= results.len() {
-            return Ok(Vec::new());
-        }
-        let end = (start + query.pagination.limit).min(results.len());
-
-        Ok(results[start..end].to_vec())
+        Ok(results)
     }
 
     async fn query_multi_type_search(
