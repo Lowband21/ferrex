@@ -1,16 +1,12 @@
 # Ferrex Server Tests
 
-End-to-end HTTP tests require a running server and external resources. They are gated behind the `e2e` feature and do not run by default.
+## Ignored fixtures
 
-Run E2E tests explicitly:
+The `#[ignore]` tests here are opt-in fixtures, not an end-to-end suite; the `e2e` Cargo feature gates no tests. Each needs its own setup, described in its doc comment, so run one at a time by name rather than with a blanket `-- --ignored`:
 
-```bash
-cargo test -p ferrex-server --features e2e -- --ignored
-```
-
-Notes:
-- Tests target `http://localhost:3000` by default; ensure the server is running and matches expected routes.
-- Keep `--ignored` so unit tests don’t block while E2E runs.
+- `image_card_prewarm_routes`, `manifest_and_blob_statement_counts_do_not_scale_with_keys`: statement-count evidence that installs a process-wide subscriber; run it alone with `--test-threads 1`.
+- `lab_routes`, `lab_browser_fixture`: interactive browser fixture; needs `LAB_BROWSER_READY_FILE` and an explicitly isolated database, and runs until `<ready-file>.stop` exists.
+- `native_playback_qa`, `native_playback_qa_server`: normal-app QA server; needs `FERREX_NATIVE_PLAYBACK_QA_ROOT` set to an owned, 0700 root with generated media.
 
 ## Scanner regression suite
 

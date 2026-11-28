@@ -27,7 +27,7 @@ cargo test -p ferrex-core
 Run a single test file:
 
 ```bash
-cargo test -p ferrex-core --test orchestration
+cargo test -p ferrex-core --test scanner_runtime_testkit
 ```
 
 ## Scanner Runtime Regressions
