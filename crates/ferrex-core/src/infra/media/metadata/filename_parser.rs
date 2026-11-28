@@ -236,7 +236,7 @@ impl FilenameParser {
         }
 
         // Now clean the title
-        cleaned_title = self.clean_movie_title(&cleaned_title);
+        cleaned_title = self.clean_movie_title(&cleaned_title, year);
 
         Some(ParsedMediaInfo::Movie(ParsedMovieInfo {
             title: cleaned_title,
@@ -248,7 +248,7 @@ impl FilenameParser {
     }
 
     /// Clean movie title more aggressively for TMDB search
-    fn clean_movie_title(&self, title: &str) -> String {
+    fn clean_movie_title(&self, title: &str, year: Option<u16>) -> String {
         let mut cleaned = title.to_string();
 
         // Remove file extensions first (case-insensitive)
@@ -294,11 +294,18 @@ impl FilenameParser {
         // Replace dots and underscores with spaces
         cleaned = cleaned.replace(['.', '_'], " ");
 
-        // Remove standalone years (1900-2100)
-        cleaned = Regex::new(r"\b(19|20)\d{2}\b")
-            .unwrap()
-            .replace_all(&cleaned, "")
-            .to_string();
+        // Remove the detected year. Other year-like words belong to the
+        // title ("1917", "Blade Runner 2049"), and a title that is its own
+        // year ("1984 (1984)") keeps it.
+        if let Some(y) = year {
+            let stripped = Regex::new(&format!(r"\b{y}\b"))
+                .unwrap()
+                .replace_all(&cleaned, "")
+                .to_string();
+            if !stripped.trim().is_empty() {
+                cleaned = stripped;
+            }
+        }
 
         // Clean up extra whitespace and punctuation
         cleaned = cleaned.split_whitespace().collect::<Vec<&str>>().join(" ");
@@ -314,23 +321,38 @@ impl FilenameParser {
     }
 
     /// Extract year from filename
+    ///
+    /// A title can look like a year itself ("1917.2019", "2001.A.Space...",
+    /// "Blade.Runner.2049.2017"). So a year-like token at the very start is
+    /// never the year, and of the first run of adjacent year-like tokens the
+    /// last one is. A later year after other words, as in
+    /// "Back.to.the.Future.1985.Remastered.2020", is not taken.
     pub fn extract_year(&self, filename: &str) -> Option<u16> {
-        // Updated regex to match years more accurately
-        // Look for 4-digit years between 1900-2100, surrounded by non-digit characters
-        let year_regex =
-            Regex::new(r"(?:^|[^\d])(19\d{2}|20\d{2})(?:[^\d]|$)").ok()?;
+        let year_regex = Regex::new(r"(?:19|20)\d{2}").ok()?;
+        let bytes = filename.as_bytes();
+        // A year stands alone: no digit before it and no letter or digit
+        // after it, so "1920x1080" is not a year.
+        let mut candidates = year_regex.find_iter(filename).filter(|m| {
+            m.start() > 0
+                && !bytes[m.start() - 1].is_ascii_digit()
+                && bytes
+                    .get(m.end())
+                    .is_none_or(|b| !b.is_ascii_alphanumeric())
+        });
 
-        if let Some(captures) = year_regex.captures(filename)
-            && let Some(year_match) = captures.get(1)
-            && let Ok(year) = year_match.as_str().parse::<u16>()
-        {
-            // Validate the year is reasonable
-            if (1900..=2100).contains(&year) {
-                return Some(year);
+        let mut year = candidates.next()?;
+        for next in candidates {
+            let gap = &filename[year.end()..next.start()];
+            if !gap
+                .chars()
+                .all(|c| c.is_whitespace() || "._-()[]".contains(c))
+            {
+                break;
             }
+            year = next;
         }
 
-        None
+        year.as_str().parse().ok()
     }
 
     /// Extract resolution (e.g., 1080p, 720p, 4K)
@@ -444,6 +466,24 @@ mod tests {
         assert_eq!(parser.extract_year("Movie 2023"), Some(2023));
         assert_eq!(parser.extract_year("Movie.mkv"), None);
         assert_eq!(parser.extract_year("12345.mkv"), None); // Not a valid year
+        assert_eq!(parser.extract_year("1917.2019.1080p"), Some(2019));
+        assert_eq!(
+            parser.extract_year("Blade.Runner.2049.2017.1080p"),
+            Some(2017)
+        );
+        assert_eq!(parser.extract_year("Movie (2019) 1920x1080"), Some(2019));
+        assert_eq!(
+            parser
+                .extract_year("Back.to.the.Future.1985.Remastered.2020.1080p"),
+            Some(1985)
+        );
+        assert_eq!(
+            parser.extract_year(
+                "Quantum.Leap.1989.S01E01.Genesis.September.13.1956.720p"
+            ),
+            Some(1989)
+        );
+        assert_eq!(parser.extract_year("1984"), None);
     }
 
     #[test]
@@ -555,6 +595,42 @@ mod tests {
             match parser.parse_as_movie(filename, Path::new("")) {
                 Some(ParsedMediaInfo::Movie(info)) => {
                     assert_eq!(info.title, expected, "{filename}")
+                }
+                other => panic!("Expected Movie variant, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_as_movie_keeps_years_that_belong_to_the_title() {
+        let parser = FilenameParser::new();
+
+        let cases = [
+            ("1917.2019.1080p.BluRay.x264-GRP.mkv", "1917", Some(2019)),
+            (
+                "Blade.Runner.2049.2017.1080p.BluRay.mkv",
+                "Blade Runner 2049",
+                Some(2017),
+            ),
+            ("1917 (2019).mkv", "1917", Some(2019)),
+            (
+                "2001.A.Space.Odyssey.1968.1080p.BluRay.mkv",
+                "2001 A Space Odyssey",
+                Some(1968),
+            ),
+            ("1984 (1984).mkv", "1984", Some(1984)),
+            ("1984.mkv", "1984", None),
+            (
+                "Death.Race.2000.1975.1080p.mkv",
+                "Death Race 2000",
+                Some(1975),
+            ),
+        ];
+        for (filename, title, year) in cases {
+            match parser.parse_as_movie(filename, Path::new("")) {
+                Some(ParsedMediaInfo::Movie(info)) => {
+                    assert_eq!(info.title, title, "{filename}");
+                    assert_eq!(info.year, year, "{filename}");
                 }
                 other => panic!("Expected Movie variant, got {other:?}"),
             }
