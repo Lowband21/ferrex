@@ -701,29 +701,22 @@ fn main_window_grid_key_handler(
                 _ => None,
             }
         }
+        // A release only ends motion, so it is not gated on modifiers: an
+        // arrow let go while Ctrl/Alt is held must still stop the hold.
         RuntimeEvent::Keyboard(keyboard::Event::KeyReleased {
-            key,
-            modifiers,
-            ..
-        }) => {
-            if modifiers.control() || modifiers.alt() || modifiers.logo() {
-                return None;
-            }
-            match key {
-                Key::Named(Named::ArrowDown) => Some(DomainMessage::Ui(
-                    InteractionMessage::KineticScroll(KM::Stop(Dir::Down))
-                        .into(),
-                )),
-                Key::Named(Named::ArrowUp) => Some(DomainMessage::Ui(
-                    InteractionMessage::KineticScroll(KM::Stop(Dir::Up)).into(),
-                )),
-                Key::Named(Named::Shift) => Some(DomainMessage::Ui(
-                    InteractionMessage::KineticScroll(KM::SetBoost(false))
-                        .into(),
-                )),
-                _ => None,
-            }
-        }
+            key, ..
+        }) => match key {
+            Key::Named(Named::ArrowDown) => Some(DomainMessage::Ui(
+                InteractionMessage::KineticScroll(KM::Stop(Dir::Down)).into(),
+            )),
+            Key::Named(Named::ArrowUp) => Some(DomainMessage::Ui(
+                InteractionMessage::KineticScroll(KM::Stop(Dir::Up)).into(),
+            )),
+            Key::Named(Named::Shift) => Some(DomainMessage::Ui(
+                InteractionMessage::KineticScroll(KM::SetBoost(false)).into(),
+            )),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -912,6 +905,57 @@ mod tests {
             handle(
                 press(Key::Named(Named::Space), Modifiers::empty()),
                 EventStatus::Ignored
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn grid_releases_stop_motion_even_with_modifiers_held() {
+        let window = window::Id::unique();
+        let handle = |event, status| {
+            interaction(main_window_grid_key_handler(event, status, window))
+        };
+        assert!(matches!(
+            handle(
+                release(Key::Named(Named::ArrowDown), Modifiers::CTRL),
+                EventStatus::Ignored
+            ),
+            Some(InteractionMessage::KineticScroll(KM::Stop(Dir::Down)))
+        ));
+        assert!(matches!(
+            handle(
+                release(Key::Named(Named::ArrowUp), Modifiers::ALT),
+                EventStatus::Ignored
+            ),
+            Some(InteractionMessage::KineticScroll(KM::Stop(Dir::Up)))
+        ));
+        assert!(matches!(
+            handle(
+                release(Key::Named(Named::Shift), Modifiers::CTRL),
+                EventStatus::Ignored
+            ),
+            Some(InteractionMessage::KineticScroll(KM::SetBoost(false)))
+        ));
+        // Ctrl+Arrow still does not start a scroll.
+        assert!(
+            handle(
+                press(Key::Named(Named::ArrowDown), Modifiers::CTRL),
+                EventStatus::Ignored
+            )
+            .is_none()
+        );
+        assert!(matches!(
+            handle(
+                press(Key::Named(Named::ArrowDown), Modifiers::empty()),
+                EventStatus::Ignored
+            ),
+            Some(InteractionMessage::KineticScroll(KM::Start(Dir::Down)))
+        ));
+        assert!(
+            handle(
+                release(Key::Named(Named::ArrowDown), Modifiers::CTRL),
+                EventStatus::Captured
             )
             .is_none()
         );
