@@ -58,21 +58,34 @@ import java.util.List;
       boolean outputFloat)
       throws FfmpegDecoderException {
     super(new DecoderInputBuffer[numInputBuffers], new SimpleDecoderOutputBuffer[numOutputBuffers]);
-    if (!FfmpegLibrary.isAvailable()) {
-      throw new FfmpegDecoderException("Failed to load decoder native libraries.");
+    try {
+      if (!FfmpegLibrary.isAvailable()) {
+        throw new FfmpegDecoderException("Failed to load decoder native libraries.");
+      }
+      checkNotNull(format.sampleMimeType);
+      codecName = checkNotNull(FfmpegLibrary.getCodecName(format.sampleMimeType));
+      extraData = getExtraData(format.sampleMimeType, format.initializationData);
+      encoding = outputFloat ? C.ENCODING_PCM_FLOAT : C.ENCODING_PCM_16BIT;
+      outputBufferSize =
+          outputFloat ? INITIAL_OUTPUT_BUFFER_SIZE_32BIT : INITIAL_OUTPUT_BUFFER_SIZE_16BIT;
+      nativeContext =
+          ffmpegInitialize(
+              codecName, extraData, outputFloat, format.sampleRate, format.channelCount);
+      if (nativeContext == 0) {
+        throw new FfmpegDecoderException("Initialization failed.");
+      }
+      setInitialInputBufferSize(initialInputBufferSize);
+    } catch (FfmpegDecoderException | RuntimeException | Error e) {
+      // The SimpleDecoder constructor has already started the decode thread, and no caller can
+      // release a decoder whose constructor threw. Stop the thread and free any native context.
+      // super.release() skips ffmpegRelease, which is unlinked if the library failed to load.
+      super.release();
+      if (nativeContext != 0) {
+        ffmpegRelease(nativeContext);
+        nativeContext = 0;
+      }
+      throw e;
     }
-    checkNotNull(format.sampleMimeType);
-    codecName = checkNotNull(FfmpegLibrary.getCodecName(format.sampleMimeType));
-    extraData = getExtraData(format.sampleMimeType, format.initializationData);
-    encoding = outputFloat ? C.ENCODING_PCM_FLOAT : C.ENCODING_PCM_16BIT;
-    outputBufferSize =
-        outputFloat ? INITIAL_OUTPUT_BUFFER_SIZE_32BIT : INITIAL_OUTPUT_BUFFER_SIZE_16BIT;
-    nativeContext =
-        ffmpegInitialize(codecName, extraData, outputFloat, format.sampleRate, format.channelCount);
-    if (nativeContext == 0) {
-      throw new FfmpegDecoderException("Initialization failed.");
-    }
-    setInitialInputBufferSize(initialInputBufferSize);
   }
 
   @Override
