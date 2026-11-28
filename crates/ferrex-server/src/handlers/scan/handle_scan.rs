@@ -905,12 +905,17 @@ pub async fn build_scan_progress_stream(
     >,
     ScanControlError,
 > {
-    let history = scan_control.events(&scan_id).await?;
+    // Subscribe before reading the history: a frame published in between is
+    // then in the receiver even when the snapshot missed it.
     let receiver = match scan_control.subscribe_scan(scan_id).await {
         Ok(receiver) => Some(receiver),
-        Err(ScanControlError::ScanNotFound) if !history.is_empty() => None,
+        Err(ScanControlError::ScanNotFound) => None,
         Err(err) => return Err(err),
     };
+    let history = scan_control.events(&scan_id).await?;
+    if receiver.is_none() && history.is_empty() {
+        return Err(ScanControlError::ScanNotFound);
+    }
 
     Ok(scan_progress_stream_from_parts(
         history,
@@ -930,6 +935,12 @@ fn scan_progress_stream_from_parts(
             + 'static,
     >,
 > {
+    // The receiver was subscribed before the history was read, so it can
+    // repeat frames the history already holds.
+    let initial_sequence = history
+        .iter()
+        .map(|frame| frame.payload.sequence)
+        .fold(last_sequence.unwrap_or(0), u64::max);
     let history_events = scan_progress_history_events(history, last_sequence);
     let history_stream = tokio_stream::iter(history_events);
 
@@ -937,7 +948,6 @@ fn scan_progress_stream_from_parts(
         return Box::pin(history_stream);
     };
 
-    let initial_sequence = last_sequence.unwrap_or(0);
     let live_stream = async_stream::stream! {
         let mut live_receiver = BroadcastStream::new(receiver);
         let mut last_seen_sequence = initial_sequence;
@@ -1228,6 +1238,32 @@ mod sse_tests {
             2
         );
         assert_eq!(scan_progress_history_events(history, Some(3)).len(), 0);
+    }
+
+    #[tokio::test]
+    async fn scan_progress_stream_emits_frames_in_history_and_receiver_once() {
+        let (tx, rx) = tokio::sync::broadcast::channel(8);
+        tx.send(frame(2)).expect("receiver subscribed");
+        tx.send(frame(3)).expect("receiver subscribed");
+        drop(tx);
+
+        let stream = scan_progress_stream_from_parts(
+            vec![frame(1), frame(2)],
+            Some(rx),
+            None,
+        );
+        let response = Sse::new(stream).into_response();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("SSE body");
+        let text = String::from_utf8(body.to_vec()).expect("UTF-8 SSE body");
+        let ids: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("id:"))
+            .map(str::trim)
+            .collect();
+
+        assert_eq!(ids, ["1", "2", "3"]);
     }
 }
 
