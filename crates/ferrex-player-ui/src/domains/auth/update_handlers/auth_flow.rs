@@ -549,6 +549,13 @@ pub fn handle_auth_flow_submit_credential(
         (&state.domains.auth.state.pin_policy).into();
     let flow = state.domains.auth.state.auth_flow.clone();
 
+    // Enter, the max-length PIN auto-submit and Retry still reach here while
+    // a sign-in is in flight; a second login would retire the first one.
+    if let AuthenticationFlow::EnteringCredentials { loading: true, .. } = flow
+    {
+        return Task::none();
+    }
+
     if let AuthenticationFlow::EnteringCredentials {
         user,
         input_type,
@@ -686,6 +693,10 @@ pub fn handle_pre_auth_submit(state: &mut State) -> Task<AuthMessage> {
         ..
     } = &mut state.domains.auth.state.auth_flow
     {
+        // Enter still submits while a sign-in is in flight.
+        if *loading {
+            return Task::none();
+        }
         *error = None;
         if username.trim().is_empty() {
             *error = Some("Username is required".to_string());
@@ -1514,5 +1525,88 @@ mod session_retirement_tests {
         };
         assert_eq!(error.as_deref(), Some(notice));
         assert!(state.connection.notice.is_none());
+    }
+}
+
+#[cfg(test)]
+mod repeated_submit_tests {
+    use super::*;
+    use crate::domains::auth::types::CredentialType;
+    use ferrex_player_api::{
+        services::api::ApiService, testing::TestApiService,
+    };
+
+    /// Enter, the max-length PIN auto-submit and Retry still submit while a
+    /// sign-in is in flight. The repeat starts no second login, which would
+    /// retire the first, and no PIN check that would end the loading state.
+    #[tokio::test]
+    async fn a_repeated_submit_while_signing_in_starts_nothing() {
+        let user = TestApiService::new("http://127.0.0.1:9")
+            .fetch_current_user()
+            .await
+            .unwrap();
+        let entering = |input_type, input: &str, loading| {
+            AuthenticationFlow::EnteringCredentials {
+                user: user.clone(),
+                input_type,
+                input: SecureCredential::new(input.into()),
+                show_password: false,
+                remember_device: false,
+                error: None,
+                attempts_remaining: None,
+                loading,
+            }
+        };
+        let pin = CredentialType::Pin {
+            min_length: 4,
+            max_length: 4,
+        };
+        let mut state = State::new("http://127.0.0.1:9".into());
+
+        for flow in [
+            entering(CredentialType::Password, "fixture", true),
+            entering(pin, "12345", true),
+        ] {
+            state.domains.auth.state.auth_flow = flow;
+            let task = handle_auth_flow_submit_credential(&mut state);
+            assert!(iced_runtime::task::into_stream(task).is_none());
+            assert!(matches!(
+                state.domains.auth.state.auth_flow,
+                AuthenticationFlow::EnteringCredentials {
+                    loading: true,
+                    error: None,
+                    ..
+                }
+            ));
+        }
+
+        state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
+            username: user.username.clone(),
+            password: SecureCredential::new("fixture".into()),
+            show_password: false,
+            remember_device: false,
+            error: None,
+            loading: true,
+        };
+        let task = handle_pre_auth_submit(&mut state);
+        assert!(iced_runtime::task::into_stream(task).is_none());
+        assert!(matches!(
+            state.domains.auth.state.auth_flow,
+            AuthenticationFlow::PreAuthLogin {
+                loading: true,
+                error: None,
+                ..
+            }
+        ));
+
+        // A first submit still signs in; its task is never run.
+        state.domains.auth.state.auth_flow =
+            entering(CredentialType::Password, "fixture", false);
+        let task = handle_auth_flow_submit_credential(&mut state);
+        assert!(iced_runtime::task::into_stream(task).is_some());
+        assert!(matches!(
+            state.domains.auth.state.auth_flow,
+            AuthenticationFlow::EnteringCredentials { loading: true, .. }
+        ));
     }
 }
