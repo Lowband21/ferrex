@@ -164,6 +164,12 @@ impl ImageBlobStore {
                         key
                     ))
                 }
+                // The index still lists the key but its content file is gone.
+                cacache::Error::IoError(err, _)
+                    if err.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    MediaError::NotFound(format!("cache content missing: {}", key))
+                }
                 cacache::Error::IoError(_, msg) => {
                     MediaError::Internal(format!("cacache read I/O error: {msg}"))
                 }
@@ -191,6 +197,11 @@ impl ImageBlobStore {
                         "cache entry size mismatch: key={}, wanted={wanted}, actual={actual}",
                         hash
                     ))
+                }
+                cacache::Error::IoError(err, _)
+                    if err.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    MediaError::NotFound(format!("cache content missing: {}", hash))
                 }
                 cacache::Error::IoError(_, msg) => {
                     MediaError::Internal(format!("cacache read I/O error: {msg}"))
@@ -232,7 +243,10 @@ impl ImageBlobStore {
 
 #[cfg(test)]
 mod tests {
-    use super::image_cache_key_for;
+    use super::{
+        ImageBlobStore, ImageCacheKey, ImageCacheRoot, image_cache_key_for,
+    };
+    use crate::error::MediaError;
     use ferrex_model::{PosterSize, image::ImageSize};
     use uuid::Uuid;
 
@@ -247,5 +261,29 @@ mod tests {
             key.as_str(),
             "images/v2/iid/01234567-89ab-cdef-0123-456789abcdef/poster/w185"
         );
+    }
+
+    #[tokio::test]
+    async fn missing_content_file_reads_as_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store =
+            ImageBlobStore::new(ImageCacheRoot::new(tmp.path().to_path_buf()));
+        let key = ImageCacheKey::new("images/v2/iid/test/poster/w185".into());
+        let stored = store.write(&key, b"img").await.unwrap();
+
+        // Drop only the content file; the index entry stays.
+        cacache::remove_hash(tmp.path(), &stored.integrity)
+            .await
+            .unwrap();
+
+        assert!(store.metadata(&key).await.unwrap().is_some());
+        assert!(matches!(
+            store.read(&key).await,
+            Err(MediaError::NotFound(_))
+        ));
+        assert!(matches!(
+            store.read_hash(&stored.integrity).await,
+            Err(MediaError::NotFound(_))
+        ));
     }
 }
