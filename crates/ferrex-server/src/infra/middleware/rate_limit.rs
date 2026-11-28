@@ -280,17 +280,15 @@ impl RedisRateLimiter {
         });
     }
     /// Get cache key with namespace
-    fn get_cache_key(
-        &self,
+    ///
+    /// Takes the prefix from the caller, who reads it from the config
+    /// asynchronously: a blocking read here would panic inside the runtime.
+    fn cache_key(
+        prefix: &str,
         key: &RateLimitKey,
         rule: &RateLimitRule,
     ) -> String {
-        format!(
-            "{}:{}:{}",
-            self.config.blocking_read().key_prefix,
-            rule.name,
-            key.to_cache_key(&rule.name)
-        )
+        format!("{}:{}:{}", prefix, rule.name, key.to_cache_key(&rule.name))
     }
 
     /// Check cache for decision
@@ -379,9 +377,8 @@ impl RateLimiter for RedisRateLimiter {
 
             return Ok(decision);
         }
+        let cache_key = Self::cache_key(&config.key_prefix, key, rule);
         drop(config);
-
-        let cache_key = self.get_cache_key(key, rule);
 
         // Check cache first
         if let Some(cached) = self.check_cache(&cache_key).await {
@@ -565,7 +562,8 @@ impl RateLimiter for RedisRateLimiter {
         key: &RateLimitKey,
         rule: &RateLimitRule,
     ) -> RateLimitResult<RateLimitDecision> {
-        let cache_key = self.get_cache_key(key, rule);
+        let key_prefix = self.config.read().await.key_prefix.clone();
+        let cache_key = Self::cache_key(&key_prefix, key, rule);
 
         // Check cache first
         if let Some(cached) = self.check_cache(&cache_key).await {
