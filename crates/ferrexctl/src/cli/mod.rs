@@ -985,7 +985,7 @@ fn check_tls_strategy(config: &Config, opts: &CheckOptions) -> Result<String> {
                 Ok("https enforced via proxy headers; ensure upstream terminates TLS".to_string())
             }
             _ => bail!(
-                "ENFORCE_HTTPS=true but no TLS assets found. Provide --cert/--key or enable TRUST_PROXY_HEADERS."
+                "ENFORCE_HTTPS=true but no TLS assets found. Provide --tls-cert/--tls-key (or TLS_CERT_PATH/TLS_KEY_PATH) or enable TRUST_PROXY_HEADERS."
             ),
         }
     } else {

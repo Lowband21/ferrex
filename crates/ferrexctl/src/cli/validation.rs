@@ -98,7 +98,9 @@ fn validate_url_password_match(
             message: format!(
                 "{url_key} contains password that does not match {password_key}"
             ),
-            hint: "Run `ferrexctl init --rotate db` to regenerate consistent credentials".to_string(),
+            hint: format!(
+                "Set the password in {url_key} to the URL-encoded value of {password_key}, or regenerate the database credentials with `ferrexctl stack up --reset-db` (deletes all database data)"
+            ),
         });
     }
 
@@ -270,6 +272,8 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert!(errors[0].message.contains("DATABASE_URL"));
         assert!(errors[0].message.contains("does not match"));
+        assert!(!errors[0].hint.contains("--rotate db"));
+        assert!(errors[0].hint.contains("DATABASE_APP_PASSWORD"));
     }
 
     #[test]
