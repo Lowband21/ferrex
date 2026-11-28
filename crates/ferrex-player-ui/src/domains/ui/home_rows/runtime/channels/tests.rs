@@ -124,12 +124,12 @@ async fn continue_channel_slots_keep_row_identity_and_survive_removing_the_optio
             assert!(request.starts_with(b"GET /api/v1/native-capabilities HTTP/1.1\r\n"));
             let wire = wire.lock().unwrap(); let wire = wire.as_ref().unwrap();
             serde_json::to_vec(&serde_json::json!({"status":"success","data":{
-                "schema_version":1,"server_id":wire.server_id,"home":{"version":1,"row_sources":wire.row_sources}
+                "schema_version":1,"server_id":wire.server_id,"home":{"version":1,"channel_resume_version":1,"row_sources":wire.row_sources}
             }})).unwrap()
         }) as super::super::layout::tests::ResponseRoute;
         let wire = captured.clone();
         let home = Box::new(move |request: Vec<u8>| {
-            assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20&sources_version=2 HTTP/1.1\r\n"));
+            assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20&sources_version=2&channel_resume_version=1 HTTP/1.1\r\n"));
             serde_json::to_vec(&ApiResponse::success(wire.lock().unwrap().as_ref().unwrap().clone())).unwrap()
         }) as super::super::layout::tests::ResponseRoute;
         [capability, home]
