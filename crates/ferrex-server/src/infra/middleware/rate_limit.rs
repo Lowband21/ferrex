@@ -495,8 +495,11 @@ impl RateLimiter for RedisRateLimiter {
             metadata: HashMap::new(),
         };
 
-        // Update cache
-        self.update_cache(cache_key, decision.clone()).await;
+        // Cache denials only: a cached allow would let later requests skip
+        // the Redis counter until it expires.
+        if !allowed {
+            self.update_cache(cache_key, decision.clone()).await;
+        }
 
         // Update metrics
         {
