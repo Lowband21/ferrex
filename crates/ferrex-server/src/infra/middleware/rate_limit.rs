@@ -25,6 +25,7 @@ use tokio::{
     time::interval,
 };
 use tracing::{debug, info, warn};
+use uuid::Uuid;
 
 /// Redis scripts for atomic operations
 mod scripts {
@@ -38,6 +39,9 @@ mod scripts {
             local now = tonumber(ARGV[1])
             local window = tonumber(ARGV[2])
             local limit = tonumber(ARGV[3])
+            -- Unique per request: scores are whole seconds, so using `now`
+            -- as the member would collapse same-second requests into one
+            local member = ARGV[4]
 
             -- Remove old entries
             redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
@@ -47,7 +51,7 @@ mod scripts {
 
             if current < limit then
                 -- Add new entry
-                redis.call('ZADD', key, now, now)
+                redis.call('ZADD', key, now, member)
                 redis.call('EXPIRE', key, window)
                 return {1, current + 1, limit}
             else
@@ -401,6 +405,7 @@ impl RateLimiter for RedisRateLimiter {
                     .arg(now)
                     .arg(rule.window.as_secs())
                     .arg(rule.limit)
+                    .arg(Uuid::now_v7().to_string())
                     .key(&redis_key)
                     .invoke_async::<Vec<i64>>(&mut conn)
                     .await
