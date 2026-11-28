@@ -67,9 +67,13 @@ pub fn update_settings(
     };
 
     let result = apply_settings_update(state, update);
-    if persist && let Err(error) = super::persistence::save(state) {
-        state.domains.settings.preferences.error =
-            Some(format!("Settings applied but could not be saved: {error}"));
+    if persist {
+        let saved = super::persistence::save(state);
+        super::persistence::record_save(
+            &mut state.domains.settings.preferences.error,
+            saved,
+            super::persistence::APPLIED_NOT_SAVED,
+        );
     }
     result
 }

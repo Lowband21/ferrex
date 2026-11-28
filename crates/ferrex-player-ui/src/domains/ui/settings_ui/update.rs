@@ -762,10 +762,12 @@ fn update_runtime_config(
         config.mark_dirty();
     }
 
-    if let Err(error) = crate::domains::settings::persistence::save(state) {
-        state.domains.settings.preferences.error =
-            Some(format!("Settings could not be saved: {error}"));
-    }
+    let saved = crate::domains::settings::persistence::save(state);
+    crate::domains::settings::persistence::record_save(
+        &mut state.domains.settings.preferences.error,
+        saved,
+        crate::domains::settings::persistence::NOT_SAVED,
+    );
     let offset = state.domains.settings.workspace.performance_scroll_y;
     if state.domains.settings.current_section
         == crate::domains::settings::SettingsSection::Performance

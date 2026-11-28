@@ -48,6 +48,30 @@ pub fn save(state: &State) -> Result<(), String> {
     std::fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(temporary, path).map_err(|e| e.to_string())
 }
+/// Banner after a settings change that took effect but was not written.
+pub const APPLIED_NOT_SAVED: &str = "Settings applied but could not be saved";
+/// Banner after a runtime setting that was not written.
+pub const NOT_SAVED: &str = "Settings could not be saved";
+
+/// Show a failed save in the settings banner, or clear a stale save failure
+/// once a later save succeeds; every save writes the whole file. Other
+/// banners, such as auto-login errors, are left alone.
+pub fn record_save(
+    error: &mut Option<String>,
+    saved: Result<(), String>,
+    failure: &str,
+) {
+    match saved {
+        Ok(()) => {
+            if error.as_deref().is_some_and(|e| {
+                e.starts_with(APPLIED_NOT_SAVED) || e.starts_with(NOT_SAVED)
+            }) {
+                *error = None;
+            }
+        }
+        Err(e) => *error = Some(format!("{failure}: {e}")),
+    }
+}
 pub fn restore(state: &mut State) {
     let Some(path) = path() else {
         return;
@@ -231,5 +255,22 @@ mod tests {
         );
         let encoded = serde_json::to_vec(&p).unwrap();
         assert_eq!(decode(&encoded).unwrap().scale, 1.5);
+    }
+    #[test]
+    fn a_later_successful_save_clears_only_the_save_failure_banner() {
+        let mut error = None;
+        record_save(&mut error, Err("disk full".into()), APPLIED_NOT_SAVED);
+        assert_eq!(
+            error.as_deref(),
+            Some("Settings applied but could not be saved: disk full")
+        );
+        record_save(&mut error, Ok(()), NOT_SAVED);
+        assert_eq!(error, None);
+        record_save(&mut error, Err("read-only".into()), NOT_SAVED);
+        record_save(&mut error, Ok(()), APPLIED_NOT_SAVED);
+        assert_eq!(error, None);
+        let mut error = Some("auth failed".to_owned());
+        record_save(&mut error, Ok(()), NOT_SAVED);
+        assert_eq!(error.as_deref(), Some("auth failed"));
     }
 }
