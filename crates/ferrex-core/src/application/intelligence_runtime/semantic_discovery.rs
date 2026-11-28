@@ -403,7 +403,7 @@ impl IntelligenceRunManager {
         } else {
             Some(corpus.account_id())
         };
-        self.reserve_active_slot(slot)?;
+        let active_slot = self.reserve_active_slot(slot)?;
         let phases = if plan_edit.is_some() {
             vec![
                 "validate_exact_plan",
@@ -465,7 +465,7 @@ impl IntelligenceRunManager {
         {
             Ok(id) => id,
             Err(error) => {
-                self.release_active_slot(slot);
+                drop(active_slot);
                 return Err(error.into());
             }
         };
@@ -496,7 +496,7 @@ impl IntelligenceRunManager {
                 .map_err(DiscoveryPreparationError::Ordinary)
         };
         if let Err(error) = reservation {
-            self.release_active_slot(slot);
+            drop(active_slot);
             self.store
                 .update_run(
                     run_id,
@@ -534,12 +534,12 @@ impl IntelligenceRunManager {
             let persisted = repository
                 .finish_with_failure(proposal_id, None, Some(&failure), false)
                 .await;
-            self.release_active_slot(slot);
+            drop(active_slot);
             persisted?;
             return Err(error.into());
         }
         let token = CancellationToken::new();
-        self.register_active(run_id, slot, token.clone());
+        self.register_active(run_id, active_slot, token.clone());
         let usage_known = reliability.is_none() || hosted_comparison;
         Ok(PreparedDiscoveryRun {
             proposal_id,

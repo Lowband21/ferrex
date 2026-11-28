@@ -7,7 +7,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -271,6 +271,26 @@ struct ActiveRunState {
     user_counts: HashMap<Option<Uuid>, usize>,
 }
 
+/// A per-user slot reserved before its run is registered. Dropping it before
+/// `register_active` takes it gives the slot back, so a start whose future is
+/// cancelled while the run is still being created cannot strand the count.
+#[must_use]
+struct ActiveSlot {
+    active: Arc<Mutex<ActiveRunState>>,
+    user_id: Option<Uuid>,
+    armed: bool,
+}
+
+impl Drop for ActiveSlot {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut active =
+                self.active.lock().unwrap_or_else(PoisonError::into_inner);
+            decrement_active_user_count(&mut active, self.user_id);
+        }
+    }
+}
+
 /// Grounded runtime manager for provider action loops and draft generation.
 #[derive(Clone)]
 pub struct IntelligenceRunManager {
@@ -378,7 +398,7 @@ impl IntelligenceRunManager {
         user_id: Option<Uuid>,
     ) -> Result<IntelligenceRunStartResponse> {
         self.ensure_enabled()?;
-        self.reserve_active_slot(user_id)?;
+        let slot = self.reserve_active_slot(user_id)?;
         let model = selected_model(&self.config, &request);
         let token = CancellationToken::new();
         let reserved_run_id = Uuid::now_v7();
@@ -388,11 +408,11 @@ impl IntelligenceRunManager {
         {
             Ok(run_id) => run_id,
             Err(err) => {
-                self.release_active_slot(user_id);
+                drop(slot);
                 return Err(err);
             }
         };
-        self.register_active(run_id, user_id, token.clone());
+        self.register_active(run_id, slot, token.clone());
 
         let manager = self.clone();
         let request_for_task = request.clone();
@@ -438,7 +458,7 @@ impl IntelligenceRunManager {
         token: CancellationToken,
     ) -> Result<IntelligenceRunStatusResponse> {
         self.ensure_enabled()?;
-        self.reserve_active_slot(user_id)?;
+        let slot = self.reserve_active_slot(user_id)?;
         let reserved_run_id = Uuid::now_v7();
         let run_id = match self
             .create_queued_run(reserved_run_id, &request, user_id)
@@ -446,11 +466,11 @@ impl IntelligenceRunManager {
         {
             Ok(run_id) => run_id,
             Err(err) => {
-                self.release_active_slot(user_id);
+                drop(slot);
                 return Err(err);
             }
         };
-        self.register_active(run_id, user_id, token.clone());
+        self.register_active(run_id, slot, token.clone());
         let outcome = self
             .drive_existing_run(run_id, request, user_id, token)
             .await?;
@@ -1587,7 +1607,7 @@ impl IntelligenceRunManager {
         actions
     }
 
-    fn reserve_active_slot(&self, user_id: Option<Uuid>) -> Result<()> {
+    fn reserve_active_slot(&self, user_id: Option<Uuid>) -> Result<ActiveSlot> {
         let limit = self.config.per_user_concurrency as usize;
         let mut active = self
             .active_runs
@@ -1601,23 +1621,23 @@ impl IntelligenceRunManager {
             )));
         }
         *active.user_counts.entry(user_id).or_insert(0) += 1;
-        Ok(())
+        Ok(ActiveSlot {
+            active: Arc::clone(&self.active_runs),
+            user_id,
+            armed: true,
+        })
     }
 
-    fn release_active_slot(&self, user_id: Option<Uuid>) {
-        let mut active = self
-            .active_runs
-            .lock()
-            .expect("active intelligence run mutex poisoned");
-        decrement_active_user_count(&mut active, user_id);
-    }
-
+    /// Hand a reserved slot to its run; `unregister_active` releases it.
     fn register_active(
         &self,
         run_id: Uuid,
-        user_id: Option<Uuid>,
+        mut slot: ActiveSlot,
         token: CancellationToken,
     ) {
+        // Disarmed before locking: a disarmed slot's drop never locks.
+        slot.armed = false;
+        let user_id = slot.user_id;
         let mut active = self
             .active_runs
             .lock()
@@ -2082,6 +2102,7 @@ mod tests {
         visible_artifacts: Mutex<HashSet<Uuid>>,
         stale_runs: Mutex<Vec<Uuid>>,
         candidate_delay: Mutex<Option<Duration>>,
+        create_delay: Mutex<Option<Duration>>,
     }
 
     impl FakeRuntime {
@@ -2139,6 +2160,10 @@ mod tests {
             &self,
             mut create: IntelligenceRunCreate,
         ) -> Result<Uuid> {
+            let delay = *self.create_delay.lock().unwrap();
+            if let Some(delay) = delay {
+                time::sleep(delay).await;
+            }
             let run_id = create.run_id.unwrap_or_else(|| {
                 Uuid::from_u128(10 + self.runs.lock().unwrap().len() as u128)
             });
@@ -2692,6 +2717,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(other_user.status, ApiRunStatus::Queued);
+    }
+
+    #[tokio::test]
+    async fn cancelled_start_releases_user_slot() {
+        let runtime = Arc::new(FakeRuntime::default());
+        let manager =
+            runtime.manager(Arc::new(FakeIntelligenceProvider::default()));
+        let user_id = Some(Uuid::from_u128(200));
+
+        // The client goes away while the run row is still being written.
+        *runtime.create_delay.lock().unwrap() = Some(Duration::from_secs(5));
+        let abandoned = time::timeout(
+            Duration::from_millis(20),
+            manager.start_run(run_request(), user_id),
+        )
+        .await;
+        assert!(abandoned.is_err(), "start should still be creating the run");
+
+        *runtime.create_delay.lock().unwrap() = None;
+        manager
+            .start_run(run_request(), user_id)
+            .await
+            .expect("a dropped start must not keep the user's slot");
     }
 
     #[tokio::test]

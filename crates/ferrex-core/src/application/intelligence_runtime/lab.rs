@@ -66,19 +66,19 @@ impl IntelligenceRunManager {
                 "selector_version":"lab-reference-choice-v1"
             }}),
         };
-        self.reserve_active_slot(Some(owner))?;
+        let slot = self.reserve_active_slot(Some(owner))?;
         let run_id = match self
             .create_queued_run(Uuid::now_v7(), &request, Some(owner))
             .await
         {
             Ok(id) => id,
             Err(error) => {
-                self.release_active_slot(Some(owner));
+                drop(slot);
                 return Err(error);
             }
         };
         let token = CancellationToken::new();
-        self.register_active(run_id, Some(owner), token.clone());
+        self.register_active(run_id, slot, token.clone());
         Ok(CheckpointSelectionRun {
             run_id,
             request,
