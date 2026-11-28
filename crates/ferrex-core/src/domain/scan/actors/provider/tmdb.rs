@@ -609,41 +609,26 @@ impl TmdbMetadataActor {
             return Ok(());
         }
 
-        let iid = episode.details.primary_still_iid.unwrap_or(Uuid::now_v7());
         let imz = ImageSize::thumbnail();
 
-        if self
-            .image_service
-            .images
-            .lookup_variant_by_iid(iid)
-            .await?
-            .is_none()
-        {
-            let (width, height) = imz.dimensions().ok_or_else(|| {
-                MediaError::Internal(
-                    "Episode thumbnail size requires explicit dimensions"
-                        .into(),
-                )
-            })?;
-
-            let tmdb_path = Self::local_episode_thumbnail_path(iid);
-
-            self.image_service
+        let existing = match episode.details.primary_still_iid {
+            Some(iid) => self
+                .image_service
                 .images
-                .upsert_variant(&VarInput {
-                    media_id: episode.id.to_uuid(),
-                    media_type: ImageMediaType::Episode,
-                    tmdb_path: &tmdb_path,
-                    imz,
-                    width: width as i16,
-                    height: height as i16,
-                    lang: "",
-                    v_avg: 0.0,
-                    v_cnt: 0,
-                    is_primary: true,
-                })
-                .await?;
-        }
+                .lookup_variant_by_iid(iid)
+                .await?
+                .map(|variant| variant.iid),
+            None => None,
+        };
+        let iid = match existing {
+            Some(iid) => iid,
+            None => {
+                self.upsert_local_episode_thumbnail_variant(
+                    episode.id.to_uuid(),
+                )
+                .await?
+            }
+        };
 
         jobs.push(ImageFetchJob {
             library_id,
@@ -655,6 +640,42 @@ impl TmdbMetadataActor {
         episode.details.primary_still_iid = Some(iid);
 
         Ok(())
+    }
+
+    /// Registers the variant for a thumbnail grabbed from the episode file and
+    /// returns its id. The id is assigned by the database, so callers must use
+    /// the returned value rather than one they minted.
+    async fn upsert_local_episode_thumbnail_variant(
+        &self,
+        episode_id: Uuid,
+    ) -> Result<Uuid> {
+        let imz = ImageSize::thumbnail();
+        let (width, height) = imz.dimensions().ok_or_else(|| {
+            MediaError::Internal(
+                "Episode thumbnail size requires explicit dimensions".into(),
+            )
+        })?;
+
+        let tmdb_path = Self::local_episode_thumbnail_path(Uuid::now_v7());
+
+        let variant = self
+            .image_service
+            .images
+            .upsert_variant(&VarInput {
+                media_id: episode_id,
+                media_type: ImageMediaType::Episode,
+                tmdb_path: &tmdb_path,
+                imz,
+                width: width as i16,
+                height: height as i16,
+                lang: "",
+                v_avg: 0.0,
+                v_cnt: 0,
+                is_primary: true,
+            })
+            .await?;
+
+        Ok(variant.iid)
     }
 
     fn local_episode_thumbnail_path(iid: Uuid) -> String {
@@ -3471,6 +3492,21 @@ impl TmdbMetadataActor {
             }
         }
 
+        let skip_local_thumbnail = {
+            #[cfg(feature = "demo")]
+            {
+                crate::domain::demo::policy()
+                    .is_some_and(|policy| policy.skip_episode_thumbnails)
+                    && crate::domain::demo::is_demo_library(
+                        &command.analyzed.library_id,
+                    )
+            }
+            #[cfg(not(feature = "demo"))]
+            {
+                false
+            }
+        };
+
         // TODO: Pass width and height for thumbnail
         if let Some(path) = details
             .still_path
@@ -3495,6 +3531,16 @@ impl TmdbMetadataActor {
                 })
                 .await?;
             details.primary_still_iid = Some(variant.iid);
+        } else if !skip_local_thumbnail {
+            // Without a TMDB still the thumbnail is grabbed from the file
+            // later. Register its variant now so the stored episode points at
+            // the database-assigned id.
+            details.primary_still_iid = Some(
+                self.upsert_local_episode_thumbnail_variant(
+                    episode_id.to_uuid(),
+                )
+                .await?,
+            );
         }
 
         let file_discovered_at = media_file.discovered_at;
