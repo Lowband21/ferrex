@@ -399,6 +399,8 @@ int decodePacket(AVCodecContext *context, AVPacket *packet,
         av_frame_free(&frame);
         return AUDIO_DECODER_ERROR_OTHER;
       }
+      // The new buffer holds a copy of the output so far; append after it.
+      outputBuffer += outSize;
     }
     result = swr_convert(resampleContext, &outputBuffer, outSamples,
                          (const uint8_t **)frame->data, frame->nb_samples);
