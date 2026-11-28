@@ -150,3 +150,13 @@ required-features = ["database", "scan-runtime"]
 name = "channel_repository"
 path = "tests/channel_repository.rs"
 required-features = ["database", "scan-runtime", "test-utils"]
+
+[[test]]
+name = "collection_authoring_repository"
+path = "tests/collection_authoring_repository.rs"
+required-features = ["database", "scan-runtime", "test-utils"]
+
+[[test]]
+name = "companion_connected_commands"
+path = "tests/companion_connected_commands.rs"
+required-features = ["database", "scan-runtime", "test-utils"]
