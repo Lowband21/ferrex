@@ -740,6 +740,100 @@ async fn library_series_continue_watching_scopes_targets_and_exclusions()
 }
 
 #[tokio::test]
+async fn continue_watching_next_up_skips_specials() -> Result<()> {
+    let database = TestDatabase::create().await?;
+    let pool = database.pool.clone();
+    let id = Uuid::from_u128;
+
+    let user_id = id(7);
+    seed_user(&pool, user_id).await?;
+    let library_id = id(70);
+    seed_library(&pool, library_id, "specials-library").await?;
+    let series_id = id(700);
+    let tmdb_series_id = 70_000_i64;
+    let next_episode_id = id(712);
+    seed_series_with_episodes(
+        &pool,
+        library_id,
+        series_id,
+        id(701),
+        tmdb_series_id,
+        "Specials Show",
+        &[id(711), next_episode_id],
+    )
+    .await?;
+    // A Specials folder is season 0, which sorts before season 1.
+    let specials_season_id = id(702);
+    let special_episode_id = id(720);
+    let special_file_id = id(721);
+    sqlx::query(
+        "INSERT INTO season_references (id, series_id, season_number, tmdb_series_id, library_id) VALUES ($1, $2, 0, $3, $4)",
+    )
+    .bind(specials_season_id)
+    .bind(series_id)
+    .bind(tmdb_series_id)
+    .bind(library_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO media_files (id, library_id, media_id, media_type, file_path, filename, file_size) VALUES ($1, $2, $3, 'episode', $4, $5, 100)")
+        .bind(special_file_id)
+        .bind(library_id)
+        .bind(special_episode_id)
+        .bind(format!("/tmp/{library_id}/{special_episode_id}.mkv"))
+        .bind(format!("{special_episode_id}.mkv"))
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO episode_references (id, series_id, season_id, file_id, season_number, episode_number, tmdb_series_id) VALUES ($1, $2, $3, $4, 0, 1, $5)")
+        .bind(special_episode_id)
+        .bind(series_id)
+        .bind(specials_season_id)
+        .bind(special_file_id)
+        .bind(tmdb_series_id)
+        .execute(&pool)
+        .await?;
+    seed_episode_state(
+        &pool,
+        user_id,
+        tmdb_series_id,
+        1,
+        1_000.0,
+        1_000.0,
+        5_000,
+        true,
+    )
+    .await?;
+
+    let repo = PostgresWatchStatusRepository::new(pool);
+    let items = repo
+        .get_library_series_continue_watching(
+            user_id,
+            LibraryId(library_id),
+            10,
+        )
+        .await?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].action_episode_id, Some(next_episode_id));
+    assert_eq!(
+        items[0].action_hint,
+        ContinueWatchingActionHint::NextEpisode
+    );
+    assert_eq!(items[0].subtitle.as_deref(), Some("Next up: S01E02"));
+
+    let legacy = repo.get_continue_watching(user_id, 10).await?;
+    assert_eq!(legacy.len(), 1);
+    assert_eq!(legacy[0].media_id, next_episode_id);
+    assert_eq!(
+        legacy[0].action_hint,
+        ContinueWatchingActionHint::NextEpisode
+    );
+    assert_eq!(legacy[0].subtitle.as_deref(), Some("Next up: S01E02"));
+
+    drop(repo);
+    database.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn library_series_continue_watching_orders_by_activity_title_and_id()
 -> Result<()> {
     let database = TestDatabase::create().await?;

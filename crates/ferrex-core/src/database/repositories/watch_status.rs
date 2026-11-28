@@ -322,6 +322,7 @@ impl PostgresWatchStatusRepository {
                AND ues.season_number = er.season_number
                AND ues.episode_number = er.episode_number
             WHERE er.tmdb_series_id = $2
+              AND er.season_number > 0
               AND (ues.is_completed IS NULL OR ues.is_completed = false)
             ORDER BY er.season_number ASC,
                      er.episode_number ASC,
@@ -606,6 +607,7 @@ impl PostgresWatchStatusRepository {
             WHERE s.library_id = $2
               AND er.series_id = $3
               AND er.tmdb_series_id = $4
+              AND er.season_number > 0
               AND (ues.is_completed IS NULL OR ues.is_completed = false)
             ORDER BY er.season_number ASC,
                      er.episode_number ASC,
