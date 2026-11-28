@@ -29,7 +29,7 @@ use std::{
     collections::HashSet,
     fmt,
     sync::{
-        Arc,
+        Arc, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -56,8 +56,7 @@ pub struct ImageService {
     in_flight: Arc<std::sync::Mutex<HashSet<String>>>,
     cache_fill_tx: mpsc::Sender<CacheFillJob>,
     // Per-variant singleflight to avoid duplicate downloads of the same size
-    in_flight_variants:
-        Arc<Mutex<std::collections::HashMap<String, Arc<Notify>>>>,
+    in_flight_variants: Arc<VariantMap>,
     permits: Arc<Semaphore>,
     // Diagnostics: counts of singleflight leaders/waiters for variants
     sf_variant_leaders: Arc<AtomicU64>,
@@ -74,6 +73,35 @@ struct CacheFillJob {
     iid: Uuid,
     imz: ImageSize,
     policy: CachePolicy,
+}
+
+type VariantMap =
+    std::sync::Mutex<std::collections::HashMap<String, Arc<Notify>>>;
+
+enum VariantSlot {
+    Leader(VariantLeader),
+    Follower(OwnedNotified),
+}
+
+/// Owns a variant singleflight key. Dropping it, whether the leader
+/// finished, failed, panicked or was cancelled, removes the key and wakes
+/// every follower, so a lost leader cannot leave followers waiting forever.
+#[must_use]
+struct VariantLeader {
+    map: Arc<VariantMap>,
+    key: String,
+    notify: Arc<Notify>,
+}
+
+impl Drop for VariantLeader {
+    fn drop(&mut self) {
+        self.map
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.key);
+        self.notify.notify_waiters();
+        debug!("singleflight-variant complete: key={}", self.key);
+    }
 }
 
 impl fmt::Debug for ImageService {
@@ -202,7 +230,7 @@ impl ImageService {
             http_client,
             in_flight: Arc::new(std::sync::Mutex::new(HashSet::new())),
             cache_fill_tx,
-            in_flight_variants: Arc::new(Mutex::new(
+            in_flight_variants: Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
             )),
             // Cap concurrent variant work; configurable via server wiring.
@@ -1010,23 +1038,22 @@ impl ImageService {
         // Key by iid + TMDB size param so multiple callers converge on a single leader.
         let vkey =
             format!("{}:{}", variant.iid.as_hyphenated(), imz.to_tmdb_param());
-        let (is_leader, waiter) = self.subscribe_variant(&vkey).await;
-
-        if let Some(waiter) = waiter {
-            waiter.await;
-            if let Some(existing) =
-                self.images.lookup_cached_image(iid, imz).await?
-            {
-                return Ok(existing);
+        // Held until the download returns or this future is dropped.
+        let _leader = match self.subscribe_variant(&vkey) {
+            VariantSlot::Leader(leader) => Some(leader),
+            VariantSlot::Follower(waiter) => {
+                waiter.await;
+                if let Some(existing) =
+                    self.images.lookup_cached_image(iid, imz).await?
+                {
+                    return Ok(existing);
+                }
+                // Leader may have failed; fall through and attempt ourselves.
+                None
             }
-            // Leader may have failed; fall through and attempt ourselves.
-        }
+        };
 
-        let result = self.download_variant(iin).await;
-        if is_leader {
-            self.complete_variant(&vkey).await;
-        }
-        result
+        self.download_variant(iin).await
     }
 
     #[cfg(not(feature = "demo"))]
@@ -1060,35 +1087,32 @@ impl ImageService {
             .map(|w| w.to_string())
             .unwrap_or_else(|| imz.to_tmdb_param().to_string());
         let vkey = format!("{}:{}", variant.iid.as_hyphenated(), size_key);
-        let (is_leader, waiter) = self.subscribe_variant(&vkey).await;
-
-        if let Some(waiter) = waiter {
-            waiter.await;
-            if let Some(existing) =
-                self.images.lookup_cached_image(variant.iid, imz).await?
-            {
-                return Ok(existing);
+        // Held until generation returns or this future is dropped.
+        let _leader = match self.subscribe_variant(&vkey) {
+            VariantSlot::Leader(leader) => Some(leader),
+            VariantSlot::Follower(waiter) => {
+                waiter.await;
+                if let Some(existing) =
+                    self.images.lookup_cached_image(variant.iid, imz).await?
+                {
+                    return Ok(existing);
+                }
+                // Leader may have failed; fall through and attempt ourselves.
+                None
             }
-            // Leader may have failed; fall through and attempt ourselves.
-        }
+        };
 
-        let result = self
-            .generate_episode_thumbnail(media_file.id, variant.iid, imz)
-            .await;
-        if is_leader {
-            self.complete_variant(&vkey).await;
-        }
-        result
+        self.generate_episode_thumbnail(media_file.id, variant.iid, imz)
+            .await
     }
 
-    /// Returns `(is_leader, waiter)`. A follower's waiter is created while the
-    /// map lock is held, so the leader's `notify_waiters()` cannot run before
-    /// it exists and be missed.
-    async fn subscribe_variant(
-        &self,
-        key: &str,
-    ) -> (bool, Option<OwnedNotified>) {
-        let mut map = self.in_flight_variants.lock().await;
+    /// A follower's waiter is created while the map lock is held, so the
+    /// leader's `notify_waiters()` cannot run before it exists and be missed.
+    fn subscribe_variant(&self, key: &str) -> VariantSlot {
+        let mut map = self
+            .in_flight_variants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(n) = map.get(key) {
             let waiters =
                 self.sf_variant_waiters.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1097,9 +1121,10 @@ impl ImageService {
                 "singleflight-variant wait: key={}, leaders={}, waiters={}",
                 key, leaders, waiters
             );
-            return (false, Some(Arc::clone(n).notified_owned()));
+            return VariantSlot::Follower(Arc::clone(n).notified_owned());
         }
-        map.insert(key.to_string(), Arc::new(Notify::new()));
+        let notify = Arc::new(Notify::new());
+        map.insert(key.to_string(), Arc::clone(&notify));
         let leaders =
             self.sf_variant_leaders.fetch_add(1, Ordering::Relaxed) + 1;
         let waiters = self.sf_variant_waiters.load(Ordering::Relaxed);
@@ -1107,18 +1132,11 @@ impl ImageService {
             "singleflight-variant lead: key={}, leaders={}, waiters={}",
             key, leaders, waiters
         );
-        (true, None)
-    }
-
-    async fn complete_variant(&self, key: &str) {
-        let notify = {
-            let mut map = self.in_flight_variants.lock().await;
-            map.remove(key)
-        };
-        if let Some(n) = notify {
-            n.notify_waiters();
-            debug!("singleflight-variant complete: key={}", key);
-        }
+        VariantSlot::Leader(VariantLeader {
+            map: Arc::clone(&self.in_flight_variants),
+            key: key.to_string(),
+            notify,
+        })
     }
 
     /// Decode a downloaded image once, returning its dimensions and, when
@@ -1579,6 +1597,50 @@ mod tests {
                 .iter()
                 .any(|key| key.contains(&third.to_string()))
         );
+    }
+
+    #[tokio::test]
+    async fn variant_singleflight_releases_key_when_leader_is_dropped() {
+        // A lazy pool guarantees this singleflight-only test performs no DB/network IO.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgresql://localhost/unused")
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let service = ImageService::new(
+            Arc::new(PostgresMediaRepository::new(pool.clone())),
+            Arc::new(PostgresImageRepository::new(pool)),
+            directory.path().to_path_buf(),
+        );
+
+        let leader = service.subscribe_variant("k");
+        assert!(matches!(leader, VariantSlot::Leader(_)));
+        let VariantSlot::Follower(waiter) = service.subscribe_variant("k")
+        else {
+            panic!("a second caller must follow the in-flight leader");
+        };
+
+        // Cancel the leader mid-flight, as a dispatch timeout would.
+        let cancelled =
+            tokio::time::timeout(Duration::from_millis(10), async {
+                let _leader = leader;
+                std::future::pending::<()>().await
+            })
+            .await;
+        assert!(cancelled.is_err());
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("a cancelled leader must wake its followers");
+
+        // The key is free again, and a leader dropped without followers
+        // releases it too.
+        assert!(matches!(
+            service.subscribe_variant("k"),
+            VariantSlot::Leader(_)
+        ));
+        assert!(matches!(
+            service.subscribe_variant("k"),
+            VariantSlot::Leader(_)
+        ));
     }
 
     #[test]
