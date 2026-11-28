@@ -476,26 +476,33 @@ async fn finish_hydration(
     state: &mut State,
     task: iced::Task<DomainMessage>,
 ) -> iced::Task<DomainMessage> {
+    use crate::domains::ui::{
+        library_ui::LibraryUiMessage, messages::UiMessage,
+    };
     let mut stream =
         iced_runtime::task::into_stream(task).expect("selected read task");
-    let Some(iced_runtime::Action::Output(DomainMessage::Ui(message))) =
-        stream.next().await
-    else {
-        panic!("actual selected hydration result");
+    // `update_ui` batches sibling work (collection save sync, artwork
+    // negotiation) beside the selected read; skip it until the read lands.
+    let message = loop {
+        match stream.next().await {
+            Some(iced_runtime::Action::Output(DomainMessage::Ui(
+                message @ UiMessage::Library(LibraryUiMessage::HomeAction(
+                    actions::Message::LayoutLoaded(..),
+                )),
+            ))) => break message,
+            Some(_) => {}
+            None => panic!(
+                "selected hydration completion must remain with its actual Home actor"
+            ),
+        }
     };
-    if let crate::domains::ui::messages::UiMessage::Library(
-        crate::domains::ui::library_ui::LibraryUiMessage::HomeAction(
-            actions::Message::LayoutLoaded(_, result),
-        ),
-    ) = &message
+    if let UiMessage::Library(LibraryUiMessage::HomeAction(
+        actions::Message::LayoutLoaded(_, result),
+    )) = &message
     {
         assert!(
             result.is_ok(),
             "actual selected reference HTTP/authority result: {result:?}"
-        );
-    } else {
-        panic!(
-            "selected hydration completion must remain with its actual Home actor"
         );
     }
     let task = crate::domains::ui::update::update_ui(state, message).task;
@@ -866,7 +873,12 @@ async fn completion_home_supplied_episode_resume_hydrates_only_exact_target_and_
                 "wrong parent is refused before cache installation"
             );
             assert!(!state.domains.ui.state.navigation.playing());
-            assert!(iced_runtime::task::into_stream(next).is_none());
+            if let Some(mut outputs) = iced_runtime::task::into_stream(next) {
+                assert!(
+                    outputs.next().await.is_none(),
+                    "a refused hydration issues no follow-up work"
+                );
+            }
         } else {
             assert!(state.domains.ui.state.repo_accessor.get(&episode).is_ok());
             assert!(
