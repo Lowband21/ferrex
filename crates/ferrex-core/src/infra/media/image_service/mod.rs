@@ -1298,23 +1298,46 @@ fn extract_frame_at_percentage(
         MediaError::InvalidMedia(format!("Failed to create video decoder: {e}"))
     })?;
 
+    // Bounds the search so a stream that never yields a frame does not make
+    // us demux the whole file.
+    const MAX_THUMBNAIL_VIDEO_PACKETS: usize = 500;
+
     let duration = input_ctx.duration();
     if duration > 0 && percentage > 0.0 {
         let target_position = (duration as f64 * percentage) as i64;
-        input_ctx.seek(target_position, ..).map_err(|e| {
-            MediaError::InvalidMedia(format!("Failed to seek: {e}"))
-        })?;
+        if let Err(e) = input_ctx.seek(target_position, ..) {
+            // A failed seek can leave the demuxer anywhere, even at EOF, so
+            // reopen the file and decode from the start instead.
+            debug!("Thumbnail seek failed ({e}); decoding from the start");
+            input_ctx = ffmpeg::format::input(&input_path).map_err(|e| {
+                MediaError::InvalidMedia(format!(
+                    "Failed to reopen video file: {e}"
+                ))
+            })?;
+        }
     }
 
     let mut received_frame = None;
+    let mut video_packets = 0usize;
     for (stream, packet) in input_ctx.packets() {
         if stream.index() != video_stream_index {
             continue;
         }
 
-        decoder.send_packet(&packet).map_err(|e| {
-            MediaError::InvalidMedia(format!("Failed to send packet: {e}"))
-        })?;
+        video_packets += 1;
+        if video_packets > MAX_THUMBNAIL_VIDEO_PACKETS {
+            debug!(
+                "No thumbnail frame decoded within {MAX_THUMBNAIL_VIDEO_PACKETS} video packets"
+            );
+            break;
+        }
+
+        if let Err(e) = decoder.send_packet(&packet) {
+            debug!(
+                "Skipping undecodable packet during thumbnail extraction: {e}"
+            );
+            continue;
+        }
 
         let mut frame = ffmpeg::frame::Video::empty();
         match decoder.receive_frame(&mut frame) {
