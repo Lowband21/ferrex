@@ -236,13 +236,13 @@ impl PostgresFolderInventoryRepository {
             r#"
             WITH target_prefixes AS (
                 SELECT root,
-                       root || '/%' AS child_pattern
+                       root || '/' AS child_prefix
                 FROM UNNEST($2::text[]) AS root
             )
             DELETE FROM folder_inventory AS fi
             USING target_prefixes AS p
             WHERE fi.library_id = $1
-              AND (fi.folder_path = p.root OR fi.folder_path LIKE p.child_pattern)
+              AND (fi.folder_path = p.root OR starts_with(fi.folder_path, p.child_prefix))
             "#,
             library_id.to_uuid(),
             &roots

@@ -19,7 +19,8 @@ use ferrex_core::database::traits::{
     FolderProcessingStatus, FolderScanFilters, MediaProcessingStatus,
 };
 use ferrex_core::domain::scan::orchestration::{
-    PostgresCursorRepository, ScanCursor, ScanCursorId, ScanCursorRepository,
+    FolderDeltaRepository, PostgresCursorRepository, ScanCursor, ScanCursorId,
+    ScanCursorRepository,
 };
 use ferrex_core::player_prelude::{MediaID, MovieID};
 use ferrex_core::query::{
@@ -144,6 +145,65 @@ fn scan_cursor_for_path(library_id: LibraryId, path: &str) -> ScanCursor {
         last_modified_at: None,
         device_id: None,
     }
+}
+
+/// Removed folder roots for the prefix tests. Two contain LIKE wildcards
+/// (`_` and `%`), so a `root || '/%'` LIKE pattern would also match the
+/// lookalike siblings' children in [`PREFIX_KEPT_PATHS`].
+const PREFIX_REMOVED_ROOTS: [&str; 3] = [
+    "/fixture/library/a/removed",
+    "/fixture/library/a/Season_1",
+    "/fixture/library/a/50%",
+];
+
+const PREFIX_REMOVED_PATHS: [&str; 6] = [
+    "/fixture/library/a/removed",
+    "/fixture/library/a/removed/child",
+    "/fixture/library/a/Season_1",
+    "/fixture/library/a/Season_1/child",
+    "/fixture/library/a/50%",
+    "/fixture/library/a/50%/child",
+];
+
+const PREFIX_KEPT_PATHS: [&str; 4] = [
+    "/fixture/library/a/removed-sibling",
+    "/fixture/library/a/Season 1",
+    "/fixture/library/a/Season 1/child",
+    "/fixture/library/a/50 First Dates/child",
+];
+
+fn removed_prefixes() -> Vec<String> {
+    PREFIX_REMOVED_ROOTS
+        .iter()
+        .map(|root| (*root).to_owned())
+        .collect()
+}
+
+fn kept_paths() -> HashSet<String> {
+    PREFIX_KEPT_PATHS
+        .iter()
+        .map(|path| (*path).to_owned())
+        .collect()
+}
+
+async fn media_file_paths(
+    pool: &PgPool,
+    library_id: LibraryId,
+    available_only: bool,
+) -> Result<HashSet<String>> {
+    let paths: Vec<String> = sqlx::query_scalar(
+        r#"
+        SELECT file_path
+        FROM media_files
+        WHERE library_id = $1 AND (is_available OR NOT $2)
+        "#,
+    )
+    .bind(library_id.as_uuid())
+    .bind(available_only)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(paths.into_iter().collect())
 }
 
 fn seed_status(
@@ -575,13 +635,10 @@ async fn folder_inventory_prefix_deletion_deletes_roots_and_children_only(
     let repo = PostgresFolderInventoryRepository::new(pool.clone());
     let library_id = fixture_library_id();
 
-    for (idx, path) in [
-        "/fixture/library/a/removed",
-        "/fixture/library/a/removed/child",
-        "/fixture/library/a/removed-sibling",
-    ]
-    .iter()
-    .enumerate()
+    for (idx, path) in PREFIX_REMOVED_PATHS
+        .iter()
+        .chain(PREFIX_KEPT_PATHS.iter())
+        .enumerate()
     {
         seed_folder_inventory_path(
             &pool,
@@ -593,19 +650,16 @@ async fn folder_inventory_prefix_deletion_deletes_roots_and_children_only(
     }
 
     let deleted = repo
-        .delete_by_path_prefixes(
-            library_id,
-            vec!["/fixture/library/a/removed".to_owned()],
-        )
+        .delete_by_path_prefixes(library_id, removed_prefixes())
         .await?;
-    assert_eq!(deleted, 2);
+    assert_eq!(deleted, PREFIX_REMOVED_PATHS.len() as u64);
 
     let remaining = repo.get_folder_inventory(library_id).await?;
-    let remaining_paths: Vec<_> = remaining
+    let remaining_paths: HashSet<_> = remaining
         .into_iter()
         .map(|folder| folder.folder_path)
         .collect();
-    assert_eq!(remaining_paths, vec!["/fixture/library/a/removed-sibling"]);
+    assert_eq!(remaining_paths, kept_paths());
 
     Ok(())
 }
@@ -620,28 +674,89 @@ async fn scan_cursor_prefix_deletion_deletes_roots_and_children_only(
     let repo = PostgresCursorRepository::new(pool.clone());
     let library_id = fixture_library_id();
 
-    for path in [
-        "/fixture/library/a/removed",
-        "/fixture/library/a/removed/child",
-        "/fixture/library/a/removed-sibling",
-    ] {
+    for path in PREFIX_REMOVED_PATHS.iter().chain(PREFIX_KEPT_PATHS.iter()) {
         repo.upsert(scan_cursor_for_path(library_id, path)).await?;
     }
 
     let deleted = repo
-        .delete_by_path_prefixes(
-            library_id,
-            vec!["/fixture/library/a/removed".to_owned()],
-        )
+        .delete_by_path_prefixes(library_id, removed_prefixes())
         .await?;
-    assert_eq!(deleted, 2);
+    assert_eq!(deleted, PREFIX_REMOVED_PATHS.len());
 
     let remaining = repo.list_by_library(library_id).await?;
-    let remaining_paths: Vec<_> = remaining
+    let remaining_paths: HashSet<_> = remaining
         .into_iter()
         .map(|cursor| cursor.folder_path_norm)
         .collect();
-    assert_eq!(remaining_paths, vec!["/fixture/library/a/removed-sibling"]);
+    assert_eq!(remaining_paths, kept_paths());
+
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn media_prefix_operations_match_roots_and_children_only(
+    pool: PgPool,
+) -> Result<()> {
+    let repo = PostgresMediaRepository::new(pool.clone());
+    let library_id = fixture_library_id();
+
+    let mut removed_media = HashSet::new();
+    for (idx, path) in PREFIX_REMOVED_PATHS
+        .iter()
+        .chain(PREFIX_KEPT_PATHS.iter())
+        .enumerate()
+    {
+        let media_id =
+            Uuid::from_u128(0x70000000000000000000000000000001 + idx as u128);
+        if idx < PREFIX_REMOVED_PATHS.len() {
+            removed_media.insert(MediaID::Movie(MovieID(media_id)));
+        }
+        sqlx::query(
+            r#"
+            INSERT INTO media_files (
+                library_id, media_id, media_type, file_path, filename, file_size
+            )
+            VALUES ($1, $2, 'movie', $3, 'file.mkv', 1)
+            "#,
+        )
+        .bind(library_id.as_uuid())
+        .bind(media_id)
+        .bind(*path)
+        .execute(&pool)
+        .await?;
+    }
+
+    let listed: HashSet<_> = repo
+        .list_media_by_prefixes(library_id, removed_prefixes())
+        .await?
+        .into_iter()
+        .collect();
+    assert_eq!(listed, removed_media);
+
+    let tombstoned = repo
+        .mark_unavailable_by_prefixes(
+            library_id,
+            removed_prefixes(),
+            "folder_removed",
+        )
+        .await?;
+    assert_eq!(tombstoned, PREFIX_REMOVED_PATHS.len() as u64);
+    assert_eq!(
+        media_file_paths(&pool, library_id, true).await?,
+        kept_paths()
+    );
+
+    let deleted = repo
+        .delete_media_by_path_prefixes(library_id, removed_prefixes())
+        .await?;
+    assert_eq!(deleted, PREFIX_REMOVED_PATHS.len() as u64);
+    assert_eq!(
+        media_file_paths(&pool, library_id, false).await?,
+        kept_paths()
+    );
 
     Ok(())
 }

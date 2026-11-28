@@ -796,13 +796,13 @@ impl PostgresMediaRepository {
             r#"
             WITH target_prefixes AS (
                 SELECT root,
-                       root || $3::text || '%' AS child_pattern
+                       root || $3::text AS child_prefix
                 FROM UNNEST($2::text[]) AS root
             )
             DELETE FROM media_files AS mf
             USING target_prefixes AS p
             WHERE mf.library_id = $1
-              AND (mf.file_path = p.root OR mf.file_path LIKE p.child_pattern)
+              AND (mf.file_path = p.root OR starts_with(mf.file_path, p.child_prefix))
             "#,
             library_id.as_uuid(),
             &roots,
@@ -1313,13 +1313,13 @@ impl FolderDeltaRepository for PostgresMediaRepository {
             r#"
             WITH target_prefixes AS (
                 SELECT root,
-                       root || '/%' AS child_pattern
+                       root || '/' AS child_prefix
                 FROM UNNEST($2::text[]) AS root
             )
             SELECT DISTINCT mf.media_id AS "media_id!", mf.media_type::text AS "media_type!"
             FROM media_files AS mf
             JOIN target_prefixes AS p
-              ON mf.file_path = p.root OR mf.file_path LIKE p.child_pattern
+              ON mf.file_path = p.root OR starts_with(mf.file_path, p.child_prefix)
             WHERE mf.library_id = $1
             "#,
             library_id.as_uuid(),
@@ -1358,7 +1358,7 @@ impl FolderDeltaRepository for PostgresMediaRepository {
             r#"
             WITH target_prefixes AS (
                 SELECT root,
-                       root || '/%' AS child_pattern
+                       root || '/' AS child_prefix
                 FROM UNNEST($3::text[]) AS root
             )
             UPDATE media_files AS mf
@@ -1369,7 +1369,7 @@ impl FolderDeltaRepository for PostgresMediaRepository {
             FROM target_prefixes AS p
             WHERE mf.library_id = $1
               AND mf.is_available = TRUE
-              AND (mf.file_path = p.root OR mf.file_path LIKE p.child_pattern)
+              AND (mf.file_path = p.root OR starts_with(mf.file_path, p.child_prefix))
             "#,
             library_id.as_uuid(),
             reason,

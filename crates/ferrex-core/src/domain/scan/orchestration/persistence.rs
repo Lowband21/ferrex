@@ -4975,13 +4975,13 @@ impl ScanCursorRepository for PostgresCursorRepository {
             r#"
             WITH target_prefixes AS (
                 SELECT root,
-                       root || '/%' AS child_pattern
+                       root || '/' AS child_prefix
                 FROM UNNEST($2::text[]) AS root
             )
             DELETE FROM scan_cursors AS sc
             USING target_prefixes AS p
             WHERE sc.library_id = $1
-              AND (sc.folder_path_norm = p.root OR sc.folder_path_norm LIKE p.child_pattern)
+              AND (sc.folder_path_norm = p.root OR starts_with(sc.folder_path_norm, p.child_prefix))
             "#,
             library_id.0,
             &roots
