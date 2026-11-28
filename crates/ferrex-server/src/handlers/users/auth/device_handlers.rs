@@ -1,6 +1,10 @@
 //! Device-aware authentication handlers built on the new auth domain services.
 
-use axum::{Extension, Json, extract::State, http::HeaderMap};
+use axum::{
+    Extension, Json,
+    extract::{ConnectInfo, State},
+    http::HeaderMap,
+};
 use base64::Engine as _;
 use chrono::{Duration, Utc};
 use ferrex_core::{
@@ -32,6 +36,7 @@ use ferrex_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::net::{IpAddr, SocketAddr};
 
 use tracing::info;
 use uuid::Uuid;
@@ -197,6 +202,7 @@ fn server_pin_policy(policy: &PinSecurityPolicy) -> PinPolicy {
 pub async fn device_login(
     State(state): State<AppState>,
     headers: HeaderMap,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(request): Json<DeviceLoginRequest>,
 ) -> AppResult<Json<ApiResponse<DeviceAuthToken>>> {
     let device_info = extract_device_info(&headers, request.device_info);
@@ -223,7 +229,10 @@ pub async fn device_login(
 
     let device_trust_duration = trust_duration(trust_policy);
 
-    let mut context = build_event_context(&headers);
+    let mut context = build_event_context(
+        &headers,
+        connect.map(|Extension(ConnectInfo(addr))| addr.ip()),
+    );
     context
         .insert_metadata("device_name", json!(device_info.device_name.clone()));
     context.insert_metadata("remember_device", json!(remember_device));
@@ -762,17 +771,24 @@ fn validate_device_public_key(
     Ok(Some((alg.to_string(), pk_b64.to_string())))
 }
 
-fn build_event_context(headers: &HeaderMap) -> AuthEventContext {
+/// The audit IP is the socket peer. Forwarded address headers are client
+/// supplied and are never trusted here, matching TV authorization and the
+/// rate limiter.
+fn build_event_context(
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+) -> AuthEventContext {
     let user_agent = headers
         .get("user-agent")
         .and_then(|h| h.to_str().ok())
         .map(|s| s.to_string());
 
-    let ip_address = headers
-        .get("x-forwarded-for")
-        .or_else(|| headers.get("x-real-ip"))
-        .and_then(|h| h.to_str().ok())
-        .map(|s| s.to_string());
+    let ip_address = peer
+        .map(|ip| match ip {
+            IpAddr::V6(v) => v.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+            _ => ip,
+        })
+        .map(|ip| ip.to_string());
 
     AuthEventContext {
         ip_address,
@@ -1075,5 +1091,26 @@ mod tests {
             assert_eq!(mapped.status, StatusCode::INTERNAL_SERVER_ERROR);
             assert_eq!(mapped.message, public);
         }
+    }
+
+    #[test]
+    fn build_event_context_records_the_peer_not_forwarded_headers() {
+        let mut forged = HeaderMap::new();
+        forged.insert("x-forwarded-for", "10.0.0.5".parse().unwrap());
+        forged.insert("x-real-ip", "10.0.0.6".parse().unwrap());
+        let peer = "198.51.100.7".parse().ok();
+        assert_eq!(
+            build_event_context(&forged, peer).ip_address.as_deref(),
+            Some("198.51.100.7")
+        );
+        assert_eq!(build_event_context(&forged, None).ip_address, None);
+
+        let mapped = "::ffff:192.0.2.1".parse().ok();
+        assert_eq!(
+            build_event_context(&HeaderMap::new(), mapped)
+                .ip_address
+                .as_deref(),
+            Some("192.0.2.1")
+        );
     }
 }
