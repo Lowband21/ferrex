@@ -766,6 +766,19 @@ fn spawn_watch_loop<O: FsWatchObserver + 'static>(
                 break;
             };
 
+            // A backend that lost events (inotify queue overflow, FSEvents
+            // MustScanSubDirs) reports a pathless rescan request; treat it
+            // like any other watcher overflow.
+            let msg = match msg {
+                WatchMessage::Event(event) if event.need_rescan() => {
+                    WatchMessage::Error(
+                        "filesystem watcher lost events and requested a rescan"
+                            .into(),
+                    )
+                }
+                other => other,
+            };
+
             match msg {
                 WatchMessage::Event(event) => {
                     if let Some(normalized) =
@@ -1659,7 +1672,8 @@ mod tests {
     use chrono::Utc;
     use notify::Event;
     use notify::event::{
-        AccessKind, AccessMode, CreateKind, DataChange, EventKind, ModifyKind,
+        AccessKind, AccessMode, CreateKind, DataChange, EventKind, Flag,
+        ModifyKind,
     };
     use tempfile::tempdir;
     use tokio::sync::Mutex;
@@ -3235,6 +3249,71 @@ mod tests {
             .send_watch_message_for_test(
                 harness.library_id,
                 WatchMessage::Error("overflow".into()),
+            )
+            .await?;
+
+        let records = wait_for_records(&harness.queue, 1).await;
+        assert_eq!(records.len(), 1);
+        let record = &records[0];
+        assert_eq!(record.priority, JobPriority::P0);
+        assert_eq!(record.job.scan_reason, ScanReason::WatcherOverflow);
+        assert_eq!(
+            record.job.context.folder_path_norm(),
+            normalize_path(&movie_dir)?.as_str()
+        );
+
+        let event = wait_for_enqueued_event(&mut job_rx).await;
+        assert!(matches!(
+            event.payload,
+            JobEventPayload::Enqueued {
+                kind: JobKind::FolderScan,
+                priority: JobPriority::P0,
+                ..
+            }
+        ));
+        service.unregister_library(harness.library_id).await;
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fs_watch_service_rescan_event_enqueues_p0_rescan_for_root_child()
+    -> Result<()> {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let movie_dir = root.join("Movie C");
+        std::fs::create_dir_all(&movie_dir).unwrap();
+
+        let harness = runtime_harness(root.clone()).await?;
+        let command_executor: Arc<dyn LibraryCommandExecutor> =
+            harness.runtime.clone();
+        let service: FsWatchService = FsWatchService::new(
+            FsWatchConfig {
+                debounce_window: Duration::from_millis(25),
+                max_batch_events: 16,
+                strategy: WatchStrategy::Auto,
+                poll_interval: Duration::from_secs(1),
+                poll_backoff_max: Duration::from_secs(5 * 60),
+            },
+            Arc::new(NoopFsWatchObserver),
+            command_executor,
+        );
+        service
+            .register_library_for_test(
+                harness.library_id,
+                vec![(LibraryRootsId(0), root)],
+            )
+            .await?;
+
+        let mut job_rx = harness.events.subscribe();
+        // notify reports an inotify queue overflow (and FSEvents
+        // MustScanSubDirs) as a pathless event carrying the rescan flag.
+        service
+            .send_watch_message_for_test(
+                harness.library_id,
+                WatchMessage::Event(
+                    Event::new(EventKind::Other).set_flag(Flag::Rescan),
+                ),
             )
             .await?;
 
