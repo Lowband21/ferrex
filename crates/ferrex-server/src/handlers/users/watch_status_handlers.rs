@@ -597,12 +597,7 @@ pub async fn get_series_watch_state_handler(
         .watch_status
         .get_series_watch_status_authorized(&corpus, tmdb_series_id)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to get series watch state: {}", e),
-            )
-        })?;
+        .map_err(progress_write_error)?;
     Ok(Json(ApiResponse::success(status)))
 }
 
@@ -618,12 +613,7 @@ pub async fn get_season_watch_state_handler(
         .watch_status
         .get_series_watch_status_authorized(&corpus, tmdb_series_id)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to get season watch state: {}", e),
-            )
-        })?;
+        .map_err(progress_write_error)?;
     let season = status
         .seasons
         .get(&season_number)
@@ -644,12 +634,7 @@ pub async fn get_series_next_episode_handler(
         .watch_status
         .get_series_watch_status_authorized(&corpus, tmdb_series_id)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to get next episode: {}", e),
-            )
-        })?;
+        .map_err(progress_write_error)?;
     Ok(Json(ApiResponse::success(next.next_episode)))
 }
 
