@@ -1,8 +1,20 @@
 use std::path::Path;
 
+use once_cell::sync::Lazy;
+use regex::Regex;
+
 use crate::domain::media::tv_parser::TvParser;
 
 use super::naming::clean_series_title;
+
+/// Trailing provider-id tags as written by Jellyfin/Emby (`[tvdbid-81189]`,
+/// `[tmdbid=1396]`), Sonarr and Plex (`{tvdb-81189}`), possibly stacked.
+static PROVIDER_ID_TAGS_REGEX: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"(?i)(?:\s*(?:\[(?:tvdb|tmdb|imdb|anidb)(?:id)?[-=][^\]]*\]|\{(?:tvdb|tmdb|imdb|anidb)(?:id)?[-=][^}]*\}))+\s*$",
+    )
+    .expect("provider id tag regex should compile")
+});
 
 /// Extracted hints about a series based on its folder structure.
 #[derive(Debug, Clone)]
@@ -71,7 +83,10 @@ impl SeriesFolderClues {
 }
 
 fn parse_folder_name(name: &str) -> SeriesFolderClues {
-    let mut base = name.trim().to_string();
+    let mut base = PROVIDER_ID_TAGS_REGEX
+        .replace(name.trim(), "")
+        .trim()
+        .to_string();
     let mut year: Option<u16> = None;
     let mut region: Option<String> = None;
 
@@ -191,5 +206,38 @@ mod tests {
         assert_eq!(clues.raw_title, "The Office");
         assert_eq!(clues.year, None);
         assert!(clues.region.is_none());
+    }
+
+    #[test]
+    fn strips_trailing_provider_id_tags() {
+        for name in [
+            "Breaking Bad (2008) [tvdbid-81189]",
+            "Breaking Bad (2008) {tvdb-81189}",
+            "Breaking Bad (2008) [imdbid-tt0903747]",
+            "Breaking Bad (2008) [tvdbid=81189]",
+            "Breaking Bad (2008) {tmdb-1396} [imdbid-tt0903747]",
+        ] {
+            let clues = SeriesFolderClues::from_folder_name(name);
+            assert_eq!(clues.raw_title, "Breaking Bad", "{name}");
+            assert_eq!(clues.normalized_title, "Breaking Bad", "{name}");
+            assert_eq!(clues.year, Some(2008), "{name}");
+        }
+
+        let clues = SeriesFolderClues::from_folder_name(
+            "The Office (2005) (US) [tmdbid-2316]",
+        );
+        assert_eq!(clues.raw_title, "The Office");
+        assert_eq!(clues.year, Some(2005));
+        assert_eq!(clues.region.as_deref(), Some("US"));
+
+        let path = PathBuf::from(
+            "/media/Breaking Bad (2008) [tvdbid-81189]/Season 01/E01.mkv",
+        );
+        let clues = SeriesFolderClues::from_path(&path);
+        assert_eq!(clues.raw_title, "Breaking Bad");
+        assert_eq!(clues.year, Some(2008));
+
+        let clues = SeriesFolderClues::from_folder_name("[tvdbid-1]");
+        assert_eq!(clues.raw_title, "Unknown Series");
     }
 }
