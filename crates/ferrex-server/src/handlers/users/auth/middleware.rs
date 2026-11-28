@@ -246,20 +246,16 @@ pub async fn auth_middleware(
             return Err(StatusCode::FORBIDDEN);
         }
     }
-    if let Some(rest) = path.strip_prefix("/api/v1/libraries/") {
-        let id = rest
-            .split('/')
-            .next()
-            .and_then(|id| uuid::Uuid::parse_str(id).ok());
-        if let Some(id) = id {
-            if !corpus.permits_library(ferrex_core::types::LibraryId(id)) {
-                return Err(StatusCode::NOT_FOUND);
-            }
-            if rest.contains("/scans:")
-                && !permissions.has_permission("libraries:scan")
-            {
-                return Err(StatusCode::FORBIDDEN);
-            }
+    if let Some(rest) = path.strip_prefix("/api/v1/libraries/")
+        && let Some(id) = library_scope(rest)?
+    {
+        if !corpus.permits_library(ferrex_core::types::LibraryId(id)) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        if rest.contains("/scans:")
+            && !permissions.has_permission("libraries:scan")
+        {
+            return Err(StatusCode::FORBIDDEN);
         }
     }
 
@@ -267,6 +263,20 @@ pub async fn auth_middleware(
     request.extensions_mut().insert(permissions);
 
     Ok(next.run(request).await)
+}
+
+/// Library a `/api/v1/libraries/{id}/...` request is scoped to, read from the
+/// raw segment after that prefix (`rest`). axum routes on the raw path but
+/// percent-decodes `Path` params, so an encoded id would reach its handler as
+/// a valid UUID while failing to parse here, skipping the library checks.
+/// Such a segment is refused instead; a real id (a UUID or `indices`) never
+/// contains '%', and without one the raw and decoded segments are identical.
+fn library_scope(rest: &str) -> Result<Option<uuid::Uuid>, StatusCode> {
+    let segment = rest.split('/').next().unwrap_or_default();
+    if segment.contains('%') {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(uuid::Uuid::parse_str(segment).ok())
 }
 
 pub async fn optional_auth_middleware(
@@ -436,6 +446,24 @@ mod tests {
         let response = ensure_admin_scope(Some(&SessionScope::Playback))
             .expect_err("playback scope should be rejected");
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn library_scope_refuses_percent_encoded_ids() {
+        let raw = "0193a1b2-0000-7000-8000-000000000001";
+        let id = uuid::Uuid::parse_str(raw).unwrap();
+        // Both decode to `raw`, which the handler's `Path<Uuid>` accepts.
+        let dash_encoded = "0193a1b2%2D0000-7000-8000-000000000001";
+        let digit_encoded = "%30193a1b2-0000-7000-8000-000000000001";
+
+        assert_eq!(library_scope(&format!("{raw}/scans:pause")), Ok(Some(id)));
+        assert_eq!(library_scope("indices/all"), Ok(None));
+        assert_eq!(library_scope("not-a-uuid/media"), Ok(None));
+        assert_eq!(
+            library_scope(&format!("{dash_encoded}/scans:pause")),
+            Err(StatusCode::NOT_FOUND)
+        );
+        assert_eq!(library_scope(digit_encoded), Err(StatusCode::NOT_FOUND));
     }
 
     #[test]
