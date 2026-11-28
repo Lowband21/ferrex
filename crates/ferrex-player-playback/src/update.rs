@@ -471,7 +471,14 @@ fn apply_snapshot_to_domain(
         PlaybackContentFit::None => iced::ContentFit::None,
         PlaybackContentFit::ScaleDown => iced::ContentFit::ScaleDown,
     };
-    state.is_fullscreen = snapshot.fullscreen;
+    // Only mpv sessions that own their window report the real fullscreen
+    // state. For Subwave and composited sessions the Iced window mode, kept
+    // by ToggleFullscreen and DisableFullscreen, stays authoritative.
+    if snapshot.target.backend == BackendKind::Mpv
+        && !snapshot.target.is_mpv_vulkan_composited()
+    {
+        state.is_fullscreen = snapshot.fullscreen;
+    }
     state.is_loading_video = snapshot.state == PlaybackState::Loading;
 
     if delivery == SnapshotDelivery::EventDriven {
@@ -5374,6 +5381,38 @@ mod tests {
 
         assert_eq!(state.last_valid_position, 45.0);
         assert!(state.is_loading_video);
+    }
+
+    #[test]
+    fn snapshot_fullscreen_projects_only_for_window_owning_mpv() {
+        use crate::contract::PlaybackTarget;
+
+        let project = |target, window_fullscreen, snapshot_fullscreen| {
+            let mut state = PlayerDomainState {
+                is_fullscreen: window_fullscreen,
+                ..PlayerDomainState::default()
+            };
+            let mut snapshot = PlaybackSnapshot::new(
+                crate::contract::SessionGeneration::new(1),
+                target,
+                crate::contract::PlaybackCapabilities::default(),
+            );
+            snapshot.fullscreen = snapshot_fullscreen;
+            apply_snapshot_to_domain(
+                &mut state,
+                &snapshot,
+                SnapshotDelivery::LegacyPolled,
+            );
+            state.is_fullscreen
+        };
+
+        // Subwave and composited snapshots never learn about an Iced
+        // window toggle, so they must not revert it.
+        assert!(project(PlaybackTarget::GSTREAMER_INTEGRATED, true, false));
+        assert!(!project(PlaybackTarget::GSTREAMER_INTEGRATED, false, true));
+        assert!(project(PlaybackTarget::MPV_VULKAN_COMPOSITED, true, false));
+        // mpv that owns its window reports the real fullscreen state.
+        assert!(project(PlaybackTarget::MPV_NATIVE_WINDOW, false, true));
     }
 
     #[test]
