@@ -445,21 +445,28 @@ impl FolderScanActor for DefaultFolderScanActor {
                     )
                 }
                 FolderScanContext::Season(season_ctx) => {
-                    let info = TvParser::parse_episode_info(file.as_path())
-                        .ok_or_else(|| {
-                            MediaError::InvalidMedia(format!(
-                                "episode file did not match parsing rules: {}",
-                                file.display()
-                            ))
-                        })?;
+                    // One extra or misfiled file must not dead-letter the
+                    // whole season folder; skip it like a metadata error.
+                    let Some(info) =
+                        TvParser::parse_episode_info(file.as_path())
+                    else {
+                        tracing::warn!(
+                            target: "scan::jobs",
+                            file = %file.display(),
+                            "skipping episode file that did not match parsing rules"
+                        );
+                        continue;
+                    };
 
                     if info.season != season_ctx.season_number {
-                        return Err(MediaError::InvalidMedia(format!(
-                            "episode season mismatch (expected S{:02}, got S{:02}) for {}",
-                            season_ctx.season_number,
-                            info.season,
-                            file.display()
-                        )));
+                        tracing::warn!(
+                            target: "scan::jobs",
+                            file = %file.display(),
+                            expected_season = season_ctx.season_number,
+                            parsed_season = info.season,
+                            "skipping episode file whose parsed season does not match its season folder"
+                        );
+                        continue;
                     }
 
                     let series_folder_name =
@@ -609,7 +616,9 @@ impl FolderScanActor for DefaultFolderScanActor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::scan::context::{MovieFolderScanContext, MovieRootPath};
+    use crate::domain::scan::context::{
+        MovieFolderScanContext, MovieRootPath, SeriesRootPath,
+    };
     use crate::domain::scan::orchestration::job::ScanReason;
     use crate::types::ids::LibraryId;
 
@@ -679,5 +688,60 @@ mod tests {
         assert!(plan.directories.is_empty());
         assert!(plan.media_files.is_empty());
         assert_eq!(plan.generated_listing_hash, compute_listing_hash(&[]));
+    }
+
+    #[tokio::test]
+    async fn season_scan_skips_unparseable_and_misfiled_episode_files() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let show = temp.path().join("Show");
+        let season = show.join("Season 1");
+        tokio::fs::create_dir_all(&season)
+            .await
+            .expect("create season folder");
+        for name in [
+            "Show.S01E01.mkv",
+            "Behind the Scenes.mkv",
+            "Show.S02E01.mkv",
+        ] {
+            tokio::fs::write(season.join(name), b"")
+                .await
+                .expect("create episode file");
+        }
+
+        let series_root_path = SeriesRootPath::try_new_under_library_root(
+            &temp.path().to_string_lossy(),
+            show.to_string_lossy().to_string(),
+        )
+        .expect("series root under library root");
+        let (season_folder_path, season_number) =
+            SeasonFolderPath::try_new_under_series_root(
+                &series_root_path,
+                season.to_string_lossy().to_string(),
+            )
+            .expect("season folder under series root");
+        assert_eq!(season_number, 1);
+
+        let job = FolderScanJob {
+            context: FolderScanContext::Season(SeasonFolderScanContext {
+                library_id: LibraryId::new(),
+                series_root_path,
+                season_folder_path,
+                season_number,
+            }),
+            scan_reason: ScanReason::MaintenanceSweep,
+            enqueue_time: Utc::now(),
+            device_id: None,
+        };
+        let actor = DefaultFolderScanActor::new();
+
+        let plan = actor.plan_listing(&job).await.expect("plan season folder");
+        assert_eq!(plan.media_files.len(), 3);
+
+        let discovered = actor
+            .discover_media(&plan, &job)
+            .await
+            .expect("bad files must not fail the season folder");
+        assert_eq!(discovered.len(), 1);
+        assert!(discovered[0].path_norm.ends_with("Show.S01E01.mkv"));
     }
 }
