@@ -3464,6 +3464,9 @@ where
                 e
             );
             state.clear_external_playback();
+            // The internal session was stopped for the handoff; reopen it
+            // where it was rather than at its original start hint.
+            state.pending_resume_position = resume_position;
             DomainUpdateResult::task(load_video::<P>(state, context.ui))
         }
     }
