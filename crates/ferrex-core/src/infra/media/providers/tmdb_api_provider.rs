@@ -21,6 +21,26 @@ pub enum ProviderError {
     ParseError(String),
 }
 
+/// The client's own messages ("internal server error with code 429",
+/// "couldn't execute request") name no transient condition, so the scan
+/// dispatcher dead-lettered jobs that hit a rate limit, a server error or a
+/// dropped connection. The request source is never shown: its URL carries the
+/// API key. Other statuses keep their message, which callers match for 404.
+fn client_error(err: tmdb_api::error::Error) -> ProviderError {
+    use tmdb_api::error::Error;
+
+    match err {
+        Error::Server { code: 429, .. } => ProviderError::RateLimited,
+        Error::Server { code, .. } if code >= 500 => ProviderError::ApiError(
+            format!("TMDB temporarily unavailable (HTTP {code})"),
+        ),
+        Error::Request { .. } => {
+            ProviderError::ApiError("TMDB connection failed".into())
+        }
+        other => ProviderError::ApiError(other.to_string()),
+    }
+}
+
 use super::tmdb_discover::{
     DiscoverMovieItem, DiscoverMovieQuery, DiscoverPage, DiscoverTvItem,
     DiscoverTvQuery,
@@ -397,7 +417,7 @@ impl TmdbApiProvider {
 
         let popular_movies_cmd = self.client.list_popular_movies(&params).await;
 
-        popular_movies_cmd.map_err(|e| ProviderError::ApiError(e.to_string()))
+        popular_movies_cmd.map_err(client_error)
     }
 
     /// Fetch a  of popular TV shows
@@ -414,7 +434,7 @@ impl TmdbApiProvider {
         let popular_tvshows_cmd =
             self.client.list_popular_tvshows(&params).await;
 
-        popular_tvshows_cmd.map_err(|e| ProviderError::ApiError(e.to_string()))
+        popular_tvshows_cmd.map_err(client_error)
     }
 
     /// Search for movies and return lightweight references
@@ -434,7 +454,7 @@ impl TmdbApiProvider {
 
         let results = self.client.search_movies(query, &params).await;
 
-        results.map_err(|e| ProviderError::ApiError(e.to_string()))
+        results.map_err(client_error)
     }
 
     /// Search for TV series and return lightweight references
@@ -454,7 +474,7 @@ impl TmdbApiProvider {
 
         let results = self.client.search_tvshows(query, &params).await;
 
-        results.map_err(|e| ProviderError::ApiError(e.to_string()))
+        results.map_err(client_error)
     }
 
     /// Get full movie details - returns TMDB type directly
@@ -469,12 +489,10 @@ impl TmdbApiProvider {
 
         let details = self.client.get_movie_details(id, &params).await;
 
-        details
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
-            .and_then(|response| {
-                Self::confirm_metadata_identity(id, response.inner.id)?;
-                Ok(response)
-            })
+        details.map_err(client_error).and_then(|response| {
+            Self::confirm_metadata_identity(id, response.inner.id)?;
+            Ok(response)
+        })
     }
 
     /// Get regional release dates for a movie (contains certifications)
@@ -485,7 +503,7 @@ impl TmdbApiProvider {
         self.client
             .get_movie_release_dates(id)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
             .and_then(|response| {
                 Self::confirm_metadata_identity(id, response.id)?;
                 Ok(response)
@@ -500,7 +518,7 @@ impl TmdbApiProvider {
         self.client
             .get_movie_keywords(id)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
             .and_then(|response| {
                 Self::confirm_metadata_identity(id, response.id)?;
                 Ok(response)
@@ -520,7 +538,7 @@ impl TmdbApiProvider {
         self.client
             .get_movie_videos(id, &params)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
     }
 
     /// Get movie translations
@@ -531,7 +549,7 @@ impl TmdbApiProvider {
         self.client
             .get_movie_translations(id)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
     }
 
     /// Get movie alternative titles
@@ -547,7 +565,7 @@ impl TmdbApiProvider {
         self.client
             .get_movie_alternative_titles(id, &params)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
     }
 
     /// Get movie recommendations
@@ -565,7 +583,7 @@ impl TmdbApiProvider {
         self.client
             .get_movie_recommendations(id, &params)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
     }
 
     /// Get similar movies
@@ -583,7 +601,7 @@ impl TmdbApiProvider {
         self.client
             .get_similar_movies(id, &params)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
     }
 
     /// Get movie external IDs
@@ -594,7 +612,7 @@ impl TmdbApiProvider {
         self.client
             .get_movie_external_ids(id)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
             .and_then(|response| {
                 Self::confirm_metadata_identity(id, response.id)?;
                 Ok(response)
@@ -616,7 +634,7 @@ impl TmdbApiProvider {
             .await
             .map_err(|e| {
                 error!("Failed to map movie images for id {}", id);
-                ProviderError::ApiError(e.to_string())
+                client_error(e)
             })
     }
 
@@ -633,7 +651,7 @@ impl TmdbApiProvider {
         self.client
             .get_movie_credits(id, &params)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
             .and_then(|response| {
                 Self::confirm_metadata_identity(id, response.id)?;
                 Ok(response)
@@ -653,7 +671,7 @@ impl TmdbApiProvider {
         self.client
             .get_tvshow_details(id, &params)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
             .and_then(|response| {
                 Self::confirm_metadata_identity(id, response.inner.id)?;
                 Ok(response)
@@ -668,7 +686,7 @@ impl TmdbApiProvider {
         self.client
             .get_tvshow_content_ratings(id)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
             .and_then(|response| {
                 Self::confirm_metadata_identity(id, response.id)?;
                 Ok(response)
@@ -691,7 +709,7 @@ impl TmdbApiProvider {
         self.client
             .get_tvshow_images(id, &params)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
     }
 
     /// Get TV series credits (cast and crew)
@@ -707,7 +725,7 @@ impl TmdbApiProvider {
         self.client
             .get_tvshow_aggregate_credits(id, &params)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
             .and_then(|response| {
                 Self::confirm_metadata_identity(id, response.id)?;
                 Ok(response)
@@ -782,7 +800,7 @@ impl TmdbApiProvider {
         self.client
             .get_tvshow_season_details(series_id, season_number.into(), &params)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
     }
 
     /// Get episode details - returns TMDB type directly
@@ -805,7 +823,7 @@ impl TmdbApiProvider {
                 &params,
             )
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
             .and_then(|response| {
                 if response.inner.id == 0
                     || response.inner.season_number != u64::from(season_number)
@@ -832,7 +850,7 @@ impl TmdbApiProvider {
         self.client
             .list_movie_genres(&params)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
     }
 
     /// Get all TV genres
@@ -847,11 +865,60 @@ impl TmdbApiProvider {
         self.client
             .list_tvshow_genres(&params)
             .await
-            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .map_err(client_error)
     }
 
     /// Build a poster URL from a poster path
     pub fn get_poster_url(&self, path: &str, size: ImageSize) -> String {
         format!("{}/{}{}", TMDB_IMAGE_BASE, size.to_tmdb_param(), path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::client_error;
+    use tmdb_api::error::{Error, ServerOtherBodyError};
+
+    fn server(code: u16) -> Error {
+        Error::Server {
+            code,
+            content: ServerOtherBodyError {
+                status_code: 25,
+                status_message: "over limit".into(),
+            },
+        }
+    }
+
+    /// The scan dispatcher retries an internal error only when its text
+    /// names a transient condition.
+    fn as_scan_error(err: Error) -> String {
+        format!("TMDB search failed: {}", client_error(err)).to_lowercase()
+    }
+
+    #[test]
+    fn transient_failures_read_as_retryable() {
+        assert!(as_scan_error(server(429)).contains("rate limit"));
+        assert!(as_scan_error(server(502)).contains("temporar"));
+
+        let reset = as_scan_error(Error::Request {
+            source: Box::new(std::io::Error::other(
+                "reset by peer: /3/search/movie?api_key=secret",
+            )),
+        });
+        assert!(reset.contains("connection"));
+        assert!(!reset.contains("secret"));
+    }
+
+    #[test]
+    fn permanent_failures_keep_their_message() {
+        let not_found = as_scan_error(server(404));
+        assert!(not_found.contains("404"));
+        assert!(!not_found.contains("temporar"));
+        assert!(!not_found.contains("rate limit"));
+
+        let unreadable = as_scan_error(Error::Response {
+            source: Box::new(std::io::Error::other("expected value")),
+        });
+        assert!(!unreadable.contains("connection"));
     }
 }
