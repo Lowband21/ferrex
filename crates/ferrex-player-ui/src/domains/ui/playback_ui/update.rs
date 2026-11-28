@@ -421,6 +421,11 @@ fn update_playback_ui_inner(
             ) {
                 return DomainUpdateResult::task(Task::none());
             }
+            // A series continuation always starts playing. Only an explicit
+            // PlayMediaWithOptions may ask for a paused start, and a remote
+            // prepare that started the previous episode paused must not leak
+            // into the next one.
+            state.domains.player.state.start_paused = false;
             use ferrex_player_playback::update::PlaybackStartMode;
             let next = match mode {
                 PlaybackStartMode::Internal => {

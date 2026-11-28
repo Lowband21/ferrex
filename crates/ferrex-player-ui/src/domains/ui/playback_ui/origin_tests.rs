@@ -459,6 +459,37 @@ async fn continuation_capture_keeps_the_first_detail_origin() {
 }
 
 #[tokio::test]
+async fn continue_media_clears_start_paused() {
+    let mut state = fixture().await;
+    let attempt = state.domains.player.state.begin_playback_attempt().unwrap();
+    // A remote prepare started the previous episode paused; the fixture has
+    // no remote session left, so the continuation is local.
+    state.domains.player.state.start_paused = true;
+    let next = MediaID::Episode(EpisodeID(Uuid::from_u128(0x305)));
+    // A stale continuation is refused before it changes anything.
+    update_playback_ui(
+        &mut state,
+        PlaybackMessage::ContinueMedia {
+            media_id: next,
+            mode: PlaybackStartMode::Internal,
+            attempt: attempt + 1,
+        },
+    );
+    assert!(state.domains.player.state.start_paused);
+    // The accepted continuation starts the next episode playing.
+    update_playback_ui(
+        &mut state,
+        PlaybackMessage::ContinueMedia {
+            media_id: next,
+            mode: PlaybackStartMode::Internal,
+            attempt,
+        },
+    );
+    assert!(!state.domains.player.state.start_paused);
+    assert_eq!(state.domains.player.state.playback_attempt, attempt);
+}
+
+#[tokio::test]
 async fn older_finished_attempt_cannot_interrupt_a_new_pending_launch() {
     let mut state = fixture().await;
     origin::capture(&mut state);
