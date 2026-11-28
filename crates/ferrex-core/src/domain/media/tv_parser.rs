@@ -299,19 +299,23 @@ impl TvParser {
                             && abs_ep > 0
                             && abs_ep < 10000
                         {
+                            // If we're in a season folder, use that season
+                            let season =
+                                Self::parse_season_from_path(path).unwrap_or(1);
+
                             debug!(
                                 "Parsed absolute episode: {} from {}",
                                 abs_ep, filename
                             );
                             return Some(EpisodeInfo {
-                                season: 1,
+                                season,
                                 episode: abs_ep,
                                 end_episode: None,
                                 year: None,
                                 month: None,
                                 day: None,
                                 absolute_episode: Some(abs_ep),
-                                is_special: false,
+                                is_special: season == 0,
                             });
                         }
                     }
@@ -909,5 +913,23 @@ mod tests {
             assert_eq!(info.episode, episode, "{name}");
             assert_eq!(info.absolute_episode, Some(episode), "{name}");
         }
+    }
+
+    #[test]
+    fn anime_absolute_number_takes_season_from_folder() {
+        let season3 = PathBuf::from(
+            "/media/Anime/Show/Season 3/[Subs] Show S3 - 01 (1080p).mkv",
+        );
+        let info = TvParser::parse_episode_info(&season3).unwrap();
+        assert_eq!((info.season, info.episode), (3, 1));
+        assert_eq!(info.absolute_episode, Some(1));
+        assert!(!info.is_special);
+
+        let special = PathBuf::from(
+            "/media/Anime/Show/Specials/[Group] Show - 01 [720p].mkv",
+        );
+        let info = TvParser::parse_episode_info(&special).unwrap();
+        assert_eq!((info.season, info.episode), (0, 1));
+        assert!(info.is_special);
     }
 }
