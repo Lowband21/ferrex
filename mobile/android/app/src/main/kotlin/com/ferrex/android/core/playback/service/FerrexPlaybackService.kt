@@ -45,6 +45,8 @@ class FerrexPlaybackService : MediaSessionService() {
     private var notificationNonce = java.util.UUID.randomUUID().toString()
     private var notificationFence: Pair<Long, Long>? = null
     private var nextAction: CompanionDisplayedCommand? = null
+    // A possible foreground start is answered in onStartCommand, so no self-stop may come before it.
+    private var startHandled = false
     private val notificationListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) { updateNotification() }
     }
@@ -154,10 +156,15 @@ class FerrexPlaybackService : MediaSessionService() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        startHandled = true
         if (!foreground && intent?.action == Intent.ACTION_MEDIA_BUTTON) {
             // A platform media-button start of the exported service is a foreground start.
             answerForegroundStart()
             lastNotification = null; foregroundState = null
+            updateNotification()
+        } else if (!foreground && owner.hasRetainedPlace) {
+            // The retained-place self-stop deferred from onCreate happens here, after this start is handled.
+            lastNotification = null
             updateNotification()
         }
         if (intent != null && (intent.action == ACTION_TOGGLE || intent.action == ACTION_NEXT) && owner != null &&
@@ -228,7 +235,7 @@ class FerrexPlaybackService : MediaSessionService() {
             foreground = false
             foregroundState = false
             manager.cancel(NOTIFICATION_ID)
-            if (owner.hasRetainedPlace) stopSelf()
+            if (owner.hasRetainedPlace && startHandled) stopSelf()
             return
         }
         val notification = Notification.Builder(this, CHANNEL)

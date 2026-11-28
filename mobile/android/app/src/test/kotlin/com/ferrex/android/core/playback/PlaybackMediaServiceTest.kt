@@ -48,6 +48,45 @@ class PlaybackMediaServiceTest {
         } finally { controller.destroy() }
     }
 
+    @Test fun warmServiceWithRetainedPlaceStopsOnlyAfterOnStartCommandAnswersTheStart() = runTest(dispatcher) {
+        val changes = MutableStateFlow(0)
+        val route = PlaybackRouteContract("file", "movie", BrowseMediaType.Movie, 0.0, false, "source")
+        val host = PlaybackSessionHost({ BoundPlaybackSession(null, null, null, null, { true }, {}, {}, { _, _ -> },
+            preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/unused", 0, 60)) }) },
+            changes, {
+                object : SessionPlayer {
+                    override val media3: Player? = null // Nothing loaded, as after a failed preparation.
+                    override val positionMs = 0L
+                    override val durationMs = 0L
+                    override val playing = false
+                    override fun prepare(playback: PreparedPlayback) {}
+                    override fun listen(events: SessionPlayer.Events) {}
+                    override fun release() {}
+                }
+            }, ownerScope = backgroundScope)
+        try {
+            assertTrue(host.launch(route, startPaused = true)); runCurrent()
+            host.serviceDetached() // The earlier service instance was destroyed; the process stays warm.
+            retained.set(null, host)
+            for (start in listOf(Intent(Intent.ACTION_MEDIA_BUTTON), Intent())) {
+                assertTrue(host.hasRetainedPlace)
+                val controller = Robolectric.buildService(FerrexPlaybackService::class.java, start).create()
+                try {
+                    val shadow = org.robolectric.Shadows.shadowOf(controller.get())
+                    ShadowLooper.idleMainLooper()
+                    // Stopping before onStartCommand would leave a foreground start unanswered.
+                    assertFalse(shadow.isStoppedBySelf)
+                    controller.startCommand(0, 1)
+                    if (start.action == Intent.ACTION_MEDIA_BUTTON) {
+                        assertEquals(1001, shadow.lastForegroundNotificationId)
+                        assertTrue(shadow.isForegroundStopped)
+                    }
+                    assertTrue(shadow.isStoppedBySelf)
+                } finally { controller.destroy() }
+            }
+        } finally { host.close() }
+    }
+
     @Test fun oneRealMediaSessionChangesDelegateWithoutStoppingLocalAndIgnoresForgedServiceIntents() = runTest(dispatcher) {
         val changes = MutableStateFlow(0)
         val app = RuntimeEnvironment.getApplication()
