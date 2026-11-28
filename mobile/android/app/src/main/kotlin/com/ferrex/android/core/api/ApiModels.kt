@@ -53,12 +53,14 @@ data class DeviceInfo(
     @SerialName("hardware_id") val hardwareId: String? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class DevicePasswordLoginRequest(
     val username: String,
     val password: String,
     @SerialName("device_info") val deviceInfo: DeviceInfo,
-    @SerialName("remember_device") val rememberDevice: Boolean = false,
+    // Always sent: an omitted field lets the server's remember-by-default policy decide.
+    @EncodeDefault @SerialName("remember_device") val rememberDevice: Boolean = false,
     @SerialName("device_public_key") val devicePublicKey: String? = null,
     @SerialName("device_key_alg") val deviceKeyAlgorithm: String? = null,
 )

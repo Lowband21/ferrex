@@ -56,10 +56,9 @@ class FerrexApiClientAuthTest {
             val request = server.takeRequest()
             assertEquals("POST", request.method)
             assertEquals("/api/v1/auth/device/login", request.path)
-            val postedDeviceInfo = Json.parseToJsonElement(request.body.readUtf8())
-                .jsonObject
-                .getValue("device_info")
-                .jsonObject
+            val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+            assertEquals("false", body.getValue("remember_device").jsonPrimitive.content)
+            val postedDeviceInfo = body.getValue("device_info").jsonObject
             assertEquals(
                 "018f5f8d-0000-7000-8000-000000000001",
                 postedDeviceInfo.getValue("device_id").jsonPrimitive.content,
