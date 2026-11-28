@@ -734,7 +734,8 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = [0; 16384];
-            socket.read(&mut bytes).await.unwrap();
+            let n = socket.read(&mut bytes).await.unwrap();
+            assert!(n > 0, "the client sent its request");
             socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\nX-Private: SECRET\r\nConnection: close\r\n\r\nSECRET").await.unwrap();
         });
         let binding =
