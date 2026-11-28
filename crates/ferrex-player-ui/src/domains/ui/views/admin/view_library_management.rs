@@ -1476,8 +1476,13 @@ fn truncate_path(path: &str) -> String {
     if path.len() <= MAX_LEN {
         path.to_string()
     } else {
-        let tail = &path[path.len() - (MAX_LEN.saturating_sub(3))..];
-        format!("…{}", tail)
+        // Server paths are arbitrary UTF-8; move the cut forward to a char
+        // boundary so names like "Amélie" do not panic the view.
+        let mut start = path.len() - (MAX_LEN.saturating_sub(3));
+        while !path.is_char_boundary(start) {
+            start += 1;
+        }
+        format!("…{}", &path[start..])
     }
 }
 
@@ -1786,6 +1791,23 @@ mod tests {
             )
             .0,
             "Retrying"
+        );
+    }
+
+    #[test]
+    fn truncate_path_keeps_multibyte_tail_on_a_char_boundary() {
+        // 80 bytes: the naive cut at byte 35 lands inside an 'é'.
+        let path = "é".repeat(40);
+        let truncated = truncate_path(&path);
+        assert!(truncated.starts_with('…'));
+        assert!(truncated.ends_with('é'));
+
+        // 62 bytes: the naive cut at byte 17 lands inside the first 'é'.
+        let path =
+            "/media/Movies/Amélie (2001)/Amélie (2001) - 1080p.BluRay.mkv";
+        assert_eq!(
+            truncate_path(path),
+            "…lie (2001)/Amélie (2001) - 1080p.BluRay.mkv"
         );
     }
 }
