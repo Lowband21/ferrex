@@ -3349,17 +3349,6 @@ impl TmdbMetadataActor {
             media_file.media_file_metadata = Some(meta);
         }
 
-        let upsert = self.media_files_write.upsert(media_file.clone()).await?;
-        let actual_file_id = upsert.id;
-        media_file.id = actual_file_id;
-        self.media_files_write
-            .mark_available_with_fingerprint(
-                command.analyzed.library_id,
-                &command.analyzed.path_norm,
-                &command.analyzed.fingerprint,
-            )
-            .await?;
-
         // let (episode_details, tmdb_episode_id) = if series_ref.tmdb_id > 0 {
         let (mut details, tmdb_episode_id) = {
             // TODO: Thread language through
@@ -3431,6 +3420,12 @@ impl TmdbMetadataActor {
                 }
             }
         };
+
+        // Write the file row only once TMDB has resolved the episode, so a
+        // missing or misnumbered episode leaves nothing behind.
+        let upsert = self.media_files_write.upsert(media_file.clone()).await?;
+        let actual_file_id = upsert.id;
+        media_file.id = actual_file_id;
 
         Self::mark_coverage(
             &mut details.metadata_coverage,
@@ -3525,6 +3520,17 @@ impl TmdbMetadataActor {
 
         self.media_refs
             .store_episode_reference(&episode_ref)
+            .await?;
+
+        // Stamp the fingerprint last: folder reconcile treats a fingerprinted
+        // row as unchanged, so an earlier failure must leave it unstamped for
+        // the file to go back through the pipeline.
+        self.media_files_write
+            .mark_available_with_fingerprint(
+                command.analyzed.library_id,
+                &command.analyzed.path_norm,
+                &command.analyzed.fingerprint,
+            )
             .await?;
 
         Ok((episode_ref, tmdb_episode_id))
