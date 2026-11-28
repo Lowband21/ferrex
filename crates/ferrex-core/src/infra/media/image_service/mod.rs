@@ -566,8 +566,22 @@ impl ImageService {
             )));
         }
 
-        // Gather metadata from the freshly downloaded bytes.
-        let (width, height) = self.get_image_dimensions(&bytes)?;
+        // Gather metadata from the freshly downloaded bytes. The full decode
+        // also rejects an undecodable body before it is stored, and runs on
+        // the blocking pool so it does not stall an async runtime worker.
+        let with_theme_color =
+            matches!(lup.imz.image_variant(), ImageVariant::Poster);
+        let decode_bytes = bytes.clone();
+        let (width, height, theme_color) =
+            tokio::task::spawn_blocking(move || {
+                Self::decode_downloaded_image(&decode_bytes, with_theme_color)
+            })
+            .await
+            .map_err(|err| {
+                MediaError::Internal(format!(
+                    "Failed to join image decode task: {err}"
+                ))
+            })??;
         let decoded_dimensions = ImageDimensions::try_from((width, height))
             .map_err(|err| {
                 MediaError::InvalidMedia(format!(
@@ -586,13 +600,6 @@ impl ImageService {
         self.file_store
             .write_if_missing(&token, bytes.as_ref())
             .await?;
-
-        let theme_color =
-            if matches!(lup.imz.image_variant(), ImageVariant::Poster) {
-                self.extract_theme_color(&bytes)
-            } else {
-                None
-            };
 
         // Use owned metadata so we can safely build an ImgInput with &str fields.
         struct OwnedImgMeta {
@@ -1114,30 +1121,42 @@ impl ImageService {
         }
     }
 
-    /// Get image dimensions using the image crate
-    fn get_image_dimensions(&self, data: &[u8]) -> Result<(u32, u32)> {
+    /// Decode a downloaded image once, returning its dimensions and, when
+    /// requested, its theme color. Blocking: call it off the async runtime.
+    fn decode_downloaded_image(
+        data: &[u8],
+        with_theme_color: bool,
+    ) -> Result<(u32, u32, Option<String>)> {
         use image::GenericImageView;
 
         let img = image::load_from_memory(data).map_err(|e| {
             MediaError::InvalidMedia(format!("Failed to decode image: {}", e))
         })?;
 
-        Ok(img.dimensions())
+        let (width, height) = img.dimensions();
+        let theme_color = if with_theme_color {
+            Self::theme_color_from_image(&img)
+        } else {
+            None
+        };
+        Ok((width, height, theme_color))
     }
 
     /// Extract dominant color from image data
     pub fn extract_theme_color(&self, data: &[u8]) -> Option<String> {
-        use image::{GenericImageView, Rgba};
-        use std::collections::HashMap;
-
-        // Try to decode the image
-        let img = match image::load_from_memory(data) {
-            Ok(img) => img,
+        match image::load_from_memory(data) {
+            Ok(img) => Self::theme_color_from_image(&img),
             Err(e) => {
                 warn!("Failed to decode image for color extraction: {}", e);
-                return None;
+                None
             }
-        };
+        }
+    }
+
+    /// Extract dominant color from a decoded image
+    fn theme_color_from_image(img: &image::DynamicImage) -> Option<String> {
+        use image::{GenericImageView, Rgba};
+        use std::collections::HashMap;
 
         let (width, height) = img.dimensions();
 
@@ -1601,5 +1620,38 @@ mod tests {
             image::load_from_memory(&encoded).expect("decode thumbnail jpeg");
         assert_eq!(decoded.width(), target_w);
         assert_eq!(decoded.height(), target_h);
+    }
+
+    #[test]
+    fn downloaded_image_decode_returns_dimensions_and_theme_color() {
+        use image::{ImageFormat, ImageResult, Rgb, RgbImage};
+
+        fn solid_png(width: u32, height: u32) -> ImageResult<Vec<u8>> {
+            let img = RgbImage::from_pixel(width, height, Rgb([200, 40, 40]));
+            let mut png = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut png, ImageFormat::Png)?;
+            Ok(png.into_inner())
+        }
+
+        let poster = solid_png(64, 96).unwrap();
+        let (width, height, theme_color) =
+            ImageService::decode_downloaded_image(&poster, true).unwrap();
+        assert_eq!((width, height), (64, 96));
+        assert_eq!(theme_color.as_deref(), Some("#c02020"));
+
+        let (_, _, theme_color) =
+            ImageService::decode_downloaded_image(&poster, false).unwrap();
+        assert_eq!(theme_color, None);
+
+        let small = solid_png(40, 40).unwrap();
+        let (width, height, theme_color) =
+            ImageService::decode_downloaded_image(&small, true).unwrap();
+        assert_eq!((width, height), (40, 40));
+        assert_eq!(theme_color, None);
+
+        assert!(matches!(
+            ImageService::decode_downloaded_image(b"not an image", true),
+            Err(MediaError::InvalidMedia(_))
+        ));
     }
 }
