@@ -1471,6 +1471,16 @@ impl MpvPlaybackAdapter {
         )
     }
 
+    /// Whether a play/pause toggle should treat playback as paused. A seek in
+    /// flight reports `Seeking` ahead of `Paused`, so during one the observed
+    /// mpv pause property decides rather than the snapshot state.
+    pub(crate) fn paused(&self) -> bool {
+        match self.snapshot.state {
+            PlaybackState::Seeking => self.mapper.paused,
+            state => state == PlaybackState::Paused,
+        }
+    }
+
     pub(crate) fn subtitles_enabled(&self) -> bool {
         self.snapshot.tracks.selected_subtitle.is_some()
     }

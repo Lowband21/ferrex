@@ -889,7 +889,11 @@ impl PlaybackSession {
     }
 
     pub fn paused(&self) -> bool {
-        self.snapshot().is_paused()
+        match &self.backend {
+            BackendSession::Subwave(adapter) => adapter.snapshot().is_paused(),
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => adapter.paused(),
+        }
     }
 
     pub fn position(&mut self) -> Duration {
