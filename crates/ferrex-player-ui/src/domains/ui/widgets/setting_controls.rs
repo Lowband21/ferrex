@@ -388,9 +388,9 @@ pub fn scale_slider<'a>(
             // Manual entry text input
             text_input("1.0", text_value)
                 .on_input(on_text_input)
-                .on_submit(on_release(
-                    text_value.parse::<f32>().unwrap_or(value).clamp(min, max)
-                ))
+                .on_submit(on_release(parse_scale_input(
+                    text_value, value, min, max
+                )))
                 .width(Length::Fixed(60.0))
                 .size(fonts.small)
                 .style(|_theme, status| {
@@ -442,6 +442,19 @@ pub fn scale_slider<'a>(
     .spacing(6)
     .width(Length::Fill)
     .into()
+}
+
+/// Parse a typed scale, keeping `value` when the text is not a finite number.
+///
+/// `f32::from_str` accepts "nan" and "inf", and `clamp` passes NaN through,
+/// so without the finite check a typed "nan" would become the UI scale.
+fn parse_scale_input(text: &str, value: f32, min: f32, max: f32) -> f32 {
+    text.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .unwrap_or(value)
+        .clamp(min, max)
 }
 
 /// Create a dropdown control with label for settings
@@ -501,4 +514,26 @@ where
     .spacing(6)
     .width(Length::Fill)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_scale_input;
+
+    #[test]
+    fn scale_input_keeps_current_value_for_non_finite_text() {
+        for text in ["nan", "NaN", "inf", "-infinity", "garbage", ""] {
+            assert_eq!(
+                parse_scale_input(text, 1.25, 0.5, 3.0),
+                1.25,
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scale_input_trims_and_clamps() {
+        assert_eq!(parse_scale_input(" 1.5 ", 1.0, 0.5, 3.0), 1.5);
+        assert_eq!(parse_scale_input("9", 1.0, 0.5, 3.0), 3.0);
+    }
 }
