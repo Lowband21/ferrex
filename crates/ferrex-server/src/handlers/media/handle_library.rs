@@ -645,6 +645,18 @@ fn parse_sort_order(s: &str) -> Option<SortOrder> {
     }
 }
 
+/// OFFSET and LIMIT are bound as Postgres bigint, so a value above
+/// `i64::MAX` would wrap negative and fail the query.
+fn sorted_indices_bounds_fit(
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> bool {
+    offset
+        .into_iter()
+        .chain(limit)
+        .all(|value| i64::try_from(value).is_ok())
+}
+
 /// Get presorted media indices for a library (movie libraries supported)
 pub async fn get_library_sorted_indices_handler(
     State(state): State<AppState>,
@@ -685,8 +697,9 @@ pub async fn get_library_sorted_indices_handler(
         .and_then(parse_sort_order)
         .unwrap_or(SortOrder::Ascending);
 
-    let _offset = params.offset.unwrap_or(0);
-    let _limit = params.limit.unwrap_or(60).min(500);
+    if !sorted_indices_bounds_fit(params.offset, params.limit) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
 
     // Only support Movie libraries initially; return 501 for others
     let lib_type = library_ref.library_type;
@@ -1500,5 +1513,20 @@ mod reset_tests {
         .await
         .expect("count reset scan rows");
         assert_eq!(owned_scan_count, 0);
+    }
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod sorted_indices_bounds_tests {
+    use super::sorted_indices_bounds_fit;
+
+    #[test]
+    fn accepts_bigint_range_and_rejects_values_past_i64_max() {
+        let max = i64::MAX as usize;
+        assert!(sorted_indices_bounds_fit(None, None));
+        assert!(sorted_indices_bounds_fit(Some(0), Some(500)));
+        assert!(sorted_indices_bounds_fit(None, Some(max)));
+        assert!(!sorted_indices_bounds_fit(Some(max + 1), None));
+        assert!(!sorted_indices_bounds_fit(None, Some(usize::MAX)));
     }
 }
