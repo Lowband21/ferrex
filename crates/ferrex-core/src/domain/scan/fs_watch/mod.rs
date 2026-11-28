@@ -782,7 +782,7 @@ fn spawn_watch_loop<O: FsWatchObserver + 'static>(
             match msg {
                 WatchMessage::Event(event) => {
                     if let Some(normalized) =
-                        convert_event(library_id, &roots, event)
+                        convert_event(library_id, &roots, event).await
                     {
                         let root_id = normalized.root_id;
                         match persist_normalized_event(
@@ -1129,7 +1129,7 @@ fn replay_record_to_pending(
     })
 }
 
-fn convert_event(
+async fn convert_event(
     library_id: LibraryId,
     roots: &[(LibraryRootsId, PathBuf)],
     event: Event,
@@ -1151,7 +1151,7 @@ fn convert_event(
     let old_path_key =
         old_path.as_ref().and_then(|path| normalize_path(path).ok());
     let occurred_at = chrono::Utc::now();
-    let (file_size, file_modified_at) = file_metadata(&path);
+    let (file_size, file_modified_at) = file_metadata(&path).await;
     let metadata_token = file_modified_at
         .as_ref()
         .map(|modified| {
@@ -1265,10 +1265,11 @@ fn classify_event(kind: &EventKind) -> FileSystemEventKind {
     }
 }
 
-fn file_metadata(
+async fn file_metadata(
     path: &Path,
 ) -> (Option<i64>, Option<chrono::DateTime<chrono::Utc>>) {
-    match std::fs::metadata(path) {
+    // Off the async worker: watched roots may be slow network mounts.
+    match tokio::fs::metadata(path).await {
         Ok(metadata) => {
             let size = i64::try_from(metadata.len()).ok();
             let modified = metadata
@@ -1776,8 +1777,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn convert_event_ignores_access_except_close_after_write() {
+    #[tokio::test]
+    async fn convert_event_ignores_access_except_close_after_write() {
         let root = tempdir().unwrap();
         let roots = vec![(LibraryRootsId(0), root.path().to_path_buf())];
         let file = root.path().join("Show/S01E01.mkv");
@@ -1791,7 +1792,7 @@ mod tests {
             let event =
                 Event::new(EventKind::Access(access)).add_path(file.clone());
             assert!(
-                convert_event(library, &roots, event).is_none(),
+                convert_event(library, &roots, event).await.is_none(),
                 "{access:?} must not be treated as a modification"
             );
         }
@@ -1800,6 +1801,7 @@ mod tests {
             Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write)))
                 .add_path(file.clone());
         let normalized = convert_event(library, &roots, event)
+            .await
             .expect("close after write still reports a change");
         assert!(matches!(
             normalized.event.kind,

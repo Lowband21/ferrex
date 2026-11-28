@@ -22,7 +22,7 @@ use crate::domain::scan::orchestration::job::{
     EnqueueRequest, FolderScanJob, JobPayload, JobPriority, ScanReason,
 };
 use crate::domain::scan::orchestration::scan_cursor::normalize_path;
-use crate::error::Result;
+use crate::error::{MediaError, Result};
 use crate::types::prelude::LibraryReference;
 
 /// Start command mode used by scan work planners.
@@ -230,20 +230,37 @@ pub async fn plan_fs_event_burst(
     let root_path = input.root.path;
     let root_path_norm = input.root.path_norm;
     let total_changes = changes.len();
-    let filtered: Vec<ScanFilesystemEvent> = changes
+    // Watched roots may be NFS/SMB mounts where a stat can stall, so classify
+    // the whole burst in one trip to the blocking pool.
+    let classified: Vec<(ScanFilesystemEvent, bool)> =
+        tokio::task::spawn_blocking(move || {
+            changes
+                .into_iter()
+                .map(|event| {
+                    let is_dir = event.path.is_dir();
+                    (event, is_dir)
+                })
+                .collect()
+        })
+        .await
+        .map_err(|err| {
+            MediaError::Internal(format!(
+                "fs event classification failed: {err}"
+            ))
+        })?;
+    let filtered: Vec<(ScanFilesystemEvent, bool)> = classified
         .into_iter()
-        .filter(|event| {
-            if event.path.is_dir() {
-                return true;
-            }
-            input.file_filters.is_media_file_path(&event.path)
+        .filter(|(event, is_dir)| {
+            *is_dir || input.file_filters.is_media_file_path(&event.path)
         })
         .collect();
     plan.dropped_events += total_changes.saturating_sub(filtered.len());
 
     let mut targets = BTreeSet::new();
-    for event in &filtered {
-        if let Some(target) = scan_target_under_root(&root_path, &event.path) {
+    for (event, is_dir) in &filtered {
+        if let Some(target) =
+            scan_target_under_root(&root_path, &event.path, *is_dir)
+        {
             targets.insert(target);
         }
     }
@@ -451,12 +468,16 @@ async fn enumerate_first_level_folders(
     enumeration
 }
 
-fn scan_target_under_root(root_path: &Path, path: &Path) -> Option<String> {
+fn scan_target_under_root(
+    root_path: &Path,
+    path: &Path,
+    is_dir: bool,
+) -> Option<String> {
     if path.as_os_str().is_empty() {
         return None;
     }
 
-    let candidate = if path.is_dir() { path } else { path.parent()? };
+    let candidate = if is_dir { path } else { path.parent()? };
 
     if !candidate.starts_with(root_path) {
         return None;
