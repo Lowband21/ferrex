@@ -809,6 +809,16 @@ impl PlaybackSession {
         }
         true
     }
+    pub fn track_intent(
+        &self,
+    ) -> Option<crate::contract::TrackPreferenceIntent> {
+        match &self.backend {
+            BackendSession::Subwave(adapter) => adapter.track_intent(),
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => adapter.track_intent(),
+        }
+    }
+
     pub fn refresh_tracks(&mut self) -> TrackCatalog {
         match &mut self.backend {
             BackendSession::Subwave(adapter) => adapter.refresh_tracks(),

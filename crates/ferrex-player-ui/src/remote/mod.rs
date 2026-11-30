@@ -987,6 +987,56 @@ fn fail(state: &mut State, detail: &str) -> Task<DomainMessage> {
     let stopped = if installed { stop(state) } else { Task::none() };
     Task::batch([cancelled, stopped])
 }
+/// Apply incoming semantic choices only to the media/session they belong to.
+/// Automatic selections stay automatic so the destination can use its own output.
+pub(crate) fn incoming_track_intent(
+    state: &State,
+) -> Option<ferrex_player_playback::contract::TrackPreferenceIntent> {
+    let current = state.domains.player.state.current_media_id?;
+    let intent = state.remote.pending.as_ref().and_then(|pending| {
+        match &pending.command.body {
+            CommandBody::Load {
+                item, track_intent, ..
+            } if item.id == *current.as_uuid() => track_intent.as_ref(),
+            CommandBody::LoadChannel {
+                channel,
+                track_intent,
+                ..
+            } if channel_playback::descriptor(state)
+                .is_some_and(|(id, _, _)| id == channel.channel_id) =>
+            {
+                track_intent.as_ref()
+            }
+            _ => None,
+        }
+    })?;
+    use ferrex_core::api::types::playback_defaults::SubtitleMode as Local;
+    Some(ferrex_player_playback::contract::TrackPreferenceIntent {
+        subtitle_mode: match intent.subtitle_mode {
+            SubtitleMode::Auto => Local::Auto,
+            SubtitleMode::On => Local::On,
+            SubtitleMode::Off => Local::Off,
+        },
+        audio_language: intent.audio_language.clone(),
+        subtitle_language: intent.subtitle_language.clone(),
+        ..Default::default()
+    })
+}
+
+fn outgoing_track_intent(state: &State) -> Option<TrackIntent> {
+    let intent = state.domains.player.state.playback_track_intent()?;
+    use ferrex_core::api::types::playback_defaults::SubtitleMode as Local;
+    Some(TrackIntent {
+        subtitle_mode: match intent.subtitle_mode {
+            Local::Auto => SubtitleMode::Auto,
+            Local::On => SubtitleMode::On,
+            Local::Off => SubtitleMode::Off,
+        },
+        audio_language: intent.audio_language,
+        subtitle_language: intent.subtitle_language,
+    })
+}
+
 fn load_template(command: &Command, boot: Uuid) -> Option<Session> {
     let CommandBody::Load {
         session,
@@ -995,6 +1045,7 @@ fn load_template(command: &Command, boot: Uuid) -> Option<Session> {
         from,
         role,
         queue,
+        track_intent,
         ..
     } = &command.body
     else {
@@ -1005,7 +1056,7 @@ fn load_template(command: &Command, boot: Uuid) -> Option<Session> {
         From::At { us } => *us,
     };
     Some(Session {
-        track_intent: None,
+        track_intent: track_intent.clone(),
         id: *session,
         owner_rev: *owner_rev,
         item: item.clone(),
@@ -1957,6 +2008,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
             session,
             owner_rev,
             channel,
+            track_intent,
             ..
         } = &p.command.body
         {
@@ -1968,7 +2020,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 && let Some(id) = state.domains.player.state.current_media_id
             {
                 state.remote.template = Some(Session {
-                    track_intent: None,
+                    track_intent: track_intent.clone(),
                     id: *session,
                     owner_rev: *owner_rev,
                     item: Item {
@@ -2123,6 +2175,8 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                         rate_ppm
                     );
                 }
+                native.track_intent =
+                    outgoing_track_intent(state).or(native.track_intent);
                 native.rendering = rendering;
                 native.duration_us =
                     snapshot.duration.map(|d| d.as_micros() as u64);
@@ -2464,6 +2518,17 @@ mod tests {
                 sequence: 12,
             },
         )
+    }
+    #[tokio::test]
+    async fn fresh_same_media_play_does_not_inherit_previous_track_intent() {
+        let (mut state, mut old, _) = ended_follower_fixture();
+        old.track_intent = Some(TrackIntent {
+            subtitle_mode: SubtitleMode::Off,
+            audio_language: Some("ja".into()),
+            subtitle_language: None,
+        });
+        state.remote.template = Some(old);
+        assert!(incoming_track_intent(&state).is_none());
     }
     #[tokio::test]
     async fn follower_native_eof_waits_for_adopt_then_dispatches_caller_exit_once()

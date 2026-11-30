@@ -230,7 +230,7 @@ impl PlaybackUpdatePort for PlayerPlaybackPort {
 )]
 pub fn update_player(
     state: &mut State,
-    message: PlayerMessage,
+    mut message: PlayerMessage,
 ) -> DomainUpdateResult {
     // A follower may acknowledge its own observed seek without acquiring the
     // right to advance the queue. Keep those decisions in this order.
@@ -260,6 +260,14 @@ pub fn update_player(
         return DomainUpdateResult::task(
             crate::domains::ui::channels::remote_playback::queue_next(state),
         );
+    }
+    if let PlayerMessage::StreamSourceResolved {
+        result: Ok(source), ..
+    } = &mut message
+    {
+        if let Some(intent) = crate::remote::incoming_track_intent(state) {
+            *source = source.clone().with_track_intent(Some(intent));
+        }
     }
     if let PlayerMessage::StreamSourceResolved { attempt, .. } = &message {
         crate::domains::ui::channels::remote_playback::native_completed(

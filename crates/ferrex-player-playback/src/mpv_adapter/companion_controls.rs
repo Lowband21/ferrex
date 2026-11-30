@@ -417,6 +417,14 @@ pub(crate) mod tests {
         let source =
             PlaybackSource::new(url::Url::parse("file:///fixture").unwrap());
         MpvPlaybackAdapter {
+            automatic_tracks: Default::default(),
+            audio_output: Default::default(),
+            audio_device: None,
+            audio_driver: None,
+            audio_passthrough: true,
+            audio_decoders: None,
+            automatic_release_pause: None,
+            automatic_file_loaded: None,
             background_teardown: false,
             worker: None,
             companion_worker_join: None,
@@ -729,6 +737,8 @@ pub(crate) mod tests {
             adapter.snapshot.volume = 0.5;
             adapter.snapshot.muted = true;
             adapter.snapshot.tracks.audio.push(AudioTrack {
+                role: Default::default(),
+                playable: true,
                 id: TrackId::new("audio"),
                 title: None,
                 language: None,
@@ -739,6 +749,8 @@ pub(crate) mod tests {
                 is_forced: false,
             });
             adapter.snapshot.tracks.subtitles.push(SubtitleTrack {
+                hearing_impaired: false,
+                playable: true,
                 id: TrackId::new("subtitle"),
                 title: None,
                 language: None,

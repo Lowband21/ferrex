@@ -245,7 +245,7 @@ pub async fn resolve_playback_stream_source(
         "Could not prepare playback. Check the configured server URL."
             .to_string()
     })?;
-    let token = Zeroizing::new(
+    let ticket =
         api.fetch_playback_ticket(&media_id_string)
             .await
             .map_err(|error| {
@@ -255,8 +255,8 @@ pub async fn resolve_playback_stream_source(
                     redact_playback_url(&error)
                 );
                 playback_ticket_failure_message(&error)
-            })?,
-    );
+            })?;
+    let token = Zeroizing::new(ticket.access_token);
 
     if token.trim().is_empty() {
         warn!("Playback ticket endpoint returned an empty access token");
@@ -278,6 +278,7 @@ pub async fn resolve_playback_stream_source(
     // backend; the explicit legacy external-player boundary converts it only
     // when that compatibility path is selected.
     Ok(PlaybackSource::new(uri)
+        .with_playback_defaults(ticket.playback_defaults)
         .with_header("Authorization", format!("Bearer {}", token.as_str())))
 }
 
@@ -608,6 +609,8 @@ where
             {
                 state.pending_resume_position = Some(position as f32);
             }
+            state.preserve_track_intent();
+            state.pending_track_intent = None;
             close_video(state);
             // Auto now retries the platform mpv target. Pin this recovery load
             // to the integrated backend so a runtime mpv failure cannot loop
@@ -968,6 +971,11 @@ where
                 .insert(binding.delivery_id)
             {
                 return DomainUpdateResult::task(Task::none());
+            }
+            if !state.ordinary_recovery_pending
+                || !matches!(state.identified_playback.as_ref(), Some(IdentifiedPlaybackBinding::Ordinary(previous)) if previous.viewing_id == binding.viewing_id)
+            {
+                state.pending_track_intent = None;
             }
             state.ordinary_observations.insert(
                 binding.delivery_id,
@@ -2292,6 +2300,9 @@ where
             )
         }
         PlayerMessage::PlayMediaWithId(media, media_id) => {
+            if !state.ordinary_recovery_pending {
+                state.pending_track_intent = None;
+            }
             if state.identified_playback.is_some()
                 && state.pending_identified_playback.is_none()
                 && state.pending_channel_ticket.is_none()
@@ -2979,6 +2990,7 @@ fn request_ordinary_recovery<P: PlaybackUpdatePort + 'static>(
     if let Some(position) = observed {
         state.pending_resume_position = Some(position);
     }
+    state.preserve_track_intent();
     state.ordinary_recovery_pending = true;
     state.begin_playback_attempt();
     close_video(state);
@@ -2991,6 +3003,7 @@ fn request_ordinary_recovery<P: PlaybackUpdatePort + 'static>(
 }
 
 fn clear_stopped_selection(state: &mut PlayerDomainState) {
+    state.pending_track_intent = None;
     // Keep the already-enqueued normal observation reporters and immutable
     // request bytes. A stopped native selection must not block creation of the
     // empty successor runtime while those independent writes are in flight.
@@ -3445,6 +3458,9 @@ where
         return DomainUpdateResult::task(Task::none());
     }
 
+    // Preserve semantic user intent while the new backend resolves its own tracks.
+    state.preserve_track_intent();
+    state.pending_track_intent = None;
     // Stop internal playback if running before handoff
     state.stop_native_playback();
 
@@ -3454,6 +3470,14 @@ where
         window_size,
         window_position,
         resume_position,
+        state
+            .current_source
+            .as_ref()
+            .and_then(|source| source.playback_defaults().cloned()),
+        state
+            .current_source
+            .as_ref()
+            .and_then(|source| source.track_intent().cloned()),
     ) {
         Ok(handle) => {
             let Some(generation) = state.playback_generation.next() else {
@@ -5261,6 +5285,8 @@ mod tests {
     #[test]
     fn established_snapshot_track_changes_emit_one_backend_neutral_notice() {
         let english_audio = crate::contract::AudioTrack {
+            role: Default::default(),
+            playable: true,
             id: crate::contract::TrackId::new("audio:eng"),
             title: None,
             language: Some("eng".to_string()),
@@ -5271,6 +5297,8 @@ mod tests {
             is_forced: false,
         };
         let japanese_audio = crate::contract::AudioTrack {
+            role: Default::default(),
+            playable: true,
             id: crate::contract::TrackId::new("audio:jpn"),
             title: None,
             language: Some("jpn".to_string()),
@@ -5281,6 +5309,8 @@ mod tests {
             is_forced: false,
         };
         let english_subtitle = crate::contract::SubtitleTrack {
+            hearing_impaired: false,
+            playable: true,
             id: crate::contract::TrackId::new("subtitle:eng"),
             title: None,
             language: Some("eng".to_string()),

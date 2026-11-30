@@ -155,6 +155,8 @@ fn passive_track_metadata_and_order_remain_compatible_but_selection_resets_fence
     let (state, mut snapshot) = fixture();
     snapshot.tracks.audio = ["first", "second"]
         .map(|id| AudioTrack {
+            role: Default::default(),
+            playable: true,
             id: TrackId::new(id),
             title: Some(id.into()),
             language: None,

@@ -41,6 +41,26 @@ pub enum ImageFetchResult {
     Pending { retry_after: Option<Duration> },
 }
 
+/// Playback authorization and account/library defaults from the same response.
+#[derive(Clone, serde::Deserialize)]
+pub struct PlaybackTicket {
+    pub access_token: String,
+    pub expires_in: i64,
+    #[serde(default)]
+    pub playback_defaults:
+        Option<ferrex_core::api::types::playback_defaults::PlaybackDefaults>,
+}
+
+impl std::fmt::Debug for PlaybackTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlaybackTicket")
+            .field("access_token", &"<redacted>")
+            .field("expires_in", &self.expires_in)
+            .field("playback_defaults", &self.playback_defaults)
+            .finish()
+    }
+}
+
 /// Generic API service trait for server communication
 #[async_trait]
 pub trait ApiService: Send + Sync + Debug {
@@ -1015,7 +1035,7 @@ pub trait ApiService: Send + Sync + Debug {
     async fn fetch_playback_ticket(
         &self,
         media_id: &str,
-    ) -> RepositoryResult<String>;
+    ) -> RepositoryResult<PlaybackTicket>;
 }
 
 // Domain-specific scan API DTOs are defined in ferrex_core::api::scan

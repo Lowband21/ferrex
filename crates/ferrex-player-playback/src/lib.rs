@@ -5,6 +5,7 @@
 //! and view/window side effects while this crate owns the playback state machine,
 //! track selection, diagnostics, and optional UI overlay helpers.
 
+mod automatic_tracks;
 /// Explicit channel engine binding and controller command port.
 pub mod channel_mode;
 /// Mode-independent companion execution and factual engine readback.

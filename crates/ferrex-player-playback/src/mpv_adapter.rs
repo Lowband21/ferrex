@@ -101,6 +101,10 @@ const OBSERVED_PROPERTIES: &[(&str, MpvFormat)] = &[
     ("eof-reached", MpvFormat::Flag),
     ("idle-active", MpvFormat::Flag),
     ("track-list", MpvFormat::Node),
+    ("audio-device", MpvFormat::String),
+    ("current-ao", MpvFormat::String),
+    ("audio-spdif", MpvFormat::Node),
+    ("decoder-list", MpvFormat::Node),
     ("chapter-list", MpvFormat::Node),
     ("chapter", MpvFormat::Int64),
     ("edition-list", MpvFormat::Node),
@@ -311,6 +315,14 @@ impl AbsoluteSeekCoalescer {
 
 /// Native-window libmpv provider adapted to the Ferrex playback contract.
 pub(crate) struct MpvPlaybackAdapter {
+    automatic_tracks: crate::automatic_tracks::AutomaticTracks,
+    audio_output: crate::audio_output::AudioOutputMonitor,
+    audio_device: Option<String>,
+    audio_driver: Option<String>,
+    audio_passthrough: bool,
+    audio_decoders: Option<HashSet<String>>,
+    automatic_release_pause: Option<bool>,
+    automatic_file_loaded: Option<std::time::Instant>,
     background_teardown: bool,
     worker: Option<MpvWorker>,
     companion_worker_join:
@@ -403,6 +415,12 @@ impl std::fmt::Debug for MpvPlaybackAdapter {
 }
 
 impl MpvPlaybackAdapter {
+    pub(crate) fn track_intent(
+        &self,
+    ) -> Option<crate::contract::TrackPreferenceIntent> {
+        self.automatic_tracks.intent()
+    }
+
     pub(crate) fn observe_companion_worker_join(
         &mut self,
         observer: crate::companion_receiver::worker_join::WorkerJoinObserver,
@@ -700,6 +718,14 @@ impl MpvPlaybackAdapter {
         }
 
         let mut adapter = Self {
+            automatic_tracks: Default::default(),
+            audio_output: Default::default(),
+            audio_device: None,
+            audio_driver: None,
+            audio_passthrough: true,
+            audio_decoders: None,
+            automatic_release_pause: None,
+            automatic_file_loaded: None,
             worker: Some(worker),
             companion_worker_join: None,
             background_teardown: false,
@@ -1047,15 +1073,16 @@ impl MpvPlaybackAdapter {
                     MpvNode::Int(native_id),
                     "select audio track",
                 )?;
+                self.automatic_tracks.manual_audio(track_id);
                 Ok(())
             }
             PlaybackCommand::SelectSubtitle(track_id) => {
-                let value = match track_id {
+                let value = match &track_id {
                     Some(track_id) => {
                         let native_id = self
                             .mapper
                             .subtitle_ids
-                            .get(&track_id)
+                            .get(track_id)
                             .copied()
                             .ok_or_else(|| {
                                 mpv_error(
@@ -1071,6 +1098,7 @@ impl MpvPlaybackAdapter {
                     None => MpvNode::String("no".to_string()),
                 };
                 self.submit_property("sid", value, "select subtitle track")?;
+                self.automatic_tracks.manual_subtitle(track_id);
                 Ok(())
             }
             PlaybackCommand::AddExternalSubtitle { source, select } => {
@@ -1403,6 +1431,7 @@ impl MpvPlaybackAdapter {
         for event in events {
             self.handle_event(event);
         }
+        self.apply_automatic_tracks();
         #[cfg(feature = "mpv-vulkan-composited")]
         self.refresh_composited_output_diagnostics();
         #[cfg(feature = "mpv-vulkan-composited")]
@@ -1486,6 +1515,7 @@ impl MpvPlaybackAdapter {
     }
 
     pub(crate) fn set_subtitles_enabled(&mut self, enabled: bool) {
+        self.automatic_tracks.manual_subtitles_enabled(enabled);
         if !enabled {
             let _ = self.apply_command(PlaybackCommand::SelectSubtitle(None));
         }
@@ -1533,11 +1563,15 @@ impl MpvPlaybackAdapter {
         source: &PlaybackSource,
         start: Duration,
     ) -> Result<MpvRequestId, PlaybackError> {
-        self.submit_load_request_with_preferences(
+        let result = self.submit_load_request_with_preferences(
             source,
             start,
-            &crate::companion_receiver::selected_start::NativeStartPreferences { paused: source.start_paused(), ..Default::default() },
-        )
+            &crate::companion_receiver::selected_start::NativeStartPreferences { paused: source.start_paused() || source.playback_defaults().is_some(), ..Default::default() },
+        );
+        if result.is_ok() && source.playback_defaults().is_some() {
+            self.automatic_release_pause = Some(source.start_paused());
+        }
+        result
     }
     fn submit_load_request_with_preferences(
         &mut self,
@@ -1545,6 +1579,21 @@ impl MpvPlaybackAdapter {
         start: Duration,
         preferences: &crate::companion_receiver::selected_start::NativeStartPreferences,
     ) -> Result<MpvRequestId, PlaybackError> {
+        self.automatic_tracks = crate::automatic_tracks::AutomaticTracks::new(
+            source.playback_defaults().cloned(),
+        )
+        .with_target(self.snapshot.target)
+        .with_native_controls()
+        .with_intent(source.track_intent().cloned().or_else(|| {
+            (preferences.audio_language.is_some() || preferences.subtitle_language.is_some() || preferences.subtitles_disabled).then(|| crate::contract::TrackPreferenceIntent {
+                subtitle_mode: if preferences.subtitles_disabled { ferrex_core::api::types::playback_defaults::SubtitleMode::Off } else if preferences.subtitle_language.is_some() { ferrex_core::api::types::playback_defaults::SubtitleMode::On } else { source.playback_defaults().map_or(Default::default(), |d| d.subtitle_mode) },
+                audio_language: preferences.audio_language.clone(),
+                subtitle_language: preferences.subtitle_language.clone(),
+                ..Default::default()
+            })
+        }));
+        self.automatic_release_pause = None;
+        self.automatic_file_loaded = None;
         let command =
             build_load_command_with_preferences(source, start, preferences)?;
         self.invalidate_native_output_refresh();
@@ -2014,6 +2063,10 @@ impl MpvPlaybackAdapter {
                 if matches!(&other, MpvEvent::StartFile { .. }) {
                     self.invalidate_native_output_refresh();
                 }
+                if matches!(&other, MpvEvent::FileLoaded) {
+                    self.automatic_file_loaded =
+                        Some(std::time::Instant::now());
+                }
                 let startup_complete = matches!(
                     &other,
                     MpvEvent::FileLoaded
@@ -2031,7 +2084,113 @@ impl MpvPlaybackAdapter {
         }
     }
 
+    fn apply_automatic_tracks(&mut self) {
+        let Some(loaded_at) = self.automatic_file_loaded else {
+            return;
+        };
+        let output = self.audio_output.snapshot();
+        let channels = output.channels.filter(|_| {
+            crate::automatic_tracks::mpv_uses_default_output(
+                self.audio_device.as_deref(),
+                self.audio_driver.as_deref(),
+                self.audio_passthrough,
+            )
+        });
+        let route = crate::automatic_tracks::mpv_route_identity(
+            self.audio_device.as_deref(),
+            self.audio_driver.as_deref(),
+            self.audio_passthrough,
+            output.route_id.as_deref(),
+        );
+        let mut catalog = self.snapshot.tracks.clone();
+        crate::automatic_tracks::apply_decoder_capabilities(
+            &mut catalog,
+            self.audio_decoders.as_ref(),
+        );
+        if let Some((audio, subtitle)) =
+            self.automatic_tracks.decide(&catalog, channels, route)
+        {
+            if audio != self.snapshot.tracks.selected_audio
+                && let Some(native) = audio
+                    .as_ref()
+                    .and_then(|id| self.mapper.audio_ids.get(id))
+                    .copied()
+            {
+                if let Err(error) = self.submit_property(
+                    "aid",
+                    MpvNode::Int(native),
+                    "automatic audio selection",
+                ) {
+                    log::warn!("{error}");
+                    self.automatic_tracks.retry();
+                }
+            }
+            if subtitle != self.snapshot.tracks.selected_subtitle {
+                let value = subtitle
+                    .as_ref()
+                    .and_then(|id| self.mapper.subtitle_ids.get(id))
+                    .copied()
+                    .map(MpvNode::Int)
+                    .unwrap_or_else(|| MpvNode::String("no".into()));
+                if let Err(error) = self.submit_property(
+                    "sid",
+                    value,
+                    "automatic subtitle selection",
+                ) {
+                    log::warn!("{error}");
+                    self.automatic_tracks.retry();
+                }
+            }
+        }
+        // The ordered native command queue applies selections before releasing output.
+        if (output.route_id.is_some()
+            || loaded_at.elapsed() >= Duration::from_secs(3))
+            && (!self.snapshot.tracks.audio.is_empty()
+                || !self.snapshot.tracks.subtitles.is_empty()
+                || loaded_at.elapsed() >= Duration::from_secs(3))
+            && let Some(paused) = self.automatic_release_pause.take()
+        {
+            if let Err(error) = self.submit_property(
+                "pause",
+                MpvNode::Bool(paused),
+                "release track preparation",
+            ) {
+                log::warn!("{error}");
+                self.automatic_tracks.retry();
+            }
+        }
+    }
+
     fn handle_property_change(&mut self, change: MpvPropertyChange) {
+        match change.name.as_str() {
+            "audio-device" => {
+                self.audio_device = node_string(change.value.as_ref())
+            }
+            "current-ao" => {
+                self.audio_driver = node_string(change.value.as_ref())
+            }
+            "audio-spdif" => {
+                self.audio_passthrough = match change.value.as_ref() {
+                    Some(MpvNode::Array(values)) => !values.is_empty(),
+                    Some(MpvNode::String(value)) => !value.is_empty(),
+                    _ => true,
+                }
+            }
+            "decoder-list" => {
+                if let Some(MpvNode::Array(values)) = change.value.as_ref() {
+                    self.audio_decoders = Some(
+                        values
+                            .iter()
+                            .filter_map(node_map)
+                            .filter_map(|fields| {
+                                map_owned_string(fields, "codec")
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            _ => {}
+        }
         if change.name == "pause"
             && node_bool(change.value.as_ref()).is_some_and(|paused| {
                 paused != self.mapper.paused
@@ -3077,27 +3236,40 @@ fn build_load_command_with_preferences(
         "pause".into(),
         MpvNode::String(if preferences.paused { "yes" } else { "no" }.into()),
     ));
+    let locale = source.playback_defaults().and_then(|d| d.language.as_ref());
     for (name, language) in [
-        ("alang", &preferences.audio_language),
-        ("slang", &preferences.subtitle_language),
+        (
+            "alang",
+            preferences
+                .audio_language
+                .as_ref()
+                .or_else(|| {
+                    source
+                        .track_intent()
+                        .and_then(|i| i.audio_language.as_ref())
+                })
+                .or(locale),
+        ),
+        (
+            "slang",
+            preferences
+                .subtitle_language
+                .as_ref()
+                .or_else(|| {
+                    source
+                        .track_intent()
+                        .and_then(|i| i.subtitle_language.as_ref())
+                })
+                .or(locale),
+        ),
     ] {
-        if let Some(language) = language {
-            if language.is_empty()
-                || language.len() > 35
-                || !language
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            {
-                return Err(mpv_error(
-                    PlaybackErrorKind::InvalidSource,
-                    "invalid semantic track language",
-                    false,
-                ));
-            }
-            options.push((name.into(), MpvNode::String(language.clone())));
+        if let Some(language) = language.and_then(|value| {
+            ferrex_presentation::track_selection::normalize_language_tag(value)
+        }) {
+            options.push((name.into(), MpvNode::String(language)));
         }
     }
-    if preferences.subtitles_disabled {
+    if preferences.subtitles_disabled || source.playback_defaults().is_some() {
         options.push(("sid".into(), MpvNode::String("no".into())));
     }
     if start > Duration::ZERO {
@@ -3386,6 +3558,10 @@ fn parse_track_list(
                 catalog.selected_audio = Some(id.clone());
             }
             catalog.audio.push(AudioTrack {
+                role: if map_bool(fields, "commentary").unwrap_or(false) { ferrex_presentation::track_selection::AudioTrackRole::Commentary }
+                    else if map_bool(fields, "visual-impaired").unwrap_or(false) { ferrex_presentation::track_selection::AudioTrackRole::Description }
+                    else { Default::default() },
+                playable: true,
                 id,
                 title,
                 language,
@@ -3407,6 +3583,9 @@ fn parse_track_list(
             }
             let subtitle_kind = subtitle_kind(codec.as_deref());
             catalog.subtitles.push(SubtitleTrack {
+                hearing_impaired: map_bool(fields, "hearing-impaired")
+                    .unwrap_or(false),
+                playable: true,
                 id,
                 title,
                 language,

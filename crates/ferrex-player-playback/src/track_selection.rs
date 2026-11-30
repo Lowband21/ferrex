@@ -502,6 +502,8 @@ mod tests {
 
     fn subtitle(id: &str) -> SubtitleTrack {
         SubtitleTrack {
+            hearing_impaired: false,
+            playable: true,
             id: TrackId::new(id),
             title: None,
             language: None,

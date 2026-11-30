@@ -125,6 +125,17 @@ impl fmt::Debug for PlaybackCookie {
     }
 }
 
+/// Semantic user intent plus local identities retained only for same-provider retries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrackPreferenceIntent {
+    pub local_target: Option<PlaybackTarget>,
+    pub local_audio_id: Option<TrackId>,
+    pub local_subtitle_id: Option<TrackId>,
+    pub subtitle_mode: ferrex_core::api::types::playback_defaults::SubtitleMode,
+    pub audio_language: Option<String>,
+    pub subtitle_language: Option<String>,
+}
+
 /// Media source plus authentication material.
 ///
 /// `Debug` intentionally omits the path, query, fragment, header values, and
@@ -132,6 +143,9 @@ impl fmt::Debug for PlaybackCookie {
 /// reconstructing a URL in a loggable command line.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlaybackSource {
+    track_intent: Option<TrackPreferenceIntent>,
+    playback_defaults:
+        Option<ferrex_core::api::types::playback_defaults::PlaybackDefaults>,
     uri: Url,
     title: Option<String>,
     start_paused: bool,
@@ -143,11 +157,41 @@ impl PlaybackSource {
     pub fn new(uri: Url) -> Self {
         Self {
             uri,
+            playback_defaults: None,
+            track_intent: None,
             title: None,
             start_paused: false,
             headers: Vec::new(),
             cookies: Vec::new(),
         }
+    }
+
+    pub fn with_track_intent(
+        mut self,
+        intent: Option<TrackPreferenceIntent>,
+    ) -> Self {
+        self.track_intent = intent;
+        self
+    }
+    pub fn track_intent(&self) -> Option<&TrackPreferenceIntent> {
+        self.track_intent.as_ref()
+    }
+
+    pub fn with_playback_defaults(
+        mut self,
+        defaults: Option<
+            ferrex_core::api::types::playback_defaults::PlaybackDefaults,
+        >,
+    ) -> Self {
+        self.playback_defaults = defaults;
+        self
+    }
+
+    pub fn playback_defaults(
+        &self,
+    ) -> Option<&ferrex_core::api::types::playback_defaults::PlaybackDefaults>
+    {
+        self.playback_defaults.as_ref()
     }
 
     pub fn with_start_paused(mut self, paused: bool) -> Self {
@@ -494,6 +538,8 @@ impl fmt::Display for TrackId {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioTrack {
+    pub role: ferrex_presentation::track_selection::AudioTrackRole,
+    pub playable: bool,
     pub id: TrackId,
     pub title: Option<String>,
     pub language: Option<String>,
@@ -528,6 +574,8 @@ pub enum SubtitleKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubtitleTrack {
+    pub hearing_impaired: bool,
+    pub playable: bool,
     pub id: TrackId,
     pub title: Option<String>,
     pub language: Option<String>,

@@ -4,7 +4,11 @@
 //! Subwave track DTOs. It keeps legacy presentation available while the player
 //! update loop moves from direct method calls to the command/event contract.
 
-use std::{collections::HashMap, time::Duration};
+use gstreamer::{self as gst, prelude::*};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 #[cfg(feature = "ui")]
 use iced::Element;
@@ -28,6 +32,9 @@ use crate::diagnostics::{PlaybackDiagnosticSnapshot, redact_playback_url};
 
 /// Legacy Subwave provider adapted to Ferrex-owned commands and models.
 pub struct SubwavePlaybackAdapter {
+    automatic_tracks: crate::automatic_tracks::AutomaticTracks,
+    audio_output: crate::audio_output::AudioOutputMonitor,
+    preparation: Option<(Instant, bool, Duration)>,
     video: SubwaveVideo,
     snapshot: PlaybackSnapshot,
     next_sequence: EventSequence,
@@ -256,6 +263,12 @@ fn dispatch_subwave_command(
 impl SubwavePlaybackAdapter {
     /// Open a Subwave provider without exposing source credentials in errors or
     /// diagnostics. HTTP headers and cookies are passed in-process.
+    pub(crate) fn track_intent(
+        &self,
+    ) -> Option<crate::contract::TrackPreferenceIntent> {
+        self.automatic_tracks.intent()
+    }
+
     pub fn open(
         source: &PlaybackSource,
         start: Duration,
@@ -284,30 +297,71 @@ impl SubwavePlaybackAdapter {
             headers.push(("Cookie".to_string(), cookie));
         }
 
-        if source.start_paused() {
-            return Err(source_backend_error(
-                source,
-                "This backend cannot start paused",
-                "start-paused unsupported",
-            ));
-        }
         let mut options = OpenOptions::new().start_seconds(start.as_secs_f64());
         if !headers.is_empty() {
             options = options.headers(&headers);
         }
 
-        let video =
-            SubwaveVideo::open(source.uri(), options).map_err(|error| {
-                source_backend_error(
-                    source,
-                    "Subwave failed to initialize the media source",
-                    error,
-                )
-            })?;
+        let prepare =
+            source.playback_defaults().is_some() || source.start_paused();
+        let opened = if prepare && !subwave_unified::video::is_wayland() {
+            subwave_appsink::video::AppsinkVideo::new_prepared(
+                source.uri(),
+                start.as_secs_f64(),
+                &headers,
+            )
+            .map(|video| SubwaveVideo::Appsink {
+                uri: source.uri().clone(),
+                cfg: Default::default(),
+                inner: Box::new(video),
+            })
+        } else {
+            SubwaveVideo::open(source.uri(), options)
+        };
+        let mut video = opened.map_err(|error| {
+            source_backend_error(
+                source,
+                "Subwave failed to initialize the media source",
+                error,
+            )
+        })?;
+        if prepare {
+            video.set_paused(true);
+            #[cfg(target_os = "linux")]
+            if start > Duration::ZERO
+                && let SubwaveVideo::Wayland { handle, .. } = &video
+            {
+                if let Some(native) = handle.borrow().as_ref() {
+                    // OpenOptions arms resume autoplay. Keep its seek but hold output
+                    // until the destination track policy has seen the collection.
+                    native.queue_pending_state(
+                        subwave_core::types::PendingState {
+                            paused: true,
+                            position: start,
+                            speed: 1.0,
+                            volume: 1.0,
+                            muted: false,
+                            audio_track: -1,
+                            subtitle_track: None,
+                            subtitles_enabled: false,
+                            subtitle_url: None,
+                        },
+                    );
+                }
+            }
+        }
         let target = target_for_backend(video.backend());
         let capabilities = capabilities_for_target(target);
         let snapshot = PlaybackSnapshot::new(generation, target, capabilities);
         let mut adapter = Self {
+            automatic_tracks: crate::automatic_tracks::AutomaticTracks::new(
+                source.playback_defaults().cloned(),
+            )
+            .with_target(target)
+            .with_intent(source.track_intent().cloned()),
+            audio_output: Default::default(),
+            preparation: prepare
+                .then(|| (Instant::now(), source.start_paused(), start)),
             video,
             snapshot,
             next_sequence: EventSequence::FIRST,
@@ -434,6 +488,8 @@ impl SubwavePlaybackAdapter {
     }
 
     pub fn synchronize_core_properties(&mut self) {
+        // Catalogs and the active output may change after initial demux/preroll.
+        self.refresh_tracks();
         let eos = subwave_eos(&self.video);
         if eos
             && self.snapshot.state == PlaybackState::Ended
@@ -459,9 +515,12 @@ impl SubwavePlaybackAdapter {
         let raw_audio = self.video.audio_tracks();
         let raw_subtitles = self.video.subtitle_tracks();
 
-        let (audio, audio_indices) = convert_audio_tracks(raw_audio);
-        let (subtitles, subtitle_indices) =
+        let (mut audio, audio_indices) = convert_audio_tracks(raw_audio);
+        let (mut subtitles, subtitle_indices) =
             convert_subtitle_tracks(raw_subtitles);
+        if let Some(collection) = self.native_stream_collection() {
+            enrich_stream_metadata(&collection, &mut audio, &mut subtitles);
+        }
         self.audio_indices = audio_indices;
         self.subtitle_indices = subtitle_indices;
 
@@ -485,7 +544,130 @@ impl SubwavePlaybackAdapter {
             selected_subtitle,
         };
         self.record(PlaybackEvent::TracksChanged(catalog.clone()));
+        let output = self.audio_output.snapshot();
+        let channels =
+            output.channels.filter(|_| self.uses_default_audio_sink());
+        if let Some((audio, subtitle)) = self.automatic_tracks.decide(
+            &catalog,
+            channels,
+            output.route_id.clone(),
+        ) {
+            if audio != catalog.selected_audio
+                && let Some(index) = audio
+                    .as_ref()
+                    .and_then(|id| self.audio_indices.get(id))
+                    .copied()
+            {
+                if let Err(error) = self.video.select_audio_track(index) {
+                    log::warn!("Automatic audio selection failed: {error}");
+                    self.automatic_tracks.retry();
+                }
+            }
+            if subtitle != catalog.selected_subtitle {
+                let index = subtitle
+                    .as_ref()
+                    .and_then(|id| self.subtitle_indices.get(id))
+                    .copied();
+                if let Err(error) = self.video.select_subtitle_track(index) {
+                    log::warn!("Automatic subtitle selection failed: {error}");
+                    self.automatic_tracks.retry();
+                }
+            }
+        }
+        if self.preparation.is_some_and(|(began, _, start)| {
+            ((!catalog.audio.is_empty() || !catalog.subtitles.is_empty())
+                && output.route_id.is_some()
+                && self
+                    .video
+                    .position()
+                    .saturating_add(Duration::from_millis(250))
+                    >= start)
+                || began.elapsed() >= Duration::from_secs(3)
+        }) {
+            if let Some((_, paused, _)) = self.preparation.take() {
+                self.video.set_paused(paused);
+            }
+        }
         catalog
+    }
+
+    fn uses_default_audio_sink(&self) -> bool {
+        if std::env::var_os("PULSE_SINK").is_some() {
+            return false;
+        }
+        let pipeline = self.video.pipeline();
+        let mut found_default = false;
+        for element in pipeline.iterate_recurse().into_iter().flatten() {
+            let Some(factory) = element.factory() else {
+                continue;
+            };
+            if !factory.klass().contains("Sink/Audio") {
+                continue;
+            }
+            let name = factory.name();
+            if name == "autoaudiosink" {
+                continue;
+            }
+            let shared_driver = match std::env::consts::OS {
+                "linux" => {
+                    matches!(name.as_str(), "pulsesink" | "pipewiresink")
+                }
+                "windows" => {
+                    matches!(name.as_str(), "wasapisink" | "wasapi2sink")
+                }
+                "macos" => name == "osxaudiosink",
+                _ => false,
+            };
+            if !shared_driver {
+                return false;
+            }
+            for name in ["device", "path", "target-object"] {
+                if let Some(property) = element.find_property(name) {
+                    let explicit = if property.value_type()
+                        == String::static_type()
+                    {
+                        element.property::<Option<String>>(name).is_some_and(
+                            |device| !device.is_empty() && device != "default",
+                        )
+                    } else if property.value_type() == u32::static_type() {
+                        element.property::<u32>(name) != 0
+                    } else if property.value_type() == i32::static_type() {
+                        element.property::<i32>(name) > 0
+                    } else {
+                        true
+                    };
+                    if explicit {
+                        return false;
+                    }
+                }
+            }
+            found_default = true;
+        }
+        found_default
+    }
+
+    fn native_stream_collection(&self) -> Option<gst::StreamCollection> {
+        if let SubwaveVideo::Appsink { inner, .. } = &self.video {
+            return inner.stream_collection();
+        }
+        // Stream collections are sticky on decodebin source pads. This also
+        // works for the lazily-created Wayland pipeline without stealing bus messages.
+        for element in self
+            .video
+            .pipeline()
+            .iterate_recurse()
+            .into_iter()
+            .flatten()
+        {
+            for pad in element.src_pads() {
+                if let Some(event) =
+                    pad.sticky_event::<gst::event::StreamCollection>(0)
+                {
+                    return Some(event.stream_collection());
+                }
+            }
+        }
+        None
     }
 
     pub fn select_audio_track(
@@ -497,6 +679,7 @@ impl SubwavePlaybackAdapter {
             &mut self.video,
             SubwaveAdapterCommand::SelectAudio(index),
         )?;
+        self.automatic_tracks.manual_audio(track_id.clone());
         let mut catalog = self.snapshot.tracks.clone();
         catalog.selected_audio = Some(track_id.clone());
         self.record(PlaybackEvent::TracksChanged(catalog));
@@ -514,6 +697,7 @@ impl SubwavePlaybackAdapter {
             &mut self.video,
             SubwaveAdapterCommand::SelectSubtitle(index),
         )?;
+        self.automatic_tracks.manual_subtitle(track_id.cloned());
         let mut catalog = self.snapshot.tracks.clone();
         catalog.selected_subtitle = track_id.cloned();
         self.record(PlaybackEvent::TracksChanged(catalog));
@@ -521,6 +705,7 @@ impl SubwavePlaybackAdapter {
     }
 
     pub fn set_subtitles_enabled(&mut self, enabled: bool) {
+        self.automatic_tracks.manual_subtitles_enabled(enabled);
         self.video.set_subtitles_enabled(enabled);
         if !enabled {
             let mut catalog = self.snapshot.tracks.clone();
@@ -784,6 +969,8 @@ fn convert_audio_tracks(
             *occurrence += 1;
             indices.insert(id.clone(), track.index);
             AudioTrack {
+                role: Default::default(),
+                playable: true,
                 id,
                 title: track.title,
                 language: track.language,
@@ -821,6 +1008,8 @@ fn convert_subtitle_tracks(
             *occurrence += 1;
             indices.insert(id.clone(), track.index);
             SubtitleTrack {
+                hearing_impaired: false,
+                playable: true,
                 id,
                 title: track.title,
                 language: track.language,
@@ -1176,6 +1365,42 @@ mod tests {
     }
 
     #[test]
+    fn native_collection_retains_defaults_roles_and_decoder_eligibility() {
+        gst::init().unwrap();
+        let raw = gst::Caps::builder("audio/x-raw").build();
+        let missing =
+            gst::Caps::builder("audio/x-ferrex-unavailable-test-codec")
+                .field("commentary", true)
+                .build();
+        let collection = gst::StreamCollection::builder(None)
+            .stream(gst::Stream::new(
+                Some("main"),
+                Some(&raw),
+                gst::StreamType::AUDIO,
+                gst::StreamFlags::SELECT,
+            ))
+            .stream(gst::Stream::new(
+                Some("commentary"),
+                Some(&missing),
+                gst::StreamType::AUDIO,
+                gst::StreamFlags::empty(),
+            ))
+            .build();
+        let (mut audio, _) = convert_audio_tracks(vec![
+            audio(0, "en", "Main"),
+            audio(1, "en", "Commentary"),
+        ]);
+        enrich_stream_metadata(&collection, &mut audio, &mut []);
+        assert!(audio[0].is_default);
+        assert!(audio[0].playable);
+        assert!(!audio[1].playable);
+        assert_eq!(
+            audio[1].role,
+            ferrex_presentation::track_selection::AudioTrackRole::Commentary
+        );
+    }
+
+    #[test]
     fn audio_identity_survives_backend_index_reordering() {
         let (first, _) = convert_audio_tracks(vec![
             audio(0, "eng", "Main"),
@@ -1236,4 +1461,63 @@ mod tests {
         assert_eq!(indices[&tracks[0].id], 4);
         assert_eq!(indices[&tracks[1].id], 9);
     }
+}
+
+/// Preserve the native defaults/roles that the old Subwave DTO cannot carry.
+fn enrich_stream_metadata(
+    collection: &gst::StreamCollection,
+    audio: &mut [AudioTrack],
+    subtitles: &mut [SubtitleTrack],
+) {
+    let mut a = 0;
+    let mut t = 0;
+    for stream in collection.iter() {
+        let default = stream.stream_flags().contains(gst::StreamFlags::SELECT);
+        let caps = stream.caps();
+        let fields = caps.as_ref().and_then(|caps| caps.structure(0));
+        let flag = |name| {
+            fields
+                .and_then(|s| s.get::<bool>(name).ok())
+                .unwrap_or(false)
+        };
+        if stream.stream_type().contains(gst::StreamType::AUDIO) {
+            if let Some(track) = audio.get_mut(a) {
+                track.is_default = default;
+                track.playable =
+                    caps.as_ref().is_none_or(|caps| audio_caps_playable(caps));
+                track.role = if flag("commentary") {
+                    ferrex_presentation::track_selection::AudioTrackRole::Commentary
+                } else if flag("visual-impaired") {
+                    ferrex_presentation::track_selection::AudioTrackRole::Description
+                } else {
+                    Default::default()
+                };
+            }
+            a += 1;
+        } else if stream.stream_type().contains(gst::StreamType::TEXT) {
+            if let Some(track) = subtitles.get_mut(t) {
+                track.is_default = default;
+                track.is_forced = flag("forced");
+                track.hearing_impaired = flag("hearing-impaired");
+            }
+            t += 1;
+        }
+    }
+}
+
+/// Unknown caps remain eligible; a known compressed format requires an installed
+/// autoplug decoder. PCM rendering/downmix does not require encoded passthrough.
+fn audio_caps_playable(caps: &gst::CapsRef) -> bool {
+    if caps.is_any() || caps.is_empty() {
+        return true;
+    }
+    if caps.structure(0).is_some_and(|s| s.name() == "audio/x-raw") {
+        return true;
+    }
+    gst::ElementFactory::factories_with_type(
+        gst::ElementFactoryType::DECODER | gst::ElementFactoryType::MEDIA_AUDIO,
+        gst::Rank::MARGINAL,
+    )
+    .iter()
+    .any(|factory| factory.can_sink_any_caps(caps))
 }

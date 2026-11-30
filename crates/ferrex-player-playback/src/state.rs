@@ -147,6 +147,8 @@ pub struct PlayerDomainState {
     pub last_progress_update: Option<Instant>,
     pub last_progress_sent: f64,
     pub start_paused: bool,
+    pub pending_track_intent:
+        Option<(MediaID, crate::contract::TrackPreferenceIntent)>,
     pub pending_resume_position: Option<f32>, // Position to resume at when video loads
 
     // Playback state
@@ -371,6 +373,7 @@ impl Default for PlayerDomainState {
             last_progress_update: None,
             last_progress_sent: 0.0,
             start_paused: false,
+            pending_track_intent: None,
             pending_resume_position: None,
             buffered_percentage: 0.0, // Start with no buffer
             dragging: false,
@@ -493,6 +496,7 @@ impl PlayerDomainState {
         self.last_progress_sent = 0.0;
         self.start_paused = false;
         self.pending_resume_position = None;
+        self.pending_track_intent = None;
         self.last_valid_position = 0.0;
         self.last_valid_duration = 0.0;
         self.buffered_percentage = 0.0; // Start with no buffer
@@ -523,7 +527,42 @@ impl PlayerDomainState {
     /// Replace the current in-process source and keep the compatibility URI
     /// synchronized for code that does not yet understand authenticated
     /// headers.
-    pub fn set_playback_source(&mut self, source: PlaybackSource) {
+    pub fn playback_track_intent(
+        &self,
+    ) -> Option<crate::contract::TrackPreferenceIntent> {
+        self.video_opt
+            .as_ref()
+            .and_then(|video| video.track_intent())
+            .or_else(|| {
+                self.external_mpv_handle
+                    .as_ref()
+                    .and_then(|handle| handle.track_intent())
+            })
+            .or_else(|| {
+                self.current_source
+                    .as_ref()
+                    .and_then(|source| source.track_intent().cloned())
+            })
+    }
+
+    pub fn preserve_track_intent(&mut self) {
+        if let Some(intent) = self.playback_track_intent() {
+            if let Some(source) = self.current_source.take() {
+                self.current_source =
+                    Some(source.with_track_intent(Some(intent.clone())));
+            }
+            if let Some(id) = self.current_media_id {
+                self.pending_track_intent = Some((id, intent));
+            }
+        }
+    }
+
+    pub fn set_playback_source(&mut self, mut source: PlaybackSource) {
+        if let Some((id, intent)) = self.pending_track_intent.take() {
+            if Some(id) == self.current_media_id {
+                source = source.with_track_intent(Some(intent));
+            }
+        }
         self.current_url = Some(source.uri().clone());
         self.current_source = Some(source);
     }

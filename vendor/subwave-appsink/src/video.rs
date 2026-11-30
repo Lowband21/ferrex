@@ -15,6 +15,33 @@ use subwave_core::video::video_trait::Video;
 pub struct AppsinkVideo(pub(crate) RwLock<Internal>);
 
 impl AppsinkVideo {
+    /// Prepare without audible output until the caller has selected tracks.
+    pub fn new_prepared(
+        uri: &url::Url,
+        start: f64,
+        headers: &[(String, String)],
+    ) -> Result<Self, Error> {
+        let mut video = if start > 0.0 {
+            Self::new_with_start(uri, start, Some(headers))?
+        } else {
+            gst::init()?;
+            let (pipeline, sink) =
+                Self::build_pipeline_with_headers_vec(uri, Some(headers))?;
+            Self::from_gst_pipeline_with_state(
+                pipeline,
+                sink,
+                gst::State::Paused,
+            )?
+        };
+        video.set_paused(true);
+        Ok(video)
+    }
+
+    /// Copy native stream metadata without exposing the playback lock.
+    pub fn stream_collection(&self) -> Option<gst::StreamCollection> {
+        self.read().stream_collection.clone()
+    }
+
     fn build_pipeline_with_headers_vec(
         uri: &url::Url,
         headers: Option<&[(String, String)]>,

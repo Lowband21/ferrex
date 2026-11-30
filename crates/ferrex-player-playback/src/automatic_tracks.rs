@@ -1,0 +1,499 @@
+//! Per-media automatic selection, preserving manual intent across catalog refreshes.
+use crate::contract::{TrackCatalog, TrackId, TrackPreferenceIntent};
+use ferrex_core::api::types::playback_defaults::{
+    PlaybackDefaults, SubtitleMode as WireMode,
+};
+use ferrex_presentation::track_selection::{
+    self as policy, AudioOutputFit, TrackSelectionInput,
+};
+
+#[derive(Debug, Default)]
+pub(crate) struct AutomaticTracks {
+    intent: Option<TrackPreferenceIntent>,
+    defaults: Option<PlaybackDefaults>,
+    manual_audio: Option<TrackId>,
+    manual_subtitle: Option<Option<TrackId>>,
+    previous: Option<TrackCatalog>,
+    expected: Option<(Option<TrackId>, Option<TrackId>)>,
+    settled: bool,
+    previous_channels: Option<u32>,
+    previous_route: Option<String>,
+    native_controls: bool,
+    target: Option<crate::contract::PlaybackTarget>,
+    attempted_at: Option<std::time::Instant>,
+    attempts: u8,
+}
+impl AutomaticTracks {
+    pub fn new(defaults: Option<PlaybackDefaults>) -> Self {
+        Self {
+            defaults,
+            ..Self::default()
+        }
+    }
+    pub fn with_target(
+        mut self,
+        target: crate::contract::PlaybackTarget,
+    ) -> Self {
+        self.target = Some(target);
+        self
+    }
+    pub fn with_native_controls(mut self) -> Self {
+        self.native_controls = true;
+        self
+    }
+    pub fn with_intent(
+        mut self,
+        intent: Option<TrackPreferenceIntent>,
+    ) -> Self {
+        if let Some(intent) = intent.as_ref().filter(|intent| {
+            intent.local_target.is_some() && intent.local_target == self.target
+        }) {
+            self.manual_audio = intent.local_audio_id.clone();
+            self.manual_subtitle = intent.local_subtitle_id.clone().map(Some);
+        }
+        self.intent = intent;
+        self
+    }
+    pub fn intent(&self) -> Option<TrackPreferenceIntent> {
+        let defaults = self.defaults.as_ref()?;
+        let catalog = self.previous.as_ref();
+        Some(TrackPreferenceIntent {
+            local_target: self.target,
+            local_audio_id: self.manual_audio.clone(),
+            local_subtitle_id: self.manual_subtitle.clone().flatten(),
+            subtitle_mode: match &self.manual_subtitle {
+                Some(None) => WireMode::Off,
+                Some(Some(_)) => WireMode::On,
+                None => self
+                    .intent
+                    .as_ref()
+                    .map_or(defaults.subtitle_mode, |i| i.subtitle_mode),
+            },
+            audio_language: match &self.manual_audio {
+                Some(id) => catalog
+                    .and_then(|c| c.audio.iter().find(|t| &t.id == id))
+                    .and_then(|t| t.language.clone()),
+                None => {
+                    self.intent.as_ref().and_then(|i| i.audio_language.clone())
+                }
+            }
+            .and_then(|language| policy::normalize_language_tag(&language)),
+            subtitle_language: match &self.manual_subtitle {
+                Some(Some(id)) => catalog
+                    .and_then(|c| c.subtitles.iter().find(|t| &t.id == id))
+                    .and_then(|t| t.language.clone()),
+                Some(None) => None,
+                None => self
+                    .intent
+                    .as_ref()
+                    .and_then(|i| i.subtitle_language.clone()),
+            }
+            .and_then(|language| policy::normalize_language_tag(&language)),
+        })
+    }
+    pub fn manual_audio(&mut self, id: TrackId) {
+        self.manual_audio = Some(id);
+    }
+    pub fn manual_subtitles_enabled(&mut self, enabled: bool) {
+        if !enabled {
+            self.manual_subtitle(None);
+            return;
+        }
+        self.manual_subtitle = None;
+        let intent = self.intent.get_or_insert_with(Default::default);
+        intent.subtitle_mode = WireMode::On;
+        intent.subtitle_language = None;
+        intent.local_subtitle_id = None;
+    }
+    pub fn manual_subtitle(&mut self, id: Option<TrackId>) {
+        self.manual_subtitle = Some(id);
+    }
+    pub fn retry(&mut self) {
+        self.expected = None;
+        self.settled = false;
+        self.attempted_at = None;
+    }
+    pub fn decide(
+        &mut self,
+        catalog: &TrackCatalog,
+        channels: Option<u32>,
+        route: Option<String>,
+    ) -> Option<(Option<TrackId>, Option<TrackId>)> {
+        let defaults = self.defaults.as_ref()?;
+        if catalog.audio.is_empty() && catalog.subtitles.is_empty() {
+            return None;
+        }
+        let same_catalog = self.previous.as_ref().is_some_and(|old| {
+            old.audio == catalog.audio && old.subtitles == catalog.subtitles
+        });
+        if self.native_controls
+            && same_catalog
+            && route.is_some()
+            && route == self.previous_route
+            && channels == self.previous_channels
+            && self.settled
+            && let Some((audio, subtitle)) = &self.expected
+        {
+            if catalog.selected_audio != *audio {
+                self.manual_audio = catalog.selected_audio.clone();
+            }
+            if catalog.selected_subtitle != *subtitle {
+                self.manual_subtitle = Some(catalog.selected_subtitle.clone());
+            }
+        }
+        let decision = policy::select_tracks(TrackSelectionInput {
+            preferred_subtitle_language: None,
+            preferred_language: defaults.language.clone(),
+            manual_audio_language: self
+                .intent
+                .as_ref()
+                .and_then(|i| i.audio_language.clone()),
+            manual_subtitle_language: self
+                .intent
+                .as_ref()
+                .and_then(|i| i.subtitle_language.clone()),
+            preferred_region: defaults.region.clone(),
+            subtitle_mode: match self
+                .intent
+                .as_ref()
+                .map_or(defaults.subtitle_mode, |i| i.subtitle_mode)
+            {
+                WireMode::Auto => policy::SubtitleMode::Auto,
+                WireMode::On => policy::SubtitleMode::On,
+                WireMode::Off => policy::SubtitleMode::Off,
+            },
+            audio: catalog
+                .audio
+                .iter()
+                .map(|track| policy::SelectionAudioTrack {
+                    id: track.id.to_string(),
+                    language: track.language.clone(),
+                    channels: track.channels.map(u32::from),
+                    is_default: track.is_default,
+                    playable: track.playable,
+                    role: track.role,
+                    output_fit: match (channels, track.channels) {
+                        (Some(output), Some(source))
+                            if u32::from(source) <= output =>
+                        {
+                            AudioOutputFit::Native
+                        }
+                        (Some(_), Some(_)) => AudioOutputFit::Downmix,
+                        _ => AudioOutputFit::Unknown,
+                    },
+                })
+                .collect(),
+            subtitles: catalog
+                .subtitles
+                .iter()
+                .map(|track| policy::SelectionSubtitleTrack {
+                    id: track.id.to_string(),
+                    language: track.language.clone(),
+                    is_default: track.is_default,
+                    is_forced: track.is_forced,
+                    hearing_impaired: track.hearing_impaired,
+                    playable: track.playable,
+                })
+                .collect(),
+            current_audio_id: catalog
+                .selected_audio
+                .as_ref()
+                .map(ToString::to_string),
+            current_subtitle_id: catalog
+                .selected_subtitle
+                .as_ref()
+                .map(ToString::to_string),
+            manual_audio_id: self
+                .manual_audio
+                .as_ref()
+                .map(ToString::to_string),
+            manual_subtitle_id: self
+                .manual_subtitle
+                .as_ref()
+                .and_then(|id| id.as_ref())
+                .map(ToString::to_string),
+            manual_subtitles_off: self.manual_subtitle == Some(None),
+        });
+        let desired = (
+            decision.audio_id.map(TrackId::new),
+            decision.subtitle_id.map(TrackId::new),
+        );
+        let observed = (
+            catalog.selected_audio.clone(),
+            catalog.selected_subtitle.clone(),
+        );
+        let selection_changed = self.expected.as_ref() != Some(&desired);
+        let confirmation_timed_out = !self.settled
+            && self.attempts < 3
+            && self.attempted_at.is_some_and(|at| {
+                at.elapsed() >= std::time::Duration::from_secs(1)
+            });
+        let changed = selection_changed
+            || confirmation_timed_out
+            || self.previous_channels != channels
+            || self.previous_route != route
+            || (self.settled && observed != desired)
+            || !same_catalog;
+        self.settled = observed == desired;
+        self.previous = Some(catalog.clone());
+        self.previous_channels = channels;
+        self.previous_route = route;
+        self.expected = Some(desired.clone());
+        if changed {
+            log::debug!(
+                "Track defaults: audio={:?}, subtitles={:?}, output_channels={channels:?}",
+                decision.audio_reason,
+                decision.subtitle_reason
+            );
+        }
+        if changed && observed != desired {
+            if selection_changed {
+                self.attempts = 0;
+            }
+            self.attempts = self.attempts.saturating_add(1);
+            self.attempted_at = Some(std::time::Instant::now());
+            Some(desired)
+        } else {
+            if observed == desired {
+                self.attempted_at = None;
+                self.attempts = 0;
+            }
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::{AudioTrack, SubtitleKind, SubtitleTrack};
+    fn audio(id: &str, language: &str, channels: u16) -> AudioTrack {
+        AudioTrack {
+            id: TrackId::new(id),
+            title: None,
+            language: Some(language.into()),
+            codec: Some("aac".into()),
+            channels: Some(channels),
+            sample_rate: None,
+            is_default: false,
+            is_forced: false,
+            playable: true,
+            role: Default::default(),
+        }
+    }
+    fn catalog() -> TrackCatalog {
+        TrackCatalog {
+            audio: vec![
+                audio("ja", "jpn", 8),
+                audio("stereo", "eng", 2),
+                audio("surround", "en", 6),
+            ],
+            subtitles: vec![SubtitleTrack {
+                id: TrackId::new("sub"),
+                title: None,
+                language: Some("eng".into()),
+                codec: None,
+                kind: SubtitleKind::Text,
+                is_default: true,
+                is_forced: false,
+                is_external: false,
+                hearing_impaired: false,
+                playable: true,
+            }],
+            selected_audio: Some(TrackId::new("ja")),
+            selected_subtitle: Some(TrackId::new("sub")),
+        }
+    }
+    fn policy() -> AutomaticTracks {
+        AutomaticTracks::new(Some(PlaybackDefaults {
+            language: Some("en".into()),
+            region: None,
+            subtitle_mode: WireMode::Auto,
+        }))
+    }
+    #[test]
+    fn route_changes_reselect_automatic_renditions_but_keep_manual_tracks() {
+        let mut policy = policy().with_native_controls();
+        let mut catalog = catalog();
+        let selected = policy
+            .decide(&catalog, Some(6), Some("default".into()))
+            .unwrap();
+        assert_eq!(selected, (Some(TrackId::new("surround")), None));
+        catalog.selected_audio = selected.0;
+        catalog.selected_subtitle = selected.1;
+        assert!(
+            policy
+                .decide(&catalog, Some(6), Some("default".into()))
+                .is_none()
+        );
+        let selected = policy
+            .decide(&catalog, Some(2), Some("default".into()))
+            .unwrap();
+        assert_eq!(selected.0, Some(TrackId::new("stereo")));
+        catalog.selected_audio = selected.0;
+        policy.decide(&catalog, Some(2), Some("default".into()));
+        // Native keyboard/OSC change, observed without a Ferrex setter.
+        catalog.selected_audio = Some(TrackId::new("ja"));
+        policy.decide(&catalog, Some(2), Some("default".into()));
+        policy.decide(&catalog, Some(6), Some("default".into()));
+        assert_eq!(
+            policy.intent().unwrap().audio_language.as_deref(),
+            Some("ja")
+        );
+    }
+    #[test]
+    fn auto_off_and_manual_off_have_different_transfer_intent() {
+        let mut policy = policy();
+        let mut catalog = catalog();
+        let selected = policy
+            .decide(&catalog, Some(2), Some("default".into()))
+            .unwrap();
+        catalog.selected_audio = selected.0;
+        catalog.selected_subtitle = selected.1;
+        policy.decide(&catalog, Some(2), Some("default".into()));
+        assert_eq!(policy.intent().unwrap().subtitle_mode, WireMode::Auto);
+        policy.manual_subtitle(None);
+        policy.decide(&catalog, Some(6), Some("default".into()));
+        assert_eq!(policy.intent().unwrap().subtitle_mode, WireMode::Off);
+    }
+    #[test]
+    fn route_induced_native_selection_is_not_a_manual_override() {
+        let mut policy = policy().with_native_controls();
+        let mut catalog = catalog();
+        let selected = policy
+            .decide(&catalog, Some(6), Some("hdmi".into()))
+            .unwrap();
+        catalog.selected_audio = selected.0;
+        catalog.selected_subtitle = selected.1;
+        policy.decide(&catalog, Some(6), Some("hdmi".into()));
+        catalog.selected_audio = Some(TrackId::new("ja"));
+        let selected = policy
+            .decide(&catalog, Some(2), Some("headphones".into()))
+            .unwrap();
+        assert_eq!(selected.0, Some(TrackId::new("stereo")));
+        assert_eq!(policy.intent().unwrap().audio_language, None);
+        policy.manual_audio(TrackId::new("ja"));
+        policy.decide(&catalog, Some(6), Some("hdmi".into()));
+        assert_eq!(
+            policy.intent().unwrap().audio_language.as_deref(),
+            Some("ja")
+        );
+    }
+    #[test]
+    fn local_off_clears_incoming_manual_subtitle_language() {
+        let mut policy = policy().with_intent(Some(TrackPreferenceIntent {
+            subtitle_mode: WireMode::On,
+            audio_language: None,
+            subtitle_language: Some("eng".into()),
+            ..Default::default()
+        }));
+        policy.decide(&catalog(), Some(2), Some("default".into()));
+        policy.manual_subtitle(None);
+        let outgoing = policy.intent().unwrap();
+        assert_eq!(outgoing.subtitle_mode, WireMode::Off);
+        assert_eq!(outgoing.subtitle_language, None);
+    }
+    #[test]
+    fn retry_preserves_local_rendition_only_on_same_provider() {
+        use crate::contract::PlaybackTarget;
+        let mut first = policy().with_target(PlaybackTarget::MPV_NATIVE_WINDOW);
+        let catalog = catalog();
+        first.decide(&catalog, Some(6), Some("default".into()));
+        first.manual_audio(TrackId::new("stereo"));
+        let intent = first.intent();
+        let mut retry = policy()
+            .with_target(PlaybackTarget::MPV_NATIVE_WINDOW)
+            .with_intent(intent.clone());
+        assert_eq!(
+            retry
+                .decide(&catalog, Some(6), Some("default".into()))
+                .unwrap()
+                .0,
+            Some(TrackId::new("stereo"))
+        );
+        let mut fallback = policy()
+            .with_target(PlaybackTarget::GSTREAMER_INTEGRATED)
+            .with_intent(intent);
+        assert_eq!(
+            fallback
+                .decide(&catalog, Some(6), Some("default".into()))
+                .unwrap()
+                .0,
+            Some(TrackId::new("surround"))
+        );
+    }
+    #[test]
+    fn known_missing_decoder_allows_other_language_and_auto_subtitles() {
+        let mut catalog = catalog();
+        catalog.audio[0].codec = Some("flac".into());
+        apply_decoder_capabilities(
+            &mut catalog,
+            Some(&std::collections::HashSet::from(["flac".into()])),
+        );
+        let selected =
+            policy().decide(&catalog, Some(6), Some("default".into()));
+        // Native already has the only decodable audio and matching subtitles.
+        assert_eq!(selected, None);
+        assert!(!catalog.audio[1].playable);
+        assert!(catalog.audio[0].playable);
+    }
+    #[test]
+    fn absent_server_defaults_preserve_legacy_selection() {
+        assert!(
+            AutomaticTracks::default()
+                .decide(&catalog(), Some(2), Some("default".into()))
+                .is_none()
+        );
+    }
+}
+
+/// The OS monitor describes the shared default PCM endpoint, not an explicit
+/// mpv device, direct ALSA route, or an encoded passthrough connection.
+pub(crate) fn mpv_uses_default_output(
+    device: Option<&str>,
+    driver: Option<&str>,
+    passthrough: bool,
+) -> bool {
+    if device != Some("auto")
+        || passthrough
+        || std::env::var_os("PULSE_SINK").is_some()
+    {
+        return false;
+    }
+    match std::env::consts::OS {
+        "linux" => matches!(driver, Some("pulse" | "pipewire")),
+        "windows" => driver == Some("wasapi"),
+        "macos" => driver == Some("coreaudio"),
+        _ => false,
+    }
+}
+
+pub(crate) fn apply_decoder_capabilities(
+    catalog: &mut TrackCatalog,
+    codecs: Option<&std::collections::HashSet<String>>,
+) {
+    let Some(codecs) = codecs.filter(|codecs| !codecs.is_empty()) else {
+        return;
+    };
+    for track in &mut catalog.audio {
+        if let Some(codec) = track.codec.as_ref() {
+            track.playable = codecs.contains(codec);
+        }
+    }
+}
+
+pub(crate) fn mpv_route_identity(
+    device: Option<&str>,
+    driver: Option<&str>,
+    passthrough: bool,
+    system_route: Option<&str>,
+) -> Option<String> {
+    let device = device?;
+    let driver = driver?;
+    let route = if device == "auto" {
+        system_route?
+    } else {
+        device
+    };
+    Some(format!("{driver}:{route}:passthrough={passthrough}"))
+}

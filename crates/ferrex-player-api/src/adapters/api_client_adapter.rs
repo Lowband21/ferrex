@@ -1701,19 +1701,11 @@ impl ApiService for ApiClientAdapter {
     async fn fetch_playback_ticket(
         &self,
         media_id: &str,
-    ) -> RepositoryResult<String> {
-        #[derive(Debug, Deserialize)]
-        struct PlaybackTicketResponse {
-            access_token: String,
-            #[allow(dead_code)]
-            expires_in: i64,
-        }
-
+    ) -> RepositoryResult<crate::services::api::PlaybackTicket> {
         let path = replace_param(v1::stream::PLAYBACK_TICKET, "{id}", media_id);
         self.client
-            .get::<PlaybackTicketResponse>(&path)
+            .get::<crate::services::api::PlaybackTicket>(&path)
             .await
-            .map(|r| r.access_token)
             .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
     }
 

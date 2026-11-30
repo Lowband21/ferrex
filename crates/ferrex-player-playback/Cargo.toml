@@ -46,6 +46,8 @@ iced = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features 
 iced_wgpu = { git = "https://github.com/Lowband21/iced-ferrex.git", features = ["image", "batch"], optional = true }
 lucide-icons = { git = "https://github.com/Lowband21/lucide-icons-iced-0.14.git", features = ["iced"], optional = true }
 subwave_unified = { git = "https://github.com/Lowband21/subwave.git", rev = "ccccb555752fd38da94160919251f0b8830c5d4b" }
+gstreamer = { git = "https://gitlab.freedesktop.org/gstreamer/gstreamer-rs.git", branch = "main" }
+subwave_appsink = { git = "https://github.com/Lowband21/subwave.git", rev = "ccccb555752fd38da94160919251f0b8830c5d4b" }
 subwave_core = { git = "https://github.com/Lowband21/subwave.git", rev = "ccccb555752fd38da94160919251f0b8830c5d4b" }
 
 futures.workspace = true

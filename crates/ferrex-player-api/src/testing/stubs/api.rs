@@ -3338,7 +3338,7 @@ impl ApiService for TestApiService {
     async fn fetch_playback_ticket(
         &self,
         _media_id: &str,
-    ) -> RepositoryResult<String> {
+    ) -> RepositoryResult<crate::services::api::PlaybackTicket> {
         match self
             .inner
             .read()
@@ -3346,7 +3346,11 @@ impl ApiService for TestApiService {
             .playback_ticket_result
             .clone()
         {
-            Some(Ok(token)) => Ok(token),
+            Some(Ok(token)) => Ok(crate::services::api::PlaybackTicket {
+                access_token: token,
+                expires_in: 21600,
+                playback_defaults: None,
+            }),
             Some(Err(message)) => Err(RepositoryError::QueryFailed(message)),
             None => Err(RepositoryError::QueryFailed(
                 "TestApiService::fetch_playback_ticket not implemented".into(),

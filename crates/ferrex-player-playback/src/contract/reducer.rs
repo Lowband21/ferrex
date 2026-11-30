@@ -511,6 +511,8 @@ mod tests {
         let missing_id = TrackId::new("subtitle:stale-index");
         let catalog = TrackCatalog {
             audio: vec![AudioTrack {
+                role: Default::default(),
+                playable: true,
                 id: audio_id.clone(),
                 title: Some("Main".into()),
                 language: Some("eng".into()),
@@ -521,6 +523,8 @@ mod tests {
                 is_forced: false,
             }],
             subtitles: vec![SubtitleTrack {
+                hearing_impaired: false,
+                playable: true,
                 id: subtitle_id,
                 title: Some("Forced".into()),
                 language: Some("eng".into()),

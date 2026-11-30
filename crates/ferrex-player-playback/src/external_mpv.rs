@@ -16,6 +16,11 @@ use std::os::unix::net::UnixStream;
 /// Handle to the external MPV process and IPC connection
 #[derive(Debug)]
 pub struct ExternalMpvHandle {
+    automatic_tracks: crate::automatic_tracks::AutomaticTracks,
+    audio_output: crate::audio_output::AudioOutputMonitor,
+    track_observation: Arc<Mutex<Option<Value>>>,
+    audio_properties: Arc<Mutex<std::collections::HashMap<String, Value>>>,
+    preparation: Option<std::time::Instant>,
     process: Child,
     #[cfg(unix)]
     _socket_guard: UnixIpcPath,
@@ -39,6 +44,38 @@ impl ExternalMpvHandle {
         window_position: Option<(i32, i32)>,
         resume_position: Option<f32>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::spawn_with_defaults(
+            url,
+            is_fullscreen,
+            window_size,
+            window_position,
+            resume_position,
+            None,
+            None,
+        )
+    }
+
+    pub fn track_intent(
+        &self,
+    ) -> Option<crate::contract::TrackPreferenceIntent> {
+        self.automatic_tracks.intent()
+    }
+
+    pub fn spawn_with_defaults(
+        url: &str,
+        is_fullscreen: bool,
+        window_size: Option<(u32, u32)>,
+        window_position: Option<(i32, i32)>,
+        resume_position: Option<f32>,
+        defaults: Option<
+            ferrex_core::api::types::playback_defaults::PlaybackDefaults,
+        >,
+        intent: Option<crate::contract::TrackPreferenceIntent>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let track_observation = Arc::new(Mutex::new(None));
+        let audio_properties = Arc::new(Mutex::new(
+            std::collections::HashMap::<String, Value>::new(),
+        ));
         #[cfg(unix)]
         let socket_guard = create_private_ipc_path()?;
         #[cfg(unix)]
@@ -102,9 +139,22 @@ impl ExternalMpvHandle {
         // Playback settings. `idle=once` keeps mpv alive long enough for the
         // private IPC load below, then preserves the historical behavior of
         // exiting after the first playlist finishes.
-        cmd.arg("--keep-open=no")
-            .arg("--idle=once")
-            .arg("--pause=no"); // Start playing immediately
+        cmd.arg("--keep-open=no").arg("--idle=once").arg(
+            if defaults.is_some() {
+                "--pause=yes"
+            } else {
+                "--pause=no"
+            },
+        );
+        if let Some(language) =
+            defaults.as_ref().and_then(|d| d.language.as_ref())
+        {
+            cmd.arg(format!("--alang={language}"))
+                .arg(format!("--slang={language}"));
+        }
+        if defaults.is_some() {
+            cmd.arg("--sid=no");
+        }
 
         // Add resume position if provided
         if let Some(position) = resume_position {
@@ -296,6 +346,8 @@ See mpv log for details: {}",
             let rd = Arc::clone(&last_dur);
             let rfs = Arc::clone(&last_fs);
 
+            let observed_tracks = track_observation.clone();
+            let observed_audio = audio_properties.clone();
             let _join = std::thread::spawn(move || {
                 let mut reader = BufReader::new(reader);
                 loop {
@@ -310,6 +362,24 @@ See mpv log for details: {}",
                             {
                                 if msg["event"] == "property-change" {
                                     match msg["name"].as_str() {
+                                        Some("track-list") => {
+                                            *observed_tracks.lock().unwrap() =
+                                                Some(msg["data"].clone());
+                                        }
+                                        Some(
+                                            name @ ("audio-device"
+                                            | "current-ao"
+                                            | "audio-spdif"
+                                            | "decoder-list"),
+                                        ) => {
+                                            observed_audio
+                                                .lock()
+                                                .unwrap()
+                                                .insert(
+                                                    name.to_owned(),
+                                                    msg["data"].clone(),
+                                                );
+                                        }
                                         Some("time-pos") => {
                                             if let Some(pos) =
                                                 msg["data"].as_f64()
@@ -361,6 +431,16 @@ See mpv log for details: {}",
         };
 
         let mut handle = Self {
+            preparation: defaults.as_ref().map(|_| std::time::Instant::now()),
+            automatic_tracks: crate::automatic_tracks::AutomaticTracks::new(
+                defaults,
+            )
+            .with_target(crate::contract::PlaybackTarget::EXTERNAL_MPV)
+            .with_native_controls()
+            .with_intent(intent),
+            audio_output: Default::default(),
+            track_observation,
+            audio_properties,
             process,
             #[cfg(unix)]
             _socket_guard: socket_guard,
@@ -389,6 +469,11 @@ See mpv log for details: {}",
         handle.observe_property(2, "eof-reached")?;
         handle.observe_property(3, "fullscreen")?;
         handle.observe_property(4, "duration")?;
+        handle.observe_property(5, "track-list")?;
+        handle.observe_property(6, "audio-device")?;
+        handle.observe_property(7, "current-ao")?;
+        handle.observe_property(8, "audio-spdif")?;
+        handle.observe_property(9, "decoder-list")?;
 
         // Keep authenticated media out of argv/process listings. The socket is
         // local to this Ferrex process and is removed when the handle drops.
@@ -483,6 +568,26 @@ See mpv log for details: {}",
                             // Check for property changes
                             if msg["event"] == "property-change" {
                                 match msg["name"].as_str() {
+                                    Some("track-list") => {
+                                        *self
+                                            .track_observation
+                                            .lock()
+                                            .unwrap() =
+                                            Some(msg["data"].clone());
+                                    }
+                                    Some(
+                                        name @ ("audio-device" | "current-ao"
+                                        | "audio-spdif"
+                                        | "decoder-list"),
+                                    ) => {
+                                        self.audio_properties
+                                            .lock()
+                                            .unwrap()
+                                            .insert(
+                                                name.to_owned(),
+                                                msg["data"].clone(),
+                                            );
+                                    }
                                     Some("time-pos") => {
                                         if let Some(pos) = msg["data"].as_f64()
                                         {
@@ -540,9 +645,92 @@ See mpv log for details: {}",
             }
         }
 
+        self.apply_automatic_tracks();
         let position = *self.last_position.lock().unwrap();
         let duration = *self.last_duration.lock().unwrap();
         (position, duration)
+    }
+
+    fn apply_automatic_tracks(&mut self) {
+        let tracks = self.track_observation.lock().unwrap().clone();
+        let mut catalog = tracks
+            .as_ref()
+            .map(external_track_catalog)
+            .unwrap_or_default();
+        let properties = self.audio_properties.lock().unwrap().clone();
+        let passthrough =
+            properties
+                .get("audio-spdif")
+                .is_none_or(|value| match value {
+                    Value::Array(values) => !values.is_empty(),
+                    Value::String(value) => !value.is_empty(),
+                    _ => true,
+                });
+        let system_route = crate::automatic_tracks::mpv_uses_default_output(
+            properties.get("audio-device").and_then(Value::as_str),
+            properties.get("current-ao").and_then(Value::as_str),
+            passthrough,
+        );
+        let codecs = properties
+            .get("decoder-list")
+            .and_then(Value::as_array)
+            .map(|decoders| {
+                decoders
+                    .iter()
+                    .filter_map(|decoder| {
+                        decoder
+                            .get("codec")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .collect()
+            });
+        crate::automatic_tracks::apply_decoder_capabilities(
+            &mut catalog,
+            codecs.as_ref(),
+        );
+        let output = self.audio_output.snapshot();
+        let channels = output.channels.filter(|_| system_route);
+        let route = crate::automatic_tracks::mpv_route_identity(
+            properties.get("audio-device").and_then(Value::as_str),
+            properties.get("current-ao").and_then(Value::as_str),
+            passthrough,
+            output.route_id.as_deref(),
+        );
+        if let Some((audio, subtitle)) =
+            self.automatic_tracks.decide(&catalog, channels, route)
+        {
+            if audio != catalog.selected_audio
+                && let Some(audio) = audio
+            {
+                if let Err(error) =
+                    self.send_command(&["set_property", "aid", audio.as_str()])
+                {
+                    log::warn!("External mpv audio selection failed: {error}");
+                    self.automatic_tracks.retry();
+                }
+            }
+            if subtitle != catalog.selected_subtitle {
+                if let Err(error) = self.send_command(&[
+                    "set_property",
+                    "sid",
+                    subtitle.as_ref().map_or("no", |id| id.as_str()),
+                ]) {
+                    log::warn!(
+                        "External mpv subtitle selection failed: {error}"
+                    );
+                    self.automatic_tracks.retry();
+                }
+            }
+        }
+        if self.preparation.is_some_and(|began| {
+            ((!catalog.audio.is_empty() || !catalog.subtitles.is_empty())
+                && output.route_id.is_some())
+                || began.elapsed() >= Duration::from_secs(3)
+        }) {
+            self.preparation = None;
+            let _ = self.send_command(&["set_property", "pause", "no"]);
+        }
     }
 
     /// Check if MPV is still running
@@ -640,13 +828,19 @@ pub fn start_external_playback(
     window_size: Option<(u32, u32)>,
     window_position: Option<(i32, i32)>,
     resume_position: Option<f32>,
+    defaults: Option<
+        ferrex_core::api::types::playback_defaults::PlaybackDefaults,
+    >,
+    intent: Option<crate::contract::TrackPreferenceIntent>,
 ) -> Result<ExternalMpvHandle, Box<dyn std::error::Error>> {
-    ExternalMpvHandle::spawn(
+    ExternalMpvHandle::spawn_with_defaults(
         url,
         is_fullscreen,
         window_size,
         window_position,
         resume_position,
+        defaults,
+        intent,
     )
 }
 
@@ -842,4 +1036,53 @@ mod tests {
         assert!(observed_media, "mpv did not load media through IPC");
         handle.kill();
     }
+}
+
+fn external_track_catalog(value: &Value) -> crate::contract::TrackCatalog {
+    use crate::contract::{
+        AudioTrack, SubtitleKind, SubtitleTrack, TrackCatalog, TrackId,
+    };
+    let mut catalog = TrackCatalog::default();
+    for track in value.as_array().into_iter().flatten() {
+        let Some(id) = track["id"].as_i64().filter(|id| *id >= 0) else {
+            continue;
+        };
+        let id = TrackId::new(id.to_string());
+        let string = |field: &str| track[field].as_str().map(str::to_owned);
+        let flag = |field: &str| track[field].as_bool().unwrap_or(false);
+        match track["type"].as_str() {
+            Some("audio") => {
+                if flag("selected") {
+                    catalog.selected_audio = Some(id.clone());
+                }
+                catalog.audio.push(AudioTrack { id, title: string("title"), language: string("lang"), codec: string("codec"),
+                    channels: track["demux-channel-count"].as_u64().and_then(|n| u16::try_from(n).ok()),
+                    sample_rate: track["demux-samplerate"].as_u64().and_then(|n| u32::try_from(n).ok()),
+                    is_default: flag("default"), is_forced: flag("forced"), playable: true,
+                    role: if flag("commentary") { ferrex_presentation::track_selection::AudioTrackRole::Commentary }
+                        else if flag("visual-impaired") { ferrex_presentation::track_selection::AudioTrackRole::Description }
+                        else { Default::default() },
+                });
+            }
+            Some("sub") => {
+                if flag("selected") {
+                    catalog.selected_subtitle = Some(id.clone());
+                }
+                catalog.subtitles.push(SubtitleTrack {
+                    id,
+                    title: string("title"),
+                    language: string("lang"),
+                    codec: string("codec"),
+                    kind: SubtitleKind::Unknown,
+                    is_default: flag("default"),
+                    is_forced: flag("forced"),
+                    is_external: flag("external"),
+                    hearing_impaired: flag("hearing-impaired"),
+                    playable: true,
+                });
+            }
+            _ => {}
+        }
+    }
+    catalog
 }
