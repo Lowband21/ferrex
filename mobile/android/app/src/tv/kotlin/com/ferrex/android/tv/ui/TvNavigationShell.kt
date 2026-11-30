@@ -27,6 +27,14 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 import com.ferrex.android.ui.qa.browseViewportDiagnostics
 
+/** Browse lays out the same navigation controls within its contextual header. */
+internal typealias TvBrowseNavigation = @Composable (Modifier, (@Composable RowScope.() -> Unit)?) -> Unit
+internal val LocalTvBrowseNavigation = compositionLocalOf<TvBrowseNavigation?> { null }
+
+private val CompactNavigationGap = 12.dp
+private val HeaderButtonSize = 32.dp
+internal val TvBrowseNavigationWidth = (HeaderButtonSize + CompactNavigationGap) * 3
+
 /** Root header has one safe-area owner; compact leaves receive the remaining content inset. */
 @Composable
 internal fun TvNavigationShell(
@@ -87,6 +95,24 @@ internal fun TvNavigationShell(
         } else if (restoreHeader) runCatching { headerFocus.requestFocus() }
         restoreHeader = false
     }
+    val compactNavigation: TvBrowseNavigation = { modifier, browseControls ->
+        Row(
+            modifier.fillMaxWidth().heightIn(min = 36.dp).testTag("tv-sticky-header"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(CompactNavigationGap),
+        ) {
+            HeaderButton("menu", "Open navigation", headerFocus) { onNavigationInterrupted(); drawer = true }
+            onBack?.let { HeaderButton("back", "Back to Collections", onSelect = it) }
+            if (browseControls != null) {
+                browseControls()
+            } else {
+                Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.6).sp, color = ModernBrowseTheme.Text, modifier = Modifier.weight(1f))
+            }
+            HeaderButton("search", "Search media") { onDestination("search") }
+            HeaderButton(if (onRefresh != null) "refresh" else "more", if (onRefresh != null) "Refresh collections" else "More actions") { onNavigationInterrupted(); onRefresh?.invoke() ?: run { more = true } }
+        }
+    }
+    val contextualBrowse = destination == "browse" && !homeStageNavigation
     ModernBrowseTypography(enabled = modernTypography || destination in setOf("home", "browse", "collections")) {
         Column(Modifier.fillMaxSize().browseViewportDiagnostics("tv-root").windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
             Spacer(Modifier.height(24.dp))
@@ -109,17 +135,13 @@ internal fun TvNavigationShell(
                     homeFocusRestorer?.cancelPendingFocusForNavigation()
                     recordHeader("more"); onNavigationInterrupted(); more = true
                 }
-            } else {
-            Row(Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 36.dp).testTag("tv-sticky-header"),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                HeaderButton("menu", "Open navigation", headerFocus) { onNavigationInterrupted(); drawer = true }
-                onBack?.let { HeaderButton("back", "Back to Collections", onSelect = it) }
-                Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.6).sp, color = ModernBrowseTheme.Text, modifier = Modifier.weight(1f))
-                HeaderButton("search", "Search media") { onDestination("search") }
-                HeaderButton(if (onRefresh != null) "refresh" else "more", if (onRefresh != null) "Refresh collections" else "More actions") { onNavigationInterrupted(); onRefresh?.invoke() ?: run { more = true } }
+            } else if (!contextualBrowse) {
+                compactNavigation(Modifier.height(36.dp).padding(horizontal = 36.dp), null)
             }
-            }
-            CompositionLocalProvider(LocalTvFocusAllowed provides (!modalVisible && !drawer && !more)) {
+            CompositionLocalProvider(
+                LocalTvFocusAllowed provides (!modalVisible && !drawer && !more),
+                LocalTvBrowseNavigation provides compactNavigation.takeIf { contextualBrowse },
+            ) {
                 Box(Modifier.weight(1f)) { content(PaddingValues(start = 36.dp, top = 0.dp, end = 36.dp, bottom = 24.dp)) }
             }
         }
@@ -171,7 +193,7 @@ internal fun TvNavigationShell(
 @Composable
 private fun HeaderButton(icon: String, label: String, requester: FocusRequester? = null,
     onFocused: () -> Unit = {}, onSelect: () -> Unit) {
-    TvFocusableSurface(onSelect, label, Modifier.size(32.dp), focusRequester = requester, presentation = TvControlPresentation.Compact,
+    TvFocusableSurface(onSelect, label, Modifier.size(HeaderButtonSize), focusRequester = requester, presentation = TvControlPresentation.Compact,
         containerColor = Color.Transparent, contentColor = ModernBrowseTheme.Text, onFocused = onFocused,
         testTag = "tv-header-$icon") { BrowseIcon(icon, size = 16.dp) }
 }

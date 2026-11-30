@@ -70,7 +70,7 @@ internal enum class TvCompactTextRole(val size: Int, val lineHeight: Int, val we
 }
 
 @Composable
-private fun tvCompactTextStyle(role: TvCompactTextRole): TextStyle = MaterialTheme.typography.bodySmall.copy(
+internal fun tvCompactTextStyle(role: TvCompactTextRole): TextStyle = MaterialTheme.typography.bodySmall.copy(
     fontSize = role.size.sp,
     lineHeight = role.lineHeight.sp,
     fontWeight = role.weight,
