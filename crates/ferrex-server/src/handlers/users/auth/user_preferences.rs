@@ -1,7 +1,11 @@
 use crate::handlers::users::UserService;
-use crate::infra::{app_state::AppState, errors::AppResult};
+use crate::infra::{
+    app_state::AppState,
+    errors::{AppError, AppResult},
+};
 use axum::{Extension, Json, extract::State};
 use ferrex_core::api::types::playback_defaults::SubtitleMode;
+use ferrex_core::domain::users::auth::domain::value_objects::SessionScope;
 use ferrex_core::{api::types::ApiResponse, domain::users::user::User};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -25,8 +29,19 @@ pub async fn update_preferences(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(_device_id): Extension<Option<Uuid>>,
+    Extension(scope): Extension<SessionScope>,
     Json(request): Json<UpdatePreferencesRequest>,
 ) -> AppResult<Json<ApiResponse<PreferencesResponse>>> {
+    // PIN viewers can change playback behavior, but account/device security
+    // still needs a password session. Reject mixed writes before changing anything.
+    if scope != SessionScope::Full
+        && (request.auto_login_enabled.is_some()
+            || request.subtitle_mode.is_none())
+    {
+        return Err(AppError::forbidden(
+            "A password sign-in is required to change account preferences",
+        ));
+    }
     let mut subtitle_mode =
         user.preferences.subtitle_preferences.effective_mode();
     if let Some(mode) = request.subtitle_mode {

@@ -163,6 +163,42 @@ async fn assert_pin_viewer_bootstrap(
     profile.assert_status_ok();
     assert_eq!(profile.json::<Value>()["data"]["id"], json!(user_id));
 
+    let initial: Value = server
+        .get(v1::users::CURRENT_PREFERENCES)
+        .add_header("Authorization", bearer(token))
+        .await
+        .json();
+    for mode in ["on", "off", "auto"] {
+        let saved = server
+            .put(v1::users::CURRENT_PREFERENCES)
+            .add_header("Authorization", bearer(token))
+            .json(&json!({"subtitle_mode": mode}))
+            .await;
+        saved.assert_status_ok();
+        assert_eq!(saved.json::<Value>()["data"]["subtitle_mode"], mode);
+    }
+    for body in [
+        json!({"auto_login_enabled": true}),
+        json!({"subtitle_mode": "off", "auto_login_enabled": false}),
+    ] {
+        server
+            .put(v1::users::CURRENT_PREFERENCES)
+            .add_header("Authorization", bearer(token))
+            .json(&body)
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+    let unchanged: Value = server
+        .get(v1::users::CURRENT_PREFERENCES)
+        .add_header("Authorization", bearer(token))
+        .await
+        .json();
+    assert_eq!(unchanged["data"]["subtitle_mode"], "auto");
+    assert_eq!(
+        unchanged["data"]["auto_login_enabled"],
+        initial["data"]["auto_login_enabled"]
+    );
+
     for route in [
         v1::roles::MY_PERMISSIONS,
         v1::libraries::INDEX_CAPABILITIES,
@@ -548,6 +584,12 @@ async fn pin_login_profiles_lockout_and_revoked_fallback(
                 chrono::Duration::hours(1),
             )
             .await?;
+        server
+            .put(v1::users::CURRENT_PREFERENCES)
+            .add_header("Authorization", bearer(ticket.as_str()))
+            .json(&json!({"subtitle_mode": "on"}))
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
         for route in [v1::users::CURRENT, v1::libraries::INDEX_CAPABILITIES] {
             server
                 .get(route)

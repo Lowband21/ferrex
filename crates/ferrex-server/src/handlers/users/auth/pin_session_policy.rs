@@ -67,6 +67,9 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
                 | v1::stream::REPORT_PROGRESS
                 | v1::auth::LOGOUT
         )
+    } else if *method == Method::PUT {
+        // The handler permits only subtitle-mode writes for PIN sessions.
+        route == v1::users::CURRENT_PREFERENCES
     } else if *method == Method::DELETE {
         matches!(
             route,

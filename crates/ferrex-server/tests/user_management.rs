@@ -1161,6 +1161,7 @@ async fn preference_update_keeps_a_concurrent_deactivation(
         State(state.clone()),
         Extension(snapshot),
         Extension(None),
+        Extension(ferrex_core::domain::users::auth::domain::value_objects::SessionScope::Full),
         Json(UpdatePreferencesRequest {
             auto_login_enabled: Some(false),
             subtitle_mode: Some(
