@@ -3428,8 +3428,7 @@ async fn controller_quit_is_visible_during_connection_and_in_account_settings()
 }
 
 #[tokio::test]
-async fn wrapped_header_controller_moves_between_rendered_rows_including_account()
- {
+async fn icon_header_controller_preserves_single_row_and_account_edge() {
     use crate::domains::ui::shell_ui::tenfoot::HeaderTarget;
     use HeaderTarget::{
         Account, Browse, Channels, Collections, Home, NowPlaying, Search,
@@ -3444,53 +3443,34 @@ async fn wrapped_header_controller_moves_between_rendered_rows_including_account
         SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
     frame.size = Size::new(960.0, 800.0);
     frame.state.window_size = frame.size;
-    assert!(crate::domains::ui::views::tenfoot::header_wraps(
-        &frame.state
-    ));
-
-    let measured = frame.measurement();
-    let bounds = |target| {
-        measured.containers[&Id::from(format!("tenfoot-header:{target:?}"))]
-            .bounds
-    };
-    let top_y = bounds(Home).y;
-    let bottom_y = bounds(Channels).y;
-    assert!(bottom_y > top_y);
-    for target in [Home, Browse, Collections] {
-        assert!((bounds(target).y - top_y).abs() < 0.1);
-    }
-    for target in [Channels, Search, NowPlaying, Account] {
-        assert!((bounds(target).y - bottom_y).abs() < 0.1);
-    }
-    for (from, direction, to) in [
-        (Account, SpatialDirection::Up, Collections),
-        (NowPlaying, SpatialDirection::Up, Collections),
-        (Search, SpatialDirection::Up, Browse),
-        (Channels, SpatialDirection::Up, Home),
-        (Home, SpatialDirection::Down, Channels),
-        (Browse, SpatialDirection::Down, Search),
-        (Collections, SpatialDirection::Down, NowPlaying),
-    ] {
-        frame.state.domains.ui.state.tenfoot_shell.header_focus = Some(from);
-        frame.controller(SpatialAction::Move(direction)).await;
-        assert_eq!(
-            frame.state.domains.ui.state.tenfoot_shell.header_focus,
-            Some(to),
-            "{from:?} {direction:?} must reach the adjacent rendered row"
-        );
-        frame.assert_control_visible(&Id::from(format!(
-            "tenfoot-header:{to:?}"
-        )));
-    }
-
-    // A one-row or collapsed header retains horizontal traversal. Up stays in
-    // that row and Down returns to content through the existing input reducer.
-    for width in [1280.0, 500.0] {
+    // Icon navigation remains a single row; Account is the rightmost target.
+    for width in [960.0, 1280.0, 500.0] {
         frame.size = Size::new(width, 800.0);
         frame.state.window_size = frame.size;
         assert!(!crate::domains::ui::views::tenfoot::header_wraps(
             &frame.state
         ));
+        let measured = frame.measurement();
+        let bounds = |target| {
+            measured.containers[&Id::from(format!("tenfoot-header:{target:?}"))]
+                .bounds
+        };
+        let top_y = bounds(Home).y;
+        for target in [
+            Home,
+            Browse,
+            Collections,
+            Channels,
+            Search,
+            NowPlaying,
+            Account,
+        ] {
+            assert!((bounds(target).y - top_y).abs() < 0.1);
+        }
+        assert!(
+            (bounds(Account).x + bounds(Account).width - width).abs() < 1.0,
+            "Account remains at the right edge"
+        );
         frame.state.domains.ui.state.tenfoot_shell.header_focus = Some(Search);
         frame
             .controller(SpatialAction::Move(SpatialDirection::Right))

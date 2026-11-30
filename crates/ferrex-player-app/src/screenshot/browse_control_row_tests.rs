@@ -256,8 +256,8 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
         .browse_controls
         .height;
     assert!(
-        (header_height - 64.0 * scale).abs() < 1.0,
-        "1280px should fit one row, got {header_height} at scale {scale}"
+        (header_height - 128.0 * scale).abs() < 1.0,
+        "1280px must retain two rows, got {header_height} at scale {scale}"
     );
     state = stage(
         state,
@@ -389,7 +389,10 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
         .find(|(id, _, _)| id == &Id::new("browse-save-as-collection"))
         .unwrap();
     assert!(*focused);
-    assert!(x > 0.0, "420px header must scroll its controls into view");
+    assert!(
+        x.abs() < 0.5,
+        "420px controls must fit without horizontal scrolling"
+    );
     assert!(
         save.x - x >= viewport.x - 0.5
             && save.x + save.width - x <= viewport.x + viewport.width + 0.5,
@@ -400,6 +403,13 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
         &mut renderer,
         &output.join("07-native-focus-save-revealed.png"),
         size,
+    );
+    operate(
+        &mut ui,
+        &renderer,
+        Box::new(operation::focusable::focus::<()>(Id::new(
+            "browse-filter-open",
+        ))),
     );
     operate(
         &mut ui,
@@ -461,7 +471,7 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
     state = stage(
         state,
         &[
-            Step::Input("click \"Wide\""),
+            Step::Message(DomainMessage::Ui(LibraryUiMessage::SetViewMode(crate::domains::ui::views::library_surface::SurfaceId::BrowseAll, ViewMode::Wide).into())),
             Step::Input("click (417,800)"),
         ],
         &output.join("08b-window-edge-scrollbar.png"),
@@ -521,5 +531,45 @@ fn native_browse_header_fits_and_preserves_actions_and_focus() {
         crate::domains::ui::shell_ui::Scope::Library(other.id),
         "the header picker selects the authorized library"
     );
-    fs::write(output.join("verification.json"),serde_json::to_vec_pretty(&serde_json::json!({"source_revision":std::env::var("FERREX_NATIVE_SOURCE_REVISION").ok(),"verified":["authoritative All count projection","one-row desktop and compact Browse header captures","native popup Open filters and Apply","popup Escape","focused Save scroll reveal","whole-window Tab and Shift-Tab enter and leave toolbar","window-edge scrollbar click","selected-library Posters and scoped header picker"],"limits":["isolated prepared server responses","real service/filter/Save journey belongs to integration owner","headless native input and renderer, not physical device acceptance"],"outer_scroll_x_at_focused_save":x,"focused_after_save_tab":format!("{next:?}")})).unwrap()).unwrap();
+    selected = stage(
+        selected,
+        &[Step::Message(DomainMessage::Ui(
+            UiShellMessage::ToggleInterfaceMode.into(),
+        ))],
+        &output.join("12-couch-browse.png"),
+        Size::new(1600., 900.),
+    );
+    selected = stage(selected, &[Step::Message(DomainMessage::Ui(crate::domains::ui::shell_ui::tenfoot::Message::ToggleBrowseLibraries.into()))], &output.join("13-couch-library-chooser.png"), Size::new(1600.,900.));
+    assert!(
+        selected
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .browse_library_picker
+    );
+    selected = stage(
+        selected,
+        &[Step::Message(DomainMessage::Ui(
+            crate::domains::ui::shell_ui::tenfoot::Message::Input(
+                crate::common::focus::SpatialAction::Back,
+            )
+            .into(),
+        ))],
+        &output.join("14-couch-picker-back.png"),
+        Size::new(1600., 900.),
+    );
+    assert!(
+        !selected
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .browse_library_picker
+    );
+    assert_eq!(
+        selected.domains.ui.state.scope,
+        crate::domains::ui::shell_ui::Scope::Library(other.id)
+    );
+    fs::write(output.join("verification.json"),serde_json::to_vec_pretty(&serde_json::json!({"source_revision":std::env::var("FERREX_NATIVE_SOURCE_REVISION").ok(),"verified":["authoritative All count projection","two-row desktop and compact Browse header captures","native popup Open filters and Apply","popup Escape","focused Save remains visible without horizontal scrolling","whole-window Tab and Shift-Tab enter and leave toolbar","window-edge scrollbar click","selected-library Posters and scoped header picker"],"limits":["isolated prepared server responses","real service/filter/Save journey belongs to integration owner","headless native input and renderer, not physical device acceptance"],"outer_scroll_x_at_focused_save":x,"focused_after_save_tab":format!("{next:?}")})).unwrap()).unwrap();
 }

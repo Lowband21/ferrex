@@ -84,22 +84,11 @@ pub fn is_home(state: &State) -> bool {
     route(state) == Some(Route::Home)
 }
 
-pub fn header_wraps(state: &State) -> bool {
-    !matches!(route(state), Some(Route::Browse(_)))
-        && !header_collapsed(state)
-        && state.window_size.width
-            < 1100.0 * state.domains.ui.state.size_provider.scale
+pub fn header_wraps(_state: &State) -> bool {
+    false
 }
-
-/// A selected destination with previous/next navigation retains the configured
-/// reading scale when header labels or two rows would crowd out native content.
-pub fn header_collapsed(state: &State) -> bool {
-    let sizes = &state.domains.ui.state.size_provider;
-    state.window_size.width < 560.0 * sizes.scale
-        || (state.window_size.width < 1100.0 * sizes.scale
-            && (matches!(route(state), Some(Route::Browse(_)))
-                || header_row_height(state) * 2.0
-                    > state.window_size.height * 0.45))
+pub fn header_collapsed(_state: &State) -> bool {
+    false
 }
 
 fn header_row_height(state: &State) -> f32 {

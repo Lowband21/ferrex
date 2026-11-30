@@ -1,5 +1,6 @@
 //! Measured Browse header, native horizontal scrolling and detached popups.
 use crate::domains::ui::messages::UiMessage;
+use iced::advanced::Renderer as _;
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget,
     layout::{Limits, Node},
@@ -44,55 +45,39 @@ impl Widget<UiMessage, iced::Theme, Renderer> for IntrinsicRow<'_> {
         _: &Limits,
     ) -> Node {
         let limits = Limits::new(Size::ZERO, Size::INFINITE);
-        let mut nodes = self.children.iter_mut().zip(&mut tree.children).map(
-            |(child, tree)| {
-                child.as_widget_mut().layout(tree, renderer, &limits)
-            },
+        let navigation = self.children[0].as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            &limits,
         );
-        let navigation = nodes.next().expect("navigation group");
-        let browse = nodes.next().expect("Browse controls group");
-        let tools = nodes.next().expect("tools group");
-        let navigation_size = navigation.size();
-        let browse_size = browse.size();
-        let tools_size = tools.size();
-        let gap = 8.0 * self.scale;
-        let global_width = navigation_size.width + gap + tools_size.width;
-        let inline = global_width + gap + browse_size.width <= self.width;
-        let width = self.width.max(global_width).max(browse_size.width);
-        let global_height = navigation_size
+        let tools = self.children[2].as_widget_mut().layout(
+            &mut tree.children[2],
+            renderer,
+            &limits,
+        );
+        let width =
+            self.width.max(navigation.size().width + tools.size().width);
+        let browse = self.children[1].as_widget_mut().layout(
+            &mut tree.children[1],
+            renderer,
+            &Limits::new(
+                Size::new(width, 0.0),
+                Size::new(width, f32::INFINITY),
+            ),
+        );
+        let height = navigation
+            .size()
             .height
-            .max(tools_size.height)
+            .max(tools.size().height)
             .max(64.0 * self.scale);
-        let height = if inline {
-            global_height.max(browse_size.height)
-        } else {
-            global_height
-        };
-        let browse_height = if inline {
-            height
-        } else {
-            browse_size.height.max(48.0 * self.scale)
-        };
+        let browse_height = browse.size().height.max(64.0 * self.scale);
+        let tools_width = tools.size().width;
         Node::with_children(
-            Size::new(width, height + if inline { 0.0 } else { browse_height }),
+            Size::new(width, height + browse_height),
             vec![
-                navigation.move_to(Point::new(
-                    0.0,
-                    (height - navigation_size.height) / 2.0,
-                )),
-                browse.move_to(Point::new(
-                    if inline {
-                        navigation_size.width + gap
-                    } else {
-                        0.0
-                    },
-                    (if inline { 0.0 } else { height })
-                        + (browse_height - browse_size.height) / 2.0,
-                )),
-                tools.move_to(Point::new(
-                    width - tools_size.width,
-                    (height - tools_size.height) / 2.0,
-                )),
+                navigation,
+                browse.move_to(Point::new(0.0, height)),
+                tools.move_to(Point::new(width - tools_width, 0.0)),
             ],
         )
     }
@@ -167,6 +152,21 @@ impl Widget<UiMessage, iced::Theme, Renderer> for IntrinsicRow<'_> {
             child
                 .as_widget()
                 .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        }
+        let bounds = layout.bounds();
+        let browse_top =
+            layout.children().nth(1).expect("Browse row").bounds().y;
+        for y in [browse_top - 1.0, bounds.y + bounds.height - 1.0] {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: Rectangle::new(
+                        Point::new(bounds.x, y),
+                        Size::new(bounds.width, 1.0),
+                    ),
+                    ..Default::default()
+                },
+                iced::Color::from_rgb8(51, 67, 76),
+            );
         }
     }
     fn mouse_interaction(

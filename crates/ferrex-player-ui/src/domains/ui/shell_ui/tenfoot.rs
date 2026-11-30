@@ -153,6 +153,8 @@ pub enum Message {
     FocusHeader,
     FocusContent,
     ActivateHeader(HeaderTarget),
+    ToggleBrowseLibraries,
+    PickBrowseLibrary(ferrex_core::player_prelude::LibraryId),
     Access(tenfoot::access::Message),
     SearchKeyboard(super::search_keyboard::Message),
     SettingsScrolled(iced::widget::scrollable::Viewport),
@@ -228,6 +230,7 @@ pub struct RemotePoint {
 
 #[derive(Debug, Default)]
 pub struct ShellState {
+    pub browse_library_picker: bool,
     pub controller_epoch: ControllerEpoch,
     controller_signature: Option<String>,
     pub header_focus: Option<HeaderTarget>,
@@ -935,6 +938,48 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         return DomainUpdateResult::task(Task::none());
     }
     match message {
+        Message::ToggleBrowseLibraries => {
+            state.domains.ui.state.tenfoot_shell.browse_library_picker =
+                !state.domains.ui.state.tenfoot_shell.browse_library_picker;
+            state.domains.ui.state.tenfoot_shell.header_focus = None;
+            drop(tenfoot::components::navigation::prepare(state));
+            return DomainUpdateResult::task(
+                state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_library
+                    .focus
+                    .focused()
+                    .map_or_else(Task::none, |key| {
+                        crate::common::input_focus::main(
+                            tenfoot::components::navigation::widget_id(key),
+                        )
+                    }),
+            );
+        }
+        Message::PickBrowseLibrary(id) => {
+            state.domains.ui.state.tenfoot_shell.browse_library_picker = false;
+            let mut result = super::update_shell_ui(
+                state,
+                UiShellMessage::SelectDestination(Destination::Browse(id)),
+            );
+            drop(tenfoot::components::navigation::prepare(state));
+            result.task = Task::batch([
+                result.task,
+                crate::common::input_focus::main(
+                    tenfoot::components::navigation::widget_id(
+                        &tenfoot::components::navigation::key(
+                            "browse-picker",
+                            "library",
+                            "activate",
+                        ),
+                    ),
+                ),
+            ]);
+            return result;
+        }
+
         Message::GamepadInput {
             window,
             generation,
@@ -1344,6 +1389,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             );
         }
         Message::ActivateHeader(target) => {
+            state.domains.ui.state.tenfoot_shell.browse_library_picker = false;
             state.domains.ui.state.tenfoot_shell.remembered_header =
                 Some(target);
             state.domains.ui.state.tenfoot_shell.header_focus = None;

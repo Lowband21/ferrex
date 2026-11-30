@@ -216,21 +216,19 @@ fn action<'a>(
     m: UiMessage,
     scale: f32,
 ) -> Element<'a, UiMessage> {
-    keyboard_action_with_id(
-        button(label)
-            .on_press(m.clone())
-            .style(
-                primitives::SourceControlPaint {
-                    scale,
-                    focus_accent: crate::infra::theme::accent(),
-                    card_primary_fill: iced::Color::from_rgb8(183, 122, 83),
-                }
-                .menu_heading(),
-            )
-            .padding([8, 12]),
-        m,
-        scale,
-        id,
+    header::cell_frame(
+        keyboard_action_with_id(
+            button(container(label).center_y(Length::Fill))
+                .on_press(m.clone())
+                .style(header::cell_style(false, false))
+                .height(64.0 * scale)
+                .padding([0, 16]),
+            m,
+            scale,
+            id,
+        ),
+        false,
+        false,
     )
 }
 pub fn view(state: &State) -> Element<'_, UiMessage> {
@@ -240,12 +238,11 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     let bar = iced::widget::responsive(move |bounds| {
         let compact = bounds.width < 820.0 * scale;
         let (navigation, tools) = header::desktop_primary_parts(state, compact);
-        let tools = row![tools, header::activity_button(scale)]
-            .align_y(iced::Alignment::Center);
+        let tools: Element<'_, UiMessage> = tools;
         let strip = native::row(
             navigation,
             browse_group(state, compact),
-            tools.into(),
+            tools,
             bounds.width,
             scale,
         );
@@ -360,40 +357,97 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
     let save_message =
         crate::domains::ui::library_ui::query_state::capture_browse_save(state)
             .map(|_| UiMessage::from(LibraryUiMessage::BeginBrowseSave));
-    let save = primitives::icon_action(
+    let save = header::header_icon(
         Icon::BookmarkPlus,
         "Save as collection",
-        "browse-save-as-collection",
-        save_message.clone(),
-        primitives::ControlState::default(),
-        &ui.size_provider,
+        save_message,
+        false,
+        scale,
+        48.0 * scale,
     );
-    let save = if let Some(message) = save_message {
-        keyboard_action_with_id(
-            save,
-            message,
+    let layout = row([
+        super::library_surface::ViewMode::Wide,
+        super::library_surface::ViewMode::Posters,
+    ]
+    .into_iter()
+    .map(|choice| {
+        let label: Element<'_, UiMessage> = if compact {
+            crate::common::ui_utils::icon_text_with_size(
+                if choice == super::library_surface::ViewMode::Wide {
+                    Icon::Rows2
+                } else {
+                    Icon::Columns2
+                },
+                20.0 * scale,
+            )
+            .into()
+        } else {
+            row![
+                crate::common::ui_utils::icon_text_with_size(
+                    if choice == super::library_surface::ViewMode::Wide {
+                        Icon::Rows2
+                    } else {
+                        Icon::Columns2
+                    },
+                    20.0 * scale
+                ),
+                text(if choice == super::library_surface::ViewMode::Wide {
+                    "Wide"
+                } else {
+                    "Posters"
+                })
+                .size(14.0 * scale)
+            ]
+            .spacing(8.0 * scale)
+            .align_y(iced::Alignment::Center)
+            .into()
+        };
+        let m: UiMessage = LibraryUiMessage::SetViewMode(id, choice).into();
+        let b = keyboard_action_with_id(
+            button(
+                container(label)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .width(if compact { 48.0 * scale } else { 128.0 * scale })
+            .height(64.0 * scale)
+            .padding([0, if compact { 0 } else { 16 }])
+            .on_press(m.clone())
+            .style(header::cell_style(mode == choice, false)),
+            m,
             scale,
-            "browse-save-as-collection",
+            if choice == super::library_surface::ViewMode::Wide {
+                "browse-wide"
+            } else {
+                "browse-posters"
+            },
+        );
+        primitives::hint_tooltip(
+            header::cell_frame(b, mode == choice, false),
+            if choice == super::library_surface::ViewMode::Wide {
+                "Wide"
+            } else {
+                "Posters"
+            },
+            tooltip::Position::Bottom,
+            scale,
         )
-    } else {
-        save
-    };
+        .into()
+    }));
     row![
         library_picker(state, compact),
+        Space::new().width(Length::Fill),
+        layout,
+        save,
         sort,
-        filter,
-        library_surface::view::mode_control_named(
-            mode,
-            move |mode| LibraryUiMessage::SetViewMode(id, mode).into(),
-            scale
-        ),
-        save
+        filter
     ]
-    .spacing(6.0 * scale)
+    .spacing(0)
     .align_y(iced::Alignment::Center)
-    .width(Length::Shrink)
+    .width(Length::Fill)
     .into()
 }
+
 fn library_picker(state: &State, compact: bool) -> Element<'_, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     let scope = state.domains.ui.state.scope;
@@ -404,22 +458,24 @@ fn library_picker(state: &State, compact: bool) -> Element<'_, UiMessage> {
             Scope::BrowseAll => "All libraries",
             _ => "Choose library",
         });
-    let mut shortened = label
-        .chars()
-        .take(if compact { 13 } else { 20 })
-        .collect::<String>();
-    if shortened.len() < label.len() {
-        shortened.push('…');
-    }
+    let cap = if compact { 100.0 } else { 240.0 } * scale;
+    let chrome = 32.0 + 20.0 * scale;
+    let width = (header::picker_text_width(label, 14.0 * scale) + chrome)
+        .min(cap)
+        .max(48.0 * scale);
+    let shortened = header::picker_elide(label, width - chrome, 14.0 * scale);
     let picker = action(
         row![
-            text(shortened).size(14.0 * scale),
+            text(shortened)
+                .size(14.0 * scale)
+                .font(iced::Font::with_name("Inter")),
             crate::common::ui_utils::icon_text_with_size(
                 Icon::ChevronDown,
                 14.0 * scale
             )
         ]
         .spacing(6.0 * scale)
+        .width(Length::Fill)
         .align_y(iced::Alignment::Center)
         .into(),
         Menu::Library.opener(),
@@ -427,7 +483,7 @@ fn library_picker(state: &State, compact: bool) -> Element<'_, UiMessage> {
         scale,
     );
     primitives::hint_tooltip(
-        picker,
+        container(picker).width(width),
         text(format!("Choose library · {label}")),
         tooltip::Position::Bottom,
         scale,

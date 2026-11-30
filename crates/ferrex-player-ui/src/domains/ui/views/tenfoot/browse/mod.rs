@@ -20,10 +20,7 @@ use crate::{
         },
         menu::{MenuButton, PosterMenuMessage},
         messages::UiMessage,
-        shell_ui::{
-            Destination, Scope, UiShellMessage,
-            tenfoot::Message as ShellMessage,
-        },
+        shell_ui::{Scope, UiShellMessage, tenfoot::Message as ShellMessage},
         tabs::{TabId, TabState},
         views::library_surface::{
             self, ItemKey, LibraryCard, MediaKey, SurfaceGeometry, SurfaceId,
@@ -90,10 +87,7 @@ fn libraries(state: &State) -> Vec<Control> {
                 "browse-libraries",
                 library.id.to_string(),
                 library.name.clone(),
-                UiShellMessage::SelectDestination(Destination::Browse(
-                    library.id,
-                ))
-                .into(),
+                ShellMessage::PickBrowseLibrary(library.id).into(),
                 current_library(state) == Some(library.id),
                 scale,
             )
@@ -121,7 +115,7 @@ fn controls(state: &State, id: LibraryId) -> Vec<Control> {
         scale,
     );
     save.enabled = save_ready;
-    vec![
+    let mut controls = vec![
         control(
             "browse-controls",
             "sort",
@@ -155,44 +149,54 @@ fn controls(state: &State, id: LibraryId) -> Vec<Control> {
             scale,
         ),
         save,
-    ]
+    ];
+    let sort = controls.remove(0);
+    controls.swap(0, 1);
+    controls.push(sort);
+    if state.window_size.width < 1100.0 * scale {
+        for control in &mut controls {
+            control.width = 48.0 * scale;
+        }
+    }
+    controls
 }
 const TOOLBAR: &str = "tenfoot-browse-controls";
 
 fn toolbar_controls(state: &State) -> Vec<Control> {
-    let mut choices = libraries(state);
+    if crate::domains::ui::shell_ui::destinations::browse_libraries(state)
+        .next()
+        .is_none()
+    {
+        return Vec::new();
+    }
+    let scale = state.domains.ui.state.size_provider.scale;
+    let title =
+        crate::domains::ui::shell_ui::destinations::browse_libraries(state)
+            .find(|lib| Some(lib.id) == current_library(state))
+            .map(|lib| lib.name.as_str())
+            .unwrap_or("Choose library");
+    let mut picker = control(
+        "browse-picker",
+        "library",
+        title,
+        ShellMessage::ToggleBrowseLibraries.into(),
+        false,
+        scale,
+    );
+    picker.width =
+        (super::super::header::picker_text_width(title, 22.0 * scale)
+            + 60.0 * scale)
+            .min(320.0 * scale)
+            .min(state.window_size.width * 0.25)
+            .max(48.0 * scale);
+    let mut choices = vec![picker];
     if let Some(id) = current_library(state) {
         choices.extend(controls(state, id));
     }
     choices
 }
-
-pub(crate) fn inline_toolbar_width(state: &State) -> Option<f32> {
-    if !matches!(super::route(state), Some(super::Route::Browse(_)))
-        || super::header_collapsed(state)
-        || state.domains.ui.state.show_filter_panel
-    {
-        return None;
-    }
-    let controls = toolbar_controls(state);
-    if controls.is_empty() {
-        return None;
-    }
-    let scale = state.domains.ui.state.size_provider.scale;
-    let width = controls.iter().map(|control| control.width).sum::<f32>()
-        + controls.len().saturating_sub(1) as f32 * 8.0 * scale;
-    (width + super::super::header::tenfoot_navigation_width(state)
-        <= state.window_size.width)
-        .then_some(width)
-}
-
-pub(crate) fn inline_toolbar(
-    state: &State,
-    width: f32,
-) -> Element<'_, UiMessage> {
-    container(strip(state, toolbar_controls(state)))
-        .width(width)
-        .into()
+pub(crate) fn inline_toolbar_width(_state: &State) -> Option<f32> {
+    None
 }
 
 fn strip<'a>(
@@ -200,40 +204,101 @@ fn strip<'a>(
     controls: Vec<Control>,
 ) -> Element<'a, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
-    scrollable(
-        row(controls.into_iter().map(|control| {
-            let reveal = input_focus::reveal_id(&control.key);
-            let widget = if control.enabled {
-                action(
-                    control.title,
-                    nav::widget_id(&control.key),
-                    control.message,
-                    control.selected,
-                    nav::focused(state, &control.key),
-                    scale,
-                )
-            } else {
-                container(
-                    label(control.title, 22.0 * scale).color(components::MUTED),
-                )
-                .padding([10.0 * scale, 16.0 * scale])
-                .into()
+    let picker = controls.first().is_some_and(|c| {
+        c.key == nav::key("browse-picker", "library", "activate")
+    });
+    let total: f32 = controls.iter().map(|c| c.width).sum();
+    let gap = if picker {
+        (state.window_size.width - total).max(0.0)
+    } else {
+        0.0
+    };
+    let mut cells = row![];
+    for (index, control) in controls.into_iter().enumerate() {
+        let focused = nav::focused(state, &control.key);
+        let text: Element<'_, UiMessage> = if picker
+            && index > 0
+            && state.window_size.width < 1100.0 * scale
+        {
+            let icon = match control.key.entity.as_str() {
+                "wide" => lucide_icons::Icon::Rows2,
+                "posters" => lucide_icons::Icon::Columns2,
+                "save" => lucide_icons::Icon::BookmarkPlus,
+                _ => lucide_icons::Icon::SlidersHorizontal,
             };
-            container(widget)
-                .padding([4.0 * scale, 0.0])
-                .width(control.width)
-                .id(reveal)
+            crate::common::ui_utils::icon_text_with_size(icon, 24.0 * scale)
                 .into()
-        }))
-        .spacing(8.0 * scale),
-    )
-    .id(TOOLBAR)
-    .direction(scrollable::Direction::Horizontal(
-        scrollable::Scrollbar::default()
-            .width(4.0 * scale)
-            .scroller_width(4.0 * scale),
+        } else if index == 0 && picker {
+            row![
+                label(
+                    super::super::header::picker_elide(
+                        &control.title,
+                        control.width - 60.0 * scale,
+                        22.0 * scale,
+                    ),
+                    22.0 * scale
+                )
+                .font(iced::Font::with_name("Inter"))
+                .wrapping(iced::widget::text::Wrapping::None),
+                crate::common::ui_utils::icon_text_with_size(
+                    lucide_icons::Icon::ChevronDown,
+                    20.0 * scale
+                )
+            ]
+            .spacing(8.0 * scale)
+            .align_y(iced::Alignment::Center)
+            .into()
+        } else {
+            label(control.title.clone(), 22.0 * scale).into()
+        };
+        let button =
+            iced::widget::button(container(text).center_y(Length::Fill))
+                .width(Length::Fill)
+                .height(64.0 * scale)
+                .padding([0.0, 16.0 * scale])
+                .style(super::super::header::cell_style(
+                    control.selected,
+                    focused,
+                ))
+                .on_press_maybe(
+                    control.enabled.then_some(control.message.clone()),
+                );
+        let widget: Element<'_, UiMessage> = if control.enabled {
+            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button, control.message, scale, nav::widget_id(&control.key))
+        } else {
+            button.into()
+        };
+        cells = cells.push(
+            container(super::super::components::primitives::hint_tooltip(
+                super::super::header::cell_frame(
+                    widget,
+                    control.selected,
+                    focused,
+                ),
+                label(control.title, 16.0 * scale),
+                iced::widget::tooltip::Position::Bottom,
+                scale,
+            ))
+            .width(control.width)
+            .id(input_focus::reveal_id(&control.key)),
+        );
+        if index == 0 && picker {
+            cells = cells.push(Space::new().width(gap));
+        }
+    }
+    container(super::super::header::cell_frame(
+        scrollable(cells)
+            .id(TOOLBAR)
+            .horizontal()
+            .height(64.0 * scale)
+            .width(Length::Fill),
+        false,
+        false,
     ))
-    .height(64.0 * scale)
+    .style(|_| container::Style {
+        background: Some(iced::Color::from_rgb8(13, 23, 30).into()),
+        ..Default::default()
+    })
     .into()
 }
 pub fn inset(state: &State, width: f32) -> f32 {
@@ -877,6 +942,22 @@ fn filters(state: &State) -> Element<'_, UiMessage> {
 }
 fn content(state: &State) -> Element<'_, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
+    if state.domains.ui.state.tenfoot_shell.browse_library_picker {
+        let choices = libraries(state);
+        let list = column(choices.into_iter().map(|c| {
+            let selected = c.selected;
+            let focused = nav::focused(state, &c.key);
+            let button = iced::widget::button(container(label(c.title, 22.0 * scale)).center_y(Length::Fill)).width(Length::Fill).height(64.0 * scale).style(super::super::header::cell_style(selected, focused)).on_press(c.message.clone());
+            super::super::header::cell_frame(crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button, c.message, scale, nav::widget_id(&c.key)), selected, focused)
+        }));
+        return column![
+            strip(state, toolbar_controls(state)),
+            scrollable(list)
+                .id("tenfoot-library-picker")
+                .height(Length::Fill)
+        ]
+        .into();
+    }
     if state.domains.ui.state.show_filter_panel {
         return container(filters(state))
             .padding([24.0 * scale, inset(state, state.window_size.width)])
@@ -893,7 +974,7 @@ fn content(state: &State) -> Element<'_, UiMessage> {
         return if inline_toolbar_width(state).is_some() {
             Space::new().into()
         } else {
-            container(strip(state, choices)).into()
+            container(strip(state, toolbar_controls(state))).into()
         };
     };
     let surface_id = SurfaceId::Library(id);
@@ -1211,6 +1292,37 @@ fn control_targets(
 }
 pub fn scene(state: &State) -> Scene {
     let scale = state.domains.ui.state.size_provider.scale;
+    if state.domains.ui.state.tenfoot_shell.browse_library_picker {
+        let targets = libraries(state)
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let mut target = Target::new(
+                    c.key,
+                    FocusRect::new(
+                        0.0,
+                        (64.0 + i as f32 * 64.0) * scale,
+                        state.window_size.width,
+                        64.0 * scale,
+                    ),
+                    c.message,
+                );
+                target.reveal = Some((
+                    "tenfoot-library-picker",
+                    false,
+                    i as f32 * 64.0 * scale,
+                ));
+                target
+            })
+            .collect();
+        return Scene {
+            id: "browse:library-picker".into(),
+            targets,
+            surface: None,
+            modal_close: Some(ShellMessage::ToggleBrowseLibraries.into()),
+        };
+    }
+
     let Some(id) = current_library(state) else {
         return Scene {
             id: "browse:choose".into(),
@@ -1371,15 +1483,14 @@ pub fn scene(state: &State) -> Scene {
 }
 fn toolbar_targets(state: &State) -> Vec<Target> {
     let scale = state.domains.ui.state.size_provider.scale;
-    let mut targets =
-        control_targets(toolbar_controls(state), 0.0, scale, TOOLBAR);
-    if let Some(width) = inline_toolbar_width(state) {
-        let start = state.window_size.width
-            - width
-            - super::super::header::tenfoot_header_inset(state);
-        for target in &mut targets {
-            target.node.rect.x += start;
-            target.node.rect.y -= 72.0 * scale;
+    let controls = toolbar_controls(state);
+    let total: f32 = controls.iter().map(|c| c.width).sum();
+    let gap = (state.window_size.width - total).max(0.0);
+    let mut targets = control_targets(controls, 0.0, scale, TOOLBAR);
+    for (index, target) in targets.iter_mut().enumerate() {
+        target.node.rect.x -= index as f32 * 8.0 * scale;
+        if index > 0 {
+            target.node.rect.x += gap;
         }
     }
     targets
@@ -1578,11 +1689,7 @@ mod scene_tests {
                     .iter()
                     .find(|target| {
                         target.node.id
-                            == nav::key(
-                                "browse-libraries",
-                                id.to_string(),
-                                "activate",
-                            )
+                            == nav::key("browse-picker", "library", "activate")
                     })
                     .expect("the library picker is reachable");
                 for action in ["sort", "wide", "posters"] {
@@ -1608,18 +1715,10 @@ mod scene_tests {
                     !super::super::header_wraps(state),
                     "room for the Browse row"
                 );
-                if width == 1920.0 {
-                    assert!(
-                        library.node.rect.y < 0.0,
-                        "Browse controls fit in the shell row"
-                    );
-                }
-                if width == 700.0 {
-                    assert!(
-                        library.node.rect.y >= 0.0,
-                        "Browse controls use the second row"
-                    );
-                }
+                assert_eq!(
+                    library.node.rect.y, 0.0,
+                    "Browse has its own second row at every width"
+                );
                 assert_eq!(count(state, id), expected_count);
                 assert_eq!(
                     scene
@@ -1676,30 +1775,44 @@ mod scene_tests {
     }
 
     #[tokio::test]
-    async fn dpad_crosses_between_navigation_and_inline_browse() {
+    async fn dpad_enters_and_closes_library_picker_without_changing_query() {
         use crate::common::focus::SpatialDirection;
         use crate::domains::ui::shell_ui::tenfoot::{HeaderTarget, update};
-
         let (mut state, id) = fixture().await;
         resize(&mut state, 1920.0, 1080.0, 1.0);
         state.domains.ui.state.tenfoot_shell.header_focus =
-            Some(HeaderTarget::Account);
+            Some(HeaderTarget::Browse);
         drop(update(
             &mut state,
-            ShellMessage::Input(SpatialAction::Move(SpatialDirection::Right)),
+            ShellMessage::Input(SpatialAction::Move(SpatialDirection::Down)),
         ));
         assert!(state.domains.ui.state.tenfoot_shell.header_focus.is_none());
-        assert_eq!(
-            state.domains.ui.state.tenfoot_library.focus.focused(),
-            Some(&nav::key("browse-libraries", id.to_string(), "activate")),
-        );
+        let picker = nav::key("browse-picker", "library", "activate");
+        state
+            .domains
+            .ui
+            .state
+            .tenfoot_library
+            .focus
+            .focus(picker.clone());
         drop(update(
             &mut state,
-            ShellMessage::Input(SpatialAction::Move(SpatialDirection::Left)),
+            ShellMessage::Input(SpatialAction::Activate),
         ));
+        assert!(state.domains.ui.state.tenfoot_shell.browse_library_picker);
+        let modal = scene(&state);
+        assert!(modal.modal_close.is_some());
+        assert_eq!(modal.targets.len(), 1);
         assert_eq!(
-            state.domains.ui.state.tenfoot_shell.header_focus,
-            Some(HeaderTarget::Account),
+            modal.targets[0].node.id,
+            nav::key("browse-libraries", id.to_string(), "activate")
+        );
+        drop(update(&mut state, ShellMessage::Input(SpatialAction::Back)));
+        assert!(!state.domains.ui.state.tenfoot_shell.browse_library_picker);
+        assert_eq!(current_library(&state), Some(id));
+        assert_eq!(
+            state.domains.ui.state.tenfoot_library.focus.focused(),
+            Some(&picker)
         );
     }
 

@@ -38,30 +38,6 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
         view_header_content(state)
     };
     let sizes = &state.domains.ui.state.size_provider;
-    let content: Element<'a, UiMessage> = if !browse
-        && !state.interface_mode.is_tenfoot()
-        && matches!(
-            state.domains.ui.state.view,
-            ViewState::Library
-                | ViewState::Channels
-                | ViewState::Search(_)
-                | ViewState::CollectionDetail { .. }
-                | ViewState::MovieDetail { .. }
-                | ViewState::SeriesDetail { .. }
-                | ViewState::SeasonDetail { .. }
-                | ViewState::EpisodeDetail { .. }
-                | ViewState::AdminDashboard
-                | ViewState::UserSettings
-                | ViewState::LibraryManagement
-                | ViewState::AdminUsers
-        ) {
-        row![content, activity_button(sizes.scale)]
-            .align_y(iced::Alignment::Center)
-            .width(Length::Fill)
-            .into()
-    } else {
-        content
-    };
     let inset = sizes
         .design
         .as_ref()
@@ -90,7 +66,26 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 64.0 * sizes.scale
             };
         container(content)
-            .padding([0.0, inset * sizes.scale])
+            .style(|_| container::Style {
+                background: Some(iced::Color::from_rgb8(13, 23, 30).into()),
+                ..Default::default()
+            })
+            .padding([
+                0.0,
+                if browse
+                    || matches!(
+                        state.domains.ui.state.view,
+                        ViewState::Library
+                            | ViewState::Channels
+                            | ViewState::Search(_)
+                            | ViewState::CollectionDetail { .. }
+                    )
+                {
+                    0.0
+                } else {
+                    inset * sizes.scale
+                },
+            ])
             .height(if browse {
                 Length::Shrink
             } else {
@@ -222,6 +217,8 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                     };
                     admin_element
                 },
+                interface_mode_toggle_button(state),
+                activity_button(sizes.scale),
                 button(
                     container(icon_text_with_size(Icon::UserPen, 16.0))
                         .center_x(Length::Fill)
@@ -231,7 +228,6 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .style(theme::Button::HeaderIcon.style())
                 .width(Length::Fixed(HEIGHT))
                 .height(HEIGHT),
-                interface_mode_toggle_button(state),
             ]
             .align_y(iced::Alignment::Center);
 
@@ -360,7 +356,10 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 element
             });
 
-            // Profile button
+            right_section = right_section
+                .push(interface_mode_toggle_button(state))
+                .push(activity_button(sizes.scale));
+            // Profile button remains anchored at the right edge.
             right_section = right_section.push(
                 button(
                     container(icon_text_with_size(Icon::UserPen, 16.0))
@@ -372,8 +371,6 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .width(Length::Fixed(HEIGHT))
                 .height(HEIGHT),
             );
-            right_section =
-                right_section.push(interface_mode_toggle_button(state));
 
             Stack::new()
                 .push(
@@ -463,6 +460,9 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
             ]
             .align_y(iced::Alignment::Center);
 
+            right_section = right_section
+                .push(interface_mode_toggle_button(state))
+                .push(activity_button(sizes.scale));
             right_section = right_section.push(
                 button(
                     container(icon_text_with_size(Icon::UserPen, 16.0))
@@ -474,8 +474,6 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .width(Length::Fixed(HEIGHT))
                 .height(HEIGHT),
             );
-            right_section =
-                right_section.push(interface_mode_toggle_button(state));
 
             Stack::new()
                 .push(
@@ -534,8 +532,11 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
             let left_section =
                 row(left_section_items).align_y(iced::Alignment::Center);
-            let right_section = row![interface_mode_toggle_button(state)]
-                .align_y(iced::Alignment::Center);
+            let right_section = row![
+                interface_mode_toggle_button(state),
+                activity_button(sizes.scale)
+            ]
+            .align_y(iced::Alignment::Center);
 
             Stack::new()
                 .push(
@@ -602,8 +603,11 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
             let left_section =
                 row(left_section_items).align_y(iced::Alignment::Center);
-            let right_section = row![interface_mode_toggle_button(state)]
-                .align_y(iced::Alignment::Center);
+            let right_section = row![
+                interface_mode_toggle_button(state),
+                activity_button(sizes.scale)
+            ]
+            .align_y(iced::Alignment::Center);
 
             Stack::new()
                 .push(
@@ -646,223 +650,109 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
     }
 }
 
-pub(super) fn tenfoot_header_inset(state: &State) -> f32 {
-    (24.0 * state.domains.ui.state.size_provider.scale)
-        .min(state.window_size.width * 0.04)
-}
-
-pub(super) fn tenfoot_navigation_width(state: &State) -> f32 {
-    use crate::domains::ui::shell_ui::tenfoot::HEADER_TARGETS;
-    use iced::advanced::text::{Paragraph as _, Shaping, Text, Wrapping};
-    let sizes = &state.domains.ui.state.size_provider;
-    let scale = sizes.scale;
-    let font_size = sizes.scale_font(24.0);
-    let labels = HEADER_TARGETS
-        .iter()
-        .map(|target| {
-            iced::advanced::graphics::text::Paragraph::with_text(Text {
-                content: target.label(),
-                bounds: iced::Size::new(f32::INFINITY, f32::INFINITY),
-                size: font_size.into(),
-                line_height: Default::default(),
-                font: iced::Font::DEFAULT,
-                align_x: Default::default(),
-                align_y: iced::alignment::Vertical::Center,
-                shaping: Shaping::default(),
-                wrapping: Wrapping::None,
-            })
-            .min_bounds()
-            .width
-            .ceil()
-                + 28.0 * scale
-        })
-        .sum::<f32>();
-    labels
-        + 8.0 * scale * (HEADER_TARGETS.len() + 2) as f32
-        + 2.0 * tenfoot_header_inset(state)
-}
-
 fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
     use crate::domains::ui::shell_ui::tenfoot::{
-        HEADER_TARGETS, HeaderTarget, Message, header_row_split,
+        HEADER_TARGETS, HeaderTarget, Message,
     };
-    use crate::domains::ui::views::tenfoot::Route;
-    let sizes = &state.domains.ui.state.size_provider;
-    let scale = sizes.scale;
-    let active = match crate::domains::ui::views::tenfoot::route(state) {
-        Some(Route::Home) => Some(HeaderTarget::Home),
-        Some(Route::Browse(_)) => Some(HeaderTarget::Browse),
-        Some(Route::Collections | Route::Collection(_)) => {
-            Some(HeaderTarget::Collections)
+    let scale = state.domains.ui.state.size_provider.scale;
+    let height = super::tenfoot::header_height(state);
+    let width = (88.0 * scale)
+        .min(state.window_size.width / HEADER_TARGETS.len() as f32);
+    let active = crate::domains::ui::shell_ui::destinations::active(state);
+    let mut controls = row![];
+    for target in HEADER_TARGETS {
+        if target == HeaderTarget::Search {
+            controls = controls.push(Space::new().width(Length::Fill));
         }
-        Some(Route::Channels) => Some(HeaderTarget::Channels),
-        Some(Route::Search) => Some(HeaderTarget::Search),
-        Some(Route::Settings | Route::Management(_)) => {
-            Some(HeaderTarget::Account)
-        }
-        _ => crate::domains::ui::shell_ui::destinations::active(state).map(
-            |destination| match destination {
-                Destination::Home => HeaderTarget::Home,
-                Destination::Browse(_) | Destination::BrowseAll => {
-                    HeaderTarget::Browse
-                }
-                Destination::Collections => HeaderTarget::Collections,
-                Destination::Channels => HeaderTarget::Channels,
-            },
-        ),
-    };
-    // Retained watch recovery uses the shell's chrome focus owner, but draws
-    // its focus on the pinned footer rather than a second header control.
-    let focused = state
-        .domains
-        .ui
-        .state
-        .tenfoot_shell
-        .header_focus
-        .filter(|target| *target != HeaderTarget::WatchRecovery);
-    let control = |target: HeaderTarget, label: &'static str| {
-        let selected = active == Some(target);
-        let has_focus = focused == Some(target);
-        button(text(label).size(sizes.scale_font(24.0)))
-            .padding([10.0 * scale, 14.0 * scale])
-            .on_press(Message::ActivateHeader(target).into())
-            .style(move |_: &iced::Theme, status| iced::widget::button::Style {
-                background: matches!(
-                    status,
-                    iced::widget::button::Status::Hovered
-                )
-                .then_some(iced::Background::Color(iced::Color::from_rgba(
-                    0.52, 0.78, 0.79, 0.1,
-                ))),
-                text_color: if selected || has_focus {
-                    theme::MediaServerTheme::TEXT_PRIMARY
-                } else {
-                    theme::MediaServerTheme::TEXT_SECONDARY
-                },
-                border: iced::Border {
-                    color: if has_focus {
-                        theme::MediaServerTheme::TEXT_PRIMARY
-                    } else if selected {
-                        theme::design_accent()
-                    } else {
-                        iced::Color::TRANSPARENT
-                    },
-                    width: if has_focus {
-                        2.0 * scale
-                    } else if selected {
-                        1.0 * scale
-                    } else {
-                        0.0
-                    },
-                    radius: (8.0 * scale).into(),
-                },
-                ..Default::default()
-            })
-    };
-    let collapsed = crate::domains::ui::views::tenfoot::header_collapsed(state);
-    let navigation: Element<'a, UiMessage> = if collapsed {
-        // The existing semantic header focus chooses the visible destination.
-        // Left/Right keep traversing all header targets; OK/Back retain their usual
-        // command/return paths. Pointer arrows activate adjacent destinations.
-        let current = focused.or(active).unwrap_or(HeaderTarget::Home);
-        let index = HEADER_TARGETS
-            .iter()
-            .position(|target| *target == current)
-            .unwrap_or(0);
-        let previous = index.checked_sub(1).map(|index| HEADER_TARGETS[index]);
-        let next = HEADER_TARGETS.get(index + 1).copied();
-        let edge = |target: Option<HeaderTarget>, label| {
-            let button = control(target.unwrap_or(current), label)
-                .width(40.0 * scale)
-                .padding([10.0 * scale, 0.0])
-                .style(theme::Button::Text.style())
-                .on_press_maybe(
-                    target.map(|target| Message::ActivateHeader(target).into()),
-                );
-            hint_tooltip(
-                button,
-                target.map_or("", HeaderTarget::label),
-                iced::widget::tooltip::Position::Bottom,
-                scale,
-            )
+        let icon = match target {
+            HeaderTarget::Home => Icon::House,
+            HeaderTarget::Browse => Icon::LibraryBig,
+            HeaderTarget::Collections => Icon::Layers,
+            HeaderTarget::Channels => Icon::MonitorPlay,
+            HeaderTarget::Search => Icon::Search,
+            HeaderTarget::NowPlaying => Icon::Cast,
+            HeaderTarget::Account => Icon::User,
+            HeaderTarget::WatchRecovery => Icon::RotateCcw,
         };
-        row![
-            edge(previous, "‹"),
-            container(control(current, current.label()).width(Length::Fill))
-                .width(Length::Fill)
-                .id(iced::widget::Id::from(format!(
-                    "tenfoot-header:{current:?}"
-                ))),
-            edge(next, "›"),
-        ]
-        .spacing(8.0 * scale)
-        .align_y(iced::Alignment::Center)
-        .into()
-    } else {
-        let wraps = crate::domains::ui::views::tenfoot::header_wraps(state);
-        let mut first_row = None;
-        let mut navigation =
-            row![].spacing(8.0 * scale).align_y(iced::Alignment::Center);
-        for (index, target) in HEADER_TARGETS.into_iter().enumerate() {
-            if wraps && index == header_row_split() {
-                first_row = Some(navigation);
-                navigation = row![]
-                    .spacing(8.0 * scale)
-                    .align_y(iced::Alignment::Center);
+        let selected = match target {
+            HeaderTarget::Home => active == Some(Destination::Home),
+            HeaderTarget::Browse => matches!(
+                active,
+                Some(Destination::Browse(_) | Destination::BrowseAll)
+            ),
+            HeaderTarget::Collections => {
+                active == Some(Destination::Collections)
             }
-            if !wraps && target == HeaderTarget::Search {
-                navigation = navigation.push(Space::new().width(Length::Fill));
-            }
-            navigation =
-                navigation.push(container(control(target, target.label())).id(
-                    iced::widget::Id::from(format!(
-                        "tenfoot-header:{target:?}"
-                    )),
-                ));
-        }
-        if let Some(first) = first_row {
-            iced::widget::column![first, navigation]
-                .spacing(8.0 * scale)
+            HeaderTarget::Channels => active == Some(Destination::Channels),
+            HeaderTarget::Search => matches!(
+                super::tenfoot::route(state),
+                Some(super::tenfoot::Route::Search)
+            ),
+            HeaderTarget::Account => matches!(
+                super::tenfoot::route(state),
+                Some(
+                    super::tenfoot::Route::Settings
+                        | super::tenfoot::Route::Management(_)
+                )
+            ),
+            _ => false,
+        };
+        let focused =
+            state.domains.ui.state.tenfoot_shell.header_focus == Some(target);
+        let button = button(
+            container(icon_text_with_size(icon, 26.0 * scale))
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+        )
+        .on_press(Message::ActivateHeader(target).into())
+        .width(width)
+        .height(height)
+        .padding(0)
+        .style(cell_style(selected, focused));
+        let framed = cell_frame(button, selected, focused);
+        let framed: Element<'a, UiMessage> = if focused {
+            Stack::new()
+                .push(framed)
+                .push(
+                    iced::widget::float(
+                        container(text(target.label()).size(16.0 * scale))
+                            .padding(8.0 * scale)
+                            .style(theme::Container::Card.style()),
+                    )
+                    .translate(move |bounds, viewport| {
+                        iced::Vector::new(
+                            (viewport.x + viewport.width
+                                - bounds.x
+                                - bounds.width)
+                                .min(0.0),
+                            height + 4.0 * scale,
+                        )
+                    }),
+                )
                 .into()
         } else {
-            navigation.into()
-        }
-    };
-    let toolbar_width = super::tenfoot::browse::inline_toolbar_width(state);
-    let navigation = if let Some(width) = toolbar_width {
-        row![
-            navigation,
-            super::tenfoot::browse::inline_toolbar(state, width)
-        ]
-        .spacing(8.0 * scale)
-        .align_y(iced::Alignment::Center)
-        .into()
-    } else {
-        navigation
-    };
-    container(navigation)
-        .width(Length::Fill)
-        .height(crate::domains::ui::views::tenfoot::header_height(state))
-        .align_y(iced::alignment::Vertical::Center)
-        .padding([
-            if toolbar_width.is_some() { 4.0 } else { 6.0 } * scale,
-            tenfoot_header_inset(state),
-        ])
-        .into()
-}
-
-// Both primary presentations dispatch the same destination and shell messages.
-// No compact-route or selected-tab state is retained alongside the shell owner.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct PrimaryDestination {
-    label: &'static str,
-    destination: Destination,
-}
-
-impl std::fmt::Display for PrimaryDestination {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.label)
+            framed
+        };
+        controls = controls.push(
+            container(hint_tooltip(
+                framed,
+                target.label(),
+                tooltip::Position::Bottom,
+                scale,
+            ))
+            .id(iced::widget::Id::from(format!("tenfoot-header:{target:?}"))),
+        );
     }
+    container(cell_frame(
+        controls.width(Length::Fill).height(height),
+        false,
+        false,
+    ))
+    .style(|_| container::Style {
+        background: Some(iced::Color::from_rgb8(17, 29, 37).into()),
+        ..Default::default()
+    })
+    .into()
 }
 
 fn primary_destinations(
@@ -894,89 +784,6 @@ fn destination_selected(
             ))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PrimaryTool {
-    Search,
-    FitScreen,
-    Fullscreen(bool),
-    Account,
-    TvMode,
-}
-
-impl std::fmt::Display for PrimaryTool {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Search => "Search · Ctrl+F",
-            Self::FitScreen => "Fit screen",
-            Self::Fullscreen(true) => "Leave fullscreen",
-            Self::Fullscreen(false) => "Enter fullscreen",
-            Self::Account => "Account",
-            Self::TvMode => "TV mode",
-        })
-    }
-}
-
-fn compact_primary_navigation<'a>(state: &'a State) -> Element<'a, UiMessage> {
-    let active = crate::domains::ui::shell_ui::destinations::active(state);
-    let choices: Vec<_> = primary_destinations(state)
-        .into_iter()
-        .filter_map(|(label, destination)| {
-            destination
-                .map(|destination| PrimaryDestination { label, destination })
-        })
-        .collect();
-    let selected = choices.iter().copied().find(|choice| {
-        destination_selected(active, choice.label, Some(choice.destination))
-    });
-    crate::domains::ui::widgets::pick_list_scope::dismiss_on_escape(
-        "primary-destination-selector",
-        iced::widget::pick_list(choices, selected, |choice| {
-            UiShellMessage::SelectDestination(choice.destination).into()
-        })
-        .placeholder(
-            if matches!(state.domains.ui.state.view, ViewState::Search(_)) {
-                "Search"
-            } else {
-                "Navigate"
-            },
-        )
-        .text_size(state.domains.ui.state.size_provider.font.body)
-        .padding([8, 12]),
-    )
-}
-
-fn compact_primary_tools<'a>(state: &'a State) -> Element<'a, UiMessage> {
-    crate::domains::ui::widgets::pick_list_scope::dismiss_on_escape(
-        "primary-tool-selector",
-        iced::widget::pick_list(
-            [
-                PrimaryTool::Search,
-                if state.windows.native_display_fit() {
-                    PrimaryTool::FitScreen
-                } else {
-                    PrimaryTool::Fullscreen(fullscreen_active(state))
-                },
-                PrimaryTool::Account,
-                PrimaryTool::TvMode,
-            ],
-            None::<PrimaryTool>,
-            |tool| match tool {
-                PrimaryTool::Search => UiShellMessage::OpenSearchOverlay.into(),
-                PrimaryTool::FitScreen | PrimaryTool::Fullscreen(_) => {
-                    UiShellMessage::ToggleFullscreen.into()
-                }
-                PrimaryTool::Account => SettingsUiMessage::ShowSettings.into(),
-                PrimaryTool::TvMode => {
-                    UiShellMessage::ToggleInterfaceMode.into()
-                }
-            },
-        )
-        .placeholder("Tools")
-        .text_size(state.domains.ui.state.size_provider.font.caption)
-        .padding([8, 12]),
-    )
-}
-
 fn primary_scan_indicator(state: &State) -> Option<Element<'_, UiMessage>> {
     let count = state.domains.library.state.active_scans.len();
     (count != 0).then(|| {
@@ -1001,143 +808,234 @@ fn primary_scan_indicator(state: &State) -> Option<Element<'_, UiMessage>> {
     })
 }
 
-fn desktop_primary_header<'a>(
-    state: &'a State,
-    height: f32,
-) -> Element<'a, UiMessage> {
-    iced::widget::responsive(move |bounds| {
-        let sizes = &state.domains.ui.state.size_provider;
-        let compact =
-            sizes.viewport(bounds.width, bounds.height).design_width < 820.0;
-        let (navigation, tools) = desktop_primary_parts(state, compact);
-        if compact {
-            return iced::widget::scrollable(
-                row![navigation, tools]
-                    .spacing(sizes.scale(8.0))
-                    .align_y(iced::Alignment::Center),
-            )
-            .horizontal()
-            .width(Length::Fill)
-            .height(height)
-            .id("desktop-primary-navigation")
-            .into();
-        }
-        row![navigation, Space::new().width(Length::Fill), tools]
-            .width(Length::Fill)
-            .height(height)
-            .align_y(if height == HEIGHT {
-                iced::Alignment::Start
-            } else {
-                iced::Alignment::Center
-            })
-            .into()
-    })
-    .height(height)
-    .into()
-}
-
-pub(super) fn desktop_primary_parts<'a>(
-    state: &'a State,
-    compact: bool,
-) -> (Element<'a, UiMessage>, Element<'a, UiMessage>) {
-    let sizes = &state.domains.ui.state.size_provider;
-    let mut navigation = row![].align_y(iced::Alignment::Center);
-    if state.domains.ui.state.navigation.depth() > 1 {
-        navigation = navigation.push(hint_tooltip(
-            shell_icon_button(Icon::ChevronLeft, UiShellMessage::NavigateBack),
-            "Back",
-            tooltip::Position::Bottom,
-            sizes.scale,
-        ));
+pub(super) fn cell_style(
+    selected: bool,
+    focused: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| button::Style {
+        background: Some(iced::Background::Color(if selected || focused {
+            iced::Color::from_rgb8(32, 53, 61)
+        } else if status == button::Status::Hovered {
+            iced::Color::from_rgb8(33, 52, 62)
+        } else {
+            iced::Color::from_rgb8(13, 23, 30)
+        })),
+        text_color: if status == button::Status::Disabled {
+            theme::MediaServerTheme::TEXT_SECONDARY
+        } else {
+            theme::MediaServerTheme::TEXT_PRIMARY
+        },
+        border: iced::Border::default(),
+        ..Default::default()
     }
-    if compact {
-        let mut tools = row![compact_primary_tools(state)]
-            .spacing(sizes.scale(8.0))
-            .align_y(iced::Alignment::Center);
-        if let Some(scans) = primary_scan_indicator(state) {
-            tools = tools.push(scans);
-        }
-        return (
-            navigation
-                .push(compact_primary_navigation(state))
-                .spacing(sizes.scale(8.0))
-                .into(),
-            tools.into(),
+}
+pub(super) fn cell_frame<'a>(
+    content: impl Into<Element<'a, UiMessage>>,
+    selected: bool,
+    focused: bool,
+) -> Element<'a, UiMessage> {
+    let divider = row![
+        Space::new().width(Length::Fill),
+        container(Space::new())
+            .width(1)
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(iced::Color::from_rgb8(51, 67, 76).into()),
+                ..Default::default()
+            })
+    ]
+    .height(Length::Fill);
+    let mut stack = Stack::new().push(content).push(divider);
+    stack = stack.push(iced::widget::column![
+        Space::new().height(Length::Fill),
+        container(Space::new())
+            .height(if selected { 2.0 } else { 1.0 })
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(
+                    if selected {
+                        theme::design_accent()
+                    } else {
+                        iced::Color::from_rgb8(51, 67, 76)
+                    }
+                    .into()
+                ),
+                ..Default::default()
+            })
+    ]);
+    if focused {
+        stack = stack.push(
+            container(
+                container(Space::new())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(|_| container::Style {
+                        border: iced::Border {
+                            color: theme::design_accent(),
+                            width: 2.0,
+                            radius: 0.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+            )
+            .padding(4)
+            .width(Length::Fill)
+            .height(Length::Fill),
         );
     }
-    navigation = navigation.push(create_library_tabs(state));
-    let mut controls = row![
-        search_shortcut_button(sizes.scale),
-        hint_tooltip(
-            fullscreen_toggle_button(state),
-            if state.windows.native_display_fit() {
-                "Fit screen"
-            } else if fullscreen_active(state) {
-                "Leave fullscreen"
-            } else {
-                "Enter fullscreen"
-            },
-            tooltip::Position::Bottom,
-            sizes.scale,
-        ),
-    ]
-    .align_y(iced::Alignment::Center);
-    if let Some(scans) = primary_scan_indicator(state) {
-        controls = controls.push(scans);
-    }
-    controls = controls
-        .push(
-            button(
-                container(
-                    row![
-                        icon_text_with_size(Icon::User, 16.0),
-                        text("Account")
-                            .font(iced::Font::with_name("Inter"))
-                            .size(sizes.font.caption),
-                    ]
-                    .spacing(6)
-                    .align_y(iced::Alignment::Center),
-                )
-                .center_y(Length::Fill),
-            )
-            .on_press(SettingsUiMessage::ShowSettings.into())
-            .style(theme::Button::HeaderIcon.style())
-            .padding([0, 12])
-            .height(HEIGHT),
-        )
-        .push(hint_tooltip(
-            interface_mode_toggle_button(state),
-            "TV mode",
-            tooltip::Position::Bottom,
-            sizes.scale,
-        ));
-    (navigation.into(), controls.into())
+    stack.into()
 }
-
-pub(super) fn activity_button<'a>(scale: f32) -> Element<'a, UiMessage> {
-    let message: UiMessage = UiShellMessage::OpenRemoteController.into();
-    let control =
+pub(super) fn header_icon<'a>(
+    icon: Icon,
+    label: &'static str,
+    message: Option<UiMessage>,
+    selected: bool,
+    scale: f32,
+    width: f32,
+) -> Element<'a, UiMessage> {
+    let control = button(
+        container(icon_text_with_size(icon, 22.0 * scale))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .on_press_maybe(message.clone())
+    .style(cell_style(selected, false))
+    .padding(0)
+    .width(width)
+    .height(64.0 * scale);
+    let control: Element<'a, UiMessage> = if let Some(message) = message {
         crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-            button(
-                container(icon_text_with_size(Icon::Radio, 16.0))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-            )
-            .on_press(message.clone())
-            .style(theme::Button::HeaderIcon.style())
-            .width(HEIGHT)
-            .height(HEIGHT),
+            control,
             message,
             scale,
-            "remote-open",
-        );
+            if label == "Save as collection" {
+                "browse-save-as-collection".into()
+            } else {
+                format!("global-{label}")
+            },
+        )
+        .into()
+    } else {
+        control.into()
+    };
     hint_tooltip(
-        control,
-        "Now playing on your devices",
+        cell_frame(control, selected, false),
+        label,
         tooltip::Position::Bottom,
         scale,
     )
     .into()
+}
+fn desktop_primary_header<'a>(
+    state: &'a State,
+    _height: f32,
+) -> Element<'a, UiMessage> {
+    iced::widget::responsive(move |bounds| {
+        let (navigation, tools) = desktop_primary_parts(
+            state,
+            bounds.width < 820.0 * state.domains.ui.state.size_provider.scale,
+        );
+        row![navigation, Space::new().width(Length::Fill), tools]
+            .width(Length::Fill)
+            .into()
+    })
+    .height(64.0 * state.domains.ui.state.size_provider.scale)
+    .into()
+}
+pub(super) fn desktop_primary_parts<'a>(
+    state: &'a State,
+    compact: bool,
+) -> (Element<'a, UiMessage>, Element<'a, UiMessage>) {
+    let scale = state.domains.ui.state.size_provider.scale;
+    let width = if compact { 40.0 } else { 64.0 } * scale;
+    let active = crate::domains::ui::shell_ui::destinations::active(state);
+    let mut navigation = row![];
+    if state.domains.ui.state.navigation.depth() > 1 {
+        navigation = navigation.push(header_icon(
+            Icon::ArrowLeft,
+            "Back",
+            Some(UiShellMessage::NavigateBack.into()),
+            false,
+            scale,
+            width,
+        ));
+    }
+    for (label, destination) in primary_destinations(state) {
+        let icon = match label {
+            "Home" => Icon::House,
+            "Browse" => Icon::LibraryBig,
+            "Collections" => Icon::Layers,
+            _ => Icon::MonitorPlay,
+        };
+        navigation = navigation.push(header_icon(
+            icon,
+            label,
+            destination.map(|d| UiShellMessage::SelectDestination(d).into()),
+            destination_selected(active, label, destination),
+            scale,
+            width,
+        ));
+    }
+    let mut tools = row![
+        header_icon(
+            Icon::Search,
+            "Search",
+            Some(UiShellMessage::OpenSearchOverlay.into()),
+            false,
+            scale,
+            width
+        ),
+        header_icon(
+            if fullscreen_active(state) {
+                Icon::Minimize
+            } else {
+                Icon::Maximize
+            },
+            "Fullscreen",
+            Some(UiShellMessage::ToggleFullscreen.into()),
+            false,
+            scale,
+            width
+        ),
+        header_icon(
+            Icon::Sofa,
+            "TV mode",
+            Some(UiShellMessage::ToggleInterfaceMode.into()),
+            false,
+            scale,
+            width
+        ),
+        header_icon(
+            Icon::Cast,
+            "Now playing on your devices",
+            Some(UiShellMessage::OpenRemoteController.into()),
+            false,
+            scale,
+            width
+        ),
+    ];
+    if let Some(scans) = primary_scan_indicator(state) {
+        tools = tools.push(scans);
+    }
+    tools = tools.push(header_icon(
+        Icon::User,
+        "Account",
+        Some(SettingsUiMessage::ShowSettings.into()),
+        false,
+        scale,
+        width,
+    ));
+    (navigation.into(), tools.into())
+}
+pub(super) fn activity_button<'a>(scale: f32) -> Element<'a, UiMessage> {
+    header_icon(
+        Icon::Cast,
+        "Now playing on your devices",
+        Some(UiShellMessage::OpenRemoteController.into()),
+        false,
+        scale,
+        64.0 * scale,
+    )
 }
 
 fn play_on_button<'a>(state: &'a State) -> Element<'a, UiMessage> {
@@ -1195,56 +1093,15 @@ fn fullscreen_active(state: &State) -> bool {
         || state.domains.player.state.is_fullscreen
 }
 
-fn fullscreen_toggle_button<'a>(state: &State) -> Element<'a, UiMessage> {
-    shell_icon_button(
-        if fullscreen_active(state) {
-            Icon::Minimize
-        } else {
-            Icon::Maximize
-        },
-        UiShellMessage::ToggleFullscreen,
-    )
-}
-
 fn interface_mode_toggle_button<'a>(state: &State) -> Element<'a, UiMessage> {
     shell_icon_button(
         if state.interface_mode.is_tenfoot() {
             Icon::Monitor
         } else {
-            Icon::Tv
+            Icon::Sofa
         },
         UiShellMessage::ToggleInterfaceMode,
     )
-}
-
-fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
-    use crate::domains::ui::views::components::primitives::{
-        ControlState, ControlStyle,
-    };
-    let active = crate::domains::ui::shell_ui::destinations::active(state);
-    let sizes = &state.domains.ui.state.size_provider;
-    row(primary_destinations(state)
-        .into_iter()
-        .map(|(label, destination)| {
-            let selected = destination_selected(active, label, destination);
-            ControlStyle::quiet_navigation(
-                label,
-                format!("primary-{label}"),
-                destination.map(|destination| {
-                    UiMessage::from(UiShellMessage::SelectDestination(
-                        destination,
-                    ))
-                }),
-                ControlState {
-                    selected,
-                    focused: false,
-                },
-                sizes,
-                crate::infra::theme::accent::accent(),
-            )
-        }))
-    .align_y(iced::Alignment::Center)
-    .into()
 }
 
 /// Height of the existing native primary header wrapper.
@@ -1262,4 +1119,39 @@ pub fn actual_height(state: &State) -> f32 {
             minimum
         }
     }
+}
+
+pub(super) fn picker_text_width(label: &str, size: f32) -> f32 {
+    use iced::advanced::text::{Paragraph as _, Shaping, Text, Wrapping};
+    iced::advanced::graphics::text::Paragraph::with_text(Text {
+        content: label,
+        bounds: iced::Size::new(f32::INFINITY, f32::INFINITY),
+        size: size.into(),
+        line_height: Default::default(),
+        font: iced::Font::with_name("Inter"),
+        align_x: Default::default(),
+        align_y: iced::alignment::Vertical::Top,
+        shaping: Shaping::Advanced,
+        wrapping: Wrapping::None,
+    })
+    .min_bounds()
+    .width
+    .ceil()
+}
+pub(super) fn picker_elide(label: &str, width: f32, size: f32) -> String {
+    if picker_text_width(label, size) <= width {
+        return label.into();
+    }
+    let chars: Vec<_> = label.chars().collect();
+    let (mut low, mut high) = (0, chars.len());
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        let candidate = format!("{}…", chars[..mid].iter().collect::<String>());
+        if picker_text_width(&candidate, size) <= width {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    format!("{}…", chars[..low].iter().collect::<String>())
 }
