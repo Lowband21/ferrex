@@ -62,6 +62,14 @@ mod sort_option {
                 value: SortBy::Popularity,
                 label: "Popularity",
             },
+            SortOption {
+                value: SortBy::Bitrate,
+                label: "Bitrate",
+            },
+            SortOption {
+                value: SortBy::ContentRating,
+                label: "Content Rating",
+            },
         ];
     }
 

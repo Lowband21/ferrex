@@ -79,6 +79,27 @@ pub enum SortBy {
     Resolution,
 }
 
+impl SortBy {
+    /// Initial direction when a person selects a different sort field.
+    /// Stored queries and explicit directions must not be rewritten with this default.
+    pub const fn default_order(self) -> SortOrder {
+        match self {
+            Self::Title | Self::ContentRating => SortOrder::Ascending,
+            Self::DateAdded
+            | Self::CreatedAt
+            | Self::ReleaseDate
+            | Self::LastWatched
+            | Self::WatchProgress
+            | Self::Rating
+            | Self::Runtime
+            | Self::Popularity
+            | Self::Bitrate
+            | Self::FileSize
+            | Self::Resolution => SortOrder::Descending,
+        }
+    }
+}
+
 /// Sort order
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "lowercase")]

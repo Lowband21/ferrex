@@ -5,7 +5,10 @@ use crate::{
     database::repository_ports::watch_metrics::{
         ProgressEntry as WatchProgressEntry, WatchMetricsReadPort,
     },
-    query::types::{SortBy, SortOrder},
+    query::{
+        sorting::simple::compare_optional_ordered,
+        types::{SortBy, SortOrder},
+    },
     traits::prelude::MediaIDLike,
     types::{ids::LibraryId, library::LibraryType},
 };
@@ -134,46 +137,61 @@ impl IndexManager {
                 SortBy::ReleaseDate => {
                     let a_date = Self::get_release_date(a.1);
                     let b_date = Self::get_release_date(b.1);
-                    Self::compare_optional(a_date, b_date)
+                    return compare_optional_ordered(
+                        a_date, b_date, sort_order,
+                    );
                 }
                 SortBy::Rating => {
                     let a_rating = Self::get_rating(a.1);
                     let b_rating = Self::get_rating(b.1);
-                    Self::compare_optional_partial(a_rating, b_rating)
+                    return compare_optional_ordered(
+                        a_rating, b_rating, sort_order,
+                    );
                 }
                 SortBy::Runtime => {
                     let a_runtime = Self::get_runtime(a.1);
                     let b_runtime = Self::get_runtime(b.1);
-                    Self::compare_optional(a_runtime, b_runtime)
+                    return compare_optional_ordered(
+                        a_runtime, b_runtime, sort_order,
+                    );
                 }
                 SortBy::Popularity => {
                     let a_popularity = Self::get_popularity(a.1);
                     let b_popularity = Self::get_popularity(b.1);
-                    Self::compare_optional_partial(a_popularity, b_popularity)
+                    return compare_optional_ordered(
+                        a_popularity,
+                        b_popularity,
+                        sort_order,
+                    );
                 }
                 SortBy::Bitrate => {
                     let a_bitrate = Self::get_bitrate(a.1);
                     let b_bitrate = Self::get_bitrate(b.1);
-                    Self::compare_optional(a_bitrate, b_bitrate)
+                    return compare_optional_ordered(
+                        a_bitrate, b_bitrate, sort_order,
+                    );
                 }
                 SortBy::ContentRating => {
                     let a_rating = Self::get_content_rating(a.1);
                     let b_rating = Self::get_content_rating(b.1);
-                    Self::compare_optional_str(
+                    return compare_optional_ordered(
                         a_rating.as_deref(),
                         b_rating.as_deref(),
-                    )
+                        sort_order,
+                    );
                 }
                 SortBy::Resolution => {
                     let a_res = Self::get_resolution(a.1);
                     let b_res = Self::get_resolution(b.1);
-                    Self::compare_optional(a_res, b_res)
+                    return compare_optional_ordered(a_res, b_res, sort_order);
                 }
                 SortBy::WatchProgress => {
                     if let Some(data) = watch_data {
                         let a_ratio = data.progress(&Self::get_media_id(a.1));
                         let b_ratio = data.progress(&Self::get_media_id(b.1));
-                        Self::compare_optional_partial(a_ratio, b_ratio)
+                        return compare_optional_ordered(
+                            a_ratio, b_ratio, sort_order,
+                        );
                     } else {
                         std::cmp::Ordering::Equal
                     }
@@ -184,7 +202,9 @@ impl IndexManager {
                             data.last_watched(&Self::get_media_id(a.1));
                         let b_last =
                             data.last_watched(&Self::get_media_id(b.1));
-                        Self::compare_optional(a_last, b_last)
+                        return compare_optional_ordered(
+                            a_last, b_last, sort_order,
+                        );
                     } else {
                         std::cmp::Ordering::Equal
                     }
@@ -338,44 +358,6 @@ impl IndexManager {
             Media::Series(s) => s.id.to_uuid(),
             Media::Season(s) => s.id.to_uuid(),
             Media::Episode(e) => e.id.to_uuid(),
-        }
-    }
-
-    fn compare_optional<T: Ord>(
-        a: Option<T>,
-        b: Option<T>,
-    ) -> std::cmp::Ordering {
-        match (a, b) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }
-    }
-
-    fn compare_optional_partial<T: PartialOrd>(
-        a: Option<T>,
-        b: Option<T>,
-    ) -> std::cmp::Ordering {
-        match (a, b) {
-            (Some(a), Some(b)) => {
-                a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal)
-            }
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }
-    }
-
-    fn compare_optional_str(
-        a: Option<&str>,
-        b: Option<&str>,
-    ) -> std::cmp::Ordering {
-        match (a, b) {
-            (Some(a), Some(b)) => a.cmp(b),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
         }
     }
 }

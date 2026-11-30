@@ -20,6 +20,17 @@ class LibraryBrowseQueryTest {
         ScalarRange(720, 2160), BrowseWatchStatus.RecentlyWatched(14), " moon ")
     private val canonical = """{"expression":null,"search":{"text":"moon","fields":["title","overview"],"fuzzy":false},"filters":{"media_type":"movie","library_ids":["$INDEX039_LIBRARY"],"genres":["drama","sci-fi"],"year_range":{"min":1990,"max":2020},"rating_range":{"min":35,"max":85},"resolution_range":{"min":720,"max":2160},"watch_status":{"RecentlyWatched":{"days":14}}},"sort":{"primary":"file_size","order":"descending","secondary":null}}"""
 
+    @Test fun selectingFieldDefaultsWithoutRewritingExplicitOrRestoredDirections() {
+        val resolution = LibraryBrowseQuery().withSelectedSort(BrowseSortField.Resolution)
+        assertEquals(BrowseSortDirection.Descending, resolution.direction)
+        val reversed = resolution.copy(direction = BrowseSortDirection.Ascending)
+        assertEquals(reversed, reversed.withSelectedSort(BrowseSortField.Resolution))
+        assertEquals(reversed, indexJson.decodeFromString<LibraryBrowseQuery>(indexJson.encodeToString(reversed)))
+        val rating = reversed.withSelectedSort(BrowseSortField.Rating)
+        assertEquals(BrowseSortDirection.Descending, rating.direction)
+        assertEquals(BrowseSortDirection.Ascending, rating.withSelectedSort(BrowseSortField.Title).direction)
+    }
+
     @Test fun watchVariantsMatchRustWireAndRejectInventedOrMalformedStates() {
         val variants = mapOf<BrowseWatchStatus, String>(BrowseWatchStatus.Unwatched to "\"Unwatched\"",
             BrowseWatchStatus.InProgress to "\"InProgress\"", BrowseWatchStatus.Completed to "\"Completed\"",
@@ -39,7 +50,7 @@ class LibraryBrowseQueryTest {
         val controls = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler)),
             retain = { _, _, value -> retained += value })
         controls.bind(binding, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies))
-        controls.refreshApplied(); assertEquals(10, controls.state.value.allowedSortFields.size)
+        controls.refreshApplied(); assertEquals(12, controls.state.value.allowedSortFields.size)
         controls.editDraft(rich()); assertTrue(controls.state.value.canApply)
         assertEquals(LibraryBrowseQuery(), controls.state.value.applied)
         val release = CompletableDeferred<Unit>()
@@ -255,7 +266,7 @@ class LibraryBrowseQueryTest {
         controls.bind(replacement, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies)); controls.refreshApplied()
         val latest = controls.state.value.order!!
         release.complete(Unit); pending.await(); assertEquals(latest, controls.state.value.order); assertTrue(controls.admitted(latest))
-        assertEquals(8, capabilities().availableSortFields.count { it.visibleFor(LibraryKind.Series) })
+        assertEquals(10, capabilities().availableSortFields.count { it.visibleFor(LibraryKind.Series) })
         assertFalse(BrowseSortField.CreatedAt.visibleFor(LibraryKind.Series)); assertFalse(BrowseSortField.Runtime.visibleFor(LibraryKind.Series))
         controls.close()
     }

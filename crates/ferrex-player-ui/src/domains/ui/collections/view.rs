@@ -423,13 +423,10 @@ fn browse_scope_summary(
         SortBy::Resolution => "Resolution",
     };
     parts.push(format!(
-        "{field} {}",
-        match (sort, order) {
-            (SortBy::Title, SortOrder::Ascending) => "A–Z",
-            (SortBy::Title, SortOrder::Descending) => "Z–A",
-            (_, SortOrder::Ascending) => "↑",
-            (_, SortOrder::Descending) => "↓",
-        }
+        "{field} · {}",
+        crate::domains::ui::widgets::library_menu::direction_summary(
+            sort, order
+        )
     ));
     parts.join(" · ")
 }

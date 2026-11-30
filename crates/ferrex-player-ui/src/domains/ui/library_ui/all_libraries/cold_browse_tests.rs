@@ -1488,9 +1488,15 @@ async fn cold_series_wide_reads_no_rich_data_until_clicked_series_details_prepar
         self, Message as Control,
     };
     use ferrex_core::player_prelude::{SortBy, SortOrder, UiGenre};
-    for action in [
-        LibraryUiMessage::SetSortBy(SortBy::Rating),
-        LibraryUiMessage::ToggleSortOrder,
+    for (action, expected) in [
+        (
+            LibraryUiMessage::SetSortBy(SortBy::Rating),
+            SortOrder::Descending,
+        ),
+        (
+            LibraryUiMessage::SetSortOrder(SortOrder::Ascending),
+            SortOrder::Ascending,
+        ),
     ] {
         let message = output(
             browse_controls::update(
@@ -1501,6 +1507,13 @@ async fn cold_series_wide_reads_no_rich_data_until_clicked_series_details_prepar
         )
         .await;
         drop(apply(&mut state, message));
+        assert_eq!(state.domains.ui.state.sort_by, SortBy::Rating);
+        assert_eq!(state.domains.ui.state.sort_order, expected);
+        drop(library_ui::update_library_ui(
+            &mut state,
+            LibraryUiMessage::SetSortBy(SortBy::Rating),
+        ));
+        assert_eq!(state.domains.ui.state.sort_order, expected);
         let TabState::Library(tab) = state.tab_manager.active_tab() else {
             panic!("Series control owner")
         };
@@ -1533,7 +1546,7 @@ async fn cold_series_wide_reads_no_rich_data_until_clicked_series_details_prepar
     );
     assert_eq!(query.filters.genres, vec!["sci-fi & fantasy"]);
     assert_eq!(query.sort.primary, SortBy::Rating);
-    assert_eq!(query.sort.order, SortOrder::Descending);
+    assert_eq!(query.sort.order, SortOrder::Ascending);
     let requests = server.calls.lock().unwrap();
     let request = requests
         .iter()

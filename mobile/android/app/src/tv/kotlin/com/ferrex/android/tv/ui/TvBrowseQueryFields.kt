@@ -68,7 +68,7 @@ internal fun TvBrowseQueryPage.title(kind: LibraryKind?) = when (this) {
 /** Visible desktop parity order; capability intersection still belongs to the shared state. */
 internal val tvBrowseSortFields = listOf(BrowseSortField.DateAdded, BrowseSortField.CreatedAt, BrowseSortField.Title,
     BrowseSortField.ReleaseDate, BrowseSortField.Rating, BrowseSortField.Runtime, BrowseSortField.FileSize,
-    BrowseSortField.Resolution, BrowseSortField.LastWatched, BrowseSortField.Popularity)
+    BrowseSortField.Resolution, BrowseSortField.LastWatched, BrowseSortField.Popularity, BrowseSortField.Bitrate, BrowseSortField.ContentRating)
 
 internal fun BrowseSortField.tvLabel(kind: LibraryKind?) = when (this) {
     BrowseSortField.DateAdded -> "Date added"
@@ -99,7 +99,7 @@ internal fun TvBrowseQueryPage.summary(state: LibraryBrowseControlsState): Strin
         if (low.isBlank() && high.isBlank()) "Any" else "${low.ifBlank { "…" }} – ${high.ifBlank { "…" }}$suffix"
     return when (this) {
         TvBrowseQueryPage.Sort -> state.draft.sort.tvLabel(state.library?.kind)
-        TvBrowseQueryPage.Direction -> state.draft.direction.name
+        TvBrowseQueryPage.Direction -> state.draft.sort.directionSummary(state.draft.direction)
         TvBrowseQueryPage.Genres -> state.draft.genres.joinToString(" · ") { name ->
             state.genreChoices.firstOrNull { it.queryName == name }?.apiName ?: name
         }.ifBlank { "Any" }

@@ -60,11 +60,22 @@ fn build_sort_menu(
 
     let mut sort_items = Vec::with_capacity(SortOption::OPTIONS.len() + 1);
 
-    sort_items.push(menu_item(
-        "Toggle sort order",
-        Some(Icon::ArrowUpDown),
-        LibraryUiMessage::ToggleSortOrder.into(),
-    ));
+    for order in [
+        current_sort.default_order(),
+        opposite_order(current_sort.default_order()),
+    ] {
+        sort_items.push(menu_item(
+            direction_label(current_sort, order),
+            Some(if current_order == order {
+                Icon::Check
+            } else if order == SortOrder::Ascending {
+                Icon::ArrowUp
+            } else {
+                Icon::ArrowDown
+            }),
+            LibraryUiMessage::SetSortOrder(order).into(),
+        ));
+    }
 
     for option in SortOption::OPTIONS {
         let icon = if option.value == current_sort {
@@ -100,7 +111,7 @@ fn build_sort_menu(
     Item::with_menu(
         sort_button,
         Menu::new(sort_items)
-            .max_width(220.0)
+            .max_width(300.0)
             .spacing(0.0)
             .offset(0.0),
     )
@@ -200,9 +211,59 @@ pub(crate) fn sort_summary_label(sort_by: SortBy, order: SortOrder) -> String {
         SortOrder::Descending => "↓",
     };
 
-    format!("{} {}", sort_label, order_suffix)
+    format!(
+        "{} · {} {}",
+        sort_label,
+        direction_label(sort_by, order),
+        order_suffix
+    )
 }
 
 fn lucide_font() -> iced::Font {
     iced::Font::with_name("lucide")
+}
+
+pub(crate) fn opposite_order(order: SortOrder) -> SortOrder {
+    match order {
+        SortOrder::Ascending => SortOrder::Descending,
+        SortOrder::Descending => SortOrder::Ascending,
+    }
+}
+
+pub(crate) fn direction_label(field: SortBy, order: SortOrder) -> &'static str {
+    let (ascending, descending) = match field {
+        SortBy::Title | SortBy::ContentRating => ("A–Z", "Z–A"),
+        SortBy::DateAdded => ("Least recently added", "Most recently added"),
+        SortBy::CreatedAt => ("Oldest files first", "Newest files first"),
+        SortBy::ReleaseDate => ("Oldest first", "Newest first"),
+        SortBy::LastWatched => {
+            ("Least recently watched", "Most recently watched")
+        }
+        SortBy::WatchProgress => ("Least watched first", "Most watched first"),
+        SortBy::Rating => ("Lowest rated first", "Highest rated first"),
+        SortBy::Runtime => ("Shortest first", "Longest first"),
+        SortBy::Popularity => ("Least popular first", "Most popular first"),
+        SortBy::Bitrate => ("Lowest bitrate first", "Highest bitrate first"),
+        SortBy::FileSize => ("Smallest first", "Largest first"),
+        SortBy::Resolution => {
+            ("Lowest resolution first", "Highest resolution first")
+        }
+    };
+    if order == SortOrder::Ascending {
+        ascending
+    } else {
+        descending
+    }
+}
+
+pub(crate) fn direction_summary(field: SortBy, order: SortOrder) -> String {
+    format!(
+        "{} {}",
+        direction_label(field, order),
+        if order == SortOrder::Ascending {
+            "↑"
+        } else {
+            "↓"
+        }
+    )
 }

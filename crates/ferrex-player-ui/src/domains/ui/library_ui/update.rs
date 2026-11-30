@@ -123,6 +123,10 @@ pub fn update_library_ui(
             DomainUpdateResult::task(Task::none())
         }
         LibraryUiMessage::SetSortBy(sort_by) => {
+            if state.domains.ui.state.sort_by == sort_by {
+                return DomainUpdateResult::task(Task::none());
+            }
+            state.domains.ui.state.sort_order = sort_by.default_order();
             bump_keep_alive(state);
             if state.domains.ui.state.scope
                 == crate::domains::ui::shell_ui::Scope::BrowseAll
@@ -208,6 +212,12 @@ pub fn update_library_ui(
                 });
             }
             DomainUpdateResult::task(fetch_task)
+        }
+        LibraryUiMessage::SetSortOrder(order) => {
+            if state.domains.ui.state.sort_order == order {
+                return DomainUpdateResult::task(Task::none());
+            }
+            update_library_ui(state, LibraryUiMessage::ToggleSortOrder)
         }
         LibraryUiMessage::ToggleSortOrder => {
             if state.domains.ui.state.scope

@@ -257,7 +257,7 @@ private fun SortControls(state: LibraryBrowseControlsState, callbacks: LibraryBr
                 val reason = state.unsupportedSortReasons[field]
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .clickable(enabled = reason == null, role = Role.RadioButton) {
-                        callbacks.onDraftChange(state.draft.copy(sort = field)); open = false
+                        callbacks.onDraftChange(state.draft.withSelectedSort(field)); open = false
                     }.semantics { selected = state.draft.sort == field }.padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -269,10 +269,10 @@ private fun SortControls(state: LibraryBrowseControlsState, callbacks: LibraryBr
             }
         }
     }
-    Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        BrowseSortDirection.entries.forEach { direction ->
-            EditorButton(if (direction == BrowseSortDirection.Ascending) "Ascending" else "Descending",
-                { clearInputFocus(); callbacks.onDraftChange(state.draft.copy(direction = direction)) }, Modifier.weight(1f),
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BrowseSortDirection.entries.sortedBy { it != state.draft.sort.defaultDirection }.forEach { direction ->
+            EditorButton(state.draft.sort.directionSummary(direction),
+                { clearInputFocus(); callbacks.onDraftChange(state.draft.copy(direction = direction)) }, Modifier.fillMaxWidth(),
                 enabled = state.draft.sort in state.allowedSortFields, selected = state.draft.direction == direction)
         }
     }

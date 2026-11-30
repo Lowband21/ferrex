@@ -10,7 +10,8 @@ use crate::domains::ui::messages::UiMessage;
 pub use update::update_library_ui;
 
 use ferrex_core::player_prelude::{
-    LibraryId, SortBy, UiDecade, UiGenre, UiResolution, UiWatchStatus,
+    LibraryId, SortBy, SortOrder, UiDecade, UiGenre, UiResolution,
+    UiWatchStatus,
 };
 
 #[derive(Clone)]
@@ -68,7 +69,8 @@ pub enum LibraryUiMessage {
     ),
     // Sorting
     SetSortBy(SortBy), // Change sort field
-    ToggleSortOrder,   // Toggle ascending/descending
+    SetSortOrder(SortOrder),
+    ToggleSortOrder, // Toggle ascending/descending
     ApplySortedPositions(LibraryId, Option<u64>, Vec<u32>), // Apply position indices with optional cache key
     ApplyFilteredPositions(LibraryId, u64, uuid::Uuid, Vec<u32>), // Apply filtered indices with cache key (Phase 1)
     RequestFilteredPositions, // Trigger fetching filtered positions for active library
@@ -115,6 +117,7 @@ impl LibraryUiMessage {
             Self::SetViewMode(..) => "UI::SetViewMode",
             Self::SurfaceScrolled(..) => "UI::SurfaceScrolled",
             Self::SetSortBy(_) => "UI::SetSortBy",
+            Self::SetSortOrder(_) => "UI::SetSortOrder",
             Self::ToggleSortOrder => "UI::ToggleSortOrder",
             Self::ApplySortedPositions(_, _, _) => "UI::ApplySortedPositions",
             Self::ApplyFilteredPositions(_, _, _, _) => {
@@ -163,6 +166,9 @@ impl std::fmt::Debug for LibraryUiMessage {
             Self::SetViewMode(..) => write!(f, "UI::SetViewMode"),
             Self::SurfaceScrolled(..) => write!(f, "UI::SurfaceScrolled"),
             Self::SetSortBy(sort) => write!(f, "UI::SetSortBy({sort:?})"),
+            Self::SetSortOrder(order) => {
+                write!(f, "UI::SetSortOrder({order:?})")
+            }
             Self::ToggleSortOrder => write!(f, "UI::ToggleSortOrder"),
             Self::ApplySortedPositions(_, cache_key, _) => match cache_key {
                 Some(hash) => {

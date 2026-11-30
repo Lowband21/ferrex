@@ -1,38 +1,26 @@
-use crate::{
-    common::ui_utils::icon_text_with_size,
-    domains::ui::{
-        SortOrder, library_ui::LibraryUiMessage, messages::UiMessage, theme,
-    },
+use super::library_menu::{direction_label, direction_summary, opposite_order};
+use crate::domains::ui::{
+    SortBy, SortOrder, library_ui::LibraryUiMessage, messages::UiMessage, theme,
 };
 use iced::{
-    Element, Length,
-    widget::{button, container},
+    Element,
+    widget::{button, text, tooltip},
 };
-use lucide_icons::Icon;
 
-/// Creates a sort order toggle button with consistent styling
+/// A semantic direction control; its tooltip describes the reverse action.
 pub fn sort_order_toggle<'a>(
-    current_order: SortOrder,
+    field: SortBy,
+    order: SortOrder,
 ) -> Element<'a, UiMessage> {
-    let icon = match current_order {
-        SortOrder::Ascending => Icon::ArrowUp,
-        SortOrder::Descending => Icon::ArrowDown,
-    };
-
-    container(
-        button(
-            container(icon_text_with_size(icon, 16.0))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill),
-        )
-        .on_press(LibraryUiMessage::ToggleSortOrder.into())
-        .style(theme::Button::HeaderIcon.style())
-        .width(Length::Fixed(36.0))
-        .height(Length::Fixed(36.0)),
+    tooltip(
+        button(text(direction_summary(field, order)))
+            .on_press(LibraryUiMessage::ToggleSortOrder.into())
+            .style(theme::Button::HeaderIcon.style()),
+        text(format!(
+            "Show {}",
+            direction_label(field, opposite_order(order)).to_lowercase()
+        )),
+        tooltip::Position::Bottom,
     )
-    .height(Length::Fixed(36.0))
-    .align_y(iced::alignment::Vertical::Center)
     .into()
 }

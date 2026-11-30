@@ -16,7 +16,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
-import com.ferrex.android.core.browse.BrowseSortDirection
 import com.ferrex.android.core.browse.BrowseSortField
 import com.ferrex.android.core.browse.LibraryBrowseControlsState
 import com.ferrex.android.core.browse.ResolvedLibraryQueryIndex
@@ -52,18 +51,18 @@ internal fun PhoneBrowseAppliedSummary(
         result == null -> "Browse results not ready"
         else -> buildString {
             append("${result.counts.matched} of ${result.counts.total} · $sort ")
-            append(if (direction == BrowseSortDirection.Ascending) "↑" else "↓")
+            append("· ${state.applied.sort.directionSummary(direction)}")
             if (filters > 0) append(" · $filters ${if (filters == 1) "filter" else "filters"}")
         }
     }
     val accessibleMetadata = if (result == null) metadata else
-        "${result.counts.matched} of ${result.counts.total} titles, $sort, ${direction.name.lowercase()}, $filters filter groups"
+        "${result.counts.matched} of ${result.counts.total} titles, $sort, ${state.applied.sort.directionLabel(direction)}, $filters filter groups"
     val accessibleSummary = listOfNotNull(title, accessibleMetadata).joinToString(", ")
     if (title == null) {
         Text(
             metadata, modifier.fillMaxWidth().padding(top = 4.dp).semantics { contentDescription = accessibleSummary },
             color = ModernBrowseTheme.Muted, fontSize = 11.sp, lineHeight = 16.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
         return
     }
@@ -100,5 +99,5 @@ internal val PhoneBrowseSortFields = listOf(
     BrowseSortField.DateAdded, BrowseSortField.CreatedAt, BrowseSortField.Title,
     BrowseSortField.ReleaseDate, BrowseSortField.Rating, BrowseSortField.Runtime,
     BrowseSortField.FileSize, BrowseSortField.Resolution, BrowseSortField.LastWatched,
-    BrowseSortField.Popularity,
+    BrowseSortField.Popularity, BrowseSortField.Bitrate, BrowseSortField.ContentRating,
 )

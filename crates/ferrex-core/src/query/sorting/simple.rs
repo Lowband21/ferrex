@@ -22,30 +22,60 @@ pub fn compare_media(
         SortBy::DateAdded => Some(get_date_added(a).cmp(&get_date_added(b))),
         SortBy::CreatedAt => Some(get_created_at(a).cmp(&get_created_at(b))),
         SortBy::ReleaseDate => {
-            Some(compare_optional(get_release_date(a), get_release_date(b)))
+            return Some(compare_optional_ordered(
+                get_release_date(a),
+                get_release_date(b),
+                sort_order,
+            ));
         }
         SortBy::Rating => {
-            Some(compare_optional_partial(get_rating(a), get_rating(b)))
+            return Some(compare_optional_ordered(
+                get_rating(a),
+                get_rating(b),
+                sort_order,
+            ));
         }
         SortBy::Runtime => {
-            Some(compare_optional(get_runtime(a), get_runtime(b)))
+            return Some(compare_optional_ordered(
+                get_runtime(a),
+                get_runtime(b),
+                sort_order,
+            ));
         }
-        SortBy::Popularity => Some(compare_optional_partial(
-            get_popularity(a),
-            get_popularity(b),
-        )),
+        SortBy::Popularity => {
+            return Some(compare_optional_ordered(
+                get_popularity(a),
+                get_popularity(b),
+                sort_order,
+            ));
+        }
         SortBy::Bitrate => {
-            Some(compare_optional(get_bitrate(a), get_bitrate(b)))
+            return Some(compare_optional_ordered(
+                get_bitrate(a),
+                get_bitrate(b),
+                sort_order,
+            ));
         }
         SortBy::FileSize => {
-            Some(compare_optional(get_file_size(a), get_file_size(b)))
+            return Some(compare_optional_ordered(
+                get_file_size(a),
+                get_file_size(b),
+                sort_order,
+            ));
         }
-        SortBy::ContentRating => Some(compare_optional_str(
-            get_content_rating(a).as_deref(),
-            get_content_rating(b).as_deref(),
-        )),
+        SortBy::ContentRating => {
+            return Some(compare_optional_ordered(
+                get_content_rating(a),
+                get_content_rating(b),
+                sort_order,
+            ));
+        }
         SortBy::Resolution => {
-            Some(compare_optional(get_resolution(a), get_resolution(b)))
+            return Some(compare_optional_ordered(
+                get_resolution(a),
+                get_resolution(b),
+                sort_order,
+            ));
         }
         SortBy::LastWatched | SortBy::WatchProgress => None,
     }?;
@@ -195,32 +225,46 @@ fn get_content_rating(media: &Media) -> Option<String> {
     }
 }
 
-fn compare_optional<T: Ord>(a: Option<T>, b: Option<T>) -> Ordering {
-    match (a, b) {
-        (Some(a), Some(b)) => a.cmp(&b),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => Ordering::Equal,
-    }
-}
-
-fn compare_optional_partial<T: PartialOrd>(
+/// Reverse known values only: missing metadata stays last in either direction.
+pub(crate) fn compare_optional_ordered<T: PartialOrd>(
     a: Option<T>,
     b: Option<T>,
+    order: SortOrder,
 ) -> Ordering {
     match (a, b) {
-        (Some(a), Some(b)) => a.partial_cmp(&b).unwrap_or(Ordering::Equal),
+        (Some(a), Some(b)) => {
+            let ordering = a.partial_cmp(&b).unwrap_or(Ordering::Equal);
+            if order == SortOrder::Descending {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        }
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,
     }
 }
 
-fn compare_optional_str(a: Option<&str>, b: Option<&str>) -> Ordering {
-    match (a, b) {
-        (Some(a), Some(b)) => a.cmp(b),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => Ordering::Equal,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_metadata_stays_last_when_reversing_sort() {
+        for (order, expected) in [
+            (
+                SortOrder::Ascending,
+                vec![Some(720), Some(1080), Some(2160), None],
+            ),
+            (
+                SortOrder::Descending,
+                vec![Some(2160), Some(1080), Some(720), None],
+            ),
+        ] {
+            let mut values = vec![Some(1080), None, Some(2160), Some(720)];
+            values.sort_by(|a, b| compare_optional_ordered(*a, *b, order));
+            assert_eq!(values, expected);
+        }
     }
 }

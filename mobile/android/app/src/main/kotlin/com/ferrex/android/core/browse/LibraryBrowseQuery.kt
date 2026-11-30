@@ -24,8 +24,33 @@ internal enum class BrowseSortField(val wire: String) {
     @SerialName("resolution") Resolution("resolution"),
     ;
 
+    val defaultDirection: BrowseSortDirection get() = when (this) {
+        Title, ContentRating -> BrowseSortDirection.Ascending
+        else -> BrowseSortDirection.Descending
+    }
+
+    fun directionLabel(direction: BrowseSortDirection): String {
+        val labels = when (this) {
+            Title, ContentRating -> "A–Z" to "Z–A"
+            DateAdded -> "Least recently added" to "Most recently added"
+            CreatedAt -> "Oldest files first" to "Newest files first"
+            ReleaseDate -> "Oldest first" to "Newest first"
+            LastWatched -> "Least recently watched" to "Most recently watched"
+            Rating -> "Lowest rated first" to "Highest rated first"
+            Runtime -> "Shortest first" to "Longest first"
+            Popularity -> "Least popular first" to "Most popular first"
+            Bitrate -> "Lowest bitrate first" to "Highest bitrate first"
+            FileSize -> "Smallest first" to "Largest first"
+            Resolution -> "Lowest resolution first" to "Highest resolution first"
+        }
+        return if (direction == BrowseSortDirection.Ascending) labels.first else labels.second
+    }
+
+    fun directionSummary(direction: BrowseSortDirection): String =
+        "${directionLabel(direction)} ${if (direction == BrowseSortDirection.Ascending) "↑" else "↓"}"
+
     fun visibleFor(kind: com.ferrex.android.core.library.LibraryKind): Boolean =
-        this != Bitrate && this != ContentRating && when (kind) {
+        when (kind) {
             com.ferrex.android.core.library.LibraryKind.Movies -> true
             com.ferrex.android.core.library.LibraryKind.Series -> this != CreatedAt && this != Runtime
             else -> false
@@ -100,6 +125,10 @@ internal data class LibraryBrowseQuery(
     val watchStatus: BrowseWatchStatus? = null,
     val search: String? = null,
 ) {
+    /** Only an explicit change of field chooses a default; restoration keeps the stored pair. */
+    fun withSelectedSort(field: BrowseSortField): LibraryBrowseQuery =
+        if (field == sort) this else copy(sort = field, direction = field.defaultDirection)
+
     fun canonical(): LibraryBrowseQuery {
         val value = copy(genres = genres.map { it.trim().lowercase(Locale.ROOT) }.distinct().sortedWith { a, b -> compareGenreKeys(a, b) },
             search = search?.trim()?.takeIf { it.isNotEmpty() })

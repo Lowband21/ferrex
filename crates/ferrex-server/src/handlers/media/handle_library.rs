@@ -633,6 +633,7 @@ fn parse_sort_field(s: &str) -> Option<SortBy> {
         "file_size" | "size" => Some(SortBy::FileSize),
         "resolution" => Some(SortBy::Resolution),
         "bitrate" => Some(SortBy::Bitrate),
+        "content_rating" => Some(SortBy::ContentRating),
         _ => None,
     }
 }

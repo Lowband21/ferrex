@@ -86,7 +86,7 @@ internal fun PhoneCollectionViewLibrary(
                         Column {
                             Text(state.base?.state?.title.orEmpty(), style = MaterialTheme.typography.titleMedium, color = PhoneMediaColors.Primary)
                             Text(if (state.order == CollectionViewOrder.SavedOrder) "${shown.size} ${if (shown.size == 1) "title" else "titles"} · Saved order"
-                                else "${shown.size} movie and series ${if (shown.size == 1) "match" else "matches"} · ${state.appliedQuery?.sort?.phoneLabel().orEmpty()} ${if (state.appliedQuery?.direction == BrowseSortDirection.Descending) "↓" else "↑"}",
+                                else "${shown.size} movie and series ${if (shown.size == 1) "match" else "matches"} · ${state.appliedQuery?.sort?.phoneLabel().orEmpty()} ${state.appliedQuery?.let { it.sort.directionSummary(it.direction) }.orEmpty()}",
                                 style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
                             if (state.order == CollectionViewOrder.Query && !projection?.unresolvedOrUnrepresented.isNullOrEmpty())
                                 Text("Other titles remain available in Saved order", style = MaterialTheme.typography.bodySmall,

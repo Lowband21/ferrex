@@ -35,7 +35,7 @@ use crate::{
 };
 use ferrex_core::player_prelude::{
     LibraryId, LibraryType, MediaID, MovieID, Priority, SeriesID, SortBy,
-    SortOrder, UiDecade, UiGenre, UiResolution, UiWatchStatus,
+    UiDecade, UiGenre, UiResolution, UiWatchStatus,
 };
 use iced::{
     Element, Length, Task,
@@ -714,18 +714,25 @@ fn filter_groups(state: &State) -> Vec<(&'static str, Vec<Control>)> {
             )
         })
         .collect();
-    let mut order = vec![control(
-        "browse-filter-order",
-        "order",
-        if ui.sort_order == SortOrder::Ascending {
-            "Ascending"
-        } else {
-            "Descending"
-        },
-        LibraryUiMessage::ToggleSortOrder.into(),
-        true,
-        scale,
-    )];
+    use crate::domains::ui::widgets::library_menu::{
+        direction_summary, opposite_order,
+    };
+    let mut order: Vec<_> = [
+        ui.sort_by.default_order(),
+        opposite_order(ui.sort_by.default_order()),
+    ]
+    .into_iter()
+    .map(|direction| {
+        control(
+            "browse-filter-order",
+            format!("{direction:?}"),
+            direction_summary(ui.sort_by, direction),
+            LibraryUiMessage::SetSortOrder(direction).into(),
+            ui.sort_order == direction,
+            scale,
+        )
+    })
+    .collect();
     order.push(control(
         "browse-filter-order",
         "close",

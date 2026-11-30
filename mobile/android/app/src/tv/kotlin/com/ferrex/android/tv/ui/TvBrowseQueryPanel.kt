@@ -181,11 +181,11 @@ private fun TvBrowseQueryDialogContent(
             TvBrowseQueryPage.Sort -> sortFields.forEach { field ->
                 action(QueryAction("sort-${field.name}", field.tvLabel(kind), selected = state.draft.sort == field,
                     enabled = field in state.allowedSortFields, reason = state.unsupportedSortReasons[field], onSelect = {
-                        callbacks.onDraftChange(state.draft.copy(sort = field)); show(TvBrowseQueryPage.Overview, "sort")
+                        callbacks.onDraftChange(state.draft.withSelectedSort(field)); show(TvBrowseQueryPage.Overview, "sort")
                     }))
             }
-            TvBrowseQueryPage.Direction -> BrowseSortDirection.entries.forEach { direction ->
-                action(QueryAction("direction-${direction.name}", direction.name, selected = state.draft.direction == direction,
+            TvBrowseQueryPage.Direction -> BrowseSortDirection.entries.sortedBy { it != state.draft.sort.defaultDirection }.forEach { direction ->
+                action(QueryAction("direction-${direction.name}", state.draft.sort.directionSummary(direction), selected = state.draft.direction == direction,
                     enabled = state.allowedSortFields.isNotEmpty(), onSelect = {
                         callbacks.onDraftChange(state.draft.copy(direction = direction)); show(TvBrowseQueryPage.Overview, "direction")
                     }))

@@ -461,14 +461,31 @@ fn popup(state: &State, menu: Menu) -> Element<'_, UiMessage> {
             }
         }
         Menu::Sort => {
-            entries = entries.push(action(
-                text("Toggle sort order").size(14.0 * scale).into(),
-                "browse-sort-option-0",
-                message(Message::Pick(Box::new(
-                    LibraryUiMessage::ToggleSortOrder,
-                ))),
-                scale,
-            ));
+            use crate::domains::ui::widgets::library_menu::{
+                direction_summary, opposite_order,
+            };
+            let field = state.domains.ui.state.sort_by;
+            for (i, order) in
+                [field.default_order(), opposite_order(field.default_order())]
+                    .into_iter()
+                    .enumerate()
+            {
+                let selected = state.domains.ui.state.sort_order == order;
+                entries = entries.push(action(
+                    text(format!(
+                        "{} {}",
+                        if selected { "✓" } else { " " },
+                        direction_summary(field, order)
+                    ))
+                    .size(14.0 * scale)
+                    .into(),
+                    format!("browse-sort-option-{i}"),
+                    message(Message::Pick(Box::new(
+                        LibraryUiMessage::SetSortOrder(order),
+                    ))),
+                    scale,
+                ));
+            }
             let series = matches!(
                 state.tab_manager.active_tab(),
                 crate::domains::ui::tabs::TabState::Library(tab)
@@ -493,7 +510,7 @@ fn popup(state: &State, menu: Menu) -> Element<'_, UiMessage> {
                 .spacing(8.0 * scale);
                 entries = entries.push(action(
                     label.into(),
-                    format!("browse-sort-option-{}", i + 1),
+                    format!("browse-sort-option-{}", i + 2),
                     message(Message::Pick(Box::new(
                         LibraryUiMessage::SetSortBy(option.value),
                     ))),
@@ -520,7 +537,7 @@ fn popup(state: &State, menu: Menu) -> Element<'_, UiMessage> {
         }
     }
     container(scrollable(entries).id("browse-menu-scroll"))
-        .width(220.0 * scale)
+        .width(if menu == Menu::Sort { 300.0 } else { 220.0 } * scale)
         .max_height(520.0 * scale)
         .style(theme::Container::HeaderAccent.style())
         .into()
