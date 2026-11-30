@@ -10,24 +10,30 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.appearance.LocalSelectedBackground
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.browse.PhoneShellDestination
 import com.ferrex.android.ui.components.BrowseIcon
+import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.search.phoneSearchNeedsCompactEditing
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.theme.ModernBrowseTypography
@@ -35,6 +41,20 @@ import kotlinx.coroutines.launch
 import com.ferrex.android.ui.qa.browseViewportDiagnostics
 
 private val PhoneShellHeaderHeight = 48.dp
+private val PhoneShellHeaderInset = 8.dp
+private val BrowseLibraryNameSize = 16.sp
+private val BrowseScopeChevronWidth = 14.dp
+private val BrowseScopeChevronGap = 8.dp
+
+internal data class PhoneBrowseHeaderPresentation(
+    val libraryName: String?,
+    val layout: PhoneLibraryViewMode,
+    val activeFilterCount: Int,
+    val onOpenLibraryChooser: () -> Unit,
+    val onOpenSortFilter: () -> Unit,
+    val onLayout: (PhoneLibraryViewMode) -> Unit,
+    val panels: PhoneBrowsePanels,
+)
 
 @Composable
 internal fun AuthenticatedPhoneShell(
@@ -42,8 +62,7 @@ internal fun AuthenticatedPhoneShell(
     onDestinationSelected: (PhoneShellDestination) -> Unit,
     inspectionTitle: String? = null,
     onInspectionBack: () -> Unit = {},
-    libraryScopeLabel: String = "Choose libraries",
-    onOpenLibraryChooser: () -> Unit = {},
+    browseHeader: PhoneBrowseHeaderPresentation? = null,
     connection: AuthenticatedConnectionUi? = null,
     modalVisible: Boolean = false,
     nowPlayingSelected: Boolean = false,
@@ -125,6 +144,10 @@ internal fun AuthenticatedPhoneShell(
                     inspectionTitle == null && !nowPlayingSelected
                 val compactSearchEditing = rootSearch && !modalVisible &&
                     phoneSearchNeedsCompactEditing(safeWidth, ordinaryBodyHeight)
+                val currentBrowse = browseHeader?.takeIf {
+                    selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null && !nowPlayingSelected
+                }
+                val browseFit = currentBrowse?.let { phoneBrowseHeaderFit(it.libraryName, safeWidth) }
                 Scaffold(
                     modifier = Modifier.fillMaxSize().browseViewportDiagnostics("phone-root"),
                     containerColor = if (LocalSelectedBackground.current) Color.Transparent else ModernBrowseTheme.Canvas,
@@ -133,40 +156,57 @@ internal fun AuthenticatedPhoneShell(
                     bottomBar = { companionStrip?.invoke() },
                     topBar = {
                         if (!compactSearchEditing) {
-                            Row(
+                            Column(
                                 Modifier.fillMaxWidth().background(ModernBrowseTheme.Canvas.copy(alpha = .93f))
                                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                                    .height(PhoneShellHeaderHeight).padding(horizontal = 8.dp).testTag("phone-sticky-header"),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .padding(horizontal = PhoneShellHeaderInset).testTag("phone-sticky-header"),
                             ) {
-                                ShellIconButton("menu", "Open navigation", enabled = !modalVisible) { scope.launch { drawer.open() } }
-                                if (nowPlayingSelected) ShellIconButton("back", "Back to browsing", onClick = onNowPlayingBack)
-                                if (inspectionTitle != null) ShellIconButton("back", "Back", onClick = onInspectionBack)
-                                if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null && !nowPlayingSelected) {
-                                    Row(Modifier.weight(1f).height(48.dp).clickable(enabled = !modalVisible, role = androidx.compose.ui.semantics.Role.Button, onClick = onOpenLibraryChooser).semantics { contentDescription = "Choose library: $libraryScopeLabel" }, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Browse", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(libraryScopeLabel, fontSize = 11.sp, color = ModernBrowseTheme.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                        BrowseIcon("down", size = 14.dp)
-
+                                Row(
+                                    Modifier.fillMaxWidth().then(if (currentBrowse == null) Modifier.height(PhoneShellHeaderHeight)
+                                        else Modifier.heightIn(min = PhoneShellHeaderHeight)),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ShellIconButton("menu", "Open navigation", enabled = !modalVisible) { scope.launch { drawer.open() } }
+                                    if (nowPlayingSelected) ShellIconButton("back", "Back to browsing", onClick = onNowPlayingBack)
+                                    if (inspectionTitle != null) ShellIconButton("back", "Back", onClick = onInspectionBack)
+                                    if (currentBrowse != null && browseFit != null) {
+                                        PhoneBrowseLibraryPicker(currentBrowse, !modalVisible, Modifier.weight(1f))
+                                        if (browseFit.inline) PhoneBrowseHeaderControls(currentBrowse, browseFit, !modalVisible)
+                                    } else {
+                                        Text(if (nowPlayingSelected) "Now Playing" else inspectionTitle ?: selectedDestination.shellLabel(), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                     }
-                                } else Text(if (nowPlayingSelected) "Now Playing" else inspectionTitle ?: selectedDestination.shellLabel(), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                if (selectedDestination == PhoneShellDestination.Home && inspectionTitle == null && !nowPlayingSelected && connection != null) {
-                                    PhoneHomeConnectionIndicator(connection, enabled = !modalVisible) { select(PhoneShellDestination.AccountServer) }
+                                    if (selectedDestination == PhoneShellDestination.Home && inspectionTitle == null && !nowPlayingSelected && connection != null) {
+                                        PhoneHomeConnectionIndicator(connection, enabled = !modalVisible) { select(PhoneShellDestination.AccountServer) }
+                                    }
+                                    ShellIconButton("search", "Search media", enabled = !modalVisible) { select(PhoneShellDestination.Search) }
+                                    Box {
+                                        val refresh = selectedDestination == PhoneShellDestination.Collections && inspectionTitle == null
+                                        ShellIconButton(if (refresh) "refresh" else "more", if (refresh) "Refresh collections" else "More actions", enabled = !modalVisible) {
+                                            if (refresh) onRefreshCollections() else more = true
+                                        }
+                                        DropdownMenu(expanded = more && !modalVisible, onDismissRequest = { more = false }) {
+                                            if (selectedDestination == PhoneShellDestination.Home && onManageHome != null && !nowPlayingSelected)
+                                                DropdownMenuItem(text = { Text("Manage Home") }, onClick = { more = false; onManageHome() })
+                                            if (currentBrowse != null) {
+                                                if (onSaveBrowse != null) DropdownMenuItem(text = { Text("Save collection") }, onClick = { more = false; onSaveBrowse() })
+                                                DropdownMenuItem(
+                                                    text = { Text("Library status") },
+                                                    onClick = { more = false; currentBrowse.panels.open = PhoneBrowsePanel.Status },
+                                                    modifier = Modifier.testTag(FerrexQaTags.Phone.LibraryIndexStatus),
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Library recovery") },
+                                                    onClick = { more = false; currentBrowse.panels.open = PhoneBrowsePanel.Recovery },
+                                                    modifier = Modifier.testTag(FerrexQaTags.Phone.LibraryRecovery),
+                                                )
+                                            } else DropdownMenuItem(text = { Text("Account") }, onClick = { select(PhoneShellDestination.AccountServer) })
+                                            DropdownMenuItem(text = { Text("Diagnostics") }, onClick = { more = false; onOpenDiagnostics() })
+                                        }
+                                    }
                                 }
-                                ShellIconButton("search", "Search media") { select(PhoneShellDestination.Search) }
-                                Box {
-                                    val refresh = selectedDestination == PhoneShellDestination.Collections && inspectionTitle == null
-                                    ShellIconButton(if (refresh) "refresh" else "more", if (refresh) "Refresh collections" else "More actions") {
-                                        if (refresh) onRefreshCollections() else more = true
-                                    }
-                                    DropdownMenu(expanded = more && !modalVisible, onDismissRequest = { more = false }) {
-                                        if (selectedDestination == PhoneShellDestination.Home && onManageHome != null && !nowPlayingSelected)
-                                            DropdownMenuItem(text = { Text("Manage Home") }, onClick = { more = false; onManageHome() })
-                                        if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null && onSaveBrowse != null && !nowPlayingSelected)
-                                            DropdownMenuItem(text = { Text("Save collection") }, onClick = { more = false; onSaveBrowse() })
-                                        DropdownMenuItem(text = { Text("Account") }, onClick = { select(PhoneShellDestination.AccountServer) })
-                                        DropdownMenuItem(text = { Text("Diagnostics") }, onClick = { more = false; onOpenDiagnostics() })
+                                if (currentBrowse != null && browseFit != null && !browseFit.inline) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        PhoneBrowseHeaderControls(currentBrowse, browseFit, !modalVisible)
                                     }
                                 }
                             }
@@ -191,6 +231,81 @@ internal fun AuthenticatedPhoneShell(
                         }
                     },
                 )
+            }
+        }
+    }
+}
+
+private data class PhoneBrowseHeaderFit(
+    val inline: Boolean,
+    val layoutToggle: Boolean,
+    val choiceWidths: List<Dp>,
+)
+
+@Composable
+private fun phoneBrowseHeaderFit(libraryName: String?, safeWidth: Dp): PhoneBrowseHeaderFit {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val labelStyle = LocalTextStyle.current
+    val available = (safeWidth - PhoneShellHeaderInset * 2).coerceAtLeast(0.dp)
+    val modeWidths = PhoneLibraryViewMode.entries.map { mode ->
+        val width = with(density) {
+            measurer.measure(mode.name, labelStyle.copy(fontSize = PhoneViewSwitchTextSize), maxLines = 1).size.width.toDp()
+        }
+        maxOf(48.dp, width + PhoneViewSwitchLabelInset * 2 + 1.dp)
+    }
+    val scopeWidth = with(density) {
+        measurer.measure(
+            libraryName ?: "Choose library",
+            labelStyle.copy(fontSize = BrowseLibraryNameSize, fontWeight = FontWeight.SemiBold),
+            maxLines = 1,
+        ).size.width.toDp()
+    } + BrowseScopeChevronWidth + BrowseScopeChevronGap
+    // Leave the full library name beside the menu, sort, search and more buttons before fitting layout.
+    val availableForLayout = available - PhoneShellHeaderHeight * 4 - scopeWidth.coerceAtLeast(48.dp)
+    val pairFits = availableForLayout >= modeWidths.fold(0.dp) { total, width -> total + width }
+    val toggleFits = !pairFits && availableForLayout >= PhoneShellHeaderHeight
+    val maxChoiceWidth = ((available - PhoneShellHeaderHeight) / modeWidths.size).coerceAtLeast(48.dp)
+    return PhoneBrowseHeaderFit(pairFits || toggleFits, toggleFits, modeWidths.map { it.coerceAtMost(maxChoiceWidth) })
+}
+
+@Composable
+private fun PhoneBrowseLibraryPicker(header: PhoneBrowseHeaderPresentation, enabled: Boolean, modifier: Modifier) {
+    val label = header.libraryName ?: "Choose library"
+    Row(
+        modifier.heightIn(min = PhoneShellHeaderHeight)
+            .clickable(enabled = enabled, role = Role.Button, onClick = header.onOpenLibraryChooser)
+            .semantics { contentDescription = header.libraryName?.let { "Choose library: $it" } ?: label },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(BrowseScopeChevronGap),
+    ) {
+        Text(label, fontSize = BrowseLibraryNameSize, fontWeight = FontWeight.SemiBold, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        BrowseIcon("down", size = BrowseScopeChevronWidth, tint = ModernBrowseTheme.Muted)
+    }
+}
+
+@Composable
+private fun PhoneBrowseHeaderControls(header: PhoneBrowseHeaderPresentation, fit: PhoneBrowseHeaderFit, enabled: Boolean) {
+    Row(Modifier.testTag(FerrexQaTags.Phone.LibraryTabs), verticalAlignment = Alignment.CenterVertically) {
+        PhoneToolbarAction("Sort/filter", "☷", FerrexQaTags.Phone.libraryControl("sort"),
+            badge = header.activeFilterCount, enabled = enabled && header.libraryName != null, onClick = header.onOpenSortFilter)
+        if (fit.layoutToggle) {
+            val showingPosters = header.layout == PhoneLibraryViewMode.Posters
+            val next = if (showingPosters) PhoneLibraryViewMode.Wide else PhoneLibraryViewMode.Posters
+            PhoneToolbarAction(
+                "${header.layout.name} layout. Switch to ${next.name}.",
+                if (showingPosters) "poster-layout" else "wide-layout",
+                FerrexQaTags.Phone.libraryControl("layout"),
+                enabled = enabled,
+            ) { header.onLayout(next) }
+        } else {
+            Row(Modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+                PhoneLibraryViewMode.entries.forEachIndexed { index, mode ->
+                    PhoneViewSwitch(mode.name, header.layout == mode, Modifier.width(fit.choiceWidths[index]), enabled, maxLines = 1) {
+                        header.onLayout(mode)
+                    }
+                }
             }
         }
     }

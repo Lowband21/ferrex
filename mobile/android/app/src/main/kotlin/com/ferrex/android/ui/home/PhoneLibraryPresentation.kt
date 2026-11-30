@@ -43,7 +43,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import com.ferrex.android.ui.theme.FerrexLayoutPolicy
@@ -52,6 +54,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
@@ -84,6 +87,12 @@ import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
 
 /** Library preference is retained by the root independently of Collections. */
 internal enum class PhoneLibraryViewMode { Wide, Posters }
+
+internal enum class PhoneBrowsePanel { Status, Recovery }
+
+internal class PhoneBrowsePanels {
+    var open by mutableStateOf<PhoneBrowsePanel?>(null)
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -128,10 +137,10 @@ internal fun LibraryDestinationContent(
     seriesMetadataError: String? = null,
     onRetryQuery: () -> Unit = onSyncSelected,
     contextContent: (@Composable () -> Unit)? = null,
+    shellPanels: PhoneBrowsePanels? = null,
 ) {
     val selection=com.ferrex.android.ui.watch.LocalBulkWatchActions.current?.selection
-    var showStatus by remember { mutableStateOf(false) }
-    var showRecovery by remember { mutableStateOf(false) }
+    val panels = shellPanels ?: remember { PhoneBrowsePanels() }
     val activeCards = if (selectedTab == HomeLibraryTab.Movies) indexedMovieCards.cards else selectedSeriesCards
     val activeInfo = if (selectedTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
     val fullCachedCount = movieLibraries.firstOrNull { it.library.id == activeInfo?.id }?.accessor?.movieCount ?: 0
@@ -140,19 +149,24 @@ internal fun LibraryDestinationContent(
         val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
         val columns = policy.columns(wide = layout == PhoneLibraryViewMode.Wide)
         Column(Modifier.fillMaxSize()) {
-            FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(FerrexQaTags.Phone.LibraryTabs), horizontalArrangement = Arrangement.SpaceBetween) {
-                Row {
-                PhoneLibraryViewMode.entries.forEach { mode ->
-                    PhoneViewSwitch(mode.name, layout == mode) { onLayout(mode) }
+            if (shellPanels == null) {
+                FlowRow(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(FerrexQaTags.Phone.LibraryTabs),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row {
+                        PhoneLibraryViewMode.entries.forEach { mode ->
+                            PhoneViewSwitch(mode.name, layout == mode) { onLayout(mode) }
+                        }
+                    }
+                    Row {
+                        PhoneToolbarAction("Sort/filter", "☷", FerrexQaTags.Phone.libraryControl("sort"), badge = browseQuery.activeFilterCount) { browseQuery.onOpenEditor() }
+                        PhoneToolbarAction("Library status", "ⓘ", FerrexQaTags.Phone.LibraryIndexStatus) { panels.open = PhoneBrowsePanel.Status }
+                        PhoneToolbarAction("Library recovery", "⋯", FerrexQaTags.Phone.LibraryRecovery) { panels.open = PhoneBrowsePanel.Recovery }
+                    }
                 }
-                }
-                Row {
-                PhoneToolbarAction("Sort/filter", "☷", FerrexQaTags.Phone.libraryControl("sort"), badge = browseQuery.activeFilterCount) { browseQuery.onOpenEditor() }
-                PhoneToolbarAction("Library status", "ⓘ", FerrexQaTags.Phone.LibraryIndexStatus) { showStatus = true }
-                PhoneToolbarAction("Library recovery", "⋯", FerrexQaTags.Phone.LibraryRecovery) { showRecovery = true }
-                }
+                androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
             }
-            androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
             contextContent?.invoke()
             if (seriesMetadataLoading || seriesMetadataError != null) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -184,7 +198,8 @@ internal fun LibraryDestinationContent(
                     contentPadding = PaddingValues(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     item("browse-section:${selectedTab.name}", span = { GridItemSpan(maxLineSpan) }) {
-                        PhoneBrowseAppliedSummary(activeInfo?.name ?: selectedTab.label, browseQuery)
+                        val title = if (shellPanels == null) activeInfo?.name ?: selectedTab.label else null
+                        PhoneBrowseAppliedSummary(title, browseQuery)
                     }
                     items(count = activeCards.size, key = { activeCards[it].stableKey }) { index ->
                         val card = activeCards[index]
@@ -238,31 +253,42 @@ internal fun LibraryDestinationContent(
             }
         }
     }, confirmButton = { TextButton(onClick = onLibraryChooserDismiss) { Text("Close") } })
-    if (showStatus) LibraryStatusDialog(summary, freshness, activeInfo?.name, activeCards.size, fullCachedCount, selectedTab, { showStatus = false }, onSyncSelected, onOpenDiagnostics)
-    if (showRecovery) LibraryRecoveryDialog(freshness, selectedLibraryId, { showRecovery = false }, onSyncSelected, onClearSelected, onChangeServer, onResetConnection, onOpenDiagnostics, onRepairSeriesCache.takeIf { selectedTab == HomeLibraryTab.Series })
+    if (panels.open == PhoneBrowsePanel.Status) LibraryStatusDialog(summary, freshness, activeInfo?.name, activeCards.size, fullCachedCount, selectedTab, { panels.open = null }, onSyncSelected, onOpenDiagnostics)
+    if (panels.open == PhoneBrowsePanel.Recovery) LibraryRecoveryDialog(freshness, selectedLibraryId, { panels.open = null }, onSyncSelected, onClearSelected, onChangeServer, onResetConnection, onOpenDiagnostics, onRepairSeriesCache.takeIf { selectedTab == HomeLibraryTab.Series })
 }
 
+internal val PhoneViewSwitchTextSize = 13.sp
+internal val PhoneViewSwitchLabelInset = 8.dp
+
 @Composable
-internal fun PhoneViewSwitch(label: String, selected: Boolean, onClick: () -> Unit) {
-    Column(Modifier.widthIn(min = 48.dp).width(androidx.compose.foundation.layout.IntrinsicSize.Max)
-        .clickable(role = Role.Tab, onClick = onClick).semantics { this.selected = selected }) {
-        Box(Modifier.heightIn(min = 46.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-            Text(label, fontSize = 13.sp, color = if (selected) PhoneMediaColors.Accent else PhoneMediaColors.Secondary)
+internal fun PhoneViewSwitch(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    maxLines: Int = Int.MAX_VALUE,
+    onClick: () -> Unit,
+) {
+    Column(modifier.widthIn(min = 48.dp).width(androidx.compose.foundation.layout.IntrinsicSize.Max)
+        .clickable(enabled = enabled, role = Role.Tab, onClick = onClick).semantics { this.selected = selected }) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(horizontal = PhoneViewSwitchLabelInset), contentAlignment = Alignment.Center) {
+            Text(label, fontSize = PhoneViewSwitchTextSize, color = if (selected) PhoneMediaColors.Accent else PhoneMediaColors.Secondary,
+                maxLines = maxLines, overflow = TextOverflow.Ellipsis)
         }
         Box(Modifier.fillMaxWidth().height(2.dp).background(if (selected) PhoneMediaColors.Accent else Color.Transparent))
     }
 }
 
 @Composable
-internal fun PhoneToolbarAction(description: String, icon: String, tag: String, badge: Int = 0, onClick: () -> Unit) {
-    Box(Modifier.size(48.dp).testTag(tag).clickable(role = Role.Button, onClick = onClick)
+internal fun PhoneToolbarAction(description: String, icon: String, tag: String, badge: Int = 0, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(Modifier.size(48.dp).testTag(tag).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         .semantics(mergeDescendants = true) { contentDescription = if (badge > 0) "$description, $badge applied filter groups" else description }, contentAlignment = Alignment.Center) {
         if (badge > 0) Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(16.dp)
             .background(PhoneMediaColors.Accent, androidx.compose.foundation.shape.CircleShape), contentAlignment = Alignment.Center) {
             Text(badge.toString(), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Canvas, fontSize = 10.sp, lineHeight = 12.sp)
         }
         Canvas(Modifier.size(20.dp)) {
-            val color = PhoneMediaColors.Secondary
+            val color = PhoneMediaColors.Secondary.let { if (enabled) it else it.copy(alpha = .38f) }
             val stroke = 1.5.dp.toPx()
             when (icon) {
                 "☷" -> {
@@ -275,6 +301,14 @@ internal fun PhoneToolbarAction(description: String, icon: String, tag: String, 
                     drawCircle(color, size.minDimension * .44f, style = Stroke(stroke))
                     drawCircle(color, 1.dp.toPx(), Offset(size.width * .5f, size.height * .29f))
                     drawLine(color, Offset(size.width * .5f, size.height * .45f), Offset(size.width * .5f, size.height * .73f), strokeWidth = stroke)
+                }
+                "poster-layout" -> repeat(2) { column ->
+                    drawRoundRect(color, Offset((.08f + column * .5f) * size.width, .12f * size.height),
+                        Size(.34f * size.width, .76f * size.height), CornerRadius(stroke), style = Stroke(stroke))
+                }
+                "wide-layout" -> repeat(2) { row ->
+                    drawRoundRect(color, Offset(.08f * size.width, (.08f + row * .5f) * size.height),
+                        Size(.84f * size.width, .34f * size.height), CornerRadius(stroke), style = Stroke(stroke))
                 }
                 else -> listOf(.2f, .5f, .8f).forEach { x -> drawCircle(color, 1.5.dp.toPx(), Offset(size.width * x, size.height * .5f)) }
             }

@@ -1655,15 +1655,43 @@ internal fun PhoneHomeScreen(
             }
         } else {
             callerStateHolder.SaveableStateProvider(routePersistenceScope + ":" + selectedDestination.name) {
+            val browseLayout = PhoneLibraryViewMode.valueOf(browseMode.name)
+            val browsePanels = remember(activeLibraryId, browseModeVisit) { PhoneBrowsePanels() }
+            val phoneBrowseQuery = com.ferrex.android.ui.library.PhoneBrowseQueryPresentation(browseQuery.state, browseQuery.admittedOrder) {
+                if (activeLibraryInfo != null && routes.selectedDestination == PhoneShellDestination.Libraries &&
+                    collectionSaveController?.state?.value?.inspection == null &&
+                    routes.selectedDetailRoute == null && routes.activePlaybackContract == null) {
+                    browseEditorVisit = java.util.UUID.randomUUID().toString()
+                    browseEditorOpen = true
+                }
+            }
+            val browseHeader = if (browseVisible) PhoneBrowseHeaderPresentation(
+                libraryName = activeLibraryInfo?.name,
+                layout = browseLayout,
+                activeFilterCount = phoneBrowseQuery.activeFilterCount,
+                onOpenLibraryChooser = { libraryChooserRequested = true },
+                onOpenSortFilter = phoneBrowseQuery.onOpenEditor,
+                onLayout = { next ->
+                    if (routes.selectedDestination == PhoneShellDestination.Libraries &&
+                        collectionSaveController?.state?.value?.inspection == null &&
+                        routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
+                        (shell == null || shell.selectLayout(layoutBinding, layoutGeneration, LayoutView.Browse, browseModeVisit, LayoutChoice.valueOf(next.name)))) {
+                        if (shell == null) routes.selectBrowseLayout(next.name)
+                        fallbackBrowseMode = next.name
+                    }
+                },
+                panels = browsePanels,
+            ) else null
             AuthenticatedPhoneShell(
                 selectedDestination = selectedDestination,
                 onDestinationSelected = ::selectRoot,
                 inspectionTitle = collectionState.inspection?.title,
                 onInspectionBack = ::closeCollection,
-                libraryScopeLabel = (if (selectedTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo)?.name ?: "Choose library",
-                onOpenLibraryChooser = { libraryChooserRequested = true },
+                browseHeader = browseHeader,
                 connection = homeConnectionUi,
-                modalVisible = approvedAuthoring.modalVisible || libraryChooserRequested || collectionState.layer != null || collectionActionId != null || companionRoot.modalVisible,
+                modalVisible = approvedAuthoring.modalVisible || libraryChooserRequested || collectionState.layer != null ||
+                    collectionActionId != null || companionRoot.modalVisible ||
+                    (browseVisible && (browseEditorOpen || browsePanels.open != null)),
                 onOpenNowPlaying = companionRoot.openNowPlaying,
                 onRefreshCollections = { collectionSaveController?.loadDirectory() },
                 onManageHome = homeController?.let { { approvedAuthoring.openHome(false) } },
@@ -1795,12 +1823,7 @@ internal fun PhoneHomeScreen(
                         selectedSeriesInfo = selectedSeriesInfo,
                         indexedMovieCards = indexedMovieCards,
                         selectedSeriesCards = selectedSeriesCards,
-                        browseQuery = com.ferrex.android.ui.library.PhoneBrowseQueryPresentation(browseQuery.state, browseQuery.admittedOrder) {
-                            if (activeLibraryInfo != null && selectedDestination == PhoneShellDestination.Libraries && selectedDetailRoute == null && activePlaybackContract == null) {
-                                browseEditorVisit = java.util.UUID.randomUUID().toString()
-                                browseEditorOpen = true
-                            }
-                        },
+                        browseQuery = phoneBrowseQuery,
                         imageResolutions = imageResolutions,
                         imageLoaderAvailable = imageLoader != null,
                         imageLoader = imageLoader,
@@ -1823,12 +1846,8 @@ internal fun PhoneHomeScreen(
                         onChangeServer = onChangeServer,
                         onResetConnection = onResetConnection,
                         onOpenDiagnostics = onOpenDiagnostics,
-                        layout = PhoneLibraryViewMode.valueOf(browseMode.name),
-                        onLayout = { next ->
-                            if (routes.selectedDestination == PhoneShellDestination.Libraries && collectionSaveController?.state?.value?.inspection == null && routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
-                                (shell == null || shell.selectLayout(layoutBinding, layoutGeneration, LayoutView.Browse, browseModeVisit, LayoutChoice.valueOf(next.name))))
-                                { if (shell == null) routes.selectBrowseLayout(next.name); fallbackBrowseMode = next.name }
-                        },
+                        layout = browseLayout,
+                        shellPanels = browseHeader?.panels,
                         libraryChooserRequested = libraryChooserRequested, onLibraryChooserDismiss = { libraryChooserRequested = false },
                         presentationFor = ::cardPresentation,
                         onPlay = { openBrowseCard(it, true) },
