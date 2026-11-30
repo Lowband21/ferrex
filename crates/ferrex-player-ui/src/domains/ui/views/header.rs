@@ -846,23 +846,18 @@ pub(super) fn cell_frame<'a>(
     ]
     .height(Length::Fill);
     let mut stack = Stack::new().push(content).push(divider);
-    stack = stack.push(iced::widget::column![
-        Space::new().height(Length::Fill),
-        container(Space::new())
-            .height(if selected { 2.0 } else { 1.0 })
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(
-                    if selected {
-                        theme::design_accent()
-                    } else {
-                        iced::Color::from_rgb8(51, 67, 76)
-                    }
-                    .into()
-                ),
-                ..Default::default()
-            })
-    ]);
+    if selected {
+        stack = stack.push(iced::widget::column![
+            Space::new().height(Length::Fill),
+            container(Space::new())
+                .height(2)
+                .width(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(theme::design_accent().into()),
+                    ..Default::default()
+                })
+        ]);
+    }
     if focused {
         stack = stack.push(
             container(
@@ -919,7 +914,7 @@ pub(super) fn header_icon<'a>(
         control.into()
     };
     hint_tooltip(
-        cell_frame(control, selected, false),
+        cell_frame(control, false, false),
         label,
         tooltip::Position::Bottom,
         scale,
@@ -930,7 +925,7 @@ fn desktop_primary_header<'a>(
     state: &'a State,
     _height: f32,
 ) -> Element<'a, UiMessage> {
-    iced::widget::responsive(move |bounds| {
+    let content = iced::widget::responsive(move |bounds| {
         let (navigation, tools) = desktop_primary_parts(
             state,
             bounds.width < 820.0 * state.domains.ui.state.size_provider.scale,
@@ -939,8 +934,21 @@ fn desktop_primary_header<'a>(
             .width(Length::Fill)
             .into()
     })
-    .height(64.0 * state.domains.ui.state.size_provider.scale)
-    .into()
+    .height(64.0 * state.domains.ui.state.size_provider.scale);
+    // The row owns its lower edge, including the flexible space between tools.
+    Stack::new()
+        .push(content)
+        .push(iced::widget::column![
+            Space::new().height(Length::Fill),
+            container(Space::new())
+                .width(Length::Fill)
+                .height(1)
+                .style(|_| container::Style {
+                    background: Some(iced::Color::from_rgb8(51, 67, 76).into()),
+                    ..Default::default()
+                })
+        ])
+        .into()
 }
 pub(super) fn desktop_primary_parts<'a>(
     state: &'a State,
