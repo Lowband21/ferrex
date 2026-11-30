@@ -45,6 +45,7 @@ internal fun TvHeaderCell(
     icon: String? = null,
     iconOnly: Boolean = false,
     selected: Boolean = false,
+    selectionUnderline: Boolean = true,
     enabled: Boolean = true,
     focusRequester: FocusRequester? = null,
     onFocused: () -> Unit = {},
@@ -62,8 +63,7 @@ internal fun TvHeaderCell(
                 drawContent()
                 val divider = ModernBrowseTheme.Muted.copy(alpha = .24f)
                 drawLine(divider, Offset(size.width - .5.dp.toPx(), 0f), Offset(size.width - .5.dp.toPx(), size.height), 1.dp.toPx())
-                drawLine(divider, Offset(0f, size.height - .5.dp.toPx()), Offset(size.width, size.height - .5.dp.toPx()), 1.dp.toPx())
-                if (selected) drawLine(ModernBrowseTheme.Teal, Offset(0f, size.height - 1.5.dp.toPx()), Offset(size.width, size.height - 1.5.dp.toPx()), 3.dp.toPx())
+                if (selected && selectionUnderline) drawLine(ModernBrowseTheme.Teal, Offset(0f, size.height - 1.5.dp.toPx()), Offset(size.width, size.height - 1.5.dp.toPx()), 3.dp.toPx())
                 if (focused) {
                     val inset = 3.dp.toPx()
                     drawRect(ModernBrowseTheme.Teal, Offset(inset, inset), Size(size.width - inset * 2, size.height - inset * 2), style = Stroke(2.dp.toPx()))

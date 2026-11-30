@@ -191,7 +191,7 @@ private fun HeaderButton(icon: String, label: String, requester: FocusRequester?
     onFocused: () -> Unit = {}, selected: Boolean = false, enabled: Boolean = true,
     testTag: String = "tv-header-$icon", onSelect: () -> Unit) {
     TvHeaderCell(label, onSelect, Modifier.size(HeaderButtonSize), icon = icon, iconOnly = true,
-        focusRequester = requester, selected = selected, enabled = enabled, onFocused = onFocused, testTag = testTag)
+        focusRequester = requester, selected = selected, selectionUnderline = false, enabled = enabled, onFocused = onFocused, testTag = testTag)
 }
 
 @Composable

@@ -303,17 +303,16 @@ private fun PhoneBrowseHeaderControls(header: PhoneBrowseHeaderPresentation, cel
 
 private fun Modifier.headerBaseline(): Modifier = drawWithContent {
     drawContent()
-    drawLine(ModernBrowseTheme.Muted.copy(alpha = .24f), Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
+    drawLine(ModernBrowseTheme.Muted.copy(alpha = .24f), Offset(0f, size.height - .5.dp.toPx()), Offset(size.width, size.height - .5.dp.toPx()), 1.dp.toPx())
 }
 
 /** Native full-cell hit targets; dividers separate controls without inset button boxes. */
-private fun Modifier.headerCell(selected: Boolean = false): Modifier = drawWithContent {
+private fun Modifier.headerCell(selected: Boolean = false, selectionUnderline: Boolean = true): Modifier = drawWithContent {
     if (selected) drawRect(ModernBrowseTheme.Teal.copy(alpha = .12f))
     drawContent()
     val divider = ModernBrowseTheme.Muted.copy(alpha = .24f)
     drawLine(divider, Offset(size.width, 0f), Offset(size.width, size.height), 1.dp.toPx())
-    drawLine(divider, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
-    if (selected) drawRect(ModernBrowseTheme.Teal, Offset(0f, size.height - 2.dp.toPx()), Size(size.width, 2.dp.toPx()))
+    if (selected && selectionUnderline) drawRect(ModernBrowseTheme.Teal, Offset(0f, size.height - 2.dp.toPx()), Size(size.width, 2.dp.toPx()))
 }
 
 @Composable
@@ -338,7 +337,7 @@ private fun AuthenticatedConnectionUi.connectionColor(): Color = when {
 
 @Composable
 private fun ShellIconButton(icon: String, label: String, enabled: Boolean = true, selected: Boolean = false, onClick: () -> Unit) {
-    Box(Modifier.size(PhoneShellHeaderHeight).headerCell(selected)
+    Box(Modifier.size(PhoneShellHeaderHeight).headerCell(selected, selectionUnderline = false)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         .semantics { contentDescription = label; this.selected = selected }
         .testTag("phone-header-$icon"), contentAlignment = Alignment.Center) {
