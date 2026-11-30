@@ -1,6 +1,6 @@
-//! The single normal-desktop Browse row. Query/Save owners retain authority.
+//! Desktop Browse header. Query and Save owners retain authority.
 pub(crate) mod native;
-use super::{components::primitives, header, library, library_surface};
+use super::{components::primitives, header, library_surface};
 use crate::{
     common::{
         input_focus,
@@ -9,7 +9,9 @@ use crate::{
     domains::ui::{
         library_ui::LibraryUiMessage,
         messages::UiMessage,
-        shell_ui::Scope,
+        shell_ui::{
+            Destination, Scope, UiShellMessage, destinations, update_shell_ui,
+        },
         theme::{self, FerrexTheme},
         types::ViewState,
         widgets::{
@@ -20,24 +22,29 @@ use crate::{
 };
 use iced::{
     Element, Length, Task,
-    widget::{button, column, container, row, scrollable, text},
+    widget::{
+        Space, button, column, container, row, scrollable, text, tooltip,
+    },
 };
 use lucide_icons::Icon;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Menu {
+    Library,
     Sort,
     Filters,
 }
 impl Menu {
     fn opener(self) -> &'static str {
         match self {
+            Self::Library => "browse-library-open",
             Self::Sort => "browse-sort-open",
             Self::Filters => "browse-filter-open",
         }
     }
     fn first(self) -> &'static str {
         match self {
+            Self::Library => "browse-library-option-0",
             Self::Sort => "browse-sort-option-0",
             Self::Filters => "browse-filter-option-0",
         }
@@ -53,6 +60,7 @@ pub enum Message {
     Toggle(Menu),
     Close,
     Pick(Box<LibraryUiMessage>),
+    SelectLibrary(Destination),
     Measured(f32),
 }
 fn message(m: Message) -> UiMessage {
@@ -67,13 +75,7 @@ pub fn active(state: &State) -> bool {
         )
 }
 pub fn synchronize(state: &mut State) {
-    let content_start = active(state).then(|| {
-        header::actual_height(state)
-            + library_surface::retained(state)
-                .browse_controls
-                .height
-                .max(50.0 * state.domains.ui.state.size_provider.scale)
-    });
+    let content_start = active(state).then(|| header::actual_height(state));
     let ui = &mut state.domains.ui.state;
     if content_start.is_none() {
         ui.library_surfaces.browse_controls.menu = None;
@@ -109,18 +111,23 @@ pub fn update(state: &mut State, m: Message) -> DomainUpdateResult {
             };
             DomainUpdateResult::task(input_focus::main(target))
         }
-        Message::Close | Message::Pick(_) => {
+        Message::Close | Message::Pick(_) | Message::SelectLibrary(_) => {
             let opener = library_surface::retained_mut(state)
                 .browse_controls
                 .menu
                 .take()
                 .map(Menu::opener);
-            let mut result = if let Message::Pick(action) = m {
-                crate::domains::ui::library_ui::update::update_library_ui(
-                    state, *action,
-                )
-            } else {
-                DomainUpdateResult::task(Task::none())
+            let mut result = match m {
+                Message::Pick(action) => {
+                    crate::domains::ui::library_ui::update::update_library_ui(
+                        state, *action,
+                    )
+                }
+                Message::SelectLibrary(destination) => update_shell_ui(
+                    state,
+                    UiShellMessage::SelectDestination(destination),
+                ),
+                _ => DomainUpdateResult::task(Task::none()),
             };
             if let Some(opener) = opener {
                 result.task =
@@ -130,7 +137,7 @@ pub fn update(state: &mut State, m: Message) -> DomainUpdateResult {
         }
     }
 }
-fn count(state: &State) -> String {
+pub(super) fn result_count(state: &State) -> String {
     match state.domains.ui.state.scope {
         Scope::BrowseAll => {
             use crate::domains::ui::library_ui::all_libraries;
@@ -231,9 +238,14 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     let open = library_surface::retained(state).browse_controls.menu;
     let popup = open.map(|menu| popup(state, menu));
     let bar = iced::widget::responsive(move |bounds| {
+        let compact = bounds.width < 820.0 * scale;
+        let (navigation, tools) = header::desktop_primary_parts(state, compact);
+        let tools = row![tools, header::activity_button(scale)]
+            .align_y(iced::Alignment::Center);
         let strip = native::row(
-            library::browse_selector(state),
-            right_view(state),
+            navigation,
+            browse_group(state, compact),
+            tools.into(),
             bounds.width,
             scale,
         );
@@ -250,8 +262,6 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             .into()
     })
     .height(Length::Shrink);
-    // Construct controls inside the responsive closure so native intrinsic width
-    // is measured against the actual content viewport, including long counts.
     native::host(
         bar.into(),
         popup,
@@ -260,7 +270,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         |height| message(Message::Measured(height)),
     )
 }
-fn right_view(state: &State) -> Element<'_, UiMessage> {
+fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     let id = library_surface::current_surface(state).unwrap();
     let mode = library_surface::retained(state).preferences.mode(id);
@@ -298,31 +308,50 @@ fn right_view(state: &State) -> Element<'_, UiMessage> {
             + usize::from(filters.resolution_range.is_some())
             + usize::from(filters.watch_status.is_some())
     });
-    let sort = action(
+    let control_label = |label, detail: String| {
         row![
-            text("Sort").size(14.0 * scale),
-            text(summary)
-                .size(14.0 * scale)
-                .color(FerrexTheme::SubduedText.text_color())
+            text(label).size(14.0 * scale),
+            if detail.is_empty() {
+                Element::from(Space::new())
+            } else {
+                text(detail)
+                    .size(14.0 * scale)
+                    .color(FerrexTheme::SubduedText.text_color())
+                    .into()
+            },
         ]
         .spacing(6.0 * scale)
+    };
+    let sort = action(
+        control_label(
+            "Sort",
+            if compact {
+                String::new()
+            } else {
+                summary.clone()
+            },
+        )
         .into(),
         Menu::Sort.opener(),
         message(Message::Toggle(Menu::Sort)),
         scale,
     );
+    let sort: Element<'_, UiMessage> = if compact {
+        primitives::hint_tooltip(
+            sort,
+            text(summary),
+            tooltip::Position::Bottom,
+            scale,
+        )
+        .into()
+    } else {
+        sort
+    };
     let filter = action(
-        row![
-            text("Filters").size(14.0 * scale),
-            text(if n > 0 {
-                format!("{n} active")
-            } else {
-                "All".into()
-            })
-            .size(14.0 * scale)
-            .color(FerrexTheme::SubduedText.text_color())
-        ]
-        .spacing(6.0 * scale)
+        control_label(
+            "Filters",
+            if n == 0 { String::new() } else { n.to_string() },
+        )
         .into(),
         Menu::Filters.opener(),
         message(Message::Toggle(Menu::Filters)),
@@ -350,7 +379,7 @@ fn right_view(state: &State) -> Element<'_, UiMessage> {
         save
     };
     row![
-        text(count(state)).size(14.0 * scale),
+        library_picker(state, compact),
         sort,
         filter,
         library_surface::view::mode_control_named(
@@ -360,15 +389,77 @@ fn right_view(state: &State) -> Element<'_, UiMessage> {
         ),
         save
     ]
-    .spacing(8.0 * scale)
+    .spacing(6.0 * scale)
     .align_y(iced::Alignment::Center)
     .width(Length::Shrink)
     .into()
 }
+fn library_picker(state: &State, compact: bool) -> Element<'_, UiMessage> {
+    let scale = state.domains.ui.state.size_provider.scale;
+    let scope = state.domains.ui.state.scope;
+    let label = destinations::browse_libraries(state)
+        .find(|library| Some(library.id) == scope.lib_id())
+        .map(|library| library.name.as_str())
+        .unwrap_or(match scope {
+            Scope::BrowseAll => "All libraries",
+            _ => "Choose library",
+        });
+    let mut shortened = label
+        .chars()
+        .take(if compact { 13 } else { 20 })
+        .collect::<String>();
+    if shortened.len() < label.len() {
+        shortened.push('…');
+    }
+    let picker = action(
+        row![
+            text(shortened).size(14.0 * scale),
+            crate::common::ui_utils::icon_text_with_size(
+                Icon::ChevronDown,
+                14.0 * scale
+            )
+        ]
+        .spacing(6.0 * scale)
+        .align_y(iced::Alignment::Center)
+        .into(),
+        Menu::Library.opener(),
+        message(Message::Toggle(Menu::Library)),
+        scale,
+    );
+    primitives::hint_tooltip(
+        picker,
+        text(format!("Choose library · {label}")),
+        tooltip::Position::Bottom,
+        scale,
+    )
+    .into()
+}
+
 fn popup(state: &State, menu: Menu) -> Element<'_, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     let mut entries = column![].spacing(0);
     match menu {
+        Menu::Library => {
+            for (index, library) in
+                destinations::browse_libraries(state).enumerate()
+            {
+                let selected =
+                    state.domains.ui.state.scope.lib_id() == Some(library.id);
+                let label = row![
+                    text(if selected { "✓" } else { " " }).size(14.0 * scale),
+                    text(&library.name).size(14.0 * scale)
+                ]
+                .spacing(8.0 * scale);
+                entries = entries.push(action(
+                    label.into(),
+                    format!("browse-library-option-{index}"),
+                    message(Message::SelectLibrary(Destination::Browse(
+                        library.id,
+                    ))),
+                    scale,
+                ));
+            }
+        }
         Menu::Sort => {
             entries = entries.push(action(
                 text("Toggle sort order").size(14.0 * scale).into(),
@@ -428,7 +519,7 @@ fn popup(state: &State, menu: Menu) -> Element<'_, UiMessage> {
             }
         }
     }
-    container(scrollable(entries))
+    container(scrollable(entries).id("browse-menu-scroll"))
         .width(220.0 * scale)
         .max_height(520.0 * scale)
         .style(theme::Container::HeaderAccent.style())

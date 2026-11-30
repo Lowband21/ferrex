@@ -31,11 +31,7 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
     );
     let viewport = sizes.viewport(
         (state.window_size.width - inset * 2.0).max(1.0),
-        (state.window_size.height
-            - super::header::actual_height(state)
-            - super::library_surface::retained(state)
-                .browse_controls
-                .height)
+        (state.window_size.height - super::header::actual_height(state))
             .max(1.0),
     );
     let panel_width = sizes.scale(520.0).min(viewport.width);

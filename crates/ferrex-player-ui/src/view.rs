@@ -392,8 +392,6 @@ fn view_content(
             .width(Length::Fill)
             .style(theme::Container::Header.style());
 
-        let controls_bar: Option<Element<DomainMessage>> = None;
-
         // Check if this is a desktop detail view that needs scrollable content.
         // 10-foot home/detail surfaces own their scroll state internally so TV
         // focus restoration and Theater Plate scroll tracking remain intact.
@@ -428,36 +426,30 @@ fn view_content(
             }
         };
 
-        // Build a Stack so header (and optional controls bar) always renders on top of content
-        let has_controls = controls_bar.is_some();
-        let mut top_bars = column![header_container];
-        if let Some(controls) = controls_bar {
-            top_bars = top_bars.push(controls);
-        }
-
-        // Offset content downward by the height of the header + optional controls bar
-        let top_padding =
-            crate::domains::ui::views::header::actual_height(state)
-                + if has_controls {
-                    crate::infra::constants::layout::header::HEIGHT
-                } else {
-                    0.0
-                };
-        let content_with_offset = column![
-            Space::new().height(Length::Fixed(top_padding)),
-            scrollable_content,
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-        Stack::new()
-            // Base layer: main content (offset and effectively shrunk by top bars height)
-            .push(content_with_offset)
-            // Top layer: header + optional controls bar; overlay ensures it draws last
-            .push(top_bars)
+        if crate::domains::ui::views::browse_controls::active(state) {
+            // Let the shared header claim its measured one or two rows in the
+            // same layout pass that assigns the remaining height to results.
+            column![header_container, scrollable_content]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            let top_padding =
+                crate::domains::ui::views::header::actual_height(state);
+            let content_with_offset = column![
+                Space::new().height(Length::Fixed(top_padding)),
+                scrollable_content,
+            ]
             .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+            .height(Length::Fill);
+
+            Stack::new()
+                .push(content_with_offset)
+                .push(header_container)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
     } else {
         content
     };

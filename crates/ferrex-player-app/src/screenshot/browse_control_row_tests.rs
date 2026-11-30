@@ -1,4 +1,4 @@
-//! Production 045 row/input/layout checks over explicit isolated catalogue data.
+//! Production Browse header and input checks over isolated catalogue data.
 use super::collection_save_tests::{Step, stage};
 use super::*;
 use crate::domains::ui::{
@@ -144,7 +144,6 @@ pub(super) fn indexed_fixture_counts(movies: usize, series: usize) -> State {
 struct Probe {
     targets: Vec<(Id, Rectangle, bool)>,
     outer: Option<(Rectangle, f32)>,
-    inner_x: f32,
 }
 impl Operation for Probe {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
@@ -173,9 +172,6 @@ impl Operation for Probe {
     ) {
         if id == Some(&Id::new("browse-controls-scroll")) {
             self.outer = Some((bounds, translation.x));
-        }
-        if id == Some(&Id::new("browse-library-choices")) {
-            self.inner_x = translation.x;
         }
     }
 }
@@ -237,7 +233,7 @@ fn capture(
 }
 #[test]
 #[ignore = "native renderer and isolated XDG required"]
-fn native_browse_row_045_overflow_filters_and_focus() {
+fn native_browse_header_fits_and_preserves_actions_and_focus() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let output =
@@ -248,8 +244,20 @@ fn native_browse_row_045_overflow_filters_and_focus() {
     state = stage(
         state,
         &[Step::Input("move (10,150)")],
-        &output.join("01-all-1440-posters.png"),
-        Size::new(1440., 900.),
+        &output.join("01-all-1280-posters.png"),
+        Size::new(1280., 900.),
+    );
+    let scale = state.domains.ui.state.size_provider.scale;
+    let header_height = state
+        .domains
+        .ui
+        .state
+        .library_surfaces
+        .browse_controls
+        .height;
+    assert!(
+        (header_height - 64.0 * scale).abs() < 1.0,
+        "1280px should fit one row, got {header_height} at scale {scale}"
     );
     state = stage(
         state,
@@ -287,7 +295,7 @@ fn native_browse_row_045_overflow_filters_and_focus() {
             .library_surfaces
             .browse_controls
             .height
-            >= 50.0,
+            <= 128.0 * state.domains.ui.state.size_provider.scale,
         "measured height={} scale={}",
         state
             .domains
@@ -359,7 +367,7 @@ fn native_browse_row_045_overflow_filters_and_focus() {
         .windows
         .get(crate::domains::ui::windows::WindowKind::Main)
         .unwrap();
-    let size = Size::new(650., 900.);
+    let size = Size::new(420., 900.);
     let mut ui = UserInterface::build(
         crate::view::view(&state, window),
         size,
@@ -381,7 +389,7 @@ fn native_browse_row_045_overflow_filters_and_focus() {
         .find(|(id, _, _)| id == &Id::new("browse-save-as-collection"))
         .unwrap();
     assert!(*focused);
-    assert!(x > 0.0, "650px toolbar must actually overflow");
+    assert!(x > 0.0, "420px header must scroll its controls into view");
     assert!(
         save.x - x >= viewport.x - 0.5
             && save.x + save.width - x <= viewport.x + viewport.width + 0.5,
@@ -414,7 +422,7 @@ fn native_browse_row_045_overflow_filters_and_focus() {
         &output.join("08-native-tab-left-toolbar.png"),
         size,
     );
-    let first = Id::new("browse-library-All libraries");
+    let first = Id::new("browse-library-open");
     operate(
         &mut ui,
         &renderer,
@@ -448,14 +456,28 @@ fn native_browse_row_045_overflow_filters_and_focus() {
         "Tab enters the toolbar in whole-window focus order"
     );
     drop(ui);
-    // A real click at window width minus three must hit the results scrollbar.
+    // The archive fixture has index membership but no poster bootstrap
+    // response. Use the visible layout control to show its scrollable Wide grid.
     state = stage(
         state,
-        &[Step::Input("click (647,800)")],
+        &[
+            Step::Input("click \"Wide\""),
+            Step::Input("click (417,800)"),
+        ],
         &output.join("08b-window-edge-scrollbar.png"),
         size,
     );
-    assert!(state.domains.ui.state.library_surfaces.surfaces.get(&crate::domains::ui::views::library_surface::SurfaceId::BrowseAll).unwrap().scroll_y > 0.0, "window-edge scrollbar click must scroll results");
+    let surfaces = &state.domains.ui.state.library_surfaces;
+    let browse_all =
+        crate::domains::ui::views::library_surface::SurfaceId::BrowseAll;
+    assert_eq!(surfaces.preferences.mode(browse_all), ViewMode::Wide);
+    assert!(
+        surfaces
+            .surfaces
+            .get(&browse_all)
+            .is_some_and(|surface| surface.scroll_y > 0.0),
+        "window-edge scrollbar click must scroll results"
+    );
     // Selected-library Posters use the established per-library grid and indices.
     let mut selected = PlayerScenario::DesktopLibraryHome.build(&config);
     let library = selected
@@ -477,5 +499,27 @@ fn native_browse_row_045_overflow_filters_and_focus() {
     assert!(
         matches!(selected.domains.ui.state.scope,crate::domains::ui::shell_ui::Scope::Library(id)if id==library.id)
     );
-    fs::write(output.join("verification.json"),serde_json::to_vec_pretty(&serde_json::json!({"source_revision":std::env::var("FERREX_NATIVE_SOURCE_REVISION").ok(),"verified":["authoritative All count projection","1440/880/650 single row captures","native popup Open filters and Apply","popup Escape","focused Save scroll reveal","whole-window Tab and Shift-Tab enter and leave toolbar","window-edge scrollbar click","selected-library Posters native path"],"limits":["isolated prepared server responses","real service/filter/Save journey belongs to integration owner","headless native input and renderer, not physical device acceptance"],"outer_scroll_x_at_focused_save":x,"focused_after_save_tab":format!("{next:?}")})).unwrap()).unwrap();
+    let other = selected
+        .domains
+        .library
+        .state
+        .libraries
+        .iter()
+        .find(|candidate| candidate.id != library.id)
+        .unwrap()
+        .clone();
+    let open_picker = format!("click {:?}", library.name);
+    let choose_other = format!("click {:?}", other.name);
+    selected = stage(
+        selected,
+        &[Step::Input(&open_picker), Step::Input(&choose_other)],
+        &output.join("11-library-picker-opened-target.png"),
+        Size::new(1280., 900.),
+    );
+    assert_eq!(
+        selected.domains.ui.state.scope,
+        crate::domains::ui::shell_ui::Scope::Library(other.id),
+        "the header picker selects the authorized library"
+    );
+    fs::write(output.join("verification.json"),serde_json::to_vec_pretty(&serde_json::json!({"source_revision":std::env::var("FERREX_NATIVE_SOURCE_REVISION").ok(),"verified":["authoritative All count projection","one-row desktop and compact Browse header captures","native popup Open filters and Apply","popup Escape","focused Save scroll reveal","whole-window Tab and Shift-Tab enter and leave toolbar","window-edge scrollbar click","selected-library Posters and scoped header picker"],"limits":["isolated prepared server responses","real service/filter/Save journey belongs to integration owner","headless native input and renderer, not physical device acceptance"],"outer_scroll_x_at_focused_save":x,"focused_after_save_tab":format!("{next:?}")})).unwrap()).unwrap();
 }

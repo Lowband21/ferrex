@@ -31,9 +31,15 @@ use lucide_icons::Icon;
     profiling::function
 )]
 pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
-    let content = view_header_content(state);
+    let browse = super::browse_controls::active(state);
+    let content = if browse {
+        super::browse_controls::view(state)
+    } else {
+        view_header_content(state)
+    };
     let sizes = &state.domains.ui.state.size_provider;
-    let content: Element<'a, UiMessage> = if !state.interface_mode.is_tenfoot()
+    let content: Element<'a, UiMessage> = if !browse
+        && !state.interface_mode.is_tenfoot()
         && matches!(
             state.domains.ui.state.view,
             ViewState::Library
@@ -85,7 +91,11 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
             };
         container(content)
             .padding([0.0, inset * sizes.scale])
-            .height(height)
+            .height(if browse {
+                Length::Shrink
+            } else {
+                Length::Fixed(height)
+            })
             .align_y(iced::alignment::Vertical::Center)
             .width(Length::Fill)
             .into()
@@ -951,30 +961,12 @@ fn desktop_primary_header<'a>(
         let sizes = &state.domains.ui.state.size_provider;
         let compact =
             sizes.viewport(bounds.width, bounds.height).design_width < 820.0;
-        let mut navigation = row![].align_y(iced::Alignment::Center);
-        if state.domains.ui.state.navigation.depth() > 1 {
-            navigation = navigation.push(hint_tooltip(
-                shell_icon_button(
-                    Icon::ChevronLeft,
-                    UiShellMessage::NavigateBack,
-                ),
-                "Back",
-                tooltip::Position::Bottom,
-                sizes.scale,
-            ));
-        }
+        let (navigation, tools) = desktop_primary_parts(state, compact);
         if compact {
-            // Native menus keep full destination/tool labels available in a
-            // single row. Very narrow or large-text clients can scroll this
-            // row horizontally instead of losing controls or gaining rows.
-            navigation = navigation
-                .push(compact_primary_navigation(state))
-                .push(compact_primary_tools(state));
-            if let Some(scans) = primary_scan_indicator(state) {
-                navigation = navigation.push(scans);
-            }
             return iced::widget::scrollable(
-                navigation.spacing(sizes.scale(8.0)),
+                row![navigation, tools]
+                    .spacing(sizes.scale(8.0))
+                    .align_y(iced::Alignment::Center),
             )
             .horizontal()
             .width(Length::Fill)
@@ -982,53 +974,7 @@ fn desktop_primary_header<'a>(
             .id("desktop-primary-navigation")
             .into();
         }
-        navigation = navigation.push(create_library_tabs(state));
-        let mut controls = row![
-            search_shortcut_button(sizes.scale),
-            hint_tooltip(
-                fullscreen_toggle_button(state),
-                if state.windows.native_display_fit() {
-                    "Fit screen"
-                } else if fullscreen_active(state) {
-                    "Leave fullscreen"
-                } else {
-                    "Enter fullscreen"
-                },
-                tooltip::Position::Bottom,
-                sizes.scale,
-            ),
-        ]
-        .align_y(iced::Alignment::Center);
-        if let Some(scans) = primary_scan_indicator(state) {
-            controls = controls.push(scans);
-        }
-        controls = controls
-            .push(
-                button(
-                    container(
-                        row![
-                            icon_text_with_size(Icon::User, 16.0),
-                            text("Account")
-                                .font(iced::Font::with_name("Inter"))
-                                .size(sizes.font.caption),
-                        ]
-                        .spacing(6)
-                        .align_y(iced::Alignment::Center),
-                    )
-                    .center_y(Length::Fill),
-                )
-                .on_press(SettingsUiMessage::ShowSettings.into())
-                .style(theme::Button::HeaderIcon.style())
-                .padding([0, 12])
-                .height(HEIGHT),
-            )
-            .push(hint_tooltip(
-                interface_mode_toggle_button(state),
-                "TV mode",
-                tooltip::Position::Bottom,
-                sizes.scale,
-            ));
-        row![navigation, Space::new().width(Length::Fill), controls]
+        row![navigation, Space::new().width(Length::Fill), tools]
             .width(Length::Fill)
             .height(height)
             .align_y(if height == HEIGHT {
@@ -1042,7 +988,85 @@ fn desktop_primary_header<'a>(
     .into()
 }
 
-fn activity_button<'a>(scale: f32) -> Element<'a, UiMessage> {
+pub(super) fn desktop_primary_parts<'a>(
+    state: &'a State,
+    compact: bool,
+) -> (Element<'a, UiMessage>, Element<'a, UiMessage>) {
+    let sizes = &state.domains.ui.state.size_provider;
+    let mut navigation = row![].align_y(iced::Alignment::Center);
+    if state.domains.ui.state.navigation.depth() > 1 {
+        navigation = navigation.push(hint_tooltip(
+            shell_icon_button(Icon::ChevronLeft, UiShellMessage::NavigateBack),
+            "Back",
+            tooltip::Position::Bottom,
+            sizes.scale,
+        ));
+    }
+    if compact {
+        let mut tools = row![compact_primary_tools(state)]
+            .spacing(sizes.scale(8.0))
+            .align_y(iced::Alignment::Center);
+        if let Some(scans) = primary_scan_indicator(state) {
+            tools = tools.push(scans);
+        }
+        return (
+            navigation
+                .push(compact_primary_navigation(state))
+                .spacing(sizes.scale(8.0))
+                .into(),
+            tools.into(),
+        );
+    }
+    navigation = navigation.push(create_library_tabs(state));
+    let mut controls = row![
+        search_shortcut_button(sizes.scale),
+        hint_tooltip(
+            fullscreen_toggle_button(state),
+            if state.windows.native_display_fit() {
+                "Fit screen"
+            } else if fullscreen_active(state) {
+                "Leave fullscreen"
+            } else {
+                "Enter fullscreen"
+            },
+            tooltip::Position::Bottom,
+            sizes.scale,
+        ),
+    ]
+    .align_y(iced::Alignment::Center);
+    if let Some(scans) = primary_scan_indicator(state) {
+        controls = controls.push(scans);
+    }
+    controls = controls
+        .push(
+            button(
+                container(
+                    row![
+                        icon_text_with_size(Icon::User, 16.0),
+                        text("Account")
+                            .font(iced::Font::with_name("Inter"))
+                            .size(sizes.font.caption),
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center),
+                )
+                .center_y(Length::Fill),
+            )
+            .on_press(SettingsUiMessage::ShowSettings.into())
+            .style(theme::Button::HeaderIcon.style())
+            .padding([0, 12])
+            .height(HEIGHT),
+        )
+        .push(hint_tooltip(
+            interface_mode_toggle_button(state),
+            "TV mode",
+            tooltip::Position::Bottom,
+            sizes.scale,
+        ));
+    (navigation.into(), controls.into())
+}
+
+pub(super) fn activity_button<'a>(scale: f32) -> Element<'a, UiMessage> {
     let message: UiMessage = UiShellMessage::OpenRemoteController.into();
     let control =
         crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
@@ -1180,6 +1204,14 @@ pub fn actual_height(state: &State) -> f32 {
     if state.interface_mode.is_tenfoot() {
         crate::domains::ui::views::tenfoot::header_height(state)
     } else {
-        64.0 * state.domains.ui.state.size_provider.scale
+        let minimum = 64.0 * state.domains.ui.state.size_provider.scale;
+        if super::browse_controls::active(state) {
+            super::library_surface::retained(state)
+                .browse_controls
+                .height
+                .max(minimum)
+        } else {
+            minimum
+        }
     }
 }

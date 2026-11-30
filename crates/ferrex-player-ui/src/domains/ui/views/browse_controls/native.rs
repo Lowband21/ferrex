@@ -1,4 +1,4 @@
-//! Intrinsic two-part row, native horizontal scrolling and detached popups.
+//! Measured Browse header, native horizontal scrolling and detached popups.
 use crate::domains::ui::messages::UiMessage;
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget,
@@ -10,13 +10,14 @@ use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
 type Renderer = iced::Renderer;
 pub const OUTER: &str = "browse-controls-scroll";
 pub fn row<'a>(
-    left: Element<'a, UiMessage>,
-    right: Element<'a, UiMessage>,
+    navigation: Element<'a, UiMessage>,
+    browse: Element<'a, UiMessage>,
+    tools: Element<'a, UiMessage>,
     width: f32,
     scale: f32,
 ) -> Element<'a, UiMessage> {
     Element::new(IntrinsicRow {
-        children: vec![left, right],
+        children: vec![navigation, browse, tools],
         width,
         scale,
     })
@@ -42,46 +43,60 @@ impl Widget<UiMessage, iced::Theme, Renderer> for IntrinsicRow<'_> {
         renderer: &Renderer,
         _: &Limits,
     ) -> Node {
-        let right = self.children[1].as_widget_mut().layout(
-            &mut tree.children[1],
-            renderer,
-            &Limits::new(Size::ZERO, Size::INFINITE),
+        let limits = Limits::new(Size::ZERO, Size::INFINITE);
+        let mut nodes = self.children.iter_mut().zip(&mut tree.children).map(
+            |(child, tree)| {
+                child.as_widget_mut().layout(tree, renderer, &limits)
+            },
         );
+        let navigation = nodes.next().expect("navigation group");
+        let browse = nodes.next().expect("Browse controls group");
+        let tools = nodes.next().expect("tools group");
+        let navigation_size = navigation.size();
+        let browse_size = browse.size();
+        let tools_size = tools.size();
         let gap = 8.0 * self.scale;
-        let height = right.size().height.max(50.0 * self.scale);
-        // Measure the selector before allocating the remaining width. Its
-        // nested scrollable otherwise accepts a 96-unit viewport and clips the
-        // second library beside the count, even though the outer row can scroll.
-        let intrinsic_left = self.children[0].as_widget_mut().layout(
-            &mut tree.children[0],
-            renderer,
-            &Limits::new(Size::ZERO, Size::new(f32::INFINITY, height)),
-        );
-        // Scrollable itself fills the unconstrained width; its content carries
-        // the finite intrinsic measure of all library choices.
-        let selector_width = intrinsic_left.children()[0].size().width;
-        let left_width =
-            (self.width - right.size().width - gap).max(selector_width);
-        let left = self.children[0].as_widget_mut().layout(
-            &mut tree.children[0],
-            renderer,
-            &Limits::new(
-                Size::new(left_width, 0.0),
-                Size::new(left_width, height),
-            ),
-        );
-        let height = height.max(left.size().height);
-        let right_width = right.size().width;
-        let ly = (height - left.size().height) / 2.0;
-        let ry = (height - right.size().height) / 2.0;
+        let global_width = navigation_size.width + gap + tools_size.width;
+        let inline = global_width + gap + browse_size.width <= self.width;
+        let width = self.width.max(global_width).max(browse_size.width);
+        let global_height = navigation_size
+            .height
+            .max(tools_size.height)
+            .max(64.0 * self.scale);
+        let height = if inline {
+            global_height.max(browse_size.height)
+        } else {
+            global_height
+        };
+        let browse_height = if inline {
+            height
+        } else {
+            browse_size.height.max(48.0 * self.scale)
+        };
         Node::with_children(
-            Size::new(left_width + gap + right_width, height),
+            Size::new(width, height + if inline { 0.0 } else { browse_height }),
             vec![
-                left.move_to(Point::new(0.0, ly)),
-                right.move_to(Point::new(left_width + gap, ry)),
+                navigation.move_to(Point::new(
+                    0.0,
+                    (height - navigation_size.height) / 2.0,
+                )),
+                browse.move_to(Point::new(
+                    if inline {
+                        navigation_size.width + gap
+                    } else {
+                        0.0
+                    },
+                    (if inline { 0.0 } else { height })
+                        + (browse_height - browse_size.height) / 2.0,
+                )),
+                tools.move_to(Point::new(
+                    width - tools_size.width,
+                    (height - tools_size.height) / 2.0,
+                )),
             ],
         )
     }
+
     fn operate(
         &mut self,
         tree: &mut Tree,
@@ -89,19 +104,27 @@ impl Widget<UiMessage, iced::Theme, Renderer> for IntrinsicRow<'_> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        let layouts = layout.children().collect::<Vec<_>>();
+        // Traverse in reading order when the Browse group occupies row two.
+        let order = if layouts[1].bounds().y
+            >= layouts[0].bounds().y + layouts[0].bounds().height
+        {
+            [0, 2, 1]
+        } else {
+            [0, 1, 2]
+        };
         operation.traverse(&mut |operation| {
-            for ((child, tree), layout) in self
-                .children
-                .iter_mut()
-                .zip(&mut tree.children)
-                .zip(layout.children())
-            {
-                child
-                    .as_widget_mut()
-                    .operate(tree, layout, renderer, operation);
+            for index in order {
+                self.children[index].as_widget_mut().operate(
+                    &mut tree.children[index],
+                    layouts[index],
+                    renderer,
+                    operation,
+                );
             }
         });
     }
+
     fn update(
         &mut self,
         tree: &mut Tree,
@@ -588,10 +611,19 @@ impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
         tree: &'b mut Tree,
         layout: Layout<'b>,
         renderer: &Renderer,
-        _: &Rectangle,
+        viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, UiMessage, iced::Theme, Renderer>> {
-        let opener = Id::new(self.opener?);
+        let Some(opener) = self.opener else {
+            return self.content.as_widget_mut().overlay(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                viewport,
+                translation,
+            );
+        };
+        let opener = Id::new(opener);
         let query =
             query(&mut self.content, &mut tree.children[0], layout, renderer);
         let target = query
@@ -609,7 +641,6 @@ impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
             tree: &mut tree.children[1],
             position,
             close: self.close.clone(),
-            vertical: self.vertical,
         })))
     }
 }
@@ -618,7 +649,6 @@ struct Popup<'a, 'b> {
     tree: &'a mut Tree,
     position: Point,
     close: UiMessage,
-    vertical: bool,
 }
 impl overlay::Overlay<UiMessage, iced::Theme, Renderer> for Popup<'_, '_> {
     fn layout(&mut self, renderer: &Renderer, bounds: Size) -> Node {
@@ -706,7 +736,7 @@ impl overlay::Overlay<UiMessage, iced::Theme, Renderer> for Popup<'_, '_> {
         });
         if let Some(backwards) = backwards {
             traverse(self.content, self.tree, layout, renderer, backwards);
-            reveal(self.content, self.tree, layout, renderer, self.vertical);
+            reveal(self.content, self.tree, layout, renderer, true);
             shell.capture_event();
             shell.request_redraw();
             return;
