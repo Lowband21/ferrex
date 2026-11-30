@@ -15,6 +15,7 @@ pub mod play_intent;
 pub mod queue;
 pub mod selection;
 pub mod shell_envelope;
+pub mod track_selection;
 pub mod watch_actions;
 
 pub use crate::core::{

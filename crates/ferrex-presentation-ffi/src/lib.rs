@@ -38,6 +38,14 @@ use ferrex_presentation::shell_envelope::{self, ShellEnvelope};
 use ferrex_presentation::{Controller, CopyText, Now};
 use std::sync::Mutex;
 
+/// Choose audio and subtitle defaults from the current host's track and route facts.
+#[uniffi::export]
+pub fn select_playback_tracks(
+    input: ferrex_presentation::track_selection::TrackSelectionInput,
+) -> ferrex_presentation::track_selection::TrackSelectionDecision {
+    ferrex_presentation::track_selection::select_tracks(input)
+}
+
 /// A bounded, occurrence-keyed queue window for all native player surfaces.
 #[uniffi::export]
 pub fn queue_window(
