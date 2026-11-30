@@ -5,13 +5,22 @@ use crate::diagnostics::{contains_access_token, redact_playback_url};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 #[cfg(windows)]
 use std::fs::{File, OpenOptions};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
+
+fn observe_native_pause(claimed: &AtomicBool, paused: Option<bool>) {
+    if paused == Some(false) {
+        claimed.store(true, Ordering::Relaxed);
+    }
+}
 
 /// Handle to the external MPV process and IPC connection
 #[derive(Debug)]
@@ -21,6 +30,7 @@ pub struct ExternalMpvHandle {
     track_observation: Arc<Mutex<Option<Value>>>,
     audio_properties: Arc<Mutex<std::collections::HashMap<String, Value>>>,
     preparation: Option<std::time::Instant>,
+    native_pause_claimed: Arc<AtomicBool>,
     process: Child,
     #[cfg(unix)]
     _socket_guard: UnixIpcPath,
@@ -72,6 +82,7 @@ impl ExternalMpvHandle {
         >,
         intent: Option<crate::contract::TrackPreferenceIntent>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let native_pause_claimed = Arc::new(AtomicBool::new(false));
         let track_observation = Arc::new(Mutex::new(None));
         let audio_properties = Arc::new(Mutex::new(
             std::collections::HashMap::<String, Value>::new(),
@@ -348,6 +359,7 @@ See mpv log for details: {}",
 
             let observed_tracks = track_observation.clone();
             let observed_audio = audio_properties.clone();
+            let observed_pause = native_pause_claimed.clone();
             let _join = std::thread::spawn(move || {
                 let mut reader = BufReader::new(reader);
                 loop {
@@ -362,6 +374,10 @@ See mpv log for details: {}",
                             {
                                 if msg["event"] == "property-change" {
                                     match msg["name"].as_str() {
+                                        Some("pause") => observe_native_pause(
+                                            &observed_pause,
+                                            msg["data"].as_bool(),
+                                        ),
                                         Some("track-list") => {
                                             *observed_tracks.lock().unwrap() =
                                                 Some(msg["data"].clone());
@@ -432,6 +448,7 @@ See mpv log for details: {}",
 
         let mut handle = Self {
             preparation: defaults.as_ref().map(|_| std::time::Instant::now()),
+            native_pause_claimed,
             automatic_tracks: crate::automatic_tracks::AutomaticTracks::new(
                 defaults,
             )
@@ -474,6 +491,7 @@ See mpv log for details: {}",
         handle.observe_property(7, "current-ao")?;
         handle.observe_property(8, "audio-spdif")?;
         handle.observe_property(9, "decoder-list")?;
+        handle.observe_property(10, "pause")?;
 
         // Keep authenticated media out of argv/process listings. The socket is
         // local to this Ferrex process and is removed when the handle drops.
@@ -568,6 +586,10 @@ See mpv log for details: {}",
                             // Check for property changes
                             if msg["event"] == "property-change" {
                                 match msg["name"].as_str() {
+                                    Some("pause") => observe_native_pause(
+                                        &self.native_pause_claimed,
+                                        msg["data"].as_bool(),
+                                    ),
                                     Some("track-list") => {
                                         *self
                                             .track_observation
@@ -728,8 +750,16 @@ See mpv log for details: {}",
                 && output.route_id.is_some())
                 || began.elapsed() >= Duration::from_secs(3)
         }) {
-            self.preparation = None;
-            let _ = self.send_command(&["set_property", "pause", "no"]);
+            // The initial true belongs to our hold. Once native controls have
+            // played, the current native state owns pause (including Play -> Pause).
+            if self.native_pause_claimed.load(Ordering::Relaxed) {
+                self.preparation = None;
+            } else if self
+                .send_command(&["set_property", "pause", "no"])
+                .is_ok()
+            {
+                self.preparation = None;
+            }
         }
     }
 
@@ -977,6 +1007,22 @@ fn search_in_path(exe: &str) -> Option<std::path::PathBuf> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn native_play_then_pause_keeps_ownership_when_startup_hold_finishes() {
+        let claimed = AtomicBool::new(false);
+        observe_native_pause(&claimed, Some(true));
+        assert!(
+            !claimed.load(Ordering::Relaxed),
+            "initial startup hold may auto-release"
+        );
+        observe_native_pause(&claimed, Some(false));
+        observe_native_pause(&claimed, Some(true));
+        assert!(
+            claimed.load(Ordering::Relaxed),
+            "native Pause after Play must survive track preparation"
+        );
+    }
 
     #[test]
     fn ipc_socket_parent_is_private_and_raii_cleaned() {

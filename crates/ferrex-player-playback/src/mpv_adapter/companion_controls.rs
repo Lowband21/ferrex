@@ -472,6 +472,93 @@ pub(crate) mod tests {
             native_window_id_refresh: None,
         }
     }
+    #[test]
+    fn startup_pause_commands_remain_held_and_latest_intent_survives_release_failure()
+     {
+        let mut adapter = fixture();
+        adapter.automatic_release_pause = Some(false);
+        adapter.mapper.paused = true;
+        adapter.snapshot.state = PlaybackState::Paused;
+        for paused in [true, false, true] {
+            // No worker: any premature native setter would make this fail.
+            adapter
+                .apply_command(PlaybackCommand::SetPaused(paused))
+                .unwrap();
+            assert_eq!(adapter.automatic_release_pause, Some(paused));
+            assert_eq!(adapter.snapshot.state, PlaybackState::Paused);
+        }
+        adapter.release_track_preparation();
+        assert_eq!(adapter.automatic_release_pause, Some(true));
+        adapter.apply_command(PlaybackCommand::Stop).unwrap();
+        assert_eq!(adapter.automatic_release_pause, None);
+    }
+
+    #[test]
+    fn startup_native_pause_after_play_is_not_overridden_by_gate_release() {
+        let mut adapter = fixture();
+        adapter.automatic_release_pause = Some(false);
+        adapter.automatic_file_loaded = Some(Instant::now());
+        adapter.mapper.paused = true;
+        adapter.snapshot.state = PlaybackState::Paused;
+        adapter.handle_event(pause(false));
+        adapter.handle_event(pause(true));
+        assert_eq!(adapter.automatic_release_pause, None);
+        adapter.release_track_preparation();
+        assert_eq!(adapter.snapshot.state, PlaybackState::Paused);
+        assert!(adapter.pending.is_empty());
+    }
+
+    #[test]
+    fn startup_remote_resume_waits_for_readback_and_local_pause_supersedes_it()
+    {
+        let mut adapter = fixture();
+        adapter.automatic_release_pause = Some(true);
+        adapter.mapper.paused = true;
+        adapter.snapshot.state = PlaybackState::Paused;
+        let correlation = Uuid::new_v4();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        adapter
+            .submit_companion_pause(correlation, false, deadline)
+            .unwrap();
+        assert!(adapter.take_companion_pause(correlation).is_none());
+        assert!(adapter.pending.is_empty());
+        assert_eq!(
+            adapter.companion_pause.as_ref().unwrap().deferred_request(),
+            Some((false, deadline))
+        );
+        adapter
+            .apply_command(PlaybackCommand::SetPaused(true))
+            .unwrap();
+        assert!(matches!(
+            adapter.take_companion_pause(correlation),
+            Some(Err(()))
+        ));
+        assert_eq!(adapter.automatic_release_pause, Some(true));
+        assert!(adapter.companion_pause.is_none());
+    }
+
+    #[test]
+    fn startup_remote_pause_never_reports_success_without_native_confirmation()
+    {
+        let mut adapter = fixture();
+        adapter.automatic_release_pause = Some(false);
+        let correlation = Uuid::new_v4();
+        adapter
+            .submit_companion_pause(
+                correlation,
+                true,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .unwrap();
+        assert!(adapter.take_companion_pause(correlation).is_none());
+        // Opening the gate without an available native worker cannot certify Pause.
+        adapter.release_track_preparation();
+        assert!(matches!(
+            adapter.take_companion_pause(correlation),
+            Some(Err(()))
+        ));
+    }
+
     fn pause(value: bool) -> MpvEvent {
         MpvEvent::PropertyChanged(MpvPropertyChange {
             id: MpvObservationId::new(1),

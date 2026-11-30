@@ -961,6 +961,21 @@ impl MpvPlaybackAdapter {
         &mut self,
         command: PlaybackCommand,
     ) -> Result<(), PlaybackError> {
+        // Record intent before polling: this poll may make the startup gate ready.
+        match &command {
+            PlaybackCommand::SetPaused(paused) => {
+                if let Some(desired) = self.automatic_release_pause.as_mut() {
+                    *desired = *paused;
+                }
+            }
+            PlaybackCommand::Stop
+            | PlaybackCommand::Shutdown
+            | PlaybackCommand::Load(_) => {
+                self.automatic_release_pause = None;
+                self.automatic_file_loaded = None;
+            }
+            _ => {}
+        }
         self.invalidate_companion_pause();
         self.poll_events();
         self.invalidate_companion_control();
@@ -979,6 +994,10 @@ impl MpvPlaybackAdapter {
                 result
             }
             PlaybackCommand::SetPaused(paused) => {
+                if self.automatic_release_pause.is_some() {
+                    // Output remains paused until tracks and route are ready.
+                    return Ok(());
+                }
                 self.submit_property(
                     "pause",
                     MpvNode::Bool(paused),
@@ -1272,6 +1291,13 @@ impl MpvPlaybackAdapter {
         }
         if std::time::Instant::now() >= deadline {
             return Err(ReceiverRejection::Expired);
+        }
+        if self.automatic_release_pause.is_some() {
+            // Do not fabricate a native witness for a deferred Play or Pause.
+            // Its original deadline and correlation survive until release.
+            self.companion_pause =
+                Some(PauseProbe::deferred(correlation, paused, deadline));
+            return Ok(());
         }
         let request = self
             .worker()
@@ -2148,16 +2174,41 @@ impl MpvPlaybackAdapter {
             && (!self.snapshot.tracks.audio.is_empty()
                 || !self.snapshot.tracks.subtitles.is_empty()
                 || loaded_at.elapsed() >= Duration::from_secs(3))
-            && let Some(paused) = self.automatic_release_pause.take()
         {
-            if let Err(error) = self.submit_property(
-                "pause",
-                MpvNode::Bool(paused),
-                "release track preparation",
-            ) {
-                log::warn!("{error}");
-                self.automatic_tracks.retry();
+            self.release_track_preparation();
+        }
+    }
+
+    fn release_track_preparation(&mut self) {
+        let Some(paused) = self.automatic_release_pause.take() else {
+            return;
+        };
+        if let Some((requested, deadline)) = self
+            .companion_pause
+            .as_ref()
+            .and_then(PauseProbe::deferred_request)
+        {
+            let probe = self
+                .companion_pause
+                .take()
+                .expect("deferred request exists");
+            if self
+                .submit_companion_pause(probe.correlation, requested, deadline)
+                .is_ok()
+            {
+                return;
             }
+            // Expired/cancelled controls never execute after their deadline.
+            self.companion_pause_result = Some((probe.correlation, Err(())));
+        }
+        if let Err(error) = self.submit_property(
+            "pause",
+            MpvNode::Bool(paused),
+            "release track preparation",
+        ) {
+            log::warn!("{error}");
+            self.automatic_release_pause = Some(paused);
+            self.automatic_tracks.retry();
         }
     }
 
@@ -2190,6 +2241,16 @@ impl MpvPlaybackAdapter {
                 }
             }
             _ => {}
+        }
+        if change.name == "pause"
+            && self.automatic_release_pause.is_some()
+            && self.automatic_file_loaded.is_some()
+            && self.mapper.paused
+            && node_bool(change.value.as_ref()) == Some(false)
+        {
+            // Native OSC/keyboard controls took ownership after our startup hold.
+            // Do not overwrite a subsequent native Pause when tracks become ready.
+            self.automatic_release_pause = None;
         }
         if change.name == "pause"
             && node_bool(change.value.as_ref()).is_some_and(|paused| {
@@ -2314,6 +2375,8 @@ impl MpvPlaybackAdapter {
     }
 
     fn shutdown(&mut self) -> Result<(), PlaybackError> {
+        self.automatic_release_pause = None;
+        self.automatic_file_loaded = None;
         self.absolute_seeks.clear();
         #[cfg(feature = "mpv-vulkan-composited")]
         let mut compositor_lease = self.compositor_lease.take();

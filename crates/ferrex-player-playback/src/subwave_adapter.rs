@@ -141,6 +141,28 @@ enum SubwaveAdapterCommand {
     Shutdown,
 }
 
+/// Preserve the latest requested state while the decoder remains held for startup.
+fn defer_preparation_pause(
+    preparation: &mut Option<(Instant, bool, Duration)>,
+    paused: bool,
+) -> bool {
+    if let Some((_, desired, _)) = preparation.as_mut() {
+        *desired = paused;
+        true
+    } else {
+        paused
+    }
+}
+
+fn release_subwave_preparation(
+    target: &mut impl SubwaveCommandTarget,
+    preparation: &mut Option<(Instant, bool, Duration)>,
+) {
+    if let Some((_, paused, _)) = preparation.take() {
+        target.set_paused(paused);
+    }
+}
+
 fn dispatch_subwave_command(
     target: &mut impl SubwaveCommandTarget,
     command: SubwaveAdapterCommand,
@@ -460,7 +482,10 @@ impl SubwavePlaybackAdapter {
                 return Err(unsupported_extension("output gain"));
             }
             PlaybackCommand::SetPaused(paused) => {
-                SubwaveAdapterCommand::SetPaused(paused)
+                SubwaveAdapterCommand::SetPaused(defer_preparation_pause(
+                    &mut self.preparation,
+                    paused,
+                ))
             }
             PlaybackCommand::SeekAbsolute(position) => {
                 SubwaveAdapterCommand::SeekAbsolute(position)
@@ -477,8 +502,14 @@ impl SubwavePlaybackAdapter {
             PlaybackCommand::SetSpeed(speed) => {
                 SubwaveAdapterCommand::SetSpeed(speed)
             }
-            PlaybackCommand::Stop => SubwaveAdapterCommand::Stop,
-            PlaybackCommand::Shutdown => SubwaveAdapterCommand::Shutdown,
+            PlaybackCommand::Stop => {
+                self.preparation = None;
+                SubwaveAdapterCommand::Stop
+            }
+            PlaybackCommand::Shutdown => {
+                self.preparation = None;
+                SubwaveAdapterCommand::Shutdown
+            }
         };
 
         for event in dispatch_subwave_command(&mut self.video, command)? {
@@ -584,9 +615,7 @@ impl SubwavePlaybackAdapter {
                     >= start)
                 || began.elapsed() >= Duration::from_secs(3)
         }) {
-            if let Some((_, paused, _)) = self.preparation.take() {
-                self.video.set_paused(paused);
-            }
+            release_subwave_preparation(&mut self.video, &mut self.preparation);
         }
         catalog
     }
@@ -1139,6 +1168,51 @@ mod tests {
         ) -> Result<(), String> {
             self.calls.push(FakeCall::SelectSubtitle(index));
             Ok(())
+        }
+    }
+
+    #[test]
+    fn startup_commands_keep_output_held_until_latest_intent_is_released() {
+        for requested in [vec![true, false, true], vec![true, false]] {
+            let mut target = FakeCommandTarget::default();
+            let mut preparation = Some((Instant::now(), false, Duration::ZERO));
+            for paused in &requested {
+                let native_pause =
+                    defer_preparation_pause(&mut preparation, *paused);
+                let events = dispatch_subwave_command(
+                    &mut target,
+                    SubwaveAdapterCommand::SetPaused(native_pause),
+                )
+                .unwrap();
+                assert_eq!(
+                    events,
+                    vec![PlaybackEvent::StateChanged(PlaybackState::Paused)]
+                );
+            }
+            assert!(
+                target
+                    .calls
+                    .iter()
+                    .all(|call| *call == FakeCall::SetPaused(true))
+            );
+            release_subwave_preparation(&mut target, &mut preparation);
+            assert_eq!(
+                target.calls.last(),
+                Some(&FakeCall::SetPaused(*requested.last().unwrap()))
+            );
+            assert!(preparation.is_none());
+            let events = dispatch_subwave_command(
+                &mut target,
+                SubwaveAdapterCommand::SetPaused(defer_preparation_pause(
+                    &mut preparation,
+                    false,
+                )),
+            )
+            .unwrap();
+            assert_eq!(
+                events,
+                vec![PlaybackEvent::StateChanged(PlaybackState::Playing)]
+            );
         }
     }
 

@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy)]
 enum Phase {
+    Deferred,
     Setter(MpvRequestId),
     Pause(MpvRequestId),
     Position(MpvRequestId),
@@ -41,6 +42,23 @@ impl PauseProbe {
             phase: Phase::Setter(setter),
         }
     }
+    /// A startup gate has accepted the intent but has not submitted a setter.
+    pub fn deferred(
+        correlation: Uuid,
+        paused: bool,
+        deadline: Instant,
+    ) -> Self {
+        Self {
+            correlation,
+            paused,
+            deadline,
+            phase: Phase::Deferred,
+        }
+    }
+    pub fn deferred_request(&self) -> Option<(bool, Instant)> {
+        matches!(self.phase, Phase::Deferred)
+            .then_some((self.paused, self.deadline))
+    }
     pub fn pause_query(&mut self, id: MpvRequestId) {
         self.phase = Phase::Pause(id);
     }
@@ -49,6 +67,7 @@ impl PauseProbe {
     }
     pub fn advance(&self, reply: &MpvAsyncReply, now: Instant) -> ProbeStep {
         let (id, kind) = match self.phase {
+            Phase::Deferred => return ProbeStep::Ignore,
             Phase::Setter(id) => (id, MpvRequestKind::SetProperty),
             Phase::Pause(id) | Phase::Position(id) => {
                 (id, MpvRequestKind::GetProperty)
@@ -101,6 +120,22 @@ mod tests {
             result: Ok(value),
         }
     }
+    #[test]
+    fn deferred_startup_command_cannot_confirm_from_unrelated_replies() {
+        let now = Instant::now();
+        let probe = PauseProbe::deferred(
+            Uuid::new_v4(),
+            false,
+            now + Duration::from_secs(1),
+        );
+        for kind in [MpvRequestKind::SetProperty, MpvRequestKind::GetProperty] {
+            assert_eq!(
+                probe.advance(&reply(1, kind, Some(MpvNode::Bool(false))), now),
+                ProbeStep::Ignore
+            );
+        }
+    }
+
     #[test]
     fn only_ordered_correlated_reads_confirm() {
         let now = Instant::now();
