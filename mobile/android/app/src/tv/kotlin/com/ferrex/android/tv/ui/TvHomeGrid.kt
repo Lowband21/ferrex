@@ -9,6 +9,10 @@ import com.ferrex.android.tv.ui.foundation.cancelTvFocusEntryOnNavigation
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -36,12 +40,16 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -297,7 +305,7 @@ internal fun TvLibraryGridScreen(
 }
 
 @Composable
-private fun TvBrowseHeader(
+internal fun TvBrowseHeader(
     navigation: TvBrowseNavigation?,
     actions: List<TvButtonAction>,
     focusRestorer: TvFocusRestorer,
@@ -306,31 +314,70 @@ private fun TvBrowseHeader(
     onMoveDown: () -> Boolean,
     onMoveUp: (() -> Boolean)?,
 ) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val fitsOneRow = navigation != null &&
-            tvCompactActionRowWidth(actions) + TvBrowseNavigationWidth <= maxWidth
-        val controls: @Composable (Modifier) -> Unit = { modifier ->
-            TvButtonRow(
-                actions = actions,
-                modifier = modifier,
-                focusRestorer = focusRestorer,
-                surfaceKey = TvGridFocusPolicy.SURFACE_TOP_CONTROLS,
-                autoFocus = autoFocus,
-                compact = true,
-                entryFocusRequester = toolbarEntry,
-                onMoveDown = onMoveDown.takeUnless { fitsOneRow },
-                onMoveUp = onMoveUp.takeUnless { fitsOneRow },
-            )
-        }
-        fun Modifier.moveDown(move: () -> Boolean): Modifier = onPreviewKeyEvent { event ->
-            event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown && move()
-        }
-        if (navigation != null && fitsOneRow) {
-            navigation(Modifier.moveDown(onMoveDown)) { controls(Modifier.weight(1f)) }
-        } else {
-            Column {
-                navigation?.invoke(Modifier.moveDown { runCatching { toolbarEntry.requestFocus(); true }.getOrDefault(false) }, null)
-                controls(Modifier)
+    val keys = actions.map { it.key }
+    val requesters = remember(keys) { keys.associateWith { FocusRequester() } }
+    val enabledKeys = actions.filter { it.enabled }.map { it.key }
+    val restoredKey = enabledKeys.firstOrNull()?.let { fallback ->
+        focusRestorer.restoreItem(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, enabledKeys, fallback)
+    }
+    val focusAllowed = LocalTvFocusAllowed.current
+    LaunchedEffect(focusAllowed, autoFocus, restoredKey, keys) {
+        if (focusAllowed && autoFocus && restoredKey != null) runCatching { toolbarEntry.requestFocus() }
+    }
+    Column(Modifier.fillMaxWidth().zIndex(1f)) {
+        navigation?.invoke(Modifier.onPreviewKeyEvent { event ->
+            event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown &&
+                runCatching { toolbarEntry.requestFocus(); true }.getOrDefault(false)
+        })
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val measurer = rememberTextMeasurer()
+            val density = LocalDensity.current
+            val style = tvCompactTextStyle(TvCompactTextRole.Control)
+            val right = actions.filter { it.key != "library" }
+            val measured = right.map { action ->
+                with(density) { measurer.measure(action.label, style, softWrap = false, maxLines = 1).size.width.toDp() } +
+                    (if (action.key == "status-more") 28.dp else 56.dp)
+            }
+            val iconOnly = measured.fold(0.dp) { sum, width -> sum + width } + 104.dp > maxWidth
+            val widths = if (iconOnly) right.map { 48.dp } else measured
+            val libraryAction = actions.firstOrNull { it.key == "library" }
+            val libraryLabelWidth = with(density) {
+                measurer.measure(libraryAction?.label.orEmpty(), style.copy(fontWeight = FontWeight.SemiBold), softWrap = false, maxLines = 1).size.width.toDp()
+            }
+            // The cap is a ceiling, not a reserved block. Empty space belongs outside the picker.
+            val desiredLibraryWidth = libraryLabelWidth + 14.dp + 8.dp + 28.dp
+            val availableLibraryWidth = (maxWidth - widths.fold(0.dp) { sum, width -> sum + width } - 8.dp).coerceAtLeast(48.dp)
+            val libraryWidth = minOf(desiredLibraryWidth.coerceAtLeast(48.dp), 200.dp, availableLibraryWidth)
+            Row(Modifier.fillMaxWidth().height(TvBrowseControlsHeight).zIndex(1f).tvHeaderRow(contextual = true)
+                .testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_TOP_CONTROLS))
+                .onPreviewKeyEvent { event ->
+                    event.type == KeyEventType.KeyDown && when (event.key) {
+                        Key.DirectionDown -> onMoveDown()
+                        Key.DirectionUp -> onMoveUp?.invoke() ?: false
+                        else -> false
+                    }
+                }.focusGroup()) {
+                libraryAction?.let { action ->
+                    TvHeaderCell(action.label, action.onSelect, Modifier.width(libraryWidth).height(TvBrowseControlsHeight),
+                        library = true, enabled = action.enabled,
+                        focusRequester = if (action.key == restoredKey) toolbarEntry else requesters[action.key],
+                        onFocused = { focusRestorer.record(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, action.key) },
+                        testTag = FerrexQaTags.Tv.action(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, action.key))
+                }
+                Spacer(Modifier.weight(1f))
+                right.forEachIndexed { index, action ->
+                    val icon = when (action.key) {
+                        "browse-wide" -> "wide-layout"
+                        "browse-posters" -> "poster-layout"
+                        "sort-filter" -> "sort-filter"
+                        else -> if (iconOnly) "status" else null
+                    }
+                    TvHeaderCell(action.label, action.onSelect, Modifier.width(widths[index]).height(TvBrowseControlsHeight),
+                        icon = icon, iconOnly = iconOnly, selected = action.selected, enabled = action.enabled,
+                        focusRequester = if (action.key == restoredKey) toolbarEntry else requesters[action.key],
+                        onFocused = { focusRestorer.record(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, action.key) },
+                        testTag = FerrexQaTags.Tv.action(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, action.key))
+                }
             }
         }
     }
@@ -347,11 +394,10 @@ private fun tvGridTopActions(
 ): List<TvButtonAction> = listOf(
     TvButtonAction(
         key = "library",
-        label = selectedLibrary?.name?.let { "Library: ${it.ifBlank { "Untitled library" }}" } ?: "Choose library",
+        label = selectedLibrary?.name?.ifBlank { "Untitled library" } ?: "Choose library",
         role = TvActionRole.Primary,
         onSelect = { onOpenPanel(TvGridControlPanel.Library) },
     ),
-    TvButtonAction("sort-filter", "Sort & filter", TvActionRole.Cache, onSelect = onSortFilter),
     TvButtonAction("browse-wide", "Wide", TvActionRole.Cache, selected = viewMode == BrowseViewMode.Wide) {
         onViewModeChanged(BrowseViewMode.Wide)
     },
@@ -365,6 +411,7 @@ private fun tvGridTopActions(
         role = if (hasCards) TvActionRole.Cache else TvActionRole.Retry,
         onSelect = { onOpenPanel(TvGridControlPanel.StatusMore) },
     ),
+    TvButtonAction("sort-filter", "Sort & filter", TvActionRole.Cache, onSelect = onSortFilter),
 )
 
 @Composable

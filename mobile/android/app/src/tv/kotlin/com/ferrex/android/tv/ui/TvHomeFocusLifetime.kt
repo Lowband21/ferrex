@@ -9,7 +9,7 @@ import com.ferrex.android.core.tvfocus.TvFocusKey
 import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
 
 internal const val TvHomeHeaderSurface = "home-header"
-internal val TvHomeHeaderItems = listOf("home", "browse", "collections", "channels", "search", "account", "more")
+internal val TvHomeHeaderItems = listOf("home", "browse", "collections", "channels", "search", "more", "account")
 internal fun tvHomeHeaderKeys(channelsEnabled: Boolean): List<String> =
     TvHomeHeaderItems.filter { it != "channels" || channelsEnabled }
 

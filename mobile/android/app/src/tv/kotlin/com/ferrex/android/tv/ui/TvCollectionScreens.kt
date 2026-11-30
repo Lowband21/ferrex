@@ -167,6 +167,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
     }
     TvFullScreenSurface(paintBackground = !com.ferrex.android.core.appearance.LocalSelectedBackground.current, contentPadding = contentPadding) {
     Column(Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(restorer), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!showHeader && inspection != null) TvCompactText(inspection.title, TvCompactTextRole.Heading, maxLines = 2)
         if (showHeader) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(24.dp)) {
             TvCompactText(inspection?.title ?: "Collections",TvCompactTextRole.Heading, Modifier.weight(1f), maxLines=1)

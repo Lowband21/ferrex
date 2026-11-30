@@ -50,11 +50,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.tv.ui.foundation.TvActionRole
 import com.ferrex.android.tv.ui.foundation.TvActionPanel
@@ -77,21 +73,6 @@ import com.ferrex.android.ui.theme.FerrexDesignTokens
 
 private val TvCompactActionMinWidth = 32.dp
 private val TvCompactActionMaxWidth = 320.dp
-
-/** The width of a compact action row before it needs to scroll. */
-@Composable
-internal fun tvCompactActionRowWidth(actions: List<TvButtonAction>): Dp {
-    val measurer = rememberTextMeasurer()
-    val style = tvCompactTextStyle(TvCompactTextRole.Control)
-    val density = LocalDensity.current
-    val direction = LocalLayoutDirection.current
-    val padding = TvControlPresentation.Compact.contentPadding
-    val horizontalPadding = padding.calculateLeftPadding(direction) + padding.calculateRightPadding(direction)
-    return actions.fold(FerrexDesignTokens.Space.Md * (actions.size - 1).coerceAtLeast(0)) { width, action ->
-        val textWidth = with(density) { measurer.measure(action.label, style, softWrap = false, maxLines = 1).size.width.toDp() }
-        width + (textWidth + horizontalPadding).coerceIn(TvCompactActionMinWidth, TvCompactActionMaxWidth)
-    }
-}
 
 @Composable
 internal fun TvButtonRow(
