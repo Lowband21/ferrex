@@ -477,16 +477,18 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                 .size(sizes.scale_font(22.0)),
         );
     }
-    content = content.push(text("Subtitles are saved for this account. Auto enables matching subtitles only when audio in the library language is unavailable.").size(sizes.scale_font(22.0)));
-    if let Some(status) = state.domains.settings.subtitles.status() {
-        content = content.push(text(status).size(sizes.scale_font(22.0)));
-    }
-    if let Some(error) = &state.domains.settings.subtitles.error {
-        content = content.push(
-            text(error)
-                .size(sizes.scale_font(22.0))
-                .color(crate::domains::ui::theme::MediaServerTheme::ERROR),
-        );
+    if matches!(super::route(state), Some(super::Route::Settings)) {
+        content = content.push(text("Subtitles are saved for this account. Auto enables matching subtitles only when audio in the library language is unavailable.").size(sizes.scale_font(22.0)));
+        if let Some(status) = state.domains.settings.subtitles.status() {
+            content = content.push(text(status).size(sizes.scale_font(22.0)));
+        }
+        if let Some(error) = &state.domains.settings.subtitles.error {
+            content = content.push(
+                text(error)
+                    .size(sizes.scale_font(22.0))
+                    .color(crate::domains::ui::theme::MediaServerTheme::ERROR),
+            );
+        }
     }
     for action in actions {
         let action_key = key(&action);
