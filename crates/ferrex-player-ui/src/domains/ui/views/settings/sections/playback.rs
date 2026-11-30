@@ -1,9 +1,13 @@
 //! Playback section view
 //!
 //! Renders the playback settings section content including:
+//! - Account subtitle defaults: Auto, On, or Off
 //! - Seeking: Forward/backward seek amounts (coarse and fine)
 
-use iced::widget::{Space, column, container};
+use crate::domains::settings::subtitles::{self, Message};
+use crate::domains::ui::settings_ui::SettingsUiMessage;
+use ferrex_core::api::types::playback_defaults::SubtitleMode;
+use iced::widget::{Space, button, column, container, row, text};
 use iced::{Element, Length};
 
 use crate::domains::ui::messages::UiMessage;
@@ -23,6 +27,50 @@ pub fn view_playback_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
         .spacing(super::super::section_spacing(state))
         .padding(super::super::section_padding(state))
         .max_width(600);
+
+    let preferences = &state.domains.settings.subtitles;
+    content = content.push(setting_section(
+        "Subtitles",
+        Some("Saved for your account on this server"),
+        fonts,
+    ));
+    let choices = [SubtitleMode::Auto, SubtitleMode::On, SubtitleMode::Off]
+        .map(|choice| {
+            button(text(subtitles::label(choice)).size(fonts.body))
+                .width(Length::Fill)
+                .padding([10, 16])
+                .style(if subtitles::mode(state) == choice {
+                    theme::Button::Primary.style()
+                } else {
+                    theme::Button::Secondary.style()
+                })
+                .on_press_maybe((!preferences.busy()).then(|| {
+                    SettingsUiMessage::SubtitlePreference(Message::Select(
+                        choice,
+                    ))
+                    .into()
+                }))
+                .into()
+        });
+    content = content.push(row(choices).spacing(8));
+    content = content.push(text("Auto keeps subtitles off when audio in the library language is available; otherwise it enables matching subtitles. On uses matching subtitles whenever available. Off keeps them off.").size(fonts.caption).color(MediaServerTheme::TEXT_SECONDARY));
+    if let Some(status) = preferences.status() {
+        content = content.push(text(status).size(fonts.caption));
+    }
+    if let Some(error) = &preferences.error {
+        content = content.push(
+            text(error)
+                .size(fonts.caption)
+                .color(MediaServerTheme::ERROR),
+        );
+    }
+    content = content.push(
+        button(text("Refresh account preference").size(fonts.caption))
+            .style(theme::Button::Text.style())
+            .on_press_maybe((!preferences.busy()).then(|| {
+                SettingsUiMessage::SubtitlePreference(Message::Refresh).into()
+            })),
+    );
 
     // ========== SEEKING ==========
     content = content.push(setting_section(

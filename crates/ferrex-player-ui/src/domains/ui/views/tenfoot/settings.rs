@@ -1,5 +1,6 @@
 //! Remote viewing preferences over the existing settings and playback owners.
 use super::components::measure::{self, LayoutWitness};
+use crate::domains::settings::subtitles;
 use crate::{
     common::{
         focus::{
@@ -28,6 +29,7 @@ use crate::{
     },
     state::State,
 };
+use ferrex_core::api::types::playback_defaults::SubtitleMode;
 use ferrex_core::player_prelude::UserScale;
 use iced::{
     Element, Length, Task,
@@ -106,19 +108,37 @@ fn actions(state: &State) -> Vec<Action> {
             UserScale::Custom((scale + 0.1).clamp(0.5, 3.0)),
         )),
     );
-    push(
-        "subtitles",
-        format!(
-            "Subtitles by default · {}",
-            if playback.subtitles_enabled {
-                "On"
+    for (key, choice) in [
+        ("subtitles-auto", SubtitleMode::Auto),
+        ("subtitles-on", SubtitleMode::On),
+        ("subtitles-off", SubtitleMode::Off),
+    ] {
+        push(
+            key,
+            format!(
+                "Subtitles · {}{}",
+                subtitles::label(choice),
+                if subtitles::mode(state) == choice {
+                    " (selected)"
+                } else {
+                    ""
+                }
+            ),
+            if state.domains.settings.subtitles.busy() {
+                DomainMessage::NoOp
             } else {
-                "Off"
-            }
-        ),
-        preference(PlaybackMessage::SetSubtitlesEnabled(
-            !playback.subtitles_enabled,
-        )),
+                subtitles::message(subtitles::Message::Select(choice))
+            },
+        );
+    }
+    push(
+        "subtitles-refresh",
+        "Refresh account subtitle preference".into(),
+        if state.domains.settings.subtitles.busy() {
+            DomainMessage::NoOp
+        } else {
+            subtitles::message(subtitles::Message::Refresh)
+        },
     );
     push(
         "subtitles-smaller",
@@ -457,9 +477,21 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                 .size(sizes.scale_font(22.0)),
         );
     }
+    content = content.push(text("Subtitles are saved for this account. Auto enables matching subtitles only when audio in the library language is unavailable.").size(sizes.scale_font(22.0)));
+    if let Some(status) = state.domains.settings.subtitles.status() {
+        content = content.push(text(status).size(sizes.scale_font(22.0)));
+    }
+    if let Some(error) = &state.domains.settings.subtitles.error {
+        content = content.push(
+            text(error)
+                .size(sizes.scale_font(22.0))
+                .color(crate::domains::ui::theme::MediaServerTheme::ERROR),
+        );
+    }
     for action in actions {
         let action_key = key(&action);
         let has_focus = focused == Some(action_key.clone());
+        let enabled = !matches!(&action.message, DomainMessage::NoOp);
         let control = container(
             button(text(action.label).size(sizes.scale_font(24.0)))
                 .width(Length::Fill)
@@ -468,13 +500,13 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                     12.0 * scale,
                     (20.0 * scale).min(state.window_size.width * 0.025),
                 ])
-                .on_press(shell(UiShellMessage::TenFoot(
-                    Message::SettingsAction {
+                .on_press_maybe(enabled.then(|| {
+                    shell(UiShellMessage::TenFoot(Message::SettingsAction {
                         scene: scene(state),
                         key: action_key.clone(),
                         authority: ContentTaskAuthority::capture(state),
-                    },
-                )))
+                    }))
+                }))
                 .style(ControlStyle::new(sizes).contextual().button(
                     ControlRole::Secondary,
                     ControlState {
@@ -685,5 +717,52 @@ mod tests {
             &mut state, stale,
         ));
         assert!(!state.domains.ui.state.tenfoot_shell.confirm_sign_out);
+    }
+    #[tokio::test]
+    async fn subtitle_preferences_tenfoot_uses_account_choice_and_semantic_actions()
+     {
+        let api = TestApiService::new("http://127.0.0.1:9");
+        let mut user = api.fetch_current_user().await.unwrap();
+        user.preferences.subtitle_preferences.mode = Some(SubtitleMode::Off);
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        state.is_authenticated = true;
+        state.domains.auth.state.is_authenticated = true;
+        state.domains.auth.state.auth_flow =
+            AuthenticationFlow::Authenticated {
+                user,
+                mode: AuthenticationMode::Online,
+            };
+        crate::connection::testing::bind(&mut state);
+        state.domains.ui.state.view = ViewState::UserSettings;
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            iced::Size::new(1280.0, 900.0),
+            view(&state),
+        );
+        if let Ok(directory) = std::env::var("FERREX_SETTINGS_CAPTURE") {
+            ui.snapshot(&iced::Theme::Dark)
+                .unwrap()
+                .matches_image(
+                    std::path::Path::new(&directory)
+                        .join("tenfoot-subtitle-preferences"),
+                )
+                .unwrap();
+        }
+        ui.click("Subtitles · Off (selected)").unwrap();
+        assert!(ui.into_messages().any(|message| matches!(
+            message,
+            DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Shell(
+                UiShellMessage::TenFoot(Message::SettingsAction { .. })
+            ))
+        )));
+        let authority = ContentTaskAuthority::capture(&state);
+        let target =
+            SemanticFocusKey::new("settings", "subtitles-auto", "activate");
+        let expected_scene = scene(&state);
+        let result =
+            activate(&mut state, &expected_scene, &target, authority.as_ref());
+        let mut stream = iced_runtime::task::into_stream(result.task).unwrap();
+        assert!(matches!(stream.next().await, Some(iced_runtime::Action::Output(DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Settings(crate::domains::ui::settings_ui::SettingsUiMessage::SubtitlePreference(subtitles::Message::Select(SubtitleMode::Auto))))))));
     }
 }

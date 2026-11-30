@@ -32,6 +32,7 @@ pub fn update_settings_ui(
     message: SettingsUiMessage,
 ) -> DomainUpdateResult {
     match message {
+        SettingsUiMessage::SubtitlePreference(message) => crate::domains::settings::subtitles::update(state, message),
         SettingsUiMessage::Escape(window) => super::keyboard::update(state, window),
         SettingsUiMessage::PerformanceScrolled(y) => {
             state.domains.settings.workspace.performance_scroll_y = y;
