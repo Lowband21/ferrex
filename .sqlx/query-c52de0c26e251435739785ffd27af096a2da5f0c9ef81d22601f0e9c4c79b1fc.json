@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET preferences = jsonb_set(preferences, '{subtitle_preferences}', COALESCE(preferences->'subtitle_preferences', '{}'::jsonb) || $2::jsonb, true), updated_at = NOW() WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c52de0c26e251435739785ffd27af096a2da5f0c9ef81d22601f0e9c4c79b1fc"
+}

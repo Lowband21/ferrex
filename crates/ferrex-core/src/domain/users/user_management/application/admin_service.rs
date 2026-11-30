@@ -169,6 +169,26 @@ impl UserAdministrationService {
         Ok(())
     }
 
+    /// Change subtitle intent under the same account lock as other writers.
+    /// Patch only this JSON object, preserving unrelated and future fields.
+    pub async fn set_subtitle_mode(
+        &self,
+        user_id: Uuid,
+        mode: crate::api::types::playback_defaults::SubtitleMode,
+    ) -> Result<(), UserAdminError> {
+        let (_, tx) = self.begin_operation(Some(user_id)).await?;
+        {
+            let mut guard = tx.lock().await;
+            let connection =
+                &mut **guard.as_mut().expect("active account transaction");
+            let patch = serde_json::json!({"mode": mode, "enabled_by_default": mode == crate::api::types::playback_defaults::SubtitleMode::On});
+            sqlx::query!("UPDATE users SET preferences = jsonb_set(preferences, '{subtitle_preferences}', COALESCE(preferences->'subtitle_preferences', '{}'::jsonb) || $2::jsonb, true), updated_at = NOW() WHERE id = $1", user_id, patch)
+                .execute(&mut *connection).await.map_err(MediaError::from)?;
+        }
+        Self::commit(tx).await?;
+        Ok(())
+    }
+
     async fn audit(
         tx: &AuthTransaction,
         actor: Option<Uuid>,

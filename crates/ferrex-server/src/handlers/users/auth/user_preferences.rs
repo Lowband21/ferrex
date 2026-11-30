@@ -1,6 +1,7 @@
 use crate::handlers::users::UserService;
 use crate::infra::{app_state::AppState, errors::AppResult};
 use axum::{Extension, Json, extract::State};
+use ferrex_core::api::types::playback_defaults::SubtitleMode;
 use ferrex_core::{api::types::ApiResponse, domain::users::user::User};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -9,14 +10,14 @@ use uuid::Uuid;
 #[derive(Debug, Deserialize)]
 pub struct UpdatePreferencesRequest {
     pub auto_login_enabled: Option<bool>,
-    // Add other preference fields as needed
+    pub subtitle_mode: Option<SubtitleMode>,
 }
 
 /// Response with updated preferences
 #[derive(Debug, Serialize)]
 pub struct PreferencesResponse {
     pub auto_login_enabled: bool,
-    // Add other preference fields as needed
+    pub subtitle_mode: SubtitleMode,
 }
 
 /// Update user preferences
@@ -26,6 +27,14 @@ pub async fn update_preferences(
     Extension(_device_id): Extension<Option<Uuid>>,
     Json(request): Json<UpdatePreferencesRequest>,
 ) -> AppResult<Json<ApiResponse<PreferencesResponse>>> {
+    let mut subtitle_mode =
+        user.preferences.subtitle_preferences.effective_mode();
+    if let Some(mode) = request.subtitle_mode {
+        UserService::new(&state)
+            .set_subtitle_mode(user.id, mode)
+            .await?;
+        subtitle_mode = mode;
+    }
     let mut auto_login_enabled = user.preferences.auto_login_enabled;
     // Write only the preference, on the row as it is now: the middleware's
     // copy of the user may predate a concurrent deactivation or profile edit.
@@ -38,6 +47,7 @@ pub async fn update_preferences(
 
     Ok(Json(ApiResponse::success(PreferencesResponse {
         auto_login_enabled,
+        subtitle_mode,
     })))
 }
 
@@ -48,5 +58,6 @@ pub async fn get_preferences(
 ) -> AppResult<Json<ApiResponse<PreferencesResponse>>> {
     Ok(Json(ApiResponse::success(PreferencesResponse {
         auto_login_enabled: user.preferences.auto_login_enabled,
+        subtitle_mode: user.preferences.subtitle_preferences.effective_mode(),
     })))
 }

@@ -1119,6 +1119,29 @@ async fn preference_update_keeps_a_concurrent_deactivation(
         .json();
     assert_eq!(read["data"]["auto_login_enabled"], true);
 
+    for mode in ["off", "on", "auto"] {
+        let written: Value = server
+            .put(routes::v1::users::CURRENT_PREFERENCES)
+            .add_header("Authorization", bearer(&access))
+            .json(&json!({"subtitle_mode": mode}))
+            .await
+            .json();
+        assert_eq!(written["data"]["subtitle_mode"], mode);
+        let read: Value = server
+            .get(routes::v1::users::CURRENT_PREFERENCES)
+            .add_header("Authorization", bearer(&access))
+            .await
+            .json();
+        assert_eq!(read["data"]["subtitle_mode"], mode);
+        assert_eq!(read["data"]["auto_login_enabled"], true);
+    }
+    server
+        .put(routes::v1::users::CURRENT_PREFERENCES)
+        .add_header("Authorization", bearer(&access))
+        .json(&json!({"subtitle_mode": "invalid"}))
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+
     // The middleware loaded this copy before an admin renamed and
     // deactivated the account; the preference write must not restore it.
     let id = Uuid::parse_str(&user_id)?;
@@ -1140,6 +1163,9 @@ async fn preference_update_keeps_a_concurrent_deactivation(
         Extension(None),
         Json(UpdatePreferencesRequest {
             auto_login_enabled: Some(false),
+            subtitle_mode: Some(
+                ferrex_core::api::types::playback_defaults::SubtitleMode::Off,
+            ),
         }),
     )
     .await?;
@@ -1152,6 +1178,10 @@ async fn preference_update_keeps_a_concurrent_deactivation(
         .unwrap();
     assert!(!stored.is_active);
     assert_eq!(stored.display_name, "Renamed");
+    assert_eq!(
+        stored.preferences.subtitle_preferences.effective_mode(),
+        ferrex_core::api::types::playback_defaults::SubtitleMode::Off
+    );
     assert!(!stored.preferences.auto_login_enabled);
     Ok(())
 }

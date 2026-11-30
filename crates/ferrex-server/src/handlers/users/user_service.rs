@@ -186,6 +186,17 @@ impl<'a> UserService<'a> {
             .map_err(map_admin_error)
     }
 
+    pub async fn set_subtitle_mode(
+        &self,
+        user_id: Uuid,
+        mode: ferrex_core::api::types::playback_defaults::SubtitleMode,
+    ) -> AppResult<()> {
+        self.admin()
+            .set_subtitle_mode(user_id, mode)
+            .await
+            .map_err(map_admin_error)
+    }
+
     pub async fn delete_user(
         &self,
         user_id: Uuid,

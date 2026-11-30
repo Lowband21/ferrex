@@ -472,6 +472,8 @@ fn media_stream_body<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
 pub struct PlaybackTicketResponse {
     pub access_token: String,
     pub expires_in: i64,
+    pub playback_defaults:
+        ferrex_core::api::types::playback_defaults::PlaybackDefaults,
 }
 
 /// Issue a short-lived playback token suitable for query-string embedding.
@@ -514,9 +516,19 @@ pub async fn playback_ticket_handler(
         })?;
 
     let expires_in = (token.expires_at() - Utc::now()).num_seconds().max(0);
+    let (language, region) = ferrex_core::infra::media::providers::tmdb_api_provider::configured_locale();
     let body = PlaybackTicketResponse {
         access_token: token.as_str().to_string(),
         expires_in,
+        playback_defaults:
+            ferrex_core::api::types::playback_defaults::PlaybackDefaults {
+                language,
+                region,
+                subtitle_mode: user
+                    .preferences
+                    .subtitle_preferences
+                    .effective_mode(),
+            },
     };
 
     Ok(axum::Json(ApiResponse::success(body)))

@@ -129,6 +129,10 @@ pub enum ThemePreference {
 /// Subtitle display preferences
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubtitlePreferences {
+    /// Missing on legacy profiles. False in the old flag meant default-off,
+    /// not an explicit refusal of foreign-language subtitles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<crate::api::types::playback_defaults::SubtitleMode>,
     /// Whether to show subtitles by default
     pub enabled_by_default: bool,
     /// Preferred subtitle language (ISO 639-1 code)
@@ -140,10 +144,24 @@ pub struct SubtitlePreferences {
 impl Default for SubtitlePreferences {
     fn default() -> Self {
         Self {
+            mode: None,
             enabled_by_default: false,
             preferred_language: None,
             font_scale: 1.0,
         }
+    }
+}
+
+impl SubtitlePreferences {
+    pub fn effective_mode(
+        &self,
+    ) -> crate::api::types::playback_defaults::SubtitleMode {
+        use crate::api::types::playback_defaults::SubtitleMode;
+        self.mode.unwrap_or(if self.enabled_by_default {
+            SubtitleMode::On
+        } else {
+            SubtitleMode::Auto
+        })
     }
 }
 

@@ -16,6 +16,7 @@ pub mod library;
 pub mod media;
 pub mod media_cards;
 pub mod media_repo_sync;
+pub mod playback_defaults;
 pub mod responses;
 pub mod scan;
 pub mod search;

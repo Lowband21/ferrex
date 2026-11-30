@@ -280,6 +280,10 @@ async fn playback_ticket_and_range_stream_ignore_corrupt_technical_metadata(
         .context("ticket response should include a playback token")?
         .to_string();
     assert!(!ticket_token.is_empty());
+    assert_eq!(
+        ticket_body["data"]["playback_defaults"]["subtitle_mode"],
+        "auto"
+    );
     let expires_in = ticket_body["data"]["expires_in"]
         .as_i64()
         .context("ticket response should include an expiry")?;

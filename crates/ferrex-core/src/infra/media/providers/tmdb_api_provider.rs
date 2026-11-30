@@ -130,6 +130,18 @@ pub struct EpisodeCrewCredit {
     pub popularity: Option<f32>,
 }
 
+/// Locale shared by metadata requests and playback defaults. A region never
+/// implies a language; an absent language keeps the provider's own default.
+pub fn configured_locale() -> (Option<String>, Option<String>) {
+    fn value(name: &str) -> Option<String> {
+        std::env::var(name)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    }
+    (value("TMDB_LANG"), value("TMDB_REGION"))
+}
+
 pub struct TmdbApiProvider {
     client: Client<ReqwestClient>,
     http: reqwest::Client,
@@ -160,8 +172,7 @@ impl TmdbApiProvider {
     pub fn new() -> Self {
         let api_key =
             std::env::var("TMDB_API_KEY").unwrap_or_else(|_| String::new());
-        let env_language = std::env::var("TMDB_LANG").ok();
-        let env_region = std::env::var("TMDB_REGION").ok();
+        let (env_language, env_region) = configured_locale();
 
         let client = Client::<ReqwestClient>::new(api_key.clone());
 
