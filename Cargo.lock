@@ -2570,6 +2570,7 @@ dependencies = [
  "iced",
  "iced_runtime",
  "iced_wgpu",
+ "libloading",
  "log",
  "lucide-icons",
  "objc2 0.6.4",
@@ -2585,6 +2586,7 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
+ "windows 0.58.0",
  "windows-sys 0.61.2",
  "zeroize",
 ]

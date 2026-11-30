@@ -169,3 +169,6 @@ pub mod ui_support {
         Font::with_name("lucide")
     }
 }
+
+/// Configured desktop PCM output discovery for automatic track selection.
+pub mod audio_output;
