@@ -73,7 +73,8 @@ internal fun TvHeaderCell(
             focusRequester = focusRequester,
             onFocused = onFocused,
             onFocusStateChanged = { focused = it },
-            selected = selected,
+            // Header cells own selected fill, semantics and the contextual underline.
+            selected = false,
             presentation = TvControlPresentation.Compact.copy(minHeight = 0.dp, contentPadding = PaddingValues(horizontal = if (iconOnly) 0.dp else 14.dp)),
             containerShape = RectangleShape,
             containerColor = if (focused || selected) ModernBrowseTheme.Teal.copy(alpha = .12f) else Color.Transparent,
