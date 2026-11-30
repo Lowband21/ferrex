@@ -1067,6 +1067,7 @@ impl HubCore {
             key,
             b"restore-channel",
             CommandBody::LoadChannel {
+                track_intent: source.session.track_intent.clone(),
                 session: source.session.id,
                 owner_rev,
                 channel: source.session.channel.clone().unwrap(),
@@ -1452,6 +1453,7 @@ impl HubCore {
             key,
             b"load-channel",
             CommandBody::LoadChannel {
+                track_intent: source.session.track_intent.clone(),
                 session: source.session.id,
                 owner_rev,
                 channel: source.session.channel.clone().unwrap(),
@@ -1809,6 +1811,7 @@ impl HubCore {
                         owner_rev,
                         channel,
                         start,
+                        ..
                     } = &command.body
                     {
                         self.devices
@@ -1845,6 +1848,7 @@ impl HubCore {
                         owner_rev,
                         channel,
                         start,
+                        ..
                     } = &command.body
                     {
                         self.devices
@@ -2086,6 +2090,7 @@ impl HubCore {
                     return;
                 };
                 CommandBody::Load {
+                    track_intent: None,
                     session,
                     owner_rev,
                     item,
@@ -2177,6 +2182,7 @@ impl HubCore {
             key,
             b"prepare",
             CommandBody::Load {
+                track_intent: source.track_intent.clone(),
                 session: source.id,
                 owner_rev: source.owner_rev,
                 item: source.item.clone(),

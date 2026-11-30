@@ -176,8 +176,44 @@ pub struct PlaybackTimeline {
     pub position_us: u64,
     pub rate_ppm: i32,
 }
+/// Portable human intent; native track identities and output formats stay local.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackIntent {
+    pub subtitle_mode: SubtitleMode,
+    #[serde(default, deserialize_with = "track_language")]
+    pub audio_language: Option<String>,
+    #[serde(default, deserialize_with = "track_language")]
+    pub subtitle_language: Option<String>,
+}
+fn track_language<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    let value = Option::<String>::deserialize(d)?;
+    if value.as_ref().is_some_and(|v| {
+        v.is_empty()
+            || v.len() > 64
+            || !v
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    }) {
+        return Err(de::Error::custom("invalid track language"));
+    }
+    Ok(value)
+}
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_intent: Option<TrackIntent>,
     pub id: SessionId,
     pub owner_rev: OwnerRev,
     pub item: Item,
@@ -345,6 +381,8 @@ impl std::convert::From<IntentOutcome> for Status {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CommandBody {
     Load {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track_intent: Option<TrackIntent>,
         session: SessionId,
         owner_rev: OwnerRev,
         item: Item,
@@ -397,6 +435,8 @@ pub enum CommandBody {
         channel: ChannelSession,
     },
     LoadChannel {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track_intent: Option<TrackIntent>,
         session: SessionId,
         owner_rev: OwnerRev,
         channel: ChannelSession,

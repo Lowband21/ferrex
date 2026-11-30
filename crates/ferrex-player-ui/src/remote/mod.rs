@@ -1005,6 +1005,7 @@ fn load_template(command: &Command, boot: Uuid) -> Option<Session> {
         From::At { us } => *us,
     };
     Some(Session {
+        track_intent: None,
         id: *session,
         owner_rev: *owner_rev,
         item: item.clone(),
@@ -1540,6 +1541,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
                 return Task::none();
             };
             let body = CommandBody::Load {
+                track_intent: None,
                 session: current.id,
                 owner_rev: current.owner_rev,
                 item,
@@ -1966,6 +1968,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 && let Some(id) = state.domains.player.state.current_media_id
             {
                 state.remote.template = Some(Session {
+                    track_intent: None,
                     id: *session,
                     owner_rev: *owner_rev,
                     item: Item {
@@ -2051,6 +2054,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 })
                 .cloned();
             state.remote.template = Some(Session {
+                track_intent: None,
                 id: continuing
                     .as_ref()
                     .map(|s| s.id)
@@ -2755,6 +2759,7 @@ mod tests {
             ));
         let s = session();
         let load = command(CommandBody::Load {
+            track_intent: None,
             session: s.id,
             owner_rev: s.owner_rev,
             item: s.item,
@@ -2866,6 +2871,7 @@ mod tests {
         drop(execute(
             &mut app,
             command(CommandBody::Load {
+                track_intent: None,
                 session: s.id,
                 owner_rev: serde_json::from_str("12").unwrap(),
                 item: s.item,
@@ -2928,6 +2934,7 @@ mod tests {
         ));
         assert!(app.remote.pending.is_none());
         let load = command(CommandBody::Load {
+            track_intent: None,
             session: s.id,
             owner_rev: s.owner_rev,
             item: s.item,
@@ -2956,6 +2963,7 @@ mod tests {
         assert!(app.remote.pending.is_none());
         assert!(app.remote.template.is_none());
         let transformed_next = command(CommandBody::Load {
+            track_intent: None,
             session: s.id,
             owner_rev: s.owner_rev,
             item: Item {
@@ -3019,6 +3027,7 @@ mod tests {
         drop(execute(&mut app, adopt));
         assert!(app.remote.pending.is_some());
         let next = command(CommandBody::Load {
+            track_intent: None,
             session: SessionId(Uuid::new_v4()),
             owner_rev: OwnerRev::LOCAL,
             item: Item {

@@ -52,6 +52,7 @@ fn native(app: &mut State, generation: u64) {
 }
 fn incoming(s: &Session) -> Command {
     tests::command(CommandBody::Load {
+        track_intent: None,
         session: SessionId(Uuid::new_v4()),
         owner_rev: OwnerRev::LOCAL,
         item: s.item.clone(),
@@ -307,6 +308,7 @@ async fn channel_cancel_overtakes_resume_and_late_native_preparation_then_resend
             title: Text::new("Evening films").unwrap(),
         };
         let load = tests::command(CommandBody::LoadChannel {
+            track_intent: None,
             session,
             owner_rev: OwnerRev::LOCAL,
             channel: channel.clone(),
@@ -453,6 +455,7 @@ async fn canonical_channel_cancel_retires_only_its_queued_admission_and_preserve
             id: command_id(app.remote.boot, key, b"load-channel"),
             intent: Some(key),
             body: CommandBody::LoadChannel {
+                track_intent: None,
                 session,
                 owner_rev: OwnerRev::LOCAL,
                 channel: channel.clone(),
@@ -578,6 +581,7 @@ async fn conditional_source_restore_rejects_cancel_and_local_input_even_when_idl
             id: command_id(app.remote.boot, key, b"restore-channel"),
             intent: Some(key),
             body: CommandBody::LoadChannel {
+                track_intent: None,
                 session: source.id,
                 owner_rev: OwnerRev::LOCAL,
                 channel,

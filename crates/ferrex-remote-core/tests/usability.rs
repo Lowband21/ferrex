@@ -537,3 +537,36 @@ fn failed_channel_native_load_exits_destination_before_source_resume_and_reports
         assert!(s.players[&link(3)].state.session.is_none());
     }
 }
+
+#[test]
+fn moving_playback_preserves_auto_and_explicit_subtitle_intent() {
+    for subtitle_mode in
+        [SubtitleMode::Auto, SubtitleMode::On, SubtitleMode::Off]
+    {
+        let mut s = setup();
+        let intent = TrackIntent {
+            subtitle_mode,
+            audio_language: Some("ja".into()),
+            subtitle_language: None,
+        };
+        s.players
+            .get_mut(&link(2))
+            .unwrap()
+            .state
+            .session
+            .as_mut()
+            .unwrap()
+            .track_intent = Some(intent.clone());
+        s.report(link(2));
+        prepare(&mut s);
+        assert_eq!(
+            s.players[&link(3)]
+                .state
+                .session
+                .as_ref()
+                .unwrap()
+                .track_intent,
+            Some(intent)
+        );
+    }
+}

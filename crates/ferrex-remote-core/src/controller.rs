@@ -104,6 +104,7 @@ pub fn remember_execution(
             owner_rev,
             channel,
             start,
+            ..
         } if !state.session.as_ref().is_some_and(|s| {
             command.id
                 == command_id(s.timeline.clock_id, intent, b"load-channel")

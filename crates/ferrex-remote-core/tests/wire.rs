@@ -55,3 +55,21 @@ fn collections_and_text_reject_oversized_decodes() {
         "At most two outputs in the handoff slice"
     );
 }
+
+#[test]
+fn track_intent_is_additive_but_language_values_are_bounded() {
+    let intent = TrackIntent {
+        subtitle_mode: SubtitleMode::Auto,
+        audio_language: None,
+        subtitle_language: Some("pt-BR".into()),
+    };
+    assert_eq!(
+        from_value::<TrackIntent>(to_value(&intent).unwrap()).unwrap(),
+        intent
+    );
+    for bad in ["x".repeat(65), "en\n--aid=4".into(), String::new()] {
+        let mut value = to_value(&intent).unwrap();
+        value["audio_language"] = bad.into();
+        assert!(from_value::<TrackIntent>(value).is_err());
+    }
+}

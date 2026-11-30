@@ -34,6 +34,7 @@ pub fn idle() -> DeviceState {
 }
 pub fn session(n: u128, rendering: Rendering) -> Session {
     Session {
+        track_intent: None,
         id: SessionId(uuid(n)),
         owner_rev: OwnerRev::LOCAL,
         item: item(500),
@@ -620,6 +621,7 @@ impl Sim {
             } else {
                 match &c.body {
                     CommandBody::Load {
+                        track_intent,
                         session,
                         owner_rev,
                         item,
@@ -645,6 +647,7 @@ impl Sim {
                             };
                         }
                         p.state.session = Some(Session {
+                            track_intent: track_intent.clone(),
                             id: *session,
                             owner_rev: *owner_rev,
                             item: item.clone(),
@@ -707,6 +710,7 @@ impl Sim {
                         }
                     }
                     CommandBody::LoadChannel {
+                        track_intent,
                         session,
                         owner_rev,
                         channel,
@@ -721,6 +725,7 @@ impl Sim {
                                 Rendering::Playing
                             },
                         );
+                        current.track_intent = track_intent.clone();
                         current.id = *session;
                         current.owner_rev = *owner_rev;
                         current.channel = Some(channel.clone());
