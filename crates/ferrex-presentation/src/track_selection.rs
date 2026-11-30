@@ -292,16 +292,19 @@ fn select_subtitle<'a>(
             language_score(t.language.as_deref(), manual_language.as_deref())
                 > 0
         })
-        .max_by_key(|t| {
-            (
-                language_score(
-                    t.language.as_deref(),
-                    manual_language.as_deref(),
-                ),
-                !t.is_forced,
-                !t.hearing_impaired,
-                t.is_default,
-            )
+        .max_by(|a, b| {
+            let rank = |t: &SelectionSubtitleTrack| {
+                (
+                    language_score(
+                        t.language.as_deref(),
+                        manual_language.as_deref(),
+                    ),
+                    !t.is_forced,
+                    !t.hearing_impaired,
+                    t.is_default,
+                )
+            };
+            rank(a).cmp(&rank(b)).then_with(|| b.id.cmp(&a.id))
         })
     {
         return (Some(track), TrackSelectionReason::Manual);

@@ -326,6 +326,14 @@ fn portable_manual_subtitles_preserve_explicit_on_and_off() {
         select_tracks(input.clone()).subtitle_id.as_deref(),
         Some("english-sub")
     );
+    // A receiver may publish the same tracks in a different order after discovery.
+    input
+        .subtitles
+        .push(subtitle("other-english-sub", Some("en")));
+    let before = select_tracks(input.clone());
+    input.subtitles.reverse();
+    assert_eq!(select_tracks(input.clone()), before);
+    assert_eq!(before.subtitle_id.as_deref(), Some("english-sub"));
     input.manual_subtitles_off = true;
     assert_eq!(select_tracks(input).subtitle_id, None);
 }
