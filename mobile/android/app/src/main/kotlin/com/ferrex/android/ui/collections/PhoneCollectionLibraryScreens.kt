@@ -118,7 +118,10 @@ internal fun PhoneCollectionQueryLibrary(
         layout = PhoneLibraryViewMode.valueOf(layout.name), onLayout = { onLayout(CollectionViewMode.valueOf(it.name)) },
         presentationFor = presentationFor, onPlay = onPlay,
         seriesMetadataLoading = feature.query.summaries.loading, seriesMetadataError = feature.query.summaries.error,
-        contextContent = { PhoneCollectionLibraryContext(feature) })
+        contextContent = {
+            feature.view?.title?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = PhoneMediaColors.Primary) }
+            PhoneCollectionLibraryContext(feature)
+        })
 }
 
 /** Deliberate manual/live edits keep every opaque occurrence and the complete original order. */
@@ -175,6 +178,9 @@ internal fun PhoneCollectionMemberEditLibrary(
             }
             LazyVerticalGrid(GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                item("collection-edit-title", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(plan.title, style = MaterialTheme.typography.titleMedium, color = PhoneMediaColors.Primary)
+                }
                 items(plan.orderKeys, key = { it }) { key ->
                     val item = original[key] ?: plan.additions.firstOrNull { it.clientKey == key }?.let {
                         CollectionEditableItem(key, plan.orderKeys.indexOf(key), it.mediaId, null, "available")

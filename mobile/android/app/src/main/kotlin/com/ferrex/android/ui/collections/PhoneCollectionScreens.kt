@@ -229,6 +229,9 @@ fun PhoneCollectionsScreen(
                         }
                     }
                 } else {
+                    item("collection-title", span = { GridItemSpan(maxLineSpan) }) {
+                        Text(inspection.title, style = MaterialTheme.typography.titleMedium, color = PhoneMediaColors.Primary)
+                    }
                     if (inspection.loading || metadataLoading) item("collection-loading", span = { GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth(), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal) }
                     (inspection.error ?: metadataError)?.let { error -> item("collection-error", span = { GridItemSpan(maxLineSpan) }) { Text(error, color = MaterialTheme.colorScheme.error) } }
                     if (!inspection.loading && members.isEmpty() && inspection.error == null) item("collection-empty", span = { GridItemSpan(maxLineSpan) }) { Text("No members", modifier = Modifier.padding(vertical = 16.dp)) }
