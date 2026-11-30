@@ -646,6 +646,42 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
     }
 }
 
+pub(super) fn tenfoot_header_inset(state: &State) -> f32 {
+    (24.0 * state.domains.ui.state.size_provider.scale)
+        .min(state.window_size.width * 0.04)
+}
+
+pub(super) fn tenfoot_navigation_width(state: &State) -> f32 {
+    use crate::domains::ui::shell_ui::tenfoot::HEADER_TARGETS;
+    use iced::advanced::text::{Paragraph as _, Shaping, Text, Wrapping};
+    let sizes = &state.domains.ui.state.size_provider;
+    let scale = sizes.scale;
+    let font_size = sizes.scale_font(24.0);
+    let labels = HEADER_TARGETS
+        .iter()
+        .map(|target| {
+            iced::advanced::graphics::text::Paragraph::with_text(Text {
+                content: target.label(),
+                bounds: iced::Size::new(f32::INFINITY, f32::INFINITY),
+                size: font_size.into(),
+                line_height: Default::default(),
+                font: iced::Font::DEFAULT,
+                align_x: Default::default(),
+                align_y: iced::alignment::Vertical::Center,
+                shaping: Shaping::default(),
+                wrapping: Wrapping::None,
+            })
+            .min_bounds()
+            .width
+            .ceil()
+                + 28.0 * scale
+        })
+        .sum::<f32>();
+    labels
+        + 8.0 * scale * (HEADER_TARGETS.len() + 2) as f32
+        + 2.0 * tenfoot_header_inset(state)
+}
+
 fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
     use crate::domains::ui::shell_ui::tenfoot::{
         HEADER_TARGETS, HeaderTarget, Message, header_row_split,
@@ -792,13 +828,25 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
             navigation.into()
         }
     };
+    let toolbar_width = super::tenfoot::browse::inline_toolbar_width(state);
+    let navigation = if let Some(width) = toolbar_width {
+        row![
+            navigation,
+            super::tenfoot::browse::inline_toolbar(state, width)
+        ]
+        .spacing(8.0 * scale)
+        .align_y(iced::Alignment::Center)
+        .into()
+    } else {
+        navigation
+    };
     container(navigation)
         .width(Length::Fill)
         .height(crate::domains::ui::views::tenfoot::header_height(state))
         .align_y(iced::alignment::Vertical::Center)
         .padding([
-            6.0 * scale,
-            (24.0 * scale).min(state.window_size.width * 0.04),
+            if toolbar_width.is_some() { 4.0 } else { 6.0 } * scale,
+            tenfoot_header_inset(state),
         ])
         .into()
 }

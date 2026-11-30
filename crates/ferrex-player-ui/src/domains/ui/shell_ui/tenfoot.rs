@@ -1445,6 +1445,12 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     SpatialAction::Move(SpatialDirection::Right) if target==HeaderTarget::Account && super::super::bulk_watch::recovery_footer_visible(state) => {
                         state.domains.ui.state.tenfoot_shell.header_focus=Some(HeaderTarget::WatchRecovery);
                     }
+                    SpatialAction::Move(SpatialDirection::Right)
+                        if target == HeaderTarget::Account
+                            && tenfoot::browse::inline_toolbar_width(state).is_some() =>
+                    {
+                        return tenfoot::browse::focus_inline_toolbar(state);
+                    }
                     SpatialAction::Move(SpatialDirection::Down)
                         if tenfoot::header_wraps(state)
                             && header_index < row_split =>
