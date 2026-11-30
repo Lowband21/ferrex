@@ -113,6 +113,7 @@ import okhttp3.OkHttpClient
 @Composable
 internal fun TvHomeScreen(
     state: SignedInSession,
+    adminTransport: com.ferrex.android.core.admin.AdminTransport? = null,
     layoutPreferences: com.ferrex.android.core.browse.LayoutPreferenceRepository? = null,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
@@ -1300,7 +1301,8 @@ internal fun TvHomeScreen(
             onRetryConnection, { accountCacheAction(TvAccountCacheAction.Refresh) },
             { accountCacheAction(TvAccountCacheAction.ClearSelected) }, { accountCacheAction(TvAccountCacheAction.ClearAll) },
             onSignOut,onChangeServer,onResetConnection,onOpenDiagnostics,{ handleBack(BackSource.EXPLICIT) }, requiresPinSetup = state.requiresPinSetup,
-            selectedLibraryName = accountLibrary?.name, cacheStatus = accountCacheFeedback.visibleStatus(currentAccountCacheContext()))
+            selectedLibraryName = accountLibrary?.name, cacheStatus = accountCacheFeedback.visibleStatus(currentAccountCacheContext()),
+            adminTransport = adminTransport, preferenceIdentity = com.ferrex.android.core.admin.AdminIdentity(state.serverUrl, state.user.id, state.sessionKey))
         TvHomeChild.Collections -> collectionSaveController?.let { controller -> TvCollectionsScreen(collectionState,controller,imageResolutions,imageLoader,scope,currentCollectionFocus,currentCollectionGrid,
             onInspect=::inspectCollection,onMemberOccurrence={ resolveCollectionMember(it,false) },onBack={ handleBack(BackSource.EXPLICIT) },
             cardForMember=cachedBrowse::cardForMember, contentPadding=rootPadding,wide=collectionMode==CollectionViewMode.Wide,onWideChanged={changeCollectionLayout(if(it) CollectionViewMode.Wide else CollectionViewMode.Posters)},

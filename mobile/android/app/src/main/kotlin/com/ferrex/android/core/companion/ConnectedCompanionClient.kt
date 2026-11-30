@@ -914,7 +914,8 @@ class ConnectedCompanionClient(
     }
     @kotlinx.serialization.Serializable
     private data class SilentTicket(@kotlinx.serialization.SerialName("access_token") val accessToken: String,
-        @kotlinx.serialization.SerialName("expires_in") val expiresIn: Long = 0)
+        @kotlinx.serialization.SerialName("expires_in") val expiresIn: Long = 0,
+        @kotlinx.serialization.SerialName("playback_defaults") val playbackDefaults: com.ferrex.android.core.playback.PlaybackDefaults? = null)
     internal suspend fun silentTransferStream(delivery: TransferDelivery, descriptor: TransferPreflightDescriptor): CompanionHttpResult<TransferSilentStream> {
         if (!reliableAvailable() || runCatching { descriptor.validateFor(delivery) }.isFailure)
             return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.ReadOnly)
@@ -922,7 +923,7 @@ class ConnectedCompanionClient(
         if (ticket is CompanionHttpResult.Failure) return ticket
         if (!binding.current()) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
         return CompanionHttpResult.Success(TransferSilentStream(binding.request(descriptor.streamPath).build().url.toString(),
-            (ticket as CompanionHttpResult.Success).value.accessToken, binding::current))
+            (ticket as CompanionHttpResult.Success).value.accessToken, binding::current, ticket.value.playbackDefaults))
     }
     suspend fun restoreTransferSource(receiver: ReceiverKey, delivery: TransferDelivery, capturedBody: String): CompanionHttpResult<TransferReturnAuthorizationResult> {
         val packet = runCatching { connectedJson.decodeFromString<RestoreTransferSource>(capturedBody) }.getOrNull()

@@ -77,7 +77,7 @@ class PlaybackFoundationTest {
             server.enqueue(
                 MockResponse()
                     .setResponseCode(200)
-                    .setBody("""{"status":"success","data":{"access_token":"playback-ticket-secret","expires_in":21600}}"""),
+                    .setBody("""{"status":"success","data":{"access_token":"playback-ticket-secret","expires_in":21600,"playback_defaults":{"language":"en-US","region":"US","subtitle_mode":"auto"}}}"""),
             )
             server.start()
 
@@ -92,6 +92,7 @@ class PlaybackFoundationTest {
             val ticket = (result as ApiResult.Success).data
             assertEquals("playback-ticket-secret", ticket.token)
             assertEquals(21600L, ticket.expiresInSeconds)
+            assertEquals(PlaybackDefaults("en-US", "US", "auto"), ticket.playbackDefaults)
 
             val request = server.takeRequest()
             assertEquals("/api/v1/stream/media-file-id/ticket", request.path)

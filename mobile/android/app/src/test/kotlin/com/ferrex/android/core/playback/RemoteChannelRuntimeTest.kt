@@ -33,6 +33,22 @@ class RemoteChannelRuntimeTest {
     private val dispatcher = StandardTestDispatcher()
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
     @After fun cleanup() { Dispatchers.resetMain() }
+    @Test fun receivedChannelTrackIntentReachesAcknowledgedNativePreparation() = runTest(dispatcher) {
+        val f = ChannelRuntimeControllerBindingTest.Fixture(this)
+        try {
+            f.binding.controller.bind(channelBinding()); runCurrent()
+            f.transport.answer = { mutation -> f.transport.acknowledge(mutation, directive = true) }
+            val boot = id()
+            val adapter = RemoteAdapter(f.host, backgroundScope, RemoteClock(), { boot }, { testScheduler.currentTime * 1000 },
+                { PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetUnavailable) }, {}, { _, _ -> },
+                DeviceState("fixture", true, false, 1_000_000u, null), channels = f.binding)
+            val intent = com.ferrex.android.core.remote.TrackIntent(com.ferrex.android.core.remote.TrackSubtitleMode.Off, "ja", null)
+            adapter.command(CommandPayload(id(), null, CommandBody.LoadChannel(LoadChannel(id(), OwnerRev(1u),
+                ChannelSession(Id(CH_CHANNEL), RemoteChannelKind.Personal, "Films"), Start.Playing, intent))))
+            runCurrent()
+            assertEquals(PlaybackTrackPreferences("ja", null, true, "off"), f.preparedStates.single().trackPreferences)
+        } finally { f.close() }
+    }
     @Test fun remoteAdapterTimeoutCancelsRealPendingResumeAndLateResponseCannotReplaceNewLocalPlay() = runTest(dispatcher) {
         val f = ChannelRuntimeControllerBindingTest.Fixture(this)
         try {

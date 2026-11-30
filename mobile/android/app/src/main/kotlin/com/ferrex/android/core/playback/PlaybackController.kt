@@ -223,6 +223,7 @@ class PlaybackController(
                     streamUrl = streamUrl,
                     startPositionMs = positionMs,
                     ticketExpiresInSeconds = result.data.expiresInSeconds,
+                    playbackDefaults = result.data.playbackDefaults,
                 )
                 PlaybackDiagnosticLog.info(
                     PLAYBACK_CONTROLLER_TAG,

@@ -171,6 +171,7 @@ internal class PlaybackSessionHost(
     private var cleared = false
     internal val ordinaryRenderingObserved get() = live?.player?.renderingObserved == true
     val player: Player? get() = live?.player?.media3 ?: allocated?.media3
+    val trackIntent: PlaybackTrackPreferences? get() = live?.player?.trackIntent
     internal fun refreshQueueCommands() { (live?.screenPlayer as? FencedPlaybackPlayer)?.refreshQueueCommands() }
     val screenPlayer: Player? get() = live?.screenPlayer
     val context: PlaybackContext? get() = live?.context
@@ -267,9 +268,9 @@ internal class PlaybackSessionHost(
     }
 
     /** A received load consumes one bound target, preserving the remote protocol's ownership/role. */
-    fun launchReceived(target: BoundPlaybackTarget, positionSeconds: Double, startPaused: Boolean): PlaybackAdmission<Unit> =
+    fun launchReceived(target: BoundPlaybackTarget, positionSeconds: Double, startPaused: Boolean, tracks: PlaybackTrackPreferences = PlaybackTrackPreferences()): PlaybackAdmission<Unit> =
         launchBound(target.route.copy(startPositionSeconds = positionSeconds, startOver = false), null,
-            target.session, null, changes, startState = PlaybackStartState(!startPaused, PlaybackTrackPreferences()))
+            target.session, null, changes, startState = PlaybackStartState(!startPaused, tracks))
 
     fun launchExecution(execution: PlaybackExecution, caller: PlaybackReturnSurface? = null, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local): Boolean {
         if (origin == PlaybackInputOrigin.Local) onOrdinarySourceSelection()

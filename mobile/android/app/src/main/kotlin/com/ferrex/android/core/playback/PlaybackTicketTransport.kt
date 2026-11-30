@@ -22,6 +22,7 @@ const val PLAYBACK_TICKET_QUERY_PARAMETER = "access_token"
 data class PlaybackTicket(
     val token: String,
     val expiresInSeconds: Long,
+    val playbackDefaults: PlaybackDefaults? = null,
 )
 
 interface PlaybackTicketTransport {
@@ -77,7 +78,7 @@ class OkHttpPlaybackTicketTransport(
                     PLAYBACK_TAG,
                     "Fetched playback ticket for media=$mediaId expiresIn=${data.expiresInSeconds}s",
                 )
-                ApiResult.Success(PlaybackTicket(token = token, expiresInSeconds = data.expiresInSeconds))
+                ApiResult.Success(PlaybackTicket(token = token, expiresInSeconds = data.expiresInSeconds, playbackDefaults = data.playbackDefaults))
             }
         } catch (e: IOException) {
             ApiResult.NetworkError(e.localizedMessage ?: "Network unavailable")
@@ -119,4 +120,5 @@ class PlaybackStreamUrlFactory(
 private data class PlaybackTicketApi(
     @SerialName("access_token") val accessToken: String,
     @SerialName("expires_in") val expiresInSeconds: Long = 0,
+    @SerialName("playback_defaults") val playbackDefaults: PlaybackDefaults? = null,
 )

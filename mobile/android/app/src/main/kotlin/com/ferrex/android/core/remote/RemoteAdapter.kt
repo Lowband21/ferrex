@@ -255,7 +255,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                 if(body.value.start==Start.Prepare) {reject(command,"Channel handoff cannot prepare an ordinary follower.");return}
                 cancelLoads();pending=Pending(command,nowUs())
                 load=scope.launch {
-                    val outcome=port.resumeChannel(body.value.channel.channel_id.value,body.value.channel.kind==ChannelKind.Personal,body.value.start==Start.Paused,command.id.value)
+                    val outcome=port.resumeChannel(body.value.channel.channel_id.value,body.value.channel.kind==ChannelKind.Personal,body.value.start==Start.Paused,command.id.value,body.value.track_intent?.preferences())
                     ensureActive();if(pending?.command!=command)return@launch
                     if(outcome is ApiResult.Success) pending?.channelSettled=true else failPending(channelFailure(outcome))
                 }
@@ -264,7 +264,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                 val value=body.value
                 if(template?.let { it.id==value.session && it.role==Role.Leader && (it.owner_rev.value>value.owner_rev.value || (value.start==Start.Prepare && it.owner_rev.value>=value.owner_rev.value)) }==true) { reject(command,"Playback changed"); return }
                 stop()
-                template=Session(value.session,value.owner_rev,value.item,Rendering.Loading,Timeline(boot(),nowUs().toULong(),0u,0),value.role,value.queue)
+                template=Session(value.session,value.owner_rev,value.item,Rendering.Loading,Timeline(boot(),nowUs().toULong(),0u,0),value.role,value.queue,track_intent=value.track_intent)
                 pending=Pending(command,nowUs())
                 load=scope.launch {
                     val resolved=admit(value.item)
@@ -273,7 +273,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
                     if(resolved is PlaybackAdmission.Refused) { refuseLoad(command,"remote_target",resolved.failure); return@launch }
                     val target=(resolved as PlaybackAdmission.Ready).value
                     val position=when(val from=value.from) { From.Start -> 0.0; is From.At -> from.value.us.toDouble()/1_000_000 }
-                    val launch=host.launchReceived(target,position,startPaused=value.start!=Start.Playing)
+                    val launch=host.launchReceived(target,position,startPaused=value.start!=Start.Playing,tracks=value.track_intent?.preferences() ?: PlaybackTrackPreferences())
                     if(launch is PlaybackAdmission.Refused) { refuseLoad(command,"remote_launch",launch.failure); return@launch }
                     launched=host.launchId
                     state=state.copy(session=template); publish()
@@ -404,7 +404,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         val channel=channels?.currentChannel()?.let {ChannelSession(Id(it.channelId),if(it.personal) ChannelKind.Personal else ChannelKind.Finite,it.title)}
         if(channelLoad!=null && pending?.channelSettled==true && active!=null && channel?.channel_id==channelLoad.channel.channel_id) {
             launched=host.launchId
-            template=Session(channelLoad.session,channelLoad.owner_rev,Item(Id(active.logicalMediaId),Kind.Video),Rendering.Loading,Timeline(boot(),nowUs().toULong(),0u,0),channel=channelLoad.channel)
+            template=Session(channelLoad.session,channelLoad.owner_rev,Item(Id(active.logicalMediaId),Kind.Video),Rendering.Loading,Timeline(boot(),nowUs().toULong(),0u,0),channel=channelLoad.channel,track_intent=channelLoad.track_intent)
         }
         if(active!=null && launched!=host.launchId && channelLoad==null) {
             val continuing=template?.takeIf {it.channel!=null && it.channel.channel_id==channel?.channel_id}
@@ -423,7 +423,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             val outputs=roster?.devices.orEmpty().mapNotNull { d -> d.state.session?.takeIf { it.id==template.id }?.let { Output(d.key,it.role) } }.take(2)
             val timeline=if(rendering==Rendering.Loading && lastPublished.session?.let { it.id==template.id && it.item==template.item && it.rendering==Rendering.Loading }==true)
                 lastPublished.session!!.timeline else Timeline(boot(),server.toULong(),position.toULong(),rate)
-            val actual=template.copy(rendering=rendering,timeline=timeline,outputs=outputs,duration_us=native.durationUs?.toULong() ?: template.duration_us)
+            val actual=template.copy(rendering=rendering,timeline=timeline,outputs=outputs,duration_us=native.durationUs?.toULong() ?: template.duration_us,track_intent=host.trackIntent?.intent() ?: template.track_intent)
             this.template=actual
             shared=(actual.role==Role.Follower || outputs.size>1) && rendering!=Rendering.Loading
             if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","native session=${actual.id.value} role=${actual.role} server_us=$server position_us=$position requested_us=${native.requestedUs} sampled_us=${native.sampledUs} uncertainty_us=${native.uncertaintyUs} rendering=$rendering rate_ppm=$rate position_present=${native.positionUs!=null}")

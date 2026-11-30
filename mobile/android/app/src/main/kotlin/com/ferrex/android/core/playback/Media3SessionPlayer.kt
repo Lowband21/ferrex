@@ -27,6 +27,7 @@ import android.os.Looper
 /** Only operations consumed by the owner; the production instance below owns the actual Media3 player. */
 internal interface SessionPlayer {
     val media3: Player?
+    val trackIntent: PlaybackTrackPreferences? get() = null
     val positionMs: Long
     val durationMs: Long
     val renderingObserved: Boolean get() = false
@@ -52,6 +53,10 @@ internal interface SessionPlayer {
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : SessionPlayer {
     private val renderers = FerrexRenderersFactory(context)
+    private val selector = FerrexTrackSelector(context)
+    private var preparedMediaId: String? = null
+    private var playbackDefaults: PlaybackDefaults? = null
+    private var startTrackPreferences: PlaybackTrackPreferences? = null
     private val telemetry = PlaybackStreamTelemetry(SystemClock::elapsedRealtime)
     private val baseStreaming = streaming
     private var connection: OkHttpClient? = null
@@ -93,10 +98,10 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     private var listener: Player.Listener? = null
     private val readiness = PlaybackBufferReadiness()
     init {
-        val selector = DefaultTrackSelector(context).apply {
+        selector.apply {
             setParameters(
                 buildUponParameters()
-                    .setConstrainAudioChannelCountToDeviceCapabilities(false)
+                    .setConstrainAudioChannelCountToDeviceCapabilities(true)
                     .setAllowInvalidateSelectionsOnRendererCapabilitiesChange(true)
                     .build(),
             )
@@ -112,7 +117,8 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         )
         media3 = ExoPlayer.Builder(context, renderers)
             .apply { if (!tv) { setSeekBackIncrementMs(15_000); setSeekForwardIncrementMs(30_000) } }
-            .setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true)
+            .setAudioAttributes(androidx.media3.common.AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setTrackSelector(selector)
@@ -135,6 +141,8 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     override val positionMs get() = media3.currentPosition.coerceAtLeast(0)
     override val durationMs get() = media3.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0
     override val playing get() = media3.isPlaying
+    override val trackIntent: PlaybackTrackPreferences?
+        get() = playbackDefaults?.let { captureTrackIntent(media3.trackSelectionParameters, startTrackPreferences, it) }
     override fun prepare(playback: PreparedPlayback) {
         renderers.resetForMediaItem()
         audioRecovery.resetForMediaItem()
@@ -153,13 +161,21 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         val source = DefaultMediaSourceFactory(dataSource)
             .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy(telemetry)).createMediaSource(item)
         handler.removeCallbacks(watchdog); handler.post(watchdog)
-        playback.trackPreferences?.let { preferences ->
+        // A new file cannot inherit a native group override from its predecessor. Retrying the
+        // same file keeps explicit choices, including Off, while the policy remaps track groups.
+        if (preparedMediaId != playback.route.targetMediaId) {
+            startTrackPreferences = playback.trackPreferences
             media3.trackSelectionParameters = media3.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO).clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                .setPreferredAudioLanguage(preferences.audioLanguage)
-                .setPreferredTextLanguage(preferences.subtitleLanguage)
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, preferences.subtitlesDisabled).build()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, playback.playbackDefaults == null && playback.trackPreferences?.subtitlesDisabled == true)
+                .setPreferredAudioLanguage(playback.trackPreferences?.audioLanguage ?: playback.playbackDefaults?.language)
+                .setPreferredTextLanguage(playback.trackPreferences?.subtitleLanguage ?: playback.playbackDefaults?.language)
+                .build()
         }
+        else startTrackPreferences = captureTrackIntent(media3.trackSelectionParameters, startTrackPreferences, null)
+        playbackDefaults = playback.playbackDefaults
+        preparedMediaId = playback.route.targetMediaId
+        selector.prepare(playback.playbackDefaults, startTrackPreferences)
         media3.playWhenReady = playback.playWhenReady
         media3.setMediaSource(source)
         media3.prepare()
@@ -326,4 +342,25 @@ internal class PlaybackReadinessLoadControl(
             targetBytes, startBufferMs, rebufferMs, nowMs())
         return ready
     }
+}
+
+/** Only native user overrides become semantic overrides. Inherited account mode stays refreshable. */
+internal fun captureTrackIntent(params: androidx.media3.common.TrackSelectionParameters,
+    transferred: PlaybackTrackPreferences?, defaults: PlaybackDefaults?): PlaybackTrackPreferences {
+    fun manualLanguage(type: Int, previous: String?): String? {
+        val override = params.overrides.values.firstOrNull { it.type == type } ?: return previous
+        return override.trackIndices.firstOrNull()?.let { override.mediaTrackGroup.getFormat(it).language }
+    }
+    val textOverride = params.overrides.values.any { it.type == C.TRACK_TYPE_TEXT && it.trackIndices.isNotEmpty() }
+    val mode = when {
+        C.TRACK_TYPE_TEXT in params.disabledTrackTypes -> "off"
+        textOverride -> "on"
+        else -> transferred?.subtitleMode ?: when {
+            transferred?.subtitlesDisabled == true -> "off"
+            transferred?.subtitleLanguage != null -> "on"
+            else -> defaults?.subtitleMode
+        }
+    }
+    return PlaybackTrackPreferences(manualLanguage(C.TRACK_TYPE_AUDIO, transferred?.audioLanguage),
+        if (mode == "off") null else manualLanguage(C.TRACK_TYPE_TEXT, transferred?.subtitleLanguage), mode == "off", mode)
 }

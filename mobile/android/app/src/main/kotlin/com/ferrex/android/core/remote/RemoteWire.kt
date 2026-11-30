@@ -31,8 +31,19 @@ object RemoteWire {
 @Serializable data class Session(val id: Id, val owner_rev: OwnerRev, val item: Item, val rendering: Rendering,
     val timeline: Timeline, val role: Role = Role.Leader, val queue: List<Item> = emptyList(), val outputs: List<Output> = emptyList(), val members: List<Member> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.NEVER) val duration_us: ULong? = null,
-    @EncodeDefault(EncodeDefault.Mode.NEVER) val channel: ChannelSession? = null) {
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val channel: ChannelSession? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val track_intent: TrackIntent? = null) {
     init { require(queue.size <= 64 && outputs.size <= 2 && members.size <= 1) }
+}
+@Serializable enum class TrackSubtitleMode { @SerialName("auto") Auto, @SerialName("on") On, @SerialName("off") Off }
+@Serializable data class TrackIntent(val subtitle_mode: TrackSubtitleMode,
+    val audio_language: String? = null, val subtitle_language: String? = null)
+internal fun TrackIntent.preferences() = com.ferrex.android.core.playback.PlaybackTrackPreferences(
+    audio_language, subtitle_language, subtitle_mode == TrackSubtitleMode.Off, subtitle_mode.name.lowercase())
+internal fun com.ferrex.android.core.playback.PlaybackTrackPreferences.intent() = TrackIntent(
+    when (subtitleMode) { "on" -> TrackSubtitleMode.On; "off" -> TrackSubtitleMode.Off; else -> TrackSubtitleMode.Auto }, portableTrackLanguage(audioLanguage), portableTrackLanguage(subtitleLanguage))
+private fun portableTrackLanguage(value: String?): String? = value?.trim()?.takeIf {
+    it.isNotEmpty() && it.length <= 64 && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '-' || c == '_' }
 }
 @Serializable data class IntentKey(val controller: DeviceKey, val id: Id)
 @Serializable data class Remembered(val intent: IntentKey, val outcome: IntentOutcome)
@@ -65,11 +76,15 @@ object RemoteWire {
 @Serializable enum class ChannelKind { Finite, Personal }
 @Serializable data class ChannelSession(val channel_id: Id, val kind: ChannelKind, val title: String)
 @Serializable data class ExitChannel(val session: Id, val channel: ChannelSession)
-@Serializable data class LoadChannel(val session: Id, val owner_rev: OwnerRev, val channel: ChannelSession, val start: Start)
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable data class LoadChannel(val session: Id, val owner_rev: OwnerRev, val channel: ChannelSession, val start: Start,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val track_intent: TrackIntent? = null)
 @Serializable data class RosterPayload(val boot_id: Id, val rev: ULong, val devices: List<Device>)
 @Serializable data class CommandPayload(val id: Id, val intent: IntentKey?, val body: CommandBody)
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable data class Load(val session: Id, val owner_rev: OwnerRev, val item: Item, val from: From,
-    val start: Start, val queue: List<Item>, val role: Role = Role.Leader, val leader: DeviceKey? = null, val timeline: Timeline? = null) { init { require(queue.size <= 64) } }
+    val start: Start, val queue: List<Item>, val role: Role = Role.Leader, val leader: DeviceKey? = null, val timeline: Timeline? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val track_intent: TrackIntent? = null) { init { require(queue.size <= 64) } }
 @Serializable data class QueueNext(val session: Id, val item: Item)
 @Serializable data class SetVolume(val ppm: UInt)
 @Serializable data class Release(val session: Id, val below_rev: OwnerRev)

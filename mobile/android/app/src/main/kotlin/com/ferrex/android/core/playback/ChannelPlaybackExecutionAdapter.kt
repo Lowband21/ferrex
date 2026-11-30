@@ -78,8 +78,8 @@ internal class ChannelPlaybackExecutionAdapter(
     private var active: Attempt? = null
 
     fun launch(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local,
-        allowed: () -> Boolean = { true }, onNativeAttempt: (ChannelExecutionContext) -> Unit = {}): Boolean = launch(context, null, null,
-        startState = PlaybackStartState(!startPaused, PlaybackTrackPreferences()), origin = origin,
+        allowed: () -> Boolean = { true }, onNativeAttempt: (ChannelExecutionContext) -> Unit = {}, tracks: PlaybackTrackPreferences? = null): Boolean = launch(context, null, null,
+        startState = PlaybackStartState(!startPaused, tracks ?: PlaybackTrackPreferences()), origin = origin,
         continuationCurrent = allowed, onNativeAttempt = onNativeAttempt, beforeEffectCurrent = allowed)
 
     /** Existing receiver dispatcher owns freshness; retain the SAME admitted seed/hint in this one reporter. */

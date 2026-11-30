@@ -4,7 +4,7 @@ import java.io.IOException
 import okhttp3.OkHttpClient
 
 /** Ephemeral receiver-only credential. It never enters a journal, operation DTO, URL or diagnostic string. */
-internal class TransferSilentStream(val url: String, private val token: String, private val current: () -> Boolean) {
+internal class TransferSilentStream(val url: String, private val token: String, private val current: () -> Boolean, val playbackDefaults: com.ferrex.android.core.playback.PlaybackDefaults? = null) {
     fun client(base: OkHttpClient): OkHttpClient = base.newBuilder().apply {
         interceptors().clear(); networkInterceptors().clear()
         followRedirects(false); followSslRedirects(false); retryOnConnectionFailure(false)

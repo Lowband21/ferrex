@@ -68,6 +68,7 @@ class TvMainActivity : ComponentActivity() {
             FerrexTheme(tv = true) {
                 TvFerrexNavGraph(
                     authManager = dependencies.authManager,
+                    adminTransport = dependencies.adminTransport,
                     connection = dependencies.connection,
                     tvAuthorization = dependencies.tvAuthorization,
                     channelFeature = channelFeature,

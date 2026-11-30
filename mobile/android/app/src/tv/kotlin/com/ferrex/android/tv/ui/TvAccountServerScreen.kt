@@ -234,6 +234,8 @@ internal fun TvAccountServerScreen(
     requiresPinSetup: Boolean = false,
     selectedLibraryName: String? = null,
     cacheStatus: TvAccountCacheStatus? = null,
+    adminTransport: com.ferrex.android.core.admin.AdminTransport? = null,
+    preferenceIdentity: com.ferrex.android.core.admin.AdminIdentity? = null,
 ) {
     var toolsVisible by rememberSaveable { mutableStateOf(false) }
     val focusRestorer = rememberSaveable(saver = TvAccountFocusSaver) { TvFocusRestorer(AccountFocusScreen) }
@@ -272,6 +274,11 @@ internal fun TvAccountServerScreen(
                     presentation = TvControlPresentation.Compact,
                 )
             } else {
+                if (adminTransport != null && preferenceIdentity != null)
+                    com.ferrex.android.ui.admin.SubtitlePreferenceControls(adminTransport, preferenceIdentity) { label, enabled, selected, onSelect ->
+                        TvFocusableButton(label = if (selected) "$label · Selected" else label, onClick = onSelect,
+                            enabled = enabled, selected = selected, modifier = Modifier.fillMaxWidth(), presentation = TvControlPresentation.Compact)
+                    }
                 TvActionPanel(
                     supportingText = if (requiresPinSetup) "Connection: $connectionLabel · Password sign-in is active. PIN sign-in is not set up for this TV." else "Connection: $connectionLabel",
                     actions = listOf(

@@ -44,7 +44,8 @@ internal class AcknowledgedChannelStreamPreparation(
 /** Shared captured stream access; issued callers own context/position and viewing lifetime. */
 internal class CapturedPlaybackStreamPreparation {
     @Serializable private data class StreamTicket(@SerialName("access_token") val token: String,
-        @SerialName("expires_in") val expiresIn: Long)
+        @SerialName("expires_in") val expiresIn: Long,
+        @SerialName("playback_defaults") val playbackDefaults: com.ferrex.android.core.playback.PlaybackDefaults? = null)
     private val client = OkHttpClient.Builder().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
         .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .callTimeout(10, TimeUnit.SECONDS).build()
@@ -85,7 +86,7 @@ internal class CapturedPlaybackStreamPreparation {
                             if (!credentials.current()) return@use ApiResult.NetworkError("Playback preparation authority changed")
                             val url = origin.newBuilder().addPathSegments("api/v1/stream").addPathSegment(route.targetMediaId)
                                 .addQueryParameter("access_token", stream.token).build().toString()
-                            ApiResult.Success(PreparedPlayback(route, url, positionMs, stream.expiresIn))
+                            ApiResult.Success(PreparedPlayback(route, url, positionMs, stream.expiresIn, playbackDefaults = stream.playbackDefaults))
                         } catch (_: IOException) { ApiResult.NetworkError("Playback stream authorization unavailable") }
                         catch (_: Exception) { ApiResult.ParseError("Playback stream authorization was not understood") }
                     }

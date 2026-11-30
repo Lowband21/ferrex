@@ -41,6 +41,21 @@ class RemoteAdapterCancellationTest {
         },{}, {_,_->},DeviceState("fixture",true,false,1_000_000u,null))
     private fun load(session: Id,item: Item,role: Role)=CommandPayload(id(),null,
         CommandBody.Load(Load(session,OwnerRev(1u),item,From.Start,if(role==Role.Follower) Start.Prepare else Start.Playing,emptyList(),role)))
+    @Test fun receivedTrackIntentReachesPreparationAndNewPlayDoesNotInheritIt() = runTest(dispatcher) {
+        val host = host(backgroundScope)
+        val adapter = adapter(host, backgroundScope) { route(it) }
+        val intent = TrackIntent(TrackSubtitleMode.Off, "ja", null)
+        val incoming = load(id(), Item(id(), Kind.Video), Role.Leader)
+        adapter.command(incoming.copy(body = CommandBody.Load((incoming.body as CommandBody.Load).value.copy(track_intent = intent))))
+        runCurrent()
+        assertEquals(PlaybackTrackPreferences("ja", null, true, "off"), made.last().lastPrepared?.trackPreferences)
+        // This fixture never reports rendered output, so the first Load remains pending.
+        // Close it before issuing an independent Play; pending loads correctly queue replacements.
+        adapter.command(CommandPayload(id(), null, CommandBody.Release(Release((incoming.body as CommandBody.Load).value.session, OwnerRev(2u)))))
+        runCurrent()
+        adapter.command(load(id(), Item(id(), Kind.Video), Role.Leader)); runCurrent()
+        assertEquals(PlaybackTrackPreferences(), made.last().lastPrepared?.trackPreferences)
+    }
     @Test fun backAndLocalSelectionCacheClosedPrepareBeforeAnyResend()=runTest(dispatcher) {
         for(kind in listOf("back","local","lost","identity")) {
             val host=host(backgroundScope);val results=mutableListOf<CommandResult>()
@@ -574,7 +589,8 @@ class RemoteAdapterCancellationTest {
         override val durationMs get()=duration
         override val playing=false
         var preparations=0;var releases=0
-        override fun prepare(playback: PreparedPlayback) { preparations++ }
+        var lastPrepared: PreparedPlayback? = null
+        override fun prepare(playback: PreparedPlayback) { preparations++; lastPrepared = playback }
         override fun listen(events: SessionPlayer.Events) { this.events=events }
         override fun release() { releases++ }
     }

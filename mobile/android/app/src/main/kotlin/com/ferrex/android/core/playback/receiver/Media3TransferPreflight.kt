@@ -44,7 +44,7 @@ internal class Media3TransferPreflight(private val context: Context, private val
                     if (descriptor.mediaId.kind == MediaId.Kind.Movie) BrowseMediaType.Movie else BrowseMediaType.Episode, 0.0, false, "")
                 session.prepare(com.ferrex.android.core.playback.PreparedPlayback(route, stream.url, 0, 5, playWhenReady = false,
                     trackPreferences = PlaybackTrackPreferences(descriptor.trackPreferences.audioLanguage,
-                        descriptor.trackPreferences.subtitleLanguage, descriptor.trackPreferences.subtitlesDisabled)))
+                        descriptor.trackPreferences.subtitleLanguage, descriptor.trackPreferences.subtitlesDisabled), playbackDefaults = stream.playbackDefaults))
                 val ready = withTimeoutOrNull(minOf(5_000, (deadline - now()).coerceAtLeast(1))) {
                     while (current() && now() < deadline && player.playerError == null && !player.playWhenReady && !player.isPlaying) {
                         val tracks = player.currentTracks

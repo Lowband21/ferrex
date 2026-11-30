@@ -138,7 +138,7 @@ internal class ChannelRuntimeControllerBinding(
                         transition?.let(host::completePresentationTransition)
                         if (visitTransition === transition) visitTransition = null
                     },
-                    onNativeAttempt = { operation?.nativeExecution = it }, transition = transition)
+                    onNativeAttempt = { operation?.nativeExecution = it }, transition = transition, trackPreferences = operation?.trackPreferences)
             }
             override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) {
                 if (value is ChannelMutationValue.Command) {
@@ -240,11 +240,11 @@ internal class ChannelRuntimeControllerBinding(
     }
     private fun launchLocally(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local,
         allowed: () -> Boolean = { true }, finished: () -> Unit = {}, onNativeAttempt: (ChannelExecutionContext) -> Unit = {},
-        transition: PlaybackSessionHost.PresentationTransition? = null): Boolean {
+        transition: PlaybackSessionHost.PresentationTransition? = null, trackPreferences: PlaybackTrackPreferences? = null): Boolean {
         if (!allowed()) { finished(); return false }
         val attempt = ++launchPreparationAttempt
         launchPreparation?.cancel()
-        if (routeResolver(context) != null) return (allowed() && deliverPlayback(context, startPaused, origin, allowed, onNativeAttempt)).also { finished() }
+        if (routeResolver(context) != null) return (allowed() && deliverPlayback(context, startPaused, origin, allowed, onNativeAttempt, trackPreferences)).also { finished() }
         val outgoing = admitting
         if (!current(context) || outgoing != null && !adapter.ownsPlayback(outgoing)) { finished(); return false }
         val captured = RefusedLaunch(context, host.launchId, host.context, host.activeRoute)
@@ -266,19 +266,19 @@ internal class ChannelRuntimeControllerBinding(
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { false }
             if (!stillCurrent()) { immediateResult = false; return@launch }
-            immediateResult = if (ready) deliverPlayback(context, startPaused, origin, allowed, onNativeAttempt)
+            immediateResult = if (ready) deliverPlayback(context, startPaused, origin, allowed, onNativeAttempt, trackPreferences)
                 else { refusedLaunch = captured; launchRejected(context); reportLoadFailed(context); false }
         }
         launchPreparation?.invokeOnCompletion { finished() }
         return immediateResult ?: true
     }
     private fun deliverPlayback(context: ChannelPlaybackContext, startPaused: Boolean = false, origin: PlaybackInputOrigin = PlaybackInputOrigin.Local,
-        allowed: () -> Boolean = { true }, onNativeAttempt: (ChannelExecutionContext) -> Unit = {}): Boolean {
+        allowed: () -> Boolean = { true }, onNativeAttempt: (ChannelExecutionContext) -> Unit = {}, trackPreferences: PlaybackTrackPreferences? = null): Boolean {
         val outgoing = admitting
         if (outgoing != null && !adapter.ownsPlayback(outgoing)) return false
         refusedLaunch = null
         val refusal = RefusedLaunch(context, host.launchId, host.context, host.activeRoute)
-        if (adapter.launch(context, startPaused, origin, allowed, onNativeAttempt)) return true
+        if (adapter.launch(context, startPaused, origin, allowed, onNativeAttempt, trackPreferences)) return true
         refusedLaunch = refusal; launchRejected(context); reportLoadFailed(context)
         return false
     }
@@ -465,6 +465,7 @@ internal class ChannelRuntimeControllerBinding(
     private class RemoteOperation(val outcome: kotlinx.coroutines.Deferred<ApiResult<Unit>>) {
         var cancelled = false
         var metadataPending = false
+        var trackPreferences: PlaybackTrackPreferences? = null
         var nativeExecution: ChannelExecutionContext? = null
         var cleanupPending = false
         var cancellationSettled = false
@@ -632,7 +633,10 @@ internal class ChannelRuntimeControllerBinding(
             remoteSubmissions[commandId]?.let { submitted -> submitted.hadUncertainty = submitted.hadUncertainty || pending?.hadUncertainDelivery == true || failure?.delivery == ChannelDelivery.Uncertain }
             if (it is ApiResult.Success && controller.remotePlaybackAllowed(commandId) && context != null && host.launchId == capturedLaunch && (host.context as? ChannelExecutionContext)?.channel == context) host.finish(authorized = false, priorityStop = true) }
     }
-    override suspend fun resumeChannel(channelId: String, personal: Boolean, startPaused: Boolean, commandId: String): ApiResult<Unit> = remoteOperation(commandId) {
+    override suspend fun resumeChannel(channelId: String, personal: Boolean, startPaused: Boolean, commandId: String): ApiResult<Unit> =
+        resumeChannel(channelId, personal, startPaused, commandId, null)
+    override suspend fun resumeChannel(channelId: String, personal: Boolean, startPaused: Boolean, commandId: String, tracks: PlaybackTrackPreferences?): ApiResult<Unit> = remoteOperation(commandId) {
+        remoteOperations[commandId]?.trackPreferences = tracks
         when (val refresh = controller.refreshRuntime(channelId)) { is ChannelResult.Failure -> return@remoteOperation ApiResult.HttpError(refresh.error.httpStatus ?: 503, refresh.error.displayMessage); else -> Unit }
         val binding = controller.admittedState().binding ?: return@remoteOperation stale()
         if (!controller.remotePlaybackAllowed(commandId)) return@remoteOperation ApiResult.HttpError(409, "Playback was closed on this device.")

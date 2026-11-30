@@ -28,7 +28,7 @@ sealed interface PlaybackPlayerState {
 
 /** Semantic selections only; native track IDs and device volume are never portable. */
 data class PlaybackTrackPreferences(val audioLanguage: String? = null, val subtitleLanguage: String? = null,
-    val subtitlesDisabled: Boolean = false)
+    val subtitlesDisabled: Boolean = false, val subtitleMode: String? = null)
 data class PlaybackStartState(val playing: Boolean, val tracks: PlaybackTrackPreferences)
 
 data class PreparedPlayback(
@@ -38,6 +38,7 @@ data class PreparedPlayback(
     val ticketExpiresInSeconds: Long,
     val playWhenReady: Boolean = true,
     val trackPreferences: PlaybackTrackPreferences? = null,
+    val playbackDefaults: PlaybackDefaults? = null,
 ) {
     val redactedStreamUrl: String = PlaybackDiagnosticLog.redact(streamUrl)
 }

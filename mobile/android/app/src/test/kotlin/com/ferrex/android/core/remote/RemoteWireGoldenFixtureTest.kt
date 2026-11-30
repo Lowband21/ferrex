@@ -1,9 +1,22 @@
 package com.ferrex.android.core.remote
 
 import java.nio.file.Files
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import org.junit.Assert.*
 import org.junit.Test
 
 class RemoteWireGoldenFixtureTest {
+    @Test fun trackIntentIsOptionalOnOldWireAndPortableOnNewWire() {
+        val id = Id("00000000-0000-0000-0000-000000000001")
+        val old = Load(id, OwnerRev(1u), Item(id, Kind.Video), From.Start, Start.Playing, emptyList())
+        val encoded = RemoteWire.json.encodeToString(old)
+        assertFalse(encoded.contains("track_intent"))
+        assertNull(RemoteWire.json.decodeFromString<Load>(encoded).track_intent)
+        val explicit = old.copy(track_intent = TrackIntent(TrackSubtitleMode.Off, "ja", null))
+        assertEquals(explicit, RemoteWire.json.decodeFromString<Load>(RemoteWire.json.encodeToString(explicit)))
+        assertTrue(RemoteWire.json.encodeToString(explicit).contains("\"subtitle_mode\":\"off\""))
+    }
     @Test
     fun sharedRustWireFixturesDecodeInKotlin() {
         val directory = Files.createTempDirectory("ferrex-remote-golden").toFile()
