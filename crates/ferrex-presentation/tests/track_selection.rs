@@ -288,3 +288,44 @@ fn invalid_language_and_identity_inputs_are_bounded() {
         TrackSelectionReason::NoPlayableTrack
     );
 }
+
+#[test]
+fn portable_manual_language_keeps_server_locale_for_auto_subtitles() {
+    let mut input = facts();
+    input.audio = vec![audio(
+        "local-japanese",
+        Some("ja"),
+        6,
+        AudioOutputFit::Native,
+    )];
+    input.manual_audio_language = Some("jpn".into());
+    let decision = select_tracks(input.clone());
+    assert_eq!(decision.audio_reason, TrackSelectionReason::Manual);
+    assert_eq!(decision.subtitle_id.as_deref(), Some("english-sub"));
+    input.audio.push(audio(
+        "local-english",
+        Some("en"),
+        2,
+        AudioOutputFit::Native,
+    ));
+    let decision = select_tracks(input);
+    assert_eq!(decision.audio_id.as_deref(), Some("local-japanese"));
+    assert_eq!(decision.subtitle_id, None);
+    assert_eq!(
+        decision.subtitle_reason,
+        TrackSelectionReason::MatchingAudio
+    );
+}
+
+#[test]
+fn portable_manual_subtitles_preserve_explicit_on_and_off() {
+    let mut input = facts();
+    input.subtitle_mode = SubtitleMode::Off;
+    input.manual_subtitle_language = Some("eng".into());
+    assert_eq!(
+        select_tracks(input.clone()).subtitle_id.as_deref(),
+        Some("english-sub")
+    );
+    input.manual_subtitles_off = true;
+    assert_eq!(select_tracks(input).subtitle_id, None);
+}

@@ -125,8 +125,12 @@ pub struct TrackSelectionInput {
     pub current_subtitle_id: Option<String>,
     /// Explicit user choice for this generation, rather than an automatic result.
     pub manual_audio_id: Option<String>,
+    /// Portable explicit audio language; IDs take precedence on the source host.
+    pub manual_audio_language: Option<String>,
     /// Explicit user subtitle choice, including while the account mode is Off.
     pub manual_subtitle_id: Option<String>,
+    /// Portable explicit subtitle language, distinct from account defaults.
+    pub manual_subtitle_language: Option<String>,
     /// Explicit local Off wins over a track choice or account preference.
     pub manual_subtitles_off: bool,
 }
@@ -195,10 +199,30 @@ pub fn select_tracks(input: TrackSelectionInput) -> TrackSelectionDecision {
         .copied()
         .filter(|t| !has_main || ordinary(t.role))
         .collect();
+    let manual_language = input
+        .manual_audio_language
+        .as_deref()
+        .and_then(normalize_language_tag);
     let manual = input
         .manual_audio_id
         .as_ref()
-        .and_then(|id| playable.iter().copied().find(|t| &t.id == id));
+        .and_then(|id| playable.iter().copied().find(|t| &t.id == id))
+        .or_else(|| {
+            candidates
+                .iter()
+                .copied()
+                .filter(|t| {
+                    language_score(
+                        t.language.as_deref(),
+                        manual_language.as_deref(),
+                    ) > 0
+                })
+                .max_by(|a, b| {
+                    audio_rank(a, &input, manual_language.as_deref())
+                        .cmp(&audio_rank(b, &input, manual_language.as_deref()))
+                        .then_with(|| b.id.cmp(&a.id))
+                })
+        });
     let audio = manual.or_else(|| {
         candidates.iter().copied().max_by(|a, b| {
             audio_rank(a, &input, preferred.as_deref())
@@ -254,6 +278,31 @@ fn select_subtitle<'a>(
         .manual_subtitle_id
         .as_ref()
         .and_then(|id| candidates.iter().copied().find(|t| &t.id == id))
+    {
+        return (Some(track), TrackSelectionReason::Manual);
+    }
+    let manual_language = input
+        .manual_subtitle_language
+        .as_deref()
+        .and_then(normalize_language_tag);
+    if let Some(track) = candidates
+        .iter()
+        .copied()
+        .filter(|t| {
+            language_score(t.language.as_deref(), manual_language.as_deref())
+                > 0
+        })
+        .max_by_key(|t| {
+            (
+                language_score(
+                    t.language.as_deref(),
+                    manual_language.as_deref(),
+                ),
+                !t.is_forced,
+                !t.hearing_impaired,
+                t.is_default,
+            )
+        })
     {
         return (Some(track), TrackSelectionReason::Manual);
     }
