@@ -14,6 +14,8 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.common.util.Util
+import kotlinx.coroutines.Dispatchers
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.math.roundToInt
 import okhttp3.OkHttpClient
 import com.ferrex.android.ui.player.unsupportedAudioWarning
@@ -52,9 +54,24 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     private val renderers = FerrexRenderersFactory(context)
     private val telemetry = PlaybackStreamTelemetry(SystemClock::elapsedRealtime)
     private val baseStreaming = streaming
-    @Volatile private var connection = freshConnection()
+    private var connection: OkHttpClient? = null
     private fun freshConnection() = baseStreaming.newBuilder().connectionPool(okhttp3.ConnectionPool())
         .dispatcher(okhttp3.Dispatcher()).build()
+
+    private fun retireConnection() {
+        val retired = connection ?: return
+        connection = null
+        // Closing an idle HTTPS socket can write a TLS close_notify. Retire the
+        // outgoing item's client off the player looper, even after its session ends.
+        Dispatchers.IO.dispatch(EmptyCoroutineContext) {
+            try {
+                retired.dispatcher.cancelAll()
+                retired.connectionPool.evictAll()
+            } catch (failure: RuntimeException) {
+                PlaybackDiagnosticLog.warn("Media3Playback", "Stream cleanup failed: ${failure.javaClass.simpleName}")
+            }
+        }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private var callbacks: SessionPlayer.Events? = null
     private var hasVideo = false
@@ -84,11 +101,6 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                     .build(),
             )
         }
-        val dataSource = OkHttpDataSource.Factory(object : okhttp3.Call.Factory {
-            override fun newCall(request: okhttp3.Request): okhttp3.Call = connection.newCall(request)
-        }).setUserAgent("Ferrex-Android/0.1").setTransferListener(telemetry)
-        val mediaSource = DefaultMediaSourceFactory(dataSource)
-            .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy(telemetry))
         val tv = context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
         val memory = context.getSystemService(android.app.ActivityManager::class.java).let { if (tv) it.largeMemoryClass else it.memoryClass }
         val bufferBytes = playbackBufferBytes(tv, memory)
@@ -104,7 +116,6 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setTrackSelector(selector)
-            .setMediaSourceFactory(mediaSource)
             .setLoadControl(nativeLoadControl)
             .build()
             .also { it.addAnalyticsListener(Media3PlaybackDiagnostics())
@@ -134,9 +145,13 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         videoReadiness = VideoReadiness(); droppedFrames = 0
         telemetry.reset()
         readiness.clear()
-        connection.dispatcher.cancelAll()
-        connection.connectionPool.evictAll()
-        connection = freshConnection()
+        retireConnection()
+        val client = freshConnection().also { connection = it }
+        val dataSource = OkHttpDataSource.Factory(client)
+            .setUserAgent("Ferrex-Android/0.1").setTransferListener(telemetry)
+        val item = MediaItem.Builder().setMediaId(playback.route.logicalMediaId).setUri(playback.streamUrl).build()
+        val source = DefaultMediaSourceFactory(dataSource)
+            .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy(telemetry)).createMediaSource(item)
         handler.removeCallbacks(watchdog); handler.post(watchdog)
         playback.trackPreferences?.let { preferences ->
             media3.trackSelectionParameters = media3.trackSelectionParameters.buildUpon()
@@ -146,7 +161,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, preferences.subtitlesDisabled).build()
         }
         media3.playWhenReady = playback.playWhenReady
-        media3.setMediaItem(MediaItem.Builder().setMediaId(playback.route.logicalMediaId).setUri(playback.streamUrl).build())
+        media3.setMediaSource(source)
         media3.prepare()
         if (playback.startPositionMs > 0) media3.seekTo(playback.startPositionMs)
     }
@@ -257,7 +272,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     override fun release() {
         handler.removeCallbacks(watchdog)
         callbacks = null
-        connection.dispatcher.cancelAll(); connection.connectionPool.evictAll()
+        retireConnection()
         listener?.let(media3::removeListener)
         listener = null
         media3.release()
