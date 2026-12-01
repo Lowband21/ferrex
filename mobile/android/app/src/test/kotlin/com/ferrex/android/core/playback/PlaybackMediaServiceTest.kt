@@ -129,8 +129,13 @@ class PlaybackMediaServiceTest {
             val sessionField = FerrexPlaybackService::class.java.getDeclaredField("session").apply { isAccessible = true }
             val session = sessionField.get(service)
             assertNotNull(session)
-            val forged = Intent("com.ferrex.android.playback.TOGGLE")
-                .putExtra("controlGeneration", host.controlGeneration).putExtra("launchId", host.launchId).putExtra("play", true)
+            fun playAction(): Intent {
+                val play = notifications.getNotification(1001).actions.single { it.title == "Play" }
+                return org.robolectric.Shadows.shadowOf(play.actionIntent).savedIntent
+            }
+            val oldPlay = playAction()
+            val forged = Intent("com.ferrex.android.playback.TRANSPORT")
+                .putExtra("transport", "Play").putExtra("notificationNonce", "unrecognized")
             service.onStartCommand(forged, 0, 1)
             service.onStartCommand(Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(Intent.EXTRA_KEY_EVENT,
                 KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY)), 0, 2)
@@ -148,12 +153,15 @@ class PlaybackMediaServiceTest {
             assertSame(session, sessionField.get(service))
             assertSame(local, host.player)
             assertSame(remote, host.notificationPlayer)
+            service.onStartCommand(oldPlay, 0, 3)
             assertFalse(local.playWhenReady)
             assertFalse(remote.playWhenReady)
             assertNull(notifications.getNotification(1001).getLargeIcon())
             host.selectLocal()
             assertEquals(1, closed)
             assertSame(local, host.notificationPlayer)
+            service.onStartCommand(playAction(), 0, 4)
+            assertTrue(local.playWhenReady)
         } finally {
             controller.destroy()
             host.close()

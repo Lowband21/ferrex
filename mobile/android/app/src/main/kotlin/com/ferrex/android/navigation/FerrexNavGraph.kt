@@ -93,6 +93,7 @@ internal fun FerrexNavGraph(
     diagnostics: AndroidDiagnosticsCore? = null,
     navController: NavHostController = rememberNavController(),
     tvAuthorization: TvAuthorizationCoordinator? = null,
+    playbackOpen: Int = 0,
 ) {
     val view by connection.view.collectAsState()
     val session by connection.session.collectAsState()
@@ -104,6 +105,7 @@ internal fun FerrexNavGraph(
     // Kept across Activity recreation (theme, font, locale or display-size change, process restore).
     var diagnosticsOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(connection) { connection.diagnostics.collect { diagnosticsOpen = true } }
+    LaunchedEffect(playbackOpen) { if (playbackOpen != 0) diagnosticsOpen = false }
     val route = routeOf(view, session, picking)
     val phoneTvState by tvAuthorization?.phone?.collectAsState() ?: remember { mutableStateOf(PhoneTvAuthorizationRootState()) }
 

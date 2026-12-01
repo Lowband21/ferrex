@@ -113,6 +113,7 @@ internal fun TvFerrexNavGraph(
     channelFeature: com.ferrex.android.tv.ui.channels.TvChannelFeatureBindings? = null,
     ordinaryPlayback: com.ferrex.android.core.di.AndroidOrdinaryPlaybackRoot? = null,
     shellNavigation: TvShellNavigation? = null,
+    playbackOpen: Int = 0,
 ) {
     val view by connection.view.collectAsState()
     val session by connection.session.collectAsState()
@@ -124,6 +125,7 @@ internal fun TvFerrexNavGraph(
     val diagnosticsAuthority = diagnosticsAuthorityStamp(view, session)
     var diagnosticsOpen by rememberDiagnosticsOpen(diagnosticsAuthority)
     LaunchedEffect(connection) { connection.diagnostics.collect { diagnosticsOpen = true } }
+    LaunchedEffect(playbackOpen) { if (playbackOpen != 0) diagnosticsOpen = false }
     val tvAuthState by tvAuthorization?.tv?.collectAsState() ?: remember { mutableStateOf(TvAuthorizationRootState()) }
     // The lifecycle's SignedOut (or LoginExpired) is the only start of the login flow (D6).
     val loginShown = session == null && !picking && (view?.state is ConnectionState.SignedOut || view?.state is ConnectionState.LoginExpired)

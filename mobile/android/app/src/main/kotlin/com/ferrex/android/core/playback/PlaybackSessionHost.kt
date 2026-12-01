@@ -41,6 +41,7 @@ internal class PlaybackSessionHost(
     var onLocalPlayerChanged: (Player?) -> Unit = {}
     var onPlaybackChanged: () -> Unit = {}
     var notificationArtwork: () -> PlaybackArtworkSource? = { null }
+    var notificationDisplay: () -> com.ferrex.android.core.companion.CompanionDisplay? = { null }
     var onOrdinarySourceSelection: () -> Unit = {}
     var onOrdinaryDiscontinuity: () -> Unit = {}
     internal var onNativePlaybackEnded: (NativePlaybackEnd) -> Unit = {}
@@ -58,6 +59,7 @@ internal class PlaybackSessionHost(
     var onPlaceChanged: (PlaybackRouteContract?, Long, Boolean, PlaybackEndReason?) -> Unit = { _, _, _, _ -> }
     var onRestoreRetained: () -> Unit = {}
     private var appVisible = true
+    internal val uiVisible get() = appVisible
     private var retainedPausedRoute: PlaybackRouteContract? = null
     val hasRetainedPlace get() = retainedPausedRoute != null
     private val _feedback = MutableStateFlow(PlaybackFeedback())

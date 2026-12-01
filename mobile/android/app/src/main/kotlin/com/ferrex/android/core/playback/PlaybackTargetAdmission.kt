@@ -6,6 +6,7 @@ import com.ferrex.android.core.collections.CollectionAuthority
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.collections.CollectionOccurrenceResolver
 import com.ferrex.android.core.detail.*
+import com.ferrex.android.core.companion.CompanionDisplay
 import com.ferrex.android.core.library.LibraryRepositoryState
 import java.util.UUID
 import kotlinx.coroutines.ensureActive
@@ -32,6 +33,16 @@ internal sealed interface PlaybackAdmission<out T> {
 internal data class PlaybackTargetIdentity(val mediaType: BrowseMediaType, val logicalMediaId: String,
     val fileId: String, val libraryId: String)
 
+internal fun DetailLoadResult.playbackDisplay(): CompanionDisplay? = when (this) {
+    is DetailLoadResult.Movie -> CompanionDisplay(detail.title)
+    is DetailLoadResult.Episode -> {
+        val season = detail.seasonNumber.toString().padStart(2, '0')
+        val episode = detail.episodeNumber.toString().padStart(2, '0')
+        CompanionDisplay(detail.title, listOfNotNull(parentSeries?.title, "S${season} E${episode}").joinToString(" • "))
+    }
+    else -> null
+}
+
 /**
  * Ephemeral proof of the exact logical item, file and library under one captured authority.
  * Position, return navigation and remote leader/follower ownership are deliberately not authority.
@@ -42,6 +53,7 @@ internal class ResolvedPlaybackTarget private constructor(
     val identity: PlaybackTargetIdentity,
     val isCurrent: () -> Boolean,
     val artwork: PlaybackArtworkMedia?,
+    val display: CompanionDisplay?,
 ) {
     /** Canonical remote load route. A local caller keeps its own navigation and start intent. */
     val route = PlaybackRouteContract(identity.fileId, identity.logicalMediaId, identity.mediaType, null, true,
@@ -68,7 +80,7 @@ internal class ResolvedPlaybackTarget private constructor(
                 (detail.route.libraryId != null && detail.route.libraryId != identity.libraryId) ||
                 identity.libraryId !in authority.route.permittedLibraries || !current() ||
                 runCatching { UUID.fromString(identity.libraryId); UUID.fromString(identity.logicalMediaId); UUID.fromString(identity.fileId) }.isFailure) return null
-            return ResolvedPlaybackTarget(authority, identity, current, PlaybackArtworkMedia.from(detail))
+            return ResolvedPlaybackTarget(authority, identity, current, PlaybackArtworkMedia.from(detail), detail.playbackDisplay())
         }
     }
 }

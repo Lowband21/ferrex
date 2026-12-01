@@ -370,16 +370,8 @@ internal class AndroidConnectedPlaybackRoot(
     fun remoteMediaDisplay(item: com.ferrex.android.core.remote.Item): CompanionDisplay? =
         listOf(com.ferrex.android.core.companion.wire.MediaId.Kind.Movie,com.ferrex.android.core.companion.wire.MediaId.Kind.Episode)
             .firstNotNullOfOrNull { kind -> companionMediaDisplay(com.ferrex.android.core.companion.wire.MediaId(kind,WireUuid(item.id.value))) }
-    private fun companionMediaDisplay(media: com.ferrex.android.core.companion.wire.MediaId): CompanionDisplay? {
-        return when (val detail = companionMediaDetail(media)) {
-            is DetailLoadResult.Movie -> CompanionDisplay(detail.detail.title)
-            is DetailLoadResult.Episode -> {
-                val label = "S${detail.detail.seasonNumber.toString().padStart(2, '0')} E${detail.detail.episodeNumber.toString().padStart(2, '0')}"
-                CompanionDisplay(detail.detail.title, listOfNotNull(detail.parentSeries?.title, label).joinToString(" • "))
-            }
-            else -> null
-        }
-    }
+    private fun companionMediaDisplay(media: com.ferrex.android.core.companion.wire.MediaId): CompanionDisplay? =
+        companionMediaDetail(media)?.playbackDisplay()
     private fun companionMediaDetail(media: com.ferrex.android.core.companion.wire.MediaId): DetailLoadResult? {
         val binding = channelBinding() ?: return null
         val state = library.state.value
@@ -509,6 +501,11 @@ internal class AndroidConnectedPlaybackRoot(
         check(Looper.myLooper() == Looper.getMainLooper())
         host = PlaybackServiceConnection.get(context, playback, streaming)
         host.notificationArtwork = ::notificationArtwork
+        host.notificationDisplay = {
+            host.activeRoute?.takeIf {
+                !host.remoteControlSelected && host.player?.currentMediaItem?.mediaId == it.logicalMediaId
+            }?.let(playbackTargets::find)?.display
+        }
         val preparation = AcknowledgedChannelStreamPreparation { channelCredential(it.binding) }
         channelRuntime = ChannelRuntimeControllerBinding(host,
             OkHttpChannelTransport(capture = { binding -> channelCredential(binding)?.let { ChannelCredentials(it.bearer, it.answered, it.current) } }),
@@ -728,6 +725,7 @@ internal class AndroidConnectedPlaybackRoot(
         if (!closed.compareAndSet(false, true)) return
         val dispose = {
             host.notificationArtwork = { null }
+            host.notificationDisplay = { null }
             host.onPlaybackChanged()
             programmeMetadata.close()
             selectedReceiverMetadata.close()

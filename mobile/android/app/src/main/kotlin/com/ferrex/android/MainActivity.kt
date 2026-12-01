@@ -1,6 +1,10 @@
 package com.ferrex.android
 
 import android.os.Bundle
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import com.ferrex.android.core.playback.service.FerrexPlaybackService
 import com.ferrex.android.ui.player.PlaybackSessionViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
@@ -28,6 +32,7 @@ internal object FerrexShellCopy {
 }
 
 class MainActivity : ComponentActivity() {
+    private var playbackOpen by mutableIntStateOf(0)
     private var playbackRoot: com.ferrex.android.core.di.AndroidConnectedPlaybackRoot? = null
     private val dependencies by lazy {
         (application as FerrexDiagnosticsApplication).sessionRuntime.getOrStart("Ferrex Android")
@@ -62,6 +67,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyNativeQaWindow(intent)
+        if (intent?.action == FerrexPlaybackService.ACTION_OPEN_PLAYBACK) playbackOpen++
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -96,6 +102,7 @@ class MainActivity : ComponentActivity() {
                     artworkTransport = dependencies.artworkTransport,
                     tvAuthorization = dependencies.tvAuthorization,
                     playbackSession = playbackSession,
+                    playbackOpen = playbackOpen,
                     ordinaryPlayback = connectedPlayback.ordinaryPlayback,
                     connectedPlayback = connectedPlayback,
                     channelFeature = connectedPlayback.channelFeature,
@@ -128,6 +135,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.action == FerrexPlaybackService.ACTION_OPEN_PLAYBACK) playbackOpen++
         applyNativeQaWindow(intent)
         applyNativeQaControl(intent)
         dependencies.tvAuthorization.acceptLink(intent.dataString)

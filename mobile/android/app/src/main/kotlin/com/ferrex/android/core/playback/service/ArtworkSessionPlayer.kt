@@ -9,6 +9,7 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.BitmapLoader
+import com.ferrex.android.core.companion.CompanionDisplay
 import com.ferrex.android.core.playback.PlaybackArtwork
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -26,11 +27,24 @@ internal class ArtworkSessionBitmapLoader(private val artwork: () -> PlaybackArt
 }
 
 /** Decorates only the session's metadata; the decoder, timeline and control fences stay intact. */
-internal class ArtworkSessionPlayer(player: Player, private val artwork: () -> ByteArray?) : ForwardingPlayer(player) {
+internal class ArtworkSessionPlayer(
+    player: Player,
+    private val artwork: () -> ByteArray?,
+    private val display: () -> CompanionDisplay?,
+) : ForwardingPlayer(player) {
     private val listeners = linkedMapOf<Player.Listener, Player.Listener>()
     private var publishedArtwork: ByteArray? = null
+    private var publishedDisplay: CompanionDisplay? = null
 
     override fun getMediaMetadata(): MediaMetadata = super.getMediaMetadata().buildUpon()
+        .apply {
+            display()?.let {
+                setTitle(it.title)
+                setDisplayTitle(it.title)
+                setSubtitle(it.subtitle)
+                setArtist(it.subtitle)
+            }
+        }
         .setArtworkUri(null)
         .setArtworkData(artwork(), MediaMetadata.PICTURE_TYPE_FRONT_COVER)
         .build()
@@ -50,10 +64,12 @@ internal class ArtworkSessionPlayer(player: Player, private val artwork: () -> B
         listeners.remove(listener)?.let { super.removeListener(it) }
     }
 
-    fun refreshArtwork() {
-        val next = artwork()
-        if (publishedArtwork === next) return
-        publishedArtwork = next
+    fun refreshMetadata() {
+        val nextArtwork = artwork()
+        val nextDisplay = display()
+        if (publishedArtwork === nextArtwork && publishedDisplay == nextDisplay) return
+        publishedArtwork = nextArtwork
+        publishedDisplay = nextDisplay
         val metadata = mediaMetadata
         val events = Player.Events(FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build())
         listeners.keys.toList().forEach { listener ->
@@ -66,5 +82,6 @@ internal class ArtworkSessionPlayer(player: Player, private val artwork: () -> B
         listeners.values.forEach { super.removeListener(it) }
         listeners.clear()
         publishedArtwork = null
+        publishedDisplay = null
     }
 }

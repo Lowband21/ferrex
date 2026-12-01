@@ -125,7 +125,8 @@ class PlaybackArtworkTest {
         source.setMediaItem(MediaItem.Builder().setMediaId("movie").setUri("https://example.test/unused")
             .setMediaMetadata(MediaMetadata.Builder().setTitle("The film").build()).build(), 12_000)
         var artwork: PlaybackArtwork? = null
-        val player = ArtworkSessionPlayer(source) { artwork?.encoded }
+        var display: com.ferrex.android.core.companion.CompanionDisplay? = null
+        val player = ArtworkSessionPlayer(source, { artwork?.encoded }, { display })
         val loader = ArtworkSessionBitmapLoader { artwork }
         val session = MediaSession.Builder(app, player).setBitmapLoader(loader).build()
         try {
@@ -135,11 +136,13 @@ class PlaybackArtworkTest {
             val timeline = source.currentTimeline
             val commands = player.availableCommands
             artwork = art(Color.BLUE)
-            player.refreshArtwork()
+            display = com.ferrex.android.core.companion.CompanionDisplay("Episode title", "The show • S01 E02")
+            player.refreshMetadata()
             ShadowLooper.idleMainLooper()
             val published = requireNotNull(RecordingMediaSession.metadata?.getBitmap(PlatformMetadata.METADATA_KEY_ALBUM_ART))
             assertEquals(Color.BLUE, published.getPixel(published.width / 2, published.height / 2))
-            assertEquals("The film", RecordingMediaSession.metadata?.getString(PlatformMetadata.METADATA_KEY_TITLE))
+            assertEquals("Episode title", RecordingMediaSession.metadata?.getString(PlatformMetadata.METADATA_KEY_TITLE))
+            assertEquals("The show • S01 E02", RecordingMediaSession.metadata?.getString(PlatformMetadata.METADATA_KEY_ARTIST))
             assertTrue(artwork!!.encoded.size < 256 * 1024)
             assertSame(timeline, source.currentTimeline)
             assertEquals(12_000, source.currentPosition)
@@ -147,9 +150,11 @@ class PlaybackArtworkTest {
             assertEquals(commands, player.availableCommands)
             val oldBytes = artwork!!.encoded
             artwork = null
-            player.refreshArtwork()
+            display = null
+            player.refreshMetadata()
             ShadowLooper.idleMainLooper()
             assertNull(RecordingMediaSession.metadata?.getBitmap(PlatformMetadata.METADATA_KEY_ALBUM_ART))
+            assertEquals("The film", RecordingMediaSession.metadata?.getString(PlatformMetadata.METADATA_KEY_TITLE))
             assertTrue(loader.decodeBitmap(oldBytes).isDone)
             assertThrows(java.util.concurrent.ExecutionException::class.java) { loader.decodeBitmap(oldBytes).get() }
             assertEquals(12_000, source.currentPosition)

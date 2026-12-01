@@ -1,6 +1,11 @@
 package com.ferrex.android.tv
 
+import android.content.Intent
 import android.os.Bundle
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import com.ferrex.android.core.playback.service.FerrexPlaybackService
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.initializer
@@ -14,12 +19,21 @@ import com.ferrex.android.tv.navigation.TvFerrexNavGraph
 import com.ferrex.android.ui.theme.FerrexTheme
 
 class TvMainActivity : ComponentActivity() {
+    private var playbackOpen by mutableIntStateOf(0)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == FerrexPlaybackService.ACTION_OPEN_PLAYBACK) playbackOpen++
+    }
+
     private val dependencies by lazy {
         (application as FerrexDiagnosticsApplication).sessionRuntime.getOrStart("Ferrex Android TV")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.action == FerrexPlaybackService.ACTION_OPEN_PLAYBACK) playbackOpen++
         val dependencies = this.dependencies
         val connectedPlayback = dependencies.connectedPlayback()
         val channelFeature = com.ferrex.android.tv.ui.channels.TvChannelFeatureBindings(
@@ -74,6 +88,7 @@ class TvMainActivity : ComponentActivity() {
                     channelFeature = channelFeature,
                     ordinaryPlayback = connectedPlayback.ordinaryPlayback,
                     playbackSession = playbackSession,
+                    playbackOpen = playbackOpen,
                     shellNavigation = shellNavigation,
                     layoutPreferences = dependencies.layoutPreferences,
                     collectionSaveController = dependencies.collectionSaveController,
