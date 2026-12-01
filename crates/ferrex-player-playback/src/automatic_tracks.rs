@@ -171,7 +171,12 @@ impl AutomaticTracks {
                     channels: track.channels.map(u32::from),
                     is_default: track.is_default,
                     playable: track.playable,
-                    role: track.role,
+                    // All desktop engines retain their stream title even when
+                    // the container lacks a commentary disposition.
+                    role: policy::resolve_audio_track_role(
+                        track.role,
+                        track.title.as_deref(),
+                    ),
                     output_fit: match (channels, track.channels) {
                         (Some(output), Some(source))
                             if u32::from(source) <= output =>
@@ -341,6 +346,49 @@ mod tests {
             Some("ja")
         );
     }
+    #[test]
+    fn commentary_never_auto_wins_for_language_default_or_output_fit() {
+        use policy::AudioTrackRole;
+        for (reported, title) in [
+            (AudioTrackRole::Commentary, None),
+            (AudioTrackRole::Unknown, Some("Director’s Commentary")),
+        ] {
+            for ordinary_role in
+                [AudioTrackRole::Unknown, AudioTrackRole::Description]
+            {
+                let mut commentary = audio("commentary", "eng", 2);
+                commentary.role = reported;
+                commentary.title = title.map(str::to_owned);
+                commentary.is_default = true;
+                let mut ordinary = audio("ordinary", "jpn", 6);
+                ordinary.role = ordinary_role;
+                let mut catalog = TrackCatalog {
+                    audio: vec![commentary, ordinary],
+                    selected_audio: Some(TrackId::new("commentary")),
+                    ..Default::default()
+                };
+                let mut selector = policy();
+                // Commentary has every automatic advantage: matching language,
+                // native stereo, container default and current backend selection.
+                let selected = selector
+                    .decide(&catalog, Some(2), Some("headphones".into()))
+                    .unwrap();
+                assert_eq!(selected.0, Some(TrackId::new("ordinary")));
+                catalog.selected_audio = selected.0;
+                selector.decide(&catalog, Some(2), Some("headphones".into()));
+                // An explicit selection remains available to people who want it.
+                selector.manual_audio(TrackId::new("commentary"));
+                assert_eq!(
+                    selector
+                        .decide(&catalog, Some(2), Some("headphones".into()))
+                        .unwrap()
+                        .0,
+                    Some(TrackId::new("commentary"))
+                );
+            }
+        }
+    }
+
     #[test]
     fn auto_off_and_manual_off_have_different_transfer_intent() {
         let mut policy = policy();

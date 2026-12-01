@@ -1475,6 +1475,63 @@ mod tests {
     }
 
     #[test]
+    fn stream_title_excludes_commentary_when_subwave_metadata_is_missing() {
+        gst::init().unwrap();
+        let raw = gst::Caps::builder("audio/x-raw").build();
+        let commentary = gst::Stream::new(
+            Some("commentary"),
+            Some(&raw),
+            gst::StreamType::AUDIO,
+            gst::StreamFlags::SELECT,
+        );
+        let mut tags = gst::TagList::new();
+        tags.get_mut().unwrap().add::<gst::tags::Title>(
+            &"Audio Commentary",
+            gst::TagMergeMode::Replace,
+        );
+        commentary.set_tags(Some(&tags));
+        let collection = gst::StreamCollection::builder(None)
+            .stream(gst::Stream::new(
+                Some("main"),
+                Some(&raw),
+                gst::StreamType::AUDIO,
+                gst::StreamFlags::empty(),
+            ))
+            .stream(commentary)
+            .build();
+        for missing in [None, Some("  ".to_owned())] {
+            let mut ordinary = audio(0, "en", "Feature");
+            ordinary.channels = Some(6);
+            let mut commentary = audio(1, "en", "");
+            commentary.title = missing;
+            let (mut audio, _) =
+                convert_audio_tracks(vec![ordinary, commentary]);
+            enrich_stream_metadata(&collection, &mut audio, &mut []);
+            assert_eq!(audio[1].title.as_deref(), Some("Audio Commentary"));
+            assert_eq!(audio[0].title.as_deref(), Some("Feature"));
+            let expected = audio[0].id.clone();
+            let catalog = TrackCatalog {
+                selected_audio: Some(audio[1].id.clone()),
+                audio,
+                ..Default::default()
+            };
+            let mut selector = crate::automatic_tracks::AutomaticTracks::new(Some(
+                ferrex_core::api::types::playback_defaults::PlaybackDefaults {
+                    language: Some("en".into()),
+                    ..Default::default()
+                },
+            ));
+            assert_eq!(
+                selector
+                    .decide(&catalog, Some(2), Some("headphones".into()))
+                    .unwrap()
+                    .0,
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
     fn audio_identity_survives_backend_index_reordering() {
         let (first, _) = convert_audio_tracks(vec![
             audio(0, "eng", "Main"),
@@ -1556,6 +1613,19 @@ fn enrich_stream_metadata(
         };
         if stream.stream_type().contains(gst::StreamType::AUDIO) {
             if let Some(track) = audio.get_mut(a) {
+                if track
+                    .title
+                    .as_deref()
+                    .is_none_or(|title| title.trim().is_empty())
+                {
+                    track.title = stream
+                        .tags()
+                        .and_then(|tags| {
+                            tags.get::<gst::tags::Title>()
+                                .map(|title| title.get().to_owned())
+                        })
+                        .filter(|title| !title.trim().is_empty());
+                }
                 track.is_default = default;
                 track.playable =
                     caps.as_ref().is_none_or(|caps| audio_caps_playable(caps));
