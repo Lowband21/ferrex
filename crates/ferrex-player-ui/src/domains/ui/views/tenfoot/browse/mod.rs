@@ -153,6 +153,14 @@ fn controls(state: &State, id: LibraryId) -> Vec<Control> {
     let sort = controls.remove(0);
     controls.swap(0, 1);
     controls.push(sort);
+    for control in &mut controls {
+        if matches!(control.key.entity.as_str(), "wide" | "posters") {
+            control.width = 164.0 * scale;
+            if control.selected {
+                control.message = UiMessage::NoOp;
+            }
+        }
+    }
     if state.window_size.width < 1100.0 * scale {
         for control in &mut controls {
             control.width = 48.0 * scale;
@@ -216,6 +224,8 @@ fn strip<'a>(
     let mut cells = row![];
     for (index, control) in controls.into_iter().enumerate() {
         let focused = nav::focused(state, &control.key);
+        let layout_choice =
+            picker && matches!(control.key.entity.as_str(), "wide" | "posters");
         let text: Element<'_, UiMessage> = if picker
             && index > 0
             && state.window_size.width < 1100.0 * scale
@@ -248,6 +258,21 @@ fn strip<'a>(
             .spacing(8.0 * scale)
             .align_y(iced::Alignment::Center)
             .into()
+        } else if layout_choice {
+            row![
+                label(control.title.clone(), 22.0 * scale),
+                if control.selected {
+                    Element::from(crate::common::ui_utils::icon_text_with_size(
+                        lucide_icons::Icon::Check,
+                        18.0 * scale,
+                    ))
+                } else {
+                    Element::from(Space::new().width(18.0 * scale))
+                }
+            ]
+            .spacing(8.0 * scale)
+            .align_y(iced::Alignment::Center)
+            .into()
         } else {
             label(control.title.clone(), 22.0 * scale).into()
         };
@@ -256,10 +281,18 @@ fn strip<'a>(
                 .width(Length::Fill)
                 .height(64.0 * scale)
                 .padding([0.0, 16.0 * scale])
-                .style(super::super::header::cell_style(
-                    control.selected,
-                    focused,
-                ))
+                .style(move |theme, status| {
+                    if layout_choice {
+                        super::super::header::layout_style(control.selected)(
+                            theme, status,
+                        )
+                    } else {
+                        super::super::header::cell_style(
+                            control.selected,
+                            focused,
+                        )(theme, status)
+                    }
+                })
                 .on_press_maybe(
                     control.enabled.then_some(control.message.clone()),
                 );
@@ -270,10 +303,11 @@ fn strip<'a>(
         };
         cells = cells.push(
             container(super::super::components::primitives::hint_tooltip(
-                super::super::header::cell_frame(
+                super::super::header::segment_frame(
                     widget,
                     control.selected,
                     focused,
+                    !layout_choice || control.key.entity == "posters",
                 ),
                 label(control.title, 16.0 * scale),
                 iced::widget::tooltip::Position::Bottom,
@@ -283,7 +317,13 @@ fn strip<'a>(
             .id(input_focus::reveal_id(&control.key)),
         );
         if index == 0 && picker {
-            cells = cells.push(Space::new().width(gap));
+            cells = cells.push(
+                container(super::super::browse_controls::count_label(
+                    state,
+                    18.0 * scale,
+                ))
+                .width(gap),
+            );
         }
     }
     container(super::super::header::cell_frame(

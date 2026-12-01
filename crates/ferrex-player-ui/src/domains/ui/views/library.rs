@@ -149,15 +149,7 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
             let inset = desktop_content_inset(state);
             let side_padding = iced::Padding::ZERO.left(inset).right(inset);
             let mut main_col = if super::browse_controls::active(state) {
-                column![
-                    container(error_section).padding(side_padding),
-                    container(
-                        text(super::browse_controls::result_count(state))
-                            .size(fonts.caption)
-                            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                    )
-                    .padding(side_padding)
-                ]
+                column![container(error_section).padding(side_padding)]
             } else {
                 column![error_section]
             };

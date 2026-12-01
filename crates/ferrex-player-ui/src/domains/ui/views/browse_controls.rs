@@ -396,24 +396,36 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
                 } else {
                     "Posters"
                 })
-                .size(14.0 * scale)
+                .size(14.0 * scale),
+                if mode == choice {
+                    Element::from(crate::common::ui_utils::icon_text_with_size(
+                        Icon::Check,
+                        14.0 * scale,
+                    ))
+                } else {
+                    Element::from(Space::new().width(14.0 * scale))
+                }
             ]
             .spacing(8.0 * scale)
             .align_y(iced::Alignment::Center)
             .into()
         };
-        let m: UiMessage = LibraryUiMessage::SetViewMode(id, choice).into();
+        let m: UiMessage = if mode == choice {
+            UiMessage::NoOp
+        } else {
+            LibraryUiMessage::SetViewMode(id, choice).into()
+        };
         let b = keyboard_action_with_id(
             button(
                 container(label)
                     .center_x(Length::Fill)
                     .center_y(Length::Fill),
             )
-            .width(if compact { 48.0 * scale } else { 128.0 * scale })
+            .width(if compact { 48.0 * scale } else { 144.0 * scale })
             .height(64.0 * scale)
             .padding([0, if compact { 0 } else { 16 }])
             .on_press(m.clone())
-            .style(header::cell_style(mode == choice, false)),
+            .style(header::layout_style(mode == choice)),
             m,
             scale,
             if choice == super::library_surface::ViewMode::Wide {
@@ -423,7 +435,12 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
             },
         );
         primitives::hint_tooltip(
-            header::cell_frame(b, mode == choice, false),
+            header::segment_frame(
+                b,
+                mode == choice,
+                false,
+                choice == super::library_surface::ViewMode::Posters,
+            ),
             if choice == super::library_surface::ViewMode::Wide {
                 "Wide"
             } else {
@@ -436,7 +453,7 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
     }));
     row![
         library_picker(state, compact),
-        Space::new().width(Length::Fill),
+        count_label(state, 14.0 * scale),
         layout,
         save,
         sort,
@@ -445,6 +462,41 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
     .spacing(0)
     .align_y(iced::Alignment::Center)
     .width(Length::Fill)
+    .into()
+}
+
+/// Count metadata consumes only the flexible space between the picker and actions.
+pub(super) fn count_label(
+    state: &State,
+    font_size: f32,
+) -> Element<'_, UiMessage> {
+    let count = result_count(state);
+    let full = count.clone();
+    let scale = state.domains.ui.state.size_provider.scale;
+    let value = iced::widget::responsive(move |bounds| {
+        container(
+            text(header::picker_elide(
+                &count,
+                (bounds.width - 32.0 * scale).max(0.0),
+                font_size,
+            ))
+            .font(iced::Font::with_name("Inter"))
+            .size(font_size)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .color(FerrexTheme::SubduedText.text_color()),
+        )
+        .padding([0.0, 16.0 * scale])
+        .center_y(Length::Fill)
+        .into()
+    })
+    .width(Length::Fill)
+    .height(64.0 * scale);
+    primitives::hint_tooltip(
+        value,
+        text(full),
+        tooltip::Position::Bottom,
+        scale,
+    )
     .into()
 }
 

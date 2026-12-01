@@ -709,7 +709,7 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
         .height(height)
         .padding(0)
         .style(cell_style(selected, focused));
-        let framed = cell_frame(button, selected, focused);
+        let framed = cell_frame(button, false, focused);
         let framed: Element<'a, UiMessage> = if focused {
             Stack::new()
                 .push(framed)
@@ -743,16 +743,12 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
             .id(iced::widget::Id::from(format!("tenfoot-header:{target:?}"))),
         );
     }
-    container(cell_frame(
-        controls.width(Length::Fill).height(height),
-        false,
-        false,
-    ))
-    .style(|_| container::Style {
-        background: Some(iced::Color::from_rgb8(17, 29, 37).into()),
-        ..Default::default()
-    })
-    .into()
+    container(row_baseline(controls.width(Length::Fill).height(height)))
+        .style(|_| container::Style {
+            background: Some(iced::Color::from_rgb8(17, 29, 37).into()),
+            ..Default::default()
+        })
+        .into()
 }
 
 fn primary_destinations(
@@ -829,10 +825,44 @@ pub(super) fn cell_style(
         ..Default::default()
     }
 }
+pub(super) fn layout_style(
+    selected: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| button::Style {
+        background: Some(
+            if selected {
+                iced::Color::from_rgb8(43, 72, 82)
+            } else if status == button::Status::Hovered {
+                iced::Color::from_rgb8(27, 45, 54)
+            } else {
+                iced::Color::from_rgb8(8, 17, 22)
+            }
+            .into(),
+        ),
+        text_color: if selected {
+            theme::MediaServerTheme::TEXT_PRIMARY
+        } else {
+            theme::MediaServerTheme::TEXT_SECONDARY
+        },
+        border: iced::Border::default(),
+        ..Default::default()
+    }
+}
+
 pub(super) fn cell_frame<'a>(
     content: impl Into<Element<'a, UiMessage>>,
     selected: bool,
     focused: bool,
+) -> Element<'a, UiMessage> {
+    segment_frame(content, selected, focused, true)
+}
+
+/// Adjacent layout choices share one track rather than independent cell borders.
+pub(super) fn segment_frame<'a>(
+    content: impl Into<Element<'a, UiMessage>>,
+    selected: bool,
+    focused: bool,
+    end_divider: bool,
 ) -> Element<'a, UiMessage> {
     let divider = row![
         Space::new().width(Length::Fill),
@@ -845,7 +875,10 @@ pub(super) fn cell_frame<'a>(
             })
     ]
     .height(Length::Fill);
-    let mut stack = Stack::new().push(content).push(divider);
+    let mut stack = Stack::new().push(content);
+    if end_divider {
+        stack = stack.push(divider);
+    }
     if selected {
         stack = stack.push(iced::widget::column![
             Space::new().height(Length::Fill),
@@ -935,7 +968,13 @@ fn desktop_primary_header<'a>(
             .into()
     })
     .height(64.0 * state.domains.ui.state.size_provider.scale);
-    // The row owns its lower edge, including the flexible space between tools.
+    row_baseline(content)
+}
+
+/// The row owns its lower edge, including the flexible space between tools.
+fn row_baseline<'a>(
+    content: impl Into<Element<'a, UiMessage>>,
+) -> Element<'a, UiMessage> {
     Stack::new()
         .push(content)
         .push(iced::widget::column![
