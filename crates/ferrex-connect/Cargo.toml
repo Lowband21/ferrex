@@ -1,0 +1,36 @@
+[package]
+name = "ferrex-connect"
+description = "Direct encrypted connectivity for Ferrex native clients and servers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+iroh = { version = "=1.5.0", default-features = false, features = ["tls-ring", "portmapper"] }
+tokio = { workspace = true, features = ["net", "io-util", "sync"] }
+tokio-util = { workspace = true, features = ["rt"] }
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+uuid.workspace = true
+url.workspace = true
+rand.workspace = true
+tracing.workspace = true
+hyper = { version = "1.8", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+http-body-util = "0.1"
+bytes = "1"
+
+[dev-dependencies]
+futures-util.workspace = true
+axum.workspace = true
+reqwest.workspace = true
+tower.workspace = true
+tokio-tungstenite.workspace = true

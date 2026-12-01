@@ -1,0 +1,362 @@
+use std::{
+    convert::Infallible,
+    fmt, io,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    task::{Context, Poll},
+    time::Duration,
+};
+
+use anyhow::ensure;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
+use hyper::{
+    Request, Response, StatusCode, body::Incoming, header, service::service_fn,
+};
+use hyper_util::rt::TokioIo;
+use iroh::{Endpoint, endpoint::Connection};
+use serde::Serialize;
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    net::TcpListener,
+    sync::{Mutex, Semaphore, watch},
+};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+
+use crate::{ALPN, ConnectionDescriptor, client_endpoint};
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+type Body = UnsyncBoxBody<Bytes, BoxError>;
+
+/// Transport state only; a direct connection does not grant content authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BridgeStatus {
+    /// A new direct route is being established.
+    Connecting,
+    /// The pinned peer is connected directly.
+    Direct,
+    /// No direct connection is available.
+    Unavailable,
+    /// This bridge has permanently closed.
+    Closed,
+}
+
+/// Bytes crossing the direct HTTP streams, including HTTP protocol overhead.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct TransferBytes {
+    /// Received HTTP bytes.
+    pub received: u64,
+    /// Sent HTTP bytes.
+    pub sent: u64,
+}
+
+struct Shared {
+    endpoint: Endpoint,
+    descriptor: ConnectionDescriptor,
+    connection: Mutex<Option<Connection>>,
+    cancel: CancellationToken,
+    tasks: TaskTracker,
+    status: watch::Sender<BridgeStatus>,
+    received: AtomicU64,
+    sent: AtomicU64,
+    authority: String,
+    prefix: String,
+}
+
+/// An authenticated loopback HTTP facade over a pinned, direct QUIC connection.
+///
+/// Call `close` when switching accounts or servers. Dropping also cancels work,
+/// but explicit close additionally waits for all owned tasks to finish.
+pub struct Bridge {
+    shared: Arc<Shared>,
+    base_url: String,
+}
+
+impl fmt::Debug for Bridge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Bridge")
+            .field("server_id", &self.shared.descriptor.server_id)
+            .field("status", &self.status())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Bridge {
+    /// Start a local facade. Peer authentication occurs before forwarding HTTP.
+    pub async fn start(
+        descriptor: ConnectionDescriptor,
+    ) -> anyhow::Result<Self> {
+        descriptor.validate()?;
+        let endpoint = client_endpoint().await?;
+        Self::with_endpoint(descriptor, endpoint).await
+    }
+
+    pub(crate) async fn with_endpoint(
+        descriptor: ConnectionDescriptor,
+        endpoint: Endpoint,
+    ) -> anyhow::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let local = listener.local_addr()?;
+        let secret: [u8; 32] = rand::random();
+        let prefix =
+            format!("/__ferrex_connect/{}", URL_SAFE_NO_PAD.encode(secret));
+        let (status, _) = watch::channel(BridgeStatus::Unavailable);
+        let base_url = format!("http://{local}{prefix}");
+        let shared = Arc::new(Shared {
+            endpoint,
+            descriptor,
+            connection: Mutex::new(None),
+            cancel: CancellationToken::new(),
+            tasks: TaskTracker::new(),
+            status,
+            received: AtomicU64::new(0),
+            sent: AtomicU64::new(0),
+            authority: local.to_string(),
+            prefix,
+        });
+        let state = shared.clone();
+        shared.tasks.spawn(async move {
+            let capacity = Arc::new(Semaphore::new(64));
+            loop {
+                let socket = tokio::select! {
+                    biased;
+                    _ = state.cancel.cancelled() => break,
+                    result = listener.accept() => match result { Ok((s, _)) => s, Err(_) => break },
+                };
+                let Ok(permit) = capacity.clone().try_acquire_owned() else { continue; };
+                let connection_state = state.clone();
+                state.tasks.spawn(async move {
+                    let _permit = permit;
+                    let cancel = connection_state.cancel.clone();
+                    let service = service_fn(move |request| forward(request, connection_state.clone()));
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => {},
+                        _ = hyper::server::conn::http1::Builder::new()
+                            .max_buf_size(64 * 1024)
+                            .serve_connection(TokioIo::new(socket), service).with_upgrades() => {},
+                    }
+                });
+            }
+        });
+        Ok(Self { shared, base_url })
+    }
+
+    /// Secret-bearing local URL for native API and playback clients. Do not log.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Current transport status, independent of the Ferrex login state.
+    pub fn status(&self) -> BridgeStatus {
+        *self.shared.status.borrow()
+    }
+
+    /// Subscribe to connection state changes without polling.
+    pub fn subscribe(&self) -> watch::Receiver<BridgeStatus> {
+        self.shared.status.subscribe()
+    }
+
+    /// Snapshot direct stream transfer counters.
+    pub fn transferred(&self) -> TransferBytes {
+        TransferBytes {
+            received: self.shared.received.load(Ordering::Relaxed),
+            sent: self.shared.sent.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Establish the pinned direct route, without sending an application request.
+    pub async fn connect(&self) -> anyhow::Result<()> {
+        self.shared.connection().await.map(|_| ())
+    }
+
+    /// Cancel requests and upgrades, close QUIC, and join all owned tasks.
+    pub async fn close(&self) {
+        self.shared.cancel.cancel();
+        self.shared.status.send_replace(BridgeStatus::Closed);
+        self.shared.endpoint.close().await;
+        self.shared.tasks.close();
+        self.shared.tasks.wait().await;
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.shared.cancel.cancel();
+        self.shared.status.send_replace(BridgeStatus::Closed);
+    }
+}
+
+impl Shared {
+    async fn connection(self: &Arc<Self>) -> anyhow::Result<Connection> {
+        ensure!(!self.cancel.is_cancelled(), "connection closed");
+        let mut current = self.connection.lock().await;
+        if let Some(connection) =
+            current.as_ref().filter(|c| c.close_reason().is_none())
+        {
+            return Ok(connection.clone());
+        }
+        self.status.send_replace(BridgeStatus::Connecting);
+        let attempt = async {
+            let address = self.descriptor.resolve().await?;
+            let connection = self.endpoint.connect(address, ALPN).await?;
+            ensure!(
+                connection.paths().iter().all(|p| !p.is_relay()),
+                "unexpected relay transport"
+            );
+            Ok::<_, anyhow::Error>(connection)
+        };
+        let result = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err(anyhow::anyhow!("connection closed")),
+            result = tokio::time::timeout(Duration::from_secs(12), attempt) =>
+                result.map_err(|_| anyhow::anyhow!("direct connection timed out")).and_then(|r| r),
+        };
+        match result {
+            Ok(connection) => {
+                self.status.send_replace(BridgeStatus::Direct);
+                *current = Some(connection.clone());
+                let state = self.clone();
+                let observed = connection.clone();
+                self.tasks.spawn(async move {
+                    tokio::select! {
+                        biased;
+                        _ = state.cancel.cancelled() => {},
+                        _ = observed.closed() => {
+                            // Do not let a retired connection overwrite a newer route's state.
+                            let current = state.connection.lock().await;
+                            if current.as_ref().is_some_and(|c| c.stable_id() == observed.stable_id()) {
+                                state.status.send_replace(BridgeStatus::Unavailable);
+                            }
+                        },
+                    }
+                });
+                Ok(connection)
+            }
+            Err(error) => {
+                self.status.send_replace(if self.cancel.is_cancelled() {
+                    BridgeStatus::Closed
+                } else {
+                    BridgeStatus::Unavailable
+                });
+                Err(error)
+            }
+        }
+    }
+}
+
+async fn forward(
+    mut request: Request<Incoming>,
+    state: Arc<Shared>,
+) -> Result<Response<Body>, Infallible> {
+    let result = async {
+        ensure!(!request.headers().contains_key(header::ORIGIN), "browser request refused");
+        ensure!(request.headers().get(header::HOST).and_then(|h| h.to_str().ok()) == Some(&state.authority), "invalid bridge authority");
+        ensure!(request.method() != hyper::Method::CONNECT && request.uri().scheme().is_none(), "proxy request refused");
+        let raw = request.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
+        let path = raw.strip_prefix(&state.prefix).filter(|p| p.starts_with('/')).ok_or_else(|| anyhow::anyhow!("invalid bridge credential"))?;
+        *request.uri_mut() = path.parse()?;
+        // The authenticated transport provides this context; request headers do not.
+        for name in ["forwarded", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host"] {
+            request.headers_mut().remove(name);
+        }
+        request.headers_mut().insert(header::HOST, hyper::header::HeaderValue::from_static("ferrex"));
+        let client_upgrade = hyper::upgrade::on(&mut request);
+        let connection = state.connection().await?;
+        let (send, recv) = connection.open_bi().await?;
+        let io = Metered { inner: tokio::io::join(recv, send), state: state.clone() };
+        let (mut sender, http) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
+        let cancel = state.cancel.clone();
+        state.tasks.spawn(async move {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {},
+                _ = http.with_upgrades() => {},
+            }
+        });
+        let mut response = sender.send_request(request).await?;
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+            let peer_upgrade = hyper::upgrade::on(&mut response);
+            let cancel = state.cancel.clone();
+            state.tasks.spawn(async move {
+                let transfer = async {
+                    let (client, peer) = tokio::try_join!(client_upgrade, peer_upgrade)?;
+                    let mut client = TokioIo::new(client);
+                    let mut peer = TokioIo::new(peer);
+                    tokio::io::copy_bidirectional(&mut client, &mut peer).await?;
+                    Ok::<_, anyhow::Error>(())
+                };
+                tokio::select! { _ = cancel.cancelled() => {}, _ = transfer => {} }
+            });
+        }
+        // Redirects must not take a session or media request outside the pinned peer.
+        if response.status().is_redirection() && response.headers().contains_key(header::LOCATION) {
+            anyhow::bail!("redirect outside the direct transport refused");
+        }
+        Ok::<_, anyhow::Error>(response.map(|body| body.map_err(|e| -> BoxError { Box::new(e) }).boxed_unsync()))
+    }.await;
+    Ok(result.unwrap_or_else(|_| {
+        Response::builder()
+            .status(StatusCode::BAD_GATEWAY)
+            .body(
+                Full::new(Bytes::from_static(
+                    b"Ferrex direct connection unavailable",
+                ))
+                .map_err(|never| -> BoxError { match never {} })
+                .boxed_unsync(),
+            )
+            .unwrap()
+    }))
+}
+
+struct Metered<T> {
+    inner: T,
+    state: Arc<Shared>,
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for Metered<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buffer.filled().len();
+        let result = Pin::new(&mut self.inner).poll_read(cx, buffer);
+        self.state.received.fetch_add(
+            (buffer.filled().len() - before) as u64,
+            Ordering::Relaxed,
+        );
+        result
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for Metered<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write(cx, buffer);
+        if let Poll::Ready(Ok(count)) = result {
+            self.state.sent.fetch_add(count as u64, Ordering::Relaxed);
+        }
+        result
+    }
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
