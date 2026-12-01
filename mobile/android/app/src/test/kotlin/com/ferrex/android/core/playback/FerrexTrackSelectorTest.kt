@@ -22,8 +22,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class FerrexTrackSelectorTest {
-    private fun audio(id: String, language: String?, channels: Int) = TrackGroup(id,
-        Format.Builder().setId(id).setSampleMimeType("audio/ac3").setLanguage(language).setChannelCount(channels).setSampleRate(48_000).build())
+    private fun audio(id: String, language: String?, channels: Int, label: String? = null, roles: Int = 0) = TrackGroup(id,
+        Format.Builder().setId(id).setSampleMimeType("audio/ac3").setLanguage(language).setChannelCount(channels)
+            .setSampleRate(48_000).setLabel(label).setRoleFlags(roles).build())
     private fun subtitle(id: String, language: String) = TrackGroup(id,
         Format.Builder().setId(id).setSampleMimeType("application/x-subrip").setLanguage(language).build())
     private fun capabilities(type: Int) = object : RendererCapabilities {
@@ -65,6 +66,48 @@ class FerrexTrackSelectorTest {
             selector.prepare(PlaybackDefaults("en-US", "US", "auto"), null)
             assertEquals("english-stereo" to null, select(selector, audio("foreign", "ja", 8),
                 audio("english-surround", "eng", 6), audio("english-stereo", "en", 2), subtitle("english-sub", "en")))
+        } finally { selector.release() }
+    }
+
+    @Test fun titleOnlyCommentaryCannotBeatProgramAudioThatNeedsDownmixing() {
+        val selector = selector()
+        try {
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null)
+            assertEquals("program" to null, select(selector,
+                audio("commentary", "en", 2, label = "Director's Commentary"),
+                audio("program", "en", 6)))
+        } finally { selector.release() }
+    }
+
+    @Test fun flaggedCommentaryCannotReplaceForeignProgramAudio() {
+        val selector = selector()
+        try {
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null)
+            assertEquals("program" to "english-sub", select(selector,
+                audio("commentary", "en", 2, roles = C.ROLE_FLAG_COMMENTARY),
+                audio("program", "ja", 6), subtitle("english-sub", "en")))
+        } finally { selector.release() }
+    }
+
+    @Test fun explicitNativeCommentarySelectionRemainsAvailable() {
+        val selector = selector()
+        try {
+            val commentary = audio("commentary", "en", 2, label = "Cast commentary")
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null)
+            selector.parameters = selector.buildUponParameters()
+                .setOverrideForType(TrackSelectionOverride(commentary, 0)).build()
+            assertEquals("commentary" to null, select(selector, commentary, audio("program", "en", 6)))
+        } finally { selector.release() }
+    }
+
+    @Test fun audioDescriptionIsPreferredToCommentaryWhenProgramAudioIsAbsent() {
+        val selector = selector()
+        try {
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null)
+            assertEquals("description" to "english-sub", select(selector,
+                audio("commentary", "en", 2, roles = C.ROLE_FLAG_COMMENTARY),
+                audio("description", "ja", 6, label = "Descriptive commentary", roles = C.ROLE_FLAG_DESCRIBES_VIDEO),
+                subtitle("english-sub", "en")))
         } finally { selector.release() }
     }
 

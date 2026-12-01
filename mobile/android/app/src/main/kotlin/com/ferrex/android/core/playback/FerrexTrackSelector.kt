@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.trackselection.MappingTrackSelector.MappedTrackInfo
 import com.ferrex.presentation.core.*
+import com.ferrex.presentation.ffi.resolvePlaybackAudioRole
 import com.ferrex.presentation.ffi.selectPlaybackTracks
 
 /** Runs before renderers start. Native explicit overrides are applied by Media3 after this policy. */
@@ -96,7 +97,7 @@ internal class FerrexTrackSelector(context: Context,
             audio = audio.map { a -> SelectionAudioTrack(a.id, a.format.language,
                 a.format.channelCount.takeIf { it > 0 }?.toUInt(),
                 a.format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
-                a.playable, audioRole(a.format.roleFlags), outputFit?.invoke(a.format) ?:
+                a.playable, audioRole(a.format), outputFit?.invoke(a.format) ?:
                     if (info.getRendererName(a.renderer) == "FfmpegAudioRenderer") output.pcmFit(a.format) else output.fit(a.format)) },
             subtitles = text.map { a -> SelectionSubtitleTrack(a.id, a.format.language,
                 a.format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
@@ -120,11 +121,14 @@ internal class FerrexTrackSelector(context: Context,
     }
 }
 
-internal fun audioRole(flags: Int): AudioTrackRole = when {
-    flags and C.ROLE_FLAG_COMMENTARY != 0 -> AudioTrackRole.COMMENTARY
-    flags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0 -> AudioTrackRole.DESCRIPTION
-    flags and C.ROLE_FLAG_MAIN != 0 -> AudioTrackRole.MAIN
-    else -> AudioTrackRole.UNKNOWN
+internal fun audioRole(format: Format): AudioTrackRole {
+    val reported = when {
+        format.roleFlags and C.ROLE_FLAG_COMMENTARY != 0 -> AudioTrackRole.COMMENTARY
+        format.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0 -> AudioTrackRole.DESCRIPTION
+        format.roleFlags and C.ROLE_FLAG_MAIN != 0 -> AudioTrackRole.MAIN
+        else -> AudioTrackRole.UNKNOWN
+    }
+    return resolvePlaybackAudioRole(reported, format.label)
 }
 
 @androidx.annotation.RequiresApi(32)
