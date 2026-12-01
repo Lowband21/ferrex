@@ -141,6 +141,15 @@ fn reason_message(reason_code: &str) -> &'static str {
         "unsupported_media_layout" => {
             "This path does not contain a supported media layout"
         }
+        "media_match_not_found" => {
+            "No catalog entry agreed with the available title and year"
+        }
+        "media_match_ambiguous" => {
+            "Multiple catalog entries fit this file. Add a provider ID to identify it."
+        }
+        "media_identity_conflict" => {
+            "The explicit provider IDs identify different catalog entries"
+        }
         "temporary_scan_issue" => "A temporary scan issue is being retried",
         "scan_cancelled" | "scan_canceled" => "The scan was canceled",
         _ => "Review this path and rescan when it is ready",

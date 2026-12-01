@@ -395,7 +395,7 @@ impl TmdbMetadataActor {
             })?;
             if resolved.is_some_and(|existing| existing != found) {
                 return Err(MediaError::Conflict(
-                    "explicit provider IDs identify different items".into(),
+                    "media_identity_conflict".into(),
                 ));
             }
             resolved = Some(found);
@@ -506,12 +506,9 @@ impl TmdbMetadataActor {
         }
 
         select_match(&ranked)
+            .map_err(|_| MediaError::Conflict("media_match_ambiguous".into()))?
             .map(|candidate| candidate.inner.id)
-            .ok_or_else(|| {
-                MediaError::NotFound(format!(
-                    "no unambiguous series match for {title}"
-                ))
-            })
+            .ok_or_else(|| MediaError::NotFound("media_match_not_found".into()))
     }
 
     fn extract_technical_metadata(
@@ -2062,9 +2059,12 @@ impl TmdbMetadataActor {
                 );
             }
 
-            if let Some(candidate) = select_match(&ranked) {
-                let tmdb_id = candidate.inner.id;
-                return Ok(tmdb_id);
+            // A less constrained query must not turn an observed tie into a
+            // match by dropping one of the candidates from its result page.
+            if let Some(candidate) = select_match(&ranked).map_err(|_| {
+                MediaError::Conflict("media_match_ambiguous".into())
+            })? {
+                return Ok(candidate.inner.id);
             }
         }
 
@@ -2076,10 +2076,7 @@ impl TmdbMetadataActor {
             );
         }
 
-        Err(MediaError::NotFound(format!(
-            "Movie match not found (title={:#?}, year={:?})",
-            clean_title, year_hint
-        )))
+        Err(MediaError::NotFound("media_match_not_found".into()))
     }
 
     fn movie_primary_image_jobs(

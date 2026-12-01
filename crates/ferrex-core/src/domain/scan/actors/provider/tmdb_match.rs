@@ -110,19 +110,26 @@ pub struct RankedCandidate<'a, T> {
     pub rank: CandidateRank,
 }
 
+#[derive(Debug)]
+pub struct AmbiguousMatch;
+
 /// Select only when the leading candidate has stronger identity evidence.
 /// Votes, popularity and artwork cannot resolve an identity tie.
-pub fn select_match<'a, T>(ranked: &[RankedCandidate<'a, T>]) -> Option<&'a T> {
+pub fn select_match<'a, T>(
+    ranked: &[RankedCandidate<'a, T>],
+) -> Result<Option<&'a T>, AmbiguousMatch> {
     let mut acceptable =
         ranked.iter().filter(|entry| entry.rank.is_acceptable());
-    let best = acceptable.next()?;
+    let Some(best) = acceptable.next() else {
+        return Ok(None);
+    };
     if acceptable.next().is_some_and(|next| {
         next.rank.title.exact_normalized == best.rank.title.exact_normalized
             && next.rank.year == best.rank.year
     }) {
-        return None;
+        return Err(AmbiguousMatch);
     }
-    Some(best.candidate)
+    Ok(Some(best.candidate))
 }
 
 fn normalize_title(raw: &str) -> String {
@@ -453,7 +460,7 @@ mod tests {
             ),
         ];
         let ranked = rank_movie_candidates("Dune", Some(2021), &results);
-        assert_eq!(select_match(&ranked).unwrap().inner.id, 1);
+        assert_eq!(select_match(&ranked).unwrap().unwrap().inner.id, 1);
     }
 
     #[test]
@@ -472,7 +479,7 @@ mod tests {
         ];
         for title in ["Rocky", "Rocky 3"] {
             let ranked = rank_movie_candidates(title, Some(1977), &results);
-            assert!(select_match(&ranked).is_none(), "{title}");
+            assert!(select_match(&ranked).unwrap().is_none(), "{title}");
         }
     }
 
@@ -490,12 +497,12 @@ mod tests {
             ),
         ];
         let unrelated = rank_series_candidates("Archer", None, &results);
-        assert!(select_match(&unrelated).is_none());
+        assert!(select_match(&unrelated).unwrap().is_none());
         let ambiguous = rank_series_candidates("The Office", None, &results);
-        assert!(select_match(&ambiguous).is_none());
+        assert!(select_match(&ambiguous).is_err());
         let with_year =
             rank_series_candidates("The Office", Some(2001), &results);
-        assert_eq!(select_match(&with_year).unwrap().inner.id, 1);
+        assert_eq!(select_match(&with_year).unwrap().unwrap().inner.id, 1);
     }
 
     #[test]
