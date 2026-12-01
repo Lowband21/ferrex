@@ -136,6 +136,30 @@ pub struct TrackPreferenceIntent {
     pub subtitle_language: Option<String>,
 }
 
+/// A source-owned lease stops experimental work when the final source is retired.
+pub struct TranscodeLease {
+    pub runtime: tokio::runtime::Handle,
+    pub media: uuid::Uuid,
+    pub session: uuid::Uuid,
+    pub api: std::sync::Arc<dyn ferrex_player_api::services::api::ApiService>,
+}
+impl PartialEq for TranscodeLease {
+    fn eq(&self, other: &Self) -> bool {
+        self.media == other.media && self.session == other.session
+    }
+}
+impl Eq for TranscodeLease {}
+impl Drop for TranscodeLease {
+    fn drop(&mut self) {
+        let api = self.api.clone();
+        let media = self.media;
+        let session = self.session;
+        self.runtime.spawn(async move {
+            api.cancel_transcode(media, session).await;
+        });
+    }
+}
+
 /// Media source plus authentication material.
 ///
 /// `Debug` intentionally omits the path, query, fragment, header values, and
@@ -143,6 +167,7 @@ pub struct TrackPreferenceIntent {
 /// reconstructing a URL in a loggable command line.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlaybackSource {
+    transcode_lease: Option<std::sync::Arc<TranscodeLease>>,
     track_intent: Option<TrackPreferenceIntent>,
     playback_defaults:
         Option<ferrex_core::api::types::playback_defaults::PlaybackDefaults>,
@@ -165,6 +190,7 @@ impl PlaybackSource {
 
     pub fn new(uri: Url) -> Self {
         Self {
+            transcode_lease: None,
             uri,
             playback_defaults: None,
             track_intent: None,
@@ -173,6 +199,14 @@ impl PlaybackSource {
             headers: Vec::new(),
             cookies: Vec::new(),
         }
+    }
+
+    pub fn with_transcode_lease(
+        mut self,
+        lease: Option<std::sync::Arc<TranscodeLease>>,
+    ) -> Self {
+        self.transcode_lease = lease;
+        self
     }
 
     pub fn with_track_intent(

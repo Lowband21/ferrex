@@ -24,9 +24,11 @@ data class PlaybackTicket(
     val token: String,
     val expiresInSeconds: Long,
     val playbackDefaults: PlaybackDefaults? = null,
+    val transcodeSession: String? = null,
 )
 
 interface PlaybackTicketTransport {
+    fun close() {}
     suspend fun fetchTicket(mediaId: String): ApiResult<PlaybackTicket>
 }
 
@@ -113,6 +115,7 @@ class PlaybackStreamUrlFactory(
         .addPathSegments("api/v1/stream")
         .addPathSegment(mediaId)
         .addQueryParameter(PLAYBACK_TICKET_QUERY_PARAMETER, ticket.token)
+        .apply { ticket.transcodeSession?.let { addQueryParameter("transcode_session", it); addQueryParameter("asset", "index.m3u8") } }
         .build()
         .toString()
 }

@@ -157,7 +157,20 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         val client = freshConnection().also { connection = it }
         val dataSource = OkHttpDataSource.Factory(client)
             .setUserAgent("Ferrex-Android/0.1").setTransferListener(telemetry)
-        val item = MediaItem.Builder().setMediaId(playback.route.logicalMediaId).setUri(playback.streamUrl).build()
+        val stream = android.net.Uri.parse(playback.streamUrl)
+        val transcoded = stream.getQueryParameter("transcode_session") != null
+        var sourceUri = stream
+        if (transcoded) {
+            val token = requireNotNull(stream.getQueryParameter(PLAYBACK_TICKET_QUERY_PARAMETER))
+            dataSource.setDefaultRequestProperties(mapOf("Authorization" to "Bearer $token"))
+            sourceUri = stream.buildUpon().clearQuery().apply {
+                stream.queryParameterNames.filter { it != PLAYBACK_TICKET_QUERY_PARAMETER }.forEach { name ->
+                    stream.getQueryParameters(name).forEach { appendQueryParameter(name, it) }
+                }
+            }.build()
+        }
+        val item = MediaItem.Builder().setMediaId(playback.route.logicalMediaId).setUri(sourceUri)
+            .apply { if (transcoded) setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8) }.build()
         val source = DefaultMediaSourceFactory(dataSource)
             .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy(telemetry)).createMediaSource(item)
         handler.removeCallbacks(watchdog); handler.post(watchdog)

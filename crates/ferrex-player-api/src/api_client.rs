@@ -1668,6 +1668,24 @@ impl ApiClient {
         self.execute_request(request).await
     }
 
+    /// Experimental negotiation may include bounded source indexing and GPU probes.
+    pub async fn start_experimental_transcode<
+        T: Serialize,
+        R: DeserializeOwned,
+    >(
+        &self,
+        path: &str,
+        body: &T,
+    ) -> Result<R> {
+        let request = self
+            .client
+            .post(self.build_url(path))
+            .json(body)
+            .timeout(Duration::from_secs(120));
+        let request = self.build_request(request).await;
+        self.execute_request(request).await
+    }
+
     /// DELETE request
     pub async fn delete<R: DeserializeOwned>(&self, path: &str) -> Result<R> {
         let url = self.build_url(path);

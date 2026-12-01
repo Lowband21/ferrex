@@ -240,7 +240,7 @@ pub async fn resolve_playback_stream_source(
 ) -> Result<PlaybackSource, String> {
     let media_id_string = file_id.to_string();
     let base = build_protected_stream_url(&server_url, &media_id_string);
-    let uri = url::Url::parse(&base).map_err(|_| {
+    let mut uri = url::Url::parse(&base).map_err(|_| {
         warn!("Could not construct a valid protected playback URL");
         "Could not prepare playback. Check the configured server URL."
             .to_string()
@@ -256,6 +256,17 @@ pub async fn resolve_playback_stream_source(
                 );
                 playback_ticket_failure_message(&error)
             })?;
+    let lease = ticket.transcode_session.map(|session| {
+        uri.query_pairs_mut()
+            .append_pair("transcode_session", &session.to_string())
+            .append_pair("asset", "index.m3u8");
+        std::sync::Arc::new(crate::contract::TranscodeLease {
+            runtime: tokio::runtime::Handle::current(),
+            media: file_id,
+            session,
+            api: api.clone(),
+        })
+    });
     let token = Zeroizing::new(ticket.access_token);
 
     if token.trim().is_empty() {
@@ -278,6 +289,7 @@ pub async fn resolve_playback_stream_source(
     // backend; the explicit legacy external-player boundary converts it only
     // when that compatibility path is selected.
     Ok(PlaybackSource::new(uri)
+        .with_transcode_lease(lease)
         .with_playback_defaults(ticket.playback_defaults)
         .with_header("Authorization", format!("Bearer {}", token.as_str())))
 }

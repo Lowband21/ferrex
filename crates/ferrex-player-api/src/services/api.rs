@@ -44,6 +44,8 @@ pub enum ImageFetchResult {
 /// Playback authorization and account/library defaults from the same response.
 #[derive(Clone, serde::Deserialize)]
 pub struct PlaybackTicket {
+    #[serde(skip)]
+    pub transcode_session: Option<Uuid>,
     pub access_token: String,
     pub expires_in: i64,
     #[serde(default)]
@@ -64,6 +66,8 @@ impl std::fmt::Debug for PlaybackTicket {
 /// Generic API service trait for server communication
 #[async_trait]
 pub trait ApiService: Send + Sync + Debug {
+    async fn cancel_transcode(&self, _media: Uuid, _session: Uuid) {}
+
     fn collection_authoring_session(
         &self,
         _account_id: Uuid,

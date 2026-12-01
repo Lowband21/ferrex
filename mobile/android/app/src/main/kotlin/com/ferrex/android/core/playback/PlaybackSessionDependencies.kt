@@ -119,13 +119,17 @@ internal class PlaybackSessionDependencies(
                 }.build()
         }
         val rejected = ApiResult.HttpError(403, "Playback session is no longer authorized")
-        val ticket = object : PlaybackTicketTransport {
+        val originalTicket = object : PlaybackTicketTransport {
             override suspend fun fetchTicket(mediaId: String): ApiResult<PlaybackTicket> {
                 val client = dispatchClient() ?: return rejected
                 val result = OkHttpPlaybackTicketTransport(client, config, ioDispatcher = ioDispatcher).fetchTicket(mediaId)
                 return if (current()) result else rejected
             }
         }
+        val ticket = if (com.ferrex.android.BuildConfig.EXPERIMENTAL_TRANSCODE_CAPABILITIES.isNotBlank()) {
+            ExperimentalTranscodeTransport(originalTicket, { dispatchClient() }, config,
+                com.ferrex.android.BuildConfig.EXPERIMENTAL_TRANSCODE_CAPABILITIES, processScope, ioDispatcher)
+        } else originalTicket
         val resume = object : PlaybackResumeProgressProvider {
             override suspend fun fetchResumeProgress(logicalMediaId: String): ApiResult<WatchMediaProgress?> {
                 val client = dispatchClient() ?: return rejected

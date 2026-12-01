@@ -3347,6 +3347,7 @@ impl ApiService for TestApiService {
             .clone()
         {
             Some(Ok(token)) => Ok(crate::services::api::PlaybackTicket {
+                transcode_session: None,
                 access_token: token,
                 expires_in: 21600,
                 playback_defaults: None,

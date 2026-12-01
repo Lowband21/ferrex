@@ -1710,10 +1710,43 @@ impl ApiService for ApiClientAdapter {
         media_id: &str,
     ) -> RepositoryResult<crate::services::api::PlaybackTicket> {
         let path = replace_param(v1::stream::PLAYBACK_TICKET, "{id}", media_id);
-        self.client
+        let mut ticket = self
+            .client
             .get::<crate::services::api::PlaybackTicket>(&path)
             .await
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
+            .map_err(map_collection_query_error)?;
+        // Developer opt-in supplies an explicit, versioned capability contract.
+        // Absence never negotiates, probes hardware or starts a server session.
+        if let Ok(value) =
+            std::env::var("FERREX_EXPERIMENTAL_TRANSCODING_CAPABILITIES")
+        {
+            let capabilities: ferrex_model::playback_plan::Capabilities =
+                serde_json::from_str(&value).map_err(|_| {
+                    RepositoryError::QueryFailed(
+                        "Invalid experimental playback capabilities".into(),
+                    )
+                })?;
+            #[derive(Deserialize)]
+            struct Started {
+                session_id: Option<Uuid>,
+            }
+            let path = replace_param(v1::stream::TRANSCODE, "{id}", media_id);
+            let started: Started = self
+                .client
+                .start_experimental_transcode(
+                    &path,
+                    &serde_json::json!({"capabilities": capabilities}),
+                )
+                .await
+                .map_err(map_collection_query_error)?;
+            ticket.transcode_session = started.session_id;
+        }
+        Ok(ticket)
+    }
+
+    async fn cancel_transcode(&self, media: Uuid, session: Uuid) {
+        let path = format!("/stream/{media}/transcode/{session}");
+        let _ = self.client.delete::<serde_json::Value>(&path).await;
     }
 
     async fn create_library(

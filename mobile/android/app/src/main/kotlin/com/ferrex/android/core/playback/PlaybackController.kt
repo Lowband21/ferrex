@@ -60,6 +60,7 @@ class PlaybackController(
     }
 
     fun close() {
+        ticketTransport?.close()
         closed = true
         workJob?.cancel()
         workJob = null
