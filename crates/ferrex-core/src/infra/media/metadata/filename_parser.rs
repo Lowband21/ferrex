@@ -211,21 +211,6 @@ impl FilenameParser {
             .replace(&cleaned_title, "${1}")
             .to_string();
 
-        // Handle multi-language titles (e.g., "Il Gladiatore II - Gladiator II")
-        // If there's a dash with potential duplicate title, take the part after the dash
-        if let Some(dash_pos) = cleaned_title.find(" - ") {
-            let _before_dash = &cleaned_title[..dash_pos];
-            let after_dash = &cleaned_title[dash_pos + 3..];
-
-            // Check if the part after dash looks like an English title
-            if after_dash.chars().any(|c| c.is_ascii_alphabetic())
-                && !after_dash.chars().all(|c| c.is_ascii_uppercase())
-            {
-                // Use the part after the dash if it looks like a proper title
-                cleaned_title = after_dash.to_string();
-            }
-        }
-
         // Remove year from the title if present
         if let Some(y) = year {
             cleaned_title = cleaned_title.replace(&format!(" {y}"), "");
@@ -273,9 +258,9 @@ impl FilenameParser {
         ).unwrap();
         cleaned = quality_cutoff_regex.replace(&cleaned, "").to_string();
 
-        // Remove edition info
+        // Edition cues require an explicit tag or a delimited suffix.
         let edition_regex = Regex::new(
-            r"(?i)[\s\-]*(unrated|extended|director'?s?\s*cut|theatrical|special\s*edition|ultimate\s*edition|final\s*cut|remastered|uncut|unknown).*$"
+            r"(?i)\s*(?:\{edition-[^}]+\}|\s+-\s+(?:unrated|extended(?: cut| edition)?|director'?s?\s*cut|theatrical(?: cut| edition)?|special\s*edition|ultimate\s*edition|final\s*cut|remastered|uncut))\s*$"
         ).unwrap();
         cleaned = edition_regex.replace(&cleaned, "").to_string();
 
@@ -590,6 +575,16 @@ mod tests {
             ("X-Men.2000.1080p.BluRay.mkv", "X-Men"),
             ("Ant-Man.2015.mkv", "Ant-Man"),
             ("Movie.2019-GRP.mkv", "Movie"),
+            ("The Unknown (1927).mkv", "The Unknown"),
+            (
+                "Star Trek - First Contact (1996).mkv",
+                "Star Trek - First Contact",
+            ),
+            ("Blade Runner (1982) - Final Cut.mkv", "Blade Runner"),
+            (
+                "Blade Runner (1982) {edition-Final Cut}.mkv",
+                "Blade Runner",
+            ),
         ];
         for (filename, expected) in cases {
             match parser.parse_as_movie(filename, Path::new("")) {
