@@ -49,7 +49,9 @@ def main():
                 run('ffmpeg', '-v', 'error', '-vaapi_device', device, '-i', str(source),
                     '-vf', f'format={"p010le" if depth == 10 else "nv12"},hwupload',
                     '-c:v', f'{codec}_vaapi', '-profile:v', 'high' if codec == 'h264' else ('main10' if depth == 10 else 'main'),
-                    '-rc_mode', 'CQP', '-qp', '18', str(output))
+                    '-rc_mode', 'CQP', '-qp', '18', '-color_primaries', 'bt709',
+                    '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
+                    '-bsf:v', f'{codec}_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0', str(output))
                 elapsed = time.monotonic() - start
                 info = json.loads(run('ffprobe', '-v', 'error', '-count_frames', '-show_streams',
                                      '-of', 'json', str(output)))['streams'][0]
@@ -57,16 +59,16 @@ def main():
                 assert (info['width'], info['height']) == (1280, 720), info
                 assert info['pix_fmt'] == pixel, info
                 for key in ('color_primaries', 'color_transfer', 'color_space'):
-                    assert info[key] == 'bt709', info
+                    assert info.get(key) == 'bt709', (name, codec, info)
                 run('ffmpeg', '-v', 'error', '-xerror', '-i', str(output), '-f', 'null', '-')
                 metrics = root / 'vmaf.json'
                 run('ffmpeg', '-v', 'error', '-i', str(output), '-i', str(source),
-                    '-lavfi', f'[0:v]setpts=PTS-STARTPTS[d];[1:v]setpts=PTS-STARTPTS[r];[d][r]libvmaf=log_fmt=json:log_path={metrics}:feature=name=float_ssim',
+                    '-lavfi', f'[0:v]settb=1/24,setpts=N[d];[1:v]settb=1/24,setpts=N[r];[d][r]libvmaf=log_fmt=json:log_path={metrics}:feature=name=float_ssim',
                     '-an', '-f', 'null', '-')
                 measured = json.loads(metrics.read_text())
                 pooled = measured['pooled_metrics']
-                assert pooled['vmaf']['mean'] >= 95, pooled
-                assert pooled['float_ssim']['mean'] >= 0.98, pooled
+                assert pooled['vmaf']['mean'] >= 95, (name, codec, pooled)
+                assert pooled['float_ssim']['mean'] >= 0.98, (name, codec, pooled)
                 result['results'].append({'sample': name, 'codec': codec, 'seconds': elapsed,
                     'bytes': output.stat().st_size, 'stream': info, 'metrics': pooled})
     print(json.dumps(result, indent=2))
