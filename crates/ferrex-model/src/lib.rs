@@ -58,6 +58,8 @@ pub mod media_id;
 pub mod media_type;
 /// Bounded season and episode number value objects.
 pub mod numbers;
+/// Opt-in playback planning contracts.
+pub mod playback_plan;
 /// Player/UI focused re-export surface.
 pub mod prelude;
 /// Rate-limit policy DTOs shared by configuration and server state.
