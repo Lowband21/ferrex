@@ -543,6 +543,9 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
             v1::stream::PLAYBACK_TICKET,
             get(stream_handlers::playback_ticket_handler),
         )
+        .route(v1::stream::PLAN, post(crate::handlers::stream::playback_plan::plan))
+        .route(v1::stream::TRANSCODE, post(crate::handlers::stream::playback_plan::start_session))
+        .route(v1::stream::TRANSCODE_SESSION, axum::routing::delete(crate::handlers::stream::playback_plan::cancel_session))
         // Sync session endpoints
         // Unimplemented
         //.route(

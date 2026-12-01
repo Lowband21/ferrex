@@ -371,6 +371,10 @@ pub mod v1 {
     }
 
     pub mod stream {
+        pub const TRANSCODE: &str = v1_path!("/stream/{id}/transcode");
+        pub const TRANSCODE_SESSION: &str =
+            v1_path!("/stream/{id}/transcode/{session}");
+        pub const PLAN: &str = v1_path!("/stream/{id}/plan");
         pub const PLAY: &str = v1_path!("/stream/{id}");
         pub const PLAYBACK_TICKET: &str = v1_path!("/stream/{id}/ticket");
         pub const REPORT_PROGRESS: &str =

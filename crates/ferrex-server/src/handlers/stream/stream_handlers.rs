@@ -276,6 +276,10 @@ pub struct ProgressReport {
 #[derive(Debug, Deserialize)]
 pub struct StreamAuthQuery {
     #[serde(default)]
+    transcode_session: Option<Uuid>,
+    #[serde(default)]
+    asset: Option<String>,
+    #[serde(default)]
     access_token: Option<String>,
 }
 
@@ -317,6 +321,21 @@ pub async fn stream_with_progress_handler(
         .map_err(|_| PlaybackHttpError::internal())?
     {
         return Err(PlaybackHttpError::media_not_found());
+    }
+
+    if let Some(session) = query.transcode_session {
+        return super::playback_plan::asset(
+            &state,
+            media_id,
+            validated.user_id,
+            session,
+            query.asset.as_deref().unwrap_or("index.m3u8"),
+            &token,
+        )
+        .await
+        .map_err(|(status, message)| {
+            PlaybackHttpError::plain(status, message)
+        });
     }
 
     let media_file = load_playback_source(&state, media_id).await?;
