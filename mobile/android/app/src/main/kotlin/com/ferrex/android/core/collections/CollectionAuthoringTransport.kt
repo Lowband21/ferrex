@@ -1,5 +1,7 @@
 package com.ferrex.android.core.collections
 
+import com.ferrex.android.core.api.ServerConfig
+
 import com.ferrex.android.core.home.HomeJsonBounds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -99,14 +101,14 @@ internal class OkHttpCollectionAuthoringTransport(
         val credentials = capture(binding)?.takeIf { it.stillCurrent() }
             ?: return CollectionAuthoringReply.Failure("Collection authority changed")
         return try {
-            val origin = binding.scope.origin.toHttpUrl()
+            val origin = ServerConfig.transportUrl(binding.scope.origin).toHttpUrl()
             val bound = client.newBuilder().addNetworkInterceptor { chain ->
                 val url = chain.request().url
                 if (!credentials.stillCurrent() || url.scheme != origin.scheme || url.host != origin.host || url.port != origin.port ||
                     !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw com.ferrex.android.core.api.RequestFenced("Collection authority changed")
                 chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
             }.build()
-            val request = Request.Builder().url(binding.scope.origin.trimEnd('/') + path).header("Accept", "application/json")
+            val request = Request.Builder().url(origin.toString().trimEnd('/') + path).header("Accept", "application/json")
                 .method(method, body?.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
             val call = bound.newCall(request)
             suspendCancellableCoroutine { continuation ->

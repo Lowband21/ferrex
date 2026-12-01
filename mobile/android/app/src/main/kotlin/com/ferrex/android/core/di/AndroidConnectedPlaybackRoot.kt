@@ -1,5 +1,7 @@
 package com.ferrex.android.core.di
 
+import com.ferrex.android.core.api.ServerConfig
+
 import android.content.Context
 import android.os.Looper
 import android.os.SystemClock
@@ -257,7 +259,7 @@ internal class AndroidConnectedPlaybackRoot(
                 current.loginGeneration==device.loginGeneration && channelBinding()!=null
         }
         val http=com.ferrex.android.core.playback.ordinary.OrdinaryHttpBinding(endpoint,valid) { path ->
-            okhttp3.Request.Builder().url(content.origin.trimEnd('/')+path)
+            okhttp3.Request.Builder().url(ServerConfig.transportUrl(content.origin)+path)
                 .header("Authorization","Bearer ${interceptor.contentAccessCredential().bearer.orEmpty()}")
                 .header("Accept","application/json")
         }

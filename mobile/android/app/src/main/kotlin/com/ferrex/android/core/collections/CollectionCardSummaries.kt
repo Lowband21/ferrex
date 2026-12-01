@@ -1,5 +1,8 @@
 package com.ferrex.android.core.collections
 
+import com.ferrex.android.core.api.fenceDirectRequests
+import com.ferrex.android.core.api.ServerConfig
+
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
@@ -65,6 +68,7 @@ internal class CollectionCardSummaryReader(
             return@withContext ApiResult.ParseError("Invalid card summary request")
         val captured = credentials()?.takeIf { it.authority == authority }
             ?: return@withContext ApiResult.HttpError(401, "Session changed")
+        val client = this@CollectionCardSummaryReader.client.fenceDirectRequests(authority.serverUrl) { credentials()?.let { it.authority == authority && it.accessToken == captured.accessToken } == true }
         val grant = ContentAccessAuthority.snapshot(authority.serverUrl, authority.userId)
             ?.takeIf { it.cacheKey == authority.contentAccessKey && ContentAccessAuthority.state.value.epoch == authority.contentAccessEpoch }
             ?: return@withContext ApiResult.HttpError(403, "Content access changed")
@@ -73,7 +77,7 @@ internal class CollectionCardSummaryReader(
         suspend fun read(path: String, body: String?, maximum: Int): String {
             check(current())
             currentCoroutineContext().ensureActive()
-            val builder = Request.Builder().url(authority.serverUrl.trimEnd('/') + path)
+            val builder = Request.Builder().url(ServerConfig.transportUrl(authority.serverUrl) + path)
                 .header("Authorization", "Bearer ${captured.accessToken}").header("Accept", "application/json")
             if (body == null) builder.get() else builder.post(body.toRequestBody("application/json".toMediaType()))
             return suspendCancellableCoroutine { continuation ->

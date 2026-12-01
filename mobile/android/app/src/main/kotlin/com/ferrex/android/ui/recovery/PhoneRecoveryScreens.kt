@@ -113,7 +113,7 @@ fun PhoneServerConnectScreen(
         currentServer?.let {
             Text(
                 modifier = Modifier.padding(top = FerrexDesignTokens.Space.Md),
-                text = "Current server: $it",
+                text = "Current server: ${com.ferrex.android.core.api.ServerConfig.label(it)}",
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
@@ -123,7 +123,7 @@ fun PhoneServerConnectScreen(
                 .padding(top = FerrexDesignTokens.Space.Xxxl),
             value = serverUrl,
             onValueChange = { serverUrl = it },
-            label = { Text("Server URL, such as http://192.168.1.100:3000") },
+            label = { Text("Server address or Ferrex connection link") },
             singleLine = true,
             enabled = !busy,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
@@ -287,7 +287,7 @@ fun PhoneRecoverableScreen(
         server?.let {
             Text(
                 modifier = Modifier.padding(top = FerrexDesignTokens.Space.Md),
-                text = "Current server: $it",
+                text = "Current server: ${com.ferrex.android.core.api.ServerConfig.label(it)}",
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
@@ -340,7 +340,7 @@ internal fun ConnectionActions(actions: List<ConnectionAction>, enabled: Boolean
 
 /** The lifecycle's copy for the picker: why no server is chosen, or what Change server does. */
 internal fun serverPickerCopy(view: ConnectionView?): String = if (view?.state is ConnectionState.NoServer) view.status.detail
-    else view?.actions?.firstOrNull { it.kind == ConnectionActionKind.CHANGE_SERVER }?.detail?.en ?: "Enter your server URL to start."
+    else view?.actions?.firstOrNull { it.kind == ConnectionActionKind.CHANGE_SERVER }?.detail?.en ?: "Enter a server address or Ferrex connection link to start."
 
 /** Why the login flow shows, in the lifecycle's copy; nothing for a first sign-in. */
 internal fun signInNotice(view: ConnectionView): String? = view.status.detail.takeUnless {

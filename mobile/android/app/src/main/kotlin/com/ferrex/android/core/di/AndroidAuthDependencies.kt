@@ -1,5 +1,7 @@
 package com.ferrex.android.core.di
 
+import com.ferrex.android.core.api.ferrexTransport
+
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
@@ -71,7 +73,7 @@ internal class AndroidAuthDependencies(
     private val authScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val collectionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = OkHttpClient.Builder().ferrexTransport()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -79,7 +81,7 @@ internal class AndroidAuthDependencies(
         .authenticator(tokenRefreshAuthenticator)
         .build()
 
-    val streamingHttpClient: OkHttpClient = OkHttpClient.Builder()
+    val streamingHttpClient: OkHttpClient = OkHttpClient.Builder().ferrexTransport()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
@@ -470,6 +472,7 @@ internal class AndroidAuthDependencies(
             homeController.close()
             globalWatchOwner.close()
             layoutPreferences.close()
+            serverConfig.close()
             authDurability.close()
             authScope.cancel()
             collectionScope.cancel()

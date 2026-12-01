@@ -20,7 +20,7 @@ import java.io.IOException
 class TokenRefreshAuthenticator(
     private val serverConfig: ServerConfig,
     private val authInterceptor: AuthInterceptor,
-    private val refreshClient: OkHttpClient = OkHttpClient.Builder().build(),
+    private val refreshClient: OkHttpClient = OkHttpClient.Builder().ferrexTransport().build(),
 ) : Authenticator {
     @Volatile
     var refreshTokenProvider: (() -> String?)? = null
@@ -37,6 +37,11 @@ class TokenRefreshAuthenticator(
     private val json = FerrexApiClient.DefaultJson
 
     override fun authenticate(route: Route?, response: Response): Request? {
+        // A provider artwork failure cannot refresh or receive Ferrex credentials.
+        if (ServerConfig.isDirect(serverConfig.serverUrl)) {
+            val selected = runCatching { serverConfig.requireUrl() }.getOrNull() ?: return null
+            if (!response.request.url.toString().startsWith("$selected/")) return null
+        }
         if (response.request.tag(AuthRequestBinding::class.java)?.refreshAllowed == false) return null
         val expectedEpoch = response.request.tag(AuthRequestEpoch::class.java)?.value ?: authInterceptor.sessionEpoch
         if (expectedEpoch != authInterceptor.sessionEpoch) return null
@@ -119,7 +124,7 @@ class TokenRefreshAuthenticator(
         val refreshRequest = synchronized(authInterceptor) {
             if (expectedEpoch != authInterceptor.sessionEpoch) return Outcome()
             if (binding != null && !authInterceptor.isCurrent(binding)) return Outcome()
-            val baseUrl = binding?.baseUrl ?: serverConfig.serverUrl
+            val baseUrl = binding?.baseUrl ?: serverConfig.requireUrl()
             if (baseUrl.isBlank()) return Outcome(failure = ConnectionFailure.Invalid)
             val requestBody = json.encodeToString(RefreshRequest.serializer(), RefreshRequest(refreshToken))
                 .toRequestBody(JSON_MEDIA_TYPE)

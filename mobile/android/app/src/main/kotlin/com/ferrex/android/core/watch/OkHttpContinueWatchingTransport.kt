@@ -1,5 +1,6 @@
 package com.ferrex.android.core.watch
 
+import com.ferrex.android.core.api.safeNetworkMessage
 import com.ferrex.android.core.api.ApiEnvelope
 import com.ferrex.android.core.api.FerrexApiClient
 import com.ferrex.android.core.api.ServerConfig
@@ -44,11 +45,11 @@ class OkHttpContinueWatchingTransport(
                 ContinueWatchingResult.Success(envelope.data.orEmpty())
             }
         } catch (e: IOException) {
-            ContinueWatchingResult.Failure(e.localizedMessage ?: "Network unavailable")
+            ContinueWatchingResult.Failure(safeNetworkMessage(e, "Network unavailable"))
         } catch (e: IllegalArgumentException) {
-            ContinueWatchingResult.Failure(e.localizedMessage ?: "Invalid server URL")
+            ContinueWatchingResult.Failure(safeNetworkMessage(e, "Invalid server URL"))
         } catch (e: IllegalStateException) {
-            ContinueWatchingResult.Failure(e.localizedMessage ?: "Server URL is not configured")
+            ContinueWatchingResult.Failure(safeNetworkMessage(e, "Server URL is not configured"))
         }
     }
 

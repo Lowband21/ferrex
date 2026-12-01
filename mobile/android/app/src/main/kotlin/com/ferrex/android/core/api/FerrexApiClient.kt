@@ -22,6 +22,7 @@ class AuthRequestBinding internal constructor(
     /** The credential revision and the connection lifecycle epoch (D6) it was captured under. */
     internal val revision: Long = -1,
     internal val connectionEpoch: Long = 0,
+    val identity: String = baseUrl,
 ) {
     override fun toString() = "AuthRequestBinding(redacted)"
 }
@@ -134,7 +135,8 @@ class FerrexApiClient(
         binding: AuthRequestBinding?,
         crossinline configure: (Request.Builder) -> Request.Builder,
     ): ApiResult<T> {
-        val normalizedBaseUrl = ServerConfig.normalize(baseUrl)
+        val normalizedBaseUrl = try { ServerConfig.transportUrl(baseUrl) }
+            catch (_: Exception) { return ApiResult.NetworkError("The direct connection is unavailable") }
         if (normalizedBaseUrl.isBlank()) {
             return ApiResult.NetworkError("Server URL is not configured")
         }
@@ -152,9 +154,9 @@ class FerrexApiClient(
                 }
             }.build()
         } catch (e: IllegalArgumentException) {
-            return ApiResult.NetworkError(e.localizedMessage ?: "Invalid server URL")
+            return ApiResult.NetworkError(safeNetworkMessage(e, "Invalid server address"))
         } catch (e: IllegalStateException) {
-            return ApiResult.NetworkError(e.localizedMessage ?: "Server URL is not configured")
+            return ApiResult.NetworkError(safeNetworkMessage(e, "Server address is not configured"))
         }
 
         return withContext(ioDispatcher) {
@@ -191,11 +193,11 @@ class FerrexApiClient(
                     ApiResult.Success(data)
                 }
             } catch (e: IOException) {
-                ApiResult.NetworkError(e.localizedMessage ?: "Network unavailable")
+                ApiResult.NetworkError(safeNetworkMessage(e))
             } catch (e: IllegalArgumentException) {
-                ApiResult.NetworkError(e.localizedMessage ?: "Invalid server URL")
+                ApiResult.NetworkError(safeNetworkMessage(e, "Invalid server address"))
             } catch (e: IllegalStateException) {
-                ApiResult.NetworkError(e.localizedMessage ?: "Server URL is not configured")
+                ApiResult.NetworkError(safeNetworkMessage(e, "Server address is not configured"))
             }
         }
     }

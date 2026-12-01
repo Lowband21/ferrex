@@ -9,6 +9,7 @@ import coil.memory.MemoryCache
 import com.ferrex.android.core.library.ServerCacheScope
 import kotlinx.coroutines.flow.StateFlow
 import com.ferrex.android.core.api.NoReachabilityEvidence
+import com.ferrex.android.core.api.ServerConfig
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
@@ -41,7 +42,10 @@ class FerrexImagePipeline(
                 .maxSizePercent(0.25).build(), scope, loaderInvalidations.generationFor(scope),
                 currentLoaderGeneration = { loaderInvalidations.generationFor(scope) }, blobCalls = blobCalls)
             ImageLoader.Builder(context.applicationContext)
-                .okHttpClient(blobHttpClient)
+                .okHttpClient(if (ServerConfig.isDirect(scope.canonicalServerUrl)) {
+                    directArtworkClient(blobHttpClient, scope.canonicalServerUrl,
+                        ServerConfig.transportUrl(scope.canonicalServerUrl)) { ContentAccessAuthority.isCurrent(scope) }
+                } else blobHttpClient)
                 .memoryCache(seedCache)
                 .eventListenerFactory { seedCache.eventListener() }
                 .diskCache {

@@ -1,5 +1,8 @@
 package com.ferrex.android.core.collections
 
+import com.ferrex.android.core.api.fenceDirectRequests
+import com.ferrex.android.core.api.ServerConfig
+
 import com.ferrex.android.core.api.ApiEnvelope
 import com.ferrex.android.core.api.ApiResult
 import kotlinx.coroutines.CoroutineDispatcher
@@ -93,8 +96,9 @@ class OkHttpCollectionTransport(
     private suspend inline fun <reified T> execute(authority: CollectionAuthority, path: String, body: String? = null): ApiResult<T> = withContext(dispatcher) {
         val captured = credentials()?.takeIf { it.authority == authority }
             ?: return@withContext ApiResult.HttpError(401, "Session changed")
+        val client = this@OkHttpCollectionTransport.client.fenceDirectRequests(authority.serverUrl) { credentials()?.let { it.authority == authority && it.accessToken == captured.accessToken } == true }
         try {
-            val builder = Request.Builder().url(authority.serverUrl.trimEnd('/') + path)
+            val builder = Request.Builder().url(ServerConfig.transportUrl(authority.serverUrl) + path)
                 .header("Accept", "application/json").header("Authorization", "Bearer ${captured.accessToken}")
             if (body == null) builder.get() else builder.post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
             client.newCall(builder.build()).execute().use { response ->

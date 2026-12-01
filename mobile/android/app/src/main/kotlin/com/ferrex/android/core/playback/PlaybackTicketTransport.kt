@@ -1,5 +1,6 @@
 package com.ferrex.android.core.playback
 
+import com.ferrex.android.core.api.safeNetworkMessage
 import com.ferrex.android.core.api.ApiEnvelope
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.FerrexApiClient
@@ -43,9 +44,9 @@ class OkHttpPlaybackTicketTransport(
                 .get()
                 .build()
         } catch (e: IllegalArgumentException) {
-            return@withContext ApiResult.NetworkError(e.localizedMessage ?: "Invalid server URL")
+            return@withContext ApiResult.NetworkError(safeNetworkMessage(e, "Invalid server URL"))
         } catch (e: IllegalStateException) {
-            return@withContext ApiResult.NetworkError(e.localizedMessage ?: "Server URL is not configured")
+            return@withContext ApiResult.NetworkError(safeNetworkMessage(e, "Server URL is not configured"))
         }
 
         try {
@@ -81,11 +82,11 @@ class OkHttpPlaybackTicketTransport(
                 ApiResult.Success(PlaybackTicket(token = token, expiresInSeconds = data.expiresInSeconds, playbackDefaults = data.playbackDefaults))
             }
         } catch (e: IOException) {
-            ApiResult.NetworkError(e.localizedMessage ?: "Network unavailable")
+            ApiResult.NetworkError(safeNetworkMessage(e, "Network unavailable"))
         } catch (e: IllegalArgumentException) {
-            ApiResult.NetworkError(e.localizedMessage ?: "Invalid server URL")
+            ApiResult.NetworkError(safeNetworkMessage(e, "Invalid server URL"))
         } catch (e: IllegalStateException) {
-            ApiResult.NetworkError(e.localizedMessage ?: "Server URL is not configured")
+            ApiResult.NetworkError(safeNetworkMessage(e, "Server URL is not configured"))
         }
     }
 

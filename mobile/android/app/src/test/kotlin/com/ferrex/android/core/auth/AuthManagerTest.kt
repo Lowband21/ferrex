@@ -540,6 +540,49 @@ class AuthManagerTest {
         f.durability.close()
     }
 
+    @Test fun directProfilePersistsPinAndClearsCredentialsEvenWhenDiskInitiallyFails() = runTest {
+        val json = """{"version":1,"server_id":"11111111-2222-4333-8444-555555555555","endpoint_key":"${"11".repeat(32)}","addresses":["127.0.0.1:9"]}"""
+        fun link(body: String) = "ferrex://connect/v1/" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(body.toByteArray())
+        val f = Fixture(commandScope = backgroundScope)
+        try {
+            val chosen = f.manager.chooseServer(link(json)) as ConnectResult.Success
+            val pin = chosen.serverUrl
+            assertTrue(pin.startsWith("ferrex://server/"))
+            assertEquals(link(json), f.storage.serverUrl)
+            val location = requireNotNull(f.manager.tvAuthorizationLocation())
+            val capabilities = TvCapabilities(1, true, "10000000-0000-0000-0000-000000000001",
+                "ferrex-tv-proof-v1", "ed25519", 300, 5, false)
+            assertNull(f.manager.bindTvAuthorizationServer(location, capabilities))
+            assertTrue(f.manager.bindTvAuthorizationServer(location,
+                capabilities.copy(server_id = "11111111-2222-4333-8444-555555555555")) != null)
+            f.api.currentUserResults += ApiResult.Success(testUser)
+            assertTrue(f.manager.loginWithPassword("fixture", "password") is LoginResult.Success)
+            assertEquals(pin, f.session!!.serverUrl)
+            val firstRoute = f.serverConfig.requireUrl()
+            val firstRequest = f.interceptor.bindAuthRequest(pin)
+            // An owner can replace address hints without replacing this authenticated pin.
+            val updated = link(json.replace("127.0.0.1:9", "127.0.0.1:10"))
+            assertEquals(pin, (f.manager.chooseServer(updated) as ConnectResult.Success).serverUrl)
+            assertEquals("login-access", f.storage.accessToken)
+            org.junit.Assert.assertNotEquals(firstRoute, f.serverConfig.requireUrl())
+            org.junit.Assert.assertFalse(f.interceptor.isCurrent(firstRequest))
+            assertEquals(pin to testUser.id, f.manager.readStoredSession())
+            f.storage.commitsSucceed = false
+            val secondRoute = f.serverConfig.requireUrl()
+            f.signOut(); f.drain()
+            assertNull(f.interceptor.accessToken)
+            org.junit.Assert.assertNotEquals(secondRoute, f.serverConfig.requireUrl())
+            f.storage.commitsSucceed = true
+            assertEquals(pin to null, f.manager.readStoredSession())
+            assertNull(f.storage.accessToken); assertNull(f.storage.refreshToken)
+            assertEquals(updated, f.storage.serverUrl)
+            org.junit.Assert.assertFalse(f.storage.serverUrl!!.contains("__ferrex_connect"))
+            f.manager.clearSession(connection = true)
+            assertNull(f.storage.serverUrl)
+            org.junit.Assert.assertFalse(f.serverConfig.isConfigured)
+        } finally { f.serverConfig.close(); f.durability.close() }
+    }
+
     private class Fixture(
         val resetClears: MutableList<Pair<String, String?>> = mutableListOf(),
         commandScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),

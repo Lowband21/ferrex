@@ -1,5 +1,6 @@
 package com.ferrex.android.core.image
 
+import com.ferrex.android.core.api.safeNetworkMessage
 import com.ferrex.android.core.api.NoReachabilityEvidence
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.library.LibrarySyncFailure
@@ -81,11 +82,11 @@ class OkHttpImageManifestTransport(
                         )
                 }
             } catch (e: IOException) {
-                LibrarySyncResult.Failure(LibrarySyncFailure.Network(e.localizedMessage ?: "Network unavailable"))
+                LibrarySyncResult.Failure(LibrarySyncFailure.Network(safeNetworkMessage(e, "Network unavailable")))
             } catch (e: IllegalArgumentException) {
-                LibrarySyncResult.Failure(LibrarySyncFailure.Network(e.localizedMessage ?: "Invalid server URL"))
+                LibrarySyncResult.Failure(LibrarySyncFailure.Network(safeNetworkMessage(e, "Invalid server URL")))
             } catch (e: IllegalStateException) {
-                LibrarySyncResult.Failure(LibrarySyncFailure.Network(e.localizedMessage ?: "Server URL is not configured"))
+                LibrarySyncResult.Failure(LibrarySyncFailure.Network(safeNetworkMessage(e, "Server URL is not configured")))
             }
         }
 

@@ -2,6 +2,7 @@ package com.ferrex.android.core.companion
 
 import com.ferrex.android.core.companion.wire.*
 import com.ferrex.android.core.api.AuthInterceptor
+import com.ferrex.android.core.api.ServerConfig
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.time.Instant
@@ -34,7 +35,7 @@ class CompanionHttpBinding(
     internal val base: HttpUrl = baseUrl.toHttpUrl()
     init {
         require(base.username.isEmpty() && base.password.isEmpty() && base.query == null && base.fragment == null &&
-            base.toString().trimEnd('/') == authority.serverOrigin.trimEnd('/') && bearer.isNotBlank()) { "Invalid companion binding" }
+            base.toString().trimEnd('/') == ServerConfig.transportUrl(authority.serverOrigin).trimEnd('/') && bearer.isNotBlank()) { "Invalid companion binding" }
     }
     internal fun current() = runCatching(isCurrent).getOrDefault(false)
     internal fun request(path: String) = Request.Builder().url(base.toString().trimEnd('/') + path)
@@ -52,10 +53,11 @@ class CompanionHttpBinding(
             if (request.bearer != token || request.epoch != credential.epoch || !auth.isCurrent(request) || !accountCurrent()) return@runCatching null
             listOfNotNull(serverAuthSessionId, controllerDeviceSessionId, controllerClientDeviceId).forEach(::WireUuid)
             if (serverSessionCurrent() != serverAuthSessionId) return@runCatching null
-            val origin = request.baseUrl.toHttpUrl().toString().trimEnd('/')
+            val origin = if (ServerConfig.isDirect(request.identity)) request.identity
+                else request.baseUrl.toHttpUrl().toString().trimEnd('/')
             CompanionHttpBinding(CompanionAuthority(origin, accountId, loginGeneration,
                 "${request.generation}:${credential.epoch}:${credential.revision}", serverAuthSessionId,
-                controllerDeviceSessionId, controllerClientDeviceId), origin, token) {
+                controllerDeviceSessionId, controllerClientDeviceId), request.baseUrl, token) {
                 val current = auth.contentAccessCredential()
                 auth.isCurrent(request) && current.epoch == credential.epoch && current.revision == credential.revision &&
                     current.bearer == token && serverSessionCurrent() == serverAuthSessionId && accountCurrent()

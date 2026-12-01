@@ -197,7 +197,7 @@ class ImageRepository(
     ): ImageResolution = when (val manifestStatus = status) {
         is ManifestImageStatus.Ready -> ImageResolution.Ready(
             key = key,
-            url = "${scope.canonicalServerUrl}${OkHttpImageManifestTransport.Routes.blob(manifestStatus.token)}",
+            url = "${artworkBase(scope.canonicalServerUrl)}${OkHttpImageManifestTransport.Routes.blob(manifestStatus.token)}",
             token = manifestStatus.token,
             stale = stale,
             offlineMessage = offlineMessage,

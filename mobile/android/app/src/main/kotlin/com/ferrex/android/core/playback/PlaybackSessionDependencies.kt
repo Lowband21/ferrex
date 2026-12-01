@@ -1,5 +1,7 @@
 package com.ferrex.android.core.playback
 
+import com.ferrex.android.core.api.ferrexTransport
+
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.AuthInterceptor
 import com.ferrex.android.core.api.AuthRequestBinding
@@ -44,7 +46,7 @@ internal class PlaybackSessionDependencies(
     fun close() { closed = true }
     private val progressQueue = OrderedPlaybackProgress(processScope)
 
-    private val client = OkHttpClient.Builder()
+    private val client = OkHttpClient.Builder().ferrexTransport()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -86,7 +88,7 @@ internal class PlaybackSessionDependencies(
     private fun bindSession(route: PlaybackRouteContract, binding: RouteRestoreBinding, current: () -> Boolean, onInstalled: () -> Unit): BoundPlaybackSession {
         val captureEof = captureQueueEof
 
-        val config = ServerConfig().apply { setUrl(binding.identity.serverUrl) }
+        val config = ServerConfig().apply { setUrl(ServerConfig.transportUrl(binding.identity.serverUrl)) }
         // This config never changes, including after a ticket completes.
         val urlFactory = PlaybackStreamUrlFactory(config)
         fun dispatchClient(dispatched: AtomicBoolean? = null): OkHttpClient? {

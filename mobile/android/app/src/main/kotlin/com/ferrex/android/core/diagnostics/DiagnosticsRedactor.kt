@@ -94,6 +94,7 @@ object DiagnosticsRedactor {
     fun redactText(value: String): String {
         if (value.isEmpty()) return value
         return value
+            .replace(Regex("/__ferrex_connect/[A-Za-z0-9_-]+"), "/__ferrex_connect/$REDACTED")
             .replace(pemPrivateKeyPattern, "-----BEGIN PRIVATE KEY-----$REDACTED-----END PRIVATE KEY-----")
             .replace(authorizationHeaderPattern) { match ->
                 "${match.groupValues[1]}${match.groupValues[2]} $REDACTED"

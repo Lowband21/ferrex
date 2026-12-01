@@ -24,25 +24,28 @@ class AuthInterceptor : Interceptor {
 
     private var generation = 0L
     private var origin = ""
+    private var route = ""
 
     @Synchronized
     fun beginAuthOperation(baseUrl: String): Long {
         generation++
         epoch.incrementAndGet()
-        origin = ServerConfig.normalize(baseUrl)
+        origin = ServerConfig.identity(baseUrl)
+        route = runCatching { ServerConfig.transportUrl(baseUrl) }.getOrDefault("")
         return generation
     }
 
     @Synchronized
     fun bindAuthRequest(baseUrl: String): AuthRequestBinding {
-        check(ServerConfig.normalize(baseUrl) == origin) { "Auth origin changed" }
-        return AuthRequestBinding(origin, generation, sessionEpoch, accessToken, revision = _credentialRevision.value,
-            connectionEpoch = connectionEpoch)
+        check(ServerConfig.identity(baseUrl) == origin) { "Auth origin changed" }
+        check(route.isNotBlank()) { "Connection is unavailable" }
+        return AuthRequestBinding(route, generation, sessionEpoch, accessToken, revision = _credentialRevision.value,
+            connectionEpoch = connectionEpoch, identity = origin)
     }
 
     @Synchronized
     fun isCurrent(binding: AuthRequestBinding): Boolean =
-        binding.generation == generation && binding.epoch == sessionEpoch && binding.baseUrl == origin
+        binding.generation == generation && binding.epoch == sessionEpoch && binding.identity == origin && binding.baseUrl == route
 
     /** [binding]'s bearer is still the one sent: a refresh replaces it under the same epoch. */
     @Synchronized
@@ -109,6 +112,11 @@ class AuthInterceptor : Interceptor {
             // Bound requests already carry their captured bearer (or deliberately no bearer).
             return proceed(chain, request, sent)
         }
+        // External provider artwork remains external; a Ferrex credential is
+        // only attached to this direct profile's owned local route.
+        val directRoute = synchronized(this) { route.takeIf { ServerConfig.isDirect(origin) } }
+        if (directRoute != null && !request.url.toString().startsWith("$directRoute/"))
+            return proceed(chain, request, sent)
         if (shouldSkip(request.url.encodedPath)) return proceed(chain, request, sent)
         val captured = synchronized(this) { accessToken to sessionEpoch }
         val token = captured.first

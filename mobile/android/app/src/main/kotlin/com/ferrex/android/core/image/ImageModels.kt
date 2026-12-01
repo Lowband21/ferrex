@@ -106,7 +106,7 @@ object PosterOnlyIidFallback {
      */
     fun url(serverUrl: String, key: ImageRequestKey): String? {
         if (key.category != BrowseImageCategory.Poster) return null
-        return "${serverUrl.trim().trimEnd('/')}/api/v1/images/iid/${key.iid}"
+        return "${artworkBase(serverUrl)}/api/v1/images/iid/${key.iid}"
     }
 }
 

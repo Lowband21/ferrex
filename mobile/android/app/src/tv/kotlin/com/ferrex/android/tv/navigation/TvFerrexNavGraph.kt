@@ -142,7 +142,7 @@ internal fun TvFerrexNavGraph(
     when {
         picking || state == null && current?.state is ConnectionState.NoServer -> TvServerConnectScreen(
             view = current,
-            currentServer = current?.state?.serverOrNull,
+            currentServer = current?.state?.serverOrNull?.let(com.ferrex.android.core.api.ServerConfig::publicProfile),
             onConnect = connection::chooseServer,
             onAction = ::act,
             onCancel = if (picking && current?.state !is ConnectionState.NoServer) connection::pickerCancelled else null,

@@ -275,7 +275,7 @@ fun TvServerConnectScreen(
 
     TvAccessScaffold {
         TvAccessTitle("Connect to Ferrex", serverPickerCopy(view))
-        state.previousServerUrl?.let { Text("Current server: $it", style = MaterialTheme.typography.bodyLarge) }
+        state.previousServerUrl?.let { Text("Current server: ${com.ferrex.android.core.api.ServerConfig.label(it)}", style = MaterialTheme.typography.bodyLarge) }
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xxxl))
         OutlinedTextField(
             modifier = Modifier
@@ -300,7 +300,7 @@ fun TvServerConnectScreen(
                 ),
             value = form.address,
             onValueChange = form::edit,
-            label = { Text("Server URL, such as http://192.168.1.100:3000") },
+            label = { Text("Server address or Ferrex connection link") },
             singleLine = true,
             enabled = !busy,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
@@ -482,7 +482,7 @@ fun TvRecoverableScreen(
     onAction: (ConnectionActionKind) -> Unit,
 ) {
     TvAccessScaffold {
-        TvAccessTitle(view.status.short, server?.let { "Current server: $it" }.orEmpty())
+        TvAccessTitle(view.status.short, server?.let { "Current server: ${com.ferrex.android.core.api.ServerConfig.label(it)}" }.orEmpty())
         Text(view.status.detail, style = MaterialTheme.typography.titleLarge)
         TvRecoveryActions("recovery", autoFocus = true, view, onAction)
     }

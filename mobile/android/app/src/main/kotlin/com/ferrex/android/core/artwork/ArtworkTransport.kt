@@ -1,5 +1,8 @@
 package com.ferrex.android.core.artwork
 
+import com.ferrex.android.core.api.fenceDirectRequests
+import com.ferrex.android.core.api.ServerConfig
+
 import com.ferrex.android.core.api.ApiEnvelope
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.collections.CollectionAuthority
@@ -53,6 +56,7 @@ class OkHttpArtworkTransport(client: OkHttpClient, private val credentials: () -
         if (query.isBlank() || query.codePointCount(0, query.length) > ArtworkSearchLimits.QUERY)
             return@withLock ApiResult.ParseError("Invalid artwork query")
         val captured = credentials()?.takeIf { it.authority == authority } ?: return@withLock ApiResult.HttpError(401, "Session changed")
+        val client = this@OkHttpArtworkTransport.client.fenceDirectRequests(authority.serverUrl) { credentials()?.let { it.authority == authority && it.accessToken == captured.accessToken } == true }
         val grant = ContentAccessAuthority.snapshot(authority.serverUrl, authority.userId)?.takeIf {
             it.cacheKey == authority.contentAccessKey && ContentAccessAuthority.state.value.epoch == authority.contentAccessEpoch
         } ?: return@withLock ApiResult.HttpError(403, "Content access changed")
@@ -60,7 +64,9 @@ class OkHttpArtworkTransport(client: OkHttpClient, private val credentials: () -
         fun current() = credentials()?.let { it.authority == authority && it.accessToken == captured.accessToken } == true &&
             ContentAccessAuthority.snapshot(authority.serverUrl, authority.userId)?.cacheKey == grant.cacheKey &&
             ContentAccessAuthority.state.value.epoch == authority.contentAccessEpoch
-        val request = Request.Builder().url(authority.serverUrl.trimEnd('/') + OkHttpMediaSearchTransport.Routes.GLOBAL_SEARCH)
+        val route = runCatching { ServerConfig.transportUrl(authority.serverUrl) }.getOrNull()
+            ?: return@withLock ApiResult.NetworkError("Connection is unavailable")
+        val request = Request.Builder().url(route + OkHttpMediaSearchTransport.Routes.GLOBAL_SEARCH)
             .header("Authorization", "Bearer ${captured.accessToken}").header("Accept", "application/json").header("Cache-Control", "no-store")
             .post(artworkJson.encodeToString(GlobalSearchRequest(query.trim(), fields = listOf("title"), pageSize = ArtworkSearchLimits.GROUPS)).toRequestBody("application/json".toMediaType())).build()
         val origin = request.url
@@ -161,8 +167,9 @@ class OkHttpArtworkTransport(client: OkHttpClient, private val credentials: () -
     }
     override suspend fun cancel(authority: CollectionAuthority, id: String): ApiResult<Unit> = withContext(Dispatchers.IO) {
         val captured = credentials()?.takeIf { it.authority == authority } ?: return@withContext ApiResult.HttpError(401, "Session changed")
+        val client = this@OkHttpArtworkTransport.client.fenceDirectRequests(authority.serverUrl) { credentials()?.let { it.authority == authority && it.accessToken == captured.accessToken } == true }
         try {
-            client.newCall(Request.Builder().url(authority.serverUrl.trimEnd('/') + "/api/v1/artwork/uploads/$id")
+            client.newCall(Request.Builder().url(ServerConfig.transportUrl(authority.serverUrl) + "/api/v1/artwork/uploads/$id")
                 .header("Authorization", "Bearer ${captured.accessToken}").delete().build()).execute().use {
                 if (credentials()?.authority != authority) ApiResult.HttpError(401, "Session changed")
                 else if (it.isSuccessful || it.code == 404) ApiResult.Success(Unit) else ApiResult.HttpError(it.code, "HTTP ${it.code}")
@@ -172,8 +179,9 @@ class OkHttpArtworkTransport(client: OkHttpClient, private val credentials: () -
     private fun path(entity: ArtworkEntity) = "/api/v1/artwork/${entity.kind}/${entity.id}"
     private suspend inline fun <reified T> execute(authority: CollectionAuthority, path: String, method: String = "GET", body: RequestBody? = null): ApiResult<T> = withContext(Dispatchers.IO) {
         val captured = credentials()?.takeIf { it.authority == authority } ?: return@withContext ApiResult.HttpError(401, "Session changed")
+        val client = this@OkHttpArtworkTransport.client.fenceDirectRequests(authority.serverUrl) { credentials()?.let { it.authority == authority && it.accessToken == captured.accessToken } == true }
         try {
-            client.newCall(Request.Builder().url(authority.serverUrl.trimEnd('/') + path).method(method, body)
+            client.newCall(Request.Builder().url(ServerConfig.transportUrl(authority.serverUrl) + path).method(method, body)
                 .header("Accept", "application/json").header("Cache-Control", "no-store").header("Authorization", "Bearer ${captured.accessToken}").build()).execute().use {
                 if (credentials()?.authority != authority) return@withContext ApiResult.HttpError(401, "Session changed")
                 if (!it.isSuccessful) return@withContext ApiResult.HttpError(it.code, "HTTP ${it.code}")

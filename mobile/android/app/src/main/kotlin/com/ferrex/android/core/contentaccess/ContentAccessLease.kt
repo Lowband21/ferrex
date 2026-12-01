@@ -37,7 +37,7 @@ private val json = Json { ignoreUnknownKeys = true }
  * lifecycle's nonce, and decode it. The lifecycle validates the lease; this only reads it.
  */
 internal fun verifyContentAccess(client: OkHttpClient, server: String, bearer: String, nonce: String,
-                                 clock: () -> Now): ContentAccessAnswer {
+                                 clock: () -> Now, expectedServerId: String? = null): ContentAccessAnswer {
     val request = Request.Builder().url("${server.trimEnd('/')}/api/v1/users/me/content-access")
         .header("Authorization", "Bearer $bearer")
         .header("X-Ferrex-Content-Lease", "2")
@@ -53,6 +53,7 @@ internal fun verifyContentAccess(client: OkHttpClient, server: String, bearer: S
             val element = json.parseToJsonElement(response.body?.string().orEmpty())
             val envelope = json.decodeFromJsonElement<VerificationEnvelope>(element)
             val snapshot = envelope.data?.takeIf { envelope.status == "success" } ?: return failed(ConnectionFailure.Invalid)
+            if (expectedServerId != null && snapshot.serverId != expectedServerId) return failed(ConnectionFailure.Invalid)
             val lease = envelope.lease
             val reply = when {
                 !element.jsonObject.containsKey("lease") -> LeaseReply.Absent

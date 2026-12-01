@@ -1,5 +1,9 @@
 package com.ferrex.android.core.auth.enrollment
 
+import com.ferrex.android.core.api.ServerConfig
+
+import com.ferrex.android.core.api.ferrexTransport
+
 import com.ferrex.android.core.auth.tv.TvPhoneCredentials
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -20,7 +24,7 @@ import java.util.concurrent.TimeUnit
 /** Captured bearer only; never refreshes, redirects, logs bodies or replays requests. */
 internal class OkHttpEnrollmentTransport(private val capture: (EnrollmentBinding) -> TvPhoneCredentials?) : EnrollmentTransport {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+    private val client = OkHttpClient.Builder().ferrexTransport().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).authenticator(Authenticator.NONE).callTimeout(20, TimeUnit.SECONDS).build()
     override suspend fun status(binding: EnrollmentBinding, challengeId: String?) = request<EnrollmentStatus>(binding, "", challengeId = challengeId)
     override suspend fun challenge(binding: EnrollmentBinding, purpose: String) = request<EnrollmentChallenge>(binding, "/challenge",
@@ -32,7 +36,7 @@ internal class OkHttpEnrollmentTransport(private val capture: (EnrollmentBinding
         if (!current()) return EnrollmentResult.Failed(stale = true)
         return withContext(Dispatchers.IO) {
             try {
-                val origin = binding.owner.origin.toHttpUrl()
+                val origin = ServerConfig.transportUrl(binding.owner.origin).toHttpUrl()
                 require(origin.username.isEmpty() && origin.password.isEmpty() && origin.query == null && origin.fragment == null)
                 val path = origin.encodedPath.trimEnd('/') + "/api/v1/auth/device/enrollment"
                 val url = origin.newBuilder().encodedPath(path + suffix).apply {

@@ -1,5 +1,9 @@
 package com.ferrex.android.core.home
 
+import com.ferrex.android.core.api.ServerConfig
+
+import com.ferrex.android.core.api.ferrexTransport
+
 import com.ferrex.android.core.api.ApiEnvelope
 import com.ferrex.android.core.api.ApiResult
 import kotlinx.coroutines.*
@@ -29,7 +33,7 @@ internal class OkHttpHomeTransport(
     private val capture: (HomeBinding) -> HomeCredentials?,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : HomeTransport {
-    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+    private val client = OkHttpClient.Builder().ferrexTransport().followRedirects(false).followSslRedirects(false)
         .authenticator(Authenticator.NONE).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build()
     override suspend fun capabilities(binding: HomeBinding) = execute<HomeCapabilities>(binding, "/api/v1/native-capabilities")
     override suspend fun read(binding: HomeBinding) = execute<HomeResponse>(binding, "/api/v1/home?include_hidden=true&limit=20")
@@ -60,7 +64,7 @@ internal class OkHttpHomeTransport(
     private suspend inline fun <reified T> executeCaptured(binding: HomeBinding, path: String, command: HomeCommand?, credentials: HomeCredentials): ApiResult<T> {
         return withContext(io) {
             try {
-                val origin = binding.scope.origin.toHttpUrl()
+                val origin = ServerConfig.transportUrl(binding.scope.origin).toHttpUrl()
                 val boundClient = client.newBuilder().addNetworkInterceptor { chain ->
                     val url = chain.request().url
                     if (!credentials.stillCurrent() || url.scheme != origin.scheme || url.host != origin.host || url.port != origin.port ||
@@ -68,7 +72,7 @@ internal class OkHttpHomeTransport(
                     chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
                         .also { credentials.answered(it.code) }
                 }.build()
-                val builder = Request.Builder().url(binding.scope.origin.trimEnd('/') + path).header("Accept", "application/json")
+                val builder = Request.Builder().url(origin.toString().trimEnd('/') + path).header("Accept", "application/json")
                 if (command == null) builder.get() else builder.method(command.method, command.body.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 val call = boundClient.newCall(builder.build())
                 // Includes body reading: cancellation closes the socket even after headers arrive.

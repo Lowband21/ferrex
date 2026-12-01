@@ -1,5 +1,8 @@
 package com.ferrex.android.core.collections
 
+import com.ferrex.android.core.api.fenceDirectRequests
+import com.ferrex.android.core.api.ServerConfig
+
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
@@ -40,6 +43,7 @@ class OkHttpCollectionOccurrenceResolver(
     override suspend fun resolve(authority: CollectionAuthority, id: CollectionMediaId): ApiResult<DetailLoadResult> = withContext(dispatcher) {
         val captured = credentials()?.takeIf { it.authority == authority }
             ?: return@withContext ApiResult.HttpError(401, "Session changed")
+        val client = this@OkHttpCollectionOccurrenceResolver.client.fenceDirectRequests(authority.serverUrl) { credentials()?.let { it.authority == authority && it.accessToken == captured.accessToken } == true }
         val grant = ContentAccessAuthority.snapshot(authority.serverUrl, authority.userId)
             ?.takeIf { it.cacheKey == authority.contentAccessKey && ContentAccessAuthority.state.value.epoch == authority.contentAccessEpoch }
             ?: return@withContext ApiResult.HttpError(403, "Content access changed")
@@ -56,7 +60,7 @@ class OkHttpCollectionOccurrenceResolver(
         }.toString()
         try {
             if (!current()) return@withContext ApiResult.HttpError(401, "Session changed")
-            val request = Request.Builder().url(authority.serverUrl.trimEnd('/') + "/api/v1/media/references:resolve")
+            val request = Request.Builder().url(ServerConfig.transportUrl(authority.serverUrl) + "/api/v1/media/references:resolve")
                 .header("Authorization", "Bearer ${captured.accessToken}").header("Accept", "application/json")
                 .post(body.toRequestBody("application/json".toMediaType())).build()
             val bytes = client.newCall(request).execute().use { response ->
@@ -97,7 +101,7 @@ class OkHttpCollectionOccurrenceResolver(
                     UUID.fromString(seriesId)
                     // The existing series bundle is the canonical episode/season source for Play.
                     if (!current()) return@withContext ApiResult.HttpError(401, "Session changed")
-                    val bundleRequest = Request.Builder().url(authority.serverUrl.trimEnd('/') + OkHttpLibrarySyncTransport.Routes.seriesBundlesFetch(requireNotNull(owner)))
+                    val bundleRequest = Request.Builder().url(ServerConfig.transportUrl(authority.serverUrl) + OkHttpLibrarySyncTransport.Routes.seriesBundlesFetch(requireNotNull(owner)))
                         .header("Authorization", "Bearer ${captured.accessToken}").header("Accept", "application/x-flatbuffers")
                         .post(LibraryFlatBuffers.buildSeriesBundleFetchRequest(listOf(seriesId)).toRequestBody("application/x-flatbuffers".toMediaType())).build()
                     val bundleBytes = client.newCall(bundleRequest).execute().use { reply ->

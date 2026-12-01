@@ -253,7 +253,7 @@ class ConnectionHostTest {
         assertTrue(runCatching { images.newCall(Request.Builder().url(fake.url.trimEnd('/') + "/api/v1/images/blob/token").build()).execute() }.isFailure)
         val fenced = host.http.newBuilder().addNetworkInterceptor { throw RequestFenced("authority changed") }.build()
         assertTrue(runCatching { fenced.newCall(Request.Builder().url(fake.url.trimEnd('/') + "/api/v1/collections").build()).execute() }.isFailure)
-        val link = com.ferrex.android.core.remote.RemoteLink(host.http)
+        val link = com.ferrex.android.core.remote.RemoteLink(host.http, nowUs = { 0L })
         link.connect(fake.url, "stored-access")
         host.pump(300)
         val after = fake.paths().drop(from)

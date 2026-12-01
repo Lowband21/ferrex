@@ -349,11 +349,19 @@ class ConnectionHost(
                 val since = reported
                 request(effect.op, effect.epoch) { authenticator.refresh(since) to {} }
             }
-            is ConnectionEffect.VerifyAccess -> request(effect.op, effect.epoch) {
-                val bearer = interceptor.accessToken
-                    ?: return@request ConnectionResult.Failed(ConnectionFailure.Http(401.toUShort())) to {}
-                val answer = verifyContentAccess(verification, effect.server, bearer, effect.nonce, clock)
-                answer.result to { verified = answer.snapshot }
+            is ConnectionEffect.VerifyAccess -> {
+                // Capture route and credential together before the worker hop.
+                val credential = runCatching { interceptor.bindAuthRequest(effect.server) }.getOrNull()
+                request(effect.op, effect.epoch) {
+                    if (credential == null || !interceptor.isCurrent(credential))
+                        return@request ConnectionResult.Failed(ConnectionFailure.Network) to {}
+                    val bearer = credential.bearer
+                    if (bearer == null)
+                        return@request ConnectionResult.Failed(ConnectionFailure.Http(401.toUShort())) to {}
+                    val answer = verifyContentAccess(verification, credential.baseUrl, bearer, effect.nonce, clock,
+                        com.ferrex.android.core.api.ServerConfig.expectedServerId(effect.server))
+                    answer.result to { if (interceptor.isCurrent(credential)) verified = answer.snapshot }
+                }
             }
             is ConnectionEffect.ClearSession -> request(effect.op) {
                 auth.clearSession(connection = effect.scope == ClearScope.CONNECTION)

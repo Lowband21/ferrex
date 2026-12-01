@@ -43,7 +43,7 @@ class AdminTransport(
         if (!isCurrent(expected)) throw AdminFailure(null, "This account has changed. Reopen Account.")
         val binding = synchronized(interceptor) { interceptor.bindAuthRequest(expected.origin) }
         if (binding.bearer == null) throw AdminFailure(401, "Sign in again to continue.")
-        val request = Request.Builder().url(expected.origin.trimEnd('/') + "/api/v1" + path)
+        val request = Request.Builder().url(binding.baseUrl.trimEnd('/') + "/api/v1" + path)
             .tag(AuthRequestBinding::class.java, binding).tag(AuthRequestEpoch::class.java, AuthRequestEpoch(binding.epoch))
             .header("Authorization", "Bearer ${binding.bearer}").header("Accept", "application/json")
             .method(method, if (method in setOf("GET", "DELETE")) null else (body ?: JsonObject(emptyMap())).toString().toRequestBody("application/json".toMediaType())).build()

@@ -1,5 +1,8 @@
 package com.ferrex.android.core.search
 
+import com.ferrex.android.core.api.safeNetworkMessage
+import com.ferrex.android.core.api.ferrexTransport
+
 import com.ferrex.android.core.api.ApiEnvelope
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.mapSuccess
@@ -45,7 +48,7 @@ class OkHttpMediaSearchTransport(
     private val json: Json = SearchJson,
     private val captureReview: (ServerCacheScope) -> DiscoveryReviewCredentials? = { null },
 ) : MediaSearchTransport {
-    private val reviewClient = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+    private val reviewClient = OkHttpClient.Builder().ferrexTransport().followRedirects(false).followSslRedirects(false)
         .authenticator(okhttp3.Authenticator.NONE).retryOnConnectionFailure(false)
         .callTimeout(25, java.util.concurrent.TimeUnit.SECONDS).build()
     override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = withContext(ioDispatcher) {
@@ -60,9 +63,9 @@ class OkHttpMediaSearchTransport(
                 .post(json.encodeToString(body).toRequestBody(JSON_MEDIA_TYPE))
                 .build()
         } catch (e: IllegalArgumentException) {
-            return@withContext ApiResult.NetworkError(e.localizedMessage ?: "Invalid server URL")
+            return@withContext ApiResult.NetworkError(safeNetworkMessage(e, "Invalid server URL"))
         } catch (e: IllegalStateException) {
-            return@withContext ApiResult.NetworkError(e.localizedMessage ?: "Server URL is not configured")
+            return@withContext ApiResult.NetworkError(safeNetworkMessage(e, "Server URL is not configured"))
         }
 
         try {
@@ -94,11 +97,11 @@ class OkHttpMediaSearchTransport(
                 ApiResult.Success(data)
             }
         } catch (e: IOException) {
-            ApiResult.NetworkError(e.localizedMessage ?: "Network unavailable")
+            ApiResult.NetworkError(safeNetworkMessage(e, "Network unavailable"))
         } catch (e: IllegalArgumentException) {
-            ApiResult.NetworkError(e.localizedMessage ?: "Invalid server URL")
+            ApiResult.NetworkError(safeNetworkMessage(e, "Invalid server URL"))
         } catch (e: IllegalStateException) {
-            ApiResult.NetworkError(e.localizedMessage ?: "Server URL is not configured")
+            ApiResult.NetworkError(safeNetworkMessage(e, "Server URL is not configured"))
         }
     }
 
@@ -112,9 +115,9 @@ class OkHttpMediaSearchTransport(
                 .post(json.encodeToString(body).toRequestBody(JSON_MEDIA_TYPE))
                 .build()
         } catch (e: IllegalArgumentException) {
-            return@withContext ApiResult.NetworkError(e.localizedMessage ?: "Invalid server URL")
+            return@withContext ApiResult.NetworkError(safeNetworkMessage(e, "Invalid server URL"))
         } catch (e: IllegalStateException) {
-            return@withContext ApiResult.NetworkError(e.localizedMessage ?: "Server URL is not configured")
+            return@withContext ApiResult.NetworkError(safeNetworkMessage(e, "Server URL is not configured"))
         }
 
         try {
@@ -146,11 +149,11 @@ class OkHttpMediaSearchTransport(
                 ApiResult.Success(data)
             }
         } catch (e: IOException) {
-            ApiResult.NetworkError(e.localizedMessage ?: "Network unavailable")
+            ApiResult.NetworkError(safeNetworkMessage(e, "Network unavailable"))
         } catch (e: IllegalArgumentException) {
-            ApiResult.NetworkError(e.localizedMessage ?: "Invalid server URL")
+            ApiResult.NetworkError(safeNetworkMessage(e, "Invalid server URL"))
         } catch (e: IllegalStateException) {
-            ApiResult.NetworkError(e.localizedMessage ?: "Server URL is not configured")
+            ApiResult.NetworkError(safeNetworkMessage(e, "Server URL is not configured"))
         }
     }
 
@@ -178,7 +181,7 @@ class OkHttpMediaSearchTransport(
 
     override suspend fun readConsidered(scope: ServerCacheScope, proposalId: String, cursor: String?, sort: DiscoveryConsideredSort): ApiResult<DiscoveryConsideredPage> {
         if (!discoveryUuid(proposalId) || cursor?.length?.let { it !in 1..4096 } == true) return ApiResult.ParseError("Invalid candidate page")
-        val url = "${scope.canonicalServerUrl}/api/v1/discovery/proposals/$proposalId/considered".toHttpUrl().newBuilder()
+        val url = "${ServerConfig.transportUrl(scope.canonicalServerUrl)}/api/v1/discovery/proposals/$proposalId/considered".toHttpUrl().newBuilder()
             .addQueryParameter("page_size", CONSIDERED_PAGE_SIZE.toString()).addQueryParameter("sort", sort.name.lowercase())
             .apply { cursor?.let { addQueryParameter("cursor", it) } }.build()
         return scopedDiscoveryApi(scope, url.encodedPath + "?" + url.encodedQuery, null)
@@ -205,7 +208,7 @@ class OkHttpMediaSearchTransport(
         crossinline admitted: () -> Boolean = { true }): ApiResult<T> = withContext(ioDispatcher) {
         try {
             if (!admitted()) return@withContext ApiResult.NetworkError("Discovery authority changed")
-            val builder = Request.Builder().url("$origin$path").header("Accept", JSON_MIME)
+            val builder = Request.Builder().url("${ServerConfig.transportUrl(origin)}$path").header("Accept", JSON_MIME)
             if (body == null) builder.get() else builder.post(body.toRequestBody(JSON_MEDIA_TYPE))
             client.newCall(builder.build()).execute().use { response ->
                 val raw = response.body?.byteStream()?.use { stream ->
@@ -231,9 +234,9 @@ class OkHttpMediaSearchTransport(
                 envelope.data?.let { ApiResult.Success(it) } ?: ApiResult.ParseError("Discovery response did not include data")
             }
         } catch (e: SerializationException) { ApiResult.ParseError(e.message ?: "Invalid Discovery JSON") }
-        catch (e: IOException) { ApiResult.NetworkError(e.localizedMessage ?: "Network unavailable") }
-        catch (e: IllegalArgumentException) { ApiResult.NetworkError(e.localizedMessage ?: "Invalid server URL") }
-        catch (e: IllegalStateException) { ApiResult.NetworkError(e.localizedMessage ?: "Server URL is not configured") }
+        catch (e: IOException) { ApiResult.NetworkError(safeNetworkMessage(e, "Network unavailable")) }
+        catch (e: IllegalArgumentException) { ApiResult.NetworkError(safeNetworkMessage(e, "Invalid server URL")) }
+        catch (e: IllegalStateException) { ApiResult.NetworkError(safeNetworkMessage(e, "Server URL is not configured")) }
     }
 
     object Routes {

@@ -1,5 +1,9 @@
 package com.ferrex.android.core.di
 
+import com.ferrex.android.core.api.ServerConfig
+
+import com.ferrex.android.core.api.ferrexTransport
+
 import com.ferrex.android.core.api.ApiEnvelope
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.FerrexApiClient
@@ -46,13 +50,13 @@ internal class CapturedPlaybackStreamPreparation {
     @Serializable private data class StreamTicket(@SerialName("access_token") val token: String,
         @SerialName("expires_in") val expiresIn: Long,
         @SerialName("playback_defaults") val playbackDefaults: com.ferrex.android.core.playback.PlaybackDefaults? = null)
-    private val client = OkHttpClient.Builder().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
+    private val client = OkHttpClient.Builder().ferrexTransport().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
         .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .callTimeout(10, TimeUnit.SECONDS).build()
 
     suspend fun prepare(serverOrigin: String, route: PlaybackRouteContract, positionMs: Long, credentials: ChannelStreamCredentials): ApiResult<PreparedPlayback> {
         if (positionMs < 0 || runCatching { channelUuid(route.targetMediaId) }.isFailure) return ApiResult.ParseError("Playback stream target was not admitted")
-        val origin = try { serverOrigin.toHttpUrl().also {
+        val origin = try { ServerConfig.transportUrl(serverOrigin).toHttpUrl().also {
             require(it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null)
         } } catch (_: Exception) { return ApiResult.ParseError("Playback stream origin was not admitted") }
         if (!credentials.current()) return ApiResult.NetworkError("Playback preparation authority changed")

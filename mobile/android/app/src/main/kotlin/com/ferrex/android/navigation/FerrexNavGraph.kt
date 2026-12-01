@@ -149,7 +149,7 @@ internal fun FerrexNavGraph(
         composable(FerrexRoutes.SERVER) {
             PhoneServerConnectScreen(
                 view = view,
-                currentServer = view?.state?.serverOrNull,
+                currentServer = view?.state?.serverOrNull?.let(com.ferrex.android.core.api.ServerConfig::publicProfile),
                 onConnect = connection::chooseServer,
                 onAction = connection::activate,
                 onCancel = if (picking && view?.state !is ConnectionState.NoServer) connection::pickerCancelled else null,

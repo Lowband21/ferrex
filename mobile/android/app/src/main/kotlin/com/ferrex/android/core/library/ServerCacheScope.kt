@@ -80,6 +80,7 @@ class ServerCacheScope private constructor(
 
         fun canonicalizeServerUrl(serverUrl: String): String {
             val normalized = ServerConfig.normalize(serverUrl)
+            if (ServerConfig.isDirect(normalized)) return ServerConfig.identity(normalized)
             val parsed = normalized.toHttpUrlOrNull()
             if (parsed != null) {
                 val canonical = parsed.newBuilder()

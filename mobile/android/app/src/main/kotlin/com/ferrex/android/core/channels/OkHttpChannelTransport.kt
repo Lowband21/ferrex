@@ -1,5 +1,9 @@
 package com.ferrex.android.core.channels
 
+import com.ferrex.android.core.api.ServerConfig
+
+import com.ferrex.android.core.api.ferrexTransport
+
 import kotlinx.coroutines.*
 import kotlinx.serialization.*
 import kotlinx.serialization.json.*
@@ -30,7 +34,7 @@ internal class OkHttpChannelTransport(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val connectionPool: ConnectionPool = ConnectionPool(),
 ) : ChannelTransport {
-    private val client = OkHttpClient.Builder().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
+    private val client = OkHttpClient.Builder().ferrexTransport().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS)
         .connectionPool(connectionPool).build()
     override suspend fun beginDirectoryReadVisit() = withContext(io) {
@@ -123,7 +127,7 @@ internal class OkHttpChannelTransport(
         val acquired = AtomicBoolean(false)
         return withContext(io) {
             try {
-                val origin = binding.origin.toHttpUrl()
+                val origin = ServerConfig.transportUrl(binding.origin).toHttpUrl()
                 val boundClient = client.newBuilder().eventListener(object : EventListener() {
                     override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) { connecting.set(true) }
                     override fun connectionAcquired(call: Call, connection: Connection) { acquired.set(true) }
@@ -135,7 +139,7 @@ internal class OkHttpChannelTransport(
                     chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
                         .also { credentials.answered(it.code) }
                 }.build()
-                val request = Request.Builder().url(binding.origin.trimEnd('/') + path).header("Accept", "application/json")
+                val request = Request.Builder().url(origin.toString().trimEnd('/') + path).header("Accept", "application/json")
                     .method(method, body?.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
                 val call = boundClient.newCall(request)
                 suspendCancellableCoroutine<ChannelResult<T>> { continuation ->

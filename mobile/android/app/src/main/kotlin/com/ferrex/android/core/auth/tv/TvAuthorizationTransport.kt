@@ -1,5 +1,9 @@
 package com.ferrex.android.core.auth.tv
 
+import com.ferrex.android.core.api.ServerConfig
+
+import com.ferrex.android.core.api.ferrexTransport
+
 import kotlinx.coroutines.*
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -34,7 +38,7 @@ class OkHttpTvAuthorizationTransport(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val locationCurrent: (TvServerLocation) -> Boolean = { false },
 ) : TvAuthorizationTransport {
-    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+    private val client = OkHttpClient.Builder().ferrexTransport().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).authenticator(Authenticator.NONE).callTimeout(20, TimeUnit.SECONDS).build()
     override suspend fun discoverCapabilities(location: TvServerLocation) = request<TvCapabilities>(null, "/capabilities", location = location)
     override suspend fun capabilities(server: TvServerBinding) = request<TvCapabilities>(server, "/capabilities")
@@ -58,9 +62,9 @@ class OkHttpTvAuthorizationTransport(
         return withContext(io) {
             if (!current()) return@withContext TvResult.Failed(TvFailure.StaleScope)
             try {
-                val origin = location.origin.toHttpUrl()
+                val origin = ServerConfig.transportUrl(location.origin).toHttpUrl()
                 require(origin.username.isEmpty() && origin.password.isEmpty() && origin.query == null && origin.fragment == null)
-                val builder = Request.Builder().url(location.origin + "/api/v1/auth/tv" + suffix).header("Accept", "application/json")
+                val builder = Request.Builder().url(origin.toString().trimEnd('/') + "/api/v1/auth/tv" + suffix).header("Accept", "application/json")
                 if (body == null) builder.get() else builder.post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 userAgent?.let { builder.header("User-Agent", it) }
                 credentials?.let { builder.header("Authorization", "Bearer ${it.bearer}") }

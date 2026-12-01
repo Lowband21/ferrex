@@ -1,5 +1,9 @@
 package com.ferrex.android.core.browse
 
+import com.ferrex.android.core.api.ServerConfig
+
+import com.ferrex.android.core.api.ferrexTransport
+
 import com.ferrex.android.core.home.HomeJsonBounds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -39,7 +43,7 @@ internal interface LibraryIndexTransport {
 internal class OkHttpLibraryIndexTransport(
     private val capture: (LibraryIndexBinding) -> LibraryIndexCredentials?,
 ) : LibraryIndexTransport {
-    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+    private val client = OkHttpClient.Builder().ferrexTransport().followRedirects(false).followSslRedirects(false)
         .authenticator(Authenticator.NONE).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build()
     override fun isCurrent(binding: LibraryIndexBinding): Boolean = capture(binding)?.stillCurrent?.invoke() == true
     override suspend fun capabilities(binding: LibraryIndexBinding) =
@@ -50,14 +54,14 @@ internal class OkHttpLibraryIndexTransport(
     private suspend inline fun <reified T> execute(binding: LibraryIndexBinding, path: String, body: String?, capability: Boolean): LibraryIndexResult<T> {
         val credentials = capture(binding) ?: return LibraryIndexResult.Failure("Library index authority changed; request not submitted")
         return try {
-            val origin = binding.origin.toHttpUrl()
+            val origin = ServerConfig.transportUrl(binding.origin).toHttpUrl()
             val bound = client.newBuilder().addNetworkInterceptor { chain ->
                 val url = chain.request().url
                 if (!credentials.stillCurrent() || url.scheme != origin.scheme || url.host != origin.host || url.port != origin.port ||
                     !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw IOException("Library index authority changed")
                 chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
             }.build()
-            val builder = Request.Builder().url(binding.origin.trimEnd('/') + path).header("Accept", "application/json")
+            val builder = Request.Builder().url(origin.toString().trimEnd('/') + path).header("Accept", "application/json")
             if (body == null) builder.get() else builder.post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
             val call = bound.newCall(builder.build())
             val received = suspendCancellableCoroutine<Received> { continuation ->

@@ -1,5 +1,7 @@
 package com.ferrex.android.core.watch
 
+import com.ferrex.android.core.api.ServerConfig
+
 import com.ferrex.android.core.home.HomeJsonBounds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -70,14 +72,14 @@ internal class OkHttpGlobalWatchTransport(client: OkHttpClient,
         val uncertain = if (mutation) GlobalWatchDelivery.Uncertain else GlobalWatchDelivery.ReadOnly
         try {
             binding.validate()
-            val origin = binding.scope.origin.toHttpUrl()
+            val origin = ServerConfig.transportUrl(binding.scope.origin).toHttpUrl()
             val bound = client.newBuilder().addNetworkInterceptor { chain ->
                 val url = chain.request().url
                 if (!credentials.current() || url.scheme != origin.scheme || url.host != origin.host || url.port != origin.port ||
                     !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw IOException("Watch authority changed")
                 chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
             }.build()
-            val request = Request.Builder().url(binding.scope.origin.trimEnd('/') + path).header("Accept", "application/json")
+            val request = Request.Builder().url(origin.toString().trimEnd('/') + path).header("Accept", "application/json")
                 .post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
             bound.newCall(request).execute().use { response ->
                 val bytes = response.body?.byteStream()?.use { input ->

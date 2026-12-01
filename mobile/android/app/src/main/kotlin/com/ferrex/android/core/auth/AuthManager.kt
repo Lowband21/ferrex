@@ -99,8 +99,8 @@ class AuthManager(
     private var tvServerBinding: TvServerBinding? = null
     private data class Attempt(val revision: Long, val server: String)
     private data class CommandIntent(val generation: Long, val acceptedAt: Attempt)
-    private fun attempt() = Attempt(revision, serverConfig.serverUrl)
-    private fun current(a: Attempt) = a.revision == revision && a.server == serverConfig.serverUrl
+    private fun attempt() = Attempt(revision, serverConfig.identity)
+    private fun current(a: Attempt) = a.revision == revision && a.server == serverConfig.identity
     private fun current(intent: CommandIntent) = intent.generation == commandGeneration && current(intent.acceptedAt)
 
     /** Factual registered-device identity; a local UUID alone does not establish registration. */
@@ -109,7 +109,7 @@ class AuthManager(
         val stored = record ?: return@synchronized null
         val login = session.loginGeneration ?: return@synchronized null
         if (pendingClear || stored.accessToken == null || stored.userId != session.user.id || stored.loginGeneration != login ||
-            stored.serverUrl?.let(ServerConfig::normalize) != ServerConfig.normalize(session.serverUrl) ||
+            stored.serverUrl?.let(ServerConfig::identity) != ServerConfig.identity(session.serverUrl) ||
             !canonicalTvUuid(stored.sessionId) || !canonicalTvUuid(stored.deviceSessionId) || !canonicalTvUuid(stored.localDeviceId)) return@synchronized null
         AuthenticatedDeviceIdentity(session.serverUrl, session.user.id, login, session.sessionKey,
             stored.sessionId!!, stored.deviceSessionId!!, stored.localDeviceId!!)
@@ -139,6 +139,7 @@ class AuthManager(
 
     fun bindTvAuthorizationServer(location: TvServerLocation, capabilities: TvCapabilities): TvServerBinding? = synchronized(lock) {
         if (tvAuthorizationLocation() != location) return@synchronized null
+        if (ServerConfig.expectedServerId(location.origin)?.let { it != capabilities.server_id } == true) return@synchronized null
         val value = runCatching { TvServerBinding(location.origin, capabilities.server_id, location.generation) }.getOrNull()
             ?.takeIf { capabilities.supported(it) } ?: return@synchronized null
         value.also { tvServerBinding = it }
@@ -191,7 +192,8 @@ class AuthManager(
         val userBinding = synchronized(lock) {
             if (!current(a) || !isCurrentTvAuthorization(server)) return@authCommand TvAdmissionResult.Rejected
             val request = authInterceptor.bindAuthRequest(a.server)
-            AuthRequestBinding(request.baseUrl, request.generation, request.epoch, tokens.accessToken, refreshAllowed = false)
+            AuthRequestBinding(request.baseUrl, request.generation, request.epoch, tokens.accessToken, refreshAllowed = false,
+                identity = request.identity)
         }
         val user = api.currentUser(userBinding)
         synchronized(lock) {
@@ -320,7 +322,7 @@ class AuthManager(
             authInterceptor.beginAuthOperation(url)
             val account = stored.userId?.takeIf { it.isNotBlank() && !stored.accessToken.isNullOrBlank() }
             if (account != null) authInterceptor.setAccessToken(stored.accessToken)
-            url to account
+            serverConfig.identity to account
         }
     }
 
@@ -369,26 +371,39 @@ class AuthManager(
      * fenced by a new auth origin. The current address again changes nothing and is an error here.
      */
     suspend fun chooseServer(url: String): ConnectResult {
-        val normalized = ServerConfig.normalize(url)
-        if (normalized.isBlank()) return ConnectResult.Error("Enter a Ferrex server URL.")
+        val normalized = try { ServerConfig.normalize(url).also {
+            if (ServerConfig.isDirect(it)) com.ferrex.connectivity.connectionProfile(it)
+        } } catch (_: Exception) { return ConnectResult.Error("Enter a valid Ferrex connection link.") }
+        if (normalized.isBlank()) return ConnectResult.Error("Enter a server address or Ferrex connection link.")
         return authCommand { intent ->
             // A reset or sign-out storage could not save completes first, so its server is not "already used".
             if (!finishPendingClear()) return@authCommand ConnectResult.Error(STORAGE_MESSAGE)
             val a = synchronized(lock) {
                 if (!current(intent)) return@authCommand ConnectResult.Error("Connection request is no longer current.")
-                if (record!!.serverUrl?.let(ServerConfig::normalize) == normalized)
+                if (record!!.serverUrl?.let(ServerConfig::normalize) == normalized &&
+                    serverConfig.serverUrl == normalized && serverConfig.hasRoute)
                     return@authCommand ConnectResult.Error("Ferrex already uses this server.")
                 advance()
                 authInterceptor.clearAccessToken()
+                serverConfig.stopDirect()
+                authInterceptor.beginAuthOperation(serverConfig.serverUrl)
                 attempt()
             }
-            val saved = persist(a, { it.withoutAuthentication().copy(serverUrl = normalized) }) { pendingClear = false }
+            val saved = persist(a, { old ->
+                // Address hints can change without granting a new peer access
+                // to this account. Only the same UUID/key retains its session.
+                val samePin = ServerConfig.isDirect(normalized) &&
+                    old.serverUrl?.let(ServerConfig::identity) == ServerConfig.identity(normalized)
+                (if (samePin) old else old.withoutAuthentication()).copy(serverUrl = normalized)
+            }) { pendingClear = false }
             synchronized(lock) {
                 if (!current(a)) ConnectResult.Error("Connection request is no longer current.")
                 else if (!saved) ConnectResult.Error(STORAGE_MESSAGE) else {
-                    serverConfig.setUrl(normalized)
-                    authInterceptor.beginAuthOperation(normalized)
-                    ConnectResult.Success(normalized)
+                    try {
+                        serverConfig.setUrl(normalized)
+                        authInterceptor.beginAuthOperation(normalized)
+                        ConnectResult.Success(serverConfig.identity)
+                    } catch (_: Exception) { ConnectResult.Error("Could not start this connection. Choose it again to retry.") }
                 }
             }
         }
@@ -422,7 +437,11 @@ class AuthManager(
             if (url.isBlank()) return LoginResult.Error("Connect to a Ferrex server before signing in.")
             serverConfig.setUrl(url)
             advance()
-            if (rememberExpected == null) authInterceptor.clearAccessToken()
+            if (rememberExpected == null) {
+                authInterceptor.clearAccessToken()
+                serverConfig.restartDirect()
+                authInterceptor.beginAuthOperation(serverConfig.serverUrl)
+            }
             attempt()
         }
         // Reset clears the ordinary connection UUID but deliberately retains the proof key.
@@ -500,6 +519,8 @@ class AuthManager(
     private fun enqueueClear(connection: Boolean): kotlinx.coroutines.Deferred<Result<AuthSessionRecord>> {
         advance()
         authInterceptor.clearAccessToken()
+        serverConfig.restartDirect()
+        authInterceptor.beginAuthOperation(serverConfig.serverUrl)
         pendingClear = true
         pendingReset = connection
         val a = attempt()
@@ -546,11 +567,13 @@ class AuthManager(
         storageReported = true
         advance()
         authInterceptor.clearAccessToken()
+        serverConfig.restartDirect()
+        authInterceptor.beginAuthOperation(serverConfig.serverUrl)
         if (first) credentialsCleared(STORAGE_MESSAGE)
     }
 
     private fun binding(a: Attempt): AuthRequestBinding? = synchronized(lock) {
-        if (current(a)) authInterceptor.bindAuthRequest(a.server) else null
+        if (current(a)) runCatching { authInterceptor.bindAuthRequest(a.server) }.getOrNull() else null
     }
 
     private suspend fun persistValidatedUser(a: Attempt, user: CurrentUser): Boolean = persist(a, { old ->

@@ -29,7 +29,7 @@ internal class RemoteLink(private val http: OkHttpClient,private val nowUs: () -
         close()
         terminal.value=false
         receivedAtUs=nowUs()
-        val url=origin.toHttpUrl().newBuilder().encodedPath("/api/v1/remote").query(null).fragment(null).build().toString()
+        val url=com.ferrex.android.core.api.ServerConfig.transportUrl(origin).toHttpUrl().newBuilder().addPathSegments("api/v1/remote").query(null).fragment(null).build().toString()
         socket=http.newWebSocket(com.ferrex.android.core.api.NoReachabilityEvidence.tag(Request.Builder()).url(url).header("Authorization","Bearer $bearer").build(),object:WebSocketListener() {
             private fun deliver(webSocket: WebSocket,event: Event) {
                 if (socket !== webSocket) return
