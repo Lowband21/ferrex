@@ -319,6 +319,29 @@ pub fn valid_asset(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cache_ownership_is_exclusive_and_cleanup_is_scoped() {
+        let temp = tempfile::tempdir().unwrap();
+        let stale = temp.path().join(format!("worker-{}", Uuid::new_v4()));
+        let unrelated = temp.path().join("unrelated");
+        tokio::fs::create_dir(&stale).await.unwrap();
+        tokio::fs::create_dir(&unrelated).await.unwrap();
+        let config = WorkerConfig {
+            ffmpeg: "/absent".into(),
+            ffprobe: "/absent".into(),
+            device: "/absent".into(),
+            cache: temp.path().into(),
+        };
+        let first = Sessions::default();
+        let first_lease = first.cache_lease(&config).await.unwrap();
+        assert!(!stale.exists());
+        assert!(unrelated.exists());
+        let second = Sessions::default();
+        assert!(second.cache_lease(&config).await.is_err());
+        drop(first);
+        drop(first_lease);
+        assert!(second.cache_lease(&config).await.is_ok());
+    }
     #[test]
     fn asset_paths_cannot_escape_or_expose_logs() {
         for name in [

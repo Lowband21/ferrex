@@ -41,6 +41,8 @@ pub struct Selection {
     pub subtitle: Option<u32>,
     #[serde(default)]
     pub audio_disabled: bool,
+    #[serde(default)]
+    pub subtitle_disabled: bool,
 }
 fn string(v: &Value, name: &str) -> Option<String> {
     v.get(name)?.as_str().map(str::to_owned)
@@ -85,10 +87,26 @@ pub fn parse(value: Value, selection: &Selection) -> Result<Description> {
     } else {
         select(streams, "audio", selection.audio)?
     };
+    ensure!(
+        !(selection.subtitle_disabled && selection.subtitle.is_some()),
+        "conflicting subtitle selection"
+    );
     let subtitle = if selection.subtitle.is_some() {
         select(streams, "subtitle", selection.subtitle)?
-    } else {
+    } else if selection.subtitle_disabled {
         None
+    } else {
+        streams
+            .iter()
+            .find(|s| {
+                s["codec_type"] == "subtitle" && s["disposition"]["forced"] == 1
+            })
+            .or_else(|| {
+                streams.iter().find(|s| {
+                    s["codec_type"] == "subtitle"
+                        && s["disposition"]["default"] == 1
+                })
+            })
     };
     let pixel = string(video, "pix_fmt").context("missing pixel format")?;
     // Unknown formats are refused instead of being silently reduced to eight bits.
@@ -260,6 +278,29 @@ mod tests {
         .unwrap();
         assert_eq!(d.selected.audio_codec.as_deref(), Some("aac"));
         assert_eq!(d.selected.subtitle_codec.as_deref(), Some("ass"));
+    }
+    #[test]
+    fn forced_subtitles_require_preservation_or_explicit_disable() {
+        let mut source = fixture();
+        source["streams"][3]["disposition"] = serde_json::json!({"forced":1});
+        assert_eq!(
+            parse(source.clone(), &Selection::default())
+                .unwrap()
+                .subtitle_index,
+            Some(3)
+        );
+        assert_eq!(
+            parse(
+                source,
+                &Selection {
+                    subtitle_disabled: true,
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+            .subtitle_index,
+            None
+        );
     }
     #[test]
     fn wrong_track_kind_and_unknown_pixels_fail_closed() {
