@@ -123,16 +123,9 @@ static DATE_PATTERNS: LazyLock<Vec<NamedPattern>> = LazyLock::new(|| {
 
 static SEASON_FOLDER_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     vec![
-        // Season 01, Season 1
-        Regex::new(r"(?i)^season\s*(\d+)$").unwrap(),
-        // S01, S1, S02, etc.
-        Regex::new(r"(?i)^s(\d{1,2})$").unwrap(),
-        // Season01, Season1
-        Regex::new(r"(?i)^season(\d+)$").unwrap(),
-        // Specials
-        Regex::new(r"(?i)^specials?$").unwrap(),
-        // Series 1 (British convention)
-        Regex::new(r"(?i)^series\s*(\d+)$").unwrap(),
+        Regex::new(r"(?i)^(?:season|series|staffel|saison|temporada|stagione|seizoen|säsong|sesong|sæson|sezon|sezóna|сезон|シーズン)[\s._-]*([0-9]{1,3})$").unwrap(),
+        Regex::new(r"(?i)^s([0-9]{1,3})$").unwrap(),
+        Regex::new(r"^第\s*([0-9]{1,3})\s*[季期]$").unwrap(),
     ]
 });
 
@@ -406,6 +399,8 @@ impl TvParser {
                     | "s00e00_dots"
                     | "season_episode"
                     | "s00_e00"
+                    | "multi_episode_x"
+                    | "0x00"
             ) && pattern.is_match(filename)
         })
     }
@@ -415,57 +410,45 @@ impl TvParser {
         Self::parse_episode_info(path).map(|info| (info.season, info.episode))
     }
 
-    fn normalize_series_hint(value: &str) -> String {
-        value
-            .chars()
-            .filter(|ch| ch.is_ascii_alphanumeric())
-            .map(|ch| ch.to_ascii_lowercase())
-            .collect()
+    /// A flat show needs an explicit season and episode marker in the basename.
+    pub fn has_numbered_episode_address(path: &Path) -> bool {
+        path.file_stem()
+            .and_then(|name| name.to_str())
+            .is_some_and(Self::has_explicit_episode_marker)
+    }
+
+    fn parse_numeric_season(value: &str) -> Option<u16> {
+        (!value.is_empty()
+            && value.len() <= 3
+            && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| value.parse().ok())
+        .flatten()
     }
 
     fn parse_series_child_season_number(
         series_name: &str,
         child_name: &str,
     ) -> Option<u16> {
-        let series_norm = Self::normalize_series_hint(series_name);
-        let child_norm = Self::normalize_series_hint(child_name);
-
-        if series_norm.is_empty() || child_norm.len() <= series_norm.len() {
-            return None;
-        }
-
-        if !child_norm.starts_with(&series_norm) {
-            return None;
-        }
-
-        let remainder = &child_norm[series_norm.len()..];
-        Self::parse_season_suffix(remainder)
-    }
-
-    fn parse_season_suffix(remainder: &str) -> Option<u16> {
-        if remainder.is_empty() {
-            return None;
-        }
-
-        let mut slice = remainder;
-
-        if slice.starts_with("season") {
-            slice = &slice["season".len()..];
-        } else if slice.starts_with("series") {
-            slice = &slice["series".len()..];
-        } else if slice.starts_with('s') {
-            slice = &slice[1..];
-        }
-
-        if slice.is_empty() {
-            return None;
-        }
-
-        if slice.chars().all(|c| c.is_ascii_digit()) {
-            return slice.parse().ok();
-        }
-
-        None
+        static RELEASE_YEAR: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\s*\((?:18|19|20|21)[0-9]{2}\)\s*$").unwrap()
+        });
+        let short_series_name = RELEASE_YEAR.replace(series_name, "");
+        let normalize = |value: &str| -> String {
+            value
+                .chars()
+                .filter(|ch| ch.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect()
+        };
+        let child = normalize(child_name);
+        [series_name, short_series_name.as_ref()]
+            .iter()
+            .filter(|series| !series.trim().is_empty())
+            .filter_map(|series| child.strip_prefix(&normalize(series)))
+            .find_map(|suffix| {
+                Self::parse_season_folder(suffix)
+                    .or_else(|| Self::parse_numeric_season(suffix))
+            })
     }
 
     fn parse_season_from_parent(parent: &Path) -> Option<u16> {
@@ -516,6 +499,7 @@ impl TvParser {
 
     /// Parse season number from folder name
     pub fn parse_season_folder(folder_name: &str) -> Option<u16> {
+        let folder_name = folder_name.trim();
         // Check for specials folder
         if folder_name.to_lowercase() == "specials"
             || folder_name.to_lowercase() == "special"
@@ -543,7 +527,9 @@ impl TvParser {
         }
 
         series_name.and_then(|series| {
-            Self::parse_series_child_season_number(series, folder_name)
+            Self::parse_numeric_season(folder_name).or_else(|| {
+                Self::parse_series_child_season_number(series, folder_name)
+            })
         })
     }
 

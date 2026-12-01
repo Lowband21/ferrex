@@ -298,14 +298,18 @@ pub fn build_maintenance_context(
     })?;
 
     let components: Vec<_> = relative.components().collect();
-    if components.is_empty() {
-        return Err(MediaError::InvalidMedia(format!(
-            "maintenance folder must be below a library root: {folder_path_norm}"
-        )));
-    }
-
     match library.library_type {
         LibraryType::Movies => {
+            if components.is_empty() {
+                return Ok(FolderScanContext::MovieLibraryRoot(
+                    MovieFolderScanContext {
+                        library_id: library.id,
+                        movie_root_path: MovieRootPath::try_new(
+                            folder_path_norm,
+                        )?,
+                    },
+                ));
+            }
             if components.len() != 1 {
                 return Err(MediaError::InvalidMedia(format!(
                     "movie maintenance scans are limited to top-level movie folders: {folder_path_norm}"
@@ -464,10 +468,17 @@ async fn discover_new_root_folders(
             };
 
             if !file_type.is_dir() {
-                // The scanner's supported unit is a top-level folder. Media files
-                // directly under a library root are intentionally ignored here.
+                // The movie root scan handles files directly in the library.
                 if is_media_file_path(&entry.path()) {
-                    discovery.skipped_entries += 1;
+                    if library.library_type == LibraryType::Movies {
+                        if !known_cursor_paths.contains(&root_norm)
+                            && !discovery.folders.contains(&root_norm)
+                        {
+                            discovery.folders.push(root_norm.clone());
+                        }
+                    } else {
+                        discovery.skipped_entries += 1;
+                    }
                 }
                 continue;
             }
@@ -727,7 +738,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_ignores_root_media_and_manifest_files() {
+    async fn plan_discovers_loose_movies_but_not_manifests() {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path().to_path_buf();
         std::fs::write(root.join("loose-root-video.mkv"), b"fixture")
@@ -747,9 +758,16 @@ mod tests {
         .expect("plan");
 
         assert!(plan.due);
-        assert!(plan.requests.is_empty());
-        assert_eq!(plan.new_root_folder_count, 0);
-        assert_eq!(plan.skipped_root_entries, 1);
+        assert_eq!(plan.requests.len(), 1);
+        assert_eq!(plan.new_root_folder_count, 1);
+        assert_eq!(plan.skipped_root_entries, 0);
+        let JobPayload::FolderScan(job) = &plan.requests[0].payload else {
+            panic!("expected folder scan");
+        };
+        assert!(matches!(
+            job.context,
+            FolderScanContext::MovieLibraryRoot(_)
+        ));
     }
 
     #[tokio::test]

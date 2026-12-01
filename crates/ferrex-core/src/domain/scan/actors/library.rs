@@ -1037,22 +1037,20 @@ mod tests {
                 correlation_id: Some(correlation),
             })
             .await?;
-        assert_eq!(enqueued_correlations(&manual), vec![Some(correlation)]);
+        assert_eq!(enqueued_correlations(&manual), vec![Some(correlation); 2]);
+        let root_path = normalize_path(temp.path())?;
         assert_eq!(
             enqueued_folder_paths(&manual),
-            enqueued_folder_paths(&watcher)
+            vec![root_path.clone(), normalize_path(&folder)?]
         );
-        assert_eq!(
-            actor
-                .state
-                .outstanding_jobs
-                .keys()
-                .cloned()
-                .collect::<HashSet<_>>(),
+        assert!(
             outstanding
+                .iter()
+                .all(|key| actor.state.outstanding_jobs.contains_key(key))
         );
-        assert_eq!(actor.state.active_folder_scans, active);
-        assert_eq!(actor.state.outstanding_jobs.len(), 1);
+        assert!(active.iter().all(|path| actor.state.is_scan_active(path)));
+        assert!(actor.state.is_scan_active(&root_path));
+        assert_eq!(actor.state.outstanding_jobs.len(), outstanding.len() + 1);
         Ok(())
     }
 
@@ -1079,13 +1077,8 @@ mod tests {
             })
             .await?;
 
-        let enqueued = enqueued_correlations(&events)
-            .into_iter()
-            .next()
-            .expect("expected an enqueue event");
-
-        assert_eq!(enqueued, Some(correlation));
-        assert_eq!(actor.state.outstanding_jobs.len(), 1);
+        assert_eq!(enqueued_correlations(&events), vec![Some(correlation); 2]);
+        assert_eq!(actor.state.outstanding_jobs.len(), 2);
 
         Ok(())
     }
@@ -1168,11 +1161,11 @@ mod tests {
 
         assert_eq!(
             enqueued_folder_paths(&start_events),
-            vec![seeded_folder_norm.clone()],
+            vec![normalize_path(temp.path())?, seeded_folder_norm.clone()],
             "bulk seed should enqueue the folder once"
         );
         assert!(actor.state.is_bulk_scanning);
-        assert_eq!(actor.state.active_folder_scans.len(), 1);
+        assert_eq!(actor.state.active_folder_scans.len(), 2);
         assert!(actor.state.is_scan_active(&seeded_folder_norm));
 
         let burst = vec![
@@ -1261,9 +1254,9 @@ mod tests {
             })
             .await?;
 
-        assert_eq!(enqueued_folder_paths(&responses).len(), folder_count);
-        assert_eq!(actor.state.outstanding_jobs.len(), folder_count);
-        assert_eq!(actor.state.active_folder_scans.len(), folder_count);
+        assert_eq!(enqueued_folder_paths(&responses).len(), folder_count + 1);
+        assert_eq!(actor.state.outstanding_jobs.len(), folder_count + 1);
+        assert_eq!(actor.state.active_folder_scans.len(), folder_count + 1);
 
         Ok(())
     }
@@ -1293,7 +1286,7 @@ mod tests {
             .await?;
         assert_eq!(
             enqueued_folder_paths(&start_events),
-            vec![seeded_folder_norm.clone()]
+            vec![normalize_path(temp.path())?, seeded_folder_norm.clone()]
         );
 
         let resume_events = actor
@@ -1308,8 +1301,8 @@ mod tests {
             "rehydration/resume registration must not reseed folder jobs"
         );
         assert!(!actor.state.is_bulk_scanning);
-        assert_eq!(actor.state.outstanding_jobs.len(), 1);
-        assert_eq!(actor.state.active_folder_scans.len(), 1);
+        assert_eq!(actor.state.outstanding_jobs.len(), 2);
+        assert_eq!(actor.state.active_folder_scans.len(), 2);
         assert!(actor.state.is_scan_active(&seeded_folder_norm));
 
         Ok(())
@@ -1338,7 +1331,7 @@ mod tests {
             .await?;
         assert_eq!(
             enqueued_folder_paths(&first_bulk),
-            vec![seeded_folder_norm.clone()]
+            vec![normalize_path(temp.path())?, seeded_folder_norm.clone()]
         );
 
         actor.handle_command(LibraryActorCommand::Pause).await?;
@@ -1365,7 +1358,7 @@ mod tests {
             .await?;
         assert_eq!(
             enqueued_folder_paths(&second_bulk),
-            vec![seeded_folder_norm],
+            vec![normalize_path(temp.path())?, seeded_folder_norm],
             "bulk admission must recover after paused scan finalization"
         );
 
@@ -1395,17 +1388,18 @@ mod tests {
             })
             .await?;
         actor.handle_command(LibraryActorCommand::Pause).await?;
-        actor
-            .handle_command(LibraryActorCommand::JobCompleted {
-                job_id: JobId::new(),
-                dedupe_key: DedupeKey::FolderScan {
-                    candidate: MediaCandidate::new(
-                        library_id,
-                        seeded_folder_norm.clone(),
-                    ),
-                },
-            })
-            .await?;
+        for folder_path in
+            [normalize_path(temp.path())?, seeded_folder_norm.clone()]
+        {
+            actor
+                .handle_command(LibraryActorCommand::JobCompleted {
+                    job_id: JobId::new(),
+                    dedupe_key: DedupeKey::FolderScan {
+                        candidate: MediaCandidate::new(library_id, folder_path),
+                    },
+                })
+                .await?;
+        }
 
         assert!(actor.state.is_paused);
         assert!(actor.state.outstanding_jobs.is_empty());
@@ -1475,7 +1469,7 @@ mod tests {
             .await?;
         assert_eq!(
             enqueued_folder_paths(&newer_events),
-            vec![seeded_folder_norm.clone()]
+            vec![normalize_path(temp.path())?, seeded_folder_norm.clone()]
         );
 
         actor
@@ -1488,7 +1482,7 @@ mod tests {
         assert!(actor.state.is_bulk_scanning);
         assert_eq!(actor.state.current_correlation, Some(new_bulk));
         assert!(actor.state.is_scan_active(&seeded_folder_norm));
-        assert_eq!(actor.state.outstanding_jobs.len(), 1);
+        assert_eq!(actor.state.outstanding_jobs.len(), 2);
 
         Ok(())
     }
@@ -1522,20 +1516,21 @@ mod tests {
             .await?;
         assert_eq!(
             enqueued_folder_paths(&start_events),
-            vec![seeded_folder_norm.clone()]
+            vec![normalize_path(temp.path())?, seeded_folder_norm.clone()]
         );
 
-        actor
-            .handle_command(LibraryActorCommand::JobCompleted {
-                job_id: JobId::new(),
-                dedupe_key: DedupeKey::FolderScan {
-                    candidate: MediaCandidate::new(
-                        library_id,
-                        seeded_folder_norm.clone(),
-                    ),
-                },
-            })
-            .await?;
+        for folder_path in
+            [normalize_path(temp.path())?, seeded_folder_norm.clone()]
+        {
+            actor
+                .handle_command(LibraryActorCommand::JobCompleted {
+                    job_id: JobId::new(),
+                    dedupe_key: DedupeKey::FolderScan {
+                        candidate: MediaCandidate::new(library_id, folder_path),
+                    },
+                })
+                .await?;
+        }
         assert!(actor.state.outstanding_jobs.is_empty());
         assert!(actor.state.active_folder_scans.is_empty());
 

@@ -37,7 +37,7 @@ impl FilenameParser {
     ) -> Option<ParsedMediaInfo> {
         let file_path = file_path.as_ref();
 
-        if ExtrasParser::is_extra(file_path) {
+        if self.library_type.is_none() && ExtrasParser::is_extra(file_path) {
             return None;
         }
 
@@ -189,9 +189,13 @@ impl FilenameParser {
             }
         }
 
-        // Fall back to filename parsing if folder parsing failed
-        info!("Folder parsing failed, falling back to filename parsing");
+        self.parse_movie_basename(filename)
+    }
 
+    pub(crate) fn parse_movie_basename(
+        &self,
+        filename: &str,
+    ) -> Option<ParsedMediaInfo> {
         // Extract year from original filename first (before any modifications)
         let year = self.extract_year(filename);
 

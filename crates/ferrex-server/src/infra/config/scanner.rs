@@ -49,8 +49,7 @@ pub struct ScannerConfig {
     /// File extensions ignored even when the filesystem watcher sees changes.
     #[serde(default)]
     pub ignored_extensions: Vec<String>,
-    /// Reserved path-pattern ignore list exposed in effective config for future
-    /// scanner policy; current folder scanning only applies extension ignores.
+    /// Glob patterns for excluding scan paths relative to a library root or by absolute path.
     #[serde(default)]
     pub ignored_path_patterns: Vec<String>,
 }

@@ -17,6 +17,7 @@ pub enum ScanNodeKind {
     },
     #[default]
     MovieFolder,
+    MovieFile,
     EpisodeFile,
     ExtrasFolder {
         tag: Option<String>,
@@ -207,26 +208,25 @@ impl SeriesRootPath {
             )));
         };
 
-        let Some(parent_name) =
-            parent.file_name().and_then(|name| name.to_str())
-        else {
+        let season_parent = parent.parent().filter(|series| {
+            parent
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    TvParser::parse_season_folder_with_series(
+                        name,
+                        series.file_name().and_then(|name| name.to_str()),
+                    )
+                    .is_some()
+                })
+        });
+        let series_root = if let Some(series) = season_parent {
+            series
+        } else if TvParser::has_numbered_episode_address(path) {
+            parent
+        } else {
             return Err(MediaError::InvalidMedia(format!(
-                "episode path parent folder missing name: {}",
-                path_norm
-            )));
-        };
-
-        if TvParser::parse_season_folder(parent_name).is_none() {
-            return Err(MediaError::InvalidMedia(format!(
-                "episode path parent folder is not a season folder: {}",
-                path_norm
-            )));
-        }
-
-        let Some(series_root) = parent.parent() else {
-            return Err(MediaError::InvalidMedia(format!(
-                "episode season folder missing series root parent: {}",
-                path_norm
+                "episode path has neither a season folder nor a numbered episode marker: {path_norm}"
             )));
         };
 
@@ -324,8 +324,10 @@ impl SeasonFolderPath {
             )));
         };
 
-        let Some(season_number) = TvParser::parse_season_folder(folder_name)
-        else {
+        let Some(season_number) = TvParser::parse_season_folder_with_series(
+            folder_name,
+            series_root_path.file_name().and_then(|name| name.to_str()),
+        ) else {
             return Err(MediaError::InvalidMedia(format!(
                 "season folder name did not parse as season: {}",
                 season_folder_path_norm
@@ -344,6 +346,7 @@ impl SeasonFolderPath {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum FolderScanContext {
     Movie(MovieFolderScanContext),
+    MovieLibraryRoot(MovieFolderScanContext),
     Series(SeriesFolderScanContext),
     Season(SeasonFolderScanContext),
 }
@@ -351,7 +354,8 @@ pub enum FolderScanContext {
 impl FolderScanContext {
     pub fn library_id(&self) -> LibraryId {
         match self {
-            FolderScanContext::Movie(ctx) => ctx.library_id,
+            FolderScanContext::Movie(ctx)
+            | FolderScanContext::MovieLibraryRoot(ctx) => ctx.library_id,
             FolderScanContext::Series(ctx) => ctx.library_id,
             FolderScanContext::Season(ctx) => ctx.library_id,
         }
@@ -359,15 +363,31 @@ impl FolderScanContext {
 
     pub fn folder_path_norm(&self) -> &str {
         match self {
-            FolderScanContext::Movie(ctx) => ctx.movie_root_path.as_str(),
+            FolderScanContext::Movie(ctx)
+            | FolderScanContext::MovieLibraryRoot(ctx) => {
+                ctx.movie_root_path.as_str()
+            }
             FolderScanContext::Series(ctx) => ctx.series_root_path.as_str(),
             FolderScanContext::Season(ctx) => ctx.season_folder_path.as_str(),
         }
     }
 
+    pub(crate) fn library_root_path(&self) -> &Path {
+        let folder = Path::new(self.folder_path_norm());
+        let top_level = self
+            .series_root_path()
+            .map_or(folder, |path| Path::new(path.as_str()));
+        if matches!(self, Self::MovieLibraryRoot(_)) {
+            folder
+        } else {
+            top_level.parent().unwrap_or(top_level)
+        }
+    }
+
     pub fn series_root_path(&self) -> Option<&SeriesRootPath> {
         match self {
-            FolderScanContext::Movie(_) => None,
+            FolderScanContext::Movie(_)
+            | FolderScanContext::MovieLibraryRoot(_) => None,
             FolderScanContext::Series(ctx) => Some(&ctx.series_root_path),
             FolderScanContext::Season(ctx) => Some(&ctx.series_root_path),
         }

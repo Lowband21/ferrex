@@ -150,6 +150,12 @@ fn reason_message(reason_code: &str) -> &'static str {
         "media_identity_conflict" => {
             "The explicit provider IDs identify different catalog entries"
         }
+        "scan_sample" => "This path was classified as a sample",
+        "scan_extra" => "This path was classified as an extra",
+        "scan_ignore_rule" => "This path matched a scanner ignore rule",
+        "scan_episode_in_movie_library" => {
+            "This file has a numbered episode name in a movie library"
+        }
         "temporary_scan_issue" => "A temporary scan issue is being retried",
         "scan_cancelled" | "scan_canceled" => "The scan was canceled",
         _ => "Review this path and rescan when it is ready",
@@ -2038,11 +2044,21 @@ impl ScanRun {
                 Vec::new()
             } else {
                 let mut frames = Vec::new();
-                let changed = state.remember_folder_outcome(
+                let mut changed = state.remember_folder_outcome(
                     &path,
                     summary.outcome,
                     event_time,
                 );
+                for (excluded_path, reason) in &summary.excluded_paths {
+                    changed |= state.update_item_status(
+                        &format!("scan_exclusion:{excluded_path}"),
+                        None,
+                        ScanItemStatus::Skipped,
+                        event_time,
+                        SubjectKey::path(excluded_path.clone()).ok(),
+                        Some(reason.reason_code().to_owned()),
+                    );
+                }
                 if changed {
                     state.current_path = Some(path.clone());
                     state.path_key = SubjectKey::path(path).ok();
@@ -3112,7 +3128,19 @@ impl ScanRunState {
         match item.status {
             ScanItemStatus::KnownUnchanged => None,
             ScanItemStatus::Skipped => {
-                let reason_code = skipped_reason_code(outcome);
+                let reason_code = item
+                    .last_error
+                    .as_deref()
+                    .filter(|code| {
+                        matches!(
+                            *code,
+                            "scan_sample"
+                                | "scan_extra"
+                                | "scan_ignore_rule"
+                                | "scan_episode_in_movie_library"
+                        )
+                    })
+                    .unwrap_or_else(|| skipped_reason_code(outcome));
                 Some(ScanPathReasonDetail {
                     category: ScanPathReasonCategory::Skipped,
                     message: Some(reason_message(reason_code).to_string()),
@@ -5363,6 +5391,7 @@ mod tests {
                 context,
                 discovered_files: 0,
                 enqueued_subfolders: 0,
+                excluded_paths: Vec::new(),
                 listing_hash: "series-root".into(),
                 outcome: FolderScanOutcome::Changed,
                 completed_at: Utc::now(),

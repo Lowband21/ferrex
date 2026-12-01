@@ -62,7 +62,8 @@ impl SeriesBundleTracker {
                     progress.expected_season_numbers.insert(ctx.season_number);
                 progress.bump_generation_if(folder_added || number_added);
             }
-            FolderScanContext::Movie(_) => {}
+            FolderScanContext::Movie(_)
+            | FolderScanContext::MovieLibraryRoot(_) => {}
         }
     }
 
@@ -100,7 +101,8 @@ impl SeriesBundleTracker {
                     .insert(ctx.season_folder_path.clone());
                 progress.bump_generation_if(changed);
             }
-            FolderScanContext::Movie(_) => {}
+            FolderScanContext::Movie(_)
+            | FolderScanContext::MovieLibraryRoot(_) => {}
         }
     }
 
@@ -976,6 +978,7 @@ mod tests {
             context: FolderScanContext::Season(season_context.clone()),
             discovered_files: 1,
             enqueued_subfolders: 0,
+            excluded_paths: Vec::new(),
             listing_hash: "durable-season".into(),
             outcome: FolderScanOutcome::Changed,
             completed_at: Utc::now(),
@@ -984,6 +987,7 @@ mod tests {
             context: FolderScanContext::Series(series_context),
             discovered_files: 0,
             enqueued_subfolders: 1,
+            excluded_paths: Vec::new(),
             listing_hash: "durable-root".into(),
             outcome: FolderScanOutcome::Changed,
             completed_at: Utc::now(),
@@ -1097,6 +1101,7 @@ mod tests {
             context: FolderScanContext::Season(season_ctx.clone()),
             discovered_files: 1,
             enqueued_subfolders: 0,
+            excluded_paths: Vec::new(),
             listing_hash: "abc".into(),
             outcome: FolderScanOutcome::Changed,
             completed_at: Utc::now(),
@@ -1108,6 +1113,7 @@ mod tests {
             }),
             discovered_files: 0,
             enqueued_subfolders: 1,
+            excluded_paths: Vec::new(),
             listing_hash: "def".into(),
             outcome: FolderScanOutcome::Changed,
             completed_at: Utc::now(),
@@ -1229,6 +1235,7 @@ mod tests {
             context: FolderScanContext::Series(series_ctx),
             discovered_files: 0,
             enqueued_subfolders: 1,
+            excluded_paths: Vec::new(),
             listing_hash: "root".into(),
             outcome: FolderScanOutcome::Changed,
             completed_at: Utc::now(),
@@ -1237,6 +1244,7 @@ mod tests {
             context: FolderScanContext::Season(season_ctx.clone()),
             discovered_files: 1,
             enqueued_subfolders: 0,
+            excluded_paths: Vec::new(),
             listing_hash: "season".into(),
             outcome: FolderScanOutcome::Changed,
             completed_at: Utc::now(),

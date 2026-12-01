@@ -76,9 +76,13 @@ impl IdentityEvidence {
         Ok(())
     }
 
-    pub async fn for_movie(path: &Path) -> Result<Self> {
+    pub async fn for_movie(
+        path: &Path,
+        dedicated_folder: bool,
+    ) -> Result<Self> {
         let mut evidence = Self::default();
-        for name in [path.file_stem(), path.parent().and_then(Path::file_name)]
+        let folder = path.parent().filter(|_| dedicated_folder);
+        for name in [path.file_stem(), folder.and_then(Path::file_name)]
             .into_iter()
             .flatten()
             .filter_map(|name| name.to_str())
@@ -89,7 +93,7 @@ impl IdentityEvidence {
         let named_sidecar = read_sidecar(&path.with_extension("nfo")).await?;
         if let Some(xml) = named_sidecar {
             add_nfo(&mut evidence, &xml, "movie")?;
-        } else if let Some(parent) = path.parent()
+        } else if let Some(parent) = folder
             && let Some(xml) = read_sidecar(&parent.join("movie.nfo")).await?
             && single_movie_in_directory(path).await?
         {

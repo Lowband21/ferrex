@@ -510,7 +510,8 @@ async fn wire_app_resources(
             ferrex_core::domain::scan::actors::folder::ScannerFileFilterPolicy::new(
                 config.scanner.video_extensions.clone(),
                 config.scanner.ignored_extensions.clone(),
-            ),
+            )
+            .with_ignored_path_patterns(config.scanner.ignored_path_patterns.clone()),
         )
         .await?,
     );

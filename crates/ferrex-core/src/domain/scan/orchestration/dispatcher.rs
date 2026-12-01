@@ -966,6 +966,12 @@ where
                 .map_err(classify_media_error)?;
         }
 
+        // Movie directory jobs are planned independently. This job owns only
+        // the files directly in the movie library root.
+        if matches!(context, FolderScanContext::MovieLibraryRoot(_)) {
+            return Ok(delta.media_requiring_pipeline());
+        }
+
         let known_cursor_paths = self
             .cursors
             .list_by_library(library_id)
@@ -1023,6 +1029,10 @@ where
             return classify_media_error(err);
         }
 
+        // An unavailable library mount must not tombstone its entire catalog.
+        if matches!(context, FolderScanContext::MovieLibraryRoot(_)) {
+            return DispatchStatus::Success;
+        }
         self.cleanup_deleted_prefixes(
             context.library_id(),
             vec![context.folder_path_norm().to_string()],
@@ -1076,17 +1086,20 @@ where
             // A series root lists only its season directories, whose name,
             // size and mtime stay the same when an episode inside is
             // rewritten in place or keeps growing after a mid-copy flush.
-            // Watcher events under a series always target the root, so those
-            // scans must still reach the seasons; each season short-circuits
-            // on its own cursor.
-            let watcher_series_scan =
+            // Watcher events and explicit library scans start at the series
+            // root. A file or inherited ignore rule can change below an
+            // unchanged root listing, so let each season check its cursor.
+            let scan_series_children =
                 matches!(context, FolderScanContext::Series(_))
                     && matches!(
                         job.scan_reason,
-                        ScanReason::HotChange | ScanReason::WatcherOverflow
+                        ScanReason::HotChange
+                            | ScanReason::WatcherOverflow
+                            | ScanReason::BulkSeed
+                            | ScanReason::UserRequested
                     );
 
-            if listing_unchanged && !watcher_series_scan {
+            if listing_unchanged && !scan_series_children {
                 debug!("listing hash unchanged, refreshing cursor + emitting completion");
 
                 // Even when we short-circuit, we still emit `FolderScanCompleted` so
@@ -1096,9 +1109,8 @@ where
                 // We intentionally do *not* discover media, publish FolderDiscovered,
                 // or enqueue series/analyze/metadata/index follow-ups here. An unchanged
                 // listing only refreshes the cursor timestamp and emits folder completion
-                // for progress accounting. Watcher scans of a series root are
-                // the exception above: they take the changed path to reach
-                // the seasons.
+                // for progress accounting. Explicit and watcher scans of a
+                // series root take the changed path to reach the seasons.
                 let mut summary = match self.actors.folder.finalize(
                     &context,
                     &plan,
@@ -1179,7 +1191,9 @@ where
                 summary.outcome = FolderScanOutcome::Changed;
             }
 
-            if let FolderScanContext::Series(series_ctx) = &context {
+            if let FolderScanContext::Series(series_ctx) = &context
+                && (!plan.media_files.is_empty() || !children.is_empty())
+            {
                 let folder_name = std::path::Path::new(
                     series_ctx.series_root_path.as_str(),
                 )
@@ -3331,6 +3345,7 @@ mod tests {
                 directories: vec![PathBuf::from("/library/movie/child")],
                 media_files: vec![PathBuf::from("/library/movie/movie.mkv")],
                 ancillary_files: vec![],
+                excluded_paths: Vec::new(),
                 generated_listing_hash: unique_hash.clone(),
                 total_entries: 2,
                 folder_missing: false,
@@ -3358,6 +3373,7 @@ mod tests {
                 context,
                 discovered_files: 1,
                 enqueued_subfolders: 1,
+                excluded_paths: Vec::new(),
                 listing_hash: unique_hash,
                 outcome: FolderScanOutcome::Changed,
                 completed_at: Utc::now(),
@@ -3640,6 +3656,7 @@ mod tests {
                 directories: vec![],
                 media_files: vec![],
                 ancillary_files: vec![],
+                excluded_paths: Vec::new(),
                 generated_listing_hash: "noop".into(),
                 total_entries: 0,
                 folder_missing: false,
@@ -3650,6 +3667,7 @@ mod tests {
                 context,
                 discovered_files: 0,
                 enqueued_subfolders: 0,
+                excluded_paths: Vec::new(),
                 listing_hash: "noop".into(),
                 outcome: FolderScanOutcome::Empty,
                 completed_at: Utc::now(),
@@ -3863,6 +3881,7 @@ mod tests {
                     "/library/Stable Movie/feature.mkv",
                 )],
                 ancillary_files: vec![],
+                excluded_paths: Vec::new(),
                 generated_listing_hash: listing_hash.clone(),
                 total_entries: 2,
                 folder_missing: false,
@@ -3897,6 +3916,7 @@ mod tests {
                 context: context.clone(),
                 discovered_files: 1,
                 enqueued_subfolders: 1,
+                excluded_paths: Vec::new(),
                 listing_hash: listing_hash.clone(),
                 outcome: FolderScanOutcome::Changed,
                 completed_at: Utc::now(),
@@ -4009,6 +4029,7 @@ mod tests {
                     "/library/Flaky Movie/feature.mkv",
                 )],
                 ancillary_files: vec![],
+                excluded_paths: Vec::new(),
                 generated_listing_hash: listing_hash.clone(),
                 total_entries: 1,
                 folder_missing: false,
@@ -4040,6 +4061,7 @@ mod tests {
                 context: context.clone(),
                 discovered_files: 1,
                 enqueued_subfolders: 0,
+                excluded_paths: Vec::new(),
                 listing_hash: listing_hash.clone(),
                 outcome: FolderScanOutcome::Changed,
                 completed_at: Utc::now(),
@@ -4164,6 +4186,7 @@ mod tests {
                     .collect(),
                 media_files: vec![],
                 ancillary_files: vec![],
+                excluded_paths: Vec::new(),
                 generated_listing_hash: "child-burst-listing".into(),
                 total_entries: CHILD_COUNT,
                 folder_missing: false,
@@ -4174,6 +4197,7 @@ mod tests {
                 context: parent_context.clone(),
                 discovered_files: 0,
                 enqueued_subfolders: CHILD_COUNT,
+                excluded_paths: Vec::new(),
                 listing_hash: "child-burst-listing".into(),
                 outcome: FolderScanOutcome::Changed,
                 completed_at: Utc::now(),
@@ -4297,6 +4321,7 @@ mod tests {
                     directories: vec![PathBuf::from(SEASON_PATH)],
                     media_files: vec![],
                     ancillary_files: vec![],
+                    excluded_paths: Vec::new(),
                     generated_listing_hash: listing_hash.clone(),
                     total_entries: 1,
                     folder_missing: false,
@@ -4314,6 +4339,7 @@ mod tests {
                     context: context.clone(),
                     discovered_files: 0,
                     enqueued_subfolders: 1,
+                    excluded_paths: Vec::new(),
                     listing_hash,
                     outcome: FolderScanOutcome::Changed,
                     completed_at: Utc::now(),
@@ -4457,6 +4483,7 @@ mod tests {
                 directories: vec![PathBuf::from(season_folder_path.as_str())],
                 media_files: vec![],
                 ancillary_files: vec![],
+                excluded_paths: Vec::new(),
                 generated_listing_hash: listing_hash.clone(),
                 total_entries: 1,
                 folder_missing: false,
@@ -4467,6 +4494,7 @@ mod tests {
                 context: series_context.clone(),
                 discovered_files: 0,
                 enqueued_subfolders: 1,
+                excluded_paths: Vec::new(),
                 listing_hash,
                 outcome: FolderScanOutcome::Changed,
                 completed_at: Utc::now(),
@@ -4696,6 +4724,7 @@ mod tests {
                 directories: vec![],
                 media_files: vec![PathBuf::from(media_path)],
                 ancillary_files: vec![],
+                excluded_paths: Vec::new(),
                 generated_listing_hash: "correlated-movie-listing".into(),
                 total_entries: 1,
                 folder_missing: false,
@@ -4717,6 +4746,7 @@ mod tests {
                 context: context.clone(),
                 discovered_files: 1,
                 enqueued_subfolders: 0,
+                excluded_paths: Vec::new(),
                 listing_hash: "correlated-movie-listing".into(),
                 outcome: FolderScanOutcome::Changed,
                 completed_at: Utc::now(),

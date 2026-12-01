@@ -13,7 +13,9 @@ use tokio::fs;
 use tracing::warn;
 use uuid::Uuid;
 
-use crate::domain::scan::actors::folder::ScannerFileFilterPolicy;
+use crate::domain::scan::actors::folder::{
+    ScannerFileFilterPolicy, is_ignore_marker, is_scan_sidecar,
+};
 use crate::domain::scan::orchestration::context::{
     FolderScanContext, MovieFolderScanContext, MovieRootPath,
     SeriesFolderScanContext, SeriesRootPath,
@@ -164,6 +166,7 @@ struct RootFolderPlanEntry {
 #[derive(Clone, Debug, Default)]
 struct RootFolderEnumeration {
     folders: Vec<RootFolderPlanEntry>,
+    readable_roots: Vec<String>,
     skipped_entries: usize,
     errors: Vec<String>,
 }
@@ -200,10 +203,16 @@ pub async fn plan_fs_event_burst(
         .or(input.state_correlation_id)
         .or_else(|| input.events.iter().find_map(|event| event.correlation_id));
 
-    let (overflow, changes): (Vec<_>, Vec<_>) = input
-        .events
-        .into_iter()
-        .partition(|event| event.kind == ScanFilesystemEventKind::Overflow);
+    let (overflow, changes): (Vec<_>, Vec<_>) =
+        input.events.into_iter().partition(|event| {
+            event.kind == ScanFilesystemEventKind::Overflow
+                || std::iter::once(&event.path)
+                    .chain(event.old_path.as_ref())
+                    .any(|path| {
+                        path.parent() == Some(input.root.path.as_path())
+                            && is_ignore_marker(path)
+                    })
+        });
 
     let mut plan = ScanWorkPlan::empty();
 
@@ -260,6 +269,11 @@ pub async fn plan_fs_event_burst(
         .filter(|(event, state)| {
             *state != EventPathState::Other
                 || input.file_filters.is_media_file_path(&event.path)
+                || is_scan_sidecar(&event.path)
+                || event
+                    .old_path
+                    .as_ref()
+                    .is_some_and(|old| is_scan_sidecar(old))
         })
         .collect();
     plan.dropped_events += total_changes.saturating_sub(filtered.len());
@@ -267,6 +281,12 @@ pub async fn plan_fs_event_burst(
     let mut targets = BTreeSet::new();
     for (event, state) in &filtered {
         let target = match state {
+            EventPathState::MovedOutRootChild
+                if input.file_filters.is_media_file_path(&event.path)
+                    || is_scan_sidecar(&event.path) =>
+            {
+                Some(root_path_norm.clone())
+            }
             EventPathState::MovedOutRootChild => {
                 moved_out_root_child_target(&root_path_norm, &event.path)
             }
@@ -278,6 +298,14 @@ pub async fn plan_fs_event_burst(
             }
         };
         if let Some(target) = target {
+            targets.insert(target);
+        }
+        if let Some(old) = &event.old_path
+            && (is_scan_sidecar(old)
+                || (old.parent() == Some(root_path.as_path())
+                    && input.file_filters.is_media_file_path(old)))
+            && let Some(target) = scan_target_under_root(&root_path, old, false)
+        {
             targets.insert(target);
         }
     }
@@ -331,6 +359,21 @@ async fn plan_root_child_folder_scans(
         ..ScanWorkPlan::empty()
     };
 
+    if library.library_type == crate::types::library::LibraryType::Movies {
+        for root_path in enumeration.readable_roots.iter().take(limits.max_jobs)
+        {
+            let context =
+                build_root_scan_context(library, root_path, root_path.clone())?;
+            plan.requests.push(folder_scan_enqueue_request(
+                context,
+                priority,
+                reason,
+                correlation_id,
+                now,
+            ));
+        }
+    }
+
     for entry in enumeration.folders {
         if plan.requests.len() >= limits.max_jobs {
             break;
@@ -381,6 +424,16 @@ pub fn build_root_scan_context(
 ) -> Result<FolderScanContext> {
     match library.library_type {
         crate::types::library::LibraryType::Movies => {
+            if library_root_path_norm == folder_path_norm {
+                return Ok(FolderScanContext::MovieLibraryRoot(
+                    MovieFolderScanContext {
+                        library_id: library.id,
+                        movie_root_path: MovieRootPath::try_new(
+                            folder_path_norm,
+                        )?,
+                    },
+                ));
+            }
             let movie_root_path = MovieRootPath::try_new_under_library_root(
                 library_root_path_norm,
                 folder_path_norm,
@@ -431,6 +484,7 @@ async fn enumerate_first_level_folders(
             }
         };
 
+        enumeration.readable_roots.push(root.path_norm.clone());
         loop {
             if visited_entries >= max_root_entries {
                 break 'roots;
@@ -575,7 +629,9 @@ fn scan_target_under_root(
     }
 
     let rel = candidate.strip_prefix(root_path).ok()?;
-    let child = rel.components().next()?;
+    let Some(child) = rel.components().next() else {
+        return normalize_path(root_path).ok();
+    };
 
     let mut target = root_path.to_path_buf();
     target.push(child.as_os_str());
@@ -619,7 +675,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bulk_seed_plans_root_child_folder_requests() -> Result<()> {
+    async fn bulk_seed_plans_loose_movies_and_movie_folders() -> Result<()> {
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path().to_path_buf();
         let movie = root.join("Seed Movie");
@@ -641,14 +697,18 @@ mod tests {
         })
         .await?;
 
-        assert_eq!(plan.planned_jobs(), 1);
+        assert_eq!(plan.planned_jobs(), 2);
         assert_eq!(plan.requests[0].priority, JobPriority::P1);
         assert_eq!(plan.requests[0].requested_at, now);
         assert_eq!(plan.requests[0].correlation_id, Some(correlation));
         let jobs = folder_jobs(&plan);
         assert_eq!(jobs[0].scan_reason, ScanReason::BulkSeed);
         assert_eq!(jobs[0].enqueue_time, now);
-        assert_eq!(jobs[0].context.folder_path_norm(), normalize_path(&movie)?);
+        assert!(matches!(
+            jobs[0].context,
+            FolderScanContext::MovieLibraryRoot(_)
+        ));
+        assert_eq!(jobs[1].context.folder_path_norm(), normalize_path(&movie)?);
 
         Ok(())
     }
@@ -727,12 +787,16 @@ mod tests {
         })
         .await?;
 
-        assert_eq!(plan.planned_jobs(), 1);
+        assert_eq!(plan.planned_jobs(), 2);
         assert_eq!(plan.requests[0].priority, JobPriority::P0);
         assert_eq!(plan.requests[0].correlation_id, Some(state_correlation));
         let jobs = folder_jobs(&plan);
         assert_eq!(jobs[0].scan_reason, ScanReason::WatcherOverflow);
-        assert_eq!(jobs[0].context.folder_path_norm(), normalize_path(&movie)?);
+        assert!(matches!(
+            jobs[0].context,
+            FolderScanContext::MovieLibraryRoot(_)
+        ));
+        assert_eq!(jobs[1].context.folder_path_norm(), normalize_path(&movie)?);
 
         Ok(())
     }
@@ -762,6 +826,43 @@ mod tests {
             now: Utc::now(),
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn watcher_replans_loose_files_and_root_rule_changes() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let movie = root.join("Some Movie");
+        fs::create_dir(&movie).await?;
+        let library = test_library(root.to_path_buf());
+        let old = root.join("Old Movie.mkv");
+        let new = root.join("New Movie.mkv");
+        let loose = plan_watcher_burst(
+            &library,
+            root.to_path_buf(),
+            vec![
+                event(old.clone(), ScanFilesystemEventKind::Created),
+                moved(new, old.clone()),
+                event(old, ScanFilesystemEventKind::Deleted),
+            ],
+        )
+        .await?;
+        assert_eq!(folder_jobs(&loose).len(), 1);
+        assert!(matches!(
+            folder_jobs(&loose)[0].context,
+            FolderScanContext::MovieLibraryRoot(_)
+        ));
+        let ignore = plan_watcher_burst(
+            &library,
+            root.to_path_buf(),
+            vec![moved(root.join("old.ignore.txt"), root.join(".ignore"))],
+        )
+        .await?;
+        assert_eq!(folder_jobs(&ignore).len(), 2);
+        assert!(folder_jobs(&ignore).iter().any(|job| {
+            job.context.folder_path_norm() == movie.to_str().unwrap()
+        }));
+        Ok(())
     }
 
     #[tokio::test]

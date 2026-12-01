@@ -565,7 +565,21 @@ impl TmdbMetadataActor {
     fn derive_movie_info(
         metadata: Option<&MediaFileMetadata>,
         path: &Path,
+        dedicated_folder: bool,
     ) -> (String, Option<u16>) {
+        if !dedicated_folder {
+            let stem = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if let Some(ParsedMediaInfo::Movie(info)) =
+                crate::infra::media::metadata::FilenameParser::new()
+                    .parse_movie_basename(stem)
+            {
+                return (info.title, info.year);
+            }
+        }
+
         if let Some(meta) = metadata
             && let Some(ParsedMediaInfo::Movie(info)) = &meta.parsed_info
         {
@@ -1898,12 +1912,17 @@ impl TmdbMetadataActor {
         let metadata =
             Self::extract_technical_metadata(&command.analyzed.analysis);
         let path = PathBuf::from(&command.analyzed.path_norm);
-        let evidence = IdentityEvidence::for_movie(&path).await?;
+        let dedicated_folder = command.analyzed.node != ScanNodeKind::MovieFile;
+        let evidence =
+            IdentityEvidence::for_movie(&path, dedicated_folder).await?;
         let tmdb_id = match self.resolve_explicit_ids(&evidence, false).await? {
             Some(id) => id,
             None => {
-                let (title, year) =
-                    Self::derive_movie_info(metadata.as_ref(), &path);
+                let (title, year) = Self::derive_movie_info(
+                    metadata.as_ref(),
+                    &path,
+                    dedicated_folder,
+                );
                 let title = evidence.title.as_deref().unwrap_or(&title);
                 self.search_movie_identity(
                     &clean_series_title(title),

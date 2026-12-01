@@ -3,6 +3,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use crate::domain::media::extras::ExtrasParser;
+use regex::Regex;
 use tokio::fs;
 
 use crate::domain::media::tv_parser::TvParser;
@@ -15,8 +19,14 @@ use crate::domain::scan::orchestration::context::{
 use crate::error::{MediaError, Result};
 use ferrex_model::{MediaID, VideoMediaType};
 
+mod ignore_rules;
+use ignore_rules::IgnoreRules;
+pub(in crate::domain::scan) use ignore_rules::{
+    is_ignore_marker, is_scan_sidecar,
+};
+
 use super::messages::{
-    FolderScanOutcome, FolderScanSummary, MediaFileDiscovered,
+    FolderScanOutcome, FolderScanSummary, MediaFileDiscovered, ScanExclusion,
 };
 use crate::domain::scan::orchestration::job::{
     FolderScanJob, MediaFingerprint,
@@ -43,6 +53,8 @@ pub struct FolderListingPlan {
     pub directories: Vec<PathBuf>,
     pub media_files: Vec<PathBuf>,
     pub ancillary_files: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_paths: Vec<(String, ScanExclusion)>,
     pub generated_listing_hash: String,
     /// Number of raw directory entries observed before scan-context filtering.
     #[serde(default)]
@@ -117,6 +129,7 @@ pub trait FolderScanActor: Send + Sync {
 pub struct ScannerFileFilterPolicy {
     media_extensions: BTreeSet<String>,
     ignored_extensions: BTreeSet<String>,
+    ignored_path_patterns: Vec<String>,
 }
 
 impl ScannerFileFilterPolicy {
@@ -136,7 +149,13 @@ impl ScannerFileFilterPolicy {
         Self {
             media_extensions,
             ignored_extensions,
+            ignored_path_patterns: Vec::new(),
         }
+    }
+
+    pub fn with_ignored_path_patterns(mut self, patterns: Vec<String>) -> Self {
+        self.ignored_path_patterns = patterns;
+        self
     }
 
     pub fn media_extensions(&self) -> impl Iterator<Item = &str> {
@@ -218,6 +237,54 @@ impl DefaultFolderScanActor {
         self.filters.is_media_file_path(path)
     }
 
+    fn excluded_video_reason(
+        &self,
+        context: &FolderScanContext,
+        path: &Path,
+        entry: &ListingEntry,
+        stems: &BTreeSet<String>,
+    ) -> Option<ScanExclusion> {
+        static SAMPLE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)(?:^|[._-])(?:sample|minta)$").unwrap()
+        });
+        let stem = path.file_stem()?.to_str()?;
+        let parent = path.parent()?.file_name()?.to_str()?;
+        let is_movie_root =
+            matches!(context, FolderScanContext::MovieLibraryRoot(_));
+        let title_matches_folder = parent.eq_ignore_ascii_case(stem)
+            || parent.rsplit_once(" (").is_some_and(|(title, suffix)| {
+                title.eq_ignore_ascii_case(stem)
+                    && suffix.strip_suffix(')').is_some_and(|year| {
+                        year.len() == 4
+                            && year.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+            });
+        if entry.size < 300_000_000
+            && SAMPLE.is_match(stem)
+            && (is_movie_root || !title_matches_folder)
+        {
+            return Some(ScanExclusion::Sample);
+        }
+        if let Some(owner) = ExtrasParser::inline_extra_owner(stem) {
+            let owner_matches_folder =
+                !is_movie_root && parent.eq_ignore_ascii_case(owner);
+            let owner_matches_sibling = stems.contains(&owner.to_lowercase());
+            if owner_matches_folder
+                || owner_matches_sibling
+                || (context.series_root_path().is_some()
+                    && TvParser::has_numbered_episode_address(path))
+            {
+                return Some(ScanExclusion::Extra);
+            }
+        }
+        if context.series_root_path().is_none()
+            && TvParser::has_numbered_episode_address(path)
+        {
+            return Some(ScanExclusion::EpisodeInMovieLibrary);
+        }
+        None
+    }
+
     async fn list_directory(&self, path: &Path) -> Result<Vec<ListingEntry>> {
         let mut entries = Vec::new();
         let mut dir = fs::read_dir(path).await.map_err(|e| {
@@ -291,6 +358,7 @@ impl FolderScanActor for DefaultFolderScanActor {
                     directories: Vec::new(),
                     media_files: Vec::new(),
                     ancillary_files: Vec::new(),
+                    excluded_paths: Vec::new(),
                     generated_listing_hash: compute_listing_hash(&[]),
                     total_entries: 0,
                     folder_missing: true,
@@ -307,6 +375,7 @@ impl FolderScanActor for DefaultFolderScanActor {
                     directories: Vec::new(),
                     media_files: Vec::new(),
                     ancillary_files: Vec::new(),
+                    excluded_paths: Vec::new(),
                     generated_listing_hash: compute_listing_hash(&[]),
                     total_entries: 0,
                     folder_missing: true,
@@ -321,75 +390,123 @@ impl FolderScanActor for DefaultFolderScanActor {
             }
         }
 
+        let library_root = context.library_root_path();
+        let ignore = IgnoreRules::load(
+            library_root,
+            &folder_path,
+            &self.filters.ignored_path_patterns,
+        )
+        .await?;
         let entries = self.list_directory(&folder_path).await?;
 
         let mut directories = Vec::new();
         let mut media_files = Vec::new();
         let mut ancillary_files = Vec::new();
+        let mut excluded_paths = Vec::new();
 
+        let stems = entries
+            .iter()
+            .filter(|entry| {
+                !entry.is_dir && self.is_media_file(Path::new(&entry.name))
+            })
+            .filter_map(|entry| {
+                Path::new(&entry.name)
+                    .file_stem()?
+                    .to_str()
+                    .map(str::to_lowercase)
+            })
+            .collect();
         for entry in &entries {
             let entry_path = folder_path.join(&entry.name);
-            if entry.is_dir {
-                // Skip hidden/system directories up front
-                if entry.name.starts_with('.') {
-                    continue;
+            if entry.name.starts_with('.') {
+                continue;
+            }
+            if ignore.excludes(library_root, &entry_path, entry.is_dir) {
+                if entry.is_dir || self.is_media_file(&entry_path) {
+                    excluded_paths.push((
+                        entry_path.to_string_lossy().into_owned(),
+                        ScanExclusion::IgnoreRule,
+                    ));
                 }
-
-                match context {
-                    FolderScanContext::Series(_) => {
-                        if TvParser::parse_season_folder(&entry.name).is_some()
-                        {
-                            directories.push(entry_path);
-                        } else {
-                            tracing::debug!(
-                                target: "scan::jobs",
-                                folder = %folder_path.display(),
-                                child = %entry.name,
-                                "ignoring non-season subdirectory under series root"
-                            );
-                        }
-                    }
-                    FolderScanContext::Season(_) => {
-                        tracing::debug!(
-                            target: "scan::jobs",
-                            folder = %folder_path.display(),
-                            child = %entry.name,
-                            "ignoring subdirectory under season folder (extras unsupported for now)"
-                        );
-                    }
-                    FolderScanContext::Movie(_) => {
-                        tracing::debug!(
-                            target: "scan::jobs",
-                            folder = %folder_path.display(),
-                            child = %entry.name,
-                            "ignoring subdirectory under movie root (extras unsupported for now)"
-                        );
+                continue;
+            }
+            if entry.is_dir {
+                if let FolderScanContext::Series(series) = context
+                    && SeasonFolderPath::try_new_under_series_root(
+                        &series.series_root_path,
+                        entry_path.to_string_lossy().into_owned(),
+                    )
+                    .is_ok()
+                {
+                    directories.push(entry_path);
+                } else if !matches!(
+                    context,
+                    FolderScanContext::MovieLibraryRoot(_)
+                ) {
+                    let reason = if matches!(
+                        entry.name.to_ascii_lowercase().as_str(),
+                        "sample" | "samples" | "minta"
+                    ) {
+                        Some(ScanExclusion::Sample)
+                    } else if ExtrasParser::extras_folder_patterns()
+                        .iter()
+                        .any(|(_, pattern, _)| pattern.is_match(&entry.name))
+                    {
+                        Some(ScanExclusion::Extra)
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = reason {
+                        excluded_paths.push((
+                            entry_path.to_string_lossy().into_owned(),
+                            reason,
+                        ));
                     }
                 }
             } else if self.is_media_file(&entry_path) {
-                match context {
-                    FolderScanContext::Season(_)
-                    | FolderScanContext::Movie(_) => {
-                        media_files.push(entry_path);
-                    }
-                    FolderScanContext::Series(_) => {
-                        tracing::warn!(
-                            target: "scan::jobs",
-                            file = %entry_path.display(),
-                            "ignoring media file directly under series root (expected season folders)"
-                        );
-                    }
+                if let Some(reason) = self.excluded_video_reason(
+                    context,
+                    &entry_path,
+                    entry,
+                    &stems,
+                ) {
+                    excluded_paths.push((
+                        entry_path.to_string_lossy().into_owned(),
+                        reason,
+                    ));
+                } else if !matches!(context, FolderScanContext::Series(_))
+                    || TvParser::has_numbered_episode_address(&entry_path)
+                {
+                    media_files.push(entry_path);
+                } else {
+                    ancillary_files.push(entry_path);
                 }
             } else {
                 ancillary_files.push(entry_path);
             }
         }
 
-        let generated_listing_hash = compute_listing_hash(&entries);
+        // Only the accepted roles contribute to this cursor. A prior scanner
+        // included extras as primary files, so its hash must be re-evaluated.
+        let tracked_names: BTreeSet<_> = directories
+            .iter()
+            .chain(&media_files)
+            .filter_map(|path| path.file_name())
+            .collect();
+        let tracked_entries: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                tracked_names.contains(std::ffi::OsStr::new(&entry.name))
+                    || is_scan_sidecar(Path::new(&entry.name))
+            })
+            .cloned()
+            .collect();
+        let generated_listing_hash = compute_listing_hash(&tracked_entries);
         Ok(FolderListingPlan {
             directories,
             media_files,
             ancillary_files,
+            excluded_paths,
             generated_listing_hash,
             total_entries: entries.len(),
             folder_missing: false,
@@ -429,7 +546,8 @@ impl FolderScanActor for DefaultFolderScanActor {
             };
 
             let (variant, kind_hint, node, hierarchy) = match context {
-                FolderScanContext::Movie(movie_ctx) => {
+                FolderScanContext::Movie(movie_ctx)
+                | FolderScanContext::MovieLibraryRoot(movie_ctx) => {
                     let hierarchy = MovieScanHierarchy {
                         movie_root_path: movie_ctx.movie_root_path.clone(),
                         movie_id: None,
@@ -438,13 +556,24 @@ impl FolderScanActor for DefaultFolderScanActor {
                     (
                         VideoMediaType::Movie,
                         MediaKindHint::Movie,
-                        ScanNodeKind::MovieFolder,
+                        if matches!(
+                            context,
+                            FolderScanContext::MovieLibraryRoot(_)
+                        ) {
+                            ScanNodeKind::MovieFile
+                        } else {
+                            ScanNodeKind::MovieFolder
+                        },
                         crate::domain::scan::AnalyzeScanHierarchy::Movie(
                             hierarchy,
                         ),
                     )
                 }
-                FolderScanContext::Season(season_ctx) => {
+                FolderScanContext::Season(_) | FolderScanContext::Series(_) => {
+                    let Some(series_root_path) = context.series_root_path()
+                    else {
+                        continue;
+                    };
                     // One extra or misfiled file must not dead-letter the
                     // whole season folder; skip it like a metadata error.
                     let Some(info) =
@@ -458,7 +587,9 @@ impl FolderScanActor for DefaultFolderScanActor {
                         continue;
                     };
 
-                    if info.season != season_ctx.season_number {
+                    if let FolderScanContext::Season(season_ctx) = context
+                        && info.season != season_ctx.season_number
+                    {
                         tracing::warn!(
                             target: "scan::jobs",
                             file = %file.display(),
@@ -470,12 +601,12 @@ impl FolderScanActor for DefaultFolderScanActor {
                     }
 
                     let series_folder_name =
-                        Path::new(season_ctx.series_root_path.as_str())
+                        Path::new(series_root_path.as_str())
                             .file_name()
                             .and_then(|n| n.to_str())
                             .map(|s| s.to_string())
                             .unwrap_or_else(|| {
-                                season_ctx.series_root_path.as_str().to_string()
+                                series_root_path.as_str().to_string()
                             });
 
                     let series_hint = SeriesHint {
@@ -486,9 +617,9 @@ impl FolderScanActor for DefaultFolderScanActor {
                     };
 
                     let season_hierarchy = crate::domain::scan::orchestration::context::SeasonScanHierarchy {
-                        series_root_path: season_ctx.series_root_path.clone(),
+                        series_root_path: series_root_path.clone(),
                         series: SeriesLink::Hint(series_hint),
-                        season: SeasonLink::Number(season_ctx.season_number),
+                        season: SeasonLink::Number(info.season),
                     };
 
                     let hierarchy =
@@ -510,12 +641,6 @@ impl FolderScanActor for DefaultFolderScanActor {
                             hierarchy,
                         ),
                     )
-                }
-                FolderScanContext::Series(_) => {
-                    return Err(MediaError::InvalidMedia(
-                        "series root context should not discover media files"
-                            .into(),
-                    ));
                 }
             };
 
@@ -606,6 +731,7 @@ impl FolderScanActor for DefaultFolderScanActor {
             context: context.clone(),
             discovered_files: discovered.len(),
             enqueued_subfolders: children.len(),
+            excluded_paths: plan.excluded_paths.clone(),
             listing_hash: plan.generated_listing_hash.clone(),
             outcome,
             completed_at: Utc::now(),
@@ -694,7 +820,7 @@ mod tests {
     async fn season_scan_skips_unparseable_and_misfiled_episode_files() {
         let temp = tempfile::tempdir().expect("tempdir");
         let show = temp.path().join("Show");
-        let season = show.join("Season 1");
+        let season = show.join("Staffel 1");
         tokio::fs::create_dir_all(&season)
             .await
             .expect("create season folder");
@@ -702,6 +828,7 @@ mod tests {
             "Show.S01E01.mkv",
             "Behind the Scenes.mkv",
             "Show.S02E01.mkv",
+            "Show.S01E01-deleted1.mkv",
         ] {
             tokio::fs::write(season.join(name), b"")
                 .await
@@ -736,6 +863,16 @@ mod tests {
 
         let plan = actor.plan_listing(&job).await.expect("plan season folder");
         assert_eq!(plan.media_files.len(), 3);
+        assert_eq!(
+            plan.excluded_paths,
+            vec![(
+                season
+                    .join("Show.S01E01-deleted1.mkv")
+                    .to_string_lossy()
+                    .into_owned(),
+                ScanExclusion::Extra,
+            )]
+        );
 
         let discovered = actor
             .discover_media(&plan, &job)
@@ -743,5 +880,124 @@ mod tests {
             .expect("bad files must not fail the season folder");
         assert_eq!(discovered.len(), 1);
         assert!(discovered[0].path_norm.ends_with("Show.S01E01.mkv"));
+    }
+
+    #[tokio::test]
+    async fn series_listing_discovers_flat_episodes_and_contextual_seasons()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let show = temp.path().join("Dark (2017)");
+        for name in ["Staffel 1", "02", "Dark Saison 3", "Not A Season"] {
+            fs::create_dir_all(show.join(name)).await?;
+        }
+        for name in ["Dark S01E01.mkv", "Closing Party 01.mkv"] {
+            fs::write(show.join(name), b"fixture").await?;
+        }
+        let series_root_path =
+            SeriesRootPath::try_new(show.to_string_lossy().into_owned())?;
+        let job = FolderScanJob {
+            context: FolderScanContext::Series(SeriesFolderScanContext {
+                library_id: LibraryId::new(),
+                series_root_path,
+            }),
+            scan_reason: ScanReason::BulkSeed,
+            enqueue_time: Utc::now(),
+            device_id: None,
+        };
+        let actor = DefaultFolderScanActor::new();
+        let listing = actor.plan_listing(&job).await?;
+        let children = actor.derive_child_contexts(&listing, &job).await?;
+        assert_eq!(
+            children
+                .iter()
+                .filter_map(|context| match context {
+                    FolderScanContext::Season(season) =>
+                        Some(season.season_number),
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([1, 2, 3])
+        );
+        let assets = actor.discover_media(&listing, &job).await?;
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].variant, VideoMediaType::Episode);
+        assert!(assets[0].path_norm.ends_with("Dark S01E01.mkv"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn loose_movies_protect_titles_and_obey_role_and_ignore_evidence()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        for name in [
+            "The Interview (2014).mkv",
+            "The Interview (2014)-trailer.mkv",
+            "the-interview.sample.mkv",
+            "A Movie S01E01.mkv",
+            "plex-only.mkv",
+            "jellyfin-only.mkv",
+            "rescued.mkv",
+            "configured.mkv",
+        ] {
+            fs::write(root.join(name), b"fixture").await?;
+        }
+        fs::write(
+            root.join(".plexignore"),
+            b"# scoped
+plex-*.mkv
+",
+        )
+        .await?;
+        fs::write(
+            root.join(".ignore"),
+            b"jellyfin-*.mkv
+rescued.mkv
+!rescued.mkv
+",
+        )
+        .await?;
+        let job = FolderScanJob {
+            context: FolderScanContext::MovieLibraryRoot(
+                MovieFolderScanContext {
+                    library_id: LibraryId::new(),
+                    movie_root_path: MovieRootPath::try_new(
+                        root.to_string_lossy().into_owned(),
+                    )?,
+                },
+            ),
+            scan_reason: ScanReason::BulkSeed,
+            enqueue_time: Utc::now(),
+            device_id: None,
+        };
+        let actor = DefaultFolderScanActor::with_filter_policy(
+            ScannerFileFilterPolicy::default()
+                .with_ignored_path_patterns(vec!["configured.mkv".into()]),
+        );
+        let listing = actor.plan_listing(&job).await?;
+        let assets = actor.discover_media(&listing, &job).await?;
+        assert_eq!(
+            assets
+                .iter()
+                .map(|asset| asset.path_norm.as_str())
+                .collect::<BTreeSet<_>>(),
+            [
+                root.join("The Interview (2014).mkv"),
+                root.join("rescued.mkv")
+            ]
+            .iter()
+            .map(|path| path.to_str().unwrap())
+            .collect()
+        );
+        assert_eq!(listing.excluded_paths.len(), 6);
+        assert!(
+            listing.excluded_paths.contains(&(
+                root.join("the-interview.sample.mkv")
+                    .to_string_lossy()
+                    .into_owned(),
+                ScanExclusion::Sample,
+            ))
+        );
+        Ok(())
     }
 }

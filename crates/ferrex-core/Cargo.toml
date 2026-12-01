@@ -51,6 +51,8 @@ ffmpeg-next = { workspace = true, optional = true }
 
 # Regex
 regex.workspace = true
+globset = "0.4"
+ignore = "0.4"
 roxmltree = "0.20"
 once_cell = "^1.21"
 

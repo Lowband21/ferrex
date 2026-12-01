@@ -168,6 +168,14 @@ static EXTRAS_FILENAME_PATTERNS: LazyLock<Vec<ExtraPattern>> =
     });
 
 impl ExtrasParser {
+    /// Match an explicit inline extra suffix and return its preceding owner.
+    pub fn inline_extra_owner(stem: &str) -> Option<&str> {
+        static SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)^(.+?)\s*-\s*(?:trailer|featurette|behind[ ._-]*the[ ._-]*scenes?|deleted(?:[ ._-]*scenes?)?|interview|scene|short|other|clip|bonus|extra|making[ ._-]*of|commentary|gag[ ._-]*reel|bloopers?)(?:[ ._-]*[0-9]{1,3})?$").unwrap()
+        });
+        Some(SUFFIX.captures(stem)?.get(1)?.as_str().trim())
+    }
+
     /// Known extras folder patterns
     pub fn extras_folder_patterns() -> &'static [ExtraPattern] {
         &EXTRAS_FOLDER_PATTERNS

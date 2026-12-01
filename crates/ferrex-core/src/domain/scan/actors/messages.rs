@@ -142,12 +142,35 @@ impl FolderScanOutcome {
     }
 }
 
+/// Exclusion recorded before a path enters the metadata pipeline.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanExclusion {
+    Sample,
+    Extra,
+    IgnoreRule,
+    EpisodeInMovieLibrary,
+}
+
+impl ScanExclusion {
+    pub fn reason_code(self) -> &'static str {
+        match self {
+            Self::Sample => "scan_sample",
+            Self::Extra => "scan_extra",
+            Self::IgnoreRule => "scan_ignore_rule",
+            Self::EpisodeInMovieLibrary => "scan_episode_in_movie_library",
+        }
+    }
+}
+
 /// Outcome summary produced by `FolderScanActor` for diagnostics.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FolderScanSummary {
     pub context: FolderScanContext,
     pub discovered_files: usize,
     pub enqueued_subfolders: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_paths: Vec<(String, ScanExclusion)>,
     pub listing_hash: String,
     pub outcome: FolderScanOutcome,
     pub completed_at: DateTime<Utc>,
