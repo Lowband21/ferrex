@@ -7,9 +7,6 @@ use tmdb_api::{movie::MovieShort, tvshow::TVShowShort};
 
 use crate::domain::scan::orchestration::series::collapse_whitespace;
 
-const TITLE_ACCEPT_MIN_OVERLAP_BP: u16 = 650;
-const TITLE_ACCEPT_MIN_JACCARD_BP: u16 = 420;
-
 #[derive(Debug, Clone)]
 struct TitleKey {
     normalized: String,
@@ -28,6 +25,7 @@ impl TitleKey {
 pub struct TitleMatch {
     pub exact_normalized: bool,
     pub contains_normalized: bool,
+    same_ordered_tokens: bool,
     pub overlap_bp: u16,
     pub jaccard_bp: u16,
     pub intersection_tokens: u16,
@@ -37,21 +35,15 @@ pub struct TitleMatch {
 
 impl TitleMatch {
     pub fn is_acceptable(self) -> bool {
-        if self.exact_normalized {
-            return true;
-        }
-
-        if self.query_tokens == 0 || self.candidate_tokens == 0 {
-            return false;
-        }
-
-        self.overlap_bp >= TITLE_ACCEPT_MIN_OVERLAP_BP
-            && self.jaccard_bp >= TITLE_ACCEPT_MIN_JACCARD_BP
+        self.exact_normalized || self.same_ordered_tokens
     }
 
     fn cmp_best(self, other: Self) -> Ordering {
         self.exact_normalized
             .cmp(&other.exact_normalized)
+            .then_with(|| {
+                self.same_ordered_tokens.cmp(&other.same_ordered_tokens)
+            })
             .then_with(|| self.overlap_bp.cmp(&other.overlap_bp))
             .then_with(|| self.jaccard_bp.cmp(&other.jaccard_bp))
             .then_with(|| {
@@ -95,13 +87,17 @@ pub struct CandidateRank {
 
 impl CandidateRank {
     pub fn is_acceptable(&self) -> bool {
-        self.has_poster && self.title.is_acceptable()
+        self.title.is_acceptable()
+            && match self.year {
+                YearRank::NotApplicable => self.title.exact_normalized,
+                YearRank::Diff(diff) => diff <= 1,
+                YearRank::Unknown => false,
+            }
     }
 
     fn cmp_best(&self, other: &Self) -> Ordering {
-        self.has_poster
-            .cmp(&other.has_poster)
-            .then_with(|| self.title.cmp_best(other.title))
+        self.title
+            .cmp_best(other.title)
             .then_with(|| self.year.cmp_best(other.year))
             .then_with(|| self.vote_count.cmp(&other.vote_count))
             .then_with(|| self.popularity.cmp(&other.popularity))
@@ -112,6 +108,21 @@ impl CandidateRank {
 pub struct RankedCandidate<'a, T> {
     pub candidate: &'a T,
     pub rank: CandidateRank,
+}
+
+/// Select only when the leading candidate has stronger identity evidence.
+/// Votes, popularity and artwork cannot resolve an identity tie.
+pub fn select_match<'a, T>(ranked: &[RankedCandidate<'a, T>]) -> Option<&'a T> {
+    let mut acceptable =
+        ranked.iter().filter(|entry| entry.rank.is_acceptable());
+    let best = acceptable.next()?;
+    if acceptable.next().is_some_and(|next| {
+        next.rank.title.exact_normalized == best.rank.title.exact_normalized
+            && next.rank.year == best.rank.year
+    }) {
+        return None;
+    }
+    Some(best.candidate)
 }
 
 fn normalize_title(raw: &str) -> String {
@@ -159,9 +170,6 @@ fn tokenize_title(normalized: &str) -> Vec<String> {
             if is_stopword(token) {
                 return None;
             }
-            if token.len() == 1 {
-                return None;
-            }
             Some(token.to_string())
         })
         .collect()
@@ -190,7 +198,10 @@ fn not_nan_or_zero(value: f64) -> NotNan<f64> {
 }
 
 fn title_match(query: &TitleKey, candidate: &TitleKey) -> TitleMatch {
-    let exact_normalized = query.normalized == candidate.normalized;
+    let exact_normalized = !query.normalized.is_empty()
+        && query.normalized == candidate.normalized;
+    let same_ordered_tokens =
+        query.tokens.len() >= 2 && query.tokens == candidate.tokens;
     let contains_normalized = candidate.normalized.contains(&query.normalized)
         || query.normalized.contains(&candidate.normalized);
 
@@ -201,6 +212,7 @@ fn title_match(query: &TitleKey, candidate: &TitleKey) -> TitleMatch {
         return TitleMatch {
             exact_normalized,
             contains_normalized,
+            same_ordered_tokens,
             overlap_bp: 0,
             jaccard_bp: 0,
             intersection_tokens: 0,
@@ -228,6 +240,7 @@ fn title_match(query: &TitleKey, candidate: &TitleKey) -> TitleMatch {
     TitleMatch {
         exact_normalized,
         contains_normalized,
+        same_ordered_tokens,
         overlap_bp,
         jaccard_bp,
         intersection_tokens: intersection,
@@ -240,6 +253,7 @@ fn best_title_match(query: &TitleKey, candidates: &[&str]) -> TitleMatch {
     let mut best = TitleMatch {
         exact_normalized: false,
         contains_normalized: false,
+        same_ordered_tokens: false,
         overlap_bp: 0,
         jaccard_bp: 0,
         intersection_tokens: 0,
@@ -268,17 +282,11 @@ pub fn rank_movie_candidates<'a>(
     }
 
     let query = TitleKey::new(query_title);
-    let prefer_with_poster = results.iter().any(|candidate| {
-        has_poster_path(candidate.inner.poster_path.as_deref())
-    });
 
     let mut ranked = Vec::new();
     for candidate in results {
         let has_poster =
             has_poster_path(candidate.inner.poster_path.as_deref());
-        if prefer_with_poster && !has_poster {
-            continue;
-        }
 
         let candidate_year = candidate
             .inner
@@ -319,17 +327,11 @@ pub fn rank_series_candidates<'a>(
     }
 
     let query = TitleKey::new(query_title);
-    let prefer_with_poster = results.iter().any(|candidate| {
-        has_poster_path(candidate.inner.poster_path.as_deref())
-    });
 
     let mut ranked = Vec::new();
     for candidate in results {
         let has_poster =
             has_poster_path(candidate.inner.poster_path.as_deref());
-        if prefer_with_poster && !has_poster {
-            continue;
-        }
 
         let candidate_year = candidate
             .inner
@@ -438,14 +440,62 @@ mod tests {
     }
 
     #[test]
-    fn movie_ranking_prefers_poster_when_available() {
-        let results = vec![
-            movie(1, "Dune", Some(2021), None, 999.0, 100000),
-            movie(2, "Dune", Some(2021), Some("/poster.jpg"), 1.0, 10),
+    fn exact_identity_wins_without_artwork() {
+        let results = [
+            movie(1, "Dune", Some(2021), None, 1.0, 10),
+            movie(
+                2,
+                "Dune Messiah",
+                Some(2021),
+                Some("/poster.jpg"),
+                999.0,
+                100000,
+            ),
         ];
-
         let ranked = rank_movie_candidates("Dune", Some(2021), &results);
-        assert_eq!(ranked.first().unwrap().candidate.inner.id, 2);
+        assert_eq!(select_match(&ranked).unwrap().inner.id, 1);
+    }
+
+    #[test]
+    fn movie_does_not_substitute_a_sequel_or_remake() {
+        let results = [
+            movie(1, "Rocky", Some(2006), Some("/remake.jpg"), 999.0, 100000),
+            movie(
+                2,
+                "Rocky II",
+                Some(1977),
+                Some("/sequel.jpg"),
+                999.0,
+                100000,
+            ),
+            movie(3, "Rocky 4", Some(1977), Some("/sequel.jpg"), 999.0, 100000),
+        ];
+        for title in ["Rocky", "Rocky 3"] {
+            let ranked = rank_movie_candidates(title, Some(1977), &results);
+            assert!(select_match(&ranked).is_none(), "{title}");
+        }
+    }
+
+    #[test]
+    fn series_rejects_unrelated_results_and_popularity_ties() {
+        let results = [
+            series(1, "The Office", Some(2001), None, 1.0, 10),
+            series(
+                2,
+                "The Office",
+                Some(2005),
+                Some("/popular.jpg"),
+                999.0,
+                100000,
+            ),
+        ];
+        let unrelated = rank_series_candidates("Archer", None, &results);
+        assert!(select_match(&unrelated).is_none());
+        let ambiguous = rank_series_candidates("The Office", None, &results);
+        assert!(select_match(&ambiguous).is_none());
+        let with_year =
+            rank_series_candidates("The Office", Some(2001), &results);
+        assert_eq!(select_match(&with_year).unwrap().inner.id, 1);
     }
 
     #[test]

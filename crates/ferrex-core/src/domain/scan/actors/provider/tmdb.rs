@@ -17,7 +17,9 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use tracing::{error, warn};
 
-use super::tmdb_match::{rank_movie_candidates, rank_series_candidates};
+use super::tmdb_match::{
+    rank_movie_candidates, rank_series_candidates, select_match,
+};
 
 use crate::{
     database::repository_ports::{
@@ -409,7 +411,7 @@ impl TmdbMetadataActor {
             );
         }
 
-        if let Some(primary) = ranked.first().map(|entry| entry.candidate) {
+        if let Some(primary) = select_match(&ranked) {
             let tmdb_id = primary.inner.id;
             let mut series_ref =
                 self.build_series_reference(library_id, tmdb_id).await?;
@@ -1849,8 +1851,6 @@ impl TmdbMetadataActor {
             &[MovieSearchMode::WithYear]
         };
 
-        let mut last_missing_poster: Option<String> = None;
-        let mut attempted: HashSet<u64> = HashSet::new();
         let mut tried_without_year = false;
 
         for mode in search_plan {
@@ -1902,36 +1902,16 @@ impl TmdbMetadataActor {
                 );
             }
 
-            for entry in ranked {
-                let tmdb_id = entry.candidate.inner.id;
-                if !attempted.insert(tmdb_id) {
-                    continue;
-                }
-
-                if !entry.rank.is_acceptable() {
-                    continue;
-                }
-
-                let movie_ref = match self
+            if let Some(candidate) = select_match(&ranked) {
+                let tmdb_id = candidate.inner.id;
+                let movie_ref = self
                     .build_movie_reference(
                         command.analyzed.library_id,
                         &command.analyzed.path_norm,
                         metadata.as_ref(),
                         tmdb_id,
-                        &command.analyzed.fingerprint,
                     )
-                    .await
-                {
-                    Ok(movie_ref) => movie_ref,
-                    Err(MediaError::InvalidMedia(msg))
-                        if msg.starts_with("missing_primary_poster:movie:") =>
-                    {
-                        last_missing_poster = Some(msg);
-                        continue;
-                    }
-                    Err(err) => return Err(err),
-                };
-
+                    .await?;
                 let media_id =
                     self.media_refs.store_movie_reference(&movie_ref).await?;
                 let movie_id = match media_id {
@@ -1948,16 +1928,9 @@ impl TmdbMetadataActor {
 
                 let library_id = command.job.library_id;
 
-                let primary_poster_iid =
-                    movie_ref.details.primary_poster_iid.ok_or_else(|| {
-                        MediaError::Internal(format!(
-                            "TMDB movie reference missing primary poster iid (tmdb_id={tmdb_id})"
-                        ))
-                    })?;
-
                 let mut image_jobs = Self::movie_primary_image_jobs(
                     library_id,
-                    primary_poster_iid,
+                    movie_ref.details.primary_poster_iid,
                 );
 
                 self.image_service.prewarm_card_backdrop(
@@ -1971,6 +1944,13 @@ impl TmdbMetadataActor {
                 )
                 .await?;
 
+                self.media_files_write
+                    .mark_available_with_fingerprint(
+                        library_id,
+                        &command.analyzed.path_norm,
+                        &command.analyzed.fingerprint,
+                    )
+                    .await?;
                 command.analyzed.analysis.tmdb_id_hint = Some(tmdb_id);
                 let AnalyzeScanHierarchy::Movie(ref mut hierarchy) =
                     command.analyzed.hierarchy
@@ -1995,10 +1975,6 @@ impl TmdbMetadataActor {
             }
         }
 
-        if let Some(msg) = last_missing_poster {
-            return Err(MediaError::InvalidMedia(msg));
-        }
-
         if tried_without_year && year_hint.is_some() {
             tracing::info!(
                 query_title = %clean_title,
@@ -2015,14 +1991,17 @@ impl TmdbMetadataActor {
 
     fn movie_primary_image_jobs(
         library_id: LibraryId,
-        primary_poster_iid: Uuid,
+        primary_poster_iid: Option<Uuid>,
     ) -> Vec<ImageFetchJob> {
-        vec![ImageFetchJob {
-            library_id,
-            iid: primary_poster_iid,
-            imz: ImageSize::poster(),
-            priority_hint: ImageFetchPriority::Poster,
-        }]
+        primary_poster_iid
+            .map(|iid| ImageFetchJob {
+                library_id,
+                iid,
+                imz: ImageSize::poster(),
+                priority_hint: ImageFetchPriority::Poster,
+            })
+            .into_iter()
+            .collect()
     }
 
     async fn build_movie_reference(
@@ -2031,7 +2010,6 @@ impl TmdbMetadataActor {
         path_norm: &str,
         metadata: Option<&MediaFileMetadata>,
         tmdb_id: u64,
-        fingerprint: &MediaFingerprint,
     ) -> Result<MovieReference> {
         // TODO: Passthrough language and region preference
         let tmdb_details =
@@ -2250,12 +2228,7 @@ impl TmdbMetadataActor {
             media_file.media_file_metadata = Some(meta.clone());
         }
 
-        let upsert = self.media_files_write.upsert(media_file.clone()).await?;
-        let actual_file_id = upsert.id;
-        media_file.id = actual_file_id;
-        self.media_files_write
-            .mark_available_with_fingerprint(library_id, path_norm, fingerprint)
-            .await?;
+        let file_id = media_file.id;
 
         let mut cast = credits.as_ref().map(Self::map_cast).unwrap_or_default();
         let mut crew = credits.as_ref().map(Self::map_crew).unwrap_or_default();
@@ -2376,13 +2349,6 @@ impl TmdbMetadataActor {
             primary_backdrop_iid = Some(variant.iid);
         }
 
-        let Some(primary_poster_iid) = primary_poster_iid else {
-            return Err(MediaError::InvalidMedia(format!(
-                "missing_primary_poster:movie:{}:{}",
-                tmdb_id, tmdb_details.inner.title
-            )));
-        };
-
         if primary_backdrop_iid.is_none() {
             warn!(
                 "missing_primary_backdrop:movie:{}:{}",
@@ -2429,7 +2395,7 @@ impl TmdbMetadataActor {
             poster_path: tmdb_details.inner.poster_path.clone(),
             backdrop_path: tmdb_details.inner.backdrop_path.clone(),
             logo_path: None,
-            primary_poster_iid: Some(primary_poster_iid),
+            primary_poster_iid,
             primary_backdrop_iid,
             images: MediaImages::default(),
             cast,
@@ -2458,9 +2424,7 @@ impl TmdbMetadataActor {
                 |e| MediaError::Internal(format!("Invalid movie title: {e}")),
             )?,
             details: enhanced,
-            endpoint: MovieURL::from_string(format!(
-                "/stream/{actual_file_id}"
-            )),
+            endpoint: MovieURL::from_string(format!("/stream/{file_id}")),
             file: media_file,
             theme_color: None,
         };
@@ -2582,44 +2546,13 @@ impl TmdbMetadataActor {
             }
         }
 
-        let season_number = info.season_number;
-
-        let mut excluded_series = HashSet::new();
-        let (series_ref, season_ref) = loop {
-            let candidate_series = self
-                .resolve_series(
-                    command.job.library_id,
-                    &info,
-                    &episode_hierarchy,
-                    &excluded_series,
-                )
-                .await?;
-
-            match self
-                .resolve_season(
-                    command.job.library_id,
-                    &candidate_series,
-                    season_number,
-                )
-                .await
-            {
-                Ok(season_ref) => break (candidate_series, season_ref),
-                Err(MediaError::InvalidMedia(msg))
-                    if msg.starts_with(SEASON_NOT_FOUND_PREFIX) =>
-                {
-                    if candidate_series.tmdb_id == 0 {
-                        return Err(MediaError::InvalidMedia(msg));
-                    }
-                    if !excluded_series.insert(candidate_series.tmdb_id) {
-                        return Err(MediaError::InvalidMedia(msg));
-                    }
-                    continue;
-                }
-                Err(err) => return Err(err),
-            }
-        };
-
         let library_id = command.job.library_id;
+        let series_ref = self
+            .resolve_series(library_id, &info, &episode_hierarchy)
+            .await?;
+        let season_ref = self
+            .resolve_season(library_id, &series_ref, info.season_number)
+            .await?;
 
         // self.queue_image_job(
         //     command.job.library_id,
@@ -2721,127 +2654,28 @@ impl TmdbMetadataActor {
         library_id: LibraryId,
         info: &EpisodeContextInfo,
         hierarchy: &impl crate::domain::scan::orchestration::context::WithSeriesHierarchy,
-        excluded_tmdb_ids: &HashSet<u64>,
     ) -> Result<Series> {
         let locator = SeriesLocator::new(self.media_refs.clone());
-        if let Some(existing) = locator.find_existing_series(hierarchy).await
-            && (existing.tmdb_id == 0
-                || !excluded_tmdb_ids.contains(&existing.tmdb_id))
-        {
+        if let Some(existing) = locator.find_existing_series(hierarchy).await {
             return Ok(existing);
         }
-        let (title, year, region) = if let Some(hint) = hierarchy.series_hint()
-        {
-            (hint.title.as_str(), hint.year.as_ref(), hint.region.clone())
-        } else {
-            (
-                info.series.normalized_title.as_str(),
-                info.series.year.as_ref(),
-                info.series.region.clone(),
-            )
-        };
-
-        let allow_search = !Self::is_invalid_series_title(title);
-
-        let search_results = if allow_search {
-            Some(
-                self.tmdb
-                    .search_series(
-                        title,
-                        year.copied(),
-                        None,
-                        region.as_deref(),
-                    )
-                    .await
-                    .map_err(|e| {
-                        MediaError::Internal(format!(
-                            "TMDB series search failed: {e}"
-                        ))
-                    })?,
-            )
-        } else {
-            None
-        };
-
-        let mut ordered_tmdb_ids = Vec::new();
-        let mut seen_ids = HashSet::new();
-
-        let clean_title = clean_series_title(title);
-
-        if let Some(results) = &search_results
-            && let Some(primary) = rank_series_candidates(
-                &clean_title,
-                year.copied(),
-                &results.results,
-            )
-            .first()
-            .map(|entry| entry.candidate)
-            && primary.inner.id != 0
-            && seen_ids.insert(primary.inner.id)
-        {
-            ordered_tmdb_ids.push(primary.inner.id);
+        let hint =
+            hierarchy
+                .series_hint()
+                .cloned()
+                .unwrap_or_else(|| SeriesHint {
+                    title: info.series.normalized_title.clone(),
+                    year: info.series.year,
+                    region: info.series.region.clone(),
+                    slug: None,
+                });
+        if Self::is_invalid_series_title(&hint.title) {
+            return Err(MediaError::InvalidMedia(format!(
+                "series_not_found: {}",
+                hint.title
+            )));
         }
-
-        if let Some(results) = &search_results {
-            for candidate in &results.results {
-                let tmdb_id = candidate.inner.id;
-                if tmdb_id == 0 {
-                    continue;
-                }
-                if seen_ids.insert(tmdb_id) {
-                    ordered_tmdb_ids.push(tmdb_id);
-                }
-            }
-        }
-
-        for tmdb_id in ordered_tmdb_ids {
-            if excluded_tmdb_ids.contains(&tmdb_id) {
-                continue;
-            }
-
-            if let Some(existing) = self
-                .media_refs
-                .get_series_by_tmdb_id(library_id, tmdb_id)
-                .await?
-                && (existing.tmdb_id == 0
-                    || !excluded_tmdb_ids.contains(&existing.tmdb_id))
-            {
-                return Ok(existing);
-            }
-
-            let mut series_ref =
-                self.build_series_reference(library_id, tmdb_id).await?;
-
-            self.media_refs.store_series_reference(&series_ref).await?;
-            self.image_service
-                .prewarm_card_backdrop(series_ref.details.primary_backdrop_iid);
-
-            if let Some(stored) = self
-                .media_refs
-                .get_series_by_tmdb_id(library_id, tmdb_id)
-                .await?
-            {
-                if stored.id != series_ref.id {
-                    series_ref.id = stored.id;
-                }
-                series_ref.endpoint = stored.endpoint;
-                series_ref.created_at = stored.created_at;
-                if series_ref.theme_color.is_none() {
-                    series_ref.theme_color = stored.theme_color;
-                }
-            }
-
-            if series_ref.tmdb_id == 0
-                || !excluded_tmdb_ids.contains(&series_ref.tmdb_id)
-            {
-                return Ok(series_ref);
-            }
-        }
-
-        Err(MediaError::InvalidMedia(format!(
-            "series_not_found: {}",
-            info.series.normalized_title
-        )))
+        self.resolve_series_from_hint(library_id, &hint).await
     }
 
     async fn build_series_reference(
@@ -3102,13 +2936,6 @@ impl TmdbMetadataActor {
             primary_backdrop_iid = Some(variant.iid);
         }
 
-        let Some(primary_poster_iid) = primary_poster_iid else {
-            return Err(MediaError::InvalidMedia(format!(
-                "missing_primary_poster:series:{}:{}",
-                tmdb_id, details.inner.name
-            )));
-        };
-
         let enhanced = EnhancedSeriesDetails {
             episode_run_time: details
                 .episode_run_time
@@ -3153,7 +2980,7 @@ impl TmdbMetadataActor {
             poster_path: details.inner.poster_path.clone(),
             backdrop_path: details.inner.backdrop_path.clone(),
             logo_path: None,
-            primary_poster_iid: Some(primary_poster_iid),
+            primary_poster_iid,
             primary_backdrop_iid,
             images: MediaImages::default(),
             cast,
@@ -3277,12 +3104,9 @@ impl TmdbMetadataActor {
                     is_primary: true,
                 })
                 .await?;
-            variant.iid
+            Some(variant.iid)
         } else {
-            return Err(MediaError::InvalidMedia(format!(
-                "missing_primary_poster_path:season:{}:{}:{}",
-                series_ref.tmdb_id, season_details.inner.id, season_number
-            )));
+            None
         };
 
         let details = {
@@ -3304,7 +3128,7 @@ impl TmdbMetadataActor {
                     .map(|d| d.to_string()),
                 episode_count: season_details.episodes.len() as u16,
                 poster_path,
-                primary_poster_iid: Some(primary_poster_iid),
+                primary_poster_iid,
                 runtime: None,
                 external_ids: ExternalIds::default(),
                 images: MediaImages::default(),
@@ -3785,8 +3609,10 @@ mod tests {
         let library_id = LibraryId::new();
         let poster_iid = Uuid::new_v4();
 
-        let jobs =
-            TmdbMetadataActor::movie_primary_image_jobs(library_id, poster_iid);
+        let jobs = TmdbMetadataActor::movie_primary_image_jobs(
+            library_id,
+            Some(poster_iid),
+        );
 
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].library_id, library_id);
