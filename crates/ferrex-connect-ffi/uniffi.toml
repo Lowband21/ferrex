@@ -1,0 +1,6 @@
+[bindings.kotlin]
+package_name = "com.ferrex.connectivity"
+
+[bindings.swift]
+module_name = "FerrexConnectFfi"
+

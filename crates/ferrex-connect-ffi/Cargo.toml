@@ -1,0 +1,25 @@
+[package]
+name = "ferrex-connect-ffi"
+description = "Native host bindings for Ferrex direct connectivity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+ferrex-connect = { path = "../ferrex-connect" }
+ferrex-model = { path = "../ferrex-model", features = ["connect"] }
+uniffi.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true
+

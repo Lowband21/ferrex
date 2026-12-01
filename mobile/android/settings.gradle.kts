@@ -25,3 +25,5 @@ rootProject.name = "FerrexAndroid"
 include(":app")
 include(":decoder-ffmpeg")
 include(":presentation-ffi")
+
+include(":connectivity-ffi")

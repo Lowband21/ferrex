@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/ferrex-connect",
+  "crates/ferrex-connect-ffi",
   "crates/ferrex-remote-core",
   "crates/ferrex-design",
   "crates/ferrex-server",

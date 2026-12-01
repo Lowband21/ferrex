@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -108,10 +110,12 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
             // JVM unit tests cannot load Android .so files; JNA loads the host cdylib.
-            test.dependsOn(":presentation-ffi:buildPresentationHost")
+            test.dependsOn(":presentation-ffi:buildPresentationHost", ":connectivity-ffi:buildConnectivityHost")
             test.systemProperty(
                 "jna.library.path",
-                project(":presentation-ffi").layout.buildDirectory.dir("generated/hostLib").get().asFile.absolutePath,
+                listOf(":presentation-ffi", ":connectivity-ffi").joinToString(File.pathSeparator) {
+                    project(it).layout.buildDirectory.dir("generated/hostLib").get().asFile.absolutePath
+                },
             )
         }
     }
@@ -164,6 +168,7 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(project(":decoder-ffmpeg"))
     implementation(project(":presentation-ffi"))
+    implementation(project(":connectivity-ffi"))
     implementation("androidx.media3:media3-session:1.5.1")
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.media3.ui)
