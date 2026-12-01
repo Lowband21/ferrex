@@ -248,6 +248,8 @@ internal class AndroidConnectedPlaybackRoot(
             else -> false
         }
     }
+    internal suspend fun recentForSystem() = ordinaryPlayback.recentForSystem(auth::storedPlaybackIdentity)
+
     private fun ordinaryAuthority(): OrdinaryRootAuthority? = synchronized(interceptor) {
         if (closed.get()) return@synchronized null
         val device = auth.authenticatedDeviceIdentity() ?: return@synchronized null

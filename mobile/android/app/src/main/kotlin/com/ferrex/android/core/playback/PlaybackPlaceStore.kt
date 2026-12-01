@@ -18,6 +18,9 @@ internal data class PlaybackPlace(
     val callerFrame: String? = null,
     val loginGeneration: String = "",
     val callerLibraryId: String? = null,
+    val title: String? = null,
+    val subtitle: String? = null,
+    val durationMs: Long? = null,
 ) {
     fun playbackRoute(): PlaybackRouteContract? = PlaybackRoutePersistence.decode(route)?.takeIf {
         version == 1 && positionMs >= 0 && positionMs <= Long.MAX_VALUE / 1000 &&

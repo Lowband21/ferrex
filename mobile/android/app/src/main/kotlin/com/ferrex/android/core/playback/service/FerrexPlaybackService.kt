@@ -7,15 +7,21 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaConstants
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionCommands
 import androidx.media3.session.SessionError
@@ -24,30 +30,43 @@ import com.ferrex.android.BuildConfig
 import com.ferrex.android.core.companion.CompanionCommand
 import com.ferrex.android.core.companion.CompanionDisplayedCommand
 import com.ferrex.android.core.companion.CompanionNext
+import com.ferrex.android.core.diagnostics.FerrexDiagnosticsApplication
+import com.ferrex.android.core.di.AndroidConnectedPlaybackRoot
 import com.ferrex.android.core.playback.FencedPlaybackPlayer
 import com.ferrex.android.core.playback.PlaybackArtwork
 import com.ferrex.android.core.playback.PlaybackArtworkController
 import com.ferrex.android.core.playback.PlaybackControl
 import com.ferrex.android.core.playback.PlaybackDiagnosticLog
 import com.ferrex.android.core.playback.PlaybackSessionHost
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.SettableFuture
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 
 /** The only Android MediaSession host. Local playback remains owned while remote controls are selected. */
-class FerrexPlaybackService : MediaSessionService() {
+class FerrexPlaybackService : MediaLibraryService() {
     private var host: PlaybackSessionHost? = null
-    private var session: MediaSession? = null
+    private var session: MediaLibrarySession? = null
+    private var root: AndroidConnectedPlaybackRoot? = null
+    private var resumeToken: Any? = null
+    private var resumeItem: MediaItem? = null
+    private var resumeArmed = false
+    private var pausedRelease: Job? = null
     private var idle: ExoPlayer? = null
     private var delegated: Player? = null
     private var sessionPlayer: ArtworkSessionPlayer? = null
     private var controls: FencedPlaybackPlayer? = null
     private var contentIntent: PendingIntent? = null
-    private val artworkScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val artwork = PlaybackArtworkController(artworkScope) { updateNotification() }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val artwork = PlaybackArtworkController(serviceScope) { updateNotification() }
     private var foreground = false
         set(value) { field = value; PlaybackServiceConnection.isForeground = value }
     private data class NotificationState(
@@ -79,6 +98,7 @@ class FerrexPlaybackService : MediaSessionService() {
         super.onCreate()
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW))
+        root = (application as? FerrexDiagnosticsApplication)?.playbackDependencies()?.connectedPlayback()
         val owner = PlaybackServiceConnection.current() ?: return
         host = owner
         val launch = if (BuildConfig.FLAVOR == "tv") packageManager.getLeanbackLaunchIntentForPackage(packageName)
@@ -89,32 +109,9 @@ class FerrexPlaybackService : MediaSessionService() {
             PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
         val empty = ExoPlayer.Builder(this).build().also { idle = it }
-        session = MediaSession.Builder(this, decorated(empty))
+        session = MediaLibrarySession.Builder(this, decorated(empty), libraryCallback)
             .apply { contentIntent?.let(::setSessionActivity) }
             .setBitmapLoader(ArtworkSessionBitmapLoader { artwork.value })
-            .setCallback(object : MediaSession.Callback {
-                override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
-                    if (controller.packageName != packageName && !controller.isTrusted) return MediaSession.ConnectionResult.reject()
-                    val commands = session.player.availableCommands
-                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                        .setAvailableSessionCommands(sessionCommands(commands))
-                        .setAvailablePlayerCommands(commands)
-                        .build()
-                }
-
-                @Suppress("DEPRECATION")
-                override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int =
-                    if (session.player.isCommandAvailable(playerCommand)) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE
-
-                override fun onCustomCommand(
-                    session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle,
-                ): ListenableFuture<SessionResult> {
-                    val action = timeSkips.firstOrNull { customCommand == sessionCommand(it) }
-                    val accepted = action != null && runTransport(action)
-                    return Futures.immediateFuture(SessionResult(
-                        if (accepted) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE))
-                }
-            })
             .build().also(::addSession)
         owner.onLocalPlayerChanged = { selectSessionPlayer() }
         owner.onPlaybackChanged = { updateNotification() }
@@ -122,12 +119,123 @@ class FerrexPlaybackService : MediaSessionService() {
         owner.serviceAttached()
     }
 
+    private fun systemBrowser(info: MediaSession.ControllerInfo): Boolean =
+        info.isTrusted && packageManager.checkSignatures("android", info.packageName) == PackageManager.SIGNATURE_MATCH
+
+    private fun trustedResume(session: MediaSession, info: MediaSession.ControllerInfo): Boolean =
+        info.packageName == packageName || systemBrowser(info) || session.isMediaNotificationController(info)
+
+    private val libraryCallback = object : MediaLibrarySession.Callback {
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+            if (controller.packageName != packageName && !controller.isTrusted) return MediaSession.ConnectionResult.reject()
+            val commands = session.player.availableCommands
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands(commands, controller))
+                .setAvailablePlayerCommands(commands)
+                .build()
+        }
+
+        @Suppress("DEPRECATION")
+        override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
+            if (delegated === idle && playerCommand == Player.COMMAND_PLAY_PAUSE && !trustedResume(session, controller)) {
+                return SessionError.ERROR_PERMISSION_DENIED
+            }
+            if (playerCommand == Player.COMMAND_SET_MEDIA_ITEM) return SessionError.ERROR_PERMISSION_DENIED
+            return if (session.player.isCommandAvailable(playerCommand)) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            val action = timeSkips.firstOrNull { customCommand == sessionCommand(it) }
+            val accepted = action != null && runTransport(action)
+            return Futures.immediateFuture(SessionResult(
+                if (accepted) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE))
+        }
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            if (params?.isRecent != true || !systemBrowser(browser)) {
+                return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
+            }
+            val metadata = MediaMetadata.Builder().setTitle("Recent playback").setIsBrowsable(true).setIsPlayable(false).build()
+            val item = MediaItem.Builder().setMediaId(RECENT_ROOT).setMediaMetadata(metadata).build()
+            return Futures.immediateFuture(LibraryResult.ofItem(item, params))
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String,
+            page: Int, pageSize: Int, params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            if (parentId != RECENT_ROOT || !systemBrowser(browser)) {
+                return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_PERMISSION_DENIED))
+            }
+            val result = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
+            val job = serviceScope.launch {
+                val place = if (page == 0) root?.recentForSystem() else null
+                val route = place?.playbackRoute()
+                val items = if (place != null && route != null) {
+                    val icon = Uri.parse("android.resource://$packageName/${com.ferrex.android.R.drawable.ic_launcher_foreground}")
+                    val metadata = MediaMetadata.Builder()
+                        .setTitle(place.title ?: "Continue watching")
+                        .setSubtitle(place.subtitle ?: "Ferrex")
+                        .setArtworkUri(icon)
+                        .setIsBrowsable(false)
+                        .setIsPlayable(true)
+                        .apply {
+                            place.durationMs?.takeIf { it > 0 }?.let { duration ->
+                                val progress = (place.positionMs.toDouble() / duration).coerceIn(0.0, 1.0)
+                                setExtras(Bundle().apply {
+                                    putInt(MediaConstants.EXTRAS_KEY_COMPLETION_STATUS, when (progress) {
+                                        0.0 -> MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_NOT_PLAYED
+                                        1.0 -> MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_FULLY_PLAYED
+                                        else -> MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_PARTIALLY_PLAYED
+                                    })
+                                    putDouble(MediaConstants.EXTRAS_KEY_COMPLETION_PERCENTAGE, progress)
+                                })
+                            }
+                        }
+                        .build()
+                    listOf(MediaItem.Builder().setMediaId(route.logicalMediaId).setMediaMetadata(metadata).build())
+                } else emptyList()
+                result.set(LibraryResult.ofItemList(items, params))
+            }
+            job.invokeOnCompletion { if (it != null) result.cancel(false) }
+            return result
+        }
+
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            if (!trustedResume(mediaSession, controller) || !canResume() || resumeToken != null) {
+                return Futures.immediateFailedFuture(IllegalStateException("There is no available local playback to resume"))
+            }
+            // Media3 supplies this exact in-memory item back to the idle adapter before Play.
+            // The ordinary owner will resolve the saved position and prepare the actual stream.
+            val item = MediaItem.Builder().setMediaId(RECENT_ROOT).build()
+            resumeItem = item
+            resumeArmed = false
+            return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, 0))
+        }
+    }
+
+    private fun canResume(): Boolean {
+        val owner = host ?: return false
+        return root != null && delegated === idle && !owner.remoteControlSelected &&
+            (owner.activeRoute == null || owner.hasRetainedPlace)
+    }
+
     private val timeSkips = listOf(Transport.Back, Transport.Forward)
 
     private fun sessionCommand(action: Transport) =
         SessionCommand("com.ferrex.android.playback.${action.name}.$notificationNonce", Bundle.EMPTY)
 
-    private fun sessionCommands(commands: Player.Commands): SessionCommands = SessionCommands.Builder().apply {
+    private fun sessionCommands(commands: Player.Commands, controller: MediaSession.ControllerInfo): SessionCommands = SessionCommands.Builder().apply {
+        if (systemBrowser(controller)) {
+            add(SessionCommand.COMMAND_CODE_LIBRARY_GET_LIBRARY_ROOT)
+            add(SessionCommand.COMMAND_CODE_LIBRARY_GET_CHILDREN)
+        }
         timeSkips.filter { commands.contains(it.command) }.forEach { add(sessionCommand(it)) }
     }.build()
 
@@ -136,6 +244,9 @@ class FerrexPlaybackService : MediaSessionService() {
         val current = owner != null && owner.notificationPlayer === player && owner.notificationControlsCurrent
         val builder = Player.Commands.Builder()
         readCommands.filter(player::isCommandAvailable).forEach { builder.add(it) }
+        if (player === idle && canResume()) {
+            builder.add(Player.COMMAND_SET_MEDIA_ITEM).add(Player.COMMAND_PREPARE).add(Player.COMMAND_PLAY_PAUSE)
+        }
         if (current && owner != null) {
             writeCommands.filter(player::isCommandAvailable).forEach { builder.add(it) }
             val queue = if (owner.remoteControlSelected) null else owner.screenPlayer
@@ -183,6 +294,20 @@ class FerrexPlaybackService : MediaSessionService() {
             },
         ) {
             override fun getAvailableCommands() = commands(player)
+
+            override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) {
+                if (player === idle && canResume() && mediaItem === resumeItem) resumeArmed = true
+            }
+
+            override fun play() {
+                if (player !== idle) {
+                    super.play()
+                } else if (resumeArmed && canResume()) {
+                    resumeArmed = false
+                    resumeItem = null
+                    startResume()
+                }
+            }
         }
         controls = guarded
         return ArtworkSessionPlayer(guarded, { artwork.value?.encoded }, {
@@ -205,7 +330,7 @@ class FerrexPlaybackService : MediaSessionService() {
         updateNotification()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // The exported service accepts Binder controllers through onConnect. Its explicit
@@ -218,11 +343,22 @@ class FerrexPlaybackService : MediaSessionService() {
             return START_NOT_STICKY
         }
         startHandled = true
+        if (intent != null && FerrexMediaButtonReceiver.forwarded(intent) && root != null) {
+            when {
+                resumeToken != null -> Unit
+                canResume() -> startResume()
+                !foreground -> {
+                    if (promoteForeground(postedNotification ?: placeholder("Ferrex"))) runTransport(Transport.Play)
+                }
+                else -> runTransport(Transport.Play)
+            }
+            return START_NOT_STICKY
+        }
         if (!foreground && intent?.action == Intent.ACTION_MEDIA_BUTTON) {
             answerForegroundStart()
             lastNotification = null
             updateNotification()
-        } else if (owner.hasRetainedPlace) {
+        } else if (owner.hasRetainedPlace && root == null) {
             lastNotification = null
             updateNotification()
         }
@@ -238,11 +374,63 @@ class FerrexPlaybackService : MediaSessionService() {
         return dispatch(selected, action.control)
     }
 
+    private fun startResume() {
+        val connected = root ?: return
+        val owner = host ?: return
+        if (!canResume() || resumeToken != null) return
+        val token = Any()
+        val generation = owner.controlGeneration
+        if (!promoteForeground(placeholder("Resuming playback"))) {
+            stopSelf()
+            return
+        }
+        resumeToken = token
+        val service = Intent(this, FerrexPlaybackService::class.java)
+        val started = try { startService(service) != null } catch (_: IllegalStateException) { false }
+        catch (_: SecurityException) { false }
+        if (!started) {
+            resumeToken = null
+            retireFailedResume()
+            return
+        }
+        serviceScope.launch {
+            val resumed = try {
+                connected.ordinaryPlayback.resumeForSystem {
+                    resumeToken === token && owner.controlGeneration == generation && !owner.remoteControlSelected
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                PlaybackDiagnosticLog.warn("PlaybackService", "resume_failed class=${failure.javaClass.simpleName}")
+                false
+            } finally {
+                if (resumeToken === token) resumeToken = null
+            }
+            if (!resumed) retireFailedResume()
+            lastNotification = null
+            updateNotification()
+        }
+    }
+
+    private fun retireFailedResume() {
+        val owner = host ?: return
+        if (ongoing(owner.player) || ongoing(owner.notificationPlayer) || owner.activeRoute != null && !owner.hasRetainedPlace) return
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        foreground = false
+        stopSelf()
+    }
+
+    private fun placeholder(title: String): Notification = Notification.Builder(this, CHANNEL)
+        .setSmallIcon(android.R.drawable.ic_media_play)
+        .setContentTitle(title)
+        .setContentIntent(contentIntent)
+        .setOnlyAlertOnce(true)
+        .apply { session?.let { setStyle(Notification.MediaStyle().setMediaSession(it.platformToken)) } }
+        .build()
+
     /** A foreground start must reach startForeground even when there is no admitted playback. */
     private fun answerForegroundStart() {
-        val placeholder = Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("Ferrex").build()
-        if (promoteForeground(placeholder)) {
+        if (promoteForeground(placeholder("Ferrex"))) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             foreground = false
         }
@@ -305,6 +493,7 @@ class FerrexPlaybackService : MediaSessionService() {
             owner.activeRoute != null || owner.presentationVisit != null, delegated?.let(::commands) ?: Player.Commands.EMPTY,
             owner.remoteControlSelected, owner.captureRemoteNext(owner.controlGeneration), artwork.value,
         )
+        schedulePausedRelease(owner, current)
         val previous = lastNotification
         if (previous == current) return
         lastNotification = current
@@ -314,22 +503,22 @@ class FerrexPlaybackService : MediaSessionService() {
         nextAction = current.next
         if (targetChanged || previous?.commands != current.commands) {
             val recipients = (mediaSession.connectedControllers + listOfNotNull(mediaSession.mediaNotificationControllerInfo)).distinct()
-            val sessionCommands = sessionCommands(current.commands)
-            recipients.forEach { mediaSession.setAvailableCommands(it, sessionCommands, current.commands) }
+            recipients.forEach { mediaSession.setAvailableCommands(it, sessionCommands(current.commands, it), current.commands) }
             mediaSession.setMediaButtonPreferences(platformButtons(current))
             controls?.refreshQueueCommands()
         }
 
         // An active foreground session also spans a pause or an authorized episode handoff.
         // A prepared paused item alone never starts a foreground service.
-        val keepForeground = current.playing || foreground && current.localVisit
+        val keepForeground = current.playing || foreground &&
+            (current.localVisit && !owner.hasRetainedPlace || resumeToken != null)
         val manager = getSystemService(NotificationManager::class.java)
         if (!current.hasItem && !keepForeground) {
             if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
             foreground = false
             postedNotification = null
             manager.cancel(NOTIFICATION_ID)
-            if (owner.hasRetainedPlace && startHandled) stopSelf()
+            if (owner.hasRetainedPlace && startHandled && root == null) stopSelf()
             return
         }
         val buttons = legacyButtons(current)
@@ -367,6 +556,30 @@ class FerrexPlaybackService : MediaSessionService() {
         runCatching { manager.notify(NOTIFICATION_ID, notification) }
     }
 
+    private fun schedulePausedRelease(owner: PlaybackSessionHost, state: NotificationState) {
+        if (state.playing || resumeToken != null || (!foreground && (owner.uiVisible || !state.hasItem))) {
+            pausedRelease?.cancel()
+            pausedRelease = null
+            return
+        }
+        if (pausedRelease != null) return
+        pausedRelease = serviceScope.launch {
+            delay(PAUSED_GRACE_MS)
+            pausedRelease = null
+            if (ongoing(owner.player) || ongoing(owner.notificationPlayer) || resumeToken != null) return@launch
+            owner.checkpointBackground()
+            stopForeground(if (owner.uiVisible) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
+            foreground = false
+            if (!owner.uiVisible) {
+                owner.releasePausedResources()
+                stopSelf()
+            } else {
+                lastNotification = null
+                updateNotification()
+            }
+        }
+    }
+
     private fun promoteForeground(notification: Notification?): Boolean {
         if (notification == null) return false
         return try {
@@ -385,16 +598,22 @@ class FerrexPlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val owner = host
         owner?.checkpointBackground()
-        if (!ongoing(owner?.player) && !ongoing(owner?.notificationPlayer)) stopSelf()
+        if (resumeToken == null && !ongoing(owner?.player) && !ongoing(owner?.notificationPlayer)) {
+            owner?.releasePausedResources()
+            stopSelf()
+        }
     }
 
     override fun onDestroy() {
         foreground = false
         artwork.close()
-        artworkScope.cancel()
+        serviceScope.cancel()
         delegated?.removeListener(notificationListener)
         delegated = null
         nextAction = null
+        root = null
+        resumeToken = null
+        resumeItem = null
         session?.release()
         sessionPlayer?.close()
         sessionPlayer = null
@@ -410,6 +629,8 @@ class FerrexPlaybackService : MediaSessionService() {
     companion object {
         internal const val ACTION_OPEN_PLAYBACK = "com.ferrex.android.playback.OPEN"
         private const val CHANNEL = "ferrex-playback"
+        private const val RECENT_ROOT = "ferrex.recent"
+        private const val PAUSED_GRACE_MS = 600_000L
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_TRANSPORT = "com.ferrex.android.playback.TRANSPORT"
         private const val EXTRA_NONCE = "notificationNonce"

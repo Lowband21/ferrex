@@ -74,6 +74,7 @@ internal class PlaybackSessionHost(
         // Restore only after actual service loss, never merely after time in the background.
         if (!visible) checkpointBackground()
         else if (retainedPausedRoute != null) onRestoreRetained()
+        onPlaybackChanged()
     }
     fun authorityChanged() {
         val route = activeRoute ?: return
@@ -1018,13 +1019,22 @@ internal class PlaybackSessionHost(
         readiness.complete(Unit)
         if (companion == null) companion = companionConfiguration?.invoke()
     }
+    private fun releaseNativeToPlace(reason: PlaybackEndReason) {
+        live?.let { session ->
+            if (session.context !is ChannelExecutionContext) {
+                savePlace(session)
+                retainedPausedRoute = activeRoute
+            }
+            finish(authorized = false, reason = reason, keepPlace = retainedPausedRoute != null)
+        }
+    }
+
+    internal fun releasePausedResources() = releaseNativeToPlace(PlaybackEndReason.PausedResourceRelease)
+
     fun serviceDetached() {
         companion?.close()
         companion = null
-        live?.let { session ->
-            if (session.context !is ChannelExecutionContext) { savePlace(session); retainedPausedRoute = activeRoute }
-            finish(authorized = false, reason = PlaybackEndReason.ServiceDestroyed, keepPlace = retainedPausedRoute != null)
-        }
+        releaseNativeToPlace(PlaybackEndReason.ServiceDestroyed)
         selectLocal()
         readiness = CompletableDeferred()
         onLocalPlayerChanged = {}

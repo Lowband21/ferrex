@@ -103,7 +103,7 @@ internal class AndroidOrdinaryPlaybackRoot(
     private var lastSavePaused: Boolean? = null
     private var restoreInFlight = false
     private var restoreVisible = true
-    private var placeLoaded = placeStore == null
+    private val placeLoaded = CompletableDeferred<Unit>().also { if (placeStore == null) it.complete(Unit) }
     private val startupGeneration = host.nativeGeneration
     private val writes = kotlinx.coroutines.channels.Channel<PlaybackPlace?>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private val restoredMutable = kotlinx.coroutines.flow.MutableStateFlow<Pair<Long, PlaybackPlace>?>(null)
@@ -117,8 +117,8 @@ internal class AndroidOrdinaryPlaybackRoot(
         }
         if (placeStore != null) scope.launch {
             val stored = withContext(Dispatchers.IO) { placeStore.read() }
-            placeLoaded = true
             if (host.nativeGeneration == startupGeneration && host.activeRoute == null) savedPlace = stored
+            placeLoaded.complete(Unit)
             restorePlace()
         }
     }
@@ -140,12 +140,18 @@ internal class AndroidOrdinaryPlaybackRoot(
         val server = original?.serverUrl ?: previous?.serverUrl ?: current?.serverUrl ?: return
         val account = original?.accountId ?: previous?.accountId ?: current?.accountId ?: return
         val login = original?.loginGeneration ?: previous?.loginGeneration ?: current?.loginGeneration ?: return
+        val display = host.notificationDisplay()
+        val duration = host.player?.duration?.takeIf { it > 0 }
+        val sameLogin = previous?.takeIf { it.serverUrl == server && it.accountId == account && it.loginGeneration == login }
         val place = PlaybackPlace(serverUrl = server, accountId = account, route = PlaybackRoutePersistence.encode(route),
             positionMs = positionMs.coerceAtLeast(0), paused = paused, caller = callerSurface?.name,
             callerFrame = callerFrame ?: route.sourceDetailRoute, loginGeneration = login,
-            callerLibraryId = callerLibraryId)
+            callerLibraryId = callerLibraryId, title = display?.title?.take(256) ?: sameLogin?.title,
+            subtitle = display?.subtitle?.take(256) ?: sameLogin?.subtitle, durationMs = duration ?: sameLogin?.durationMs)
         savedPlace = place
-        if (lastSavePaused != paused || paused && positionMs != lastSavePosition || kotlin.math.abs(positionMs - lastSavePosition) >= 10_000) {
+        if (lastSavePaused != paused || paused && positionMs != lastSavePosition ||
+            kotlin.math.abs(positionMs - lastSavePosition) >= 10_000 || sameLogin?.title != place.title ||
+            sameLogin?.subtitle != place.subtitle || sameLogin?.durationMs != place.durationMs) {
             lastSavePaused = paused; lastSavePosition = positionMs; writes.trySend(place)
         }
     }
@@ -159,34 +165,85 @@ internal class AndroidOrdinaryPlaybackRoot(
         savedPlace?.let { writes.trySend(it) }
     }
 
-    /** Cold UI rehydration and paused resource re-entry both use the ordinary Begin/admission path. */
+    /** A browser probes this slot without preparing a stream or starting playback. */
+    suspend fun recentForSystem(identity: () -> Triple<String, String, String>?): PlaybackPlace? = withTimeoutOrNull(2_000) {
+        placeLoaded.await()
+        if (savedPlace == null) return@withTimeoutOrNull null
+        if (identity() == null) changes.first { identity() != null || savedPlace == null }
+        val place = savedPlace ?: return@withTimeoutOrNull null
+        val key = Triple(com.ferrex.android.core.api.ServerConfig.identity(place.serverUrl), place.accountId, place.loginGeneration)
+        val authority = capture()
+        place.takeIf {
+            key == identity() && (authority == null || validPlace(it, authority) != null)
+        }
+    }
+
+    suspend fun resumeForSystem(current: () -> Boolean): Boolean = withTimeoutOrNull(15_000) {
+        placeLoaded.await()
+        if (!current() || savedPlace == null) return@withTimeoutOrNull false
+        if (capture() == null) changes.first { !current() || capture() != null || savedPlace == null }
+        val place = savedPlace ?: return@withTimeoutOrNull false
+        val authority = capture() ?: return@withTimeoutOrNull false
+        val completed = CompletableDeferred<Boolean>()
+        var accepting = true
+        try {
+            restore(place, authority, startPaused = false, current = { accepting && current() }, complete = { completed.complete(it) }) &&
+                completed.await()
+        } finally { accepting = false }
+    } == true
+
+    /** Cold UI rehydration and system Play share the same ordinary Begin/admission path. */
     fun restorePlace() {
-        if (!restoreVisible || !placeLoaded || restoreInFlight || request?.isActive == true || host.activeRoute != null && !host.hasRetainedPlace) return
+        if (!restoreVisible || !placeLoaded.isCompleted) return
         val place = savedPlace ?: return
         val authority = capture() ?: return // A transient access lapse waits; it never deletes the place.
+        restore(place, authority, startPaused = true)
+    }
+
+    private fun validPlace(place: PlaybackPlace, authority: OrdinaryRootAuthority): PlaybackRouteContract? {
         if (place.serverUrl != authority.device.serverUrl || place.accountId != authority.device.accountId ||
-            place.loginGeneration != authority.device.loginGeneration) {
-            savedPlace = null; writes.trySend(null); return
-        }
-        val route = place.playbackRoute() ?: return
-        val library = ordinaryPlaybackTarget(route)?.libraryId ?: return
-        if (library !in authority.content.route.permittedLibraries) {
-            savedPlace = null; writes.trySend(null); return
+            place.loginGeneration != authority.device.loginGeneration) return null
+        val route = place.playbackRoute() ?: return null
+        val library = ordinaryPlaybackTarget(route)?.libraryId ?: return null
+        return route.takeIf { library in authority.content.route.permittedLibraries }
+    }
+
+    private fun restore(
+        place: PlaybackPlace, authority: OrdinaryRootAuthority, startPaused: Boolean,
+        current: () -> Boolean = { true }, complete: (Boolean) -> Unit = {},
+    ): Boolean {
+        if (!current() || restoreInFlight || request?.isActive == true ||
+            host.remoteControlSelected || host.activeRoute != null && !host.hasRetainedPlace) return false
+        val route = validPlace(place, authority)
+        if (route == null) {
+            savedPlace = null
+            writes.trySend(null)
+            return false
         }
         restoreInFlight = true
         restoringMutable.value = place
         val generation = host.nativeGeneration
         val admitted = request(route, caller = place.caller?.let { runCatching { PlaybackReturnSurface.valueOf(it) }.getOrNull() },
-            startPaused = true, frame = place.callerFrame, callerLibraryId = place.callerLibraryId,
-            callerCurrent = { capture()?.key == authority.key && (host.nativeGeneration == generation || restoreInFlight && host.activeRoute == route) }) { result ->
-            restoreInFlight = false
-            if (result == OrdinaryLaunchResult.Started) {
+            startPaused = startPaused, frame = place.callerFrame, callerLibraryId = place.callerLibraryId,
+            callerCurrent = {
+                current() && capture()?.key == authority.key &&
+                    (host.nativeGeneration == generation || restoreInFlight && host.activeRoute == route)
+            }, completeWhenStale = true) { result ->
+            val started = result == OrdinaryLaunchResult.Started
+            if (started) {
                 restoredMutable.value = host.launchId to place
-                PlaybackDiagnosticLog.info("PlaybackRestore", "Player restored paused positionMs=${place.positionMs}")
+                PlaybackDiagnosticLog.info("PlaybackRestore", "Player restored paused=$startPaused positionMs=${place.positionMs}")
             }
+            complete(started)
         }
-        if (!admitted) { restoreInFlight = false; restoringMutable.value = null }
-        else request?.invokeOnCompletion { restoreInFlight = false; restoringMutable.value = null }
+        if (!admitted) {
+            restoreInFlight = false
+            restoringMutable.value = null
+        } else request?.invokeOnCompletion {
+            restoreInFlight = false
+            restoringMutable.value = null
+        }
+        return admitted
     }
 
     fun placeIdentity(): Triple<String, String, String>? = savedPlace?.let { Triple(it.serverUrl, it.accountId, it.loginGeneration) }

@@ -28,7 +28,7 @@ class TvMainActivity : ComponentActivity() {
     }
 
     private val dependencies by lazy {
-        (application as FerrexDiagnosticsApplication).sessionRuntime.getOrStart("Ferrex Android TV")
+        (application as FerrexDiagnosticsApplication).playbackDependencies()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

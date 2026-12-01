@@ -215,6 +215,10 @@ class FerrexDiagnosticsApplication : Application() {
         })
     }
 
+    internal fun playbackDependencies() = sessionRuntime.getOrStart(
+        if (com.ferrex.android.BuildConfig.FLAVOR == "tv") "Ferrex Android TV" else "Ferrex Android"
+    )
+
     override fun onCreate() {
         super.onCreate()
         DiagnosticsCrashHandler.install(this)

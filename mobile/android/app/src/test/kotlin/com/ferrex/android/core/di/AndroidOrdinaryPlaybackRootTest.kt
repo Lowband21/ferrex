@@ -364,6 +364,35 @@ class AndroidOrdinaryPlaybackRootTest {
         } finally { f.host.close(); f.server.shutdown(); f.placeFile.delete(); Dispatchers.resetMain() }
     }
 
+    @Test fun systemRecentDiscoveryDoesNotStartAViewingAndAnExplicitPlayResumesItOnce() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = Fixture(backgroundScope, false, restore = true)
+        f.root.visibilityChanged(false)
+        try {
+            settle { f.root.placeIdentity() != null }
+            assertNull(f.root.recentForSystem { Triple(f.endpoint.serverOrigin, f.endpoint.accountId.value, "other-login") })
+            val current = Triple(f.endpoint.serverOrigin, f.endpoint.accountId.value, "login")
+            assertEquals(42_000L, f.root.recentForSystem { current }?.positionMs)
+            assertTrue(f.begins.isEmpty())
+            assertNull(f.host.activeRoute)
+
+            val resumed = backgroundScope.async { f.root.resumeForSystem { true } }
+            // Drive the owner without advancing its virtual deadline while the real HTTP worker responds.
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while ((!resumed.isCompleted || f.prepared.isEmpty()) && System.nanoTime() < deadline) {
+                runCurrent()
+                Thread.sleep(5)
+            }
+            assertTrue("system Play must complete", resumed.isCompleted)
+            assertTrue("the saved viewing must be admitted", resumed.await())
+            assertEquals(1, f.begins.size)
+            assertEquals(42_000L, f.prepared.single().startPositionMs)
+            assertTrue(f.prepared.single().playWhenReady)
+            assertFalse(f.root.resumeForSystem { true })
+            assertEquals(1, f.begins.size)
+        } finally { f.host.close(); f.server.shutdown(); f.placeFile.delete(); Dispatchers.resetMain() }
+    }
+
     @Test fun savedPlayerFromPreviousLoginCannotReopenAfterSigningInAgainToSameAccount() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val f = Fixture(backgroundScope, false, restore = true, restoreLogin = "previous-login")

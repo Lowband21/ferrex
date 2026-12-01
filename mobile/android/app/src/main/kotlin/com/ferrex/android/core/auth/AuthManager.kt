@@ -103,6 +103,16 @@ class AuthManager(
     private fun current(a: Attempt) = a.revision == revision && a.server == serverConfig.identity
     private fun current(intent: CommandIntent) = intent.generation == commandGeneration && current(intent.acceptedAt)
 
+    /** Durable identity for displaying a recent item while the network session is revalidated. */
+    internal fun storedPlaybackIdentity(): Triple<String, String, String>? = synchronized(lock) {
+        val stored = record ?: return@synchronized null
+        if (pendingClear || stored.accessToken.isNullOrBlank()) return@synchronized null
+        val server = stored.serverUrl?.let(ServerConfig::identity) ?: return@synchronized null
+        val account = stored.userId ?: return@synchronized null
+        val generation = stored.loginGeneration ?: return@synchronized null
+        Triple(server, account, generation)
+    }
+
     /** Factual registered-device identity; a local UUID alone does not establish registration. */
     internal fun authenticatedDeviceIdentity(): AuthenticatedDeviceIdentity? = synchronized(lock) {
         val session = connected() ?: return@synchronized null

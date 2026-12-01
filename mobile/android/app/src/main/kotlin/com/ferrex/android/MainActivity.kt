@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
     private val picture by lazy { PhonePictureInPicture(this) }
     private var playbackRoot: com.ferrex.android.core.di.AndroidConnectedPlaybackRoot? = null
     private val dependencies by lazy {
-        (application as FerrexDiagnosticsApplication).sessionRuntime.getOrStart("Ferrex Android")
+        (application as FerrexDiagnosticsApplication).playbackDependencies()
     }
 
     private fun applyNativeQaWindow(intent: android.content.Intent?) {
