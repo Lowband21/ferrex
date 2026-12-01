@@ -38,6 +38,7 @@ pub struct Session {
     source_modified: SystemTime,
     config: WorkerConfig,
     workers: Arc<Semaphore>,
+    _cache_lease: Arc<std::fs::File>,
     touched: Mutex<Instant>,
     cache: Mutex<Cache>,
     cancel: CancellationToken,
@@ -79,6 +80,7 @@ impl Session {
                     plan: &self.plan,
                     start_seconds: segment.start,
                     duration_seconds: segment.duration,
+                    frames: segment.frames,
                 },
             )
             .await?;
@@ -137,6 +139,7 @@ impl Drop for Session {
 }
 
 pub struct Sessions {
+    cache_lease: tokio::sync::OnceCell<Arc<std::fs::File>>,
     capabilities: tokio::sync::OnceCell<Vec<Operation>>,
     entries: Arc<Mutex<HashMap<Uuid, Arc<Session>>>>,
     workers: Arc<Semaphore>,
@@ -144,6 +147,7 @@ pub struct Sessions {
 impl Default for Sessions {
     fn default() -> Self {
         Self {
+            cache_lease: Default::default(),
             capabilities: Default::default(),
             entries: Default::default(),
             workers: Arc::new(Semaphore::new(2)),
@@ -158,9 +162,50 @@ pub struct NewSession {
     pub description: Description,
 }
 impl Sessions {
+    async fn cache_lease(
+        &self,
+        config: &WorkerConfig,
+    ) -> Result<Arc<std::fs::File>> {
+        Ok(self
+            .cache_lease
+            .get_or_try_init(|| async {
+                tokio::fs::create_dir_all(&config.cache).await?;
+                let lease = std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .read(true)
+                    .write(true)
+                    .open(config.cache.join(".transcode.lock"))?;
+                lease
+                    .try_lock()
+                    .context("transcode cache is owned by another process")?;
+                // The exclusive process lease makes these leftovers unambiguously
+                // orphaned. Never traverse symlinks or remove unrelated cache data.
+                let mut files = tokio::fs::read_dir(&config.cache).await?;
+                while let Some(file) = files.next_entry().await? {
+                    let name = file.file_name();
+                    let name = name.to_string_lossy();
+                    if ["session-", "worker-", "probe-"].iter().any(|prefix| {
+                        name.strip_prefix(prefix)
+                            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+                    }) && file.file_type().await?.is_dir()
+                    {
+                        tokio::fs::remove_dir_all(file.path()).await?;
+                    }
+                }
+                Ok::<_, anyhow::Error>(Arc::new(lease))
+            })
+            .await?
+            .clone())
+    }
     pub async fn capabilities(&self, config: &WorkerConfig) -> &[Operation] {
         self.capabilities
-            .get_or_init(|| super::capability::probe(config))
+            .get_or_init(|| async {
+                if self.cache_lease(config).await.is_err() {
+                    return vec![];
+                }
+                super::capability::probe(config).await
+            })
             .await
     }
     pub async fn create(
@@ -169,6 +214,7 @@ impl Sessions {
         new: NewSession,
         shutdown: CancellationToken,
     ) -> Result<Arc<Session>> {
+        let lease = self.cache_lease(config).await?;
         let mut entries = self.entries.lock().await;
         ensure!(entries.len() < MAX_SESSIONS, "transcode capacity reached");
         let metadata = tokio::fs::metadata(&new.source).await?;
@@ -195,6 +241,7 @@ impl Sessions {
             source_modified: metadata.modified()?,
             config: config.clone(),
             workers: self.workers.clone(),
+            _cache_lease: lease,
             touched: Mutex::new(Instant::now()),
             cache: Default::default(),
             cancel: shutdown.child_token(),

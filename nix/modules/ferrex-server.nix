@@ -23,6 +23,9 @@ let
     FERREX_DIRECT_DIRECTORY_URL = if cfg.direct.directory.url == null then "" else cfg.direct.directory.url;
     FERREX_DIRECT_PUBLISH = lib.boolToString cfg.direct.directory.publish;
 
+    # Experimental quality-first transcoding remains off in normal deployments.
+    FERREX_EXPERIMENTAL_TRANSCODING = if cfg.experimentalTranscoding.enable then "1" else "0";
+
     # Database
     DATABASE_URL = cfg.database.url;
     SQLX_OFFLINE = "true";
@@ -54,6 +57,11 @@ let
     # TMDB
     TMDB_LANG = cfg.tmdb.lang;
     TMDB_REGION = cfg.tmdb.region;
+  }
+  // lib.optionalAttrs cfg.experimentalTranscoding.enable {
+    FERREX_TRANSCODE_FFMPEG = "${cfg.experimentalTranscoding.package}/bin/ffmpeg";
+    FFPROBE_PATH = "${cfg.experimentalTranscoding.package}/bin/ffprobe";
+    FERREX_TRANSCODE_DEVICE = cfg.experimentalTranscoding.device;
   }
   // lib.optionalAttrs (cfg.database.adminUrl != null) {
     DATABASE_URL_ADMIN = cfg.database.adminUrl;
@@ -271,6 +279,20 @@ in
       default = false;
     };
 
+    experimentalTranscoding = {
+      enable = lib.mkEnableOption "experimental quality-first VA-API transcoding (unproved paths are refused)";
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = pkgs.ffmpeg_8-full;
+        description = "Pinned FFmpeg runtime used for both source inspection and transcoding.";
+      };
+      device = lib.mkOption {
+        type = lib.types.str;
+        default = "/dev/dri/renderD128";
+        description = "Explicit Intel/AMD VA-API render node; provisioning it is an operator action.";
+      };
+    };
+
     # ── FFmpeg ───────────────────────────────────────────────────────
 
     ffmpeg.ffmpegPath = lib.mkOption {
@@ -417,6 +439,7 @@ in
         Type = "oneshot";
         RemainAfterExit = true;
         StateDirectory = "ferrex";
+        SupplementaryGroups = lib.optional cfg.experimentalTranscoding.enable "render";
         StateDirectoryMode = "0750";
         User = "root";
         Group = cfg.group;
@@ -512,6 +535,7 @@ in
         Restart = "on-failure";
         RestartSec = 5;
         StateDirectory = "ferrex";
+        SupplementaryGroups = lib.optional cfg.experimentalTranscoding.enable "render";
 
         # Load all config from a single env file (non-secret values)
         # plus the secrets file (never in the Nix store)

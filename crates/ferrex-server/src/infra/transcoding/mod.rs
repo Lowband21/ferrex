@@ -28,6 +28,7 @@ impl WorkerConfig {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("ffprobe")),
             ffmpeg: std::env::var_os("FERREX_TRANSCODE_FFMPEG")
+                .or_else(|| std::env::var_os("FFMPEG_PATH"))
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("ffmpeg")),
             device: std::env::var_os("FERREX_TRANSCODE_DEVICE")
@@ -76,6 +77,7 @@ pub struct Job<'a> {
     pub plan: &'a Plan,
     pub start_seconds: f64,
     pub duration_seconds: f64,
+    pub frames: Option<usize>,
 }
 
 fn arguments(
@@ -133,6 +135,10 @@ fn arguments(
         Operation::Aac => bail!("audio encoder selected for video"),
     };
     args.extend(["-c:v".into(), codec.into()]);
+    if let Some(frames) = job.frames {
+        ensure!(frames > 0, "empty video segment");
+        args.extend(["-frames:v".into(), frames.to_string().into()]);
+    }
     if job.plan.video != Operation::Copy {
         let depth = job.plan.output_video.bit_depth;
         ensure!(
@@ -206,7 +212,9 @@ pub async fn start(
     config: &WorkerConfig,
     job: &Job<'_>,
 ) -> Result<RunningWorker> {
-    let directory = config.cache.join(uuid::Uuid::new_v4().to_string());
+    let directory = config
+        .cache
+        .join(format!("worker-{}", uuid::Uuid::new_v4()));
     let args = arguments(config, job, &directory)?;
     tokio::fs::create_dir_all(&directory).await?;
     let error_log = std::fs::File::create(directory.join("worker.log"))?;
@@ -266,6 +274,7 @@ mod tests {
             plan: &p,
             start_seconds: 6.0,
             duration_seconds: 6.0,
+            frames: None,
         };
         let args = arguments(&config, &job, Path::new("/tmp/job")).unwrap();
         assert!(args.iter().any(|s| s == "format=p010le,hwupload"));
@@ -292,6 +301,7 @@ mod tests {
                     plan: &p,
                     start_seconds: 0.0,
                     duration_seconds: 6.0,
+                    frames: None,
                 },
                 Path::new("/tmp/job")
             )
@@ -309,6 +319,7 @@ mod tests {
                     plan: &p,
                     start_seconds: 0.0,
                     duration_seconds: 6.0,
+                    frames: None,
                 },
                 Path::new("/tmp/job")
             )

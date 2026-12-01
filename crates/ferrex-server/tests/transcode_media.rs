@@ -214,9 +214,12 @@ async fn real_gpu_segments_seek_quality_and_cancellation() -> Result<()> {
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
     let mut remaining = tokio::fs::read_dir(&config.cache).await?;
-    assert!(
-        remaining.next_entry().await?.is_none(),
-        "cancel left cached jobs"
-    );
+    while let Some(entry) = remaining.next_entry().await? {
+        assert_eq!(
+            entry.file_name(),
+            ".transcode.lock",
+            "cancel left cached jobs"
+        );
+    }
     Ok(())
 }

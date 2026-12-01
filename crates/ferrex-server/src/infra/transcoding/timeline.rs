@@ -11,6 +11,7 @@ use tokio::{
 pub struct Segment {
     pub start: f64,
     pub duration: f64,
+    pub frames: Option<usize>,
 }
 
 pub async fn build(
@@ -21,6 +22,7 @@ pub async fn build(
 ) -> Result<Vec<Segment>> {
     let duration = description.duration_seconds;
     let mut boundaries = vec![0.0];
+    let mut packet_boundaries = vec![0usize];
     if copy {
         // Packet inspection does not decode the feature. Only keyframe timestamps
         // are retained, with bounded time, line count and line length.
@@ -76,8 +78,10 @@ pub async fn build(
                         "keyframes too far apart"
                     );
                     boundaries.push(time);
+                    packet_boundaries.push(count - 1);
                 }
             }
+            packet_boundaries.push(count);
             ensure!(child.wait().await?.success(), "packet probe failed");
             Ok::<_, anyhow::Error>(())
         })
@@ -106,9 +110,13 @@ pub async fn build(
     boundaries.push(duration);
     let segments: Vec<_> = boundaries
         .windows(2)
-        .map(|pair| Segment {
+        .enumerate()
+        .map(|(index, pair)| Segment {
             start: pair[0],
             duration: pair[1] - pair[0],
+            frames: copy.then(|| {
+                packet_boundaries[index + 1] - packet_boundaries[index]
+            }),
         })
         .collect();
     ensure!(
@@ -155,10 +163,12 @@ mod tests {
                 Segment {
                     start: 0.0,
                     duration: 6.006,
+                    frames: None,
                 },
                 Segment {
                     start: 6.006,
                     duration: 1.0,
+                    frames: None,
                 },
             ],
             str::to_owned,
