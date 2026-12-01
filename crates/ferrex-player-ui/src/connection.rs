@@ -226,6 +226,11 @@ impl ConnectionHost {
         self.picker.is_some()
     }
 
+    /// Async discovery must still belong to this particular picker visit.
+    pub fn picker_token(&self) -> Option<u64> {
+        self.picker.map(|op| op.0)
+    }
+
     /// The recovery actions the lifecycle's view lists, in display order.
     pub fn actions(&self) -> &[ConnectionAction] {
         self.view

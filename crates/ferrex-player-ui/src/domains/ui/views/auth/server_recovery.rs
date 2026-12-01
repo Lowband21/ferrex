@@ -134,8 +134,17 @@ pub(super) fn with_editor<'a>(
         let cancel = message(ServerRecoveryMessage::Cancel { visit });
         let actions = row![
             keyboard_action_with_id(
-                button(text("Connect").size(sizes.font.body))
-                    .on_press(connect.clone()),
+                button(
+                    text(if draft.lookup.is_some() {
+                        "Looking up…"
+                    } else {
+                        "Connect"
+                    })
+                    .size(sizes.font.body)
+                )
+                .on_press_maybe(
+                    draft.lookup.is_none().then(|| connect.clone())
+                ),
                 connect.clone(),
                 sizes.scale,
                 ids::auth_server_connect(),
@@ -160,7 +169,7 @@ pub(super) fn with_editor<'a>(
                 column![
                     text("Connect to a server").size(sizes.font.title_lg),
                     text_input(
-                        "Server address or Ferrex connection link",
+                        "Server address or connection link",
                         &draft.value
                     )
                     .id(ids::auth_server_address())

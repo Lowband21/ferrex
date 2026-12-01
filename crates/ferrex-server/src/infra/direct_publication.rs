@@ -78,6 +78,7 @@ pub fn start(
     config: ferrexctl::models::direct::DirectConfig,
     server_id: Uuid,
     key: SecretKey,
+    endpoint: ferrex_connect::Endpoint,
     cancel: CancellationToken,
     tasks: &TaskTracker,
 ) {
@@ -91,7 +92,7 @@ pub fn start(
                 let result = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Ok::<_, anyhow::Error>(()),
-                    result = publish_once(&config, &key, server_id, &client, &mut state) => result,
+                    result = publish_once(&config, &key, server_id, &endpoint, &client, &mut state) => result,
                 };
                 if result.is_err() { tracing::warn!("direct address publication unavailable; direct service continues with configured addresses"); }
                 tokio::select! { biased; _ = cancel.cancelled() => return Ok(()), _ = tokio::time::sleep(std::time::Duration::from_secs(120)) => {} }
@@ -105,6 +106,7 @@ async fn publish_once(
     config: &ferrexctl::models::direct::DirectConfig,
     key: &SecretKey,
     server_id: Uuid,
+    endpoint: &ferrex_connect::Endpoint,
     client: &DirectoryClient,
     state: &mut PublisherState,
 ) -> anyhow::Result<()> {
@@ -129,6 +131,16 @@ async fn publish_once(
     )
     .await;
     let mut addresses: Vec<_> = resolved.into_iter().flatten().collect();
+    if config.map_port {
+        addresses.extend(
+            endpoint
+                .addr()
+                .ip_addrs()
+                .copied()
+                .filter(|address| is_public_candidate(*address))
+                .map(|address| address.to_string()),
+        );
+    }
     addresses.sort();
     addresses.dedup();
     addresses.truncate(8);

@@ -72,7 +72,10 @@ class MainActivity : ComponentActivity() {
         // must not replay the link it was first opened with; onNewIntent delivers each new one.
         val freshIntent = savedInstanceState == null &&
             ((intent?.flags ?: 0) and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
-        if (freshIntent) dependencies.tvAuthorization.acceptLink(intent?.dataString)
+        if (freshIntent) {
+            dependencies.tvAuthorization.acceptLink(intent?.dataString)
+            dependencies.connection.offerConnectionLink(intent?.dataString)
+        }
         val shell = ViewModelProvider(this, viewModelFactory {
             initializer {
                 PhoneShellViewModel(createSavedStateHandle(), dependencies.connection.session,
@@ -128,5 +131,6 @@ class MainActivity : ComponentActivity() {
         applyNativeQaWindow(intent)
         applyNativeQaControl(intent)
         dependencies.tvAuthorization.acceptLink(intent.dataString)
+        dependencies.connection.offerConnectionLink(intent.dataString)
     }
 }

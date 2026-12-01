@@ -20,6 +20,10 @@ pub enum ConnectError {
     IdentityMismatch,
     #[error("This connection is closed")]
     Closed,
+    #[error(
+        "Could not look up that connection. Check the code link or ask the owner for a new one"
+    )]
+    CodeUnavailable,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -49,6 +53,22 @@ pub fn connection_profile(
 pub fn connection_identity(input: String) -> Result<String, ConnectError> {
     ferrex_model::connection::normalize_identity(&input)
         .map_err(invalid_profile)
+}
+
+#[uniffi::export]
+pub fn is_directory_connection_link(input: String) -> bool {
+    ferrex_connect::discovery::is_directory_connection_link(&input)
+}
+
+/// Discovery grants no credentials and must complete before a chooser commits.
+#[uniffi::export]
+pub async fn resolve_connection_link(
+    input: String,
+) -> Result<ConnectionProfile, ConnectError> {
+    let descriptor = NativeConnection::resolve_link(input)
+        .await
+        .map_err(|_| ConnectError::CodeUnavailable)?;
+    connection_profile(descriptor.to_link().map_err(invalid_profile)?)
 }
 
 fn invalid_profile(error: impl std::fmt::Display) -> ConnectError {

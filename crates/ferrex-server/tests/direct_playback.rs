@@ -160,6 +160,71 @@ async fn ticketed_ranges_and_account_permissions_cross_the_direct_ingress(
     assert_eq!(exported.server_id, server_id);
     assert_eq!(exported.endpoint_key, public_key);
     assert_eq!(exported.addresses, ["media.example.org:33111"]);
+    // Exercise the shipped operator entry points against the same initialized server.
+    let cli = |arguments: Vec<String>| {
+        let database = pool.connect_options().to_url_lossy().to_string();
+        let key = key_path.clone();
+        let env = temporary.path().join("test.env");
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new(env!("CARGO_BIN_EXE_ferrex-server"))
+                .args(arguments)
+                .env("FERREX_ENV_FILE", env)
+                .env("DATABASE_URL", database)
+                .env("FERREX_DIRECT_KEY_FILE", key)
+                .env("FERREX_DIRECT_ADDRESSES", "media.example.org:33111")
+                .output()
+        })
+    };
+    let shared = cli(vec!["direct".into(), "share".into()]).await??;
+    assert!(shared.status.success());
+    assert_eq!(
+        ferrex_connect::ConnectionDescriptor::from_link(std::str::from_utf8(
+            &shared.stdout
+        )?)?,
+        exported
+    );
+    let svg = cli(vec![
+        "direct".into(),
+        "share".into(),
+        "--format".into(),
+        "svg".into(),
+    ])
+    .await??;
+    assert!(svg.status.success());
+    let svg = std::str::from_utf8(&svg.stdout)?;
+    assert!(svg.contains("<svg"));
+    assert!(!svg.contains(token) && !svg.contains("__ferrex_connect"));
+    if let Ok(path) = std::env::var("FERREX_DIRECT_CAPTURE_DIR") {
+        std::fs::create_dir_all(&path)?;
+        std::fs::write(
+            std::path::Path::new(&path).join("connection.svg"),
+            svg,
+        )?;
+        std::fs::write(
+            std::path::Path::new(&path).join("connection.txt"),
+            &shared.stdout,
+        )?;
+    }
+    let status = cli(vec!["direct".into(), "status".into()]).await??;
+    assert!(status.status.success());
+    let status: Value = serde_json::from_slice(&status.stdout)?;
+    assert_eq!(status["external_reachability"], "unverified");
+    assert_eq!(status["recent_listener_report"], false);
+    let probe = cli(vec![
+        "direct".into(),
+        "probe".into(),
+        listener.descriptor().to_link()?,
+    ])
+    .await??;
+    assert!(
+        probe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    let probe: Value = serde_json::from_slice(&probe.stdout)?;
+    assert_eq!(probe["relay_enabled"], false);
+    assert_eq!(probe["observation"], "from_this_machine");
+    assert_eq!(probe["server_id"], server_id.to_string());
     assert_eq!(
         client
             .post(format!("{}{}", bridge.base_url(), v1::setup::CREATE_ADMIN))

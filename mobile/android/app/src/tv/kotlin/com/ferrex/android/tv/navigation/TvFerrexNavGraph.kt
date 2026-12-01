@@ -118,6 +118,7 @@ internal fun TvFerrexNavGraph(
     val session by connection.session.collectAsState()
     val setup by connection.setup.collectAsState()
     val picking by connection.pickerOpen.collectAsState()
+    val lookingUp by connection.lookingUp.collectAsState()
     val notice by connection.notice.collectAsState()
     // Keep the caller composed, but never retain a diagnostic visit across authority changes.
     val diagnosticsAuthority = diagnosticsAuthorityStamp(view, session)
@@ -144,6 +145,7 @@ internal fun TvFerrexNavGraph(
             view = current,
             currentServer = current?.state?.serverOrNull?.let(com.ferrex.android.core.api.ServerConfig::publicProfile),
             onConnect = connection::chooseServer,
+            lookingUp = lookingUp,
             onAction = ::act,
             onCancel = if (picking && current?.state !is ConnectionState.NoServer) connection::pickerCancelled else null,
         )

@@ -17,6 +17,11 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub enum Message {
     Select(String),
+    SelectForPicker {
+        destination: String,
+        picker: u64,
+        request: Uuid,
+    },
     /// Rebuild a direct route after credential teardown. Only the current
     /// profile is retained; old local capabilities never become a new login.
     RestartCurrent,

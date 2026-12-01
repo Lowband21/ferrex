@@ -80,11 +80,13 @@ fun PhoneServerConnectScreen(
     onConnect: suspend (String) -> ConnectResult,
     onAction: (ConnectionActionKind) -> Unit,
     onCancel: (() -> Unit)? = null,
+    offered: com.ferrex.android.core.connection.ConnectionOffer? = null,
+    lookingUp: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
-    var serverUrl by rememberSaveable(currentServer) { mutableStateOf(currentServer.orEmpty()) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    var serverUrl by rememberSaveable(currentServer, offered?.revision) { mutableStateOf(offered?.text ?: currentServer.orEmpty()) }
+    var message by remember(currentServer, offered?.revision) { mutableStateOf<String?>(null) }
+    var busy by remember(currentServer, offered?.revision) { mutableStateOf(false) }
 
     fun connect() {
         if (busy || serverUrl.isBlank()) return
@@ -123,7 +125,7 @@ fun PhoneServerConnectScreen(
                 .padding(top = FerrexDesignTokens.Space.Xxxl),
             value = serverUrl,
             onValueChange = { serverUrl = it },
-            label = { Text("Server address or Ferrex connection link") },
+            label = { Text("Server address or connection link") },
             singleLine = true,
             enabled = !busy,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
@@ -139,11 +141,14 @@ fun PhoneServerConnectScreen(
             onClick = { connect() },
         ) {
             if (busy) CircularProgressIndicator(modifier = Modifier.padding(end = FerrexDesignTokens.Space.Md))
-            Text("Connect")
+            Text(if (lookingUp) "Looking up…" else "Connect")
         }
         // This editor is the Change server executor: the lifecycle's other actions still apply.
         ConnectionActions(view?.actions.orEmpty().filter { it.kind != ConnectionActionKind.CHANGE_SERVER }, !busy, onAction)
-        onCancel?.let { cancel -> TextButton(onClick = cancel, enabled = !busy) { Text("Cancel") } }
+        onCancel?.let { cancel ->
+            androidx.activity.compose.BackHandler(enabled = !busy || lookingUp, onBack = cancel)
+            TextButton(onClick = cancel, enabled = !busy || lookingUp) { Text("Cancel") }
+        }
         message?.let {
             FerrexStatusCard(
                 modifier = Modifier.padding(top = FerrexDesignTokens.Space.Xl),

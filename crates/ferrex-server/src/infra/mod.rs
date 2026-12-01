@@ -24,6 +24,7 @@ pub mod demo_mode;
 /// Opt-in direct encrypted ingress for native Ferrex clients.
 pub mod direct_connect;
 pub mod direct_publication;
+pub mod direct_status;
 /// HTTP-facing error conversion helpers.
 pub mod errors;
 /// FlatBuffers request body parsing helpers.

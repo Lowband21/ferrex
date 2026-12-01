@@ -20,6 +20,19 @@ pub fn update_staged(
     before_rebind: impl FnOnce(&mut State) -> Task<DomainMessage>,
     preserve_local_shell: impl FnOnce(&mut State, &mut State),
 ) -> Task<DomainMessage> {
+    let message = match message {
+        Message::SelectForPicker {
+            destination,
+            picker,
+            request,
+        } if state.connection.picker_token() == Some(picker)
+            && (ferrex_player_ui::domains::auth::server_recovery::current(state).is_some_and(|draft| draft.lookup == Some(request))
+                || ferrex_player_ui::domains::ui::views::tenfoot::access::server_lookup(state) == Some(request)) => {
+            Message::Select(destination)
+        }
+        Message::SelectForPicker { .. } => return Task::none(),
+        message => message,
+    };
     let restart = matches!(message, Message::RestartCurrent);
     // A completion from clearing credentials cannot replace a newer explicit
     // server choice while its publication/native-playback drain is in progress.
@@ -43,7 +56,7 @@ pub fn update_staged(
         message
     };
     match message {
-        Message::RestartCurrent => {
+        Message::RestartCurrent | Message::SelectForPicker { .. } => {
             unreachable!("restart resolved to current profile")
         }
         Message::DrainProgress => {
@@ -263,6 +276,91 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
     use uuid::Uuid;
+
+    #[tokio::test]
+    #[ignore = "requires FERREX_ENDPOINT_TEST_ROOT and isolated XDG paths"]
+    async fn endpoint_code_choice_requires_the_unchanged_draft_until_drain_begins()
+     {
+        isolated_root();
+        use ferrex_player_ui::domains::auth::messages::ServerRecoveryMessage as Edit;
+        use ferrex_player_ui::domains::auth::server_recovery as editor;
+        let mut state = State::new("http://127.0.0.1:9".into());
+        testing::signed_out(&mut state);
+        let epoch = state.connection.epoch();
+        drop(editor::update(&mut state, Edit::Open { epoch }));
+        let visit = editor::current(&state).unwrap().visit;
+        let request = Uuid::new_v4();
+        state.domains.auth.server_editor.as_mut().unwrap().lookup =
+            Some(request);
+        let picker = state.connection.picker_token().unwrap();
+        let choice = Message::SelectForPicker {
+            destination: "http://different.invalid".into(),
+            picker,
+            request,
+        };
+        let begun = AtomicUsize::new(0);
+        let closed = AtomicUsize::new(0);
+        drop(editor::update(
+            &mut state,
+            Edit::Edit {
+                visit,
+                value: "edited after lookup".into(),
+            },
+        ));
+        drop(step(
+            &mut state,
+            choice.clone(),
+            endpoint::DrainStatus::NoExecutorJoined,
+            &begun,
+            &closed,
+        ));
+        assert_eq!(begun.load(Ordering::SeqCst), 0);
+        assert_eq!(state.selected_endpoint, "http://127.0.0.1:9");
+        state.domains.auth.server_editor.as_mut().unwrap().lookup =
+            Some(request);
+        drop(step(
+            &mut state,
+            choice,
+            endpoint::DrainStatus::NoExecutorJoined,
+            &begun,
+            &closed,
+        ));
+        assert_eq!(
+            begun.load(Ordering::SeqCst),
+            1,
+            "a still-owned resolved choice starts ordinary retirement"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FERREX_ENDPOINT_TEST_ROOT and isolated XDG paths"]
+    async fn endpoint_queued_code_choice_is_refused_after_picker_reopens() {
+        isolated_root();
+        let mut state =
+            authenticated_state("http://127.0.0.1:9", Uuid::new_v4());
+        pick(&mut state);
+        let old = state.connection.picker_token().unwrap();
+        drop(connection::picker_cancelled(&mut state));
+        pick(&mut state);
+        assert_ne!(state.connection.picker_token(), Some(old));
+        let begun = AtomicUsize::new(0);
+        let closed = AtomicUsize::new(0);
+        drop(step(
+            &mut state,
+            Message::SelectForPicker {
+                destination: "http://different.invalid".into(),
+                picker: old,
+                request: Uuid::new_v4(),
+            },
+            endpoint::DrainStatus::NoExecutorJoined,
+            &begun,
+            &closed,
+        ));
+        assert_eq!(begun.load(Ordering::SeqCst), 0);
+        assert_eq!(closed.load(Ordering::SeqCst), 0);
+        assert_eq!(state.selected_endpoint, "http://127.0.0.1:9");
+        assert!(state.is_authenticated);
+    }
 
     #[tokio::test]
     #[ignore = "requires FERREX_ENDPOINT_TEST_ROOT and isolated XDG paths"]

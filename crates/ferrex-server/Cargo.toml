@@ -74,6 +74,9 @@ clap = { version = "^4.6", default-features = false, features = [
   "std",
   "env",
   "derive",
+  "help",
+  "usage",
+  "error-context",
 ] }
 dialoguer = "^0.11"
 humantime = "^2.1"
@@ -86,6 +89,8 @@ dotenvy = "^0.15.7"
 
 # HTTP Client
 reqwest.workspace = true
+portmapper = "=0.20.2"
+qrcode = { version = "=0.14.1", default-features = false, features = ["svg"] }
 
 # Async utilities
 async-stream.workspace = true

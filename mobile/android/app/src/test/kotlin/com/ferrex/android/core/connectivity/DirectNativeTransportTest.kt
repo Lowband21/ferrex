@@ -33,6 +33,10 @@ class DirectNativeTransportTest {
     @Test fun apiMedia3SeekArtworkAndSocketsUseOnePinnedPeerAndLogoutRevokesItsRoute() = runBlocking {
         val link = System.getenv("FERREX_NATIVE_FIXTURE_LINK")
         assumeNotNull(link)
+        // The UniFFI async resolver is polled by Kotlin, with no caller-owned Tokio runtime.
+        val resolved = com.ferrex.connectivity.resolveConnectionLink(link!!)
+        assertEquals(com.ferrex.connectivity.connectionProfile(link).identity, resolved.identity)
+        assertTrue(resolved.direct)
         val previous = ProxySelector.getDefault()
         ProxySelector.setDefault(object : ProxySelector() {
             override fun select(uri: URI) = listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 1)))
@@ -43,7 +47,7 @@ class DirectNativeTransportTest {
         var remote: RemoteLink? = null
         val client = OkHttpClient.Builder().ferrexTransport().callTimeout(15, TimeUnit.SECONDS).build()
         try {
-            config.setUrl(link!!)
+            config.setUrl(resolved.savedEndpoint)
             val identity = config.identity
             val route = config.requireUrl()
             assertEquals(identity, ServerCacheScope.canonicalizeServerUrl(link))

@@ -250,6 +250,38 @@ pub struct JoinLink {
     pub directory: String,
     pub code: String,
 }
+
+/// Reserved join paths are explicit discovery inputs, never legacy HTTP origins.
+pub fn is_directory_connection_link(input: &str) -> bool {
+    input
+        .trim()
+        .split(['?', '#'])
+        .next()
+        .is_some_and(|value| value.contains(JOIN_PATH))
+}
+
+/// Private routes belong to a running player and cannot be saved or shared.
+pub fn validate_chooser_input(input: &str) -> anyhow::Result<()> {
+    ensure!(
+        !input.contains("/__ferrex_connect/"),
+        "This is a temporary playback address. Ask the server owner for a connection link"
+    );
+    ensure!(input.len() <= 32 * 1024, "Connection link is too long");
+    Ok(())
+}
+
+/// Resolve public sharing information without opening a media route or signing in.
+pub async fn resolve_connection_link(
+    input: &str,
+) -> anyhow::Result<ConnectionDescriptor> {
+    if input.trim().starts_with("ferrex://connect/") {
+        return ConnectionDescriptor::from_link(input);
+    }
+    let link = JoinLink::parse(input)?;
+    DirectoryClient::new(&link.directory)?
+        .join(&link.code)
+        .await
+}
 impl JoinLink {
     pub fn parse(input: &str) -> anyhow::Result<Self> {
         ensure!(input.len() <= 2200, "connection link too long");

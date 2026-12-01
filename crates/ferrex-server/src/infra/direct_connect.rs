@@ -28,6 +28,7 @@ pub struct DirectListener {
     server_id: Uuid,
     cancel: CancellationToken,
     tasks: TaskTracker,
+    mapping: tokio::sync::watch::Receiver<super::direct_status::GatewayMapping>,
 }
 
 impl DirectListener {
@@ -44,7 +45,8 @@ impl DirectListener {
             !server_id.is_nil(),
             "missing persistent server identity"
         );
-        let endpoint = direct_endpoint(key, bind, map_port).await?;
+        // Lease ownership is explicit below; avoid a second mapper inside Iroh.
+        let endpoint = direct_endpoint(key, bind, false).await?;
         let identity = serde_json::json!({"version":1,"server_id":server_id,"endpoint_key":endpoint.id().to_string()});
         // Available only after the pinned encrypted handshake. Clients verify
         // this database binding before forwarding credentials or trusting caches.
@@ -57,6 +59,33 @@ impl DirectListener {
         );
         let cancel = CancellationToken::new();
         let tasks = TaskTracker::new();
+        let (mapping_status, mapping) = tokio::sync::watch::channel(
+            super::direct_status::GatewayMapping::Disabled,
+        );
+        if map_port {
+            if let Some(port) = endpoint
+                .bound_sockets()
+                .iter()
+                .find(|address| address.is_ipv4())
+                .and_then(|address| std::num::NonZeroU16::new(address.port()))
+            {
+                mapping_status.send_replace(
+                    super::direct_status::GatewayMapping::Requested,
+                );
+                let mapper = portmapper::Client::default();
+                mapper.update_local_port(port);
+                tasks.spawn(super::direct_status::mapping_loop(
+                    endpoint.clone(),
+                    mapper,
+                    mapping_status,
+                    cancel.clone(),
+                ));
+            } else {
+                mapping_status.send_replace(
+                    super::direct_status::GatewayMapping::Unavailable,
+                );
+            }
+        }
         let listen = endpoint.clone();
         let stop = cancel.clone();
         let children = tasks.clone();
@@ -102,6 +131,7 @@ impl DirectListener {
             server_id,
             cancel,
             tasks,
+            mapping,
         })
     }
 
@@ -198,11 +228,22 @@ pub async fn start(
         server_id,
     )
     .await?;
+    listener
+        .tasks
+        .spawn(crate::infra::direct_status::report_loop(
+            listener.endpoint.clone(),
+            server_id,
+            config.bind,
+            path.clone(),
+            listener.mapping.clone(),
+            listener.cancel.clone(),
+        ));
     if config.publish {
         crate::infra::direct_publication::start(
             config.clone(),
             server_id,
             key,
+            listener.endpoint.clone(),
             listener.cancel.clone(),
             &listener.tasks,
         );
@@ -216,15 +257,28 @@ pub fn configured_descriptor(
     server_id: Uuid,
     endpoint_key: String,
 ) -> anyhow::Result<ConnectionDescriptor> {
+    let mut addresses = config.advertised_addresses.clone();
+    if addresses.is_empty()
+        && let Some(path) = &config.key_file
+        && let Some(report) = super::direct_status::read_report(path)?
+        && report.matches(
+            config,
+            server_id,
+            &endpoint_key,
+            ferrex_connect::discovery::unix_now()?,
+        )
+    {
+        addresses = report.public_candidates;
+    }
     anyhow::ensure!(
-        !config.advertised_addresses.is_empty(),
-        "set FERREX_DIRECT_ADDRESSES to reachable host:port candidates before sharing a connection"
+        !addresses.is_empty(),
+        "set FERREX_DIRECT_ADDRESSES to reachable host:port candidates, or wait for a reported public gateway mapping, before sharing"
     );
     let descriptor = ConnectionDescriptor {
         version: 1,
         server_id,
         endpoint_key,
-        addresses: config.advertised_addresses.clone(),
+        addresses,
         directory_url: config.directory_url.clone(),
     };
     descriptor.validate()?;

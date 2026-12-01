@@ -247,6 +247,7 @@ fun TvServerConnectScreen(
     onConnect: suspend (String) -> ConnectResult,
     onAction: (ConnectionActionKind) -> Unit,
     onCancel: (() -> Unit)? = null,
+    lookingUp: Boolean = false,
 ) {
     // Keyed on the screen's reason, not the status: a check in flight flips the status, and the
     // form (its draft and an in-flight Connect) belongs to the visit.
@@ -272,6 +273,9 @@ fun TvServerConnectScreen(
     }
 
     fun connect() = form.connect(scope, onConnect)
+    onCancel?.let { cancel ->
+        androidx.activity.compose.BackHandler(enabled = !busy || lookingUp, onBack = cancel)
+    }
 
     TvAccessScaffold {
         TvAccessTitle("Connect to Ferrex", serverPickerCopy(view))
@@ -300,7 +304,7 @@ fun TvServerConnectScreen(
                 ),
             value = form.address,
             onValueChange = form::edit,
-            label = { Text("Server address or Ferrex connection link") },
+            label = { Text("Server address or connection link") },
             singleLine = true,
             enabled = !busy,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
@@ -309,10 +313,10 @@ fun TvServerConnectScreen(
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xl))
         TvActionPanel(
             // This editor is the Change server executor: the lifecycle's other actions follow Connect.
-            actions = listOf(TvActionPanelAction(key = "connect", label = "Retry / Connect", role = TvActionRole.Retry,
+            actions = listOf(TvActionPanelAction(key = "connect", label = if (lookingUp) "Looking up…" else "Retry / Connect", role = TvActionRole.Retry,
                 enabled = !busy && form.address.text.isNotBlank(), busy = busy, onSelect = { connect() })) +
                 tvConnectionActions(view?.actions.orEmpty().filter { it.kind != ConnectionActionKind.CHANGE_SERVER }, !busy, onAction) +
-                listOfNotNull(onCancel?.let { TvActionPanelAction("cancel", "Cancel", TvActionRole.SettingsExit, enabled = !busy, onSelect = it) }),
+                listOfNotNull(onCancel?.let { TvActionPanelAction("cancel", "Cancel", TvActionRole.SettingsExit, enabled = !busy || lookingUp, onSelect = it) }),
             focusRestorer = form.actionFocus,
             surfaceKey = "server-actions",
             autoFocus = !form.urlFocused,

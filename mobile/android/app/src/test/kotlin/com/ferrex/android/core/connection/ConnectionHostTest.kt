@@ -23,6 +23,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 
 /**
  * The Android host of the shared connection lifecycle (D6) on its real path: the Rust lifecycle
@@ -41,6 +43,62 @@ class ConnectionHostTest {
     }
 
     private fun fake(leaseSeconds: Long = 3600) = FakeServer(leaseSeconds = leaseSeconds).also { servers += it }
+
+    @Test fun cancelledLookupCannotReplaceTheAccountEvenAfterPickerReopens() {
+        val original = fake()
+        val other = fake()
+        val answer = CompletableDeferred<String>()
+        host = ConnectionTestHost(original, signedIn = true, resolveLink = { answer.await() }).startReady()
+        val session = host.connection.session.value
+        val pending = host.scope.async { host.connection.chooseServer("https://directory.invalid/ferrex-connect/join/0123456789") }
+        host.settle { host.connection.lookingUp.value }
+        host.connection.pickerCancelled()
+        host.settle { !host.connection.pickerOpen.value }
+        host.connection.activate(ConnectionActionKind.CHANGE_SERVER)
+        host.settle { host.connection.pickerOpen.value }
+        answer.complete(other.url)
+        host.settle { pending.isCompleted }
+        assertEquals(ConnectResult.Error("Connection request is no longer current."), host.run { pending.await() })
+        assertEquals(original.url, host.storage.serverUrl)
+        assertEquals("stored-access", host.storage.accessToken)
+        assertEquals(session?.authority, host.connection.session.value?.authority)
+        assertEquals(session?.identity, host.connection.session.value?.identity)
+        assertEquals(0, other.count())
+    }
+
+    @Test fun aNewChoiceWinsOverAnOlderCodeLookup() {
+        val original = fake()
+        val chosen = fake()
+        val obsolete = fake()
+        val answer = CompletableDeferred<String>()
+        host = ConnectionTestHost(original, signedIn = true, resolveLink = { answer.await() }).startReady()
+        val pending = host.scope.async { host.connection.chooseServer("https://directory.invalid/ferrex-connect/join/0123456789") }
+        host.settle { host.connection.lookingUp.value }
+        assertTrue(host.run { host.connection.chooseServer(chosen.url) } is ConnectResult.Success)
+        host.settle { host.state is ConnectionState.SignedOut }
+        answer.complete(obsolete.url)
+        host.settle { pending.isCompleted }
+        assertTrue(host.run { pending.await() } is ConnectResult.Error)
+        assertEquals(chosen.url, host.storage.serverUrl)
+        assertEquals(0, obsolete.count())
+    }
+
+    @Test fun scannedLinkOnlyPrefillsAndPrivatePlaybackAddressesAreRefused() {
+        val original = fake()
+        host = ConnectionTestHost(original, signedIn = true)
+        val link = "ferrex://connect/v1/pending-validation"
+        host.connection.offerConnectionLink(link)
+        host.startReady()
+        host.settle { host.connection.pickerOpen.value }
+        assertEquals(link, host.connection.offeredConnection.value?.text)
+        assertEquals(original.url, host.storage.serverUrl)
+        assertEquals("stored-access", host.storage.accessToken)
+        assertTrue(host.run { host.connection.chooseServer("http://127.0.0.1:1234/__ferrex_connect/private") } is ConnectResult.Error)
+        host.connection.pickerCancelled()
+        host.settle { !host.connection.pickerOpen.value }
+        assertNull(host.connection.offeredConnection.value)
+        assertEquals(original.url, host.storage.serverUrl)
+    }
 
     @Test fun startupReadsProbesValidatesAndVerifiesBeforeReadyAndBindsSave() {
         val fake = fake()
@@ -72,7 +130,8 @@ class ConnectionHostTest {
         host.settle { host.idle() }
         // Foregrounded: only unresolved saves are checked, so nothing is verified or re-read.
         assertEquals(requests, fake.count())
-        assertEquals(session, host.connection.session.value)
+        assertEquals(session?.authority, host.connection.session.value?.authority)
+        assertEquals(session?.identity, host.connection.session.value?.identity)
     }
 
     @Test fun signedOutProbeStartsTheLoginFlowAndKeepsWhatItRead() {

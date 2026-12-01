@@ -59,6 +59,12 @@ const val CONNECTION_REQUEST_TIMEOUT_MS = 15_000L
 /** How much the boot-minus-uptime gap must grow between two samples to count as a suspend. */
 const val RESUME_GAP_US = 2_000_000L
 
+data class ConnectionOffer(val revision: Long, val text: String)
+
+/** Keep ordinary HTTP profiles on their existing normalization path and avoid loading JNI. */
+internal fun isConnectionCodeLink(value: String): Boolean =
+    value.trim().substringBefore('?').substringBefore('#').contains("/ferrex-connect/join/")
+
 /** Who signed in, as the login flow or the last validation read it natively. */
 data class SignedInIdentity(val user: CurrentUser, val requiresPinSetup: Boolean, val loginGeneration: String?)
 
@@ -117,12 +123,17 @@ class ConnectionHost(
     /** Suspended time so far: the suspend-inclusive clock minus uptime, in microseconds. */
     private val suspendedUs: () -> Long = { (SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()) * 1_000L },
     private val seed: Long = SecureRandom().nextLong(),
+    private val resolveLink: suspend (String) -> String = {
+        com.ferrex.connectivity.resolveConnectionLink(it).savedEndpoint
+    },
 ) {
     private val handle = ConnectionLifecycleHandle()
     private val viewFlow = MutableStateFlow<ConnectionView?>(null)
     private val sessionFlow = MutableStateFlow<SignedInSession?>(null)
     private val setupFlow = MutableStateFlow<SetupStatus?>(null)
     private val pickerFlow = MutableStateFlow(false)
+    private val inputFlow = MutableStateFlow<ConnectionOffer?>(null)
+    private val lookupFlow = MutableStateFlow(false)
     private val diagnosticsFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val noticeFlow = MutableStateFlow<String?>(null)
 
@@ -134,6 +145,8 @@ class ConnectionHost(
     val setup: StateFlow<SetupStatus?> = setupFlow.asStateFlow()
     /** The server picker the lifecycle opened is waiting for a choice. */
     val pickerOpen: StateFlow<Boolean> = pickerFlow.asStateFlow()
+    val offeredConnection: StateFlow<ConnectionOffer?> = inputFlow.asStateFlow()
+    val lookingUp: StateFlow<Boolean> = lookupFlow.asStateFlow()
     /** Each `OpenDiagnostics`. */
     val diagnostics: SharedFlow<Unit> = diagnosticsFlow
     /** What the login flow shows first: why the host ended the session it replaced (desktop `LoginNotice`). */
@@ -150,6 +163,8 @@ class ConnectionHost(
     private var verified: ContentAccessSnapshot? = null
     private var accepted: ContentAccessSnapshot? = null
     private var picker: ULong? = null
+    private var choiceRevision = 0L
+    private var committing: ULong? = null
     private var restorations = 0L
     /** The highest epoch a request or authority named: requests outside the lifecycle are stamped with it. */
     @Volatile private var epoch = 1uL
@@ -243,24 +258,74 @@ class ConnectionHost(
      * The current address entered again keeps the services: an error the editor shows.
      */
     suspend fun chooseServer(url: String): ConnectResult {
-        val opened = CompletableDeferred<ULong?>()
+        if (url.length > 32 * 1024 || url.contains("/__ferrex_connect/"))
+            return ConnectResult.Error("Ask the owner for a Ferrex connection link.")
+        val opened = CompletableDeferred<Triple<ULong, ULong, Long>?>()
         post {
+            if (committing != null) { opened.complete(null); return@post }
             if (picker == null) step(ConnectionEvent.Activate(ConnectionActionKind.CHANGE_SERVER))
-            opened.complete(picker)
+            choiceRevision++
+            lookupFlow.value = picker != null && isConnectionCodeLink(url)
+            opened.complete(picker?.let { Triple(it, epoch, choiceRevision) })
         }
-        val op = opened.await() ?: return ConnectResult.Error("Ferrex can't change the server right now. Try again in a moment.")
+        val (op, ownerEpoch, revision) = opened.await()
+            ?: return ConnectResult.Error("Ferrex can't change the server right now. Try again in a moment.")
+        val destination = try {
+            if (isConnectionCodeLink(url)) withContext(io) { resolveLink(url) } else url
+        } catch (cancel: CancellationException) {
+            post { if (revision == choiceRevision) { choiceRevision++; lookupFlow.value = false } }
+            throw cancel
+        } catch (_: Exception) {
+            post { if (revision == choiceRevision) lookupFlow.value = false }
+            return ConnectResult.Error("Could not look up that connection. Check the code link or ask the owner for a new one.")
+        }
+        val accepted = CompletableDeferred<kotlinx.coroutines.Deferred<ConnectResult>?>()
         // The host's scope, not the caller's: a server stored natively is reported even when the
         // editor that asked is gone. An error (the current address again, storage) keeps the editor
         // open to show it; leaving it reports `Cancelled` ([pickerCancelled]): the services were kept.
-        return scope.async(io) {
-            auth.chooseServer(url).also { result ->
-                if (result is ConnectResult.Success) post {
-                    if (picker != op) return@post
-                    closePicker()
-                    step(ConnectionEvent.Effect(op, ConnectionResult.ServerChosen(result.serverUrl)))
-                }
+        post {
+            if (picker != op || epoch != ownerEpoch || choiceRevision != revision || committing != null) {
+                accepted.complete(null)
+                return@post
             }
-        }.await()
+            lookupFlow.value = false
+            committing = op
+            accepted.complete(scope.async(io) {
+                try {
+                    auth.chooseServer(destination).also { result ->
+                        post {
+                            if (committing == op) committing = null
+                            if (picker == op && result is ConnectResult.Success) {
+                                closePicker()
+                                step(ConnectionEvent.Effect(op, ConnectionResult.ServerChosen(result.serverUrl)))
+                            }
+                        }
+                    }
+                } finally {
+                    post { if (committing == op) committing = null }
+                }
+            })
+        }
+        return accepted.await()?.await() ?: ConnectResult.Error("Connection request is no longer current.")
+    }
+
+    /** A scanned public link only opens/prefills the chooser; Connect remains an explicit action. */
+    fun offerConnectionLink(value: String?) {
+        if (value == null || value.length > 32 * 1024 || !value.startsWith("ferrex://connect/v1/")) return
+        post {
+            if (committing != null) return@post
+            choiceRevision++
+            lookupFlow.value = false
+            inputFlow.value = ConnectionOffer(choiceRevision, value)
+            openOfferedConnection()
+        }
+    }
+
+    private fun openOfferedConnection() {
+        if (inputFlow.value != null && picker == null && committing == null &&
+            viewFlow.value?.actions?.any { it.kind == ConnectionActionKind.CHANGE_SERVER &&
+                it.availability == com.ferrex.presentation.core.Availability.Enabled } == true)
+            step(ConnectionEvent.Activate(ConnectionActionKind.CHANGE_SERVER))
     }
 
     /**
@@ -278,12 +343,16 @@ class ConnectionHost(
 
     /** The picker closed without a choice. */
     fun pickerCancelled() = post {
+        if (committing != null) return@post
         val op = picker ?: return@post
         closePicker()
         step(ConnectionEvent.Effect(op, ConnectionResult.Cancelled))
     }
 
     private fun closePicker() {
+        choiceRevision++
+        lookupFlow.value = false
+        inputFlow.value = null
         picker = null
         pickerFlow.value = false
     }
@@ -313,6 +382,7 @@ class ConnectionHost(
         reflect()
         collections()?.let { save -> saves.forEach { it(save) } }
         saves.clear()
+        openOfferedConnection()
     }
 
     /** One timer, re-armed to the newest wake; none cancels it. A tick acts only on what is due. */

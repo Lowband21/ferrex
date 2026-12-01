@@ -136,9 +136,21 @@ impl Default for StateData {
 struct ServerDraft {
     value: String,
     visit: uuid::Uuid,
+    lookup: Option<uuid::Uuid>,
 }
 pub fn server_editing(state: &State) -> bool {
     state.domains.ui.state.tenfoot_shell.access.server.is_some()
+}
+pub fn server_lookup(state: &State) -> Option<uuid::Uuid> {
+    state
+        .domains
+        .ui
+        .state
+        .tenfoot_shell
+        .access
+        .server
+        .as_ref()
+        .and_then(|draft| draft.lookup)
 }
 /// This screen owns the controller: signed out, the server editor, or the
 /// lifecycle's access-error screen (D6).
@@ -168,7 +180,9 @@ fn edit_field(
             state.domains.ui.state.tenfoot_shell.access.server.as_mut()
         {
             draft.value = value;
+            draft.lookup = None;
         }
+        state.endpoint.error = None;
         DomainUpdateResult::task(Task::none())
     } else {
         update_auth(state, field.message(value).expect("auth field"))
@@ -185,6 +199,12 @@ pub enum Message {
     CloseServer,
     /// Connect to the editor's address.
     ConnectServer,
+    ServerResolved {
+        visit: uuid::Uuid,
+        request: uuid::Uuid,
+        picker: u64,
+        result: Result<String, String>,
+    },
     ServerTyped {
         visit: uuid::Uuid,
         value: String,
@@ -236,6 +256,7 @@ impl std::fmt::Debug for Message {
             Self::OpenServer => "Access::OpenServer",
             Self::CloseServer => "Access::CloseServer",
             Self::ConnectServer => "Access::ConnectServer",
+            Self::ServerResolved { .. } => "Access::ServerResolved",
             Self::ServerTyped { .. } => "Access::ServerTyped",
             Self::Input(_) => "Access::Input",
             Self::Revealed { .. } => "Access::Revealed",
@@ -387,6 +408,19 @@ fn actions(state: &State) -> Vec<Action> {
             "Cancel".into(),
             message(Message::CloseServer),
         );
+        if state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .access
+            .server
+            .as_ref()
+            .is_some_and(|draft| draft.lookup.is_some())
+        {
+            actions[0].label = "Looking up…".into();
+            actions[0].message = None;
+        }
         actions.extend(
             lifecycle_actions(state)
                 .into_iter()
@@ -689,6 +723,7 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
                 retained.server = Some(ServerDraft {
                     value: state.selected_endpoint.clone(),
                     visit: uuid::Uuid::new_v4(),
+                    lookup: None,
                 });
                 retained.keyboard = None;
                 retained.focus = Default::default();
@@ -741,7 +776,7 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
             )
         }
         Message::ConnectServer => {
-            let Some(value) = state
+            let Some((value, visit, lookup)) = state
                 .domains
                 .ui
                 .state
@@ -749,10 +784,54 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
                 .access
                 .server
                 .as_ref()
-                .map(|draft| draft.value.clone())
+                .map(|draft| (draft.value.clone(), draft.visit, draft.lookup))
             else {
                 return DomainUpdateResult::task(Task::none());
             };
+            if lookup.is_some() {
+                return DomainUpdateResult::task(Task::none());
+            }
+            if let Err(error) =
+                ferrex_connect::discovery::validate_chooser_input(&value)
+            {
+                state.endpoint.error = Some(error.to_string());
+                return DomainUpdateResult::task(Task::none());
+            }
+            if ferrex_connect::discovery::is_directory_connection_link(&value) {
+                let Some(picker) = state.connection.picker_token() else {
+                    return DomainUpdateResult::task(Task::none());
+                };
+                let request = uuid::Uuid::new_v4();
+                state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .server
+                    .as_mut()
+                    .unwrap()
+                    .lookup = Some(request);
+                state.endpoint.error = None;
+                let task = Task::perform(
+                    async move {
+                        ferrex_connect::NativeConnection::resolve_link(value).await.and_then(|descriptor| descriptor.to_link())
+                        .map_err(|_| "Could not look up that connection. Check the code link or ask the owner for a new one.".to_owned())
+                    },
+                    move |result| {
+                        message(Message::ServerResolved {
+                            visit,
+                            request,
+                            picker,
+                            result,
+                        })
+                    },
+                );
+                return DomainUpdateResult::task(crate::endpoint::fence(
+                    task,
+                    state.connection.epoch(),
+                ));
+            }
             let normalize = ferrex_player_api::ApiClient::normalize_profile;
             let same_address = normalize(&value)
                 .ok()
@@ -766,6 +845,53 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
             DomainUpdateResult::task(Task::done(DomainMessage::Endpoint(
                 crate::endpoint::Message::Select(value),
             )))
+        }
+        Message::ServerResolved {
+            visit,
+            request,
+            picker,
+            result,
+        } => {
+            if state.connection.picker_token() != Some(picker)
+                || !state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .server
+                    .as_ref()
+                    .is_some_and(|draft| {
+                        draft.visit == visit && draft.lookup == Some(request)
+                    })
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            match result {
+                Ok(destination) => DomainUpdateResult::task(Task::done(
+                    DomainMessage::Endpoint(
+                        crate::endpoint::Message::SelectForPicker {
+                            destination,
+                            picker,
+                            request,
+                        },
+                    ),
+                )),
+                Err(error) => {
+                    state
+                        .domains
+                        .ui
+                        .state
+                        .tenfoot_shell
+                        .access
+                        .server
+                        .as_mut()
+                        .unwrap()
+                        .lookup = None;
+                    state.endpoint.error = Some(error);
+                    DomainUpdateResult::task(Task::none())
+                }
+            }
         }
         Message::ServerTyped { visit, value } => {
             if server_visit(state) == Some(visit) {
@@ -1569,6 +1695,63 @@ mod tests {
             loading: false,
         };
         state
+    }
+
+    #[tokio::test]
+    async fn connection_lookup_cannot_outlive_a_controller_edit_or_visit() {
+        let mut state = fixture();
+        crate::connection::testing::signed_out(&mut state);
+        drop(update(&mut state, Message::OpenServer));
+        let visit = server_visit(&state).unwrap();
+        drop(update(
+            &mut state,
+            Message::ServerTyped {
+                visit,
+                value:
+                    "https://directory.invalid/ferrex-connect/join/0123456789"
+                        .into(),
+            },
+        ));
+        drop(update(&mut state, Message::ConnectServer));
+        let request = state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .access
+            .server
+            .as_ref()
+            .unwrap()
+            .lookup
+            .unwrap();
+        let picker = state.connection.picker_token().unwrap();
+        assert!(actions(&state)[0].message.is_none());
+        assert!(
+            actions(&state)[1].message.is_some(),
+            "Cancel remains reachable"
+        );
+        let late = Message::ServerResolved {
+            visit,
+            request,
+            picker,
+            result: Ok("http://different.invalid".into()),
+        };
+        drop(edit_field(&mut state, Field::Server, "new draft".into()));
+        assert!(
+            iced_runtime::task::into_stream(
+                update(&mut state, late.clone()).task
+            )
+            .is_none()
+        );
+        assert_eq!(field_value(&state, Field::Server), Some("new draft"));
+        drop(update(&mut state, Message::CloseServer));
+        drop(update(&mut state, Message::OpenServer));
+        assert!(
+            iced_runtime::task::into_stream(update(&mut state, late).task)
+                .is_none()
+        );
+        assert_ne!(server_visit(&state), Some(visit));
+        assert_eq!(state.selected_endpoint, "http://127.0.0.1:9");
     }
 
     #[tokio::test]

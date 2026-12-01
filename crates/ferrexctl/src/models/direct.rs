@@ -61,8 +61,8 @@ impl DirectConfig {
             !publish
                 || (enabled
                     && directory_url.is_some()
-                    && !addresses.is_empty()),
-            "publication requires direct access, an HTTPS directory and advertised addresses"
+                    && (!addresses.is_empty() || map_port)),
+            "publication requires direct access, an HTTPS directory and advertised addresses or requested gateway mapping"
         );
         ensure!(
             addresses.len() <= 8 && addresses.iter().all(|a| a.len() <= 300),

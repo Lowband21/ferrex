@@ -371,6 +371,8 @@ class AuthManager(
      * fenced by a new auth origin. The current address again changes nothing and is an error here.
      */
     suspend fun chooseServer(url: String): ConnectResult {
+        if (url.length > 32 * 1024 || url.contains("/__ferrex_connect/"))
+            return ConnectResult.Error("Ask the owner for a Ferrex connection link.")
         val normalized = try { ServerConfig.normalize(url).also {
             if (ServerConfig.isDirect(it)) com.ferrex.connectivity.connectionProfile(it)
         } } catch (_: Exception) { return ConnectResult.Error("Enter a valid Ferrex connection link.") }

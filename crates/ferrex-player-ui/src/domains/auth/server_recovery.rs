@@ -19,6 +19,7 @@ pub struct Draft {
     pub value: String,
     pub visit: Uuid,
     pub submitted: bool,
+    pub lookup: Option<Uuid>,
     epoch: u64,
 }
 impl std::fmt::Debug for Draft {
@@ -133,6 +134,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     value: state.selected_endpoint.clone(),
                     visit: Uuid::new_v4(),
                     submitted: false,
+                    lookup: None,
                     epoch,
                 });
             }
@@ -145,6 +147,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             let draft = state.domains.auth.server_editor.as_mut().unwrap();
             draft.value = value;
             draft.submitted = false;
+            draft.lookup = None;
             Task::none()
         }
         Message::Cancel { visit }
@@ -157,6 +160,24 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             if current(state).is_some_and(|draft| draft.visit == visit) =>
         {
             let value = current(state).unwrap().value.clone();
+            if current(state).unwrap().lookup.is_some() { return DomainUpdateResult::task(Task::none()); }
+            if let Err(error) = ferrex_connect::discovery::validate_chooser_input(&value) {
+                state.domains.auth.server_editor.as_mut().unwrap().submitted = true;
+                state.endpoint.error = Some(error.to_string());
+                return DomainUpdateResult::task(Task::none());
+            }
+            if ferrex_connect::discovery::is_directory_connection_link(&value) {
+                let Some(picker) = state.connection.picker_token() else { return DomainUpdateResult::task(Task::none()); };
+                let request = Uuid::new_v4();
+                let draft = state.domains.auth.server_editor.as_mut().unwrap();
+                draft.lookup = Some(request); draft.submitted = true;
+                state.endpoint.error = None;
+                let task = Task::perform(async move {
+                    ferrex_connect::NativeConnection::resolve_link(value).await.and_then(|descriptor| descriptor.to_link())
+                        .map_err(|_| "Could not look up that connection. Check the code link or ask the owner for a new one.".to_owned())
+                }, move |result| self::message(Message::Resolved { visit, request, picker, result }));
+                return DomainUpdateResult::task(crate::endpoint::fence(task, state.connection.epoch()));
+            }
             let same_address = ApiClient::normalize_profile(&value)
                 .ok()
                 .zip(ApiClient::normalize_profile(&state.selected_endpoint).ok())
@@ -176,6 +197,14 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 ))
             }
         }
+        Message::Resolved { visit, request, picker: owner, result }
+            if current(state).is_some_and(|draft| draft.visit == visit && draft.lookup == Some(request))
+                && state.connection.picker_token() == Some(owner) => {
+            match result {
+                Ok(destination) => Task::done(DomainMessage::Endpoint(crate::endpoint::Message::SelectForPicker { destination, picker: owner, request })),
+                Err(error) => { state.domains.auth.server_editor.as_mut().unwrap().lookup = None; state.endpoint.error = Some(error); Task::none() },
+            }
+        }
         // A stale visit or an unoffered action is refused with no work.
         _ => return DomainUpdateResult::task(Task::none()),
     };
@@ -183,4 +212,58 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         Task::batch([task, picker.task]),
         picker.events,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn edited_or_cancelled_lookup_cannot_choose_a_server() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        crate::connection::testing::signed_out(&mut state);
+        let epoch = state.connection.epoch();
+        drop(update(&mut state, Message::Open { epoch }));
+        let visit = current(&state).unwrap().visit;
+        drop(update(
+            &mut state,
+            Message::Edit {
+                visit,
+                value:
+                    "https://directory.invalid/ferrex-connect/join/0123456789"
+                        .into(),
+            },
+        ));
+        drop(update(&mut state, Message::Connect { visit }));
+        let request = current(&state).unwrap().lookup.unwrap();
+        let picker = state.connection.picker_token().unwrap();
+        let late = Message::Resolved {
+            visit,
+            request,
+            picker,
+            result: Ok("http://different.invalid".into()),
+        };
+        drop(update(
+            &mut state,
+            Message::Edit {
+                visit,
+                value: "new draft".into(),
+            },
+        ));
+        assert!(
+            iced_runtime::task::into_stream(
+                update(&mut state, late.clone()).task
+            )
+            .is_none()
+        );
+        assert_eq!(current(&state).unwrap().value, "new draft");
+        drop(update(&mut state, Message::Cancel { visit }));
+        drop(update(&mut state, Message::Open { epoch }));
+        assert_ne!(current(&state).unwrap().visit, visit);
+        assert!(
+            iced_runtime::task::into_stream(update(&mut state, late).task)
+                .is_none()
+        );
+        assert_eq!(state.selected_endpoint, "http://127.0.0.1:9");
+    }
 }

@@ -169,6 +169,23 @@ enum Command {
 enum DirectCommand {
     /// Print a connection link using the configured public addresses and persisted key
     Descriptor,
+    /// Export public discovery information; viewers still need their Ferrex account
+    Share {
+        #[arg(long, value_enum, default_value = "link")]
+        format: DirectShareFormat,
+    },
+    /// Show configured access and the last private runtime report (no network probe)
+    Status,
+    /// Verify the pinned direct handshake from THIS machine, without signing in
+    Probe { connection: String },
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum DirectShareFormat {
+    Link,
+    Code,
+    Qr,
+    Svg,
 }
 
 #[derive(Debug, Subcommand)]
@@ -191,8 +208,8 @@ async fn async_main() -> anyhow::Result<()> {
 
     if let Some(command) = cli.command {
         match command {
-            Command::Direct(DirectCommand::Descriptor) => {
-                export_direct_descriptor().await?;
+            Command::Direct(command) => {
+                run_direct_command(command).await?;
                 return Ok(());
             }
             Command::Db(DbCommand::Preflight) => {
@@ -951,7 +968,11 @@ async fn build_server_setup(
     Ok(ServerSetup { router, mode })
 }
 
-async fn export_direct_descriptor() -> anyhow::Result<()> {
+async fn direct_identity() -> anyhow::Result<(
+    ferrexctl::models::direct::DirectConfig,
+    uuid::Uuid,
+    ferrex_connect::SecretKey,
+)> {
     // Export is a machine-readable command. Do not initialize server logging or
     // providers: stdout contains only the credential-free connection link.
     let loaded = ConfigLoader::new().load()?.config;
@@ -970,14 +991,132 @@ async fn export_direct_descriptor() -> anyhow::Result<()> {
         .as_ref()
         .context("FERREX_DIRECT_KEY_FILE is not configured")?;
     let key = ferrex_server::infra::direct_identity::load(path, server_id)?;
-    let descriptor =
-        ferrex_server::infra::direct_connect::configured_descriptor(
-            config,
-            server_id,
-            key.public().to_string(),
-        )?;
-    println!("{}", descriptor.to_link()?);
     pool.close().await;
+    Ok((config.clone(), server_id, key))
+}
+
+async fn run_direct_command(command: DirectCommand) -> anyhow::Result<()> {
+    use ferrex_connect::discovery::{
+        DirectoryClient, directory_base, unix_now,
+    };
+    use ferrex_server::infra::{
+        direct_connect, direct_publication, direct_status,
+    };
+    if let DirectCommand::Probe { connection } = command {
+        let descriptor =
+            ferrex_connect::discovery::resolve_connection_link(&connection)
+                .await?;
+        let server_id = descriptor.server_id;
+        let bridge = ferrex_connect::Bridge::start(descriptor).await?;
+        let began = std::time::Instant::now();
+        let result = bridge.connect().await;
+        let status = bridge.status();
+        bridge.close().await;
+        println!(
+            "{}",
+            serde_json::json!({"server_id":server_id,"status":status,"elapsed_ms":began.elapsed().as_millis(),"observation":"from_this_machine","relay_enabled":false})
+        );
+        return result.context(
+            "The pinned server could not be reached from this machine",
+        );
+    }
+    if matches!(command, DirectCommand::Status) {
+        let config = ConfigLoader::new().load()?.config.direct;
+        let report = config
+            .key_file
+            .as_ref()
+            .map(|path| direct_status::read_report(path))
+            .transpose()?
+            .flatten();
+        let now = unix_now()?;
+        let recent = report.as_ref().is_some_and(|r| {
+            r.running
+                && r.bind == config.bind
+                && r.updated_at <= now.saturating_add(30)
+                && now.saturating_sub(r.updated_at) <= 90
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "configured_enabled":config.enabled,"configured_bind":config.bind,"mapping_requested":config.map_port,
+                "directory_url":config.directory_url,"publication_enabled":config.publish,"recent_listener_report":recent,
+                "last_report":report,"external_reachability":"unverified","next_step":"Run direct probe from the viewer's network to verify that path"
+            }))?
+        );
+        return Ok(());
+    }
+    let (config, server_id, key) =
+        tokio::time::timeout(Duration::from_secs(5), direct_identity())
+            .await
+            .context("Reading the server identity timed out")??;
+    let descriptor = direct_connect::configured_descriptor(
+        &config,
+        server_id,
+        key.public().to_string(),
+    )?;
+    let link = descriptor.to_link()?;
+    let format = match command {
+        DirectCommand::Share { format } => format,
+        _ => DirectShareFormat::Link,
+    };
+    match format {
+        DirectShareFormat::Link => println!("{link}"),
+        DirectShareFormat::Code => {
+            let directory = config.directory_url.as_deref().context("Configure and enable directory publication before sharing a code")?;
+            let path = direct_publication::state_path(
+                config
+                    .key_file
+                    .as_deref()
+                    .context("Missing identity path")?,
+            )
+            .join("published.json");
+            let published: direct_publication::PublishedConnection = ferrex_connect::persistence::read_json(&path, 16 * 1024)?.context("No published connection yet; share the full link or wait for publication")?;
+            anyhow::ensure!(
+                directory_base(&published.directory_url)?
+                    == directory_base(directory)?,
+                "Publication belongs to another directory"
+            );
+            let now = unix_now()?;
+            published.record.verify_for(&descriptor, None, now)?;
+            let join = published.receipt.join_link(directory, now)?;
+            let current = DirectoryClient::new(directory)?
+                .join(&published.receipt.code)
+                .await?;
+            anyhow::ensure!(
+                current.server_id == descriptor.server_id
+                    && current.endpoint_key == descriptor.endpoint_key,
+                "Connection code does not match this server; share a full link"
+            );
+            eprintln!(
+                "Paste this code link into Ferrex. Expires at Unix time {}. It grants no account access.",
+                published.receipt.expires_at
+            );
+            println!("{join}");
+        }
+        DirectShareFormat::Qr | DirectShareFormat::Svg => {
+            let code = qrcode::QrCode::new(link.as_bytes()).context("Connection link is too large for QR; share the text link instead")?;
+            if matches!(format, DirectShareFormat::Svg) {
+                println!(
+                    "{}",
+                    code.render::<qrcode::render::svg::Color>()
+                        .min_dimensions(640, 640)
+                        .build()
+                );
+            } else {
+                use qrcode::render::unicode::Dense1x2;
+                eprintln!(
+                    "Scan with the phone that has Ferrex installed. If the terminal wraps, export --format svg instead."
+                );
+                println!(
+                    "{}",
+                    code.render::<Dense1x2>()
+                        .dark_color(Dense1x2::Light)
+                        .light_color(Dense1x2::Dark)
+                        .build()
+                );
+            }
+        }
+    }
     Ok(())
 }
 

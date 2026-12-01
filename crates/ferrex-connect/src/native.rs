@@ -26,6 +26,17 @@ pub struct NativeConnection {
 }
 
 impl NativeConnection {
+    /// Foreign executors do not supply Tokio; discovery uses our owned runtime.
+    pub async fn resolve_link(
+        input: String,
+    ) -> anyhow::Result<ConnectionDescriptor> {
+        runtime()?
+            .spawn(async move {
+                crate::discovery::resolve_connection_link(&input).await
+            })
+            .await?
+    }
+
     /// Bind local sockets only. The first request dials asynchronously. A short
     /// constructor thread avoids nesting block_on inside a host Tokio runtime.
     pub fn start(descriptor: ConnectionDescriptor) -> anyhow::Result<Self> {

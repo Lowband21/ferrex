@@ -32,10 +32,25 @@ pub enum SetupField {
 /// Local desktop server form intents. Endpoint replacement stays in the app.
 #[derive(Clone)]
 pub enum ServerRecoveryMessage {
-    Open { epoch: u64 },
-    Edit { visit: Uuid, value: String },
-    Connect { visit: Uuid },
-    Cancel { visit: Uuid },
+    Open {
+        epoch: u64,
+    },
+    Edit {
+        visit: Uuid,
+        value: String,
+    },
+    Connect {
+        visit: Uuid,
+    },
+    Resolved {
+        visit: Uuid,
+        request: Uuid,
+        picker: u64,
+        result: Result<String, String>,
+    },
+    Cancel {
+        visit: Uuid,
+    },
 }
 
 #[derive(Clone)]

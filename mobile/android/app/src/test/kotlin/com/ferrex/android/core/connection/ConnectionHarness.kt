@@ -242,7 +242,8 @@ internal class SaveServer : CollectionTransport {
  * dispatcher whose virtual time is the host's clock (so the one timer is observable); requests run
  * on real IO threads.
  */
-internal class ConnectionTestHost(val fake: FakeServer, signedIn: Boolean, cacheRoot: File? = null) : AutoCloseable {
+internal class ConnectionTestHost(val fake: FakeServer, signedIn: Boolean, cacheRoot: File? = null,
+    resolveLink: suspend (String) -> String = { error("Unexpected connection code lookup") }) : AutoCloseable {
     private val scheduler = TestCoroutineScheduler()
     private val main = StandardTestDispatcher(scheduler)
     val scope = CoroutineScope(SupervisorJob() + main)
@@ -284,7 +285,7 @@ internal class ConnectionTestHost(val fake: FakeServer, signedIn: Boolean, cache
         // The virtual clock is the host's: its timer and the lifecycle's time agree. A sleep moves the
         // suspend-inclusive clock and nothing else.
         clock = { Now((1_000_000_000L + scheduler.currentTime * 1_000L + sleptUs).toULong(), start.toEpochMilli() + scheduler.currentTime + sleptUs / 1_000L) },
-        suspendedUs = { sleptUs }, seed = 7L).also { lifecycle = it }
+        suspendedUs = { sleptUs }, seed = 7L, resolveLink = resolveLink).also { lifecycle = it }
 
     init {
         fake.hostClock = { scheduler.currentTime }

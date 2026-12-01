@@ -98,6 +98,8 @@ internal fun FerrexNavGraph(
     val session by connection.session.collectAsState()
     val setup by connection.setup.collectAsState()
     val picking by connection.pickerOpen.collectAsState()
+    val offeredConnection by connection.offeredConnection.collectAsState()
+    val lookingUp by connection.lookingUp.collectAsState()
     val notice by connection.notice.collectAsState()
     // Kept across Activity recreation (theme, font, locale or display-size change, process restore).
     var diagnosticsOpen by rememberSaveable { mutableStateOf(false) }
@@ -151,6 +153,8 @@ internal fun FerrexNavGraph(
                 view = view,
                 currentServer = view?.state?.serverOrNull?.let(com.ferrex.android.core.api.ServerConfig::publicProfile),
                 onConnect = connection::chooseServer,
+                offered = offeredConnection,
+                lookingUp = lookingUp,
                 onAction = connection::activate,
                 onCancel = if (picking && view?.state !is ConnectionState.NoServer) connection::pickerCancelled else null,
             )
