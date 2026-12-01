@@ -17,6 +17,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use tracing::{error, warn};
 
+use super::identity_evidence::{IdentityEvidence, ProviderId};
 use super::tmdb_match::{
     rank_movie_candidates, rank_series_candidates, select_match,
 };
@@ -366,32 +367,125 @@ impl TmdbMetadataActor {
         Ok(variants)
     }
 
+    async fn resolve_explicit_ids(
+        &self,
+        evidence: &IdentityEvidence,
+        is_series: bool,
+    ) -> Result<Option<u64>> {
+        let mut resolved = None;
+        for id in &evidence.ids {
+            let found = match id {
+                ProviderId::Tmdb(id) => Some(*id),
+                ProviderId::Imdb(id) => {
+                    self.lookup_external_id(id, "imdb_id", is_series).await?
+                }
+                ProviderId::Tvdb(id) => {
+                    self.lookup_external_id(
+                        &id.to_string(),
+                        "tvdb_id",
+                        is_series,
+                    )
+                    .await?
+                }
+            }
+            .ok_or_else(|| {
+                MediaError::NotFound(
+                    "explicit provider ID has no matching TMDB item".into(),
+                )
+            })?;
+            if resolved.is_some_and(|existing| existing != found) {
+                return Err(MediaError::Conflict(
+                    "explicit provider IDs identify different items".into(),
+                ));
+            }
+            resolved = Some(found);
+        }
+        Ok(resolved)
+    }
+
+    async fn lookup_external_id(
+        &self,
+        id: &str,
+        source: &str,
+        is_series: bool,
+    ) -> Result<Option<u64>> {
+        match self.tmdb.find_external_id(id, source, is_series).await {
+            Ok(value) => Ok(value),
+            Err(ProviderError::NotFound) => Ok(None),
+            Err(ProviderError::ParseError(reason)) => {
+                Err(MediaError::Conflict(reason))
+            }
+            Err(error) => Err(MediaError::Internal(format!(
+                "TMDB external ID lookup failed: {error}"
+            ))),
+        }
+    }
+
     async fn resolve_series_from_hint(
         &self,
         library_id: LibraryId,
+        root: &SeriesRootPath,
         hint: &SeriesHint,
     ) -> Result<Series> {
+        let evidence =
+            IdentityEvidence::for_series(Path::new(root.as_str())).await?;
+        let title = evidence.title.as_deref().unwrap_or(&hint.title);
+        let year = evidence.year.or(hint.year);
+        let tmdb_id = if let Some(id) =
+            self.resolve_explicit_ids(&evidence, true).await?
+        {
+            id
+        } else {
+            if Self::is_invalid_series_title(title) {
+                return Err(MediaError::NotFound(
+                    "series title required without an explicit ID".into(),
+                ));
+            }
+            self.search_series_identity(title, year, hint.region.as_deref())
+                .await?
+        };
+        let mut series_ref =
+            self.build_series_reference(library_id, tmdb_id).await?;
+        self.media_refs.store_series_reference(&series_ref).await?;
+        self.image_service
+            .prewarm_card_backdrop(series_ref.details.primary_backdrop_iid);
+        if let Some(stored) = self
+            .media_refs
+            .get_series_by_tmdb_id(library_id, tmdb_id)
+            .await?
+        {
+            series_ref.id = stored.id;
+            series_ref.endpoint = stored.endpoint;
+            series_ref.created_at = stored.created_at;
+            if series_ref.theme_color.is_none() {
+                series_ref.theme_color = stored.theme_color;
+            }
+        }
+        Ok(series_ref)
+    }
+
+    async fn search_series_identity(
+        &self,
+        title: &str,
+        year: Option<u16>,
+        region: Option<&str>,
+    ) -> Result<u64> {
         let search_results = self
             .tmdb
             .search_series(
-                &hint.title,
-                hint.year,
-                None, // TODO: Pass through library language
-                hint.region.as_deref(),
+                title, year, None, // TODO: Pass through library language
+                region,
             )
             .await
             .map_err(|e| {
                 MediaError::Internal(format!("TMDB series search failed: {e}"))
             })?;
 
-        let ranked = rank_series_candidates(
-            &hint.title,
-            hint.year,
-            &search_results.results,
-        );
+        let ranked =
+            rank_series_candidates(title, year, &search_results.results);
         tracing::debug!(
-            query_title = %hint.title,
-            query_year = ?hint.year,
+            query_title = %title,
+            query_year = ?year,
             candidates = ranked.len(),
             "TMDB series candidates ranked"
         );
@@ -411,34 +505,13 @@ impl TmdbMetadataActor {
             );
         }
 
-        if let Some(primary) = select_match(&ranked) {
-            let tmdb_id = primary.inner.id;
-            let mut series_ref =
-                self.build_series_reference(library_id, tmdb_id).await?;
-            self.media_refs.store_series_reference(&series_ref).await?;
-            self.image_service
-                .prewarm_card_backdrop(series_ref.details.primary_backdrop_iid);
-            if let Some(stored) = self
-                .media_refs
-                .get_series_by_tmdb_id(library_id, tmdb_id)
-                .await?
-            {
-                if stored.id != series_ref.id {
-                    series_ref.id = stored.id;
-                }
-                series_ref.endpoint = stored.endpoint;
-                series_ref.created_at = stored.created_at;
-                if series_ref.theme_color.is_none() {
-                    series_ref.theme_color = stored.theme_color;
-                }
-            }
-            return Ok(series_ref);
-        }
-
-        Err(MediaError::InvalidMedia(format!(
-            "series_not_found: {}",
-            hint.title
-        )))
+        select_match(&ranked)
+            .map(|candidate| candidate.inner.id)
+            .ok_or_else(|| {
+                MediaError::NotFound(format!(
+                    "no unambiguous series match for {title}"
+                ))
+            })
     }
 
     fn extract_technical_metadata(
@@ -1828,10 +1901,97 @@ impl TmdbMetadataActor {
         let metadata =
             Self::extract_technical_metadata(&command.analyzed.analysis);
         let path = PathBuf::from(&command.analyzed.path_norm);
-        let (title_hint, year_hint) =
-            Self::derive_movie_info(metadata.as_ref(), &path);
-        let clean_title = clean_series_title(&title_hint);
+        let mut evidence = IdentityEvidence::default();
+        for name in [path.file_stem(), path.parent().and_then(Path::file_name)]
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.to_str())
+        {
+            evidence.add_path_name(name)?;
+        }
+        let tmdb_id = match self.resolve_explicit_ids(&evidence, false).await? {
+            Some(id) => id,
+            None => {
+                let (title, year) =
+                    Self::derive_movie_info(metadata.as_ref(), &path);
+                self.search_movie_identity(&clean_series_title(&title), year)
+                    .await?
+            }
+        };
+        let movie_ref = self
+            .build_movie_reference(
+                command.analyzed.library_id,
+                &command.analyzed.path_norm,
+                metadata.as_ref(),
+                tmdb_id,
+            )
+            .await?;
+        let media_id =
+            self.media_refs.store_movie_reference(&movie_ref).await?;
+        let movie_id = match media_id {
+            MediaID::Movie(id) => id,
+            other => {
+                return Err(MediaError::Internal(format!(
+                    "Expected movie id after movie store, got {:?}",
+                    other
+                )));
+            }
+        };
+        let stored_movie =
+            self.media_refs.get_movie_reference(&movie_id).await?;
 
+        let library_id = command.job.library_id;
+
+        let mut image_jobs = Self::movie_primary_image_jobs(
+            library_id,
+            movie_ref.details.primary_poster_iid,
+        );
+
+        self.image_service
+            .prewarm_card_backdrop(stored_movie.details.primary_backdrop_iid);
+
+        self.queue_person_profile_jobs(
+            library_id,
+            &stored_movie.details.cast,
+            &mut image_jobs,
+        )
+        .await?;
+
+        self.media_files_write
+            .mark_available_with_fingerprint(
+                library_id,
+                &command.analyzed.path_norm,
+                &command.analyzed.fingerprint,
+            )
+            .await?;
+        command.analyzed.analysis.tmdb_id_hint = Some(tmdb_id);
+        let AnalyzeScanHierarchy::Movie(ref mut hierarchy) =
+            command.analyzed.hierarchy
+        else {
+            return Err(MediaError::Internal(
+                "tmdb movie enrich requires movie hierarchy".into(),
+            ));
+        };
+        hierarchy.movie_id = Some(movie_id);
+
+        return Ok(MediaReadyForIndex {
+            library_id: command.job.library_id,
+            media_id,
+            variant: command.analyzed.variant,
+            hierarchy: command.analyzed.hierarchy.clone(),
+            node: command.analyzed.node.clone(),
+            normalized_title: Some(movie_ref.title.to_string()),
+            analyzed: command.analyzed,
+            prepared_at: Utc::now(),
+            image_jobs,
+        });
+    }
+
+    async fn search_movie_identity(
+        &self,
+        clean_title: &str,
+        year_hint: Option<u16>,
+    ) -> Result<u64> {
         // Search strategy:
         // - Prefer passing year_hint through to TMDB (reduces noise for common titles)
         // - If no acceptable candidates found and we *did* pass a year, retry without year
@@ -1865,14 +2025,14 @@ impl TmdbMetadataActor {
             // TODO: Thread language and region through
             let search_results = self
                 .tmdb
-                .search_movies(&clean_title, search_year, None, None)
+                .search_movies(clean_title, search_year, None, None)
                 .await
                 .map_err(|e| {
                     MediaError::Internal(format!("TMDB search failed: {e}"))
                 })?;
 
             let ranked = rank_movie_candidates(
-                &clean_title,
+                clean_title,
                 year_hint,
                 &search_results.results,
             );
@@ -1904,74 +2064,7 @@ impl TmdbMetadataActor {
 
             if let Some(candidate) = select_match(&ranked) {
                 let tmdb_id = candidate.inner.id;
-                let movie_ref = self
-                    .build_movie_reference(
-                        command.analyzed.library_id,
-                        &command.analyzed.path_norm,
-                        metadata.as_ref(),
-                        tmdb_id,
-                    )
-                    .await?;
-                let media_id =
-                    self.media_refs.store_movie_reference(&movie_ref).await?;
-                let movie_id = match media_id {
-                    MediaID::Movie(id) => id,
-                    other => {
-                        return Err(MediaError::Internal(format!(
-                            "Expected movie id after movie store, got {:?}",
-                            other
-                        )));
-                    }
-                };
-                let stored_movie =
-                    self.media_refs.get_movie_reference(&movie_id).await?;
-
-                let library_id = command.job.library_id;
-
-                let mut image_jobs = Self::movie_primary_image_jobs(
-                    library_id,
-                    movie_ref.details.primary_poster_iid,
-                );
-
-                self.image_service.prewarm_card_backdrop(
-                    stored_movie.details.primary_backdrop_iid,
-                );
-
-                self.queue_person_profile_jobs(
-                    library_id,
-                    &stored_movie.details.cast,
-                    &mut image_jobs,
-                )
-                .await?;
-
-                self.media_files_write
-                    .mark_available_with_fingerprint(
-                        library_id,
-                        &command.analyzed.path_norm,
-                        &command.analyzed.fingerprint,
-                    )
-                    .await?;
-                command.analyzed.analysis.tmdb_id_hint = Some(tmdb_id);
-                let AnalyzeScanHierarchy::Movie(ref mut hierarchy) =
-                    command.analyzed.hierarchy
-                else {
-                    return Err(MediaError::Internal(
-                        "tmdb movie enrich requires movie hierarchy".into(),
-                    ));
-                };
-                hierarchy.movie_id = Some(movie_id);
-
-                return Ok(MediaReadyForIndex {
-                    library_id: command.job.library_id,
-                    media_id,
-                    variant: command.analyzed.variant,
-                    hierarchy: command.analyzed.hierarchy.clone(),
-                    node: command.analyzed.node.clone(),
-                    normalized_title: Some(movie_ref.title.to_string()),
-                    analyzed: command.analyzed,
-                    prepared_at: Utc::now(),
-                    image_jobs,
-                });
+                return Ok(tmdb_id);
             }
         }
 
@@ -2669,13 +2762,12 @@ impl TmdbMetadataActor {
                     region: info.series.region.clone(),
                     slug: None,
                 });
-        if Self::is_invalid_series_title(&hint.title) {
-            return Err(MediaError::InvalidMedia(format!(
-                "series_not_found: {}",
-                hint.title
-            )));
-        }
-        self.resolve_series_from_hint(library_id, &hint).await
+        self.resolve_series_from_hint(
+            library_id,
+            hierarchy.series_root(),
+            &hint,
+        )
+        .await
     }
 
     async fn build_series_reference(
@@ -3548,8 +3640,9 @@ impl SeriesMetadataProvider for TmdbMetadataActor {
         hint: &SeriesHint,
         _folder_name: &str,
     ) -> Result<SeriesResolution> {
-        let series_ref =
-            self.resolve_series_from_hint(library_id, hint).await?;
+        let series_ref = self
+            .resolve_series_from_hint(library_id, series_root_path, hint)
+            .await?;
         let hierarchy = SeriesScanHierarchy::new(
             SeriesLink::Resolved(SeriesRef {
                 id: series_ref.id,

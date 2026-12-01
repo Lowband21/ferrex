@@ -10,7 +10,7 @@ use crate::{
             series_state::{SeriesScanState, SeriesScanStateRepository},
         },
     },
-    error::{MediaError, Result},
+    error::Result,
     types::ids::LibraryId,
 };
 
@@ -75,20 +75,16 @@ impl DefaultSeriesResolver {
         Self { provider, states }
     }
 
-    fn derive_hint_from_folder(folder_name: &str) -> Option<SeriesHint> {
+    fn derive_hint_from_folder(folder_name: &str) -> SeriesHint {
         let clues = SeriesFolderClues::from_folder_name(folder_name);
-        if clues.raw_title == "Unknown Series" {
-            return None;
-        }
-
         let normalized_title = clues.normalized_title;
         let slug = slugify_series_title(&normalized_title);
-        Some(SeriesHint {
+        SeriesHint {
             title: normalized_title,
             slug,
             year: clues.year,
             region: clues.region,
-        })
+        }
     }
 }
 
@@ -101,12 +97,7 @@ impl SeriesResolverPort for DefaultSeriesResolver {
         let hint = job
             .hint
             .clone()
-            .or_else(|| Self::derive_hint_from_folder(&job.folder_name))
-            .ok_or_else(|| {
-                MediaError::InvalidMedia(
-                    "series resolve requires title hint".into(),
-                )
-            })?;
+            .unwrap_or_else(|| Self::derive_hint_from_folder(&job.folder_name));
 
         self.states
             .mark_seeded(

@@ -448,6 +448,47 @@ impl TmdbApiProvider {
         popular_tvshows_cmd.map_err(client_error)
     }
 
+    /// Map a known cross-provider ID to the requested TMDB media type.
+    pub(crate) async fn find_external_id(
+        &self,
+        external_id: &str,
+        external_source: &str,
+        is_series: bool,
+    ) -> Result<Option<u64>, ProviderError> {
+        #[derive(Deserialize)]
+        struct Item {
+            id: u64,
+        }
+        #[derive(Deserialize)]
+        struct Results {
+            movie_results: Vec<Item>,
+            tv_results: Vec<Item>,
+        }
+        let results: Results = self
+            .get_tmdb_json(
+                &format!("{TMDB_V3_BASE}/find/{external_id}"),
+                &[
+                    ("api_key", self.api_key.as_str()),
+                    ("external_source", external_source),
+                ],
+            )
+            .await?;
+        let mut ids = if is_series {
+            results.tv_results
+        } else {
+            results.movie_results
+        };
+        ids.sort_unstable_by_key(|item| item.id);
+        ids.dedup_by_key(|item| item.id);
+        match ids.as_slice() {
+            [] => Ok(None),
+            [item] if item.id > 0 => Ok(Some(item.id)),
+            _ => Err(ProviderError::ParseError(
+                "ambiguous TMDB cross-reference".into(),
+            )),
+        }
+    }
+
     /// Search for movies and return lightweight references
     pub async fn search_movies(
         &self,
