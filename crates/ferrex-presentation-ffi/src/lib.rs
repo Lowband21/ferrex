@@ -46,6 +46,18 @@ pub fn select_playback_tracks(
     ferrex_presentation::track_selection::select_tracks(input)
 }
 
+/// Resolve native audio dispositions and an explicit track label with the shared policy.
+#[uniffi::export]
+pub fn resolve_playback_audio_role(
+    reported: ferrex_presentation::track_selection::AudioTrackRole,
+    title: Option<String>,
+) -> ferrex_presentation::track_selection::AudioTrackRole {
+    ferrex_presentation::track_selection::resolve_audio_track_role(
+        reported,
+        title.as_deref(),
+    )
+}
+
 /// A bounded, occurrence-keyed queue window for all native player surfaces.
 #[uniffi::export]
 pub fn queue_window(

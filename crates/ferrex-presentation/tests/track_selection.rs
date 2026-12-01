@@ -197,6 +197,126 @@ fn commentary_does_not_masquerade_as_translated_dialogue() {
 }
 
 #[test]
+fn commentary_cannot_win_language_hardware_or_defaults_over_other_audio() {
+    for role in [
+        AudioTrackRole::Main,
+        AudioTrackRole::Unknown,
+        AudioTrackRole::Description,
+    ] {
+        let mut input = facts();
+        let commentary = &mut input.audio[0];
+        commentary.role = AudioTrackRole::Commentary;
+        commentary.language = Some("en-US".into());
+        commentary.channels = Some(8);
+        commentary.output_fit = AudioOutputFit::Passthrough;
+        commentary.is_default = true;
+        input.current_audio_id = Some(commentary.id.clone());
+        let mut program =
+            audio("program", Some("ja"), 6, AudioOutputFit::Downmix);
+        program.role = role;
+        input.audio.push(program);
+        // A portable language preference is not an explicit commentary choice.
+        input.manual_audio_language = Some("en-US".into());
+        let selected = select_tracks(input.clone());
+        assert_eq!(selected.audio_id.as_deref(), Some("program"), "{role:?}");
+        assert_eq!(selected.subtitle_id.as_deref(), Some("english-sub"));
+        assert_eq!(
+            selected.subtitle_reason,
+            TrackSelectionReason::ForeignAudio
+        );
+        input.audio.reverse();
+        assert_eq!(select_tracks(input.clone()), selected);
+        input.manual_audio_id = Some("english".into());
+        let manual = select_tracks(input);
+        assert_eq!(manual.audio_id.as_deref(), Some("english"));
+        assert_eq!(manual.audio_reason, TrackSelectionReason::Manual);
+    }
+}
+
+#[test]
+fn unavailable_alternatives_do_not_disable_the_only_playable_audio() {
+    let mut input = facts();
+    input.audio[0].role = AudioTrackRole::Commentary;
+    let mut unsupported =
+        audio("unsupported", Some("en"), 2, AudioOutputFit::Native);
+    unsupported.playable = false;
+    input.audio.push(unsupported);
+    input
+        .audio
+        .push(audio("", Some("en"), 2, AudioOutputFit::Native));
+    assert_eq!(
+        select_tracks(input.clone()).audio_id.as_deref(),
+        Some("english")
+    );
+    input.audio[1].playable = true;
+    assert_eq!(
+        select_tracks(input).audio_id.as_deref(),
+        Some("unsupported")
+    );
+}
+
+#[test]
+fn explicit_track_labels_refine_generic_roles_without_guessing() {
+    for title in [
+        "Commentary",
+        "Director’s COMMENTARY",
+        "English (audio commentary)",
+        "Cast commentaries",
+        "Commentary: No Country for Old Men",
+    ] {
+        for reported in [AudioTrackRole::Unknown, AudioTrackRole::Main] {
+            assert_eq!(
+                resolve_audio_track_role(reported, Some(title)),
+                AudioTrackRole::Commentary,
+                "{title}"
+            );
+        }
+    }
+    for title in [
+        "English 2.0",
+        "Director's cut",
+        "Comments",
+        "Uncommentary",
+        "No commentary",
+        "Without audio commentary",
+        "Non-commentary mix",
+        "Not a commentary",
+        "Commentary-free",
+    ] {
+        assert_eq!(
+            resolve_audio_track_role(AudioTrackRole::Main, Some(title)),
+            AudioTrackRole::Main,
+            "{title}"
+        );
+    }
+    assert_eq!(
+        resolve_audio_track_role(
+            AudioTrackRole::Commentary,
+            Some("No commentary")
+        ),
+        AudioTrackRole::Commentary
+    );
+    assert_eq!(
+        resolve_audio_track_role(
+            AudioTrackRole::Description,
+            Some("Descriptive commentary")
+        ),
+        AudioTrackRole::Description
+    );
+    assert_eq!(
+        resolve_audio_track_role(AudioTrackRole::Unknown, None),
+        AudioTrackRole::Unknown
+    );
+    assert_eq!(
+        resolve_audio_track_role(
+            AudioTrackRole::Unknown,
+            Some(&format!("{} commentary", "x".repeat(4096)))
+        ),
+        AudioTrackRole::Unknown
+    );
+}
+
+#[test]
 fn stale_explicit_ids_cannot_be_returned_after_media_replacement() {
     let mut input = facts();
     input.manual_audio_id = Some("previous-file-audio".into());

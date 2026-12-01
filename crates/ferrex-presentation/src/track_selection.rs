@@ -27,7 +27,7 @@ pub enum SubtitleMode {
     Off,
 }
 
-/// Content role reported by the container or engine; never inferred from a title.
+/// Content role from container flags or an explicit audio-track label.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
@@ -43,6 +43,48 @@ pub enum AudioTrackRole {
     /// Missing role metadata remains eligible as ordinary audio.
     #[default]
     Unknown,
+}
+
+/// Resolve a host's native disposition and audio-track title consistently.
+///
+/// Specific commentary/accessibility flags remain authoritative. A bounded,
+/// standalone English commentary label can refine absent or generic Main flags.
+/// Hosts must supply the track label, never the media title or filename. No role
+/// is inferred from codec, channel count, language, or a person's name.
+pub fn resolve_audio_track_role(
+    reported: AudioTrackRole,
+    title: Option<&str>,
+) -> AudioTrackRole {
+    if matches!(
+        reported,
+        AudioTrackRole::Commentary | AudioTrackRole::Description
+    ) {
+        return reported;
+    }
+    let Some(title) = title.filter(|title| title.len() <= 4096) else {
+        return reported;
+    };
+    let lower = title.to_ascii_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let negative =
+        |word: &str| matches!(word, "no" | "non" | "not" | "without");
+    for (index, word) in words.iter().enumerate() {
+        if !matches!(*word, "commentary" | "commentaries") {
+            continue;
+        }
+        let negated = words[..index].last().is_some_and(|word| negative(word))
+            || (index >= 2
+                && matches!(words[index - 1], "a" | "an" | "any" | "audio")
+                && negative(words[index - 2]))
+            || words.get(index + 1).is_some_and(|word| *word == "free");
+        if !negated {
+            return AudioTrackRole::Commentary;
+        }
+    }
+    reported
 }
 
 /// Evidence for this track on the active output route, not device potential.
@@ -194,9 +236,15 @@ pub fn select_tracks(input: TrackSelectionInput) -> TrackSelectionDecision {
         .filter(|t| t.playable && valid_id(&t.id))
         .collect();
     let has_main = playable.iter().any(|t| ordinary(t.role));
+    let has_non_commentary = playable
+        .iter()
+        .any(|t| t.role != AudioTrackRole::Commentary);
     let candidates: Vec<_> = playable
         .iter()
         .copied()
+        // Commentary is a last resort even when the alternative is description
+        // audio, another language, or requires downmixing on this output.
+        .filter(|t| !has_non_commentary || t.role != AudioTrackRole::Commentary)
         .filter(|t| !has_main || ordinary(t.role))
         .collect();
     let manual_language = input
