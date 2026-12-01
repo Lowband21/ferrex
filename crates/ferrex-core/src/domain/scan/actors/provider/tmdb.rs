@@ -27,7 +27,7 @@ use crate::{
         images::VarInput, media_files::MediaFilesWritePort,
         media_references::MediaReferencesRepository,
     },
-    domain::media::tv_parser::TvParser,
+    domain::media::tv_parser::{EpisodeAddress, TvParser},
     error::{MediaError, Result},
     infra::media::{
         image_service::ImageService,
@@ -122,6 +122,24 @@ struct EpisodeContextInfo {
     season_number: u16,
     episode_number: u16,
     episode_title: Option<String>,
+    address: EpisodeAddress,
+}
+
+fn episode_catalog_error(error: ProviderError) -> MediaError {
+    match error {
+        ProviderError::InvalidApiKey => {
+            MediaError::InvalidMedia("episode_order_not_configured".into())
+        }
+        ProviderError::NotFound => {
+            MediaError::NotFound("episode_address_not_found".into())
+        }
+        ProviderError::ParseError(_) => {
+            MediaError::Conflict("episode_identity_conflict".into())
+        }
+        error => MediaError::Internal(format!(
+            "episode catalog lookup failed: {error}"
+        )),
+    }
 }
 
 impl TmdbMetadataActor {
@@ -651,34 +669,338 @@ impl TmdbMetadataActor {
     fn derive_episode_info(
         metadata: Option<&MediaFileMetadata>,
         path: &Path,
+        hierarchy: &crate::domain::scan::orchestration::context::EpisodeScanHierarchy,
     ) -> Option<EpisodeContextInfo> {
-        let folder_clues = SeriesFolderClues::from_path(path);
-
-        if let Some(meta) = metadata
-            && let Some(ParsedMediaInfo::Episode(info)) = &meta.parsed_info
-        {
-            let clues = folder_clues
-                .clone()
-                .merge_metadata(Some(info.show_name.as_str()), info.year);
-
-            return Some(EpisodeContextInfo {
-                series: clues,
-                season_number: info.season,
-                episode_number: info.episode,
-                episode_title: info.episode_title.clone(),
-            });
-        }
-
-        TvParser::parse_episode_info(path).map(|info| {
-            let clues = folder_clues;
-            let episode_title = TvParser::extract_episode_title(path);
-            EpisodeContextInfo {
-                series: clues,
-                season_number: info.season,
-                episode_number: info.episode,
-                episode_title,
-            }
+        let hint = match &hierarchy.episode {
+            EpisodeLink::Hint(hint) => Some(hint),
+            EpisodeLink::Resolved(_) => None,
+        };
+        let address = hint
+            .and_then(|hint| hint.address)
+            .or_else(|| EpisodeAddress::from_path(path))?;
+        let parsed = match metadata.and_then(|meta| meta.parsed_info.as_ref()) {
+            Some(ParsedMediaInfo::Episode(info)) => Some(info),
+            _ => None,
+        };
+        Some(EpisodeContextInfo {
+            series: SeriesFolderClues::from_path(path).merge_metadata(
+                parsed.map(|info| info.show_name.as_str()),
+                None,
+            ),
+            season_number: 0,
+            episode_number: 0,
+            episode_title: hint
+                .and_then(|hint| hint.title.clone())
+                .or_else(|| parsed.and_then(|info| info.episode_title.clone()))
+                .or_else(|| TvParser::extract_episode_title(path)),
+            address,
         })
+    }
+
+    async fn explicit_episode_coordinate(
+        &self,
+        series_id: u64,
+        sidecar: &super::episode_evidence::EpisodeSidecar,
+    ) -> Result<super::episode_catalog::EpisodeCoordinate> {
+        use super::episode_catalog::EpisodeCoordinate;
+        let mut matches = Vec::new();
+        if let Some(id) = sidecar.tmdb_id {
+            let index = self
+                .tmdb
+                .get_episode_index(series_id)
+                .await
+                .map_err(episode_catalog_error)?;
+            let mut entries = index.iter().filter(|entry| entry.id == id);
+            let entry = entries.next().ok_or_else(|| {
+                MediaError::Conflict("episode_identity_conflict".into())
+            })?;
+            if entries.next().is_some() {
+                return Err(MediaError::Conflict(
+                    "episode_identity_conflict".into(),
+                ));
+            }
+            matches.push(EpisodeCoordinate::from_entry(entry));
+        }
+        for (id, source) in [
+            (sidecar.imdb_id.clone(), "imdb_id"),
+            (sidecar.tvdb_id.map(|id| id.to_string()), "tvdb_id"),
+        ] {
+            if let Some(id) = id {
+                let entry = self
+                    .tmdb
+                    .find_episode_external_id(series_id, &id, source)
+                    .await
+                    .map_err(episode_catalog_error)?;
+                matches.push(EpisodeCoordinate::from_entry(&entry));
+            }
+        }
+        let first = matches.first().copied().ok_or_else(|| {
+            MediaError::NotFound("episode_address_not_found".into())
+        })?;
+        if matches.iter().any(|item| *item != first) {
+            return Err(MediaError::Conflict(
+                "episode_identity_conflict".into(),
+            ));
+        }
+        Ok(first)
+    }
+
+    async fn tvdb_episode_coordinates(
+        &self,
+        series: &Series,
+        order: &str,
+        info: &EpisodeContextInfo,
+    ) -> Result<Vec<super::episode_catalog::EpisodeCoordinate>> {
+        use super::episode_catalog::{EpisodeCoordinate, date_match};
+        let id = series.details.external_ids.tvdb_id.ok_or_else(|| {
+            MediaError::NotFound("episode_address_not_found".into())
+        })?;
+        let season = match info.address {
+            EpisodeAddress::Numbered { season, .. } => Some(season),
+            _ => None,
+        };
+        let filters = match info.address {
+            EpisodeAddress::Numbered { season, .. } if order != "absolute" => {
+                vec![("season", season.to_string())]
+            }
+            EpisodeAddress::Absolute { number } if order == "absolute" => {
+                vec![("episodeNumber", number.to_string())]
+            }
+            EpisodeAddress::AirDate { date } => {
+                vec![("airDate", date.to_string())]
+            }
+            _ => Vec::new(),
+        };
+        let entries = self
+            .tmdb
+            .get_tvdb_episodes(id, order, &filters)
+            .await
+            .map_err(episode_catalog_error)?;
+        let numbers = match info.address {
+            EpisodeAddress::Numbered { first, last, .. } => Some((first, last)),
+            EpisodeAddress::Absolute { number } if order == "absolute" => {
+                Some((number, number))
+            }
+            EpisodeAddress::AirDate { .. } => None,
+            _ => {
+                return Err(MediaError::InvalidMedia(
+                    "episode_absolute_order_required".into(),
+                ));
+            }
+        };
+        let mut tvdb_ids = Vec::new();
+        if let Some((first, last)) = numbers {
+            let range =
+                EpisodeAddress::numbers(first, last).ok_or_else(|| {
+                    MediaError::InvalidMedia("invalid_episode_range".into())
+                })?;
+            for number in range {
+                let mut candidates = entries.iter().filter(|entry| {
+                    entry.episode_number == number
+                        && season.is_none_or(|season| {
+                            order == "absolute" || entry.season_number == season
+                        })
+                });
+                let first = candidates.next().ok_or_else(|| {
+                    MediaError::NotFound("episode_address_not_found".into())
+                })?;
+                if candidates.next().is_some() {
+                    return Err(MediaError::Conflict(
+                        "episode_address_ambiguous".into(),
+                    ));
+                }
+                tvdb_ids.push(first.id);
+            }
+        } else if let EpisodeAddress::AirDate { date } = info.address {
+            let selected = date_match(
+                &entries,
+                date,
+                info.episode_title.as_deref(),
+                None,
+            )?;
+            tvdb_ids.extend(selected.tmdb_id);
+        }
+        let mut results = Vec::new();
+        for tvdb_id in tvdb_ids {
+            let entry = self
+                .tmdb
+                .find_episode_external_id(
+                    series.tmdb_id,
+                    &tvdb_id.to_string(),
+                    "tvdb_id",
+                )
+                .await
+                .map_err(episode_catalog_error)?;
+            let candidate = EpisodeCoordinate::from_entry(&entry);
+            if results.contains(&candidate) {
+                return Err(MediaError::Conflict(
+                    "episode_address_ambiguous".into(),
+                ));
+            }
+            results.push(candidate);
+        }
+        Ok(results)
+    }
+
+    async fn episode_coordinates(
+        &self,
+        series: &Series,
+        info: &EpisodeContextInfo,
+        hierarchy: &crate::domain::scan::orchestration::context::EpisodeScanHierarchy,
+        path: &Path,
+        order: &super::episode_catalog::EpisodeOrder,
+    ) -> Result<Vec<super::episode_catalog::EpisodeCoordinate>> {
+        use super::episode_catalog::{
+            EpisodeOrder, date_match, numbered_range,
+        };
+        if let EpisodeLink::Hint(hint) = &hierarchy.episode
+            && let Some(sidecar) = &hint.sidecar
+            && let Some(id) = sidecar.season_tmdb_id
+        {
+            let show = self
+                .tmdb
+                .get_series(series.tmdb_id, None)
+                .await
+                .map_err(episode_catalog_error)?;
+            let valid = show.seasons.iter().any(|season| {
+                season.inner.id == id
+                    && (*order != EpisodeOrder::Aired
+                        || sidecar.directory_season.is_none_or(|number| {
+                            season.inner.season_number == u64::from(number)
+                        }))
+            });
+            if !valid {
+                return Err(MediaError::Conflict(
+                    "episode_identity_conflict".into(),
+                ));
+            }
+        }
+        if let EpisodeLink::Hint(hint) = &hierarchy.episode
+            && let Some(sidecar) = &hint.sidecar
+            && sidecar.local_key.is_some()
+        {
+            if let EpisodeAddress::Numbered {
+                season: 0,
+                first,
+                last,
+            } = info.address
+                && first == last
+                && (1000..=i16::MAX as u16).contains(&first)
+                && !sidecar.has_catalog_id()
+            {
+                return Ok(vec![super::episode_catalog::EpisodeCoordinate {
+                    season: 0,
+                    number: first,
+                    tmdb_id: Some(0),
+                }]);
+            }
+            return Err(MediaError::InvalidMedia(
+                "local_episode_requires_special_address".into(),
+            ));
+        }
+        let root = Path::new(hierarchy.series_root_path.as_str());
+        let group = if let EpisodeOrder::TmdbGroup(id) = order {
+            Some(
+                self.tmdb
+                    .get_alternate_episode_index(series.tmdb_id, id)
+                    .await
+                    .map_err(episode_catalog_error)?,
+            )
+        } else {
+            None
+        };
+        let sidecar = match &hierarchy.episode {
+            EpisodeLink::Hint(hint) => hint.sidecar.as_ref(),
+            EpisodeLink::Resolved(_) => None,
+        };
+        let explicit = if let Some(sidecar) =
+            sidecar.filter(|sidecar| sidecar.has_catalog_id())
+        {
+            Some(
+                self.explicit_episode_coordinate(series.tmdb_id, sidecar)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let mut coordinates = match (order, info.address) {
+            (_, EpisodeAddress::InvalidRange) => {
+                Err(MediaError::InvalidMedia("invalid_episode_range".into()))
+            }
+            (EpisodeOrder::Tvdb(order), address)
+                if !matches!(address, EpisodeAddress::ExplicitIdentity) =>
+            {
+                self.tvdb_episode_coordinates(series, order, info).await
+            }
+            (_, EpisodeAddress::ExplicitIdentity) => {
+                Ok(vec![explicit.ok_or_else(|| {
+                    MediaError::NotFound("episode_address_not_found".into())
+                })?])
+            }
+            (
+                _,
+                EpisodeAddress::Numbered {
+                    season: 0,
+                    first,
+                    last,
+                },
+            ) => numbered_range(0, first, last, None),
+            (
+                _,
+                EpisodeAddress::Numbered {
+                    season,
+                    first,
+                    last,
+                },
+            ) => numbered_range(season, first, last, group.as_deref()),
+            (_, EpisodeAddress::AirDate { date }) => {
+                let season = match &hierarchy.season {
+                    SeasonLink::Number(number)
+                        if path.parent() != Some(root)
+                            && *order == EpisodeOrder::Aired =>
+                    {
+                        Some(*number)
+                    }
+                    _ => None,
+                };
+                let index = self
+                    .tmdb
+                    .get_episode_index(series.tmdb_id)
+                    .await
+                    .map_err(episode_catalog_error)?;
+                Ok(vec![date_match(
+                    &index,
+                    date,
+                    info.episode_title.as_deref(),
+                    season,
+                )?])
+            }
+            (_, EpisodeAddress::Absolute { number }) => {
+                let index = group
+                    .as_deref()
+                    .filter(|index| index.keys().all(|(group, _)| *group == 1))
+                    .ok_or_else(|| {
+                        MediaError::InvalidMedia(
+                            "episode_absolute_order_required".into(),
+                        )
+                    })?;
+                numbered_range(1, number, number, Some(index))
+            }
+        }?;
+        if let (Some(explicit), Some(first)) =
+            (explicit, coordinates.first_mut())
+        {
+            if first.season != explicit.season
+                || first.number != explicit.number
+                || first.tmdb_id.is_some_and(|id| Some(id) != explicit.tmdb_id)
+            {
+                return Err(MediaError::Conflict(
+                    "episode_identity_conflict".into(),
+                ));
+            }
+            *first = explicit;
+        }
+        Ok(coordinates)
     }
 
     async fn queue_local_episode_thumbnail(
@@ -2618,133 +2940,143 @@ impl TmdbMetadataActor {
         let metadata =
             Self::extract_technical_metadata(&command.analyzed.analysis);
         let path = PathBuf::from(&command.analyzed.path_norm);
-
-        let Some(info) = Self::derive_episode_info(metadata.as_ref(), &path)
-        else {
-            return DefaultMetadataActor::new().enrich(command).await;
-        };
-
-        let mut image_jobs = Vec::new();
-
-        let AnalyzeScanHierarchy::Episode(episode_hierarchy) =
+        let AnalyzeScanHierarchy::Episode(mut hierarchy) =
             command.analyzed.hierarchy.clone()
         else {
             return Err(MediaError::Internal(
                 "episode enrich requires episode hierarchy".into(),
             ));
         };
-
-        // During initial bulk seed, do not create new series from episodes.
-        // If a matching series does not already exist with a real TMDB binding
-        // (tmdb_id > 0), defer with a transient error so retries can resolve
-        // after the series seed completes.
-        let bulk_seed = matches!(command.job.scan_reason, ScanReason::BulkSeed);
-        if bulk_seed {
-            let locator = SeriesLocator::new(self.media_refs.clone());
-            match locator.find_existing_series(&episode_hierarchy).await {
-                Some(existing) if existing.tmdb_id > 0 => {}
-                _ => {
-                    return Err(MediaError::Internal(
-                        "temporarily unavailable: series mapping not ready"
-                            .into(),
-                    ));
-                }
-            }
-        }
+        let info =
+            Self::derive_episode_info(metadata.as_ref(), &path, &hierarchy)
+                .ok_or_else(|| {
+                    MediaError::InvalidMedia("episode_address_not_found".into())
+                })?;
 
         let library_id = command.job.library_id;
-        let series_ref = self
-            .resolve_series(library_id, &info, &episode_hierarchy)
+        if matches!(command.job.scan_reason, ScanReason::BulkSeed)
+            && !SeriesLocator::new(self.media_refs.clone())
+                .find_existing_series(&hierarchy)
+                .await
+                .is_some_and(|series| series.tmdb_id > 0)
+        {
+            return Err(MediaError::Internal(
+                "temporarily unavailable: series mapping not ready".into(),
+            ));
+        }
+        let series = self.resolve_series(library_id, &info, &hierarchy).await?;
+        let order = super::episode_catalog::EpisodeOrder::read(Path::new(
+            hierarchy.series_root_path.as_str(),
+        ))
+        .await?;
+        let coordinates = self
+            .episode_coordinates(&series, &info, &hierarchy, &path, &order)
             .await?;
-        let season_ref = self
-            .resolve_season(library_id, &series_ref, info.season_number)
+        let mut episodes = Vec::with_capacity(coordinates.len());
+        let mut seasons = Vec::with_capacity(coordinates.len());
+        let mut member_infos = Vec::with_capacity(coordinates.len());
+        for (index, coordinate) in coordinates.into_iter().enumerate() {
+            let season = if coordinate.tmdb_id == Some(0) {
+                self.resolve_local_specials_season(&series).await?
+            } else {
+                self.resolve_season(library_id, &series, coordinate.season)
+                    .await?
+            };
+            let mut member_info = info.clone();
+            member_info.season_number = coordinate.season;
+            member_info.episode_number = coordinate.number;
+            if index > 0 {
+                member_info.episode_title = None;
+            }
+            let episode = self
+                .create_episode_reference(
+                    &command,
+                    &series,
+                    &season,
+                    metadata.clone(),
+                    &member_info,
+                    coordinate.tmdb_id,
+                )
+                .await?;
+            seasons.push(season);
+            episodes.push(episode);
+            member_infos.push(member_info);
+        }
+
+        let sidecar = match &hierarchy.episode {
+            EpisodeLink::Hint(hint) => hint.sidecar.as_ref(),
+            EpisodeLink::Resolved(_) => None,
+        };
+        let source = serde_json::json!({
+            "address": info.address,
+            "order": order.name(),
+            "sidecar": sidecar,
+        });
+        let local_key =
+            sidecar.and_then(|sidecar| sidecar.local_key.as_deref());
+        let ids = self
+            .media_refs
+            .store_episode_bundle(&episodes, Some(&source), local_key)
             .await?;
-
-        // self.queue_image_job(
-        //     command.job.library_id,
-        //     "series",
-        //     series_ref.id.0,
-        //     MediaImageKind::Poster,
-        //     0,
-        //     series_ref.details.poster_path.as_deref(),
-        //     true,
-        //     ImageFetchPriority::Poster,
-        //     &mut image_jobs,
-        // )
-        // .await?;
-        // self.queue_image_job(
-        //     command.job.library_id,
-        //     "series",
-        //     series_ref.id.0,
-        //     MediaImageKind::Backdrop,
-        //     0,
-        //     series_ref.details.backdrop_path.as_deref(),
-        //     true,
-        //     ImageFetchPriority::Backdrop,
-        //     &mut image_jobs,
-        // )
-        // .await?;
-
-        // self.queue_person_profile_jobs(
-        //     command.job.library_id,
-        //     &series_ref.details.cast,
-        //     &mut image_jobs,
-        // )
-        // .await?;
-
-        // self.queue_image_job(
-        //     command.job.library_id,
-        //     "season",
-        //     season_ref.id.0,
-        //     MediaImageKind::Poster,
-        //     0,
-        //     season_ref.details.poster_path.as_deref(),
-        //     true,
-        //     ImageFetchPriority::Poster,
-        //     &mut image_jobs,
-        // )
-        // .await?;
-
-        let (mut episode_ref, _tmdb_episode_id) = self
-            .create_episode_reference(
-                &command,
-                &series_ref,
-                &season_ref,
-                metadata.clone(),
-                &info,
+        if ids.len() != episodes.len() {
+            return Err(MediaError::Internal(
+                "episode bundle persistence returned incomplete membership"
+                    .into(),
+            ));
+        }
+        let mut image_jobs = Vec::new();
+        for (episode, id) in episodes.iter_mut().zip(ids) {
+            episode.id = id;
+            self.queue_local_episode_thumbnail(
+                library_id,
+                episode,
+                &mut image_jobs,
+            )
+            .await?;
+        }
+        self.media_files_write
+            .mark_available_with_fingerprint(
+                library_id,
+                &command.analyzed.path_norm,
+                &command.analyzed.fingerprint,
             )
             .await?;
 
-        // image_jobs.push(ImageFetchJob { library_id, iid: command.job., imz: (), priority_hint: () })
-
-        self.queue_local_episode_thumbnail(
-            library_id,
-            &mut episode_ref,
-            &mut image_jobs,
-        )
-        .await?;
-
-        let mut updated_hierarchy = episode_hierarchy.clone();
         Self::update_episode_hierarchy(
-            &mut updated_hierarchy,
-            &series_ref,
-            &season_ref,
-            &episode_ref,
-            &info,
+            &mut hierarchy,
+            &series,
+            &seasons[0],
+            &episodes[0],
+            &member_infos[0],
         );
-        command.analyzed.hierarchy =
-            AnalyzeScanHierarchy::Episode(updated_hierarchy);
-
+        hierarchy.additional_episodes = episodes
+            .iter()
+            .skip(1)
+            .map(|episode| {
+                (
+                    SeasonRef {
+                        id: episode.season_id,
+                        number: Some(episode.season_number.value()),
+                    },
+                    EpisodeRef {
+                        id: episode.id,
+                        number: Some(episode.episode_number.value()),
+                        title: Some(episode.details.name.clone()),
+                    },
+                )
+            })
+            .collect();
         let normalized_title = Some(Self::build_episode_normalized_title(
-            &series_ref,
-            &season_ref,
-            &episode_ref,
-            &info,
+            &series,
+            &seasons[0],
+            &episodes[0],
+            &member_infos[0],
         ));
+        command.analyzed.hierarchy = AnalyzeScanHierarchy::Episode(hierarchy);
 
         Ok(MediaReadyForIndex {
-            library_id: command.job.library_id,
-            media_id: MediaID::Episode(episode_ref.id),
+            library_id,
+            media_id: MediaID::Episode(episodes[0].id),
             variant: command.analyzed.variant,
             hierarchy: command.analyzed.hierarchy.clone(),
             node: command.analyzed.node.clone(),
@@ -3121,6 +3453,42 @@ impl TmdbMetadataActor {
         })
     }
 
+    async fn resolve_local_specials_season(
+        &self,
+        series: &Series,
+    ) -> Result<SeasonReference> {
+        match self.resolve_season(series.library_id, series, 0).await {
+            Ok(season) => return Ok(season),
+            Err(MediaError::InvalidMedia(reason))
+                if reason.starts_with(SEASON_NOT_FOUND_PREFIX) => {}
+            Err(error) => return Err(error),
+        }
+        let mut season = SeasonReference {
+            id: SeasonID::new(),
+            library_id: series.library_id,
+            series_id: series.id,
+            tmdb_series_id: series.tmdb_id,
+            season_number: SeasonNumber::new(0),
+            details: SeasonDetails {
+                name: "Specials".into(),
+                ..SeasonDetails::default()
+            },
+            endpoint: crate::types::urls::SeasonURL::from_string(format!(
+                "/series/{}/season/0",
+                series.tmdb_id
+            )),
+            discovered_at: Utc::now(),
+            created_at: Utc::now(),
+            theme_color: None,
+        };
+        if let MediaID::Season(id) =
+            self.media_refs.store_season_reference(&season).await?
+        {
+            season.id = id;
+        }
+        Ok(season)
+    }
+
     async fn resolve_season(
         &self,
         library_id: LibraryId,
@@ -3145,7 +3513,7 @@ impl TmdbMetadataActor {
                 .await
             {
                 Ok(details) => details,
-                Err(ProviderError::ApiError(msg)) if msg.contains("404") => {
+                Err(ProviderError::NotFound) => {
                     return Err(MediaError::InvalidMedia(format!(
                         "{}:{}",
                         SEASON_NOT_FOUND_PREFIX, season_number
@@ -3272,7 +3640,8 @@ impl TmdbMetadataActor {
         season_ref: &SeasonReference,
         metadata: Option<MediaFileMetadata>,
         info: &EpisodeContextInfo,
-    ) -> Result<(EpisodeReference, u64)> {
+        expected_tmdb_id: Option<u64>,
+    ) -> Result<EpisodeReference> {
         let allow_zero_length = {
             #[cfg(feature = "demo")]
             {
@@ -3300,7 +3669,16 @@ impl TmdbMetadataActor {
         }
 
         // let (episode_details, tmdb_episode_id) = if series_ref.tmdb_id > 0 {
-        let (mut details, tmdb_episode_id) = {
+        let mut details = if expected_tmdb_id == Some(0) {
+            EpisodeDetails {
+                season_number: 0,
+                episode_number: info.episode_number,
+                name: info.episode_title.clone().unwrap_or_else(|| {
+                    format!("Special {}", info.episode_number)
+                }),
+                ..EpisodeDetails::default()
+            }
+        } else {
             // TODO: Thread language through
             match self
                 .tmdb
@@ -3313,6 +3691,12 @@ impl TmdbMetadataActor {
                 .await
             {
                 Ok(details) => {
+                    if expected_tmdb_id.is_some_and(|id| id != details.inner.id)
+                    {
+                        return Err(MediaError::Conflict(
+                            "episode_identity_conflict".into(),
+                        ));
+                    }
                     let mapped = EpisodeDetails {
                         cast: Vec::new(),
                         metadata_coverage: Vec::new(),
@@ -3349,9 +3733,9 @@ impl TmdbMetadataActor {
                         crew: Vec::new(),
                         content_ratings: Vec::new(),
                     };
-                    (mapped, details.inner.id)
+                    mapped
                 }
-                Err(ProviderError::ApiError(msg)) if msg.contains("404") => {
+                Err(ProviderError::NotFound) => {
                     return Err(MediaError::InvalidMedia(format!(
                         "{}:{}:{}:{}",
                         EPISODE_NOT_FOUND_PREFIX,
@@ -3371,26 +3755,21 @@ impl TmdbMetadataActor {
             }
         };
 
-        // Write the file row only once TMDB has resolved the episode, so a
-        // missing or misnumbered episode leaves nothing behind.
-        let upsert = self.media_files_write.upsert(media_file.clone()).await?;
-        let actual_file_id = upsert.id;
-        media_file.id = actual_file_id;
-
         Self::mark_coverage(
             &mut details.metadata_coverage,
             &["title", "overview", "episode_dates", "runtime", "ratings"],
             "episode",
         );
-        if let Ok(credits) = self
-            .tmdb
-            .get_episode_credits(
-                series_ref.tmdb_id,
-                season_ref.season_number.value(),
-                info.episode_number,
-                None,
-            )
-            .await
+        if expected_tmdb_id != Some(0)
+            && let Ok(credits) = self
+                .tmdb
+                .get_episode_credits(
+                    series_ref.tmdb_id,
+                    season_ref.season_number.value(),
+                    info.episode_number,
+                    None,
+                )
+                .await
         {
             // Fence a response for another episode before attaching its evidence.
             if credits.id == details.id {
@@ -3475,7 +3854,7 @@ impl TmdbMetadataActor {
         let file_discovered_at = media_file.discovered_at;
         let file_created_at = media_file.created_at;
 
-        let episode_ref = EpisodeReference {
+        Ok(EpisodeReference {
             id: episode_id,
             library_id: command.analyzed.library_id,
             episode_number: EpisodeNumber::new(info.episode_number),
@@ -3486,29 +3865,12 @@ impl TmdbMetadataActor {
             details,
             endpoint: EpisodeURL::from_string(format!(
                 "/stream/{}",
-                actual_file_id
+                media_file.id
             )),
             file: media_file,
             discovered_at: file_discovered_at,
             created_at: file_created_at,
-        };
-
-        self.media_refs
-            .store_episode_reference(&episode_ref)
-            .await?;
-
-        // Stamp the fingerprint last: folder reconcile treats a fingerprinted
-        // row as unchanged, so an earlier failure must leave it unstamped for
-        // the file to go back through the pipeline.
-        self.media_files_write
-            .mark_available_with_fingerprint(
-                command.analyzed.library_id,
-                &command.analyzed.path_norm,
-                &command.analyzed.fingerprint,
-            )
-            .await?;
-
-        Ok((episode_ref, tmdb_episode_id))
+        })
     }
 
     async fn persist_person_profile_variants(

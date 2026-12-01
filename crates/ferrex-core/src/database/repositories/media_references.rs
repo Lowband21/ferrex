@@ -996,6 +996,17 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         Ok(MediaID::from(episode_id))
     }
 
+    async fn store_episode_bundle(
+        &self,
+        episodes: &[EpisodeReference],
+        source: Option<&serde_json::Value>,
+        local_key: Option<&str>,
+    ) -> Result<Vec<EpisodeID>> {
+        TmdbMetadataRepository::new(&self.pool)
+            .store_episode_bundle(episodes, source, local_key)
+            .await
+    }
+
     async fn get_media_reference(&self, id: &MediaID) -> Result<Media> {
         match id {
             MediaID::Movie(movie_id) => self

@@ -142,10 +142,74 @@ pub fn configured_locale() -> (Option<String>, Option<String>) {
     (value("TMDB_LANG"), value("TMDB_REGION"))
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct CatalogEpisode {
+    pub id: u64,
+    pub season_number: u16,
+    pub episode_number: u16,
+    #[serde(default, deserialize_with = "catalog_air_date")]
+    pub air_date: Option<chrono::NaiveDate>,
+    #[serde(default)]
+    pub name: String,
+}
+
+fn catalog_air_date<'de, D>(
+    decoder: D,
+) -> std::result::Result<Option<chrono::NaiveDate>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let date = Option::<String>::deserialize(decoder)?;
+    date.filter(|value| !value.is_empty())
+        .map(|value| {
+            chrono::NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+                .map_err(serde::de::Error::custom)
+        })
+        .transpose()
+}
+
+// The upstream details types require a string production code and a valid
+// date. TMDb sends a null code and, for undated episodes, an empty date.
+fn normalize_episode_details(episode: &mut serde_json::Value) {
+    if let Some(fields) = episode.as_object_mut() {
+        if fields
+            .get("production_code")
+            .is_none_or(serde_json::Value::is_null)
+        {
+            fields.insert("production_code".into(), "".into());
+        }
+        if fields.get("air_date").and_then(serde_json::Value::as_str)
+            == Some("")
+        {
+            fields.insert("air_date".into(), serde_json::Value::Null);
+        }
+    }
+}
+
+fn decode_tv_details<T: DeserializeOwned>(
+    body: serde_json::Value,
+) -> Result<T, ProviderError> {
+    serde_json::from_value(body)
+        .map_err(|error| ProviderError::ParseError(error.to_string()))
+}
+
+type EpisodeIndex = std::sync::Arc<Vec<CatalogEpisode>>;
+type AlternateIndex =
+    std::sync::Arc<std::collections::HashMap<(u16, u16), CatalogEpisode>>;
+
 pub struct TmdbApiProvider {
     client: Client<ReqwestClient>,
     http: reqwest::Client,
     discovery_http: Option<reqwest::Client>,
+    episode_indexes: tokio::sync::Mutex<
+        std::collections::HashMap<u64, (std::time::Instant, EpisodeIndex)>,
+    >,
+    alternate_indexes: tokio::sync::Mutex<
+        std::collections::HashMap<
+            (u64, String),
+            (std::time::Instant, AlternateIndex),
+        >,
+    >,
     api_key: String,
     env_language: Option<String>,
     env_region: Option<String>,
@@ -185,6 +249,8 @@ impl TmdbApiProvider {
                 .timeout(std::time::Duration::from_secs(5))
                 .build()
                 .ok(),
+            episode_indexes: Default::default(),
+            alternate_indexes: Default::default(),
             api_key,
             env_language,
             env_region,
@@ -368,6 +434,9 @@ impl TmdbApiProvider {
             401 => Err(ProviderError::InvalidApiKey),
             404 => Err(ProviderError::NotFound),
             429 => Err(ProviderError::RateLimited),
+            code if code >= 500 => Err(ProviderError::ApiError(format!(
+                "TMDB temporarily unavailable (HTTP {code})"
+            ))),
             _ => Err(ProviderError::ApiError(message)),
         }
     }
@@ -710,24 +779,35 @@ impl TmdbApiProvider {
             })
     }
 
+    async fn tv_details_json(
+        &self,
+        path: &str,
+        language: Option<&str>,
+    ) -> Result<serde_json::Value, ProviderError> {
+        let mut params = vec![("api_key", self.api_key.as_str())];
+        if let Some(language) = language.or(self.env_language.as_deref()) {
+            params.push(("language", language));
+        }
+        self.get_tmdb_json(&format!("{TMDB_V3_BASE}{path}"), &params)
+            .await
+    }
+
     /// Get full TV series details - returns TMDB type directly
     pub async fn get_series(
         &self,
         id: u64,
         language: Option<&str>,
     ) -> Result<tmdb_api::tvshow::TVShow, ProviderError> {
-        let params = LanguageParams {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
-        };
-
-        self.client
-            .get_tvshow_details(id, &params)
-            .await
-            .map_err(client_error)
-            .and_then(|response| {
-                Self::confirm_metadata_identity(id, response.inner.id)?;
-                Ok(response)
-            })
+        let mut body =
+            self.tv_details_json(&format!("/tv/{id}"), language).await?;
+        for field in ["last_episode_to_air", "next_episode_to_air"] {
+            if let Some(episode) = body.get_mut(field) {
+                normalize_episode_details(episode);
+            }
+        }
+        let show: tmdb_api::tvshow::TVShow = decode_tv_details(body)?;
+        Self::confirm_metadata_identity(id, show.inner.id)?;
+        Ok(show)
     }
 
     /// Get TV content ratings (per region)
@@ -845,14 +925,346 @@ impl TmdbApiProvider {
         season_number: u16,
         language: Option<&str>,
     ) -> Result<tmdb_api::tvshow::Season, ProviderError> {
-        let params = LanguageParams {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
-        };
+        let mut body = self
+            .tv_details_json(
+                &format!("/tv/{series_id}/season/{season_number}"),
+                language,
+            )
+            .await?;
+        if let Some(episodes) = body
+            .get_mut("episodes")
+            .and_then(|value| value.as_array_mut())
+        {
+            for episode in episodes {
+                normalize_episode_details(episode);
+            }
+        }
+        let season: tmdb_api::tvshow::Season = decode_tv_details(body)?;
+        if season.inner.season_number != u64::from(season_number) {
+            return Err(ProviderError::ParseError(
+                "TMDB season response scope mismatch".into(),
+            ));
+        }
+        Ok(season)
+    }
 
-        self.client
-            .get_tvshow_season_details(series_id, season_number.into(), &params)
-            .await
-            .map_err(client_error)
+    /// Build a complete aired index for exact-date lookups. Cache successful
+    /// lookups only, and keep each response scoped to the requested show.
+    pub async fn get_episode_index(
+        &self,
+        series_id: u64,
+    ) -> Result<EpisodeIndex, ProviderError> {
+        use std::time::{Duration, Instant};
+        const TTL: Duration = Duration::from_secs(30 * 60);
+        let mut cache = self.episode_indexes.lock().await;
+        if let Some((created, index)) = cache.get(&series_id)
+            && created.elapsed() < TTL
+        {
+            return Ok(index.clone());
+        }
+        #[derive(Deserialize)]
+        struct SeasonNumber {
+            season_number: u16,
+        }
+        #[derive(Deserialize)]
+        struct Show {
+            id: u64,
+            seasons: Vec<SeasonNumber>,
+        }
+        #[derive(Deserialize)]
+        struct Season {
+            season_number: u16,
+            episodes: Vec<CatalogEpisode>,
+        }
+        let params = [("api_key", self.api_key.as_str())];
+        let show: Show = self
+            .get_tmdb_json(&format!("{TMDB_V3_BASE}/tv/{series_id}"), &params)
+            .await?;
+        Self::confirm_metadata_identity(series_id, show.id)?;
+        let mut entries = Vec::new();
+        for season in show.seasons {
+            let number = season.season_number;
+            let season: Season = self
+                .get_tmdb_json(
+                    &format!("{TMDB_V3_BASE}/tv/{series_id}/season/{number}"),
+                    &params,
+                )
+                .await?;
+            if season.season_number != number
+                || season.episodes.iter().any(|episode| {
+                    episode.id == 0 || episode.season_number != number
+                })
+            {
+                return Err(ProviderError::ParseError(
+                    "TMDB season episode index scope mismatch".into(),
+                ));
+            }
+            entries.extend(season.episodes);
+        }
+        let entries = std::sync::Arc::new(entries);
+        cache.retain(|_, (created, _)| created.elapsed() < TTL);
+        if cache.len() >= 32 {
+            cache.clear();
+        }
+        cache.insert(series_id, (Instant::now(), entries.clone()));
+        Ok(entries)
+    }
+
+    /// Map one-based local group and episode positions to the aired entries
+    /// supplied by TMDB. Only groups advertised by the resolved show qualify.
+    pub async fn get_alternate_episode_index(
+        &self,
+        series_id: u64,
+        group_id: &str,
+    ) -> Result<AlternateIndex, ProviderError> {
+        use std::time::{Duration, Instant};
+        const TTL: Duration = Duration::from_secs(30 * 60);
+        let key = (series_id, group_id.to_owned());
+        let mut cache = self.alternate_indexes.lock().await;
+        if let Some((created, index)) = cache.get(&key)
+            && created.elapsed() < TTL
+        {
+            return Ok(index.clone());
+        }
+        #[derive(Deserialize)]
+        struct ListedGroup {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct ShowGroups {
+            results: Vec<ListedGroup>,
+        }
+        #[derive(Deserialize)]
+        struct OrderedEpisode {
+            order: u16,
+            #[serde(flatten)]
+            episode: CatalogEpisode,
+        }
+        #[derive(Deserialize)]
+        struct Group {
+            order: u16,
+            episodes: Vec<OrderedEpisode>,
+        }
+        #[derive(Deserialize)]
+        struct Details {
+            id: String,
+            groups: Vec<Group>,
+        }
+        let params = [("api_key", self.api_key.as_str())];
+        let groups: ShowGroups = self
+            .get_tmdb_json(
+                &format!("{TMDB_V3_BASE}/tv/{series_id}/episode_groups"),
+                &params,
+            )
+            .await?;
+        if !groups.results.iter().any(|group| group.id == group_id) {
+            return Err(ProviderError::NotFound);
+        }
+        let details: Details = self
+            .get_tmdb_json(
+                &format!("{TMDB_V3_BASE}/tv/episode_group/{group_id}"),
+                &params,
+            )
+            .await?;
+        if details.id != group_id {
+            return Err(ProviderError::ParseError(
+                "TMDB episode group scope mismatch".into(),
+            ));
+        }
+        let mut groups = details.groups;
+        groups.sort_by_key(|group| group.order);
+        if groups
+            .windows(2)
+            .any(|group| group[0].order == group[1].order)
+        {
+            return Err(ProviderError::ParseError(
+                "ambiguous TMDB episode group position".into(),
+            ));
+        }
+        let mut entries = std::collections::HashMap::new();
+        for (group_position, mut group) in groups.into_iter().enumerate() {
+            let season = u16::try_from(group_position + 1).map_err(|_| {
+                ProviderError::ParseError(
+                    "invalid TMDB episode group position".into(),
+                )
+            })?;
+            group.episodes.sort_by_key(|item| item.order);
+            if group
+                .episodes
+                .windows(2)
+                .any(|item| item[0].order == item[1].order)
+            {
+                return Err(ProviderError::ParseError(
+                    "ambiguous TMDB group episode position".into(),
+                ));
+            }
+            for (position, item) in group.episodes.into_iter().enumerate() {
+                let number = u16::try_from(position + 1).map_err(|_| {
+                    ProviderError::ParseError(
+                        "invalid TMDB group episode position".into(),
+                    )
+                })?;
+                if item.episode.id == 0 {
+                    return Err(ProviderError::ParseError(
+                        "invalid TMDB group episode identity".into(),
+                    ));
+                }
+                entries.insert((season, number), item.episode);
+            }
+        }
+        let entries = std::sync::Arc::new(entries);
+        cache.retain(|_, (created, _)| created.elapsed() < TTL);
+        if cache.len() >= 32 {
+            cache.clear();
+        }
+        cache.insert(key, (Instant::now(), entries.clone()));
+        Ok(entries)
+    }
+
+    pub async fn find_episode_external_id(
+        &self,
+        series_id: u64,
+        external_id: &str,
+        source: &str,
+    ) -> Result<CatalogEpisode, ProviderError> {
+        #[derive(Deserialize)]
+        struct Match {
+            show_id: u64,
+            #[serde(flatten)]
+            episode: CatalogEpisode,
+        }
+        #[derive(Deserialize)]
+        struct Results {
+            tv_episode_results: Vec<Match>,
+        }
+        if !external_id.bytes().all(|b| b.is_ascii_alphanumeric())
+            || !matches!(source, "imdb_id" | "tvdb_id")
+        {
+            return Err(ProviderError::ParseError(
+                "invalid external episode ID".into(),
+            ));
+        }
+        let response: Results = self
+            .get_tmdb_json(
+                &format!("{TMDB_V3_BASE}/find/{external_id}"),
+                &[
+                    ("api_key", self.api_key.as_str()),
+                    ("external_source", source),
+                ],
+            )
+            .await?;
+        let mut matches = response
+            .tv_episode_results
+            .into_iter()
+            .filter(|item| item.show_id == series_id && item.episode.id > 0);
+        let first = matches.next().ok_or(ProviderError::NotFound)?;
+        if matches.next().is_some() {
+            return Err(ProviderError::ParseError(
+                "ambiguous external episode ID".into(),
+            ));
+        }
+        Ok(first.episode)
+    }
+
+    /// TheTVDB's order-specific episode list. The configured token is sent
+    /// only to the fixed TVDB API endpoint.
+    pub async fn get_tvdb_episodes(
+        &self,
+        tvdb_series_id: u32,
+        order: &str,
+        filters: &[(&str, String)],
+    ) -> Result<Vec<CatalogEpisode>, ProviderError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Episode {
+            id: u64,
+            series_id: u32,
+            season_number: u16,
+            number: u16,
+            absolute_number: Option<u16>,
+            aired: Option<String>,
+            name: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            episodes: Vec<Episode>,
+        }
+        #[derive(Deserialize)]
+        struct Links {
+            next: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Response {
+            data: Data,
+            links: Option<Links>,
+        }
+        if !order.bytes().all(|byte| byte.is_ascii_lowercase()) {
+            return Err(ProviderError::ParseError(
+                "invalid TVDB episode order".into(),
+            ));
+        }
+        let token = std::env::var("TVDB_API_TOKEN")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or(ProviderError::InvalidApiKey)?;
+        let mut result = Vec::new();
+        let endpoint = format!(
+            "https://api4.thetvdb.com/v4/series/{tvdb_series_id}/episodes/{order}"
+        );
+        for page in 0..256 {
+            let response = self
+                .http
+                .get(&endpoint)
+                .bearer_auth(&token)
+                .query(filters)
+                .query(&[("page", page)])
+                .timeout(std::time::Duration::from_secs(15))
+                .send()
+                .await
+                .map_err(|error| {
+                    ProviderError::NetworkError(error.without_url())
+                })?;
+            if !response.status().is_success() {
+                return Err(match response.status().as_u16() {
+                    401 | 403 => ProviderError::InvalidApiKey,
+                    404 => ProviderError::NotFound,
+                    429 => ProviderError::RateLimited,
+                    status => ProviderError::ApiError(format!(
+                        "TVDB episode lookup HTTP {status}"
+                    )),
+                });
+            }
+            let response: Response =
+                response.json().await.map_err(|error| {
+                    ProviderError::NetworkError(error.without_url())
+                })?;
+            for episode in response.data.episodes {
+                if episode.series_id != tvdb_series_id || episode.id == 0 {
+                    return Err(ProviderError::ParseError(
+                        "TVDB episode scope mismatch".into(),
+                    ));
+                }
+                result.push(CatalogEpisode {
+                    id: episode.id,
+                    season_number: episode.season_number,
+                    episode_number: if order == "absolute" {
+                        episode.absolute_number.unwrap_or(episode.number)
+                    } else {
+                        episode.number
+                    },
+                    air_date: episode.aired.as_deref().and_then(|date| {
+                        chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
+                    }),
+                    name: episode.name.unwrap_or_default(),
+                });
+            }
+            if response.links.and_then(|links| links.next).is_none() {
+                return Ok(result);
+            }
+        }
+        Err(ProviderError::ApiError(
+            "TVDB episode results exceed page limit".into(),
+        ))
     }
 
     /// Get episode details - returns TMDB type directly
@@ -863,31 +1275,23 @@ impl TmdbApiProvider {
         episode_number: u16,
         language: Option<&str>,
     ) -> Result<tmdb_api::tvshow::Episode, ProviderError> {
-        let params = LanguageParams {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
-        };
-
-        self.client
-            .get_tvshow_episode_details(
-                series_id,
-                season_number.into(),
-                episode_number.into(),
-                &params,
+        let mut body = self
+            .tv_details_json(
+                &format!("/tv/{series_id}/season/{season_number}/episode/{episode_number}"),
+                language,
             )
-            .await
-            .map_err(client_error)
-            .and_then(|response| {
-                if response.inner.id == 0
-                    || response.inner.season_number != u64::from(season_number)
-                    || response.inner.episode_number
-                        != u64::from(episode_number)
-                {
-                    return Err(ProviderError::ParseError(
-                        "TMDB episode response scope mismatch".into(),
-                    ));
-                }
-                Ok(response)
-            })
+            .await?;
+        normalize_episode_details(&mut body);
+        let episode: tmdb_api::tvshow::Episode = decode_tv_details(body)?;
+        if episode.inner.id == 0
+            || episode.inner.season_number != u64::from(season_number)
+            || episode.inner.episode_number != u64::from(episode_number)
+        {
+            return Err(ProviderError::ParseError(
+                "TMDB episode response scope mismatch".into(),
+            ));
+        }
+        Ok(episode)
     }
 
     /// Get all movie genres

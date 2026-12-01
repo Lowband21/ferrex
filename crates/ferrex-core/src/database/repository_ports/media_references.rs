@@ -175,6 +175,24 @@ pub trait MediaReferencesRepository: Send + Sync {
         episode: &EpisodeReference,
     ) -> Result<MediaID>;
 
+    /// Store one asset and its canonical episode references atomically.
+    async fn store_episode_bundle(
+        &self,
+        episodes: &[EpisodeReference],
+        _source: Option<&serde_json::Value>,
+        _local_key: Option<&str>,
+    ) -> Result<Vec<EpisodeID>> {
+        if let [episode] = episodes
+            && let MediaID::Episode(id) =
+                self.store_episode_reference(episode).await?
+        {
+            return Ok(vec![id]);
+        }
+        Err(crate::error::MediaError::Internal(
+            "episode bundle persistence is unsupported".into(),
+        ))
+    }
+
     /// Bounded resolver calls this before exposing ownership or metadata.
     async fn get_media_reference_authorized(
         &self,

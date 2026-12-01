@@ -8,7 +8,12 @@ WITH target AS MATERIALIZED (
 ), inputs AS MATERIALIZED (
     SELECT 0::integer AS slot,t.* FROM target t
     UNION ALL
-    SELECT 1,$3::uuid,COALESCE(f.media_id,$3),COALESCE(f.media_type::text,t.kind),
+    SELECT 1,$3::uuid,CASE
+            WHEN t.kind='episode' AND f.media_type='episode'
+                AND EXISTS (SELECT 1 FROM episode_file_memberships m
+                    WHERE m.file_id=f.id AND m.episode_id=t.logical_id)
+                THEN t.logical_id
+            ELSE COALESCE(f.media_id,$3) END,COALESCE(f.media_type::text,t.kind),
         f.id IS NOT NULL,f.is_available
     FROM target t LEFT JOIN media_files f ON f.id=$3
     WHERE $3::uuid IS NOT NULL AND $3<>t.raw_id AND $3<>t.logical_id
@@ -23,9 +28,8 @@ WITH target AS MATERIALIZED (
                 AND cf.library_id=mr.library_id AND cf.is_available
                 AND (NOT i.is_alias OR cf.id=i.raw_id)
             WHEN 'episode' THEN er.id IS NOT NULL AND es.library_id=ANY($4::uuid[])
-                AND cf.id=er.file_id AND cf.media_id=er.id AND cf.media_type='episode'
+                AND cf.id=er.file_id AND (cf.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=cf.id AND m.episode_id=er.id)) AND cf.media_type='episode'
                 AND cf.library_id=es.library_id AND cf.is_available
-
                 AND (NOT i.is_alias OR cf.id=i.raw_id)
             WHEN 'series' THEN sr.id IS NOT NULL AND sr.library_id=ANY($4::uuid[])
             WHEN 'season' THEN se.id IS NOT NULL AND se.library_id=ANY($4::uuid[])

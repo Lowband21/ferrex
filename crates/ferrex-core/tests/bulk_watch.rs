@@ -753,3 +753,83 @@ async fn undoing_an_older_manual_action_cannot_restore_progress_over_a_bulk_mark
     assert_eq!(owner, corpus.account_id());
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn episode_range_members_keep_separate_watch_state(
+    pool: PgPool,
+) -> Result<()> {
+    let (owner, corpus, show) = fixture(&pool).await?;
+    let primary = *show.episodes[0].as_uuid();
+    let secondary = *show.episodes[1].as_uuid();
+    let unrelated = *show.episodes[2].as_uuid();
+    let file = sqlx::query_scalar::<_, Uuid>(
+        "SELECT file_id FROM episode_references WHERE id=$1",
+    )
+    .bind(primary)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query("UPDATE episode_references SET file_id=$1 WHERE id=$2")
+        .bind(file)
+        .bind(secondary)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO episode_file_memberships(file_id,episode_id,position) VALUES($1,$2,0),($1,$3,1)")
+        .bind(file)
+        .bind(primary)
+        .bind(secondary)
+        .execute(&pool)
+        .await?;
+
+    let repo = PostgresWatchStatusRepository::new(pool.clone());
+    let progress = WatchProgressInput {
+        media_id: secondary,
+        media_type: Some(VideoMediaType::Episode),
+        position: 180.,
+        duration: 600.,
+        last_media_uuid: Some(file),
+        validation: WatchProgressValidation::JsonBounds,
+    };
+    repo.update_watch_progress_authorized(&corpus, &progress)
+        .await?;
+    let ids = sqlx::query_scalar::<_, Uuid>(
+        "SELECT media_uuid FROM user_watch_progress WHERE user_id=$1",
+    )
+    .bind(owner)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(ids, [secondary]);
+    assert!(
+        repo.update_watch_progress_authorized(
+            &corpus,
+            &WatchProgressInput {
+                media_id: unrelated,
+                ..progress
+            }
+        )
+        .await
+        .is_err()
+    );
+
+    repo.apply_bulk_watch_authorized(
+        &corpus,
+        &request(
+            BulkWatchScope::Items {
+                ids: vec![show.episodes[1]],
+            },
+            true,
+            1,
+        ),
+    )
+    .await?;
+    let completed = sqlx::query_scalar::<_, i16>(
+        "SELECT episode_number FROM user_episode_state WHERE user_id=$1 AND is_completed",
+    )
+    .bind(owner)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(completed, [2]);
+    Ok(())
+}

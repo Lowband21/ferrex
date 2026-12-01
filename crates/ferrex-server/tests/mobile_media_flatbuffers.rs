@@ -1054,9 +1054,12 @@ fn media_discovered_event(
                 region: None,
             }),
             season: SeasonLink::Number(season_context.season_number),
+            additional_episodes: Vec::new(),
             episode: EpisodeLink::Hint(EpisodeHint {
                 number: 1,
                 title: Some("Pilot".to_string()),
+                address: None,
+                sidecar: None,
             }),
         }),
         context: FolderScanContext::Season(season_context.clone()),
@@ -1074,6 +1077,7 @@ fn folder_completed_event(
         context,
         discovered_files,
         enqueued_subfolders,
+        excluded_paths: Vec::new(),
         listing_hash: listing_hash.to_string(),
         outcome: FolderScanOutcome::Changed,
         completed_at: Utc::now(),
@@ -1159,6 +1163,7 @@ fn indexed_episode_event(
                 id: season_id,
                 number: Some(season_number),
             }),
+            additional_episodes: Vec::new(),
             episode: EpisodeLink::Resolved(EpisodeRef {
                 id: episode_id,
                 number: Some(1),

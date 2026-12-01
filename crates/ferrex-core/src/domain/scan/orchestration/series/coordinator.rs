@@ -337,9 +337,12 @@ mod tests {
                 crate::domain::scan::orchestration::context::SeasonLink::Number(
                     1,
                 ),
+            additional_episodes: Vec::new(),
             episode: EpisodeLink::Hint(EpisodeHint {
                 number: 1,
                 title: None,
+                address: None,
+                sidecar: None,
             }),
         }
     }

@@ -323,15 +323,156 @@ impl<'a> TmdbMetadataRepository<'a> {
         &self,
         episode: &EpisodeReference,
     ) -> Result<EpisodeID> {
-        let mut tx = self.pool.begin().await.map_err(|e| {
+        let ids = self
+            .store_episode_bundle(std::slice::from_ref(episode), None, None)
+            .await?;
+        Ok(ids[0])
+    }
+
+    pub async fn store_episode_bundle(
+        &self,
+        episodes: &[EpisodeReference],
+        source: Option<&serde_json::Value>,
+        local_key: Option<&str>,
+    ) -> Result<Vec<EpisodeID>> {
+        let Some(first) = episodes.first() else {
+            return Err(MediaError::InvalidMedia(
+                "empty episode bundle".into(),
+            ));
+        };
+        if episodes.iter().any(|episode| {
+            episode.library_id != first.library_id
+                || episode.series_id != first.series_id
+                || episode.file.path != first.file.path
+        }) {
+            return Err(MediaError::InvalidMedia(
+                "episode bundle must share one file and show".into(),
+            ));
+        }
+
+        // Consistent canonical ordering also applies to concurrent scans of
+        // files with overlapping episode ranges.
+        let mut indexes: Vec<usize> = (0..episodes.len()).collect();
+        indexes.sort_by_key(|&index| {
+            let episode = &episodes[index];
+            (
+                episode.season_number.value(),
+                episode.episode_number.value(),
+            )
+        });
+        let mut tx = self.pool.begin().await?;
+        let actual_file_id = store_media_file(&mut tx, &first.file).await?;
+
+        let mut ids = vec![first.id; episodes.len()];
+        for index in indexes {
+            let episode = &episodes[index];
+            let episode_id =
+                Self::upsert_episode_for_file(&mut tx, episode, actual_file_id)
+                    .await?;
+            // Reject an automatic match that would reuse a local special as
+            // a provider episode, or replace a provider episode with a local one.
+            let accepted = sqlx::query_scalar!(
+                r#"
+                WITH identity AS (
+                    INSERT INTO local_episode_keys (series_id, local_key, episode_id)
+                    SELECT $3, $6::text, $2 WHERE $6::text IS NOT NULL
+                    ON CONFLICT (series_id, local_key) DO UPDATE
+                    SET local_key = EXCLUDED.local_key
+                    WHERE local_episode_keys.episode_id = EXCLUDED.episode_id
+                    RETURNING episode_id
+                ), linked AS (
+                    INSERT INTO episode_file_memberships (file_id, episode_id, position, source)
+                    SELECT $1, $2, $4, $5::jsonb
+                    WHERE ($6::text IS NULL OR EXISTS (SELECT 1 FROM identity))
+                      AND NOT EXISTS (
+                        SELECT 1 FROM episode_metadata
+                        WHERE episode_id = $2 AND (tmdb_id = 0) <> ($6::text IS NOT NULL)
+                      )
+                    ON CONFLICT (file_id, episode_id) DO UPDATE SET
+                        position = EXCLUDED.position, source = COALESCE(EXCLUDED.source, episode_file_memberships.source)
+                    RETURNING episode_id
+                )
+                SELECT EXISTS(SELECT 1 FROM linked) AS "accepted!"
+                "#,
+                actual_file_id,
+                episode_id,
+                episode.series_id.to_uuid(),
+                index as i32,
+                source,
+                local_key,
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| match error {
+                sqlx::Error::Database(ref cause) if cause.is_unique_violation() => {
+                    MediaError::Conflict("episode_identity_conflict".into())
+                }
+                error => MediaError::from(error),
+            })?;
+            if !accepted {
+                return Err(MediaError::Conflict(
+                    "episode_identity_conflict".into(),
+                ));
+            }
+            persist_episode_metadata(
+                &mut tx,
+                episode_id,
+                episode.tmdb_series_id,
+                &episode.details,
+            )
+            .await?;
+            ids[index] = EpisodeID(episode_id);
+        }
+
+        let member_ids: Vec<_> = ids.iter().map(|id| id.to_uuid()).collect();
+        let compatible = sqlx::query_scalar!(
+            r#"
+            SELECT NOT EXISTS (
+                SELECT 1 FROM episode_file_memberships
+                WHERE file_id = $1 AND episode_id <> ALL($2)
+            ) AS "compatible!"
+            "#,
+            actual_file_id,
+            &member_ids,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !compatible {
+            return Err(MediaError::Conflict(
+                "episode_identity_conflict".into(),
+            ));
+        }
+
+        // The legacy file field identifies the primary member. Every member
+        // links back to the same file through its episode reference.
+        let episode_id = ids[0].to_uuid();
+        sqlx::query!(
+            r#"
+            UPDATE media_files
+            SET media_id = $1
+            WHERE id = $2
+            "#,
+            episode_id,
+            actual_file_id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
             MediaError::Internal(format!(
-                "Failed to begin transaction for episode reference {}: {}",
-                episode.id, e
+                "Failed to align media_files.media_id for episode: {}",
+                e
             ))
         })?;
 
-        let actual_file_id = store_media_file(&mut tx, &episode.file).await?;
+        tx.commit().await?;
+        Ok(ids)
+    }
 
+    async fn upsert_episode_for_file(
+        tx: &mut Transaction<'_, Postgres>,
+        episode: &EpisodeReference,
+        actual_file_id: Uuid,
+    ) -> Result<Uuid> {
         let episode_uuid = episode.id.to_uuid();
         let episode_id = sqlx::query_scalar!(
             r#"
@@ -354,7 +495,7 @@ impl<'a> TmdbMetadataRepository<'a> {
             episode.season_number.value() as i32,
             actual_file_id
         )
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
@@ -363,43 +504,7 @@ impl<'a> TmdbMetadataRepository<'a> {
             ))
         })?;
 
-        // Align the media_files row with the canonical episode id in case the
-        // `(series_id, season_number, episode_number)` conflict resolved to an
-        // existing reference id.
-        sqlx::query!(
-            r#"
-            UPDATE media_files
-            SET media_id = $1
-            WHERE id = $2
-            "#,
-            episode_id,
-            actual_file_id
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "Failed to align media_files.media_id for episode: {}",
-                e
-            ))
-        })?;
-
-        persist_episode_metadata(
-            &mut tx,
-            episode_id,
-            episode.tmdb_series_id,
-            &episode.details,
-        )
-        .await?;
-
-        tx.commit().await.map_err(|e| {
-            MediaError::Internal(format!(
-                "Failed to commit episode transaction: {}",
-                e
-            ))
-        })?;
-
-        Ok(EpisodeID(episode_id))
+        Ok(episode_id)
     }
 
     pub async fn load_movie_reference(
@@ -3950,7 +4055,7 @@ async fn load_season_details(
         air_date: row.air_date.map(|d| d.to_string()),
         episode_count: row.episode_count.unwrap_or_default() as u16,
         poster_path: row.poster_path.clone(),
-        primary_poster_iid: Some(row.primary_poster_image_id),
+        primary_poster_iid: row.primary_poster_image_id,
         runtime: row.runtime.map(|r| r as u32),
         external_ids: ExternalIds {
             imdb_id: row.imdb_id.clone(),

@@ -102,7 +102,7 @@ WITH permitted AS (
       ORDER BY h.last_watched DESC,h.discovered_at,h.episode_id) ranking
     FROM episode_history h
     JOIN media_files f ON f.id=h.file_id AND f.library_id=h.library_id
-      AND f.media_id=h.episode_id AND f.media_type='episode'
+      AND (f.media_id=h.episode_id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=h.episode_id)) AND f.media_type='episode'
       AND f.is_available AND f.tombstoned_at IS NULL
     WHERE NOT h.is_completed AND h.duration>0
       AND h.duration<'Infinity'::real AND h.position<'Infinity'::real
@@ -120,7 +120,7 @@ WITH permitted AS (
     JOIN season_references sr ON sr.id=er.season_id
       AND sr.series_id=s.id AND sr.library_id=s.library_id
       AND sr.season_number=er.season_number AND sr.tmdb_series_id=er.tmdb_series_id
-    JOIN media_files f ON f.id=er.file_id AND f.media_id=er.id
+    JOIN media_files f ON f.id=er.file_id AND (f.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=er.id))
       AND f.library_id=s.library_id AND f.media_type='episode'
       AND f.is_available AND f.tombstoned_at IS NULL
     LEFT JOIN user_episode_state ues ON ues.user_id=$1

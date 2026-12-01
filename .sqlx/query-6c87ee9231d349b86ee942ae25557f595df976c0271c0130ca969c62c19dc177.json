@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                WITH identity AS (\n                    INSERT INTO local_episode_keys (series_id, local_key, episode_id)\n                    SELECT $3, $6::text, $2 WHERE $6::text IS NOT NULL\n                    ON CONFLICT (series_id, local_key) DO UPDATE\n                    SET local_key = EXCLUDED.local_key\n                    WHERE local_episode_keys.episode_id = EXCLUDED.episode_id\n                    RETURNING episode_id\n                ), linked AS (\n                    INSERT INTO episode_file_memberships (file_id, episode_id, position, source)\n                    SELECT $1, $2, $4, $5::jsonb\n                    WHERE ($6::text IS NULL OR EXISTS (SELECT 1 FROM identity))\n                      AND NOT EXISTS (\n                        SELECT 1 FROM episode_metadata\n                        WHERE episode_id = $2 AND (tmdb_id = 0) <> ($6::text IS NOT NULL)\n                      )\n                    ON CONFLICT (file_id, episode_id) DO UPDATE SET\n                        position = EXCLUDED.position, source = COALESCE(EXCLUDED.source, episode_file_memberships.source)\n                    RETURNING episode_id\n                )\n                SELECT EXISTS(SELECT 1 FROM linked) AS \"accepted!\"\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "accepted!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Jsonb",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6c87ee9231d349b86ee942ae25557f595df976c0271c0130ca969c62c19dc177"
+}

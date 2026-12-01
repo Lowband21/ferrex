@@ -93,7 +93,7 @@ impl PostgresCompanionRepository {
                     .await?
             }
             ferrex_model::MediaID::Episode(_) => {
-                sqlx::query_scalar!(r#"SELECT e.file_id AS "file_id!" FROM episode_references e JOIN series s ON s.id=e.series_id JOIN media_files f ON f.id=e.file_id WHERE e.id=$1 AND s.library_id=ANY($2::uuid[]) AND f.library_id=s.library_id AND f.media_id=e.id AND f.media_type='episode' AND f.is_available"#,
+                sqlx::query_scalar!(r#"SELECT e.file_id AS "file_id!" FROM episode_references e JOIN series s ON s.id=e.series_id JOIN media_files f ON f.id=e.file_id WHERE e.id=$1 AND s.library_id=ANY($2::uuid[]) AND f.library_id=s.library_id AND (f.media_id=e.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=e.id)) AND f.media_type='episode' AND f.is_available"#,
                     media.as_uuid(), &libraries[..])
                     .fetch_optional(&mut *tx)
                     .await?

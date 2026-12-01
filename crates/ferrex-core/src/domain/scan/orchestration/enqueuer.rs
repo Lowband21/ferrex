@@ -447,9 +447,12 @@ mod tests {
                     region: None,
                 }),
                 season: SeasonLink::Number(1),
+                additional_episodes: Vec::new(),
                 episode: EpisodeLink::Hint(EpisodeHint {
                     number: 1,
                     title: Some("Pilot".into()),
+                    address: None,
+                    sidecar: None,
                 }),
             },
             node: crate::domain::scan::orchestration::context::ScanNodeKind::EpisodeFile,

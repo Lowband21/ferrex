@@ -492,6 +492,8 @@ pub fn episode_hierarchy(
         EpisodeLink::Hint(EpisodeHint {
             number: episode_number,
             title: None,
+            address: None,
+            sidecar: None,
         }),
     ))
 }
@@ -707,6 +709,7 @@ impl StaticFolderScanActor {
                 .map(|event| PathBuf::from(&event.path_norm))
                 .collect(),
             ancillary_files: Vec::new(),
+            excluded_paths: Vec::new(),
             generated_listing_hash: compute_listing_hash(&[]),
             total_entries: discovered.len() + children.len(),
             folder_missing: false,
@@ -760,6 +763,7 @@ impl FolderScanActor for StaticFolderScanActor {
             context: context.clone(),
             discovered_files: discovered.len(),
             enqueued_subfolders: children.len(),
+            excluded_paths: Vec::new(),
             listing_hash: plan.generated_listing_hash.clone(),
             outcome: if discovered.is_empty() && children.is_empty() {
                 FolderScanOutcome::Empty

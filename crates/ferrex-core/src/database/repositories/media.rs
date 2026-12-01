@@ -488,9 +488,18 @@ impl PostgresMediaRepository {
             SELECT id, media_id, media_type AS "media_type!: VideoMediaType", library_id, file_path, filename, file_size,
                    discovered_at, created_at, technical_metadata, parsed_info
             FROM media_files
-            WHERE media_id = $1
-              AND media_type = $2
-            ORDER BY discovered_at DESC, id ASC
+            WHERE media_type = $2 AND (
+                media_id = $1 OR (
+                    media_type = 'episode' AND EXISTS (
+                        SELECT 1 FROM episode_file_memberships m
+                        JOIN episode_references e ON e.id=m.episode_id AND e.file_id=m.file_id
+                        JOIN series s ON s.id=e.series_id
+                        WHERE m.file_id=media_files.id AND m.episode_id=$1
+                          AND s.library_id=media_files.library_id
+                    )
+                )
+            )
+            ORDER BY (media_id = $1) DESC, discovered_at DESC, id ASC
             LIMIT 1
             "#,
             uuid,

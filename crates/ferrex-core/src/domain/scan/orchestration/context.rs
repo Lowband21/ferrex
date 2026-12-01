@@ -69,6 +69,12 @@ pub struct EpisodeRef {
 pub struct EpisodeHint {
     pub number: u16,
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<crate::domain::media::tv_parser::EpisodeAddress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidecar: Option<
+        crate::domain::scan::actors::provider::episode_evidence::EpisodeSidecar,
+    >,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -222,7 +228,7 @@ impl SeriesRootPath {
         });
         let series_root = if let Some(series) = season_parent {
             series
-        } else if TvParser::has_numbered_episode_address(path) {
+        } else if TvParser::has_flat_episode_address(path) {
             parent
         } else {
             return Err(MediaError::InvalidMedia(format!(
@@ -296,6 +302,14 @@ impl SeasonFolderPath {
         series_root_path: &SeriesRootPath,
         season_folder_path_norm: impl Into<String>,
     ) -> Result<(Self, u16)> {
+        Self::try_new_with_hint(series_root_path, season_folder_path_norm, None)
+    }
+
+    pub(crate) fn try_new_with_hint(
+        series_root_path: &SeriesRootPath,
+        season_folder_path_norm: impl Into<String>,
+        explicit_season: Option<u16>,
+    ) -> Result<(Self, u16)> {
         let season_folder_path_norm = season_folder_path_norm.into();
         let season_path = Path::new(&season_folder_path_norm);
         let series_root_path = Path::new(series_root_path.as_str());
@@ -324,10 +338,12 @@ impl SeasonFolderPath {
             )));
         };
 
-        let Some(season_number) = TvParser::parse_season_folder_with_series(
-            folder_name,
-            series_root_path.file_name().and_then(|name| name.to_str()),
-        ) else {
+        let Some(season_number) = explicit_season.or_else(|| {
+            TvParser::parse_season_folder_with_series(
+                folder_name,
+                series_root_path.file_name().and_then(|name| name.to_str()),
+            )
+        }) else {
             return Err(MediaError::InvalidMedia(format!(
                 "season folder name did not parse as season: {}",
                 season_folder_path_norm
@@ -335,6 +351,30 @@ impl SeasonFolderPath {
         };
 
         Ok((Self(season_folder_path_norm), season_number))
+    }
+
+    pub(crate) fn hinted_descendant(
+        series_root: &SeriesRootPath,
+        path: String,
+    ) -> Result<Self> {
+        let relative = Path::new(&path)
+            .strip_prefix(Path::new(series_root.as_str()))
+            .map_err(|_| {
+                MediaError::InvalidMedia(
+                    "episode hint path is outside the series".into(),
+                )
+            })?;
+        if relative.as_os_str().is_empty()
+            || relative.components().count() > 3
+            || relative
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(MediaError::InvalidMedia(
+                "invalid episode hint directory".into(),
+            ));
+        }
+        Ok(Self(path))
     }
 
     pub fn as_str(&self) -> &str {
@@ -457,6 +497,8 @@ pub struct EpisodeScanHierarchy {
     pub series: SeriesLink,
     pub season: SeasonLink,
     pub episode: EpisodeLink,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_episodes: Vec<(SeasonRef, EpisodeRef)>,
 }
 
 impl EpisodeScanHierarchy {
@@ -469,6 +511,7 @@ impl EpisodeScanHierarchy {
             series: season_hierarchy.series,
             season: season_hierarchy.season,
             episode: episode_link,
+            additional_episodes: Vec::new(),
         }
     }
 }

@@ -9,8 +9,12 @@ use crate::domain::media::extras::ExtrasParser;
 use regex::Regex;
 use tokio::fs;
 
-use crate::domain::media::tv_parser::TvParser;
+use crate::domain::media::tv_parser::{EpisodeAddress, TvParser};
 use crate::domain::scan::actors::messages::MediaKindHint;
+use crate::domain::scan::actors::provider::episode_evidence::{
+    EpisodeSidecar, embedded_enabled, embedded_episode, episode_sidecar,
+    has_descendant_hint, season_hint,
+};
 use crate::domain::scan::orchestration::context::{
     FolderScanContext, MovieScanHierarchy, ScanNodeKind, SeasonFolderPath,
     SeasonFolderScanContext, SeasonLink, SeriesFolderScanContext, SeriesHint,
@@ -431,12 +435,27 @@ impl FolderScanActor for DefaultFolderScanActor {
                 continue;
             }
             if entry.is_dir {
-                if let FolderScanContext::Series(series) = context
-                    && SeasonFolderPath::try_new_under_series_root(
+                let has_hint =
+                    if let Some(series_root) = context.series_root_path() {
+                        has_descendant_hint(
+                            Path::new(series_root.as_str()),
+                            &entry_path,
+                        )
+                        .await?
+                    } else {
+                        false
+                    };
+                if has_hint {
+                    directories.push(entry_path);
+                } else if let FolderScanContext::Series(series) = context
+                    && SeasonFolderPath::try_new_with_hint(
                         &series.series_root_path,
                         entry_path.to_string_lossy().into_owned(),
-                    )
-                    .is_ok()
+                        season_hint(&entry_path).await.unwrap_or_else(|error| {
+                            tracing::warn!(path = %entry_path.display(), %error, "invalid season hint");
+                            None
+                        }),
+                    ).is_ok()
                 {
                     directories.push(entry_path);
                 } else if !matches!(
@@ -474,12 +493,10 @@ impl FolderScanActor for DefaultFolderScanActor {
                         entry_path.to_string_lossy().into_owned(),
                         reason,
                     ));
-                } else if !matches!(context, FolderScanContext::Series(_))
-                    || TvParser::has_numbered_episode_address(&entry_path)
-                {
-                    media_files.push(entry_path);
                 } else {
-                    ancillary_files.push(entry_path);
+                    // Evidence in the episode sidecar can identify a file
+                    // whose basename alone has no episode address.
+                    media_files.push(entry_path);
                 }
             } else {
                 ancillary_files.push(entry_path);
@@ -519,6 +536,28 @@ impl FolderScanActor for DefaultFolderScanActor {
         job: &FolderScanJob,
     ) -> Result<Vec<MediaFileDiscovered>> {
         let context = &job.context;
+
+        let only_hinted = if let FolderScanContext::Season(season) = context {
+            let path = Path::new(season.season_folder_path.as_str());
+            let root = Path::new(season.series_root_path.as_str());
+            if path.parent() != Some(root) {
+                true
+            } else {
+                SeasonFolderPath::try_new_under_series_root(
+                    &season.series_root_path,
+                    path.to_string_lossy().into_owned(),
+                )
+                .is_err()
+                    && season_hint(path).await?.is_none()
+            }
+        } else {
+            false
+        };
+        let use_embedded = if let Some(root) = context.series_root_path() {
+            embedded_enabled(Path::new(root.as_str())).await?
+        } else {
+            false
+        };
 
         let mut out = Vec::new();
 
@@ -574,31 +613,73 @@ impl FolderScanActor for DefaultFolderScanActor {
                     else {
                         continue;
                     };
-                    // One extra or misfiled file must not dead-letter the
-                    // whole season folder; skip it like a metadata error.
-                    let Some(info) =
-                        TvParser::parse_episode_info(file.as_path())
-                    else {
-                        tracing::warn!(
-                            target: "scan::jobs",
-                            file = %file.display(),
-                            "skipping episode file that did not match parsing rules"
-                        );
-                        continue;
+                    let default_season = match context {
+                        FolderScanContext::Season(season) => {
+                            Some(season.season_number)
+                        }
+                        _ => None,
                     };
-
-                    if let FolderScanContext::Season(season_ctx) = context
-                        && info.season != season_ctx.season_number
+                    let series_path = Path::new(series_root_path.as_str());
+                    let sidecar = match episode_sidecar(
+                        file,
+                        series_path,
+                        default_season,
+                    )
+                    .await
                     {
-                        tracing::warn!(
-                            target: "scan::jobs",
-                            file = %file.display(),
-                            expected_season = season_ctx.season_number,
-                            parsed_season = info.season,
-                            "skipping episode file whose parsed season does not match its season folder"
-                        );
+                        Ok(evidence) => evidence,
+                        Err(error) => {
+                            tracing::warn!(path = %file.display(), %error, "invalid episode address sidecar");
+                            continue;
+                        }
+                    };
+                    if only_hinted
+                        && sidecar.address.is_none()
+                        && !sidecar.has_catalog_id()
+                    {
                         continue;
                     }
+                    let embedded = if use_embedded
+                        && sidecar.address.is_none()
+                        && !sidecar.has_catalog_id()
+                    {
+                        embedded_episode(file, series_path).await
+                    } else {
+                        None
+                    };
+                    let address = sidecar.address.or(embedded).or_else(|| {
+                        if sidecar.has_catalog_id() {
+                            Some(EpisodeAddress::ExplicitIdentity)
+                        } else if default_season.is_some()
+                            || TvParser::has_flat_episode_address(file)
+                        {
+                            EpisodeAddress::from_path_with_season(
+                                file,
+                                default_season,
+                            )
+                        } else {
+                            None
+                        }
+                    });
+                    let Some(address) = address else {
+                        continue;
+                    };
+                    let (season, number) = match address {
+                        EpisodeAddress::Numbered { season, first, .. } => {
+                            if sidecar.address.is_none()
+                                && embedded.is_none()
+                                && default_season
+                                    .is_some_and(|expected| expected != season)
+                            {
+                                continue;
+                            }
+                            (season, first)
+                        }
+                        EpisodeAddress::Absolute { number } => {
+                            (default_season.unwrap_or_default(), number)
+                        }
+                        _ => (default_season.unwrap_or_default(), 0),
+                    };
 
                     let series_folder_name =
                         Path::new(series_root_path.as_str())
@@ -619,7 +700,7 @@ impl FolderScanActor for DefaultFolderScanActor {
                     let season_hierarchy = crate::domain::scan::orchestration::context::SeasonScanHierarchy {
                         series_root_path: series_root_path.clone(),
                         series: SeriesLink::Hint(series_hint),
-                        season: SeasonLink::Number(info.season),
+                        season: SeasonLink::Number(season),
                     };
 
                     let hierarchy =
@@ -627,8 +708,10 @@ impl FolderScanActor for DefaultFolderScanActor {
                             season_hierarchy,
                             crate::domain::scan::orchestration::context::EpisodeLink::Hint(
                                 crate::domain::scan::orchestration::context::EpisodeHint {
-                                    number: info.episode,
-                                    title: None,
+                                    number,
+                                    title: sidecar.title.clone(),
+                                    address: Some(address),
+                                    sidecar: (sidecar != EpisodeSidecar::default()).then_some(sidecar),
                                 },
                             ),
                         );
@@ -671,24 +754,42 @@ impl FolderScanActor for DefaultFolderScanActor {
 
         let mut children = Vec::new();
 
-        let FolderScanContext::Series(SeriesFolderScanContext {
-            library_id,
-            series_root_path,
-        }) = parent
-        else {
+        let Some(series_root_path) = parent.series_root_path() else {
             return Ok(children);
+        };
+        let library_id = parent.library_id();
+        let root = Path::new(series_root_path.as_str());
+        let default_season = match parent {
+            FolderScanContext::Season(season) => season.season_number,
+            _ => 1,
         };
 
         for dir in &plan.directories {
             let folder_path_norm = dir.to_string_lossy().to_string();
-            match SeasonFolderPath::try_new_under_series_root(
+            let explicit = season_hint(dir).await.unwrap_or_else(|error| {
+                tracing::warn!(path = %dir.display(), %error, "invalid season hint");
+                None
+            });
+            let context = match SeasonFolderPath::try_new_with_hint(
                 series_root_path,
-                folder_path_norm,
+                &folder_path_norm,
+                explicit,
             ) {
+                Ok(pair) => Ok(pair),
+                Err(_) if has_descendant_hint(root, dir).await? => {
+                    SeasonFolderPath::hinted_descendant(
+                        series_root_path,
+                        folder_path_norm,
+                    )
+                    .map(|path| (path, explicit.unwrap_or(default_season)))
+                }
+                Err(error) => Err(error),
+            };
+            match context {
                 Ok((season_folder_path, season_number)) => {
                     children.push(FolderScanContext::Season(
                         SeasonFolderScanContext {
-                            library_id: *library_id,
+                            library_id,
                             series_root_path: series_root_path.clone(),
                             season_folder_path,
                             season_number,

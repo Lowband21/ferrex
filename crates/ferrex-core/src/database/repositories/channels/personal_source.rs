@@ -136,7 +136,7 @@ async fn resolve_source_on(
         FROM episode_references er JOIN series s ON s.id=er.series_id
         JOIN season_references se ON se.id=er.season_id AND se.series_id=s.id AND se.library_id=s.library_id
             AND se.season_number=er.season_number AND se.tmdb_series_id=er.tmdb_series_id
-        JOIN media_files f ON f.id=er.file_id AND f.media_id=er.id AND f.media_type='episode' AND f.library_id=s.library_id
+        JOIN media_files f ON f.id=er.file_id AND (f.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=er.id)) AND f.media_type='episode' AND f.library_id=s.library_id
         LEFT JOIN episode_metadata em ON em.episode_id=er.id
         LEFT JOIN user_episode_state es ON es.user_id=$4 AND es.tmdb_series_id=er.tmdb_series_id AND es.season_number=er.season_number AND es.episode_number=er.episode_number
         LEFT JOIN user_watch_progress wp ON wp.user_id=$4 AND wp.media_uuid=er.id AND wp.media_type=3

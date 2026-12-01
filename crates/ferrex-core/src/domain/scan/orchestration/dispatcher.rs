@@ -1090,7 +1090,8 @@ where
             // root. A file or inherited ignore rule can change below an
             // unchanged root listing, so let each season check its cursor.
             let scan_series_children =
-                matches!(context, FolderScanContext::Series(_))
+                (matches!(context, FolderScanContext::Series(_))
+                    || (matches!(context, FolderScanContext::Season(_)) && !plan.directories.is_empty()))
                     && matches!(
                         job.scan_reason,
                         ScanReason::HotChange
@@ -1192,7 +1193,7 @@ where
             }
 
             if let FolderScanContext::Series(series_ctx) = &context
-                && (!plan.media_files.is_empty() || !children.is_empty())
+                && (!discovered.is_empty() || !children.is_empty())
             {
                 let folder_name = std::path::Path::new(
                     series_ctx.series_root_path.as_str(),
@@ -1778,6 +1779,38 @@ where
     }
 
     async fn handle_index_upsert(
+        &self,
+        lease: &JobLease,
+        job: &IndexUpsertJob,
+    ) -> DispatchStatus {
+        let AnalyzeScanHierarchy::Episode(hierarchy) = &job.hierarchy else {
+            return self.handle_single_index_upsert(lease, job).await;
+        };
+        if hierarchy.additional_episodes.is_empty() {
+            return self.handle_single_index_upsert(lease, job).await;
+        }
+        let mut hierarchy = hierarchy.clone();
+        let additional = std::mem::take(&mut hierarchy.additional_episodes);
+        let mut member = job.clone();
+        member.hierarchy = AnalyzeScanHierarchy::Episode(hierarchy.clone());
+        match self.handle_single_index_upsert(lease, &member).await {
+            DispatchStatus::Success => {}
+            status => return status,
+        }
+        for (season, episode) in additional {
+            member.media_id = MediaID::Episode(episode.id);
+            hierarchy.season = crate::domain::scan::orchestration::context::SeasonLink::Resolved(season);
+            hierarchy.episode = crate::domain::scan::orchestration::context::EpisodeLink::Resolved(episode);
+            member.hierarchy = AnalyzeScanHierarchy::Episode(hierarchy.clone());
+            match self.handle_single_index_upsert(lease, &member).await {
+                DispatchStatus::Success => {}
+                status => return status,
+            }
+        }
+        DispatchStatus::Success
+    }
+
+    async fn handle_single_index_upsert(
         &self,
         lease: &JobLease,
         job: &IndexUpsertJob,
@@ -3467,9 +3500,12 @@ mod tests {
             series_root_path,
             series: SeriesLink::Hint(series_hint(title)),
             season: SeasonLink::Number(1),
+            additional_episodes: Vec::new(),
             episode: EpisodeLink::Hint(EpisodeHint {
                 number: episode_number,
                 title: Some(format!("Episode {episode_number}")),
+                address: None,
+                sidecar: None,
             }),
         }
     }

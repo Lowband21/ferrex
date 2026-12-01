@@ -105,7 +105,7 @@ async fn targets_on(
     if let BulkWatchScope::Items { ids } = scope {
         let authorized=sqlx::query_scalar!(r#"
             SELECT er.id AS "id!" FROM episode_references er JOIN series s ON s.id=er.series_id
-            JOIN media_files f ON f.id=er.file_id AND f.library_id=s.library_id AND f.media_id=er.id AND f.media_type='episode'
+            JOIN media_files f ON f.id=er.file_id AND f.library_id=s.library_id AND (f.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=er.id)) AND f.media_type='episode'
             WHERE s.library_id=ANY($1) AND er.id=ANY($3) AND er.tmdb_series_id=s.tmdb_id
             UNION ALL SELECT mr.id FROM movie_references mr WHERE mr.library_id=ANY($1) AND mr.id=ANY($2)
         "#,&libraries,&movies,&episodes).fetch_all(&mut **tx).await?;

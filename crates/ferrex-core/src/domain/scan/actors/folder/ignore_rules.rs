@@ -23,17 +23,31 @@ pub(in crate::domain::scan) fn is_scan_sidecar(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
-            matches!(name, ".ignore" | ".plexignore" | ".plexmatch")
-                || path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("nfo"))
+            matches!(
+                name,
+                ".ignore"
+                    | ".plexignore"
+                    | ".plexmatch"
+                    | ".ferrex-episode-order"
+                    | ".ferrex-embedded-episodes"
+            ) || path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("nfo"))
         })
 }
 
 pub(in crate::domain::scan) fn is_ignore_marker(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| matches!(name, ".ignore" | ".plexignore"))
+        .is_some_and(|name| {
+            matches!(
+                name,
+                ".ignore"
+                    | ".plexignore"
+                    | ".ferrex-episode-order"
+                    | ".ferrex-embedded-episodes"
+            )
+        })
 }
 
 fn compile_glob(pattern: &str) -> Option<GlobMatcher> {

@@ -165,7 +165,7 @@ impl IdentityEvidence {
     }
 }
 
-async fn read_sidecar(path: &Path) -> Result<Option<String>> {
+pub(super) async fn read_sidecar(path: &Path) -> Result<Option<String>> {
     let metadata = match tokio::fs::symlink_metadata(path).await {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

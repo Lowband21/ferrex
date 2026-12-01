@@ -14,7 +14,7 @@ WITH selected_series AS (
     FROM episode_references er JOIN series s ON s.id=er.series_id
     JOIN media_files f ON f.id=er.file_id
     WHERE s.library_id=ANY($2) AND f.library_id=s.library_id
-      AND f.media_id=er.id AND f.media_type='episode'
+      AND (f.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=er.id)) AND f.media_type='episode'
       AND er.tmdb_series_id=s.tmdb_id AND er.tmdb_series_id>0
       AND er.season_number>=0 AND er.episode_number>=0
 ), candidates AS (

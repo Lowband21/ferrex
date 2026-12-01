@@ -246,15 +246,27 @@ impl SeriesBundleTracker {
             ferrex_model::SubjectKey::Opaque(_) => return,
         };
 
-        let Some(series_root_path) =
-            SeriesRootPath::try_from_episode_file_path(path_norm).ok()
-        else {
-            return;
-        };
-
         let Some(episode_path) =
             EpisodeFilePathNorm::try_new(path_norm.to_string())
         else {
+            return;
+        };
+        let known_root = std::path::Path::new(path_norm)
+            .ancestors()
+            .skip(1)
+            .take(4)
+            .filter_map(|ancestor| {
+                SeriesRootPath::try_new(ancestor.to_string_lossy().into_owned())
+                    .ok()
+            })
+            .find(|root| {
+                self.by_root.get(root).is_some_and(|progress| {
+                    progress.expected_episode_paths.contains(&episode_path)
+                })
+            });
+        let Some(series_root_path) = known_root.or_else(|| {
+            SeriesRootPath::try_from_episode_file_path(path_norm).ok()
+        }) else {
             return;
         };
 
@@ -883,11 +895,9 @@ struct EpisodeFilePathNorm(String);
 
 impl EpisodeFilePathNorm {
     fn try_new(path_norm: String) -> Option<Self> {
-        if SeriesRootPath::try_from_episode_file_path(&path_norm).is_ok() {
-            Some(Self(path_norm))
-        } else {
-            None
-        }
+        let path = std::path::Path::new(&path_norm);
+        (path.is_absolute() && path.extension().is_some())
+            .then_some(Self(path_norm))
     }
 }
 
@@ -964,10 +974,13 @@ mod tests {
                     },
                 ),
                 season: SeasonLink::Number(season_number),
+                additional_episodes: Vec::new(),
                 episode: EpisodeLink::Hint(
                     crate::domain::scan::orchestration::context::EpisodeHint {
                         number: 1,
                         title: None,
+                        address: None,
+                        sidecar: None,
                     },
                 ),
             }),
@@ -1085,10 +1098,13 @@ mod tests {
                     },
                 ),
                 season: SeasonLink::Number(1),
+                additional_episodes: Vec::new(),
                 episode: EpisodeLink::Hint(
                     crate::domain::scan::orchestration::context::EpisodeHint {
                         number: 1,
                         title: None,
+                        address: None,
+                        sidecar: None,
                     },
                 ),
             }),
@@ -1134,6 +1150,7 @@ mod tests {
                     },
                 ),
                 season: SeasonLink::Number(1),
+                additional_episodes: Vec::new(),
                 episode: EpisodeLink::Resolved(
                     crate::domain::scan::orchestration::context::EpisodeRef {
                         id: episode_id,

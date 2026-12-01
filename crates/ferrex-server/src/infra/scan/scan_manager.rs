@@ -147,6 +147,27 @@ fn reason_message(reason_code: &str) -> &'static str {
         "media_match_ambiguous" => {
             "Multiple catalog entries fit this file. Add a provider ID to identify it."
         }
+        "episode_order_not_configured" => {
+            "The selected episode order requires provider credentials"
+        }
+        "local_episode_requires_special_address" => {
+            "A local episode needs an explicit season-zero address between 1000 and 32767"
+        }
+        "invalid_episode_range" => {
+            "The episode range is reversed or exceeds the supported size"
+        }
+        "episode_address_not_found" => {
+            "The episode address did not resolve in the selected catalog"
+        }
+        "episode_address_ambiguous" => {
+            "Multiple episodes fit this address. Add an explicit episode hint."
+        }
+        "episode_identity_conflict" => {
+            "Episode identification evidence disagrees with the catalog"
+        }
+        "episode_absolute_order_required" => {
+            "Select an absolute episode order for this series"
+        }
         "media_identity_conflict" => {
             "The explicit provider IDs identify different catalog entries"
         }

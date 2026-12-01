@@ -1424,7 +1424,7 @@ pub(crate) async fn load_season_details_bulk(
             air_date: row.air_date.map(|d| d.to_string()),
             episode_count: row.episode_count.unwrap_or_default() as u16,
             poster_path: row.poster_path.clone(),
-            primary_poster_iid: Some(row.primary_poster_image_id),
+            primary_poster_iid: row.primary_poster_image_id,
             runtime: row.runtime.map(|r| r as u32),
             external_ids: ExternalIds {
                 imdb_id: row.imdb_id.clone(),
