@@ -17,6 +17,9 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub enum Message {
     Select(String),
+    /// Rebuild a direct route after credential teardown. Only the current
+    /// profile is retained; old local capabilities never become a new login.
+    RestartCurrent,
     /// The drain may have progressed; fenced by the epoch it was sent under.
     DrainProgress,
 }
@@ -34,6 +37,7 @@ pub enum DrainStatus {
 #[derive(Debug)]
 pub struct PendingSelection {
     pub destination: String,
+    pub restore_session: bool,
     pub original_endpoint: String,
     pub original_account: Option<Uuid>,
 }
@@ -86,6 +90,7 @@ impl Lifetime {
     pub fn retarget_selection(&mut self, destination: String) {
         if let Some(selection) = self.pending_selection.as_mut() {
             selection.destination = destination;
+            selection.restore_session = true;
             self.error = None;
         }
     }

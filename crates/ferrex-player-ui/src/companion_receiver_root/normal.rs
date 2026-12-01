@@ -319,7 +319,7 @@ pub(crate) fn scope_current(state: &State, scope: &Scope) -> bool {
             grant.account_id == scope.account_id
                 && grant.server_id == scope.server_id
         })
-        && ferrex_player_api::ApiClient::normalize_endpoint(&state.server_url)
+        && ferrex_player_api::ApiClient::normalize_scope(&state.server_url)
             .ok()
             .as_deref()
             == Some(scope.origin.as_str())

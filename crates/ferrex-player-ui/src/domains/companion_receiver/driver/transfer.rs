@@ -267,11 +267,7 @@ impl Driver {
                     r.delivery.request.source.expected.context.as_ref()
                 })
                 .is_none_or(|c| c.media_id() != descriptor.media_id)
-            || url::Url::parse(api.base_url())
-                .map_err(|_| DriverError::Fenced)?
-                .origin()
-                .ascii_serialization()
-                != self.identity.credentials.origin
+            || api.scope_key() != self.identity.credentials.origin
         {
             return Err(DriverError::Fenced);
         }

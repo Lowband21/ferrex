@@ -20,7 +20,32 @@ pub fn update_staged(
     before_rebind: impl FnOnce(&mut State) -> Task<DomainMessage>,
     preserve_local_shell: impl FnOnce(&mut State, &mut State),
 ) -> Task<DomainMessage> {
+    let restart = matches!(message, Message::RestartCurrent);
+    // A completion from clearing credentials cannot replace a newer explicit
+    // server choice while its publication/native-playback drain is in progress.
+    if restart && state.endpoint.draining() {
+        return Task::none();
+    }
+    let restart_preparation = if restart {
+        // Replacing the route uses the lifecycle's existing same-server
+        // transition too, so old effects lose their epoch after sign-out.
+        let (opened, result) = ferrex_player_ui::connection::open_picker(state);
+        if !opened {
+            return Task::none();
+        }
+        ferrex_player_ui::connection::settle(state, result)
+    } else {
+        Task::none()
+    };
+    let message = if restart {
+        Message::Select(state.selected_endpoint.clone())
+    } else {
+        message
+    };
     match message {
+        Message::RestartCurrent => {
+            unreachable!("restart resolved to current profile")
+        }
         Message::DrainProgress => {
             if !state.endpoint.draining() {
                 return Task::none();
@@ -50,7 +75,7 @@ pub fn update_staged(
             )
         }
         Message::Select(raw) => {
-            let destination = match ApiClient::normalize_endpoint(&raw) {
+            let destination = match ApiClient::normalize_profile(&raw) {
                 Ok(endpoint) => endpoint,
                 Err(error) => {
                     state.endpoint.error = Some(error.to_string());
@@ -70,17 +95,18 @@ pub fn update_staged(
                 state.endpoint.retarget_selection(destination);
                 return publication_progress(state);
             }
-            if ApiClient::normalize_endpoint(&state.server_url)
-                .ok()
-                .as_ref()
-                == Some(&destination)
+            if !restart
+                && ApiClient::normalize_profile(&state.selected_endpoint)
+                    .ok()
+                    .as_ref()
+                    == Some(&destination)
             {
                 return Task::none();
             }
             // Only the lifecycle's server picker chooses a server (D6): the
             // replacement reports the choice, and that report starts the
             // epoch that fences every output of the replaced services.
-            if !state.connection.picker_open() {
+            if !restart && !state.connection.picker_open() {
                 state.endpoint.error =
                     Some("Open Change server to choose a server.".into());
                 return Task::none();
@@ -98,9 +124,16 @@ pub fn update_staged(
                         return Task::none();
                     }
                 };
-            drop(state.endpoint.chain_retirement(retirement));
+            let closing = state.direct_connection.as_ref().map(|c| c.close());
+            drop(state.endpoint.chain_retirement(Box::pin(async move {
+                retirement.await;
+                if let Some(closing) = closing {
+                    let _ = closing.await;
+                }
+            })));
             state.endpoint.stage_selection(endpoint::PendingSelection {
                 destination,
+                restore_session: !restart,
                 original_endpoint,
                 original_account,
             });
@@ -113,7 +146,11 @@ pub fn update_staged(
             if let Some(cache) = &state.disk_media_repo_cache {
                 cache.revoke();
             }
-            Task::batch([drain, publication_progress(state)])
+            Task::batch([
+                restart_preparation,
+                drain,
+                publication_progress(state),
+            ])
         }
     }
 }
@@ -145,6 +182,7 @@ fn replace_endpoint(
         selection.destination.clone(),
         state.interface_mode,
     );
+    replacement.skip_stored_session = !selection.restore_session;
     replacement.endpoint.error = AuthStorage::new()
         .and_then(|storage| {
             storage.save_selected_endpoint(&selection.destination)
@@ -225,6 +263,63 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
     use uuid::Uuid;
+
+    #[tokio::test]
+    #[ignore = "requires FERREX_ENDPOINT_TEST_ROOT and isolated XDG paths"]
+    async fn endpoint_direct_route_restart_closes_old_capability_and_preserves_pin()
+     {
+        isolated_root();
+        let descriptor = ferrex_model::connection::ConnectionDescriptor {
+            version: 1,
+            server_id: Uuid::new_v4(),
+            endpoint_key: "11".repeat(32),
+            addresses: vec!["127.0.0.1:9".into()],
+            directory_url: None,
+        };
+        let link = descriptor.to_link().unwrap();
+        let mut state = authenticated_state(&link, Uuid::new_v4());
+        let original = state.direct_connection.as_ref().unwrap().clone();
+        let route = original.base_url().to_owned();
+        let scope = state.server_url.clone();
+        let api = state.api_service.clone();
+        assert_eq!(scope, descriptor.identity_key().unwrap());
+        assert_eq!(state.selected_endpoint, link);
+        let begun = AtomicUsize::new(0);
+        let closed = AtomicUsize::new(0);
+        let epoch = state.connection.epoch();
+        let task = step(
+            &mut state,
+            Message::RestartCurrent,
+            endpoint::DrainStatus::NoExecutorJoined,
+            &begun,
+            &closed,
+        );
+        assert_eq!(format!("{:?}", original.status()), "Closed");
+        let progress = output(task, epoch).await;
+        drop(step(
+            &mut state,
+            progress,
+            endpoint::DrainStatus::NoExecutorJoined,
+            &begun,
+            &closed,
+        ));
+        assert_eq!(state.server_url, scope);
+        assert_eq!(state.selected_endpoint, link);
+        assert_ne!(state.direct_connection.as_ref().unwrap().base_url(), route);
+        assert!(!state.is_authenticated);
+        assert!(!Arc::ptr_eq(&api, &state.api_service));
+        assert!(state.connection.epoch() > epoch);
+        assert_eq!(state.endpoint.retained_count(), 1);
+        assert_eq!(begun.load(Ordering::SeqCst), 1);
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        state
+            .direct_connection
+            .as_ref()
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+    }
 
     fn isolated_root() -> String {
         let root = std::env::var("FERREX_ENDPOINT_TEST_ROOT")

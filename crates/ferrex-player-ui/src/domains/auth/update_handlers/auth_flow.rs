@@ -434,6 +434,10 @@ pub fn handle_logout_failed(
     state: &mut State,
     error: String,
 ) -> Task<AuthMessage> {
+    state.connection.notice = Some(crate::connection::LoginNotice {
+        message: Some(error.clone()),
+        password_form: true,
+    });
     state.is_authenticated = false;
     state.domains.auth.state.is_authenticated = false;
     state.domains.auth.state.user_permissions = None;

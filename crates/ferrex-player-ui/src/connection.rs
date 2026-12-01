@@ -592,7 +592,7 @@ fn done(state: &mut State, op: OpId, outcome: Outcome) -> DomainUpdateResult {
 
 /// The server key the lifecycle names a server by: its normalized address.
 pub fn server_key(url: &str) -> Option<ServerKey> {
-    ferrex_player_api::ApiClient::normalize_endpoint(url)
+    ferrex_player_api::ApiClient::normalize_scope(url)
         .ok()
         .map(ServerKey)
 }
@@ -687,6 +687,14 @@ fn execute(state: &mut State, effect: ConnectionEffect) -> DomainUpdateResult {
     };
     let task = match effect {
         ConnectionEffect::ReadStoredSession { op } => {
+            if std::mem::take(&mut state.skip_stored_session) {
+                return DomainUpdateResult::task(Task::done(message(
+                    Message::Done {
+                        op,
+                        outcome: Outcome::Stored(None),
+                    },
+                )));
+            }
             let auth = state.domains.auth.state.auth_service.clone();
             let server = state.server_url.clone();
             timed(
@@ -701,11 +709,11 @@ fn execute(state: &mut State, effect: ConnectionEffect) -> DomainUpdateResult {
                     // Only a session stored for this server, with automatic
                     // sign-in allowed on this device and by the account.
                     let same_server =
-                        ferrex_player_api::ApiClient::normalize_endpoint(
+                        ferrex_player_api::ApiClient::normalize_scope(
                             &stored.server_url,
                         )
                         .ok()
-                            == ferrex_player_api::ApiClient::normalize_endpoint(
+                            == ferrex_player_api::ApiClient::normalize_scope(
                                 &server,
                             )
                             .ok();
@@ -846,6 +854,13 @@ fn clear_session(
     op: OpId,
     scope: ClearScope,
 ) -> Task<DomainMessage> {
+    let rebuild = if state.direct_connection.is_some() {
+        Task::done(DomainMessage::Endpoint(
+            crate::endpoint::Message::RestartCurrent,
+        ))
+    } else {
+        Task::none()
+    };
     let cleared = Task::done(message(Message::Done {
         op,
         outcome: Outcome::Reported(ConnectionResult::Done),
@@ -861,7 +876,11 @@ fn clear_session(
         let logout =
             crate::domains::auth::update_handlers::handle_logout(state)
                 .map(DomainMessage::Auth);
-        return Task::batch([logout, cleared]);
+        return if state.direct_connection.is_some() {
+            logout.chain(cleared).chain(rebuild)
+        } else {
+            Task::batch([logout, cleared])
+        };
     }
     let auth = state.domains.auth.state.auth_service.clone();
     Task::future(async move {
@@ -871,6 +890,7 @@ fn clear_session(
     })
     .discard()
     .chain(cleared)
+    .chain(rebuild)
 }
 
 /// A new session, or none: bind it and do what it means natively.
@@ -1228,7 +1248,9 @@ pub fn server_chosen(state: &mut State) -> DomainUpdateResult {
     // The next login flow is the chosen server's: a notice from the last
     // one's session is stale, and a local reset's end, fenced by the epoch
     // this choice ends, never arrives to release it.
-    state.connection.notice = None;
+    if !state.skip_stored_session {
+        state.connection.notice = None;
+    }
     state.connection.resetting = false;
     step(
         state,

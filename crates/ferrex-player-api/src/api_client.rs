@@ -372,6 +372,7 @@ impl ApiClient {
             let token = client.token_store.read().await;
             crate::companion::CompanionSession::capture(
                 client.base_url.clone(),
+                client.scope_key.clone(),
                 if client.is_retired() {
                     None
                 } else {
@@ -1078,7 +1079,7 @@ impl ApiClient {
                 if reachability == Reachability::Evidence {
                     self.signal(ConnectionSignal::Unreachable { epoch });
                 }
-                return Err(error.into());
+                return Err(error.without_url().into());
             }
         };
         if response.status().is_success()
@@ -1139,7 +1140,7 @@ impl ApiClient {
         drop(refresh_guard);
         let send = self.client.execute(retry);
         drop(store);
-        let response = send.await?;
+        let response = send.await.map_err(reqwest::Error::without_url)?;
         if response.status().is_success()
             && generation != self.session_generation.load(Ordering::SeqCst)
         {
@@ -1169,7 +1170,8 @@ impl ApiClient {
             if status == StatusCode::NO_CONTENT {
                 anyhow::bail!("Empty response from server (204 No Content)");
             }
-            let payload = response.json().await?;
+            let payload =
+                response.json().await.map_err(reqwest::Error::without_url)?;
             self.ensure_session_generation(generation)?;
             decode_api_response(payload)
         } else {
@@ -1209,7 +1211,10 @@ impl ApiClient {
 
                 if content_type.contains("application/octet-stream") {
                     // Return raw bytes for the caller to deserialize
-                    let bytes = response.bytes().await?;
+                    let bytes = response
+                        .bytes()
+                        .await
+                        .map_err(reqwest::Error::without_url)?;
                     self.ensure_session_generation(generation)?;
                     Ok(bytes.to_vec())
                 } else {
@@ -1233,7 +1238,10 @@ impl ApiClient {
 
         match response.status() {
             StatusCode::OK => {
-                let status: SetupStatus = response.json().await?;
+                let status: SetupStatus = response
+                    .json()
+                    .await
+                    .map_err(reqwest::Error::without_url)?;
                 self.ensure_session_generation(generation)?;
                 Ok(status)
             }
@@ -1346,7 +1354,10 @@ impl ApiClient {
                         response.content_length().unwrap_or(1024 * 1024)
                             as usize;
                     let mut aligned = AlignedVec::with_capacity(size_hint);
-                    let bytes = response.bytes().await?;
+                    let bytes = response
+                        .bytes()
+                        .await
+                        .map_err(reqwest::Error::without_url)?;
                     self.ensure_session_generation(generation)?;
                     aligned.extend_from_slice(&bytes);
                     if aligned.capacity() > aligned.len() * 2 {
@@ -1429,7 +1440,10 @@ impl ApiClient {
                         response.content_length().unwrap_or(1024 * 1024)
                             as usize;
                     let mut aligned = AlignedVec::with_capacity(size_hint);
-                    let bytes = response.bytes().await?;
+                    let bytes = response
+                        .bytes()
+                        .await
+                        .map_err(reqwest::Error::without_url)?;
                     self.ensure_session_generation(generation)?;
                     aligned.extend_from_slice(&bytes);
                     if aligned.capacity() > aligned.len() * 2 {
@@ -1488,7 +1502,10 @@ impl ApiClient {
                     .and_then(|v| v.to_str().ok())
                     .map(|s| s.to_string());
 
-                let bytes = response.bytes().await?;
+                let bytes = response
+                    .bytes()
+                    .await
+                    .map_err(reqwest::Error::without_url)?;
                 self.ensure_session_generation(generation)?;
                 if let Some(expected) = cl
                     && expected != bytes.len()
@@ -1541,7 +1558,10 @@ impl ApiClient {
                     .and_then(|v| v.to_str().ok())
                     .map(|s| s.to_string());
 
-                let bytes = response.bytes().await?;
+                let bytes = response
+                    .bytes()
+                    .await
+                    .map_err(reqwest::Error::without_url)?;
                 self.ensure_session_generation(generation)?;
                 if let Some(expected) = cl
                     && expected != bytes.len()
@@ -2117,6 +2137,9 @@ impl ApiClient {
         ferrex_presentation::connection_lifecycle::ConnectionFailure,
     > {
         use ferrex_presentation::connection_lifecycle::ConnectionFailure;
+        if self.is_retired() {
+            return Err(ConnectionFailure::Network);
+        }
         let response = self
             .client
             .get(self.build_url(v1::setup::STATUS))
@@ -2329,7 +2352,7 @@ impl ApiClient {
                     self.ensure_session_generation(generation)?;
                     return decoder.finish();
                 }
-                Ok(Err(error)) => return Err(error.into()),
+                Ok(Err(error)) => return Err(error.without_url().into()),
                 Err(_) => {
                     self.ensure_session_generation(generation)?;
                     decoder.replay.end = ReplayEnd::TimeLimit;

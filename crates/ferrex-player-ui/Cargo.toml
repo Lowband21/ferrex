@@ -25,6 +25,7 @@ missing_docs = "allow"
 missing_debug_implementations = "warn"
 
 [dependencies]
+ferrex-connect = { path = "../ferrex-connect" }
 ferrex-remote-core = { path = "../ferrex-remote-core" }
 ferrex-design = { workspace = true }
 ferrex-core = { path = "../ferrex-core", default-features = false, features = [

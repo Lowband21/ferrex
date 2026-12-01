@@ -142,8 +142,8 @@ impl AppConfig {
 }
 
 fn sanitize_server_url(input: &str) -> String {
-    crate::infra::ApiClient::normalize_endpoint(input)
-        .unwrap_or_else(|_| "http://localhost:3000".to_owned())
+    crate::infra::ApiClient::normalize_profile(input)
+        .unwrap_or_else(|_| input.trim().to_owned())
 }
 
 fn tenfoot_mode_requested() -> bool {

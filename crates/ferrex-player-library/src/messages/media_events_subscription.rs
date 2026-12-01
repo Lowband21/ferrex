@@ -64,7 +64,10 @@ pub fn media_events_stream(
     id: &MediaEventsId,
 ) -> BoxStream<'static, MediaEventsItem> {
     let url = format!("{}{}", id.server_url, v1::events::MEDIA);
-    log::info!("Creating media events SSE connection to: {}", url);
+    log::info!(
+        "Creating media events SSE connection to: {}",
+        ferrex_player_api::api_client::diagnostic_endpoint(&url)
+    );
     Box::pin(sse_run(url, Arc::clone(&id.api), || true).filter_map(
         |item| async move {
             match item {
@@ -99,7 +102,18 @@ where
                 None if !current() => return Some((Err(None), None)),
                 None => {
                     let bearer = api.get_token().await.map(|t| t.access_token);
-                    let mut request = reqwest::Client::new().get(&url);
+                    let builder = reqwest::Client::builder()
+                        .redirect(reqwest::redirect::Policy::none());
+                    let builder =
+                        if api.scope_key().starts_with("ferrex://server/") {
+                            builder.no_proxy()
+                        } else {
+                            builder
+                        };
+                    let Ok(client) = builder.build() else {
+                        return Some((Err(Some(StreamEnd::Refused)), None));
+                    };
+                    let mut request = client.get(&url);
                     if let Some(token) = &bearer {
                         request = request.bearer_auth(token);
                     }
@@ -131,7 +145,10 @@ where
                 }
             };
             source.close();
-            log::warn!("SSE stream {url} ended: {end:?}");
+            log::warn!(
+                "SSE stream {} ended: {end:?}",
+                ferrex_player_api::api_client::diagnostic_endpoint(&url)
+            );
             Some((Err(end.filter(|_| current())), None))
         }
     }))

@@ -177,6 +177,7 @@ mod quit_tests {
         state.endpoint.stage_selection(
             ferrex_player_ui::endpoint::PendingSelection {
                 destination: "http://127.0.0.1:10".into(),
+                restore_session: true,
                 original_endpoint: "http://127.0.0.1:9".into(),
                 original_account: None,
             },

@@ -50,7 +50,7 @@ pub enum Field {
 impl Field {
     fn name(self) -> &'static str {
         match self {
-            Self::Server => "Server address",
+            Self::Server => "Server address or connection link",
             Self::Username => "Username",
             Self::Credential => "Password or PIN",
             Self::Pin => "PIN",
@@ -687,7 +687,7 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
                 picker = result;
                 let retained = &mut state.domains.ui.state.tenfoot_shell.access;
                 retained.server = Some(ServerDraft {
-                    value: state.server_url.clone(),
+                    value: state.selected_endpoint.clone(),
                     visit: uuid::Uuid::new_v4(),
                 });
                 retained.keyboard = None;
@@ -753,10 +753,10 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
             else {
                 return DomainUpdateResult::task(Task::none());
             };
-            let normalize = ferrex_player_api::ApiClient::normalize_endpoint;
+            let normalize = ferrex_player_api::ApiClient::normalize_profile;
             let same_address = normalize(&value)
                 .ok()
-                .zip(normalize(&state.server_url).ok())
+                .zip(normalize(&state.selected_endpoint).ok())
                 .is_some_and(|(draft, current)| draft == current);
             if same_address {
                 // The current address: no choice was made (D6), as Cancel.
@@ -1306,10 +1306,15 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         column![text(title).size(sizes.scale_font(38.0))].spacing(16.0 * scale);
     if !server_editing(state) {
         form = form
-            .push(text(state.server_url.as_str()).size(sizes.scale_font(22.0)));
+            .push(text(state.connection_label()).size(sizes.scale_font(22.0)));
         if let Some(view) = lifecycle {
             form = form.push(
-                text(view.status.detail.as_str()).size(sizes.scale_font(22.0)),
+                text(
+                    state
+                        .connection_problem()
+                        .unwrap_or(view.status.detail.as_str()),
+                )
+                .size(sizes.scale_font(22.0)),
             );
         }
     }

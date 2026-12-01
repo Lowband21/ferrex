@@ -317,7 +317,7 @@ pub fn update_player(
     };
 
     let api_service: Arc<dyn ApiService> = Arc::clone(&state.api_service);
-    let server_url = state.server_url.clone();
+    let server_url = state.api_service.base_url().to_owned();
     let window_size = state.window_size;
     let window_position = state.window_position;
 

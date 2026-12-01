@@ -117,6 +117,9 @@ impl ExternalMpvHandle {
         // IPC settings
         cmd.arg(format!("--input-ipc-server={}", socket_path))
             .arg("--no-config"); // Don't load user config
+        if url.contains("/__ferrex_connect/") {
+            cmd.arg("--stream-lavf-o=http_proxy=");
+        }
 
         // Window settings
         if is_fullscreen {

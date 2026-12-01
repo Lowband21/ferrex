@@ -82,6 +82,33 @@ impl Server {
                 }),
             )
             .route("/file", get(file))
+            .route(
+                "/probe",
+                get(|State(state): State<StateData>| async move {
+                    state.requests.fetch_add(1, Ordering::SeqCst);
+                    "native engine probe"
+                }),
+            )
+            .route(
+                "/audio",
+                get(|State(state): State<StateData>| async move {
+                    state.requests.fetch_add(1, Ordering::SeqCst);
+                    let mut wav = b"RIFF".to_vec();
+                    wav.extend(1636u32.to_le_bytes());
+                    wav.extend(b"WAVEfmt ");
+                    wav.extend(16u32.to_le_bytes());
+                    wav.extend(1u16.to_le_bytes());
+                    wav.extend(1u16.to_le_bytes());
+                    wav.extend(8000u32.to_le_bytes());
+                    wav.extend(16000u32.to_le_bytes());
+                    wav.extend(2u16.to_le_bytes());
+                    wav.extend(16u16.to_le_bytes());
+                    wav.extend(b"data");
+                    wav.extend(1600u32.to_le_bytes());
+                    wav.resize(1644, 0);
+                    ([("content-type", "audio/wav")], wav)
+                }),
+            )
             .route("/slow", get(slow))
             .route("/socket", get(socket))
             .with_state(state.clone());
@@ -454,5 +481,125 @@ async fn closing_during_a_dial_is_terminal_and_idempotent() {
     assert!(bridge.connect().await.is_err());
     bridge.close().await;
     assert_eq!(bridge.status(), BridgeStatus::Closed);
+    server.close().await;
+}
+
+#[tokio::test]
+async fn native_runtime_closes_captured_requests_and_local_proxy_cannot_escape()
+{
+    let server = Server::start().await;
+    let connection =
+        ferrex_connect::NativeConnection::start(server.descriptor.clone())
+            .unwrap();
+    let base = connection.base_url().to_owned();
+    let proxy = url::Url::parse(&base)
+        .unwrap()
+        .origin()
+        .ascii_serialization();
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(proxy).unwrap())
+        .build()
+        .unwrap();
+    let response = client
+        .get(format!("{base}/file"))
+        .bearer_auth("fixture")
+        .header("Range", "bytes=4-7")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 206);
+    assert_eq!(response.text().await.unwrap(), "4567");
+    assert_eq!(
+        client
+            .get("http://unrelated.invalid/file")
+            .bearer_auth("fixture")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        502
+    );
+    let mut response = client.get(format!("{base}/slow")).send().await.unwrap();
+    assert!(response.chunk().await.unwrap().is_some());
+    connection.close().await.unwrap();
+    assert_eq!(connection.status(), BridgeStatus::Closed);
+    assert!(client.get(format!("{base}/file")).send().await.is_err());
+    connection.close().await.unwrap();
+    server.close().await;
+}
+
+/// Exercises the real libsoup HTTP engine with an explicit process-local proxy.
+#[tokio::test]
+#[ignore = "requires gst-launch-1.0 in the queue check environment"]
+async fn native_gstreamer_http_reaches_only_the_pinned_bridge() {
+    let server = Server::start().await;
+    let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
+    let proxy = url::Url::parse(bridge.base_url())
+        .unwrap()
+        .origin()
+        .ascii_serialization();
+    let output = tokio::process::Command::new("gst-launch-1.0")
+        .args([
+            "-q",
+            "souphttpsrc",
+            &format!("location={}/probe", bridge.base_url()),
+            &format!("proxy={proxy}"),
+            "automatic-redirect=false",
+            "!",
+            "fakesink",
+        ])
+        .env("http_proxy", "http://127.0.0.1:1")
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("no_proxy", "")
+        .env("NO_PROXY", "")
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(20), output)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(server.state.requests.load(Ordering::SeqCst), 1);
+    bridge.close().await;
+    server.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires mpv in the queue check environment"]
+async fn native_mpv_plays_direct_bytes_with_system_proxy_disabled() {
+    let server = Server::start().await;
+    let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
+    let output = tokio::process::Command::new("mpv")
+        .args([
+            "--no-config",
+            "--vo=null",
+            "--ao=null",
+            "--terminal=no",
+            "--ytdl=no",
+            "--stream-lavf-o=http_proxy=",
+            &format!("{}/audio", bridge.base_url()),
+        ])
+        .env("http_proxy", "http://127.0.0.1:1")
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("no_proxy", "")
+        .env("NO_PROXY", "")
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(20), output)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(server.state.requests.load(Ordering::SeqCst) > 0);
+    assert!(bridge.transferred().received > 1600);
+    bridge.close().await;
     server.close().await;
 }

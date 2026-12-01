@@ -12,6 +12,8 @@ use iroh::endpoint::{
 
 mod bridge;
 mod descriptor;
+mod native;
+pub use native::NativeConnection;
 
 pub use bridge::{Bridge, BridgeStatus, IdentityMismatch, TransferBytes};
 pub use ferrex_model::connection::{ConnectionDescriptor, ServerProfile};

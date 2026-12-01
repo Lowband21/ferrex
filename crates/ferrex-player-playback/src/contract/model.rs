@@ -154,6 +154,15 @@ pub struct PlaybackSource {
 }
 
 impl PlaybackSource {
+    /// Process-owned local HTTP facade; backend proxy discovery must not send
+    /// this capability or its authorization material to an external proxy.
+    pub fn is_direct_bridge(&self) -> bool {
+        self.uri.scheme() == "http"
+            && self.uri.host_str() == Some("127.0.0.1")
+            && self.uri.port().is_some()
+            && self.uri.path().starts_with("/__ferrex_connect/")
+    }
+
     pub fn new(uri: Url) -> Self {
         Self {
             uri,

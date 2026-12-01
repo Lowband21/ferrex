@@ -115,6 +115,13 @@ pub struct State {
 
     /// Server URL - needed by multiple domains
     pub server_url: String,
+    /// Persistable URL or connection descriptor; never the local bridge.
+    pub selected_endpoint: String,
+    pub direct_connection: Option<Arc<ferrex_connect::NativeConnection>>,
+    pub direct_connection_error: Option<String>,
+    /// A route rebuilt after logout must not restore a session, even if a
+    /// storage failure left an old record behind.
+    pub skip_stored_session: bool,
 
     /// Shared services and infra
     pub api_service: Arc<dyn ApiService>,
@@ -150,6 +157,25 @@ pub struct State {
 }
 
 impl State {
+    pub fn connection_label(&self) -> String {
+        if let Ok(ferrex_player_api::ServerProfile::Direct { descriptor }) =
+            ferrex_player_api::ServerProfile::parse(&self.selected_endpoint)
+        {
+            format!("Direct server {}", descriptor.server_id)
+        } else {
+            self.server_url.clone()
+        }
+    }
+
+    pub fn connection_problem(&self) -> Option<&str> {
+        self.direct_connection_error.as_deref().or_else(|| {
+            self.direct_connection.as_ref().and_then(|connection| {
+                (connection.status() == ferrex_connect::BridgeStatus::IdentityMismatch)
+                    .then_some("The server identity has changed. Ask its owner for a fresh connection link.")
+            })
+        })
+    }
+
     /// Explicit isolated storage override; ordinary construction uses platform storage.
     pub fn configure_companion_receiver(&mut self, root: std::path::PathBuf) {
         if self.playback_runtime.operations.is_none() {
@@ -172,13 +198,60 @@ impl State {
         server_url: String,
         interface_mode: InterfaceMode,
     ) -> Self {
-        let server_url = server_url
-            .trim()
-            .trim_end_matches('/')
-            .trim_end_matches("/api/v1")
-            .trim_end_matches("/api/v2")
-            .trim_end_matches('/')
-            .to_string();
+        let selected_endpoint = ApiClient::normalize_profile(&server_url)
+            .unwrap_or_else(|_| server_url.trim().to_owned());
+        let profile =
+            ferrex_player_api::ServerProfile::parse(&selected_endpoint);
+        let server_url = profile
+            .as_ref()
+            .ok()
+            .and_then(|p| p.identity_key().ok())
+            .unwrap_or_default();
+        let mut direct_connection = None;
+        let mut direct_connection_error = None;
+        let api_client = match profile {
+            Ok(
+                ref profile @ ferrex_player_api::ServerProfile::Direct {
+                    ref descriptor,
+                },
+            ) => {
+                match ferrex_connect::NativeConnection::start(
+                    descriptor.clone(),
+                ) {
+                    Ok(connection) => {
+                        let client = ApiClient::for_profile(
+                            profile,
+                            connection.base_url().into(),
+                        )
+                        .expect("connector supplies a valid loopback route");
+                        direct_connection = Some(Arc::new(connection));
+                        client
+                    }
+                    Err(_) => {
+                        direct_connection_error = Some("Could not start direct access. Choose the connection again to retry.".into());
+                        let client = ApiClient::for_profile(
+                            profile,
+                            format!(
+                                "http://127.0.0.1:0/__ferrex_connect/{}",
+                                "_".repeat(43)
+                            ),
+                        )
+                        .expect("valid unavailable route");
+                        client.retire_endpoint();
+                        client
+                    }
+                }
+            }
+            Ok(ferrex_player_api::ServerProfile::Http { url }) => {
+                ApiClient::new(url)
+            }
+            Err(error) => {
+                direct_connection_error = Some(error.to_string());
+                let client = ApiClient::new("http://127.0.0.1:0".into());
+                client.retire_endpoint();
+                client
+            }
+        };
 
         // Create shared resources
         // Initialize MediaRepo (will be populated when libraries are loaded)
@@ -191,8 +264,6 @@ impl State {
         // Media and library domains should be combined
         let media_accessor: Accessor<ReadWrite> =
             Accessor::new(media_repo.clone());
-
-        let api_client = ApiClient::new(server_url.clone());
 
         // Generate the poster SDF font atlas off the UI thread so the first
         // frame containing a poster does not pay for it (process-global).
@@ -438,6 +509,10 @@ impl State {
             focus: FocusManager::default(),
             tab_manager,
             server_url: server_url.clone(),
+            selected_endpoint,
+            direct_connection,
+            direct_connection_error,
+            skip_stored_session: false,
             api_service,
             image_service: image_service_arc.clone(), // TODO: Fix this clone
             disk_image_cache,

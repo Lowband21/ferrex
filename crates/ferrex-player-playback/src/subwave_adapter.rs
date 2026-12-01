@@ -282,6 +282,78 @@ fn dispatch_subwave_command(
     Ok(events)
 }
 
+/// Build the existing appsink presentation with HTTP policy installed before
+/// any GStreamer state transition. An explicit loopback proxy overrides both
+/// environment and desktop proxy settings in libsoup 2 and 3; the bridge only
+/// accepts requests whose destination is its own secret-bearing local route.
+fn open_direct_bridge(
+    source: &PlaybackSource,
+    headers: &[(String, String)],
+    start: Duration,
+    prepare: bool,
+) -> Result<SubwaveVideo, subwave_core::Error> {
+    gst::init()?;
+    let sink_bin = gst::parse::bin_from_description(
+        "videoconvertscale n-threads=0 ! appsink name=subwave_appsink drop=true max-buffers=8 sync=true enable-last-sample=false caps=\"video/x-raw,format=NV12,pixel-aspect-ratio=1/1\"",
+        true,
+    )?;
+    let sink = sink_bin
+        .by_name("subwave_appsink")
+        .ok_or(subwave_core::Error::Cast)?
+        .downcast()
+        .map_err(|_| subwave_core::Error::Cast)?;
+    let pipeline = gst::ElementFactory::make("playbin3")
+        .property("uri", source.uri().as_str())
+        .property("video-sink", &sink_bin)
+        .property("message-forward", true)
+        .property("buffer-duration", 5_000_000_000i64)
+        .property("buffer-size", 3_000_000i32)
+        .build()?
+        .downcast::<gst::Pipeline>()
+        .map_err(|_| subwave_core::Error::Cast)?;
+    let proxy = source.uri().origin().ascii_serialization();
+    let configure = move |source: &gst::Element| {
+        if source.has_property("proxy") {
+            source.set_property("proxy", &proxy);
+        }
+        if source.has_property("automatic-redirect") {
+            source.set_property("automatic-redirect", false);
+        }
+    };
+    let setup = configure.clone();
+    pipeline.connect("source-setup", false, move |values| {
+        if let Some(source) =
+            values.get(1).and_then(|v| v.get::<gst::Element>().ok())
+        {
+            setup(&source);
+        }
+        None
+    });
+    pipeline
+        .connect_deep_element_added(move |_, _, element| configure(element));
+    subwave_core::http::set_http_headers_on_pipeline(&pipeline, headers);
+    if let Ok(filter) = gst::ElementFactory::make("scaletempo").build() {
+        pipeline.set_property("audio-filter", &filter);
+    }
+    let mut video =
+        subwave_appsink::video::AppsinkVideo::from_gst_pipeline_with_state(
+            pipeline,
+            sink,
+            gst::State::Paused,
+        )?;
+    if start > Duration::ZERO {
+        video.seek(start, true)?;
+    }
+    if !prepare {
+        video.set_paused(false);
+    }
+    Ok(SubwaveVideo::Appsink {
+        uri: source.uri().clone(),
+        cfg: Default::default(),
+        inner: Box::new(video),
+    })
+}
+
 impl SubwavePlaybackAdapter {
     /// Open a Subwave provider without exposing source credentials in errors or
     /// diagnostics. HTTP headers and cookies are passed in-process.
@@ -326,7 +398,9 @@ impl SubwavePlaybackAdapter {
 
         let prepare =
             source.playback_defaults().is_some() || source.start_paused();
-        let opened = if prepare && !subwave_unified::video::is_wayland() {
+        let opened = if source.is_direct_bridge() {
+            open_direct_bridge(source, &headers, start, prepare)
+        } else if prepare && !subwave_unified::video::is_wayland() {
             subwave_appsink::video::AppsinkVideo::new_prepared(
                 source.uri(),
                 start.as_secs_f64(),

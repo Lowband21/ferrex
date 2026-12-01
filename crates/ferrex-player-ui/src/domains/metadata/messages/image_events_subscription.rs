@@ -74,7 +74,10 @@ fn build_image_events_stream(
     id: &ImageEventsId,
 ) -> BoxStream<'static, DomainMessage> {
     let url = format!("{}{}", id.server_url, v1::images::EVENTS);
-    log::info!("Creating image events SSE connection to: {}", url);
+    log::info!(
+        "Creating image events SSE connection to: {}",
+        ferrex_player_api::api_client::diagnostic_endpoint(&url)
+    );
     let fence = id.fence.clone();
     let current = move || fence.is_current();
     Box::pin(sse_run(url, Arc::clone(&id.api), current).filter_map(

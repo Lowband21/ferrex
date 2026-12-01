@@ -27,7 +27,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
 
     let plans = stream_plan(LibrarySubscriptionInputs {
         load_state: state.domains.library.state.load_state.clone(),
-        server_url: state.server_url.clone(),
+        server_url: state.api_service.base_url().to_owned(),
         active_scan_ids: scan_ids,
         api_service: Arc::clone(&state.api_service),
     });

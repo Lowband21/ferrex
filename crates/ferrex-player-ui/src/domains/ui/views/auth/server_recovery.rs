@@ -69,8 +69,13 @@ pub(super) fn status(state: &State) -> Element<'_, DomainMessage> {
     }
     column![
         text(view.status.short.as_str()).size(sizes.font.body_lg),
-        text(view.status.detail.as_str()).size(sizes.font.body),
-        text(state.server_url.as_str())
+        text(
+            state
+                .connection_problem()
+                .unwrap_or(view.status.detail.as_str())
+        )
+        .size(sizes.font.body),
+        text(state.connection_label())
             .size(sizes.font.caption)
             .wrapping(text::Wrapping::WordOrGlyph),
         actions,
@@ -106,7 +111,7 @@ pub(super) fn login_server(
         )
     };
     column![
-        text(format!("Server: {}", state.server_url))
+        text(format!("Server: {}", state.connection_label()))
             .size(sizes.font.caption)
             .wrapping(text::Wrapping::WordOrGlyph),
         change,
@@ -153,15 +158,18 @@ pub(super) fn with_editor<'a>(
         auth_container(
             auth_card(
                 column![
-                    text("Server address").size(sizes.font.title_lg),
-                    text_input("http://server:3000", &draft.value)
-                        .id(ids::auth_server_address())
-                        .size(sizes.font.body)
-                        .padding(sizes.spacing.sm)
-                        .on_input(move |value| message(
-                            ServerRecoveryMessage::Edit { visit, value }
-                        ))
-                        .on_submit(connect),
+                    text("Connect to a server").size(sizes.font.title_lg),
+                    text_input(
+                        "Server address or Ferrex connection link",
+                        &draft.value
+                    )
+                    .id(ids::auth_server_address())
+                    .size(sizes.font.body)
+                    .padding(sizes.spacing.sm)
+                    .on_input(move |value| message(
+                        ServerRecoveryMessage::Edit { visit, value }
+                    ))
+                    .on_submit(connect),
                     actions,
                     error,
                 ]

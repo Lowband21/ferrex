@@ -41,7 +41,7 @@ pub async fn connect(session: CompanionSession) -> Result<(Sender, Receiver)> {
         _ => return Err(transport()),
     };
     url.set_scheme(scheme).map_err(|_| transport())?;
-    url.set_path(PATH);
+    url.set_path(&format!("{}{PATH}", url.path().trim_end_matches('/')));
     url.set_query(None);
     url.set_fragment(None);
     let mut request = url

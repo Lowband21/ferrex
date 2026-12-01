@@ -168,7 +168,7 @@ pub fn handle_transcoding_status_update(
                 let playlist_url = if playlist_path.starts_with("http") {
                     playlist_path
                 } else {
-                    format!("{}{}", state.server_url, playlist_path)
+                    format!("{}{}", state.api_service.base_url(), playlist_path)
                 };
                 log::info!(
                     "Updating playlist URL from job: {}",

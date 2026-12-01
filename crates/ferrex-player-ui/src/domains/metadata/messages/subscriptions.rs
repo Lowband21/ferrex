@@ -17,7 +17,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         && let Ok(fence) = state.companion_api.admin_session()
     {
         subs.push(super::image_events_subscription::image_events(
-            state.server_url.clone(),
+            state.api_service.base_url().to_owned(),
             Arc::clone(&state.api_service),
             scope,
             fence,

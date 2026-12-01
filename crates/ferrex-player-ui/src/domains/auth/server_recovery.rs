@@ -130,7 +130,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             }
             if current(state).is_none() {
                 state.domains.auth.server_editor = Some(Draft {
-                    value: state.server_url.clone(),
+                    value: state.selected_endpoint.clone(),
                     visit: Uuid::new_v4(),
                     submitted: false,
                     epoch,
@@ -157,9 +157,9 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             if current(state).is_some_and(|draft| draft.visit == visit) =>
         {
             let value = current(state).unwrap().value.clone();
-            let same_address = ApiClient::normalize_endpoint(&value)
+            let same_address = ApiClient::normalize_profile(&value)
                 .ok()
-                .zip(ApiClient::normalize_endpoint(&state.server_url).ok())
+                .zip(ApiClient::normalize_profile(&state.selected_endpoint).ok())
                 .is_some_and(|(draft, current)| draft == current);
             if same_address {
                 // The current address: no choice was made, and the

@@ -321,6 +321,7 @@ impl<T: DeserializeOwned> PreparedCompanion<T> {
 impl CompanionSession {
     pub(crate) fn capture(
         base_url: String,
+        scope_key: String,
         token: Option<&AuthToken>,
         owner: Arc<AtomicU64>,
         epoch: u64,
@@ -369,12 +370,16 @@ impl CompanionSession {
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .danger_accept_invalid_certs(cfg!(debug_assertions))
-            .build()
-            .map_err(|_| unavailable())?;
+            .danger_accept_invalid_certs(cfg!(debug_assertions));
+        let http = if scope_key.starts_with("ferrex://server/") {
+            http.no_proxy()
+        } else {
+            http
+        };
+        let http = http.build().map_err(|_| unavailable())?;
         let publication = Arc::new(Publication {
             identity: CompanionIdentity {
-                origin: url.origin().ascii_serialization(),
+                origin: scope_key,
                 account_id,
                 auth_session_id,
                 device_session_id,

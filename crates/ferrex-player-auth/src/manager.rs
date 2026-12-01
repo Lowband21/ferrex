@@ -574,7 +574,9 @@ impl AuthManager {
         }
 
         let response = request.send().await.map_err(|e| {
-            AuthError::Network(NetworkError::RequestFailed(e.to_string()))
+            AuthError::Network(NetworkError::RequestFailed(
+                e.without_url().to_string(),
+            ))
         })?;
         self.parse_api_response(path, response).await
     }
@@ -600,7 +602,9 @@ impl AuthManager {
         }
 
         let response = request.send().await.map_err(|e| {
-            AuthError::Network(NetworkError::RequestFailed(e.to_string()))
+            AuthError::Network(NetworkError::RequestFailed(
+                e.without_url().to_string(),
+            ))
         })?;
 
         match response.status() {
@@ -637,7 +641,7 @@ impl AuthManager {
                 let api_response: ApiResponse<R> =
                     response.json().await.map_err(|e| {
                         AuthError::Network(NetworkError::InvalidResponse(
-                            e.to_string(),
+                            e.without_url().to_string(),
                         ))
                     })?;
                 api_response.data.ok_or_else(|| {
@@ -1041,7 +1045,9 @@ impl AuthManager {
             .send()
             .await
             .map_err(|e| {
-                AuthError::Network(NetworkError::RequestFailed(e.to_string()))
+                AuthError::Network(NetworkError::RequestFailed(
+                    e.without_url().to_string(),
+                ))
             })?;
         self.parse_api_response(path, response).await
     }
@@ -1158,7 +1164,9 @@ impl AuthManager {
             .send()
             .await
             .map_err(|e| {
-                AuthError::Network(NetworkError::RequestFailed(e.to_string()))
+                AuthError::Network(NetworkError::RequestFailed(
+                    e.without_url().to_string(),
+                ))
             })?;
         if matches!(
             response.status(),
@@ -1358,7 +1366,7 @@ impl AuthManager {
         if let Some(token) = token {
             let response = self.api_client.http_client().post(self.api_client.build_url(v1::auth::LOGOUT))
                 .bearer_auth(token.access_token).json(&json!({})).timeout(std::time::Duration::from_secs(2))
-                .send().await.map_err(|e| AuthError::Network(NetworkError::RequestFailed(format!("Signed out locally; server sign-out could not be confirmed: {e}"))));
+                .send().await.map_err(|e| AuthError::Network(NetworkError::RequestFailed(format!("Signed out locally; server sign-out could not be confirmed: {}", e.without_url()))));
             match response {
                 Ok(response) if response.status().is_success() => Ok(()),
                 Ok(_) => Err(AuthError::Network(NetworkError::RequestFailed("Signed out locally; server sign-out could not be confirmed".into()))),
@@ -1408,7 +1416,9 @@ impl AuthManager {
         );
         let request = self.api_client.build_request(request).await;
         let response = request.send().await.map_err(|e| {
-            AuthError::Network(NetworkError::RequestFailed(e.to_string()))
+            AuthError::Network(NetworkError::RequestFailed(
+                e.without_url().to_string(),
+            ))
         })?;
 
         match response.status() {

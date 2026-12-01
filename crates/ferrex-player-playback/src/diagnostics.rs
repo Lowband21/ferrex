@@ -334,12 +334,13 @@ fn duration_millis(duration: std::time::Duration) -> u64 {
 
 /// Redact access-token query values from playback URLs or log lines that contain them.
 pub fn redact_playback_url(input: &str) -> String {
-    redact_query_value(input, ACCESS_TOKEN_PARAM, REDACTED_TOKEN)
+    let input = redact_query_value(input, "/__ferrex_connect/", REDACTED_TOKEN);
+    redact_query_value(&input, ACCESS_TOKEN_PARAM, REDACTED_TOKEN)
 }
 
 /// Returns true when the string contains an access-token query parameter.
 pub(crate) fn contains_access_token(input: &str) -> bool {
-    input.contains(ACCESS_TOKEN_PARAM)
+    input.contains(ACCESS_TOKEN_PARAM) || input.contains("/__ferrex_connect/")
 }
 
 fn redact_query_value(input: &str, key: &str, replacement: &str) -> String {

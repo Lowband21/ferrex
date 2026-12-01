@@ -381,12 +381,7 @@ impl Driver {
         self.current()?;
         self.fence.check(run, epoch)?;
         let server_url = api.base_url().to_owned();
-        if url::Url::parse(&server_url)
-            .map_err(|_| DriverError::Fenced)?
-            .origin()
-            .ascii_serialization()
-            != self.identity.credentials.origin
-        {
+        if api.scope_key() != self.identity.credentials.origin {
             return Err(DriverError::Fenced);
         }
         let token = api.get_token().await.ok_or(DriverError::Fenced)?;

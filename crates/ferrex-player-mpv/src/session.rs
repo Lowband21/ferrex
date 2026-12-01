@@ -1603,6 +1603,7 @@ fn copy_event_c_string(
 fn redact_log_text(input: &str) -> String {
     let mut output = input.to_owned();
     for marker in [
+        "/__ferrex_connect/",
         "access_token=",
         "api_key=",
         "apikey=",

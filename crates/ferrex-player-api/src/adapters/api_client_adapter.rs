@@ -812,7 +812,10 @@ impl ApiService for ApiClientAdapter {
             "{id}",
             library_id.to_string(),
         ));
-        log::info!("Fetching library media from {}", url);
+        log::info!(
+            "Fetching library media from {}",
+            crate::api_client::diagnostic_endpoint(&url)
+        );
         let request = self.client.client.get(&url);
         let request = self.client.build_request(request).await;
 

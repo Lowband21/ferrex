@@ -179,11 +179,16 @@ impl Bridge {
 
     /// Cancel requests and upgrades, close QUIC, and join all owned tasks.
     pub async fn close(&self) {
-        self.shared.cancel.cancel();
-        self.shared.set_status(BridgeStatus::Closed);
+        self.cancel();
         self.shared.endpoint.close().await;
         self.shared.tasks.close();
         self.shared.tasks.wait().await;
+    }
+
+    /// Synchronously revoke this bridge before awaiting its shutdown.
+    pub fn cancel(&self) {
+        self.shared.cancel.cancel();
+        self.shared.set_status(BridgeStatus::Closed);
     }
 }
 
@@ -334,7 +339,13 @@ async fn forward(
     let result = async {
         ensure!(!request.headers().contains_key(header::ORIGIN), "browser request refused");
         ensure!(request.headers().get(header::HOST).and_then(|h| h.to_str().ok()) == Some(&state.authority), "invalid bridge authority");
-        ensure!(request.method() != hyper::Method::CONNECT && request.uri().scheme().is_none(), "proxy request refused");
+        // Native media engines may explicitly use this same loopback socket as
+        // their HTTP proxy to override system proxy discovery. Only our own
+        // authority is accepted; this never becomes an arbitrary proxy.
+        ensure!(request.method() != hyper::Method::CONNECT, "proxy request refused");
+        if let Some(scheme) = request.uri().scheme_str() {
+            ensure!(scheme == "http" && request.uri().authority().is_some_and(|a| a.as_str() == state.authority), "proxy destination refused");
+        }
         let raw = request.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
         let path = raw.strip_prefix(&state.prefix).filter(|p| p.starts_with('/')).ok_or_else(|| anyhow::anyhow!("invalid bridge credential"))?;
         *request.uri_mut() = path.parse()?;

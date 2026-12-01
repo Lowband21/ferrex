@@ -27,7 +27,10 @@ pub async fn connect(api: &ApiClient) -> Result<(Sender, Receiver), StreamEnd> {
         _ => return Err(StreamEnd::Refused),
     };
     url.set_scheme(scheme).map_err(|_| StreamEnd::Refused)?;
-    url.set_path("/api/v1/remote");
+    url.set_path(&format!(
+        "{}/api/v1/remote",
+        url.path().trim_end_matches('/')
+    ));
     url.set_query(None);
     url.set_fragment(None);
     let mut request = url
@@ -107,5 +110,92 @@ impl Receiver {
                 _ => return Err(()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod direct_route_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio_tungstenite::tungstenite::handshake::server::{
+        Request, Response,
+    };
+
+    #[tokio::test]
+    async fn upgrades_keep_bridge_prefix_while_companion_identity_keeps_the_pin()
+     {
+        // Local HTTP facade fixture: QUIC and pin checks are exercised by
+        // ferrex-connect's real-socket integration suite.
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let prefix = format!("/__ferrex_connect/{}", "a".repeat(43));
+        let route =
+            format!("http://{}{}", listener.local_addr().unwrap(), prefix);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let captured = requests.clone();
+        let server = tokio::spawn(async move {
+            let mut sockets = Vec::new();
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let captured = captured.clone();
+                sockets.push(
+                    tokio_tungstenite::accept_hdr_async(
+                        socket,
+                        move |request: &Request, response: Response| {
+                            assert_eq!(
+                                request.headers()["Authorization"],
+                                "Bearer fixture"
+                            );
+                            captured
+                                .lock()
+                                .unwrap()
+                                .push(request.uri().path().to_owned());
+                            Ok(response)
+                        },
+                    )
+                    .await
+                    .unwrap(),
+                );
+            }
+            std::future::pending::<()>().await;
+        });
+        let profile = crate::ServerProfile::Direct {
+            descriptor: crate::ConnectionDescriptor {
+                version: 1,
+                server_id: uuid::Uuid::new_v4(),
+                endpoint_key: "11".repeat(32),
+                addresses: vec!["127.0.0.1:9".into()],
+                directory_url: None,
+            },
+        };
+        let api = ApiClient::for_profile(&profile, route).unwrap();
+        api.set_token(Some(ferrex_core::player_prelude::AuthToken {
+            access_token: "fixture".into(),
+            refresh_token: "fixture-refresh".into(),
+            expires_in: 900,
+            user_id: Some(uuid::Uuid::new_v4()),
+            session_id: Some(uuid::Uuid::new_v4()),
+            device_session_id: Some(uuid::Uuid::new_v4()),
+            scope: ferrex_core::domain::users::auth::domain::value_objects::SessionScope::Full,
+        }))
+        .await;
+        let _remote = connect(&api).await.unwrap();
+        let companion = api.companion_session().await.unwrap();
+        assert_eq!(
+            companion.identity().origin,
+            profile.identity_key().unwrap()
+        );
+        let _live = crate::companion::live::connect(companion).await.unwrap();
+        let expected = vec![
+            format!("{prefix}/api/v1/remote"),
+            format!(
+                "{prefix}{}",
+                ferrex_core::api::types::companion::live::PATH
+            ),
+        ];
+        assert_eq!(*requests.lock().unwrap(), expected);
+        api.retire_endpoint();
+        assert!(api.companion_session().await.is_err());
+        server.abort();
     }
 }

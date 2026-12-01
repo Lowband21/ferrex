@@ -3349,6 +3349,14 @@ fn build_load_command_with_preferences(
         ));
     }
 
+    if source.is_direct_bridge() {
+        // The empty AVOption is significant: mpv's empty http-proxy option
+        // alone leaves FFmpeg free to use the environment's http_proxy.
+        options.push((
+            "stream-lavf-o".into(),
+            MpvNode::String("http_proxy=".into()),
+        ));
+    }
     let mut headers = Vec::new();
     for header in source.headers() {
         validate_header_name(&header.name)?;
