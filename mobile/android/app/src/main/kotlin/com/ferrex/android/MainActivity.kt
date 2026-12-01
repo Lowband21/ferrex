@@ -1,6 +1,15 @@
 package com.ferrex.android
 
+import android.app.PictureInPictureUiState
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import com.ferrex.android.ui.player.LocalPhonePictureInPicture
+import com.ferrex.android.ui.player.PhonePictureInPicture
+import kotlinx.coroutines.flow.merge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -33,6 +42,7 @@ internal object FerrexShellCopy {
 
 class MainActivity : ComponentActivity() {
     private var playbackOpen by mutableIntStateOf(0)
+    private val picture by lazy { PhonePictureInPicture(this) }
     private var playbackRoot: com.ferrex.android.core.di.AndroidConnectedPlaybackRoot? = null
     private val dependencies by lazy {
         (application as FerrexDiagnosticsApplication).sessionRuntime.getOrStart("Ferrex Android")
@@ -94,44 +104,82 @@ class MainActivity : ComponentActivity() {
         })[PlaybackSessionViewModel::class.java]
         AndroidDisplayDiagnostics.logCurrentDisplay(this, window)
         setContent {
+            val host = connectedPlayback.host
+            LaunchedEffect(host) {
+                merge(host.updates, host.controlChanges, snapshotFlow { host.presentationVisit })
+                    .collect { picture.hostChanged() }
+            }
             FerrexTheme {
-                FerrexNavGraph(
-                    authManager = dependencies.authManager,
-                    connection = dependencies.connection,
-                    adminTransport = dependencies.adminTransport,
-                    artworkTransport = dependencies.artworkTransport,
-                    tvAuthorization = dependencies.tvAuthorization,
-                    playbackSession = playbackSession,
-                    playbackOpen = playbackOpen,
-                    ordinaryPlayback = connectedPlayback.ordinaryPlayback,
-                    connectedPlayback = connectedPlayback,
-                    channelFeature = connectedPlayback.channelFeature,
-                    channelPlayLocal = connectedPlayback::playChannelLocal, channelNextLocal = connectedPlayback::nextChannelTurn,
-                    shell = shell,
-                    libraryRepository = dependencies.libraryRepository,
-                    libraryIndexTransport = dependencies.libraryIndexTransport,
-                    imageRepository = dependencies.imageRepository,
-                    imagePipeline = dependencies.imagePipeline,
-                    homeController = dependencies.homeController,
-                    continueWatchingRepository = dependencies.continueWatchingRepository,
-                    watchRepository = dependencies.watchRepository,
-                    watchStateInvalidationBus = dependencies.watchStateInvalidationBus,
-                    searchRepository = dependencies.searchRepository,
-                    collectionSaveController = dependencies.collectionSaveController,
-                    collectionAuthoringController = dependencies.collectionAuthoringController,
-                    collectionViewQueryReader = dependencies.collectionViewQueryReader,
-                    collectionViewQueryOwner = dependencies.collectionViewQueryOwner,
-                    collectionOccurrenceResolver = dependencies.collectionOccurrenceResolver,
-                    playbackTicketTransport = dependencies.playbackTicketTransport,
-                    playbackStreamUrlFactory = dependencies.playbackStreamUrlFactory,
-                    playbackProgressReporter = dependencies.playbackProgressReporter,
-                    playbackResumeProgressProvider = dependencies.playbackResumeProgressProvider,
-                    streamingHttpClient = dependencies.streamingHttpClient,
-                    diagnostics = dependencies.diagnostics,
-                )
+                CompositionLocalProvider(LocalPhonePictureInPicture provides picture) {
+                    FerrexNavGraph(
+                        authManager = dependencies.authManager,
+                        connection = dependencies.connection,
+                        adminTransport = dependencies.adminTransport,
+                        artworkTransport = dependencies.artworkTransport,
+                        tvAuthorization = dependencies.tvAuthorization,
+                        playbackSession = playbackSession,
+                        playbackOpen = playbackOpen,
+                        ordinaryPlayback = connectedPlayback.ordinaryPlayback,
+                        connectedPlayback = connectedPlayback,
+                        channelFeature = connectedPlayback.channelFeature,
+                        channelPlayLocal = connectedPlayback::playChannelLocal, channelNextLocal = connectedPlayback::nextChannelTurn,
+                        shell = shell,
+                        libraryRepository = dependencies.libraryRepository,
+                        libraryIndexTransport = dependencies.libraryIndexTransport,
+                        imageRepository = dependencies.imageRepository,
+                        imagePipeline = dependencies.imagePipeline,
+                        homeController = dependencies.homeController,
+                        continueWatchingRepository = dependencies.continueWatchingRepository,
+                        watchRepository = dependencies.watchRepository,
+                        watchStateInvalidationBus = dependencies.watchStateInvalidationBus,
+                        searchRepository = dependencies.searchRepository,
+                        collectionSaveController = dependencies.collectionSaveController,
+                        collectionAuthoringController = dependencies.collectionAuthoringController,
+                        collectionViewQueryReader = dependencies.collectionViewQueryReader,
+                        collectionViewQueryOwner = dependencies.collectionViewQueryOwner,
+                        collectionOccurrenceResolver = dependencies.collectionOccurrenceResolver,
+                        playbackTicketTransport = dependencies.playbackTicketTransport,
+                        playbackStreamUrlFactory = dependencies.playbackStreamUrlFactory,
+                        playbackProgressReporter = dependencies.playbackProgressReporter,
+                        playbackResumeProgressProvider = dependencies.playbackResumeProgressProvider,
+                        streamingHttpClient = dependencies.streamingHttpClient,
+                        diagnostics = dependencies.diagnostics,
+                    )
+                }
             }
         }
     }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        picture.userLeave()
+    }
+
+    override fun onPictureInPictureModeChanged(inPicture: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(inPicture, newConfig)
+        picture.modeChanged(inPicture)
+    }
+
+    override fun onPictureInPictureUiStateChanged(state: PictureInPictureUiState) {
+        super.onPictureInPictureUiStateChanged(state)
+        if (Build.VERSION.SDK_INT >= 35 && state.isTransitioningToPip) picture.startTransition()
+    }
+
+    override fun onPause() {
+        picture.paused()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        picture.resumed()
+    }
+
+    override fun onDestroy() {
+        picture.destroy()
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

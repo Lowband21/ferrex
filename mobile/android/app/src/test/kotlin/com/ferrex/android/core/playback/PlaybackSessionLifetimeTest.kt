@@ -92,6 +92,35 @@ class PlaybackSessionLifetimeTest {
         assertNull(owner.host.activeRoute)
     }
 
+    @Test fun closingPictureDuringAnEpisodeHandoffPausesThatVisitOnly() = runTest(dispatcher) {
+        val owner = owner()
+        try {
+            assertTrue(owner.launch(route))
+            runCurrent()
+            val visit = requireNotNull(owner.presentationVisit)
+
+            gate = CompletableDeferred()
+            assertTrue(owner.launch(route.copy(logicalMediaId = "next")))
+            runCurrent()
+            assertSame(visit, owner.presentationVisit)
+            owner.host.pauseDismissedPicture(visit)
+            gate!!.complete(Unit)
+            runCurrent()
+            assertEquals(1, players.last().preparations)
+            assertFalse(players.last().isPlaying)
+
+            owner.finish()
+            gate = null
+            assertTrue(owner.launch(route))
+            runCurrent()
+            owner.host.pauseDismissedPicture(visit)
+            assertTrue(players.last().isPlaying)
+        } finally {
+            gate?.complete(Unit)
+            owner.finish()
+        }
+    }
+
     @Test fun attachmentsAndDiagnosticsKeepTheActualSessionWithoutPreparingOrResettingIt() = runTest(dispatcher) {
         val owner = owner()
         assertNull(owner.activeRoute)

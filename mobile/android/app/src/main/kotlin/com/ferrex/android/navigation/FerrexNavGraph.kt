@@ -135,7 +135,8 @@ internal fun FerrexNavGraph(
         }
     }
 
-    if (diagnosticsOpen) {
+    val pictureOnly = com.ferrex.android.ui.player.LocalPhonePictureInPicture.current?.videoOnly == true
+    if (diagnosticsOpen && !pictureOnly) {
         PhoneDiagnosticsScreen(
             diagnostics = diagnostics,
             onBack = { diagnosticsOpen = false },
@@ -143,7 +144,7 @@ internal fun FerrexNavGraph(
         return
     }
 
-    if (tvAuthorization != null && session != null && phoneTvState.visible && tvAuthorization.phoneVisibleForCurrentSession()) {
+    if (!pictureOnly && tvAuthorization != null && session != null && phoneTvState.visible && tvAuthorization.phoneVisibleForCurrentSession()) {
         PhoneTvAuthorizationHost(tvAuthorization, phoneTvState)
         return
     }

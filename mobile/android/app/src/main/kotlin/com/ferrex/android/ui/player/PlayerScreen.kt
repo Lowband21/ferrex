@@ -326,6 +326,8 @@ fun PlayerScreen(
     onOpenNowPlaying: (() -> Unit)? = null,
 ) {
     val visit = session.presentationVisit ?: return
+    val picture = LocalPhonePictureInPicture.current.takeIf { chrome == PlayerChrome.Phone }
+    val videoOnly = picture?.videoOnly == true
     val launchId = session.launchId
     val playerState by session.state.collectAsState()
     val feedback by session.feedback.collectAsState()
@@ -353,9 +355,9 @@ fun PlayerScreen(
         phoneLockedOrientation = phoneOrientation.orientation,
     )
 
-    PlaybackWindowPolicyEffect(windowPolicy, chrome)
+    if (!videoOnly) PlaybackWindowPolicyEffect(windowPolicy, chrome)
 
-    BackHandler(enabled = chrome == PlayerChrome.Phone || playerState !is PlaybackPlayerState.Ready) {
+    BackHandler(enabled = !videoOnly && (chrome == PlayerChrome.Phone || playerState !is PlaybackPlayerState.Ready)) {
         exitPlayback()
 
     }
@@ -367,12 +369,12 @@ fun PlayerScreen(
         contentAlignment = Alignment.Center,
     ) {
         when (val state = playerState) {
-            PlaybackPlayerState.Idle -> if (session.activeRoute == null) {
+            PlaybackPlayerState.Idle -> if (!videoOnly && session.activeRoute == null) {
                 // An accepted next item is resolving its route. Retain only this UI visit,
                 // orientation and exit action; no outgoing ticket/player is kept executable.
                 CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
             }
-            is PlaybackPlayerState.Loading -> PlaybackStatus(
+            is PlaybackPlayerState.Loading -> if (!videoOnly) PlaybackStatus(
                 feedback = feedback.takeUnless { it.kind == PlaybackFeedbackKind.None }
                     ?: PlaybackFeedback(PlaybackFeedbackKind.Preparing, "Preparing playback", spinner = true),
                 chrome = chrome, fullScreen = true, onBack = ::exitPlayback,
@@ -396,7 +398,7 @@ fun PlayerScreen(
                 tvControlsContent = tvControlsContent,
                 onOpenNowPlaying = onOpenNowPlaying?.let { action -> { attachedAction(action) } },
             )
-            is PlaybackPlayerState.Error -> PlaybackErrorPanel(
+            is PlaybackPlayerState.Error -> if (!videoOnly) PlaybackErrorPanel(
                 failure = state.failure,
                 actions = state.actions,
                 chrome = chrome,
@@ -407,7 +409,7 @@ fun PlayerScreen(
 
                 onOpenDiagnostics = onOpenDiagnostics?.let { action -> { attachedAction(action) } },
             )
-            is PlaybackPlayerState.SessionInvalidated -> PlaybackErrorPanel(
+            is PlaybackPlayerState.SessionInvalidated -> if (!videoOnly) PlaybackErrorPanel(
                 failure = state.failure.copy(message = "Playback authorization could not be recovered. Sign in again to continue."),
                 actions = PlaybackRecoveryActions.sessionInvalidated(),
                 chrome = chrome,
@@ -419,8 +421,8 @@ fun PlayerScreen(
                 onOpenDiagnostics = onOpenDiagnostics?.let { action -> { attachedAction(action) } },
             )
         }
-        ChannelPlayerChrome(session, onExit = ::exitPlayback, modifier = Modifier.align(Alignment.TopStart), tv = chrome == PlayerChrome.Tv)
-        if (playerState is PlaybackPlayerState.Ready && feedback.kind != PlaybackFeedbackKind.None) {
+        if (!videoOnly) ChannelPlayerChrome(session, onExit = ::exitPlayback, modifier = Modifier.align(Alignment.TopStart), tv = chrome == PlayerChrome.Tv)
+        if (!videoOnly && playerState is PlaybackPlayerState.Ready && feedback.kind != PlaybackFeedbackKind.None) {
             PlaybackStatus(feedback, chrome, onBack = ::exitPlayback, onRetry = { session.retry(launchId) }, onSignOut = onSignOut)
         }
     }
@@ -922,12 +924,20 @@ private fun PlayerContent(
     tvControlsContent: TvPlayerControlsContent? = null,
     onOpenNowPlaying: (() -> Unit)? = null,
 ) {
+    val picture = LocalPhonePictureInPicture.current.takeIf { chrome == PlayerChrome.Phone }
+    val videoOnly = picture?.videoOnly == true
     val queue by session.queue.collectAsState()
     val channelStatus by session.host.channelStatus.collectAsState()
     val portraitPhone = chrome == PlayerChrome.Phone &&
         LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
     var queueOpen by remember(session.launchId) { mutableStateOf(false) }
     var localNowPlayingOpen by remember(session.launchId) { mutableStateOf(false) }
+    LaunchedEffect(videoOnly) {
+        if (videoOnly) {
+            queueOpen = false
+            localNowPlayingOpen = false
+        }
+    }
     val exoPlayer = session.player ?: return
     val outputDiagnostics = remember { PlayerOutputDiagnostics() }
     val phoneBuffering = remember { PhoneBufferingIndicator() }
@@ -939,12 +949,12 @@ private fun PlayerContent(
     val attached = remember(session, attachment, nativeUpdate) { attachment?.let(session::attached) == true }
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
-    DisposableEffect(activity, exoPlayer, session, attachment) {
+    DisposableEffect(activity, exoPlayer, session, attachment, videoOnly) {
         val window = activity?.window
         val flag = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         val previouslyKeptOn = window?.attributes?.flags?.and(flag) != 0 && window != null
         fun updateScreenOn() {
-            val playing = attachment?.let(session::attached) == true && exoPlayer.playWhenReady &&
+            val playing = !videoOnly && attachment?.let(session::attached) == true && exoPlayer.playWhenReady &&
                 exoPlayer.playbackState in setOf(Player.STATE_BUFFERING, Player.STATE_READY) && exoPlayer.playerError == null
             if (previouslyKeptOn || playing) window?.addFlags(flag) else window?.clearFlags(flag)
         }
@@ -978,15 +988,19 @@ private fun PlayerContent(
                         session.host.surfaceAttached(session.launchId, ready)
                     }
                     view.bindPlaybackPlayer(exoPlayer, current)
-                }
+                    picture?.bind(view, exoPlayer, session.host) {
+                        attachment?.let(session::attached) == true && session.player === exoPlayer
+                    }
+                } else picture?.unbind(view)
                 if (chrome == PlayerChrome.Phone) phoneBuffering.bind(view, exoPlayer,
-                    feedback.kind in setOf(PlaybackFeedbackKind.Buffering, PlaybackFeedbackKind.ConnectionProblem) && feedback.spinner)
+                    !videoOnly && feedback.kind in setOf(PlaybackFeedbackKind.Buffering, PlaybackFeedbackKind.ConnectionProblem) && feedback.spinner)
                 else view.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                view.useController = chrome == PlayerChrome.Phone
-                view.resizeMode = if (portraitPhone) AspectRatioFrameLayout.RESIZE_MODE_FIT else aspectRatioMode.resizeMode
+                view.useController = chrome == PlayerChrome.Phone && !videoOnly
+                view.resizeMode = if (portraitPhone || videoOnly) AspectRatioFrameLayout.RESIZE_MODE_FIT else aspectRatioMode.resizeMode
                 (view as? PhonePlayerView)?.updateActions(
                     queue = queue,
                     onOpenQueue = { session.host.queueBinding?.opened(); queueOpen = true },
+                    onPictureInPicture = picture?.takeIf { it.canEnter }?.let { it::enter },
                     onOpenNowPlaying = if (channelStatus != null) null else if (queue != null) ({ localNowPlayingOpen = true }) else onOpenNowPlaying,
                     showsOrientationLock = windowPolicy.showsOrientationLockControl,
                     orientationLocked = phoneOrientationLocked,
@@ -1000,6 +1014,7 @@ private fun PlayerContent(
                 )
             },
             onRelease = { view ->
+                picture?.unbind(view)
                 phoneBuffering.unbind(view)
                 outputDiagnostics.unbind(view)
                 view.player = null
@@ -1019,7 +1034,7 @@ private fun PlayerContent(
             )
         }
 
-        if (localNowPlayingOpen) queue?.let { currentQueue ->
+        if (!videoOnly && localNowPlayingOpen) queue?.let { currentQueue ->
             LocalNowPlayingSheet(currentQueue, exoPlayer.playWhenReady,
                 onDismiss = { localNowPlayingOpen = false },
                 onPrevious = { exoPlayer.seekToPreviousMediaItem() },
@@ -1028,7 +1043,7 @@ private fun PlayerContent(
                 onOpenQueue = { session.host.queueBinding?.opened(); localNowPlayingOpen = false; queueOpen = true },
                 onDevices = onOpenNowPlaying?.let { action -> { localNowPlayingOpen = false; action() } })
         }
-        if (queueOpen) queue?.let { currentQueue ->
+        if (!videoOnly && queueOpen) queue?.let { currentQueue ->
             PlaybackQueueSheet(currentQueue, chrome == PlayerChrome.Tv,
                 onDismiss = { queueOpen = false },
                 onJump = { key -> if (session.queueJump(key, exoPlayer)) queueOpen = false },
@@ -1036,7 +1051,7 @@ private fun PlayerContent(
                 channelStatus = channelStatus)
         }
 
-        (controlProblem ?: audioTrackWarning)?.let { warning ->
+        if (!videoOnly) (controlProblem ?: audioTrackWarning)?.let { warning ->
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopCenter)

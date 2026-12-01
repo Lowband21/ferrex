@@ -5,6 +5,7 @@ import com.ferrex.presentation.core.BackAction
 import com.ferrex.presentation.core.BackSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -297,7 +298,12 @@ internal fun PhoneHomeScreen(
     val seriesFilter by routes::seriesFilter
     val selectedDetailRoute by routes::selectedDetailRoute
     val activePlaybackContract by routes::activePlaybackContract
+    val pictureOnly = com.ferrex.android.ui.player.LocalPhonePictureInPicture.current?.videoOnly == true
     val playerVisible = activePlaybackContract != null || playbackSession?.presentationVisit != null
+    if (pictureOnly && !playerVisible) {
+        Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black))
+        return
+    }
     val restoredPlayback = ordinaryPlayback?.restored?.collectAsState()?.value
     LaunchedEffect(restoredPlayback, shell?.admissionGeneration) {
         val restored = restoredPlayback ?: return@LaunchedEffect
@@ -358,7 +364,7 @@ internal fun PhoneHomeScreen(
         // Catalog admission has no authority over the already authenticated live remote link.
         com.ferrex.android.ui.companion.PhoneRemotePlayerHost(companionRoot.strip, companionRoot.nowPlaying,
             { companionRoot.content(androidx.compose.foundation.layout.PaddingValues()) }) { PhoneLoadingScreen() }
-        companionRoot.sheets()
+        if (!pictureOnly) companionRoot.sheets()
         return
     }
     // Construct from the admitted generation, never from the early empty/loading composition.
@@ -1923,7 +1929,7 @@ internal fun PhoneHomeScreen(
             }
             }
         }
-        companionRoot.sheets()
+        if (!pictureOnly) companionRoot.sheets()
         if (collectionActionId != null) {
             val dismissAction = { collectionActionId = null; collectionActionBusy = false; collectionActionError = null; collectionActionRetry = null }
             AlertDialog(onDismissRequest = dismissAction, title = { Text(if (collectionActionBusy) "Opening media" else "Couldn't open media") },

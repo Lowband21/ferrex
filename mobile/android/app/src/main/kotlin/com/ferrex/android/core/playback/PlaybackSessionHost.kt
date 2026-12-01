@@ -211,6 +211,17 @@ internal class PlaybackSessionHost(
     internal var presentationVisit: PresentationVisit? by mutableStateOf(null)
         private set
     private var presentationTransition: PresentationTransition? = null
+    private var pauseOnPrepare: PresentationVisit? = null
+
+    internal fun pauseDismissedPicture(visit: PresentationVisit) {
+        fun current() = presentationVisit === visit && !remoteControlSelected && playbackAuthorityCurrent
+        if (!current()) return
+        val native = player
+        val paused = native != null && native.playbackState != Player.STATE_ENDED &&
+            dispatchControl(PlaybackControl.SetPlaying(false), stillCurrent = ::current)
+        if (!paused || native?.currentMediaItem == null) pauseOnPrepare = visit
+        checkpointBackground()
+    }
 
     internal fun beginPresentationTransition(operationId: String, outgoing: ChannelExecutionContext,
         target: com.ferrex.android.core.channels.ChannelPlaybackContext, allowed: () -> Boolean): PresentationTransition? {
@@ -489,9 +500,12 @@ internal class PlaybackSessionHost(
                         session.preparation = state.preparationId
                         if (!(first && session.allocatedGeneration != null)) rotateNativeOwnership()
                         val desired = session.startState
-                        player.prepare(if (desired == null) state.prepared else state.prepared.copy(
+                        val prepared = if (desired == null) state.prepared else state.prepared.copy(
                             playWhenReady = if (first) desired.playing else player.media3?.playWhenReady ?: desired.playing,
-                            trackPreferences = desired.tracks.takeIf { first }))
+                            trackPreferences = desired.tracks.takeIf { first })
+                        val dismissed = pauseOnPrepare === visit
+                        if (dismissed) pauseOnPrepare = null
+                        player.prepare(if (dismissed) prepared.copy(playWhenReady = false) else prepared)
                         // Native prepare may synchronously deliver EOF and retire or
                         // replace this session. Its Ready state cannot revive that UI.
                         if (!accepts(id) || live !== session) return@collect
@@ -590,6 +604,7 @@ internal class PlaybackSessionHost(
                 if (authorized && !cleared) beforeLocalMutation()
                 presentationTransition = null
                 presentationVisit = null
+                pauseOnPrepare = null
                 _updates.value++
             }
             if (!keepPlace && id == launchId && live == null && retainedPausedRoute != null) {
@@ -606,7 +621,7 @@ internal class PlaybackSessionHost(
         }
         val transition = presentationTransition?.takeIf { it.outgoing === session.context && it.current() }
         val preserveVisit = keepPlace || reason == PlaybackEndReason.Replaced || (!authorized && reason == PlaybackEndReason.AuthorityLost && transition != null)
-        if (!preserveVisit) { presentationTransition = null; presentationVisit = null }
+        if (!preserveVisit) { presentationTransition = null; presentationVisit = null; pauseOnPrepare = null }
         PlaybackDiagnosticLog.info("PlaybackSession", "session_end reason=${reason.code} launch=${session.id} positionMs=${session.player?.positionMs ?: 0}")
         if (keepPlace) savePlace(session) else { retainedPausedRoute = null; onPlaceChanged(null, 0, true, reason) }
         if (authorized && !cleared) beforeLocalMutation()

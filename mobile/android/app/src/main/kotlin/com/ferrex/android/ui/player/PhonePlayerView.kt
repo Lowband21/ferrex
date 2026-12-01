@@ -33,6 +33,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     private val orientation = action(PhonePlayerGlyph.Orientation)
     private val display = action(PhonePlayerGlyph.Display)
     private val queueAction = action(PhonePlayerGlyph.Queue)
+    private val picture = action(PhonePlayerGlyph.PictureInPicture).apply { visibility = View.GONE }
     private val controls = findViewById<PlayerControlView>(Media3R.id.exo_controller)
     private val footer = findViewById<FrameLayout>(Media3R.id.exo_bottom_bar)
     private val footerLayout = footer.layoutParams as FrameLayout.LayoutParams
@@ -164,6 +165,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
         onCycleDisplayMode: () -> Unit,
         queue: com.ferrex.presentation.core.Queue? = null,
         onOpenQueue: (() -> Unit)? = null,
+        onPictureInPicture: (() -> Unit)? = null,
     ) {
         queueAction.describe(if (queue?.facts?.source == com.ferrex.presentation.core.QueueSource.CHANNEL)
             "Open channel lineup" else "Open play queue")
@@ -181,6 +183,9 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
         display.describe("Change video display mode. Current mode is $displayMode.")
         ViewCompat.setStateDescription(display, displayMode)
         display.onAction(onCycleDisplayMode)
+        picture.visibility = if (onPictureInPicture == null) View.GONE else View.VISIBLE
+        picture.describe("Picture-in-picture")
+        picture.onAction { onPictureInPicture?.invoke() }
     }
 
     private fun action(glyph: PhonePlayerGlyph): ImageButton = ImageButton(context).apply {
@@ -211,7 +216,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     }
 }
 
-private enum class PhonePlayerGlyph { NowPlaying, Orientation, Display, Queue }
+private enum class PhonePlayerGlyph { NowPlaying, Orientation, Display, Queue, PictureInPicture }
 
 /** Small monochrome glyphs match the existing Media3 action row without new resources/theme. */
 private class PhonePlayerIcon(
@@ -253,6 +258,10 @@ private class PhonePlayerIcon(
                     canvas.drawLine(9f, 12f, 11f, 10f, paint)
                     canvas.drawLine(15f, 12f, 13f, 14f, paint)
                 }
+            }
+            PhonePlayerGlyph.PictureInPicture -> {
+                canvas.drawRoundRect(2f, 5f, 22f, 19f, 2f, 2f, paint)
+                canvas.drawRect(12f, 11f, 19f, 16f, paint)
             }
             PhonePlayerGlyph.Display -> {
                 canvas.drawRoundRect(2f, 4f, 22f, 20f, 1f, 1f, paint)
