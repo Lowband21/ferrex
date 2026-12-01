@@ -1,6 +1,8 @@
 //! Opt-in transcoding primitives. No default playback route invokes this module.
 pub mod capability;
+pub mod color;
 pub mod probe;
+pub mod renditions;
 pub mod session;
 pub mod timeline;
 use anyhow::{Context, Result, bail, ensure};
@@ -71,8 +73,12 @@ impl Drop for RunningWorker {
 }
 
 pub struct Job<'a> {
+    pub source_metadata: Option<&'a probe::Description>,
     pub source: &'a Path,
-    pub video_index: u32,
+    pub video_index: Option<u32>,
+    pub audio_channels: u16,
+    pub audio_sample_rate: u32,
+    pub audio_priming_seconds: f64,
     pub audio_index: Option<u32>,
     pub plan: &'a Plan,
     pub start_seconds: f64,
@@ -107,64 +113,134 @@ fn arguments(
         ["-nostdin", "-hide_banner", "-loglevel", "error", "-n"]
             .map(Into::into)
             .to_vec();
-    if job.plan.video != Operation::Copy {
+    if job.video_index.is_some() && job.plan.video != Operation::Copy {
         args.extend(["-vaapi_device".into(), config.device.as_os_str().into()]);
     }
+    let rate = f64::from(job.audio_sample_rate);
+    ensure!(
+        job.audio_index.is_none()
+            || (8000..=96000).contains(&job.audio_sample_rate),
+        "invalid audio sample rate"
+    );
+    let warmup = if job.audio_index.is_some()
+        && job.plan.audio == Operation::Aac
+        && job.start_seconds > 0.0
+    {
+        (2048.0 / rate).min(job.start_seconds)
+    } else {
+        0.0
+    };
+    let lookahead = if job.audio_index.is_some() {
+        2048.0 / rate
+    } else {
+        0.0
+    };
     // Restrict demuxer protocol access to local source files.
     args.extend([
         "-protocol_whitelist".into(),
         "file".into(),
         "-ss".into(),
-        format!("{:.9}", job.start_seconds).into(),
+        format!("{:.9}", job.start_seconds - warmup).into(),
         "-i".into(),
         job.source.as_os_str().into(),
         "-t".into(),
-        format!("{:.9}", job.duration_seconds).into(),
-        "-map".into(),
-        format!("0:{}", job.video_index).into(),
+        format!("{:.9}", job.duration_seconds + warmup + lookahead).into(),
     ]);
+    if let Some(index) = job.video_index {
+        args.extend(["-map".into(), format!("0:{index}").into()]);
+    } else {
+        args.push("-vn".into());
+    }
     if let Some(index) = job.audio_index {
         args.extend(["-map".into(), format!("0:{index}").into()]);
     } else {
         args.push("-an".into());
     }
-    let codec = match job.plan.video {
-        Operation::Copy => "copy",
-        Operation::H264 => "h264_vaapi",
-        Operation::Hevc => "hevc_vaapi",
-        Operation::Aac => bail!("audio encoder selected for video"),
-    };
-    args.extend(["-c:v".into(), codec.into()]);
-    if let Some(frames) = job.frames {
-        ensure!(frames > 0, "empty video segment");
-        args.extend(["-frames:v".into(), frames.to_string().into()]);
-    }
-    if job.plan.video != Operation::Copy {
-        let depth = job.plan.output_video.bit_depth;
-        ensure!(
-            depth == 8 || (depth == 10 && job.plan.video == Operation::Hevc),
-            "unsupported encoder bit depth"
-        );
-        let pixel = if depth == 10 { "p010le" } else { "nv12" };
-        let profile = if job.plan.video == Operation::H264 {
-            "high"
-        } else if depth == 10 {
-            "main10"
-        } else {
-            "main"
+    if job.video_index.is_some() {
+        // Normalize the local encode timeline before applying its global offset.
+        // Separate decode normalization retains reordered B-frames without an
+        // artificial video delay relative to the audio rendition.
+        let mut bitstream_filters =
+            vec!["setts=pts=PTS-STARTPTS:dts=DTS-STARTDTS".to_owned()];
+        let codec = match job.plan.video {
+            Operation::Copy => "copy",
+            Operation::H264 => "h264_vaapi",
+            Operation::Hevc => "hevc_vaapi",
+            Operation::Aac => bail!("audio encoder selected for video"),
         };
-        args.extend([
-            "-profile:v".into(),
-            profile.into(),
-            "-vf".into(),
-            format!("format={pixel},hwupload").into(),
-            "-rc_mode".into(),
-            "CQP".into(),
-            "-qp".into(),
-            "18".into(),
-            "-g".into(),
-            "48".into(),
-        ]);
+        args.extend(["-c:v".into(), codec.into()]);
+        if job.plan.video == Operation::Copy {
+            // Input seeking may return an earlier keyframe. Retain the indexed
+            // boundary by discarding copied packets whose PTS precedes it.
+            args.extend(["-copypriorss:v".into(), "0".into()]);
+        }
+        if let Some(frames) = job.frames {
+            ensure!(frames > 0, "empty video segment");
+            args.extend(["-frames:v".into(), frames.to_string().into()]);
+        }
+        if job.plan.video != Operation::Copy {
+            // Hardware encoders do not reliably inherit frame color properties.
+            // Preserve known source declarations explicitly; never invent BT.709.
+            if let Some(metadata) = job.source_metadata {
+                if let Some(filter) =
+                    color::bitstream_filter(metadata, job.plan.video)?
+                {
+                    bitstream_filters.push(filter);
+                }
+                for (flag, value) in [
+                    ("-color_primaries", &metadata.color_primaries),
+                    ("-color_trc", &metadata.color_transfer),
+                    ("-colorspace", &metadata.color_space),
+                    ("-color_range", &metadata.color_range),
+                    ("-chroma_sample_location", &metadata.chroma_location),
+                ] {
+                    if let Some(value) = value
+                        .as_deref()
+                        .filter(|v| !matches!(*v, "unknown" | "unspecified"))
+                    {
+                        args.extend([flag.into(), value.into()]);
+                    }
+                }
+            }
+            let depth = job.plan.output_video.bit_depth;
+            ensure!(
+                depth == 8
+                    || (depth == 10 && job.plan.video == Operation::Hevc),
+                "unsupported encoder bit depth"
+            );
+            let pixel = if depth == 10 { "p010le" } else { "nv12" };
+            let filter = if job
+                .source_metadata
+                .is_some_and(|m| m.color_range.as_deref() == Some("pc"))
+            {
+                format!(
+                    "scale=iw:ih:in_range=pc:out_range=pc,format={pixel},hwupload"
+                )
+            } else {
+                format!("format={pixel},hwupload")
+            };
+            let profile = if job.plan.video == Operation::H264 {
+                "high"
+            } else if depth == 10 {
+                "main10"
+            } else {
+                "main"
+            };
+            args.extend([
+                "-profile:v".into(),
+                profile.into(),
+                "-vf".into(),
+                filter.into(),
+                "-rc_mode".into(),
+                "CQP".into(),
+                "-qp".into(),
+                "18".into(),
+                "-g".into(),
+                "48".into(),
+            ]);
+        }
+        args.extend(["-bsf:v".into(), bitstream_filters.join(",").into()]);
+        args.extend(["-fps_mode".into(), "passthrough".into()]);
     }
     if job.audio_index.is_some() {
         let audio = match job.plan.audio {
@@ -173,24 +249,56 @@ fn arguments(
             _ => bail!("video encoder selected for audio"),
         };
         args.extend(["-c:a".into(), audio.into()]);
+        // AAC needs neighboring PCM on both sides of a cut. Encode that overlap,
+        // then discard it as packets. Preserve initial priming in the first init
+        // edit list; subsequent fragments use that same init and global timeline.
+        let lower = if job.start_seconds == 0.0 {
+            -1.0
+        } else {
+            warmup - 0.5 / rate
+        };
+        let upper = warmup + job.duration_seconds - 0.5 / rate;
+        args.extend(["-bsf:a".into(), format!(
+            "noise=drop=lt(pts*tb\\,{lower:.12})+gte(pts*tb\\,{upper:.12}),setts=pts=PTS-round({warmup:.12}/TB):dts=DTS-round({warmup:.12}/TB)"
+        ).into()]);
         if job.plan.audio == Operation::Aac {
-            args.extend(["-b:a".into(), "384k".into()]);
+            ensure!(
+                (1..=8).contains(&job.audio_channels),
+                "unsupported audio channel count"
+            );
+            args.extend([
+                "-b:a".into(),
+                format!("{}k", (u32::from(job.audio_channels) * 192).max(256))
+                    .into(),
+            ]);
         }
     }
+    let offset = job.start_seconds
+        + if job.start_seconds > 0.0 && job.audio_index.is_some() {
+            job.audio_priming_seconds
+        } else {
+            0.0
+        };
+    args.extend(["-output_ts_offset".into(), format!("{offset:.9}").into()]);
+    let fragment_options = if job.start_seconds > 0.0 {
+        "use_editlist=0:movflags=+negative_cts_offsets+frag_discont"
+    } else {
+        "movflags=+negative_cts_offsets"
+    };
     args.extend(
         [
             "-avoid_negative_ts",
-            "make_zero",
+            "disabled",
             "-sn",
             "-dn",
-            "-fps_mode",
-            "passthrough",
             "-f",
             "hls",
             "-hls_time",
             "3600",
             "-hls_segment_type",
             "fmp4",
+            "-hls_segment_options",
+            fragment_options,
             "-hls_playlist_type",
             "vod",
             "-hls_list_size",
@@ -268,8 +376,12 @@ mod tests {
         };
         let source = Path::new("/media/file;$(touch unsafe).mkv");
         let job = Job {
+            source_metadata: None,
             source,
-            video_index: 1,
+            video_index: Some(1),
+            audio_channels: 2,
+            audio_sample_rate: 48000,
+            audio_priming_seconds: 0.0,
             audio_index: Some(2),
             plan: &p,
             start_seconds: 6.0,
@@ -295,8 +407,12 @@ mod tests {
             arguments(
                 &config,
                 &Job {
+                    source_metadata: None,
                     source: Path::new("/source"),
-                    video_index: 0,
+                    video_index: Some(0),
+                    audio_channels: 2,
+                    audio_sample_rate: 48000,
+                    audio_priming_seconds: 0.0,
                     audio_index: None,
                     plan: &p,
                     start_seconds: 0.0,
@@ -313,8 +429,12 @@ mod tests {
             arguments(
                 &config,
                 &Job {
+                    source_metadata: None,
                     source: Path::new("/source"),
-                    video_index: 0,
+                    video_index: Some(0),
+                    audio_channels: 2,
+                    audio_sample_rate: 48000,
+                    audio_priming_seconds: 0.0,
                     audio_index: Some(1),
                     plan: &p,
                     start_seconds: 0.0,

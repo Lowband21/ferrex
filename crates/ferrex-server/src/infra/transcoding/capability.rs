@@ -63,6 +63,33 @@ pub async fn probe(config: &WorkerConfig) -> Vec<Operation> {
                 valid = false;
                 break;
             }
+            let decoded = Command::new(&config.ffmpeg)
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-xerror",
+                    "-protocol_whitelist",
+                    "file",
+                    "-i",
+                ])
+                .arg(&output)
+                .args(["-f", "null", "-"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn();
+            let Ok(mut decoder) = decoded else {
+                valid = false;
+                break;
+            };
+            if !matches!(tokio::time::timeout(Duration::from_secs(15), decoder.wait()).await, Ok(Ok(status)) if status.success())
+            {
+                let _ = decoder.kill().await;
+                valid = false;
+                break;
+            }
             match super::probe::inspect(
                 &config.ffprobe,
                 &output,

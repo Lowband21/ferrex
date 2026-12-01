@@ -39,7 +39,7 @@ async fn disabled_planning_and_inaccessible_sources_never_run_probe(
         ffmpeg: "/missing/ffmpeg".into(),
         ffprobe: "/missing/ffprobe".into(),
         device: "/missing/gpu".into(),
-        cache: temp.path().join("cache"),
+        cache: temp.path().join("transcode-only-cache"),
     }));
     let server = TestServer::new(ferrex_server::infra::http_app::create_app(
         enabled, true,
@@ -56,7 +56,7 @@ async fn disabled_planning_and_inaccessible_sources_never_run_probe(
         .json(&body)
         .await
         .assert_status_not_found();
-    assert!(!temp.path().join("cache").exists());
+    assert!(!temp.path().join("transcode-only-cache").exists());
     Ok(())
 }
 
@@ -171,6 +171,7 @@ async fn segmented_playback_over_https_and_direct_quic(
     } else {
         "127.0.0.1:0"
     })?;
+    socket.set_nonblocking(true)?;
     let address = socket.local_addr()?;
     let handle = axum_server::Handle::new();
     let server = axum_server::from_tcp_rustls(socket, tls)?
@@ -225,6 +226,25 @@ async fn segmented_playback_over_https_and_direct_quic(
                 .error_for_status()?
                 .text()
                 .await?;
+            assert_eq!(
+                manifest
+                    .lines()
+                    .filter(|s| s.starts_with("#EXT-X-MEDIA:TYPE=AUDIO"))
+                    .count(),
+                2
+            );
+            let video_reference = manifest
+                .lines()
+                .find(|s| !s.starts_with('#') && !s.is_empty())
+                .unwrap();
+            let manifest = client
+                .get(manifest_url.join(video_reference)?)
+                .bearer_auth(bearer)
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await?;
             assert!(manifest.contains("#EXT-X-ENDLIST"));
             assert!(!manifest.contains(bearer));
             // Request a future segment first; then rewind. Init and media URIs
@@ -233,7 +253,7 @@ async fn segmented_playback_over_https_and_direct_quic(
                 let init = manifest
                     .lines()
                     .filter_map(|s| s.strip_prefix("#EXT-X-MAP:URI=\""))
-                    .nth(index)
+                    .next()
                     .unwrap()
                     .trim_end_matches('"');
                 let segment = manifest
@@ -261,6 +281,30 @@ async fn segmented_playback_over_https_and_direct_quic(
                 }
                 let decoded = temp.path().join("decoded.mp4");
                 tokio::fs::write(&decoded, bytes).await?;
+                let probe = std::process::Command::new("ffprobe")
+                    .args([
+                        "-v",
+                        "error",
+                        "-select_streams",
+                        "v:0",
+                        "-count_frames",
+                        "-show_streams",
+                        "-of",
+                        "json",
+                    ])
+                    .arg(&decoded)
+                    .output()?;
+                ensure!(probe.status.success(), "segment inspection failed");
+                let info: Value = serde_json::from_slice(&probe.stdout)?;
+                assert_eq!(info["streams"][0]["nb_read_frames"], "144");
+                let start: f64 = info["streams"][0]["start_time"]
+                    .as_str()
+                    .unwrap()
+                    .parse()?;
+                ensure!(
+                    (start - index as f64 * 6.0).abs() < 0.05,
+                    "video segment starts late: {start}"
+                );
                 let result = std::process::Command::new("ffmpeg")
                     .args(["-v", "error", "-xerror", "-i"])
                     .arg(decoded)
@@ -270,6 +314,42 @@ async fn segmented_playback_over_https_and_direct_quic(
                     result.status.success(),
                     "segment failed decode: {}",
                     String::from_utf8_lossy(&result.stderr)
+                );
+            }
+            // Both alternate audio renditions are independently decodable.
+            for track in [1, 2] {
+                let base = format!(
+                    "{origin}/api/v1/stream/{file}?transcode_session={session}&asset=audio-{track:06}-"
+                );
+                let mut bytes = client
+                    .get(format!("{base}init-000000.mp4"))
+                    .bearer_auth(bearer)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .bytes()
+                    .await?
+                    .to_vec();
+                bytes.extend_from_slice(
+                    &client
+                        .get(format!("{base}segment-000000.m4s"))
+                        .bearer_auth(bearer)
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .bytes()
+                        .await?,
+                );
+                let output = temp.path().join("audio.mp4");
+                tokio::fs::write(&output, bytes).await?;
+                let decoded = std::process::Command::new("ffmpeg")
+                    .args(["-v", "error", "-xerror", "-i"])
+                    .arg(output)
+                    .args(["-f", "null", "-"])
+                    .output()?;
+                ensure!(
+                    decoded.status.success(),
+                    "audio rendition decode failed"
                 );
             }
             let stop = client

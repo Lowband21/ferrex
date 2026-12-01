@@ -73,6 +73,8 @@ pub async fn plan(
     if request.tracks.video.is_some()
         || request.tracks.audio.is_some()
         || request.tracks.audio_disabled
+        || request.tracks.subtitle.is_some()
+        || request.tracks.subtitle_disabled
     {
         capabilities.containers.clear();
     }
@@ -103,6 +105,7 @@ pub async fn start_session(
     Path(media): Path<Uuid>,
     Json(request): Json<Request>,
 ) -> Result<Json<ApiResponse<Started>>, (StatusCode, &'static str)> {
+    let capabilities = request.capabilities.clone();
     let result = plan(
         State(state.clone()),
         Extension(corpus),
@@ -140,6 +143,7 @@ pub async fn start_session(
             .create(
                 config,
                 crate::infra::transcoding::session::NewSession {
+                    capabilities,
                     source: file.path,
                     media,
                     owner: user.id,
@@ -211,16 +215,15 @@ pub async fn asset(
         .get(session, media, owner)
         .await
         .map_err(|_| (StatusCode::NOT_FOUND, "Session not found"))?;
-    let (bytes, content_type) = if name == "index.m3u8" {
-        let text = crate::infra::transcoding::timeline::playlist(
-            &session.segments,
-            |asset| {
+    let (bytes, content_type) = if name.ends_with(".m3u8") {
+        let text = session
+            .playlist(name, |asset| {
                 // Query-relative references preserve configured URL prefixes and the
                 // local direct-QUIC bridge's authority. Playback credentials remain
                 // in request headers, never embedded in a playlist or log.
                 format!("?transcode_session={}&asset={asset}", session.id)
-            },
-        );
+            })
+            .map_err(|_| (StatusCode::NOT_FOUND, "Playlist not found"))?;
         (text.into_bytes(), "application/vnd.apple.mpegurl")
     } else {
         let bytes = session.asset(name).await.map_err(|error| {

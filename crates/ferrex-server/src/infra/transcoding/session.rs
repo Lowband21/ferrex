@@ -1,16 +1,16 @@
 //! Demand-driven VOD sessions: bounded workers, memory and cache; no eager movie encode.
 use super::{
     Job, WorkerConfig,
-    probe::Description,
+    probe::{Description, Fingerprint},
     timeline::{self, Segment},
 };
 use anyhow::{Context, Result, ensure};
-use ferrex_model::playback_plan::{Operation, Plan};
+use ferrex_model::playback_plan::{Capabilities, Operation, Plan};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 use tokio::sync::{Mutex, Semaphore};
 use tokio_util::sync::CancellationToken;
@@ -23,7 +23,7 @@ const IDLE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Default)]
 struct Cache {
-    segments: VecDeque<(usize, u64)>,
+    segments: VecDeque<((Option<u32>, usize), u64)>,
 }
 pub struct Session {
     pub id: Uuid,
@@ -32,10 +32,10 @@ pub struct Session {
     pub plan: Plan,
     pub description: Description,
     pub segments: Vec<Segment>,
+    pub audio: Vec<super::renditions::Audio>,
     directory: PathBuf,
     source: PathBuf,
-    source_size: u64,
-    source_modified: SystemTime,
+    fingerprint: Fingerprint,
     config: WorkerConfig,
     workers: Arc<Semaphore>,
     _cache_lease: Arc<std::fs::File>,
@@ -51,36 +51,60 @@ impl Session {
         self.cancel.cancel();
     }
     pub async fn asset(&self, name: &str) -> Result<Vec<u8>> {
-        let (index, init) = asset_index(name).context("invalid asset name")?;
-        let segment = self
-            .segments
+        let (track, base) = audio_prefix(name);
+        let audio = track
+            .map(|id| {
+                self.audio
+                    .iter()
+                    .find(|a| a.index == id)
+                    .context("audio rendition not found")
+            })
+            .transpose()?;
+        let (index, _init) = asset_index(base).context("invalid asset name")?;
+        let key = (track, index);
+        let asset_name = |index, init| rendition_asset(track, index, init);
+        let segment = audio
+            .map_or(&self.segments, |a| &a.segments)
             .get(index)
             .context("segment outside timeline")?;
         // Serialize per session, coalescing simultaneous init/media requests.
         let mut cache = self.cache.lock().await;
         ensure!(!self.cancel.is_cancelled(), "session closed");
         let path = self.directory.join(name);
-        if !cache.segments.iter().any(|(i, _)| *i == index) {
+        if !cache.segments.iter().any(|(i, _)| *i == key) {
             let _permit = tokio::select! {
                 _ = self.cancel.cancelled() => anyhow::bail!("session closed"),
                 permit = self.workers.clone().acquire_owned() => permit?,
             };
-            let metadata = tokio::fs::metadata(&self.source).await?;
             ensure!(
-                metadata.len() == self.source_size
-                    && metadata.modified()? == self.source_modified,
+                Fingerprint::read(&self.source).await? == self.fingerprint,
                 "source changed; renegotiation required"
             );
+            let mut plan = self.plan.clone();
+            if let Some(audio) = audio {
+                plan.audio = audio.operation;
+            }
             let mut worker = super::start(
                 &self.config,
                 &Job {
+                    source_metadata: Some(&self.description),
                     source: &self.source,
-                    video_index: self.description.video_index,
-                    audio_index: self.description.audio_index,
-                    plan: &self.plan,
+                    video_index: audio
+                        .is_none()
+                        .then_some(self.description.video_index),
+                    audio_index: audio.map(|a| a.index),
+                    audio_channels: audio.map_or(0, |a| a.channels),
+                    audio_sample_rate: audio.map_or(48000, |a| a.sample_rate),
+                    audio_priming_seconds: audio
+                        .map_or(0.0, |a| a.priming_seconds),
+                    plan: &plan,
                     start_seconds: segment.start,
                     duration_seconds: segment.duration,
-                    frames: segment.frames,
+                    frames: if audio.is_none() {
+                        segment.frames
+                    } else {
+                        None
+                    },
                 },
             )
             .await?;
@@ -105,12 +129,12 @@ impl Session {
                 ensure!(bytes > 0 && bytes <= ASSET_LIMIT, "invalid segment size");
                 while cache.segments.iter().map(|(_, n)| *n).sum::<u64>() + bytes > CACHE_LIMIT {
                     if let Some((old, _)) = cache.segments.pop_front() {
-                        for asset in [format!("init-{old:06}.mp4"), format!("segment-{old:06}.m4s")] { let _ = tokio::fs::remove_file(self.directory.join(asset)).await; }
+                        for asset in [rendition_asset(old.0, old.1, true), rendition_asset(old.0, old.1, false)] { let _ = tokio::fs::remove_file(self.directory.join(asset)).await; }
                     }
                 }
-                tokio::fs::rename(init_path, self.directory.join(format!("init-{index:06}.mp4"))).await?;
-                tokio::fs::rename(media_path, self.directory.join(format!("segment-{index:06}.m4s"))).await?;
-                cache.segments.push_back((index, bytes));
+                tokio::fs::rename(init_path, self.directory.join(asset_name(index, true))).await?;
+                tokio::fs::rename(media_path, self.directory.join(asset_name(index, false))).await?;
+                cache.segments.push_back((key, bytes));
                 Ok::<_, anyhow::Error>(())
             }.await;
             let _ = worker.cancel().await;
@@ -118,7 +142,7 @@ impl Session {
             outcome?;
         }
         if let Some(position) =
-            cache.segments.iter().position(|(i, _)| *i == index)
+            cache.segments.iter().position(|(i, _)| *i == key)
         {
             let item = cache.segments.remove(position).unwrap();
             cache.segments.push_back(item);
@@ -128,7 +152,6 @@ impl Session {
             !bytes.is_empty() && bytes.len() as u64 <= ASSET_LIMIT,
             "invalid cached asset"
         );
-        let _ = init;
         Ok(bytes)
     }
 }
@@ -155,6 +178,7 @@ impl Default for Sessions {
     }
 }
 pub struct NewSession {
+    pub capabilities: Capabilities,
     pub source: PathBuf,
     pub media: Uuid,
     pub owner: Uuid,
@@ -217,7 +241,11 @@ impl Sessions {
         let lease = self.cache_lease(config).await?;
         let mut entries = self.entries.lock().await;
         ensure!(entries.len() < MAX_SESSIONS, "transcode capacity reached");
-        let metadata = tokio::fs::metadata(&new.source).await?;
+        let fingerprint = Fingerprint::read(&new.source).await?;
+        ensure!(
+            new.description.fingerprint.as_ref() == Some(&fingerprint),
+            "source changed after planning"
+        );
         let segments = timeline::build(
             config,
             &new.source,
@@ -225,8 +253,43 @@ impl Sessions {
             new.plan.video == Operation::Copy,
         )
         .await?;
+        ensure!(
+            Fingerprint::read(&new.source).await? == fingerprint,
+            "source changed during indexing"
+        );
         let id = Uuid::new_v4();
         let directory = config.cache.join(format!("session-{id}"));
+        let mut audio =
+            super::renditions::audio(&new.description, &new.capabilities);
+        ensure!(
+            new.description.audio_index.is_none()
+                || audio.iter().any(|a| a.default),
+            "selected audio rendition is not supported"
+        );
+        for rendition in &mut audio {
+            if rendition.operation == Operation::Copy {
+                (rendition.segments, rendition.priming_seconds) =
+                    timeline::packet_timeline(
+                        config,
+                        &new.source,
+                        rendition.index,
+                        new.description.duration_seconds,
+                        false,
+                    )
+                    .await?;
+            } else {
+                rendition.priming_seconds =
+                    1024.0 / f64::from(rendition.sample_rate);
+                let step = (6.0 / rendition.priming_seconds).ceil()
+                    * rendition.priming_seconds;
+                rendition.segments =
+                    timeline::grid(new.description.duration_seconds, step)?;
+            }
+        }
+        ensure!(
+            Fingerprint::read(&new.source).await? == fingerprint,
+            "source changed during audio indexing"
+        );
         tokio::fs::create_dir_all(&directory).await?;
         let active = Arc::new(Session {
             id,
@@ -235,10 +298,10 @@ impl Sessions {
             plan: new.plan,
             description: new.description,
             segments,
+            audio,
             directory,
             source: new.source,
-            source_size: metadata.len(),
-            source_modified: metadata.modified()?,
+            fingerprint,
             config: config.clone(),
             workers: self.workers.clone(),
             _cache_lease: lease,
@@ -313,8 +376,71 @@ pub fn asset_index(name: &str) -> Option<(usize, bool)> {
     (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit()))
         .then(|| (digits.parse().unwrap(), init))
 }
+fn audio_prefix(name: &str) -> (Option<u32>, &str) {
+    if let Some(rest) = name.strip_prefix("audio-") {
+        if let Some((id, rest)) = rest.split_once('-') {
+            if id.len() == 6 && id.bytes().all(|b| b.is_ascii_digit()) {
+                return (id.parse().ok(), rest);
+            }
+        }
+    }
+    (None, name)
+}
+fn rendition_asset(track: Option<u32>, index: usize, init: bool) -> String {
+    let asset = if init {
+        format!("init-{index:06}.mp4")
+    } else {
+        format!("segment-{index:06}.m4s")
+    };
+    track.map_or(asset.clone(), |id| format!("audio-{id:06}-{asset}"))
+}
 pub fn valid_asset(name: &str) -> bool {
-    name == "index.m3u8" || asset_index(name).is_some()
+    let (_, base) = audio_prefix(name);
+    matches!(base, "index.m3u8" | "video.m3u8") || asset_index(base).is_some()
+}
+impl Session {
+    pub fn playlist(
+        &self,
+        name: &str,
+        url: impl Fn(&str) -> String,
+    ) -> Result<String> {
+        if name == "index.m3u8" {
+            let mut text = "#EXTM3U\n#EXT-X-VERSION:7\n".to_owned();
+            for audio in &self.audio {
+                let language = audio
+                    .language
+                    .as_ref()
+                    .map(|s| {
+                        format!(
+                            ",LANGUAGE=\"{}\"",
+                            super::renditions::quoted(s)
+                        )
+                    })
+                    .unwrap_or_default();
+                text.push_str(&format!("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"{} ({})\",DEFAULT={},AUTOSELECT=YES,CHANNELS=\"{}\"{},URI=\"{}\"\n", super::renditions::quoted(&audio.title), audio.index, if audio.default { "YES" } else { "NO" }, audio.channels, language, url(&format!("audio-{:06}-index.m3u8",audio.index))));
+            }
+            text.push_str(&format!("#EXT-X-STREAM-INF:BANDWIDTH=128000000,RESOLUTION={}x{}{}\n{}\n", self.plan.output_video.width, self.plan.output_video.height, if self.audio.is_empty() { "" } else { ",AUDIO=\"audio\"" }, url("video.m3u8")));
+            return Ok(text);
+        }
+        let (track, base) = audio_prefix(name);
+        ensure!(
+            base == "video.m3u8" && track.is_none()
+                || base == "index.m3u8"
+                    && track.is_some_and(|id| self
+                        .audio
+                        .iter()
+                        .any(|a| a.index == id)),
+            "playlist not found"
+        );
+        let segments = track
+            .and_then(|id| self.audio.iter().find(|a| a.index == id))
+            .map_or(&self.segments, |a| &a.segments);
+        Ok(timeline::playlist(segments, |asset| {
+            url(&track.map_or(asset.to_owned(), |id| {
+                format!("audio-{id:06}-{asset}")
+            }))
+        }))
+    }
 }
 #[cfg(test)]
 mod tests {

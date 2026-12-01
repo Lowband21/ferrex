@@ -17,10 +17,35 @@ pub struct Track {
     pub default: bool,
     pub forced: bool,
     pub channels: Option<u16>,
+    pub sample_rate: Option<u32>,
     pub channel_layout: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fingerprint {
+    pub length: u64,
+    pub modified: std::time::SystemTime,
+    #[cfg(unix)]
+    pub identity: (u64, u64),
+}
+impl Fingerprint {
+    pub async fn read(path: &Path) -> Result<Self> {
+        let metadata = tokio::fs::metadata(path).await?;
+        ensure!(metadata.is_file(), "source must be a regular file");
+        Ok(Self {
+            length: metadata.len(),
+            modified: metadata.modified()?,
+            #[cfg(unix)]
+            identity: {
+                use std::os::unix::fs::MetadataExt;
+                (metadata.dev(), metadata.ino())
+            },
+        })
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Description {
+    #[serde(skip)]
+    pub fingerprint: Option<Fingerprint>,
     pub version: u32,
     pub duration_seconds: f64,
     pub tracks: Vec<Track>,
@@ -32,6 +57,7 @@ pub struct Description {
     pub color_transfer: Option<String>,
     pub color_space: Option<String>,
     pub color_range: Option<String>,
+    pub chroma_location: Option<String>,
     pub selected: Source,
 }
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -115,6 +141,21 @@ pub fn parse(value: Value, selection: &Selection) -> Result<Description> {
         "yuv420p10le" | "p010le" => 10,
         _ => bail!("pixel format is not certified: {pixel}"),
     };
+    ensure!(
+        !video["side_data_list"].as_array().is_some_and(|items| items
+            .iter()
+            .any(|s| s["rotation"]
+                .as_i64()
+                .is_some_and(|rotation| rotation % 360 != 0))),
+        "rotated sources are not certified"
+    );
+    ensure!(
+        matches!(
+            video["sample_aspect_ratio"].as_str(),
+            None | Some("1:1" | "0:1" | "N/A")
+        ),
+        "non-square pixels are not certified"
+    );
     let transfer = string(video, "color_transfer");
     let hdr = matches!(transfer.as_deref(), Some("smpte2084" | "arib-std-b67"))
         || video["side_data_list"].as_array().is_some_and(|items| {
@@ -157,6 +198,9 @@ pub fn parse(value: Value, selection: &Selection) -> Result<Description> {
                 channels: s["channels"]
                     .as_u64()
                     .and_then(|n| n.try_into().ok()),
+                sample_rate: s["sample_rate"]
+                    .as_str()
+                    .and_then(|s| s.parse().ok()),
                 channel_layout: string(s, "channel_layout"),
             })
         })
@@ -187,6 +231,7 @@ pub fn parse(value: Value, selection: &Selection) -> Result<Description> {
         subtitle_codec: subtitle.and_then(|s| string(s, "codec_name")),
     };
     Ok(Description {
+        fingerprint: None,
         version: 1,
         duration_seconds: duration,
         tracks,
@@ -199,6 +244,7 @@ pub fn parse(value: Value, selection: &Selection) -> Result<Description> {
         color_transfer: transfer,
         color_space: string(video, "color_space"),
         color_range: string(video, "color_range"),
+        chroma_location: string(video, "chroma_location"),
         selected,
     })
 }
@@ -213,6 +259,7 @@ pub async fn inspect(
         .get_or_init(|| Semaphore::new(2))
         .try_acquire()
         .context("source probes are busy")?;
+    let fingerprint = Fingerprint::read(path).await?;
     let mut child = Command::new(binary)
         .args([
             "-v",
@@ -240,7 +287,14 @@ pub async fn inspect(
         stdout.read_to_end(&mut bytes).await?;
         ensure!(bytes.len() <= 1024 * 1024, "probe output limit exceeded");
         ensure!(child.wait().await?.success(), "source probe failed");
-        parse(serde_json::from_slice(&bytes)?, selection)
+        let mut description =
+            parse(serde_json::from_slice(&bytes)?, selection)?;
+        ensure!(
+            Fingerprint::read(path).await? == fingerprint,
+            "source changed during inspection"
+        );
+        description.fingerprint = Some(fingerprint);
+        Ok(description)
     })
     .await;
     // Reap even if reading failed or timed out.
