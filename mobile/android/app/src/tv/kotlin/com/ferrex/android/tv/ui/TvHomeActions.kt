@@ -252,16 +252,19 @@ internal fun TvHomeRowHeader(
             restoreInfo = 0
         }
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if ("info" in keys) TvCompactButton(
-            label = "About $title", contentDescription = "About $title",
-            modifier = Modifier.size(48.dp).focusProperties { if (onSeeAll != null) right = allRequester },
-            onClick = { infoOpen = true }, focusRequester = infoRequester,
-            testTag = FerrexQaTags.Tv.action(headerSurface, "info"),
-            onFocused = { focusRestorer.record(headerSurface, "info") },
-        ) { TvRowInfoIcon() }
-        TvCompactText(title, TvCompactTextRole.Section, Modifier.weight(1f), maxLines = 2)
+    Row(Modifier.fillMaxWidth().padding(TvCompactGeometry.homeLabelPadding),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TvCompactText(title, TvCompactTextRole.Section, Modifier.weight(1f, fill = false), maxLines = 2)
+            if ("info" in keys) TvCompactButton(
+                label = "About $title", contentDescription = "About $title",
+                modifier = Modifier.size(48.dp).focusProperties { if (onSeeAll != null) right = allRequester },
+                onClick = { infoOpen = true }, focusRequester = infoRequester,
+                testTag = FerrexQaTags.Tv.action(headerSurface, "info"),
+                onFocused = { focusRestorer.record(headerSurface, "info") },
+            ) { TvRowInfoIcon() }
+        }
         if (onSeeAll != null) TvCompactButton(
             label = "See all $title", contentDescription = "See all $title", onClick = onSeeAll,
             modifier = Modifier.size(48.dp).focusProperties { if ("info" in keys) left = infoRequester },

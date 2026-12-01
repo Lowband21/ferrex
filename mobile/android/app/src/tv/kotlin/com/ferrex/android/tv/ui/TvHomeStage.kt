@@ -47,7 +47,6 @@ import com.ferrex.android.tv.ui.foundation.TvActionPanel
 import com.ferrex.android.tv.ui.foundation.TvActionPanelAction
 import com.ferrex.android.tv.ui.foundation.TvActionRole
 import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
-import com.ferrex.android.tv.ui.foundation.tvCompactFocusViewport
 import com.ferrex.android.ui.components.TheaterPlateDensityRole
 import com.ferrex.android.ui.components.TheaterPlateText
 import com.ferrex.android.ui.components.TheaterPlateTypographyRole
@@ -133,14 +132,18 @@ internal fun TvHomeContent(
     com.ferrex.android.ui.theme.ModernBrowseTypography {
     TvFullScreenSurface(paintBackground = !sharedBackground, contentPadding = contentPadding,
         allowCompactFocusOverflow = sharedBackground) {
-        Column(Modifier.fillMaxSize().tvCompactFocusViewport().verticalScroll(scrollState)
-            .padding(TvCompactGeometry.focusViewportInset), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(scrollState).padding(top = 12.dp, bottom = TvCompactGeometry.pageVerticalInset),
+            verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.homeShelfGap),
+        ) {
             if (connectionStatus.visible) TvCompactActionPanel(title = connectionStatus.title, supportingText = connectionStatus.message,
+                modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding),
                 actions = listOf(TvActionPanelAction("retry-connection", connectionStatus.retryLabel, TvActionRole.Retry,
                     enabled = connectionStatus.retryEnabled, onSelect = onRetryConnection)), focusRestorer = focusRestorer,
                 surfaceKey = "home-connection", autoFocus = preferred == "home-connection")
-            playbackNotice?.let { TvCompactText(it) }
+            playbackNotice?.let { TvCompactText(it, modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding)) }
             if (statusVisible) TvCompactActionPanel(title = renderedHome.title, supportingText = renderedHome.message,
+                modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding),
                 actions = listOf(TvActionPanelAction("retry-home", "Retry", TvActionRole.Retry, onSelect = onRetryContinueWatching)),
                 focusRestorer = focusRestorer, surfaceKey = "home-service-status", autoFocus = preferred == "home-service-status")
             renderedHome.rows.forEach { row -> key(row.key) {
@@ -253,58 +256,64 @@ internal fun ContinueWatchingSection(
     description: String = "",
     headerAutoFocus: Boolean = false,
 ) {
-    TvHomeRowHeader(rowTitle, null, focusRestorer, TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
-        headerAutoFocus, description)
-    when (val status = continueState.status) {
-        ContinueWatchingStatus.Idle,
-        ContinueWatchingStatus.Loading -> TvStateCopy(
-            title = "Loading Continue Watching",
-            body = "Your next watch is on its way.",
-            loading = status == ContinueWatchingStatus.Loading,
-            compact = true,
-        )
-        ContinueWatchingStatus.Empty -> TvCompactActionPanel(
-            title = "Nothing in progress",
-            supportingText = "Start playback on a movie or episode and it will appear here.",
-            actions = listOfNotNull(
-                onBrowse?.let { TvActionPanelAction("browse", "Browse library", TvActionRole.Primary, onSelect = it) },
-                TvActionPanelAction("retry-continue", "Refresh", TvActionRole.Retry, onSelect = onRetry),
-            ),
-            focusRestorer = focusRestorer,
-            surfaceKey = TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
-            autoFocus = autoFocus,
-        )
-        is ContinueWatchingStatus.ErrorRetryable -> TvCompactActionPanel(
-            title = "Continue Watching unavailable",
-            supportingText = status.message,
-            actions = listOf(
-                TvActionPanelAction("retry-continue", "Retry", TvActionRole.Retry, onSelect = onRetry),
-            ),
-            focusRestorer = focusRestorer,
-            surfaceKey = TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
-            autoFocus = autoFocus,
-        )
-        is ContinueWatchingStatus.StaleOffline -> TvShelfStatusLine(
-            "Stale/offline • showing ${status.itemCount} cached item(s): ${status.message}",
-        )
-        is ContinueWatchingStatus.Fresh -> Unit
-    }
-    if (entries.isNotEmpty()) {
-        TvPosterRow(
-            title = null,
-            supportingText = "",
-            entries = entries,
-            imageResolutions = imageResolutions,
-            imageLoader = imageLoader,
-            scope = scope,
-            focusRestorer = focusRestorer,
-            surfaceKey = TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
-            autoFocus = autoFocus,
-            onSelect = onSelect,
-            wide = true,
-            listState = listState,
-            enabled = enabled,
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.homeHeadingGap)) {
+        TvHomeRowHeader(rowTitle, null, focusRestorer, TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
+            headerAutoFocus, description)
+        if (continueState.status !is ContinueWatchingStatus.Fresh) {
+            Column(Modifier.padding(TvCompactGeometry.homeLabelPadding)) {
+                when (val status = continueState.status) {
+                    ContinueWatchingStatus.Idle,
+                    ContinueWatchingStatus.Loading -> TvStateCopy(
+                        title = "Loading Continue Watching",
+                        body = "Your next watch is on its way.",
+                        loading = status == ContinueWatchingStatus.Loading,
+                        compact = true,
+                    )
+                    ContinueWatchingStatus.Empty -> TvCompactActionPanel(
+                        title = "Nothing in progress",
+                        supportingText = "Start playback on a movie or episode and it will appear here.",
+                        actions = listOfNotNull(
+                            onBrowse?.let { TvActionPanelAction("browse", "Browse library", TvActionRole.Primary, onSelect = it) },
+                            TvActionPanelAction("retry-continue", "Refresh", TvActionRole.Retry, onSelect = onRetry),
+                        ),
+                        focusRestorer = focusRestorer,
+                        surfaceKey = TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
+                        autoFocus = autoFocus,
+                    )
+                    is ContinueWatchingStatus.ErrorRetryable -> TvCompactActionPanel(
+                        title = "Continue Watching unavailable",
+                        supportingText = status.message,
+                        actions = listOf(
+                            TvActionPanelAction("retry-continue", "Retry", TvActionRole.Retry, onSelect = onRetry),
+                        ),
+                        focusRestorer = focusRestorer,
+                        surfaceKey = TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
+                        autoFocus = autoFocus,
+                    )
+                    is ContinueWatchingStatus.StaleOffline -> TvShelfStatusLine(
+                        "Stale/offline • showing ${status.itemCount} cached item(s): ${status.message}",
+                    )
+                    is ContinueWatchingStatus.Fresh -> Unit
+                }
+            }
+        }
+        if (entries.isNotEmpty()) {
+            TvPosterRow(
+                title = null,
+                supportingText = "",
+                entries = entries,
+                imageResolutions = imageResolutions,
+                imageLoader = imageLoader,
+                scope = scope,
+                focusRestorer = focusRestorer,
+                surfaceKey = TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
+                autoFocus = autoFocus,
+                onSelect = onSelect,
+                wide = true,
+                listState = listState,
+                enabled = enabled,
+            )
+        }
     }
 }
 
@@ -322,24 +331,23 @@ internal fun TvShelfSection(
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     val entries = remember(shelf.items) { shelf.items.map { it.toHomePosterEntry() } }
-    TvHomeRowHeader(shelf.title, onSeeAll, focusRestorer, shelf.surfaceKey, headerAutoFocus, shelf.subtitle)
-    if (entries.isEmpty()) {
-        return
+    Column(verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.homeHeadingGap)) {
+        TvHomeRowHeader(shelf.title, onSeeAll, focusRestorer, shelf.surfaceKey, headerAutoFocus, shelf.subtitle)
+        TvPosterRow(
+            title = null,
+            supportingText = "",
+            entries = entries,
+            imageResolutions = imageResolutions,
+            imageLoader = imageLoader,
+            scope = scope,
+            focusRestorer = focusRestorer,
+            surfaceKey = shelfSurfaceKey(shelf),
+            autoFocus = autoFocus,
+            onSelect = onSelect,
+            wide = false,
+            listState = listState,
+        )
     }
-    TvPosterRow(
-        title = null,
-        supportingText = "",
-        entries = entries,
-        imageResolutions = imageResolutions,
-        imageLoader = imageLoader,
-        scope = scope,
-        focusRestorer = focusRestorer,
-        surfaceKey = shelfSurfaceKey(shelf),
-        autoFocus = autoFocus,
-        onSelect = onSelect,
-        wide = false,
-        listState = listState,
-    )
 }
 
 @Composable

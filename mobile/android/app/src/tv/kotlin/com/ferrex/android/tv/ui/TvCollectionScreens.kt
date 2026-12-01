@@ -166,7 +166,12 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
         }
     }
     TvFullScreenSurface(paintBackground = !com.ferrex.android.core.appearance.LocalSelectedBackground.current, contentPadding = contentPadding) {
-    Column(Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(restorer), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(restorer)
+            .padding(horizontal = TvCompactGeometry.gridSideInset)
+            .padding(top = 12.dp, bottom = TvCompactGeometry.pageVerticalInset),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         if (!showHeader && inspection != null) TvCompactText(inspection.title, TvCompactTextRole.Heading, maxLines = 2)
         if (showHeader) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(24.dp)) {
@@ -194,11 +199,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
                     Key.DirectionUp -> if (directoryRestorer.state.lastTarget(directoryRestorer.screen)?.item == keys.firstOrNull()) onFocusHeader?.invoke() ?: false else false
                     else -> false
                 }
-            }, state = directoryList, contentPadding = PaddingValues(
-                horizontal = TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset,
-                // The viewport translates outward by one inset; reserve the outline's inset as well.
-                vertical = TvCompactGeometry.focusViewportInset * 2,
-            ), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            }, state = directoryList, verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 items(entries,key={it.id}) { a -> TvCompactButton(a.label,a.select,modifier=Modifier.fillMaxWidth(),
                     focusRequester=if(a.id==target) directoryEntry else req[a.id],onFocused={
                         directoryRestorer.record("directory",a.id)

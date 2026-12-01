@@ -51,7 +51,10 @@ internal fun TvChannelsScreen(
     ModernBrowseTypography {
     MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(background = ModernBrowseTheme.Canvas)) {
     TvFullScreenSurface(contentPadding = contentPadding) {
-        Column(Modifier.fillMaxSize().padding(top = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = TvCompactGeometry.pageSideInset, vertical = TvCompactGeometry.pageVerticalInset),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
             if (showHeader || p.board != null) TvCompactText(p.board?.board?.title ?: "Channels", TvCompactTextRole.Heading)
             p.state.failure?.let { TvCompactText(it.displayMessage) }
             if (!p.state.recoveryRestored && p.state.binding != null) TvCompactText("Loading channel recovery…")

@@ -81,7 +81,10 @@ internal fun TvSearchPanel(
     ModernBrowseTypography {
     MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(background = ModernBrowseTheme.Canvas)) {
     TvFullScreenSurface(contentPadding = contentPadding) {
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = TvCompactGeometry.pageSideInset, vertical = TvCompactGeometry.pageVerticalInset),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             if (showHeader) TvCompactText("Search", TvCompactTextRole.Heading)
             OutlinedTextField(queryInput, { value ->
                 queryInput = value

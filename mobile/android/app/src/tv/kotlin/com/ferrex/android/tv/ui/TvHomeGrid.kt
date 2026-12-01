@@ -230,7 +230,8 @@ internal fun TvLibraryGridScreen(
                         onOpenDiagnostics = onOpenDiagnostics,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f).padding(contentPadding),
+                            .weight(1f).padding(contentPadding)
+                            .padding(horizontal = TvCompactGeometry.gridSideInset),
                     )
                 } else {
                     TvBrowseMediaGrid(
@@ -355,7 +356,8 @@ internal fun TvBrowseHeader(
             val layoutWidth = measured.take(2).maxOrNull() ?: 48.dp
             val equalMeasured = measured.mapIndexed { index, width -> if (index < 2) layoutWidth else width }
             val viewLabelWidth = with(density) { measurer.measure("View", style, softWrap = false, maxLines = 1).size.width.toDp() } + 28.dp
-            val iconOnly = equalMeasured.fold(0.dp) { sum, width -> sum + width } + countWidth + viewLabelWidth + 104.dp > maxWidth
+            val controlsWidth = (maxWidth - TvCompactGeometry.gridSideInset * 2).coerceAtLeast(0.dp)
+            val iconOnly = equalMeasured.fold(0.dp) { sum, width -> sum + width } + countWidth + viewLabelWidth + 104.dp > controlsWidth
             val widths = if (iconOnly) right.map { 48.dp } else equalMeasured
             val libraryAction = actions.firstOrNull { it.key == "library" }
             val libraryLabelWidth = with(density) {
@@ -363,9 +365,10 @@ internal fun TvBrowseHeader(
             }
             // The cap is a ceiling, not a reserved block. Empty space belongs outside the picker.
             val desiredLibraryWidth = libraryLabelWidth + 14.dp + 8.dp + 28.dp
-            val availableLibraryWidth = (maxWidth - widths.fold(0.dp) { sum, width -> sum + width } - countWidth - (if (iconOnly) 0.dp else viewLabelWidth) - 8.dp).coerceAtLeast(48.dp)
+            val availableLibraryWidth = (controlsWidth - widths.fold(0.dp) { sum, width -> sum + width } - countWidth - (if (iconOnly) 0.dp else viewLabelWidth) - 8.dp).coerceAtLeast(48.dp)
             val libraryWidth = minOf(desiredLibraryWidth.coerceAtLeast(48.dp), 200.dp, availableLibraryWidth)
             Row(Modifier.fillMaxWidth().height(TvBrowseControlsHeight).zIndex(1f).tvHeaderRow(contextual = true)
+                .padding(horizontal = TvCompactGeometry.gridSideInset)
                 .testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_TOP_CONTROLS))
                 .onPreviewKeyEvent { event ->
                     event.type == KeyEventType.KeyDown && when (event.key) {
@@ -673,7 +676,8 @@ internal fun TvBrowseMediaGrid(
     ObserveComposedGridFocus(registry, index.items.size, index)
     // Reflow only the cells: occurrence keys, retained scroll and the focus registry keep their lifetime.
     BoxWithConstraints(modifier.fillMaxWidth()) {
-    val columns = if (wide) TvCompactGeometry.wideColumns else tvPosterColumns((maxWidth - 24.dp).coerceAtLeast(0.dp))
+    val contentWidth = (maxWidth - TvCompactGeometry.gridSideInset * 2).coerceAtLeast(0.dp)
+    val columns = if (wide) tvWideColumns(contentWidth) else tvPosterColumns(contentWidth)
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = gridState,
@@ -687,7 +691,7 @@ internal fun TvBrowseMediaGrid(
             }
             .testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_CARDS)),
         // Browse owns its breathing room; headers and horizontal carousels stay edge-to-edge.
-        contentPadding = PaddingValues(horizontal = 12.dp),
+        contentPadding = PaddingValues(horizontal = TvCompactGeometry.gridSideInset),
         horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
         verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
     ) {

@@ -22,7 +22,6 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -249,13 +248,12 @@ internal fun TvMediaDetailScreen(
         paintBackground = false,
         modifier = Modifier.testTag(FerrexQaTags.Tv.Detail),
         contentMaxWidth = FerrexDesignTokens.Tv.DetailMaxWidth,
-        horizontalPadding = TvCompactGeometry.horizontalMargin,
-        verticalPadding = 0.dp,
+        horizontalPadding = TvCompactGeometry.pageSideInset,
+        verticalPadding = TvCompactGeometry.pageVerticalInset,
         verticalArrangement = Arrangement.Top,
         scrollable = true,
         retainedScrollState = retainedScrollState,
     ) {
-        Spacer(Modifier.height(5.dp))
         key(focusPageKey) {
             TvDetailActionShelf(
                 buttons = listOf(backButton) + listOfNotNull(onSave?.takeIf { page != null && page.emptyState == null }?.let { save -> TvDetailButton(
@@ -723,7 +721,6 @@ private fun TvDetailRail(
                         .fillMaxWidth()
                         .focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Md),
-                    contentPadding = PaddingValues(7.dp),
                 ) {
                     items(
                         items = pairs,
@@ -838,7 +835,7 @@ private fun TvDetailActionShelf(
     Column(modifier.fillMaxWidth().testTag(testTag), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         title?.let { TvCompactText(it, TvCompactTextRole.Section) }
         LazyRow(Modifier.fillMaxWidth().tvCompactFocusViewport().focusGroup(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(5.dp)) {
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(buttons, key = { it.key }) { button ->
                 val playback = button.playback
                 TvCompactButton(button.label, button.onSelect, enabled = button.enabled,

@@ -213,7 +213,15 @@ internal fun rememberTvServerConnectPresentation(state: TvServerForm): TvServerC
 @Composable
 private fun TvAccessScaffold(content: @Composable ColumnScope.() -> Unit) {
     TvAuthorizationSurface {
-        TvScaffold(contentMaxWidth = 620.dp, scrollable = true, paintBackground = false, verticalArrangement = Arrangement.Top, content = content)
+        TvScaffold(
+            contentMaxWidth = 620.dp,
+            horizontalPadding = TvCompactGeometry.pageSideInset,
+            verticalPadding = TvCompactGeometry.pageVerticalInset,
+            scrollable = true,
+            paintBackground = false,
+            verticalArrangement = Arrangement.Top,
+            content = content,
+        )
     }
 }
 

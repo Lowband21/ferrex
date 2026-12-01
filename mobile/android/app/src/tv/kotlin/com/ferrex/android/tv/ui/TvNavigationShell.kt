@@ -34,6 +34,13 @@ internal val LocalTvBrowseNavigation = compositionLocalOf<TvBrowseNavigation?> {
 
 private val HeaderButtonSize = TvHeaderHeight
 
+@Composable
+private fun Modifier.tvNavigationRow(): Modifier =
+    fillMaxWidth().zIndex(2f).tvHeaderRow()
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        .padding(horizontal = TvCompactGeometry.pageSideInset)
+        .height(TvHeaderHeight)
+
 /** Headers and content reach the screen edges; controls own their internal spacing. */
 @Composable
 internal fun TvNavigationShell(
@@ -96,7 +103,7 @@ internal fun TvNavigationShell(
     }
     val compactNavigation: TvBrowseNavigation = { modifier ->
         Row(
-            modifier.fillMaxWidth().height(TvHeaderHeight).zIndex(2f).tvHeaderRow().testTag("tv-sticky-header"),
+            modifier.tvNavigationRow().testTag("tv-sticky-header"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             HeaderButton("menu", "Open navigation", headerFocus) { onNavigationInterrupted(); drawer = true }
@@ -113,7 +120,7 @@ internal fun TvNavigationShell(
     ModernBrowseTypography(enabled = modernTypography || destination in setOf("home", "browse", "collections")) {
         Column(Modifier.fillMaxSize().browseViewportDiagnostics("tv-root")) {
             CompositionLocalProvider(LocalTvFocusAllowed provides (!modalVisible && !drawer && !more)) {
-            if (homeStageNavigation) Row(Modifier.fillMaxWidth().height(TvHeaderHeight).zIndex(2f).tvHeaderRow(),
+            if (homeStageNavigation) Row(Modifier.tvNavigationRow(),
                 verticalAlignment = Alignment.CenterVertically) {
                 listOf("home" to "Home", "browse" to "Browse", "collections" to "Collections", "channels" to "Channels").forEach { (key,label) ->
                     HeaderButton(key, "Open $label", headerRequesters.getValue(key),

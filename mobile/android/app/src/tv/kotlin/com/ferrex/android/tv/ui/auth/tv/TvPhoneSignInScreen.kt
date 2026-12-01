@@ -20,7 +20,7 @@ import com.ferrex.android.core.auth.tv.*
 import com.ferrex.android.tv.ui.foundation.TvFocusableButton
 import com.ferrex.android.tv.ui.foundation.TvFocusableStyle
 import com.ferrex.android.ui.auth.tv.*
-import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.android.tv.ui.TvCompactGeometry
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** All labels and the binding come from the selected connection, not a QR input. */
@@ -50,7 +50,10 @@ fun TvPhoneSignInScreen(
     }
     BackHandler { onAction(TvSignInAction.Back) }
     TvAuthorizationSurface(modifier) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Column(
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = TvCompactGeometry.pageSideInset, vertical = TvCompactGeometry.pageVerticalInset),
+        ) {
             Text("FERREX", style = MaterialTheme.typography.bodySmall)
             Text(presentation.title, style = MaterialTheme.typography.displaySmall,
                 modifier = Modifier.padding(top = 24.dp, bottom = 12.dp).semantics { heading() })

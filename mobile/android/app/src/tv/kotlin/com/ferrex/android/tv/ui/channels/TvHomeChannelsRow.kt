@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -50,7 +51,7 @@ internal fun tvHomeChannelNext(card: ChannelHomeCardPresentation?, stale: Boolea
             (!stale && !card.previewStale)
     }
 
-/** Controlled138×224 normal-scale card. Root alone chooses membership, authority and operations. */
+/** Controlled 138×224 dp card at normal text size. Root alone chooses membership, authority and operations. */
 @Composable
 internal fun TvHomeChannelsRow(rowKey: String, title: String, binding: TvHomeChannelsRowBinding,
     images: Map<ImageRequestKey, ImageResolution>, loader: ImageLoader?, scope: ServerCacheScope,
@@ -78,15 +79,17 @@ internal fun TvHomeChannelsRow(rowKey: String, title: String, binding: TvHomeCha
     val presentation = binding.presentation
     val cards = presentation?.cards.orEmpty().associateBy { it.channelId }
     val denied = presentation?.unavailableChannelIds.orEmpty().toSet()
-    Column(Modifier.fillMaxWidth().testTag("tv-home-channels:$rowKey"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth().testTag("tv-home-channels:$rowKey"), verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.homeHeadingGap)) {
+        Row(Modifier.fillMaxWidth().padding(TvCompactGeometry.homeLabelPadding), verticalAlignment = Alignment.CenterVertically) {
             TvCompactText(title, TvCompactTextRole.Section, Modifier.weight(1f))
             if (unavailableReason != null || presentation?.failure != null || presentation?.supported == false)
                 binding.onRetry?.let { retry -> TvCompactButton("Retry", { if (current()) retry() }, testTag = "tv-home-channels-retry:$rowKey") }
         }
-        if (binding.channelIds.isEmpty()) TvCompactText(unavailableReason ?: "No channels selected")
-        else LazyRow(state = binding.listState, horizontalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(7.5.dp), modifier = Modifier.fillMaxWidth().tvCompactFocusViewport().focusGroup()) {
+        if (binding.channelIds.isEmpty()) TvCompactText(
+            unavailableReason ?: "No channels selected", modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding),
+        )
+        else LazyRow(state = binding.listState, horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
+            contentPadding = TvCompactGeometry.homeRailPadding, modifier = Modifier.fillMaxWidth().focusGroup()) {
             items(binding.channelIds, key = { it }) { id ->
                 val unavailable = id in denied || presentation?.supported == false
                 TvHomeChannelCard(rowKey, id, cards[id].takeUnless { unavailable }, unavailable,
@@ -120,7 +123,10 @@ private fun TvHomeChannelCard(row: String, id: String, card: ChannelHomeCardPres
         if (item != null) "Missing poster" else if (loading && card == null) "Loading artwork" else "No current artwork")
     val semantic = listOfNotNull("Open $title Turn board", item?.let { "Current ${homeIdentity(it)}" } ?: empty,
         next?.let { "Next ${homeIdentity(it)}" }).joinToString(". ")
-    Surface(Modifier.width(138.dp).height(224.dp).testTag("tv-home-channel:$id"), shape = RoundedCornerShape(4.dp),
+    val density = LocalDensity.current
+    val textHeight = with(density) { 102.sp.toDp() }.coerceAtLeast(102.dp)
+    val textWidth = with(density) { 80.sp.toDp() }.coerceAtLeast(80.dp)
+    Surface(Modifier.width(58.dp + textWidth).height(122.dp + textHeight).testTag("tv-home-channel:$id"), shape = RoundedCornerShape(4.dp),
         color = Color(0xFF111B23), border = BorderStroke(1.dp, Color(0xFF293C44))) {
         TvArtworkReadingPlane(art, Modifier.fillMaxSize()) {
             Column {
@@ -150,11 +156,11 @@ private fun TvHomeChannelCard(row: String, id: String, card: ChannelHomeCardPres
                         }
                     }
                 }
-                Box(Modifier.fillMaxWidth().height(32.dp).padding(start = 8.dp, end = 8.dp, bottom = 3.dp), contentAlignment = Alignment.CenterStart) {
+                Box(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 3.dp), contentAlignment = Alignment.CenterStart) {
                     actions?.play?.let { play -> TvCompactButton(play.label, onPlay, enabled = play.enabled,
                         role = TvActionRole.Primary, focusRequester = playFocus, onFocused = { onFocused("$id:play") },
                         testTag = "tv-home-channel:$id:play", contentDescription = "${play.label} $title",
-                        containerColor = Color(0xFFB77A53), modifier = Modifier.height(29.dp)) {
+                        containerColor = Color(0xFFB77A53)) {
                         Canvas(Modifier.size(12.dp)) { drawPath(Path().apply {moveTo(size.width*.25f,size.height*.1f);lineTo(size.width*.9f,size.height*.5f);lineTo(size.width*.25f,size.height*.9f);close()},Color(0xFFF2F2EB)) }
                         Spacer(Modifier.width(6.dp)); ChannelText(play.label, 12, 16)
                     } }

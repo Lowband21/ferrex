@@ -13,7 +13,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.ferrex.android.tv.ui.foundation.*
-import com.ferrex.android.ui.theme.FerrexDesignTokens
 import androidx.lifecycle.ViewModel
 import com.ferrex.android.core.library.CacheClearReadback
 import com.ferrex.android.core.library.LibraryFreshness
@@ -250,7 +249,7 @@ internal fun TvAccountServerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(if (toolsVisible) toolsScroll else accountScroll)
-                .padding(FerrexDesignTokens.Space.Sm),
+                .padding(horizontal = TvCompactGeometry.pageSideInset, vertical = TvCompactGeometry.pageVerticalInset),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (toolsVisible) {

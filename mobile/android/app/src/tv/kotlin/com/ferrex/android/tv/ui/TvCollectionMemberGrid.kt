@@ -82,7 +82,7 @@ internal fun TvCollectionMemberGrid(
     ObserveComposedGridFocus(registry, occurrences.size, indexByKey)
     BoxWithConstraints(modifier) {
     val columns = if (wide) {
-        if (directoryPreview) TvCompactGeometry.directoryPreviewColumns else TvCompactGeometry.inspectionColumns
+        tvWideColumns(maxWidth, maximum = if (directoryPreview) TvCompactGeometry.directoryPreviewColumns else TvCompactGeometry.wideColumns)
     } else tvPosterColumns(maxWidth, maximum = if (directoryPreview) 5 else TvCompactGeometry.posterColumns)
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns), state = grid,
@@ -96,7 +96,6 @@ internal fun TvCollectionMemberGrid(
                 else -> false
             }
         },
-        contentPadding = PaddingValues(TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset),
         horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
         verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
     ) {

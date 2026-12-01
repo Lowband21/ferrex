@@ -39,13 +39,21 @@ internal object TvCompactGeometry {
     val contentPadding = PaddingValues(horizontal = horizontalMargin, vertical = verticalMargin)
     val controlHeight = 32.dp
     val gridGap = 12.dp
+    val gridSideInset = 12.dp
+    val pageSideInset = 24.dp
+    val pageVerticalInset = 16.dp
+    val homeRailStart = 24.dp
+    val homeRailEnd = 16.dp
+    val homeRailPadding = PaddingValues(start = homeRailStart, end = homeRailEnd)
+    val homeLabelPadding = PaddingValues(start = homeRailStart, end = pageSideInset)
+    val homeHeadingGap = 8.dp
+    val homeShelfGap = 16.dp
     val focusGutter = 0.dp
     val focusViewportInset = 0.dp
     val artShape = RoundedCornerShape(4.dp)
     const val posterColumns = 10
     const val wideColumns = 4
     const val continueColumns = 3
-    const val inspectionColumns = wideColumns
     const val directoryPreviewColumns = 2
     val directoryWidth = 260.dp
     val directoryGap = 28.dp
@@ -85,6 +93,17 @@ internal fun tvPosterColumns(availableWidth: Dp, maximum: Int = TvCompactGeometr
     val gap = TvCompactGeometry.gridGap
     val inset = (TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset) * 2
     return ((availableWidth - inset + gap) / (minimumWidth + gap)).toInt().coerceIn(1, maximum)
+}
+
+@Composable
+internal fun tvWideColumns(availableWidth: Dp, maximum: Int = TvCompactGeometry.wideColumns): Int {
+    val sample = rememberTextMeasurer().measure(
+        "Wide artwork", tvCompactTextStyle(TvCompactTextRole.WideTitle), softWrap = false,
+    )
+    // The title sits beside a 44dp poster, a 10dp gap, and 20dp of card padding.
+    val minimumWidth = maxOf(192.dp, with(LocalDensity.current) { sample.size.width.toDp() } + 74.dp)
+    val gap = TvCompactGeometry.gridGap
+    return ((availableWidth + gap) / (minimumWidth + gap)).toInt().coerceIn(1, maximum)
 }
 
 @Composable

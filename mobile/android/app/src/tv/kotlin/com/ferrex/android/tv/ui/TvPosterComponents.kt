@@ -116,13 +116,12 @@ internal fun TvPosterRow(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
         val columns = tvPosterColumns(maxWidth)
         val posterWidth = (maxWidth - TvCompactGeometry.gridGap * (columns - 1) - TvCompactGeometry.focusGutter * 2) / columns
-        val railPadding = TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset
         // Artwork keeps its established size; every rail shares the full viewport.
         val resumeWidth = TvCompactGeometry.continueWidth
         LazyRow(
             state = listState,
             horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
-            contentPadding = PaddingValues(railPadding),
+            contentPadding = TvCompactGeometry.homeRailPadding,
             modifier = Modifier
                 .fillMaxWidth()
                 .tvCompactFocusViewport()

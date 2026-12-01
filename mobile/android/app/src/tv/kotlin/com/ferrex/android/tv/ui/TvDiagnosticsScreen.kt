@@ -222,8 +222,8 @@ fun TvDiagnosticsScreen(
 
     TvScaffold(
         contentMaxWidth = FerrexDesignTokens.Tv.DiagnosticsMaxWidth,
-        horizontalPadding = 0.dp,
-        verticalPadding = 0.dp,
+        horizontalPadding = TvCompactGeometry.pageSideInset,
+        verticalPadding = TvCompactGeometry.pageVerticalInset,
         verticalArrangement = Arrangement.Top,
         scrollable = true,
     ) {
