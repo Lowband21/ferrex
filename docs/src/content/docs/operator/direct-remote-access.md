@@ -1,0 +1,165 @@
+---
+title: "Direct remote access"
+description: "Connect native Ferrex clients without a tailnet or a media relay; configure UDP reachability, sharing, signed discovery, and recovery."
+sidebar:
+  order: 3
+---
+
+Direct access lets the desktop player, Android phone app, and Android TV app browse and stream from a Ferrex server without joining a VPN or tailnet. The media connection uses encrypted QUIC directly between the client and server. There is no relay fallback. Existing HTTP/HTTPS server addresses remain supported.
+
+The server must be reachable over UDP. This first version supports a reachable public IPv4 or IPv6 address, a manual router forward, or an explicitly enabled gateway mapping. It does not provide relay-assisted hole punching. A server behind carrier-grade NAT may need a public address from its ISP or usable IPv6. A viewer network that blocks UDP cannot use this direct transport.
+
+Remote access, gateway mapping, and directory publication are off by default. Finish initial server setup using the existing local HTTP/HTTPS path. Remote direct ingress does not accept setup/bootstrap mutations. Viewers use the server's existing accounts and permissions; a connection link does not sign anyone in.
+
+## Enable a reachable listener
+
+Choose a fixed UDP port and a persistent identity path. For an environment-based deployment:
+
+```dotenv
+FERREX_DIRECT_ENABLED=true
+FERREX_DIRECT_BIND=0.0.0.0:33111
+FERREX_DIRECT_KEY_FILE=/var/lib/ferrex/direct/identity.json
+FERREX_DIRECT_ADDRESSES=media.example.org:33111
+FERREX_DIRECT_MAP_PORT=false
+FERREX_DIRECT_PUBLISH=false
+```
+
+Replace the example DNS name with the server's reachable address. Address candidates are `host:port`, separated by commas, with at most eight entries. Literal IPv6 addresses require brackets, for example `[2001:db8::10]:33111` (this documentation address is not routable). Use `[::]:33111` for an IPv6 listener and make the host/edge firewall permit the chosen UDP port.
+
+For IPv4 behind a router, reserve the server's LAN address and forward the chosen external **UDP** port to its listener. Include the external port in `FERREX_DIRECT_ADDRESSES`. In a VM or container, the UDP path must also cross its virtual network or port mapping. An HTTPS reverse proxy for the ordinary Ferrex API does not forward this QUIC listener.
+
+The identity path must be writable by the server and live outside caches, release directories, and disposable containers. Its private parent directory is mode `0700`, and the identity file is `0600`. The server creates the identity on the first enabled start and binds it to the UUID in the existing database. Keep that key across restarts.
+
+The NixOS server module exposes the same settings:
+
+```nix
+services.ferrex.direct = {
+  enable = true;
+  port = 33111;
+  addresses = [ "media.example.org:33111" ];
+  openFirewall = true;
+  mapPort = false;
+};
+```
+
+Import the existing Ferrex server module and package/overlay as in the deployment's normal configuration. Its key path is `/var/lib/ferrex/direct/identity.json`. `openFirewall` opens the host UDP port only; it does not change the router or VM network. Applying this configuration and restarting the service are operator actions.
+
+### Optional gateway mapping
+
+Set `FERREX_DIRECT_MAP_PORT=true` (NixOS: `direct.mapPort = true`) to request a UDP mapping for the listener using the local gateway's supported mapping protocol. Only enable this when the owner wants Ferrex to manage that mapping. The listener uses one mapper; it observes address changes, removes its previous advertised mapping, and requests cleanup on shutdown.
+
+A gateway response is not proof that a remote viewer can reach the server. Double NAT, carrier-grade NAT, and upstream firewalls can still prevent access. Mapping is for an IPv4 listener; use explicit IPv6 reachability for IPv6. Manual forwarding remains a useful fallback.
+
+With no explicit advertised addresses, sharing can use a fresh matching runtime report's public candidates. A mapping attempt with no public candidate cannot produce a usable link; configure an explicit reachable address or wait for the lease. Publication can likewise use a mapped public address when mapping is enabled.
+
+## Share and connect
+
+Run owner commands with the same configuration and database environment as the server, as a user permitted to read its identity file. The command reads the existing database UUID and identity; it does not initialize an account, start a listener, or create a mapping.
+
+```sh
+ferrex-server direct status
+ferrex-server direct share
+ferrex-server direct share --format svg > ferrex-connection.svg
+ferrex-server direct share --format qr
+```
+
+`direct descriptor` is an alias for the full-link export. `share` defaults to a full `ferrex://connect/v1/...` link containing the public key, server UUID, address candidates, and optional directory address. It contains no account credentials, session token, playback ticket, or client loopback capability. It can expose the server's network addresses, so give it to intended viewers.
+
+Use the SVG QR export when a terminal is too narrow for the terminal QR. QR codes contain the full descriptor and work without a directory. If a descriptor is too large for QR, share its text link; it is never silently truncated.
+
+- **Desktop and ten-foot mode:** choose Change server and paste the full link or code link into the server address field.
+- **Phone:** paste the link, or scan the full QR with the phone's scanner and open it in Ferrex. Scanning opens and fills the chooser; press Connect to accept it.
+- **Android TV:** paste/type the connection link in the existing server chooser. The existing phone-assisted TV sign-in remains available after selecting the server.
+
+A directory code lookup happens before a server or account changes. Cancel remains available during lookup. A canceled or replaced lookup cannot select a server later. A valid link is discovery information; the client still verifies the pinned key and server UUID and then uses normal Ferrex sign-in and content permissions.
+
+Do not save or share a URL containing `/__ferrex_connect/`. That is a temporary local playback route owned by one running client. The chooser refuses it. Saved direct profiles use the public descriptor and scope account/cache state to the server UUID and key, rather than a local port. Updating addresses for the same pin retains the account for revalidation; selecting a different server establishes a different scope. Old URL-based sessions are not automatically merged into direct profiles.
+
+## Verify from the viewer's network
+
+`direct status` reports configuration and the last local listener report, including a requested, active, unavailable, or disabled gateway mapping. Reports older than 90 seconds are not recent. It always labels external reachability unverified: binding a socket or obtaining a lease is not a remote connectivity test.
+
+On a machine on the viewer's network with the server CLI available:
+
+```sh
+ferrex-server direct probe 'ferrex://connect/v1/PASTE_THE_FULL_DESCRIPTOR'
+```
+
+The probe also accepts a directory code link. It performs the pinned key/UUID handshake and reports its result, elapsed time, and `relay_enabled: false`. It reports an observation **from that machine**, not a global guarantee. It needs no viewer credentials or database configuration. It does not establish that login, authorization, or sustained playback will succeed.
+
+Finish acceptance in the actual client: sign in, browse artwork, start authorized media, seek forward/back, pause/resume, stop, and reconnect. For a useful streaming trial, watch at least 30 minutes of representative high-bitrate media on desktop and TV and complete a film on one client. Record the network, bitrate, stalls, and seek results. Loopback or synthetic fault tests do not qualify an ISP path or a physical Android device.
+
+## Optional signed directory and code links
+
+A separate `ferrex-connect-directory` process serves signed, expiring address records and short connection codes. It has no Ferrex account database, media route, proxy, or arbitrary tunnel. A full descriptor with a working address does not require it, and an established connection continues without it.
+
+The operator supplies one to 512 approved **public** endpoint keys, a private persistent directory, and HTTPS termination:
+
+```sh
+ferrex-connect-directory \
+  --bind 127.0.0.1:33211 \
+  --state /var/lib/ferrex-connect-directory \
+  --allow-key PUBLIC_ENDPOINT_KEY
+```
+
+The state directory must be private (`0700`), owned by the service user, and used by one directory process. Serve its HTTP listener through an operator-configured HTTPS reverse proxy; do not expose plaintext HTTP as the client directory URL. It serves `/v1/records`, `/v1/servers/{key}`, `/v1/join/{code}`, and `/health`. Preserve those paths under the selected base URL, avoid proxy caching of mutable records/code responses, and restrict public proxy request sizes and timeouts consistently with the service.
+
+NixOS module:
+
+```nix
+services.ferrex-connect-directory = {
+  enable = true;
+  approvedKeys = [ "PUBLIC_ENDPOINT_KEY" ];
+};
+```
+
+Import `nixosModules.ferrex-connect-directory` and supply its package through the Ferrex overlay or `package` option. The module uses a dynamic user, `/var/lib/ferrex-connect-directory`, loopback port 33211, and no firewall opening. HTTPS host/certificate/proxy configuration is separate. The key is shown in the full descriptor or the local status report; never give the directory the server's private identity file.
+
+On the media server, configure the directory URL and independently enable publication:
+
+```dotenv
+FERREX_DIRECT_DIRECTORY_URL=https://directory.example.org
+FERREX_DIRECT_PUBLISH=true
+```
+
+NixOS equivalents are `services.ferrex.direct.directory.url` and `.publish`. Publication requires direct access plus explicit advertised addresses or requested mapping. Owner DNS candidates are resolved to globally routable IP literals for signed publication. Private, loopback, link-local, carrier-grade NAT, multicast, documentation, and transition ranges are excluded; explicit owner descriptors can still contain LAN addresses for local use.
+
+The server refreshes a five-minute record approximately every two minutes. Records bind the UUID, public key, sequence, addresses, and expiry with the transport key's signature. The directory durably remembers the sequence, and a saved client checks every update against its pinned identity. Address discovery cannot replace that pin. Clients try a saved route first, then a bounded directory lookup when needed; total direct dialing is bounded.
+
+Once a fresh publication exists:
+
+```sh
+ferrex-server direct share --format code
+```
+
+This returns a shorter **HTTPS code link** for pasting into the native chooser. A bare code has no directory location and is not enough. The `/ferrex-connect/join/CODE` URL is native input, not a browser enrollment page. Codes expire after ten minutes and are invalidated by directory restart; export a new one when necessary. The CLI checks that the directory still recognizes the code before displaying it.
+
+The first code lookup trusts that HTTPS directory to introduce the intended server. Obtain the code link from its owner; use a full owner-supplied descriptor when an independently supplied key pin is required. Once selected, the pin is retained. Neither a code nor a valid record grants account access.
+
+The directory caps request bodies at 16 KiB, signed records at eight public addresses, and uses bounded publication and lookup rates. It ignores forwarded client-IP claims, so a reverse proxy's users share its per-IP budget (60 ordinary or 20 code requests per minute), alongside the global 600/minute budget and six publications/key/minute. Size deployment expectations accordingly. Storage errors make it fail closed until repaired/reopened; health then returns unavailable. Stopping the directory must not be treated as a way to stop an already established media connection.
+
+## Backup, recovery, and identity changes
+
+Back up the database, private transport identity, and the sibling publication-state directory together. For `identity.json`, publication state is `identity.publication/` and runtime status is `identity.status.json`. Publication state includes the reserved sequence and last public receipt; runtime status is only an observation and is not authority to re-pair a client. Protect backups like other server secrets.
+
+After ordinary restart, retain the same database UUID and identity key. If the host address changes, update the advertised address/DNS or mapping and publish a fresh signed record. A client can retry or reopen the same profile; directory lookup supplies a new address without replacing the pin. With no directory, give viewers an updated full descriptor containing the same UUID/key.
+
+If a key is lost or deliberately replaced, clients must explicitly import a new owner-supplied descriptor and sign in again. The same UUID with a different key does not prove continuity. Do not overwrite a mismatching identity file or silently reset a corrupt publication sequence. Restore a consistent backup; if the directory has already accepted a higher sequence, reconcile its durable state or explicitly rotate/re-pair instead of replaying an older record.
+
+To disable the feature, set direct access and publication off and apply the normal service configuration. Remove an owner-created manual forward when it is no longer wanted. Preserve the database/key/profile records so re-enabling does not accidentally create a different identity. Existing HTTP/HTTPS configuration remains usable. This rollback does not require clearing application data or restoring the whole database.
+
+## Troubleshooting
+
+| Observation | Next step |
+| --- | --- |
+| Listener disabled or no recent report | Check the enabled setting, persistent key permissions, bind conflict, service logs, and that the CLI uses the running service's configuration. |
+| Mapping requested/unavailable | Give the gateway time to answer, verify mapping is supported/allowed, or use a manual UDP forward. Mapping cannot repair upstream carrier-grade NAT. |
+| Mapping active, remote probe fails | Check VM/container, host and router UDP paths, double NAT, public address/port, IPv6 firewall, and viewer UDP restrictions. Test from outside the server LAN. |
+| No public candidates to share/publish | Configure a reachable owner address or obtain a public gateway lease. Private/doc/example IPs cannot be published. |
+| Code lookup fails or expires | Ask the owner for a fresh code link or use the full descriptor. Check HTTPS, directory allowlist/state/health and rate limits. |
+| Saved pin/UUID is refused | Verify the intended server and its backed-up database/key. Re-pair explicitly only after confirming an intentional identity change. |
+| Setup rejected remotely | Complete initial setup on the existing local HTTP/HTTPS path; remote bootstrap mutations are disabled. |
+| Login works but media is refused | Check the existing account permissions, session expiry/revocation, playback ticket, and media availability. A direct connection grants no content authority by itself. |
+| Connection fails after network change | Retry the selected server; restore a reachable address and seek/resume. There is no media relay fallback or guaranteed seamless handoff. |
+
+For controlled transport fault tests, use the repository's process-owned UDP proxy fixture rather than altering a live host firewall. Check direct path loss, cancellation, new range refusal, pinned reconnect, and directory outage independently. Developer builds/tests on the managed workstation run only through `ferrex-dev check`; client packages come from the automatic release channel.

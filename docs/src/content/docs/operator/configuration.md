@@ -31,6 +31,18 @@ These are the most commonly used variables. See `.env.example` for the authorita
 - TLS options – Paths can be provided via env (if you terminate TLS at the app). If you use a reverse proxy, terminate TLS there instead.
 - Player URL – Run the player against a custom server with `FERREX_SERVER_URL=https://host:port`.
 
+## Direct remote access
+
+The native clients can use an encrypted direct UDP connection alongside existing HTTP/HTTPS addresses. Remote access is off by default and has no relay fallback. See [Direct remote access](/operator/direct-remote-access/) for router forwarding, NixOS configuration, link/QR/code sharing, an independent network probe, and key backup/recovery.
+
+- `FERREX_DIRECT_ENABLED` — Enable the additional listener.
+- `FERREX_DIRECT_BIND` — Listener socket (default `0.0.0.0:33111`).
+- `FERREX_DIRECT_KEY_FILE` — Absolute persistent private identity path; back it up with the database.
+- `FERREX_DIRECT_ADDRESSES` — Up to eight comma-separated reachable `host:port` candidates.
+- `FERREX_DIRECT_MAP_PORT` — Explicitly request a gateway mapping (default `false`).
+- `FERREX_DIRECT_DIRECTORY_URL` — Optional HTTPS directory for signed address updates and code links.
+- `FERREX_DIRECT_PUBLISH` — Publish to that directory (default `false`); independent of enabling the listener or mapping.
+
 ## Intelligence Runtime Variables
 
 The Phase 2 intelligence runtime is configured with `FERREX_INTELLIGENCE_*` variables. The runtime is disabled by default; when enabled it calls the configured local/trusted OpenAI-compatible provider.
