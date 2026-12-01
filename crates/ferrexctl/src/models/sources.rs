@@ -163,6 +163,11 @@ pub struct FileRateLimiterConfig {
 /// Environment-derived configuration values.
 #[derive(Debug, Default, Clone)]
 pub struct EnvConfig {
+    pub direct_enabled: Option<String>,
+    pub direct_bind: Option<String>,
+    pub direct_key_file: Option<PathBuf>,
+    pub direct_addresses: Option<Vec<String>>,
+    pub direct_map_port: Option<String>,
     pub server_host: Option<String>,
     pub server_port: Option<u16>,
     pub database_url: Option<String>,
@@ -220,6 +225,14 @@ pub struct EnvConfig {
 impl EnvConfig {
     pub fn gather() -> Self {
         Self {
+            direct_enabled: std::env::var("FERREX_DIRECT_ENABLED").ok(),
+            direct_bind: std::env::var("FERREX_DIRECT_BIND").ok(),
+            direct_key_file: std::env::var("FERREX_DIRECT_KEY_FILE")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+            direct_addresses: parse_csv_var("FERREX_DIRECT_ADDRESSES"),
+            direct_map_port: std::env::var("FERREX_DIRECT_MAP_PORT").ok(),
             server_host: std::env::var("SERVER_HOST").ok(),
             server_port: std::env::var("SERVER_PORT")
                 .ok()

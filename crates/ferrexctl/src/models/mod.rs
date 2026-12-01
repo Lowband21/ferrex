@@ -1,5 +1,7 @@
 //! Runtime configuration model types shared by `ferrexctl` and `ferrex-server`.
 
+/// Opt-in direct remote listener configuration.
+pub mod direct;
 /// Rate-limit config models.
 pub mod rate_limits;
 /// Scanner config models.
@@ -21,6 +23,7 @@ use std::{
 #[derive(Debug, Clone)]
 pub struct Config {
     pub server: ServerConfig,
+    pub direct: direct::DirectConfig,
     pub database: DatabaseConfig,
     pub redis: Option<RedisConfig>,
     pub media: MediaConfig,

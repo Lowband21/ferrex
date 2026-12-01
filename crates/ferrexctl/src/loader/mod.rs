@@ -151,6 +151,8 @@ impl ConfigLoader {
         let file_media_root = file_media.root;
 
         let env = env.clone();
+        let direct = crate::models::direct::DirectConfig::from_source(&env)
+            .map_err(error::ConfigLoadError::Direct)?;
 
         let server = ServerConfig {
             host: env
@@ -310,6 +312,7 @@ impl ConfigLoader {
 
         let mut config = Config {
             server,
+            direct,
             database,
             redis,
             media,

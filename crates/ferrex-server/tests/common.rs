@@ -88,6 +88,7 @@ pub async fn build_test_app_with_hooks<H: StartupHooks>(
     build_test_app_internal(
         pool,
         hooks,
+        false,
         None,
         #[cfg(feature = "demo")]
         None,
@@ -107,6 +108,7 @@ pub async fn build_test_app_with_hooks_and_intelligence_provider<
     build_test_app_internal(
         pool,
         hooks,
+        false,
         Some((config, provider)),
         #[cfg(feature = "demo")]
         None,
@@ -125,8 +127,25 @@ pub async fn build_test_demo_app_with_hooks<H: StartupHooks>(
     build_test_app_internal(
         pool,
         hooks,
+        false,
         None,
         Some((demo_options, demo_plan_provider)),
+    )
+    .await
+}
+
+#[allow(unused)]
+pub async fn build_test_app_with_transport_security<H: StartupHooks>(
+    pool: PgPool,
+    hooks: &H,
+) -> Result<TestApp> {
+    build_test_app_internal(
+        pool,
+        hooks,
+        true,
+        None,
+        #[cfg(feature = "demo")]
+        None,
     )
     .await
 }
@@ -134,6 +153,7 @@ pub async fn build_test_demo_app_with_hooks<H: StartupHooks>(
 async fn build_test_app_internal<H: StartupHooks>(
     pool: PgPool,
     hooks: &H,
+    enforce_transport_security: bool,
     intelligence: Option<(
         IntelligenceRunManagerConfig,
         Arc<dyn IntelligenceModelProvider>,
@@ -211,6 +231,10 @@ async fn build_test_app_internal<H: StartupHooks>(
     config.auth.setup_token = None;
     config.scanner = ScannerConfig::default();
     config.rate_limiter = None;
+    if enforce_transport_security {
+        config.dev_mode = false;
+        config.security.enforce_https = true;
+    }
 
     let postgres = Arc::new(PostgresDatabase::from_pool(pool.clone()));
     let unit_of_work = Arc::new(

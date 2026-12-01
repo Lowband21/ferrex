@@ -1,0 +1,78 @@
+//! Direct access is opt-in and never changes the conventional HTTP listener.
+use super::sources::EnvConfig;
+use anyhow::{Context, ensure};
+use std::{net::SocketAddr, path::PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct DirectConfig {
+    pub enabled: bool,
+    pub bind: SocketAddr,
+    /// Persistent private file; never a cache or generated release input.
+    pub key_file: Option<PathBuf>,
+    pub advertised_addresses: Vec<String>,
+    pub map_port: bool,
+}
+
+impl DirectConfig {
+    pub(crate) fn from_source(env: &EnvConfig) -> anyhow::Result<Self> {
+        let enabled =
+            flag(env.direct_enabled.as_deref(), "FERREX_DIRECT_ENABLED")?;
+        let map_port =
+            flag(env.direct_map_port.as_deref(), "FERREX_DIRECT_MAP_PORT")?;
+        let bind: SocketAddr = env
+            .direct_bind
+            .as_deref()
+            .unwrap_or("0.0.0.0:33111")
+            .parse()
+            .context("FERREX_DIRECT_BIND must be a socket address")?;
+        ensure!(
+            bind.port() != 0 && !bind.ip().is_multicast(),
+            "FERREX_DIRECT_BIND needs a fixed unicast UDP port"
+        );
+        if enabled {
+            ensure!(
+                env.direct_key_file
+                    .as_ref()
+                    .is_some_and(|p| p.is_absolute()),
+                "set FERREX_DIRECT_KEY_FILE to an absolute persistent path before enabling remote access"
+            );
+        }
+        let addresses = env.direct_addresses.clone().unwrap_or_default();
+        ensure!(
+            addresses.len() <= 8 && addresses.iter().all(|a| a.len() <= 300),
+            "too many or oversized direct addresses"
+        );
+        Ok(Self {
+            enabled,
+            bind,
+            key_file: env.direct_key_file.clone(),
+            advertised_addresses: addresses,
+            map_port,
+        })
+    }
+}
+fn flag(value: Option<&str>, name: &str) -> anyhow::Result<bool> {
+    match value.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(false),
+        Some(value) => crate::util::parse_bool(value)
+            .with_context(|| format!("{name} must be true or false")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn disabled_defaults_need_no_identity_but_enabled_access_must_persist_one()
+    {
+        let mut env = EnvConfig::default();
+        let default = DirectConfig::from_source(&env).unwrap();
+        assert!(!default.enabled && !default.map_port);
+        env.direct_enabled = Some("true".into());
+        assert!(DirectConfig::from_source(&env).is_err());
+        env.direct_key_file = Some("/var/lib/ferrex/direct.key".into());
+        assert!(DirectConfig::from_source(&env).unwrap().enabled);
+        env.direct_enabled = Some("tru".into());
+        assert!(DirectConfig::from_source(&env).is_err());
+    }
+}

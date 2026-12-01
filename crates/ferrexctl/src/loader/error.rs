@@ -7,6 +7,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ConfigLoadError {
+    #[error("invalid direct connection configuration: {0}")]
+    Direct(#[source] anyhow::Error),
     #[error("invalid database URL")]
     InvalidDatabaseUrl {
         #[source]

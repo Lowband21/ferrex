@@ -21,6 +21,8 @@ pub mod constants;
 pub mod content_negotiation;
 /// Demo-mode runtime flags and helpers.
 pub mod demo_mode;
+/// Opt-in direct encrypted ingress for native Ferrex clients.
+pub mod direct_connect;
 /// HTTP-facing error conversion helpers.
 pub mod errors;
 /// FlatBuffers request body parsing helpers.
@@ -44,3 +46,7 @@ pub mod thumbnail_service;
 pub mod websocket;
 
 pub mod remote;
+
+pub mod http_app;
+
+pub mod direct_identity;

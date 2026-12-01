@@ -15,6 +15,11 @@ let
     SERVER_HOST = cfg.host;
     SERVER_PORT = toString cfg.port;
     FERREX_SERVER_URL = cfg.serverUrl;
+    FERREX_DIRECT_ENABLED = lib.boolToString cfg.direct.enable;
+    FERREX_DIRECT_BIND = "${if lib.hasInfix ":" cfg.direct.host then "[${cfg.direct.host}]" else cfg.direct.host}:${toString cfg.direct.port}";
+    FERREX_DIRECT_KEY_FILE = "/var/lib/ferrex/direct/identity.json";
+    FERREX_DIRECT_ADDRESSES = lib.concatStringsSep "," cfg.direct.addresses;
+    FERREX_DIRECT_MAP_PORT = lib.boolToString cfg.direct.mapPort;
 
     # Database
     DATABASE_URL = cfg.database.url;
@@ -103,6 +108,28 @@ in
       default = "http://localhost:${toString cfg.port}";
       defaultText = lib.literalExpression ''"http://localhost:''${toString cfg.port}"'';
       description = "Public URL clients use to reach this server (FERREX_SERVER_URL).";
+    };
+
+    direct = {
+      enable = lib.mkEnableOption "direct encrypted remote access (no relay fallback)";
+      host = lib.mkOption {
+        type = lib.types.str;
+        default = "0.0.0.0";
+        description = "IP address for the direct UDP listener; use :: for IPv6.";
+      };
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 33111;
+        description = "Direct UDP port. A router forward, when needed, targets this port.";
+      };
+      addresses = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [];
+        example = [ "media.example.org:33111" ];
+        description = "Reachable host:port candidates included in connection links. IPv6 addresses need brackets.";
+      };
+      mapPort = lib.mkEnableOption "owner-requested gateway mapping for the direct listener";
+      openFirewall = lib.mkEnableOption "opening the direct listener's UDP port in the host firewall";
     };
 
     # ── Database ─────────────────────────────────────────────────────
@@ -496,6 +523,7 @@ in
       };
     };
 
+    networking.firewall.allowedUDPPorts = lib.optional (cfg.direct.enable && cfg.direct.openFirewall) cfg.direct.port;
     networking.firewall.allowedTCPPorts = lib.optional cfg.openFirewall cfg.port;
   };
 }
