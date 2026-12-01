@@ -11,6 +11,7 @@ publish = false
 workspace = true
 
 [dependencies]
+ferrex-model = { path = "../ferrex-model", features = ["connect"] }
 iroh = { version = "=1.5.0", default-features = false, features = ["tls-ring", "portmapper"] }
 tokio = { workspace = true, features = ["net", "io-util", "sync"] }
 tokio-util = { workspace = true, features = ["rt"] }

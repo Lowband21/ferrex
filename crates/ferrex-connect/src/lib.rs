@@ -13,8 +13,8 @@ use iroh::endpoint::{
 mod bridge;
 mod descriptor;
 
-pub use bridge::{Bridge, BridgeStatus, TransferBytes};
-pub use descriptor::ConnectionDescriptor;
+pub use bridge::{Bridge, BridgeStatus, IdentityMismatch, TransferBytes};
+pub use ferrex_model::connection::{ConnectionDescriptor, ServerProfile};
 pub use iroh::{
     Endpoint, EndpointId, SecretKey, TransportAddr, endpoint::Connection,
 };

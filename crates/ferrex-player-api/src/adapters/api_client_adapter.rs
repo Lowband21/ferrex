@@ -605,7 +605,7 @@ impl ApiService for ApiClientAdapter {
             .get_token()
             .await
             .and_then(|token| token.user_id)
-            .map(|id| (id, self.client.base_url().to_owned()))
+            .map(|id| (id, self.client.scope_key().to_owned()))
     }
 
     async fn fetch_content_access_snapshot(
@@ -1688,6 +1688,10 @@ impl ApiService for ApiClientAdapter {
 
     fn base_url(&self) -> &str {
         self.client.base_url()
+    }
+
+    fn scope_key(&self) -> &str {
+        self.client.scope_key()
     }
 
     async fn set_token(&self, token: Option<AuthToken>) {

@@ -19,7 +19,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use iroh::{Endpoint, endpoint::Connection};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpListener,
@@ -42,6 +42,8 @@ pub enum BridgeStatus {
     Direct,
     /// No direct connection is available.
     Unavailable,
+    /// The encrypted peer did not confirm the pinned database identity.
+    IdentityMismatch,
     /// This bridge has permanently closed.
     Closed,
 }
@@ -178,7 +180,7 @@ impl Bridge {
     /// Cancel requests and upgrades, close QUIC, and join all owned tasks.
     pub async fn close(&self) {
         self.shared.cancel.cancel();
-        self.shared.status.send_replace(BridgeStatus::Closed);
+        self.shared.set_status(BridgeStatus::Closed);
         self.shared.endpoint.close().await;
         self.shared.tasks.close();
         self.shared.tasks.wait().await;
@@ -188,27 +190,99 @@ impl Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.shared.cancel.cancel();
-        self.shared.status.send_replace(BridgeStatus::Closed);
+        self.shared.set_status(BridgeStatus::Closed);
     }
 }
 
+/// The pinned endpoint answered with another server identity or protocol.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "The server identity does not match this connection. Import a fresh link from its owner."
+)]
+pub struct IdentityMismatch;
+
 impl Shared {
+    // Closed is terminal even when a dial completion races teardown on another
+    // worker. Serialize the check and publication through the watch sender.
+    fn set_status(&self, status: BridgeStatus) {
+        self.status.send_if_modified(|current| {
+            if *current == BridgeStatus::Closed || *current == status {
+                false
+            } else {
+                *current = status;
+                true
+            }
+        });
+    }
+
+    async fn verify_identity(
+        self: &Arc<Self>,
+        connection: &Connection,
+    ) -> anyhow::Result<()> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Identity {
+            version: u32,
+            server_id: uuid::Uuid,
+            endpoint_key: String,
+        }
+        let (send, recv) = connection.open_bi().await?;
+        let io = Metered {
+            inner: tokio::io::join(recv, send),
+            state: self.clone(),
+        };
+        let (mut sender, http) =
+            hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
+        let stop = self.cancel.clone();
+        self.tasks.spawn(async move {
+            tokio::select! {biased; _ = stop.cancelled() => {}, _ = http => {} }
+        });
+        let request = Request::builder()
+            .uri("/.well-known/ferrex-connect")
+            .header(header::HOST, "ferrex")
+            .header(header::CONNECTION, "close")
+            .body(Full::new(Bytes::new()))?;
+        let response = sender.send_request(request).await?;
+        if response.status() != StatusCode::OK {
+            return Err(IdentityMismatch.into());
+        }
+        let body = http_body_util::Limited::new(response.into_body(), 4096)
+            .collect()
+            .await
+            .map_err(|_| IdentityMismatch)?
+            .to_bytes();
+        let identity: Identity =
+            serde_json::from_slice(&body).map_err(|_| IdentityMismatch)?;
+        if identity.version != 1
+            || identity.server_id != self.descriptor.server_id
+            || identity.endpoint_key.parse::<iroh::EndpointId>().ok()
+                != Some(connection.remote_id())
+        {
+            return Err(IdentityMismatch.into());
+        }
+        Ok(())
+    }
     async fn connection(self: &Arc<Self>) -> anyhow::Result<Connection> {
         ensure!(!self.cancel.is_cancelled(), "connection closed");
         let mut current = self.connection.lock().await;
+        ensure!(!self.cancel.is_cancelled(), "connection closed");
         if let Some(connection) =
             current.as_ref().filter(|c| c.close_reason().is_none())
         {
             return Ok(connection.clone());
         }
-        self.status.send_replace(BridgeStatus::Connecting);
+        self.set_status(BridgeStatus::Connecting);
         let attempt = async {
-            let address = self.descriptor.resolve().await?;
+            let address = crate::descriptor::resolve(&self.descriptor).await?;
             let connection = self.endpoint.connect(address, ALPN).await?;
             ensure!(
                 connection.paths().iter().all(|p| !p.is_relay()),
                 "unexpected relay transport"
             );
+            if let Err(error) = self.verify_identity(&connection).await {
+                connection.close(1u32.into(), b"identity verification failed");
+                return Err(error);
+            }
             Ok::<_, anyhow::Error>(connection)
         };
         let result = tokio::select! {
@@ -219,7 +293,8 @@ impl Shared {
         };
         match result {
             Ok(connection) => {
-                self.status.send_replace(BridgeStatus::Direct);
+                ensure!(!self.cancel.is_cancelled(), "connection closed");
+                self.set_status(BridgeStatus::Direct);
                 *current = Some(connection.clone());
                 let state = self.clone();
                 let observed = connection.clone();
@@ -231,7 +306,7 @@ impl Shared {
                             // Do not let a retired connection overwrite a newer route's state.
                             let current = state.connection.lock().await;
                             if current.as_ref().is_some_and(|c| c.stable_id() == observed.stable_id()) {
-                                state.status.send_replace(BridgeStatus::Unavailable);
+                                state.set_status(BridgeStatus::Unavailable);
                             }
                         },
                     }
@@ -239,8 +314,10 @@ impl Shared {
                 Ok(connection)
             }
             Err(error) => {
-                self.status.send_replace(if self.cancel.is_cancelled() {
+                self.set_status(if self.cancel.is_cancelled() {
                     BridgeStatus::Closed
+                } else if error.is::<IdentityMismatch>() {
+                    BridgeStatus::IdentityMismatch
                 } else {
                     BridgeStatus::Unavailable
                 });

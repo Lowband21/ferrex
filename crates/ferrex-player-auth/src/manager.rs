@@ -261,7 +261,8 @@ impl AuthManager {
             DeviceIdentity::config_path().unwrap_or_else(|_| {
                 auth_storage.cache_path().with_file_name("device.json")
             });
-        let scoped = Arc::new(auth_storage.for_endpoint(api_client.base_url()));
+        let scoped =
+            Arc::new(auth_storage.for_endpoint(api_client.scope_key()));
         let mut manager = Self::with_context(api_client, scoped, identity_path);
         manager.legacy_storage = Some(auth_storage);
         manager
@@ -346,9 +347,9 @@ impl AuthManager {
         else {
             return Ok(None);
         };
-        if ApiClient::normalize_endpoint(&stored.server_url)
+        if ApiClient::normalize_scope(&stored.server_url)
             .ok()
-            .zip(ApiClient::normalize_endpoint(self.api_client.base_url()).ok())
+            .zip(ApiClient::normalize_scope(self.api_client.scope_key()).ok())
             .is_none_or(|(stored, current)| stored != current)
         {
             return Ok(None);
@@ -673,7 +674,7 @@ impl AuthManager {
         let client_device_id = self.get_or_create_device_id().await?;
         self.auth_storage
             .save_device_session_for_server(
-                self.api_client.base_url(),
+                self.api_client.scope_key(),
                 user_id,
                 client_device_id,
                 device_session_id,
@@ -696,7 +697,10 @@ impl AuthManager {
         let client_device_id = self.get_or_create_device_id().await?;
         let stored = self
             .auth_storage
-            .load_device_session_for_server(self.api_client.base_url(), user_id)
+            .load_device_session_for_server(
+                self.api_client.scope_key(),
+                user_id,
+            )
             .await
             .map_err(|e| {
                 AuthError::Storage(StorageError::ReadFailed(
@@ -721,7 +725,7 @@ impl AuthManager {
             if let Err(err) = self
                 .auth_storage
                 .clear_device_session_for_server(
-                    self.api_client.base_url(),
+                    self.api_client.scope_key(),
                     user_id,
                 )
                 .await
@@ -868,7 +872,7 @@ impl AuthManager {
             user.clone(),
             token.clone(),
             permissions.clone(),
-            self.api_client.base_url().to_string(),
+            self.api_client.scope_key().to_string(),
         );
 
         if effective_auto_login {
@@ -891,7 +895,7 @@ impl AuthManager {
                     updated_user.clone(),
                     token,
                     permissions.clone(),
-                    self.api_client.base_url().to_string(),
+                    self.api_client.scope_key().to_string(),
                 );
                 user = updated_user;
             }
@@ -907,9 +911,9 @@ impl AuthManager {
         mut stored: StoredAuth,
     ) -> AuthResult<()> {
         // Compare normalized server endpoints before any credential is transmitted.
-        if ApiClient::normalize_endpoint(&stored.server_url)
+        if ApiClient::normalize_scope(&stored.server_url)
             .ok()
-            .zip(ApiClient::normalize_endpoint(self.api_client.base_url()).ok())
+            .zip(ApiClient::normalize_scope(self.api_client.scope_key()).ok())
             .is_none_or(|(stored, current)| stored != current)
         {
             return Err(AuthError::Permission(
@@ -1006,7 +1010,7 @@ impl AuthManager {
             user.clone(),
             token,
             permissions.clone(),
-            self.api_client.base_url().into(),
+            self.api_client.scope_key().into(),
         );
         self.save_current_auth_locked().await?;
         Ok((user, permissions))
@@ -1694,7 +1698,7 @@ impl AuthManager {
         if let Err(e) = self
             .auth_storage
             .upsert_user_summary_for_server(
-                self.api_client.base_url(),
+                self.api_client.scope_key(),
                 &summary,
             )
             .await
@@ -1757,7 +1761,7 @@ impl AuthManager {
         if let Err(e) = self
             .auth_storage
             .upsert_user_summary_for_server(
-                self.api_client.base_url(),
+                self.api_client.scope_key(),
                 &summary,
             )
             .await
@@ -1787,7 +1791,7 @@ impl AuthManager {
             && let Err(err) = self
                 .auth_storage
                 .clear_device_session_for_server(
-                    self.api_client.base_url(),
+                    self.api_client.scope_key(),
                     user_id,
                 )
                 .await
@@ -1873,7 +1877,7 @@ impl AuthManager {
         } else if let Err(err) = self
             .auth_storage
             .clear_device_session_for_server(
-                self.api_client.base_url(),
+                self.api_client.scope_key(),
                 user_id,
             )
             .await
@@ -1891,7 +1895,7 @@ impl AuthManager {
     ) -> Option<DeviceAuthStatus> {
         if let Ok(users) = self
             .auth_storage
-            .load_user_summaries_for_server(self.api_client.base_url())
+            .load_user_summaries_for_server(self.api_client.scope_key())
             .await
             && let Some(u) = users.into_iter().find(|u| u.id == user_id)
         {
@@ -1914,7 +1918,7 @@ impl AuthManager {
     ) {
         if let Ok(mut users) = self
             .auth_storage
-            .load_user_summaries_for_server(self.api_client.base_url())
+            .load_user_summaries_for_server(self.api_client.scope_key())
             .await
         {
             let mut updated = false;
@@ -1929,7 +1933,7 @@ impl AuthManager {
                 && let Err(e) = self
                     .auth_storage
                     .save_user_summaries_for_server(
-                        self.api_client.base_url(),
+                        self.api_client.scope_key(),
                         &users,
                     )
                     .await
@@ -2083,7 +2087,7 @@ impl AuthManager {
 
         if let Err(e) = self
             .auth_storage
-            .save_user_summaries_for_server(self.api_client.base_url(), &users)
+            .save_user_summaries_for_server(self.api_client.scope_key(), &users)
             .await
         {
             warn!("Failed to save known-device user summaries: {}", e);
@@ -2115,7 +2119,7 @@ impl AuthManager {
             if let Err(e) = self
                 .auth_storage
                 .save_user_summaries_for_server(
-                    self.api_client.base_url(),
+                    self.api_client.scope_key(),
                     &fetched,
                 )
                 .await
@@ -2148,7 +2152,7 @@ impl AuthManager {
                         match self
                             .auth_storage
                             .load_user_summaries_for_server(
-                                self.api_client.base_url(),
+                                self.api_client.scope_key(),
                             )
                             .await
                         {
@@ -2166,7 +2170,7 @@ impl AuthManager {
                         if let Err(e) = self
                             .auth_storage
                             .clear_user_summaries_for_server(
-                                self.api_client.base_url(),
+                                self.api_client.scope_key(),
                             )
                             .await
                         {
@@ -2188,7 +2192,7 @@ impl AuthManager {
     pub async fn clear_current_server_user_cache(&self) -> AuthResult<()> {
         self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
         self.auth_storage
-            .clear_user_summaries_for_server(self.api_client.base_url())
+            .clear_user_summaries_for_server(self.api_client.scope_key())
             .await
             .map_err(|e| {
                 AuthError::Storage(StorageError::WriteFailed(
@@ -2213,7 +2217,7 @@ impl AuthManager {
             *guard = None;
         }
 
-        let base_url = self.api_client.base_url().to_string();
+        let base_url = self.api_client.scope_key().to_string();
         let mut errors = Vec::new();
 
         if let Err(err) = self.clear_keychain().await {

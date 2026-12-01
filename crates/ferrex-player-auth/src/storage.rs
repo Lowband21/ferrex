@@ -346,8 +346,8 @@ impl AuthStorage {
         };
         use std::io::Read;
         let mut bytes = Vec::new();
-        file.take(8193).read_to_end(&mut bytes)?;
-        if bytes.len() > 8192 {
+        file.take(65537).read_to_end(&mut bytes)?;
+        if bytes.len() > 65536 {
             anyhow::bail!("Saved server address is invalid");
         }
         let (version, endpoint): (u32, String) =
@@ -355,7 +355,7 @@ impl AuthStorage {
         if version != 1 {
             anyhow::bail!("Saved server address version is unsupported");
         }
-        Ok(Some(ferrex_player_api::ApiClient::normalize_endpoint(
+        Ok(Some(ferrex_player_api::ApiClient::normalize_profile(
             &endpoint,
         )?))
     }
@@ -365,7 +365,7 @@ impl AuthStorage {
     pub fn save_selected_endpoint(&self, endpoint: &str) -> Result<()> {
         use std::io::Write;
         let endpoint =
-            ferrex_player_api::ApiClient::normalize_endpoint(endpoint)?;
+            ferrex_player_api::ApiClient::normalize_profile(endpoint)?;
         let path = self.selected_endpoint_path();
         let parent = path
             .parent()
@@ -418,7 +418,7 @@ impl AuthStorage {
 
     fn server_hash(base_url: &str) -> String {
         let normalized =
-            ferrex_player_api::ApiClient::normalize_endpoint(base_url)
+            ferrex_player_api::ApiClient::normalize_scope(base_url)
                 .unwrap_or_else(|_| {
                     base_url.trim().trim_end_matches('/').to_owned()
                 });
@@ -1236,5 +1236,51 @@ mod endpoint_tests {
         );
         assert_eq!(std::fs::read(recovery).unwrap(), b"original uuid and body");
         assert!(a.is_auto_login_enabled(&user).await.unwrap());
+    }
+}
+
+#[cfg(test)]
+mod direct_profile_tests {
+    use super::*;
+    #[tokio::test]
+    async fn address_updates_preserve_scoped_login_policy_without_adopting_other_accounts()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        let root =
+            AuthStorage::with_cache_path(tmp.path().join(AUTH_CACHE_FILE));
+        let mut descriptor = ferrex_player_api::ConnectionDescriptor {
+            version: 1,
+            server_id: Uuid::new_v4(),
+            endpoint_key: "ab".repeat(32),
+            addresses: vec!["media.example:33111".into()],
+            directory_url: None,
+        };
+        let original = root.for_endpoint(&descriptor.to_link().unwrap());
+        let user = Uuid::new_v4();
+        original.set_auto_login(&user, true).await.unwrap();
+        descriptor.addresses = vec!["changed.example:33112".into()];
+        let moved = root.for_endpoint(&descriptor.identity_key().unwrap());
+        assert_eq!(original.cache_path(), moved.cache_path());
+        assert!(moved.is_auto_login_enabled(&user).await.unwrap());
+        assert!(
+            !moved
+                .is_auto_login_enabled(&Uuid::new_v4())
+                .await
+                .unwrap_or(false)
+        );
+        root.save_selected_endpoint(&descriptor.to_link().unwrap())
+            .unwrap();
+        assert_eq!(
+            root.load_selected_endpoint().unwrap().unwrap(),
+            descriptor.to_link().unwrap()
+        );
+        descriptor.endpoint_key = "cd".repeat(32);
+        let another = root.for_endpoint(&descriptor.identity_key().unwrap());
+        assert_ne!(original.cache_path(), another.cache_path());
+        assert!(!another.is_auto_login_enabled(&user).await.unwrap_or(false));
+        let legacy = root.for_endpoint("https://media.example:33111");
+        assert_ne!(legacy.cache_path(), original.cache_path());
+        assert!(!legacy.is_auto_login_enabled(&user).await.unwrap_or(false));
+        assert!(original.is_auto_login_enabled(&user).await.unwrap());
     }
 }

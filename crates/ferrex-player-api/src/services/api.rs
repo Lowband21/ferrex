@@ -1025,6 +1025,11 @@ pub trait ApiService: Send + Sync + Debug {
     /// Get the base URL
     fn base_url(&self) -> &str;
 
+    /// Durable server identity; distinct from a process-owned connection route.
+    fn scope_key(&self) -> &str {
+        self.base_url()
+    }
+
     /// Set the authentication token
     async fn set_token(&self, token: Option<AuthToken>);
 

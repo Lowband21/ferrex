@@ -74,7 +74,7 @@ impl ApiClient {
             client.check_native_lineage(&lineage, Delivery::ReadOnly)?;
             Ok(HistorySession {
                 scope: HistoryScope {
-                    origin: client.base_url().to_owned(),
+                    origin: client.scope_key().to_owned(),
                     server_id,
                     account_id,
                 },

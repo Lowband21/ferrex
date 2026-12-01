@@ -24,6 +24,10 @@ pub mod chrono_stub;
 #[cfg(not(feature = "chrono"))]
 pub use chrono_stub as chrono;
 
+/// Pure connection descriptors and logical server identity, without networking.
+#[cfg(feature = "connect")]
+pub mod connection;
+
 /// Scoped channel playback identity.
 pub mod channels;
 /// Metadata detail records sourced from TMDB and stored with media references.

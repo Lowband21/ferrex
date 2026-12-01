@@ -41,6 +41,7 @@ ferrex-core = { path = "../ferrex-core", default-features = false, features = [
   "rkyv",
 ] }
 ferrex-model = { path = "../ferrex-model", features = [
+  "connect",
   "serde",
   "rkyv",
   "chrono",

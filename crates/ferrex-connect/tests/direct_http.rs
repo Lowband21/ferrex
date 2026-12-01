@@ -71,8 +71,16 @@ impl Server {
             addresses: vec![address.to_string()],
             directory_url: None,
         };
+        let identity = serde_json::json!({"version":1,"server_id":descriptor.server_id,"endpoint_key":descriptor.endpoint_key});
         let state = StateData::default();
         let app = Router::new()
+            .route(
+                "/.well-known/ferrex-connect",
+                get(move || {
+                    let identity = identity.clone();
+                    async move { axum::Json(identity) }
+                }),
+            )
             .route("/file", get(file))
             .route("/slow", get(slow))
             .route("/socket", get(socket))
@@ -408,5 +416,43 @@ async fn direct_ipv6_routes_are_available_to_the_native_bridge() {
     assert_eq!(response.status(), 200);
     assert_eq!(response.text().await.unwrap(), "0123456789abcdef");
     bridge.close().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn wrong_database_uuid_is_refused_before_credentials_are_forwarded() {
+    let server = Server::start().await;
+    let mut descriptor = server.descriptor.clone();
+    descriptor.server_id = Uuid::new_v4();
+    let bridge = Bridge::start(descriptor).await.unwrap();
+    let response = reqwest::Client::new()
+        .get(format!("{}/file", bridge.base_url()))
+        .bearer_auth("fixture")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 502);
+    assert_eq!(bridge.status(), BridgeStatus::IdentityMismatch);
+    assert_eq!(server.state.requests.load(Ordering::SeqCst), 0);
+    bridge.close().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn closing_during_a_dial_is_terminal_and_idempotent() {
+    let server = Server::start().await;
+    let bridge =
+        Arc::new(Bridge::start(server.descriptor.clone()).await.unwrap());
+    let connecting = bridge.clone();
+    let dial = tokio::spawn(async move {
+        let _ = connecting.connect().await;
+    });
+    tokio::task::yield_now().await;
+    bridge.close().await;
+    dial.await.unwrap();
+    assert_eq!(bridge.status(), BridgeStatus::Closed);
+    assert!(bridge.connect().await.is_err());
+    bridge.close().await;
+    assert_eq!(bridge.status(), BridgeStatus::Closed);
     server.close().await;
 }

@@ -20,12 +20,16 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = []
+connect = ["serde", "dep:serde_json", "dep:anyhow", "dep:base64"]
 serde = ["dep:serde", "chrono"]
 rkyv = ["dep:rkyv", "chrono"]
 chrono = ["dep:chrono"]
 sqlx = ["dep:sqlx"]
 
 [dependencies]
+anyhow = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 rkyv = { workspace = true, optional = true }
 uuid.workspace = true

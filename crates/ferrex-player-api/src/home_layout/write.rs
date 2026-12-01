@@ -132,7 +132,7 @@ fn authentication(delivery: PersonalDelivery) -> PersonalChannelError {
     }
 }
 fn origin(client: &ApiClient) -> HomeLayoutWriteResult<String> {
-    ApiClient::normalize_endpoint(client.base_url()).map_err(|_| local())
+    ApiClient::normalize_scope(client.scope_key()).map_err(|_| local())
 }
 fn valid_rows(rows: &[HomePreference]) -> bool {
     let mut keys = HashSet::new();

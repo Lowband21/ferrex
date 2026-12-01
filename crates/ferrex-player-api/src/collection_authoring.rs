@@ -498,16 +498,8 @@ impl CollectionAuthoringSession {
     }
 
     pub fn storage_origin(&self) -> Result<String, AuthoringError> {
-        let url = reqwest::Url::parse(self.client.base_url())
-            .map_err(|_| HistoryError::local(HistoryFailure::InvalidRequest))?;
-        if !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(HistoryError::local(HistoryFailure::InvalidRequest));
-        }
-        Ok(url.as_str().trim_end_matches('/').to_owned())
+        crate::ApiClient::normalize_scope(self.client.scope_key())
+            .map_err(|_| HistoryError::local(HistoryFailure::InvalidRequest))
     }
 
     pub async fn receipt(

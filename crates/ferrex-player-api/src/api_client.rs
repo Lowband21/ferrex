@@ -148,6 +148,8 @@ pub struct ApiClient {
     /// The lineage's generation/owner fence, not this client, gates sends.
     personal_http: Client,
     base_url: String,
+    scope_key: String,
+    expected_server_id: Option<uuid::Uuid>,
     api_version: String,
     token_store: Arc<RwLock<Option<AuthToken>>>,
     refresh_callback: RefreshTokenCallback,
@@ -189,7 +191,7 @@ impl NativeLineage {
 impl std::fmt::Debug for ApiClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ApiClient")
-            .field("base_url", &self.base_url)
+            .field("server_identity", &self.scope_key)
             .field("api_version", &self.api_version)
             .field(
                 "has_token",
@@ -233,8 +235,8 @@ impl ApiClient {
             if normalized != original {
                 log::warn!(
                     "[ApiClient] Normalized base URL from '{}' to '{}'",
-                    original,
-                    normalized
+                    diagnostic_endpoint(&original),
+                    diagnostic_endpoint(&normalized)
                 );
             }
             normalized
@@ -262,12 +264,15 @@ impl ApiClient {
 
         info!(
             "[ApiClient] Creating new API client with base URL: {}",
-            base_url
+            diagnostic_endpoint(&base_url)
         );
 
         Self {
             client,
             personal_http,
+            scope_key: Self::normalize_scope(&base_url)
+                .unwrap_or_else(|_| base_url.clone()),
+            expected_server_id: None,
             base_url,
             api_version: "v1".to_string(),
             token_store: Arc::new(RwLock::new(None)),
@@ -282,6 +287,72 @@ impl ApiClient {
             retired: Arc::new(AtomicBool::new(false)),
             index_capabilities: Default::default(),
         }
+    }
+
+    /// Bind immutable HTTP routing to a durable profile. The direct connector
+    /// verifies the key and database UUID before forwarding any HTTP credential.
+    pub fn for_profile(
+        profile: &crate::ServerProfile,
+        route: String,
+    ) -> Result<Self> {
+        let route = Self::normalize_endpoint(&route)?;
+        let scope = profile.identity_key()?;
+        match profile {
+            crate::ServerProfile::Http { .. } => anyhow::ensure!(
+                route == scope,
+                "HTTP route does not match the selected server"
+            ),
+            crate::ServerProfile::Direct { .. } => {
+                let url = reqwest::Url::parse(&route)?;
+                anyhow::ensure!(
+                    url.scheme() == "http"
+                        && url.host_str() == Some("127.0.0.1")
+                        && url.port().is_some()
+                        && url
+                            .path()
+                            .strip_prefix("/__ferrex_connect/")
+                            .is_some_and(|secret| secret.len() == 43
+                                && secret
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric()
+                                        || b == b'-'
+                                        || b == b'_')),
+                    "direct profile requires its process-owned loopback bridge"
+                );
+            }
+        }
+        let mut client = Self::new(route);
+        client.scope_key = scope;
+        client.expected_server_id = profile.expected_server_id();
+        if client.expected_server_id.is_some() {
+            // A process-owned bridge must never be sent through an HTTP proxy,
+            // even when the machine has a global proxy configured.
+            client.client = Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?;
+            client.personal_http = Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .build()?;
+        }
+        Ok(client)
+    }
+
+    /// Durable server namespace for credentials, caches and saved operations.
+    pub fn scope_key(&self) -> &str {
+        &self.scope_key
+    }
+
+    pub fn normalize_scope(input: &str) -> Result<String> {
+        ferrex_model::connection::normalize_identity(input)
+    }
+
+    pub fn normalize_profile(input: &str) -> Result<String> {
+        crate::ServerProfile::parse(input)?.saved_endpoint()
     }
 
     /// Capture the companion epoch before the returned future can be queued.
@@ -332,37 +403,7 @@ impl ApiClient {
 
     /// Validate a user-selected origin without accepting credentials in its URL.
     pub fn normalize_endpoint(input: &str) -> Result<String> {
-        let input = input.trim();
-        if input.is_empty() {
-            anyhow::bail!("Enter a server address");
-        }
-        let input = if input.contains("://") {
-            input.to_owned()
-        } else {
-            format!("http://{input}")
-        };
-        let url = reqwest::Url::parse(&input)
-            .map_err(|_| anyhow::anyhow!("Enter a valid server address"))?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            anyhow::bail!(
-                "Use an HTTP or HTTPS server address without credentials, query or fragment"
-            );
-        }
-        let mut value = url.to_string().trim_end_matches('/').to_owned();
-        for suffix in ["/api/v1", "/api/v2"] {
-            if value.ends_with(suffix) {
-                value.truncate(value.len() - suffix.len());
-                value = value.trim_end_matches('/').to_owned();
-                break;
-            }
-        }
-        Ok(value)
+        ferrex_model::connection::normalize_http_endpoint(input)
     }
 
     // Capture outside an async body: polling later must never recapture login.
@@ -370,16 +411,20 @@ impl ApiClient {
         &self,
     ) -> std::result::Result<NativeLineage, crate::history::HistoryError> {
         let generation = self.session_generation.load(Ordering::SeqCst);
-        let client = Client::builder()
+        let builder = Client::builder()
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
-            .danger_accept_invalid_certs(cfg!(debug_assertions))
-            .build()
-            .map_err(|_| {
-                crate::history::HistoryError::local(
-                    crate::history::HistoryFailure::Unavailable,
-                )
-            })?;
+            .danger_accept_invalid_certs(cfg!(debug_assertions));
+        let builder = if self.expected_server_id.is_some() {
+            builder.no_proxy()
+        } else {
+            builder
+        };
+        let client = builder.build().map_err(|_| {
+            crate::history::HistoryError::local(
+                crate::history::HistoryFailure::Unavailable,
+            )
+        })?;
         Ok(NativeLineage {
             generation,
             owner: self.session_generation.clone(),
@@ -1258,7 +1303,7 @@ impl ApiClient {
         let url = self.build_url(path);
 
         // Debug logging
-        log::debug!("GET rkyv request to: {}", url);
+        log::debug!("GET rkyv request to: {}", diagnostic_endpoint(&url));
 
         let request = self.client.get(&url);
         let request = if let Some(query) = query {
@@ -1351,7 +1396,7 @@ impl ApiClient {
         reachability: Reachability,
     ) -> Result<AlignedVec> {
         let url = self.build_url(path);
-        log::debug!("POST rkyv request to: {}", url);
+        log::debug!("POST rkyv request to: {}", diagnostic_endpoint(&url));
 
         let request = self.client.post(&url).body(body);
         let request = self
@@ -1411,7 +1456,7 @@ impl ApiClient {
     ) -> Result<Vec<u8>> {
         let url = self.build_url(path);
 
-        log::debug!("GET (bytes) request to: {}", url);
+        log::debug!("GET (bytes) request to: {}", diagnostic_endpoint(&url));
 
         let mut request = self.client.get(&url);
         if let Some((k, v)) = query {
@@ -1470,7 +1515,7 @@ impl ApiClient {
         image_query: ImageQuery,
     ) -> Result<ImageFetchResult> {
         let url = self.build_url(path);
-        log::debug!("GET (image) request to: {}", url);
+        log::debug!("GET (image) request to: {}", diagnostic_endpoint(&url));
 
         let request = self.client.get(&url);
         let request = self
@@ -1530,8 +1575,8 @@ impl ApiClient {
         let url = self.build_url(path);
 
         // Debug logging
-        log::debug!("GET request to: {}", url);
-        log::debug!("Base URL: {}", self.base_url);
+        log::debug!("GET request to: {}", diagnostic_endpoint(&url));
+        log::debug!("Server identity: {}", self.scope_key);
 
         let request = self.client.get(&url);
         let request = self.build_request(request).await;
@@ -1546,8 +1591,8 @@ impl ApiClient {
     {
         let url = self.build_url(path);
 
-        log::debug!("GET request to: {}", url);
-        log::debug!("Base URL: {}", self.base_url);
+        log::debug!("GET request to: {}", diagnostic_endpoint(&url));
+        log::debug!("Server identity: {}", self.scope_key);
 
         let request = self.client.get(&url).query(query);
         let request = self.build_request(request).await;
@@ -1561,7 +1606,10 @@ impl ApiClient {
     ) -> Result<T> {
         let url = self.build_url(path);
 
-        log::debug!("[ApiClient] GET (public) request to: {}", url);
+        log::debug!(
+            "[ApiClient] GET (public) request to: {}",
+            diagnostic_endpoint(&url)
+        );
 
         let request = self.client.get(&url);
         let request = self.build_public_request(request);
@@ -2048,7 +2096,16 @@ impl ApiClient {
             .bytes()
             .await
             .map_err(|_| ConnectionFailure::Network)?;
-        lease.decode(&body).map_err(|_| ConnectionFailure::Invalid)
+        let reply = lease
+            .decode(&body)
+            .map_err(|_| ConnectionFailure::Invalid)?;
+        if self
+            .expected_server_id
+            .is_some_and(|expected| reply.snapshot.server_id != expected)
+        {
+            return Err(ConnectionFailure::Invalid);
+        }
+        Ok(reply)
     }
 
     /// The connection lifecycle's `ProbeServer` (D6): the unauthenticated
@@ -2088,7 +2145,11 @@ impl ApiClient {
         receipt: Option<ContentAccessReceipt>,
     ) {
         let generation = self.session_generation.load(Ordering::SeqCst);
-        *self.verified.write() = receipt.map(|receipt| (generation, receipt));
+        *self.verified.write() = receipt
+            .filter(|r| {
+                self.expected_server_id.is_none_or(|id| id == r.server_id)
+            })
+            .map(|receipt| (generation, receipt));
     }
 
     /// The lifecycle's current receipt for this login. Nothing is requested.
@@ -2143,7 +2204,11 @@ impl ApiClient {
                 false,
             )
             .await?;
-        if snapshot.account_id != account_id {
+        if snapshot.account_id != account_id
+            || self
+                .expected_server_id
+                .is_some_and(|id| id != snapshot.server_id)
+        {
             return Err(HistoryError::read(HistoryFailure::IdentityChanged));
         }
         Ok(snapshot)
@@ -3565,5 +3630,63 @@ mod endpoint_tests {
                 .contains("Account changed")
         );
         assert!(!ApiClient::new(client.base_url().into()).is_retired());
+    }
+}
+
+/// Never put the process-owned bridge capability in diagnostics.
+pub fn diagnostic_endpoint(value: &str) -> &str {
+    if value.contains("/__ferrex_connect/") {
+        "<Ferrex direct bridge>"
+    } else {
+        value
+    }
+}
+
+#[cfg(test)]
+mod direct_scope_tests {
+    use super::*;
+    #[tokio::test]
+    async fn route_replacement_retains_identity_but_never_retired_authority() {
+        let descriptor = crate::ConnectionDescriptor {
+            version: 1,
+            server_id: uuid::Uuid::new_v4(),
+            endpoint_key: "ab".repeat(32),
+            addresses: vec!["media.example:33111".into()],
+            directory_url: None,
+        };
+        let profile = crate::ServerProfile::Direct { descriptor };
+        let first_route = format!(
+            "http://127.0.0.1:1234/__ferrex_connect/{}",
+            "a".repeat(43)
+        );
+        let first =
+            ApiClient::for_profile(&profile, first_route.clone()).unwrap();
+        let old = first.capture_native_lineage().unwrap();
+        first.retire_endpoint();
+        let next_route = format!(
+            "http://127.0.0.1:5678/__ferrex_connect/{}",
+            "b".repeat(43)
+        );
+        let next = ApiClient::for_profile(&profile, next_route).unwrap();
+        assert_eq!(first.scope_key(), next.scope_key());
+        assert_ne!(first.base_url(), next.base_url());
+        assert!(
+            first
+                .check_native_lineage(&old, crate::history::Delivery::ReadOnly)
+                .is_err()
+        );
+        assert!(
+            next.check_native_lineage(&old, crate::history::Delivery::ReadOnly)
+                .is_err()
+        );
+        assert!(!format!("{next:?}").contains("__ferrex_connect"));
+        assert_eq!(diagnostic_endpoint(&first_route), "<Ferrex direct bridge>");
+        assert!(
+            ApiClient::for_profile(
+                &profile,
+                "https://unrelated.example".into()
+            )
+            .is_err()
+        );
     }
 }

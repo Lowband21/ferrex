@@ -4,6 +4,9 @@
 //! API-only adapters, authentication DTOs, API-facing type re-exports, and test
 //! stubs shared by the desktop player and future clients.
 
+/// Persistable native connection profile, independent of an HTTP route.
+pub use ferrex_model::connection::{ConnectionDescriptor, ServerProfile};
+
 /// Concrete service adapters built on the HTTP client.
 pub mod adapters;
 /// Low-level HTTP client for the Ferrex server API.
