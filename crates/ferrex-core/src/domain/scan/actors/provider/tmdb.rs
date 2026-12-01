@@ -1898,21 +1898,18 @@ impl TmdbMetadataActor {
         let metadata =
             Self::extract_technical_metadata(&command.analyzed.analysis);
         let path = PathBuf::from(&command.analyzed.path_norm);
-        let mut evidence = IdentityEvidence::default();
-        for name in [path.file_stem(), path.parent().and_then(Path::file_name)]
-            .into_iter()
-            .flatten()
-            .filter_map(|name| name.to_str())
-        {
-            evidence.add_path_name(name)?;
-        }
+        let evidence = IdentityEvidence::for_movie(&path).await?;
         let tmdb_id = match self.resolve_explicit_ids(&evidence, false).await? {
             Some(id) => id,
             None => {
                 let (title, year) =
                     Self::derive_movie_info(metadata.as_ref(), &path);
-                self.search_movie_identity(&clean_series_title(&title), year)
-                    .await?
+                let title = evidence.title.as_deref().unwrap_or(&title);
+                self.search_movie_identity(
+                    &clean_series_title(title),
+                    evidence.year.or(year),
+                )
+                .await?
             }
         };
         let movie_ref = self
