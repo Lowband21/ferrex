@@ -12,7 +12,9 @@ use iroh::endpoint::{
 
 mod bridge;
 mod descriptor;
+pub mod discovery;
 mod native;
+pub mod persistence;
 pub use native::NativeConnection;
 
 pub use bridge::{Bridge, BridgeStatus, IdentityMismatch, TransferBytes};

@@ -168,6 +168,8 @@ pub struct EnvConfig {
     pub direct_key_file: Option<PathBuf>,
     pub direct_addresses: Option<Vec<String>>,
     pub direct_map_port: Option<String>,
+    pub direct_directory_url: Option<String>,
+    pub direct_publish: Option<String>,
     pub server_host: Option<String>,
     pub server_port: Option<u16>,
     pub database_url: Option<String>,
@@ -233,6 +235,10 @@ impl EnvConfig {
                 .map(PathBuf::from),
             direct_addresses: parse_csv_var("FERREX_DIRECT_ADDRESSES"),
             direct_map_port: std::env::var("FERREX_DIRECT_MAP_PORT").ok(),
+            direct_directory_url: std::env::var("FERREX_DIRECT_DIRECTORY_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            direct_publish: std::env::var("FERREX_DIRECT_PUBLISH").ok(),
             server_host: std::env::var("SERVER_HOST").ok(),
             server_port: std::env::var("SERVER_PORT")
                 .ok()

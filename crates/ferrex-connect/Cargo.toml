@@ -24,6 +24,7 @@ uuid.workspace = true
 url.workspace = true
 rand.workspace = true
 tracing.workspace = true
+reqwest.workspace = true
 hyper = { version = "1.8", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 http-body-util = "0.1"
@@ -32,6 +33,8 @@ bytes = "1"
 [dev-dependencies]
 futures-util.workspace = true
 axum.workspace = true
-reqwest.workspace = true
 tower.workspace = true
+tempfile.workspace = true
+axum-server.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 tokio-tungstenite.workspace = true

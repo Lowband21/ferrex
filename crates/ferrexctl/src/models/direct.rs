@@ -11,6 +11,8 @@ pub struct DirectConfig {
     pub key_file: Option<PathBuf>,
     pub advertised_addresses: Vec<String>,
     pub map_port: bool,
+    pub directory_url: Option<String>,
+    pub publish: bool,
 }
 
 impl DirectConfig {
@@ -38,6 +40,30 @@ impl DirectConfig {
             );
         }
         let addresses = env.direct_addresses.clone().unwrap_or_default();
+        let publish =
+            flag(env.direct_publish.as_deref(), "FERREX_DIRECT_PUBLISH")?;
+        let directory_url = env.direct_directory_url.clone();
+        if let Some(url) = &directory_url {
+            let url = url::Url::parse(url)
+                .context("invalid FERREX_DIRECT_DIRECTORY_URL")?;
+            ensure!(
+                url.as_str().len() <= 2048
+                    && url.scheme() == "https"
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none(),
+                "FERREX_DIRECT_DIRECTORY_URL must be HTTPS without credentials, query or fragment"
+            );
+        }
+        ensure!(
+            !publish
+                || (enabled
+                    && directory_url.is_some()
+                    && !addresses.is_empty()),
+            "publication requires direct access, an HTTPS directory and advertised addresses"
+        );
         ensure!(
             addresses.len() <= 8 && addresses.iter().all(|a| a.len() <= 300),
             "too many or oversized direct addresses"
@@ -48,6 +74,8 @@ impl DirectConfig {
             key_file: env.direct_key_file.clone(),
             advertised_addresses: addresses,
             map_port,
+            directory_url,
+            publish,
         })
     }
 }
@@ -67,11 +95,21 @@ mod tests {
     {
         let mut env = EnvConfig::default();
         let default = DirectConfig::from_source(&env).unwrap();
-        assert!(!default.enabled && !default.map_port);
+        assert!(!default.enabled && !default.map_port && !default.publish);
         env.direct_enabled = Some("true".into());
         assert!(DirectConfig::from_source(&env).is_err());
         env.direct_key_file = Some("/var/lib/ferrex/direct.key".into());
         assert!(DirectConfig::from_source(&env).unwrap().enabled);
+        env.direct_directory_url = Some("https://directory.example".into());
+        assert!(!DirectConfig::from_source(&env).unwrap().publish);
+        env.direct_publish = Some("true".into());
+        assert!(DirectConfig::from_source(&env).is_err());
+        env.direct_addresses = Some(vec!["media.example:33111".into()]);
+        assert!(DirectConfig::from_source(&env).unwrap().publish);
+        env.direct_directory_url = Some("http://directory.example".into());
+        assert!(DirectConfig::from_source(&env).is_err());
+        env.direct_directory_url = None;
+        env.direct_publish = None;
         env.direct_enabled = Some("tru".into());
         assert!(DirectConfig::from_source(&env).is_err());
     }

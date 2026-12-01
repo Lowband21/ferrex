@@ -61,6 +61,7 @@ struct Shared {
     endpoint: Endpoint,
     descriptor: ConnectionDescriptor,
     connection: Mutex<Option<Connection>>,
+    discovered: Mutex<Option<crate::discovery::SignedAddressRecord>>,
     cancel: CancellationToken,
     tasks: TaskTracker,
     status: watch::Sender<BridgeStatus>,
@@ -113,6 +114,7 @@ impl Bridge {
             endpoint,
             descriptor,
             connection: Mutex::new(None),
+            discovered: Mutex::new(None),
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
             status,
@@ -278,17 +280,22 @@ impl Shared {
         }
         self.set_status(BridgeStatus::Connecting);
         let attempt = async {
-            let address = crate::descriptor::resolve(&self.descriptor).await?;
-            let connection = self.endpoint.connect(address, ALPN).await?;
-            ensure!(
-                connection.paths().iter().all(|p| !p.is_relay()),
-                "unexpected relay transport"
-            );
-            if let Err(error) = self.verify_identity(&connection).await {
-                connection.close(1u32.into(), b"identity verification failed");
-                return Err(error);
-            }
-            Ok::<_, anyhow::Error>(connection)
+            let mut discovered = self.discovered.lock().await;
+            crate::discovery::connect_with_discovery(
+                &self.descriptor,
+                &mut discovered,
+                |descriptor| async move { self.dial(&descriptor).await },
+                || async {
+                    crate::discovery::DirectoryClient::new(
+                        self.descriptor.directory_url.as_deref().ok_or_else(
+                            || anyhow::anyhow!("directory not configured"),
+                        )?,
+                    )?
+                    .lookup(&self.descriptor.endpoint_key)
+                    .await
+                },
+            )
+            .await
         };
         let result = tokio::select! {
             biased;
@@ -329,6 +336,23 @@ impl Shared {
                 Err(error)
             }
         }
+    }
+
+    async fn dial(
+        self: &Arc<Self>,
+        descriptor: &ConnectionDescriptor,
+    ) -> anyhow::Result<Connection> {
+        let address = crate::descriptor::resolve(descriptor).await?;
+        let connection = self.endpoint.connect(address, ALPN).await?;
+        ensure!(
+            connection.paths().iter().all(|p| !p.is_relay()),
+            "unexpected relay transport"
+        );
+        if let Err(error) = self.verify_identity(&connection).await {
+            connection.close(1u32.into(), b"identity verification failed");
+            return Err(error);
+        }
+        Ok(connection)
     }
 }
 

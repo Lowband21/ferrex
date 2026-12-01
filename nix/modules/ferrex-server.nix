@@ -20,6 +20,8 @@ let
     FERREX_DIRECT_KEY_FILE = "/var/lib/ferrex/direct/identity.json";
     FERREX_DIRECT_ADDRESSES = lib.concatStringsSep "," cfg.direct.addresses;
     FERREX_DIRECT_MAP_PORT = lib.boolToString cfg.direct.mapPort;
+    FERREX_DIRECT_DIRECTORY_URL = if cfg.direct.directory.url == null then "" else cfg.direct.directory.url;
+    FERREX_DIRECT_PUBLISH = lib.boolToString cfg.direct.directory.publish;
 
     # Database
     DATABASE_URL = cfg.database.url;
@@ -130,6 +132,14 @@ in
       };
       mapPort = lib.mkEnableOption "owner-requested gateway mapping for the direct listener";
       openFirewall = lib.mkEnableOption "opening the direct listener's UDP port in the host firewall";
+      directory = {
+        url = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "Optional HTTPS address-directory base, included in shared connections.";
+        };
+        publish = lib.mkEnableOption "periodic signed publication of public direct addresses";
+      };
     };
 
     # ── Database ─────────────────────────────────────────────────────

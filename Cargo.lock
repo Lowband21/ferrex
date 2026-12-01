@@ -2567,6 +2567,7 @@ version = "0.1.2-alpha"
 dependencies = [
  "anyhow",
  "axum",
+ "axum-server",
  "base64 0.22.1",
  "bytes",
  "ferrex-model",
@@ -2576,9 +2577,11 @@ dependencies = [
  "hyper-util",
  "iroh",
  "rand 0.9.3",
+ "rcgen",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-tungstenite 0.28.0",
@@ -2586,6 +2589,24 @@ dependencies = [
  "tower",
  "tracing",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "ferrex-connect-directory"
+version = "0.1.2-alpha"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "ferrex-connect",
+ "http-body-util",
+ "rand 0.9.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
  "uuid",
 ]
 

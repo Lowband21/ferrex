@@ -191,13 +191,22 @@ pub async fn start(
             .validate()?;
     }
     let listener = DirectListener::bind(
-        key,
+        key.clone(),
         config.bind,
         config.map_port,
         crate::infra::http_app::create_app(state.clone(), true),
         server_id,
     )
     .await?;
+    if config.publish {
+        crate::infra::direct_publication::start(
+            config.clone(),
+            server_id,
+            key,
+            listener.cancel.clone(),
+            &listener.tasks,
+        );
+    }
     tracing::info!(address = %config.bind, server_id = %server_id, mapping_requested = config.map_port, "direct remote listener started; external reachability unverified");
     Ok(Some(listener))
 }
@@ -216,7 +225,7 @@ pub fn configured_descriptor(
         server_id,
         endpoint_key,
         addresses: config.advertised_addresses.clone(),
-        directory_url: None,
+        directory_url: config.directory_url.clone(),
     };
     descriptor.validate()?;
     Ok(descriptor)

@@ -1,0 +1,27 @@
+[package]
+name = "ferrex-connect-directory"
+description = "Optional signed address directory for Ferrex direct connections"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrex-connect = { path = "../ferrex-connect" }
+tokio = { workspace = true, features = ["signal"] }
+axum.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
+clap = { version = "^4.6", default-features = false, features = ["std", "env", "derive", "help", "usage", "error-context"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tower.workspace = true
+uuid.workspace = true
+http-body-util = "0.1"

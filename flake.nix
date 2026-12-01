@@ -626,6 +626,11 @@
             cargoExtraArgs = "-p ferrexctl";
           });
 
+          directoryCargoArtifacts = craneLib.buildDepsOnly (commonArgs // {
+            pname = "ferrex-connect-directory-deps";
+            cargoExtraArgs = "--locked -p ferrex-connect-directory";
+          });
+
           # The external subwave_unified crate calls this local patch's API.
           # Crane must compile the real patch even while workspace crates are
           # stubbed for dependency caching. Isolate its source hash so ordinary
@@ -835,6 +840,12 @@
             cargoExtraArgs = "-p ferrexctl";
             doCheck = false;
           });
+          ferrexConnectDirectoryBin = craneLib.buildPackage (commonArgs // {
+            cargoArtifacts = directoryCargoArtifacts;
+            pname = "ferrex-connect-directory";
+            cargoExtraArgs = "--locked -p ferrex-connect-directory";
+            doCheck = false;
+          });
         in
         {
           gstreamer_1_28_4 = gst.gstreamer;
@@ -915,6 +926,7 @@
           ferrex-server = releaseWrapped ferrexServerBin "ferrex-server";
           ferrex-server-unwrapped = ferrexServerBin;
           ferrexctl = ferrexCtlBin;
+          ferrex-connect-directory = ferrexConnectDirectoryBin;
         }
       );
 
@@ -960,11 +972,13 @@
       );
 
       nixosModules.ferrex-server = import ./nix/modules/ferrex-server.nix;
+      nixosModules.ferrex-connect-directory = import ./nix/modules/ferrex-connect-directory.nix;
 
       overlays.default = final: prev: {
         ferrex-player = self.packages.${final.stdenv.hostPlatform.system}.ferrex-player;
         ferrex-server = self.packages.${final.stdenv.hostPlatform.system}.ferrex-server;
         ferrexctl = self.packages.${final.stdenv.hostPlatform.system}.ferrexctl;
+        ferrex-connect-directory = self.packages.${final.stdenv.hostPlatform.system}.ferrex-connect-directory;
       };
 
       homeManagerModules.ferrex-player = import ./nix/modules/ferrex-player-hm.nix;

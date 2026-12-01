@@ -2,6 +2,7 @@
 members = [
   "crates/ferrex-connect",
   "crates/ferrex-connect-ffi",
+  "crates/ferrex-connect-directory",
   "crates/ferrex-remote-core",
   "crates/ferrex-design",
   "crates/ferrex-server",
