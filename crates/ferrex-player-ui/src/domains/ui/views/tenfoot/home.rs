@@ -325,6 +325,10 @@ fn layout_row_height(state: &State, row: &HomeRow, layout: Layout) -> f32 {
     {
         return *height;
     }
+    minimum_shelf_height(state, row, layout)
+}
+
+fn minimum_shelf_height(state: &State, row: &HomeRow, layout: Layout) -> f32 {
     52.0 * layout.scale
         + if row.kind == HomeRowKind::Channels
             && !home_rows::channel_slots_for_row(state, &row.row_key).is_empty()
@@ -927,11 +931,20 @@ impl Layout {
                 - gap * columns.saturating_sub(1) as f32)
                 / columns as f32)
                 .max(1.0);
+            let capacity = components::content_height(state);
+            let row_budget = if capacity >= 620.0 * scale {
+                capacity / 2.0
+            } else {
+                capacity
+            };
+            let card_budget = (row_budget - 76.0 * scale).max(1.0);
             let card_height = if wide {
-                (card_width * 0.41).clamp(130.0 * scale, 220.0 * scale)
-                    + 168.0 * scale
+                ((card_width * 0.41).clamp(130.0 * scale, 220.0 * scale)
+                    + 168.0 * scale)
+                    .min(card_budget)
             } else {
                 components::portrait_card_height(card_width, scale)
+                    .min(card_budget)
             };
             SurfaceGeometry {
                 columns,
@@ -1091,6 +1104,90 @@ pub(crate) fn layout_demands(state: &State) -> Vec<LayoutDemand> {
     demands
 }
 
+/// Boundaries include the gap after each shelf so the scroll offset and clip
+/// end use the same coordinates as the real scroll content.
+fn shelf_edges(
+    state: &State,
+    layout: Layout,
+    data: &LayoutHome<'_>,
+) -> Vec<f32> {
+    let mut edges = vec![0.0];
+    let mut top = layout.section_gap;
+    if layout_notice(state).is_some() {
+        top += 64.0 * layout.scale + layout.section_gap;
+        edges.push(top);
+    }
+    for row in &data.rows {
+        top += layout_row_height(state, row, layout) + layout.section_gap;
+        edges.push(top);
+    }
+    edges
+}
+
+fn fitted_end(edges: &[f32], start: f32, height: f32) -> Option<f32> {
+    edges
+        .iter()
+        .copied()
+        .rev()
+        .find(|end| *end > start && *end <= start + height)
+}
+
+fn shelf_offset(
+    state: &State,
+    focus: &LayoutFocusId,
+    viewport: f32,
+) -> Option<f32> {
+    let data = LayoutHome::from_state(state)?;
+    let row = data.exact_row(focus)?;
+    let index = data
+        .rows
+        .iter()
+        .position(|candidate| candidate.row_key == row.row_key)?;
+    let edges =
+        shelf_edges(state, Layout::new(state, state.window_size.width), &data);
+    let shelf = index + usize::from(layout_notice(state).is_some());
+    let (top, bottom) = (edges[shelf], edges[shelf + 1]);
+    if bottom - top > viewport {
+        return None;
+    }
+    let current = state.domains.ui.state.tenfoot_home.scroll_y;
+    if index == 0 && bottom <= viewport {
+        return Some(0.0);
+    }
+    let earliest = edges
+        .iter()
+        .copied()
+        .find(|edge| bottom - edge <= viewport)
+        .unwrap_or(top);
+    Some(
+        edges
+            .iter()
+            .copied()
+            .rev()
+            .find(|edge| edge.floor() <= current + 0.5)
+            .unwrap_or(0.0)
+            .clamp(earliest, top)
+            .floor(),
+    )
+}
+
+pub(crate) fn reveal_page_start(
+    state: &mut State,
+) -> Option<Task<DomainMessage>> {
+    let home = &mut state.domains.ui.state.tenfoot_home;
+    if home.scroll_y <= 0.0 {
+        return None;
+    }
+    home.scroll_y = 0.0;
+    let id = home.scrollable_id.clone();
+    if let Some(TabState::Home(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Home)
+    {
+        tab.focus.scroll_y = 0.0;
+    }
+    Some(scroll_to(id, scrollable::AbsoluteOffset { x: 0.0, y: 0.0 }))
+}
+
 fn set_layout_focus(
     state: &mut State,
     focus: LayoutFocusId,
@@ -1167,6 +1264,11 @@ fn set_layout_focus(
         return Task::none();
     };
     let viewport = components::content_height(state).max(1.0);
+    let shelf_y = if matches!(focus, LayoutFocusId::Retry { .. }) {
+        Some(0.0)
+    } else {
+        shelf_offset(state, &focus, viewport)
+    };
     let home = &mut state.domains.ui.state.tenfoot_home;
     if home.layout_visit != Some(visit) {
         home.layout_visit = Some(visit);
@@ -1221,38 +1323,37 @@ fn set_layout_focus(
             home.layout_windows.insert(key, start);
         }
     }
-    if let Some(focus) = native {
-        // The current native control owns ordinary Home vertical reveal.
-        // Keep the existing occurrence/window and channel follow authorities.
-        return Task::batch([
-            horizontal,
-            LayoutWitness::capture(state).map_or_else(Task::none, |witness| {
-                Task::done(
-                    TenFootHomeMessage::LayoutReady { focus, witness }.into(),
-                )
-            }),
-        ]);
-    }
     let margin = 16.0 * layout.scale;
-    let target = if top < home.scroll_y + margin {
+    let target = if let Some(y) = shelf_y {
+        y
+    } else if native.is_some() {
+        // Oversized sections use the exact native control bounds.
+        home.scroll_y
+    } else if top < home.scroll_y + margin {
         (top - margin).max(0.0)
     } else if top + height > home.scroll_y + viewport - margin {
         (top + height + margin - viewport).max(0.0)
     } else {
         home.scroll_y
     };
-    if (target - home.scroll_y).abs() > 0.5 {
+    let vertical = if (target - home.scroll_y).abs() > 0.5 {
         home.scroll_y = target;
-        Task::batch([
-            horizontal,
-            scroll_to(
-                home.scrollable_id.clone(),
-                scrollable::AbsoluteOffset { x: 0.0, y: target },
-            ),
-        ])
+        scroll_to(
+            home.scrollable_id.clone(),
+            scrollable::AbsoluteOffset { x: 0.0, y: target },
+        )
     } else {
-        horizontal
-    }
+        Task::none()
+    };
+    let receipt = native.zip(LayoutWitness::capture(state)).map_or_else(
+        Task::none,
+        |(focus, witness)| {
+            Task::done(
+                TenFootHomeMessage::LayoutReady { focus, witness }.into(),
+            )
+        },
+    );
+    Task::batch([horizontal, vertical, receipt])
 }
 
 pub(crate) fn reveal_layout_occurrence(
@@ -1766,7 +1867,7 @@ pub fn update_tenfoot_home(
         TenFootHomeMessage::Revealed {
             focus,
             witness,
-            measurement,
+            mut measurement,
         } => {
             if !presentation_active(state)
                 || !witness.is_current(state)
@@ -1774,6 +1875,13 @@ pub fn update_tenfoot_home(
                 || resolved_home_focus(state).as_ref() != Some(&focus)
             {
                 return DomainUpdateResult::task(Task::none());
+            }
+            let capacity = components::content_height(state);
+            let TenFootFocusId::Layout(target) = &focus;
+            if let Some(y) = shelf_offset(state, target, capacity) {
+                measurement.y = y;
+            } else if matches!(target, LayoutFocusId::Retry { .. }) {
+                measurement.y = 0.0;
             }
             let home = &mut state.domains.ui.state.tenfoot_home;
             home.scroll_y = measurement.y;
@@ -1808,6 +1916,16 @@ pub fn update_tenfoot_home(
             }
             home.row_heights.as_mut().unwrap().1.insert(row_key, height);
             if let Some(focus) = resolved_home_focus(state) {
+                if presentation_active(state)
+                    && matches!(
+                        focus,
+                        TenFootFocusId::Layout(LayoutFocusId::Channel { .. })
+                    )
+                {
+                    return DomainUpdateResult::task(
+                        set_focus(state, focus).map(DomainMessage::Ui),
+                    );
+                }
                 return layout_ready(state, focus, witness);
             }
             Task::none()
@@ -2214,23 +2332,29 @@ fn view_layout_card<'a>(
         }
     } else {
         let full = TenFootFocusId::Layout(focus.clone());
-        let art = if state.domains.ui.state.poster_menu_open.as_ref()
-            == Some(&key)
-        {
-            // A tall portrait can exceed a short, highly scaled viewport. Keep
-            // each existing shader action fully revealable without shrinking
-            // the browsing posters or changing occurrence/row geometry.
-            let row_height = (components::content_height(state)
-                - 8.0 * layout.scale)
+        let art: Element<'a, UiMessage> =
+            if state.domains.ui.state.poster_menu_open.as_ref() == Some(&key) {
+                // A tall portrait can exceed a short, highly scaled viewport. Keep
+                // each existing shader action fully revealable without shrinking
+                // the browsing posters or changing occurrence/row geometry.
+                let row_height = (components::content_height(state)
+                    - 8.0 * layout.scale)
+                    .max(1.0);
+                let height = (geometry.card_width * 1.5).min(
+                    row_height / crate::infra::constants::menu::BUTTON_HEIGHT,
+                );
+                container(poster(height / 1.5, height, true))
+                    .center_x(geometry.card_width)
+                    .into()
+            } else {
+                let art_height = (geometry.card_height
+                    - components::portrait_card_height(1.0, layout.scale))
                 .max(1.0);
-            let height = (geometry.card_width * 1.5)
-                .min(row_height / crate::infra::constants::menu::BUTTON_HEIGHT);
-            container(poster(height / 1.5, height, true))
-                .center_x(geometry.card_width)
-                .into()
-        } else {
-            poster(geometry.card_width, geometry.card_width * 1.5, true)
-        };
+                let width = geometry.card_width.min(art_height / 1.5);
+                container(poster(width, width * 1.5, true))
+                    .center_x(geometry.card_width)
+                    .into()
+            };
         container(art)
             .id(reveal_id(&full))
             .width(layout.cards(false).card_width)
@@ -2838,6 +2962,18 @@ fn view_content(state: &State) -> Element<'_, UiMessage> {
         let focused = resolved_home_focus(state);
         let layout = Layout::new(state, bounds.width);
         let vertical = vertical(state);
+        let capacity = bounds.height;
+        let window = LayoutHome::from_state(state)
+            .and_then(|data| {
+                let edges = shelf_edges(state, layout, &data);
+                let start = edges
+                    .iter()
+                    .copied()
+                    .find(|edge| (edge.floor() - home.scroll_y).abs() < 0.5)?;
+                fitted_end(&edges, start, capacity - (start - start.floor()))
+                    .map(|end| (end - start.floor()).ceil().min(capacity))
+            })
+            .unwrap_or(capacity);
         let mut top = layout.section_gap;
         let mut rows = column![].spacing(layout.section_gap).padding(
             iced::Padding::ZERO
@@ -2912,7 +3048,7 @@ fn view_content(state: &State) -> Element<'_, UiMessage> {
                     rows = rows.push(measure::observe_height(
                         content,
                         observed,
-                        0.0,
+                        minimum_shelf_height(state, row, layout),
                         move |height| {
                             Some(
                                 TenFootHomeMessage::RowMeasured {
@@ -2945,7 +3081,7 @@ fn view_content(state: &State) -> Element<'_, UiMessage> {
         .id(home.scrollable_id.clone())
         .on_scroll(|viewport| TenFootHomeMessage::Scrolled(viewport).into())
         .width(Length::Fill)
-        .height(Length::Fill)
+        .height(Length::Fixed(window))
         .into()
     })
     .into();

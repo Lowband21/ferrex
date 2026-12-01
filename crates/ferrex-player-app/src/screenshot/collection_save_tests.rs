@@ -25,10 +25,30 @@ pub(super) enum Step<'a> {
 /// Retain the exact State and API across stages; recreate the interaction
 /// renderer, then render the retained production view after its shader fade.
 pub(super) fn stage(
+    state: State,
+    steps: &[Step<'_>],
+    output: &Path,
+    size: Size,
+) -> State {
+    run_stage(state, steps, output, size, false)
+}
+
+/// Capture the same widget tree that received the input, including its scroll offset.
+pub(super) fn stage_live(
+    state: State,
+    steps: &[Step<'_>],
+    output: &Path,
+    size: Size,
+) -> State {
+    run_stage(state, steps, output, size, true)
+}
+
+fn run_stage(
     mut state: State,
     steps: &[Step<'_>],
     output: &Path,
     size: Size,
+    live: bool,
 ) -> State {
     // A renderer's window IDs are local to its lifetime.
     state.windows = crate::domains::ui::windows::WindowManager::default();
@@ -103,6 +123,12 @@ pub(super) fn stage(
             }
         }
         settle(&mut emulator, &program, &mut receiver, 150).unwrap();
+    }
+    if live {
+        let theme = emulator.theme(&program).unwrap_or(Theme::Dark);
+        let pixels = emulator.screenshot(&program, &theme, 1.0);
+        write_png(output, &pixels).unwrap();
+        return emulator.into_state().0;
     }
     let (state, window) = emulator.into_state();
     let pixels = settled_screenshot(&program, &state, window, size);

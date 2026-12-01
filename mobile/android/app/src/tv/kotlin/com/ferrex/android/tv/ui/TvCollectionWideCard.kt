@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import com.ferrex.android.core.browse.BrowseMediaPresentation
@@ -48,6 +49,8 @@ internal fun TvCollectionWideCard(
     playLabel: String = "Play",
     detailsEnabled: Boolean = true,
     semanticTitle: String = card.title,
+    artworkHeight: Dp? = null,
+    compactMetadata: Boolean = false,
 ) {
     // Per-entry resolutions (not the whole map) keep this card skippable when other cards resolve.
     val images = rememberEntryImages(card, posterResolution, backdropResolution)
@@ -58,7 +61,7 @@ internal fun TvCollectionWideCard(
         shape = RoundedCornerShape(4.dp),
         border = BorderStroke(1.dp, if (hasFocus) Color(0xFF85C6C8) else Color(0xFF293C44)),
     ) {
-        TvWideMaterial(card, images, imageLoader, scope) {
+        TvWideMaterial(card, images, imageLoader, scope, artworkHeight = artworkHeight) {
                 Column(Modifier.padding(horizontal = 10.dp).padding(bottom = 6.dp)) {
                     Row(Modifier.heightIn(min = 64.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.width(44.dp).offset(y = (-16).dp)) {
@@ -74,11 +77,11 @@ internal fun TvCollectionWideCard(
                         }
                         Column(Modifier.weight(1f).padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             TvCompactText(card.title, TvCompactTextRole.WideTitle, maxLines = 2)
-                            TvCompactText(card.subtitle, TvCompactTextRole.Metadata, maxLines = 2)
-                            if (!presentation?.genres.isNullOrEmpty()) TvCompactText(presentation!!.genres.joinToString(" · "), TvCompactTextRole.Metadata, maxLines = 1)
+                            TvCompactText(card.subtitle, TvCompactTextRole.Metadata, maxLines = if (compactMetadata) 1 else 2)
+                            if (!compactMetadata && !presentation?.genres.isNullOrEmpty()) TvCompactText(presentation!!.genres.joinToString(" · "), TvCompactTextRole.Metadata, maxLines = 1)
                         }
                     }
-                    presentation?.synopsis?.takeIf { it.isNotBlank() }?.let {
+                    presentation?.synopsis?.takeIf { !compactMetadata && it.isNotBlank() }?.let {
                         TvCompactText(it, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp), maxLines = 2)
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

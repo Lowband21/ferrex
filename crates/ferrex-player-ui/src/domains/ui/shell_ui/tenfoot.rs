@@ -1584,6 +1584,11 @@ pub fn content_input(
                 );
             }
             let boundary = matches!(action,SpatialAction::Move(direction) if tenfoot::home::at_header_boundary(state,direction));
+            if boundary
+                && let Some(task) = tenfoot::home::reveal_page_start(state)
+            {
+                return DomainUpdateResult::task(task);
+            }
             let mut result = update_tenfoot_home(
                 state,
                 match action {

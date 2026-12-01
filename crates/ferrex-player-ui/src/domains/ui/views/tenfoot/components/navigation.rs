@@ -243,6 +243,17 @@ fn follow(
         }
         return focus;
     }
+    let browse_y = if matches!(surface, SurfaceId::Library(_)) {
+        let old = library_surface::retained(state)
+            .surfaces
+            .get(&surface)
+            .map_or(0.0, |value| value.scroll_y);
+        target
+            .scroll
+            .map(|(top, _)| super::super::browse::follow_row(state, top, old))
+    } else {
+        None
+    };
     let fallback_height = match surface {
         SurfaceId::Library(_) => super::super::browse::viewport_height(state),
         SurfaceId::Collections | SurfaceId::Collection(_) => {
@@ -259,7 +270,9 @@ fn follow(
         return focus;
     };
     let viewport = fallback_height;
-    let y = if top < retained.scroll_y {
+    let y = if let Some(y) = browse_y {
+        y
+    } else if top < retained.scroll_y {
         top.max(0.0)
     } else if top + height > retained.scroll_y + viewport {
         (top + height - viewport).max(0.0)
@@ -347,6 +360,24 @@ pub fn input(
                         || (direction == SpatialDirection::Right && right)
                 },
             );
+            if direction == SpatialDirection::Up
+                && !modal
+                && let Some(surface @ SurfaceId::Library(_)) = scene.surface
+                && current.is_some_and(|target| {
+                    target.parent.is_none()
+                        && target.scroll.is_some_and(|(top, _)| top == 0.0)
+                })
+            {
+                let retained =
+                    library_surface::retained_mut(state).surface_mut(surface);
+                if retained.scroll_y > 0.0 {
+                    retained.scroll_y = 0.0;
+                    return DomainUpdateResult::task(scroll_to(
+                        retained.scroll_id.clone(),
+                        AbsoluteOffset { x: 0.0, y: 0.0 },
+                    ));
+                }
+            }
             if direction == SpatialDirection::Up
                 && current.and_then(|t| t.parent.as_ref()).is_some()
             {

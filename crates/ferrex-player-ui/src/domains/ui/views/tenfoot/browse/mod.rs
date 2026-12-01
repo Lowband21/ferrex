@@ -461,7 +461,11 @@ fn compact_primary_height(state: &State) -> f32 {
     (96.0 * scale)
         .min((components::content_height(state) - 8.0 * scale).max(1.0))
 }
-pub fn geometry(state: &State, mode: ViewMode, width: f32) -> SurfaceGeometry {
+pub(super) fn base_geometry(
+    state: &State,
+    mode: ViewMode,
+    width: f32,
+) -> SurfaceGeometry {
     let scale = state.domains.ui.state.size_provider.scale;
     let gap = 20.0 * scale;
     let available = (width - 2.0 * inset(state, width)).max(1.0);
@@ -497,6 +501,60 @@ pub fn geometry(state: &State, mode: ViewMode, width: f32) -> SurfaceGeometry {
         gap,
     }
 }
+pub fn geometry(state: &State, mode: ViewMode, width: f32) -> SurfaceGeometry {
+    fit_geometry(state, mode, width, viewport_height(state))
+}
+
+fn fit_geometry(
+    state: &State,
+    mode: ViewMode,
+    width: f32,
+    height: f32,
+) -> SurfaceGeometry {
+    let mut grid = base_geometry(state, mode, width);
+    if constrained(state) {
+        return grid;
+    }
+    let scale = state.domains.ui.state.size_provider.scale;
+    let minimum = match mode {
+        ViewMode::Wide => 306.0 * scale,
+        ViewMode::Posters => {
+            components::portrait_card_height(76.0 * scale, scale)
+        }
+    };
+    let rows = if height >= 2.0 * (minimum + grid.gap) {
+        2.0
+    } else {
+        1.0
+    };
+    grid.card_height = grid
+        .card_height
+        .min(((height / rows).floor() - grid.gap.ceil()).max(1.0))
+        .floor()
+        .max(1.0);
+    grid.row_height = (grid.card_height + grid.gap).ceil();
+    grid
+}
+
+fn grid_window_height(height: f32, row_height: f32) -> f32 {
+    ((height / row_height).floor().max(1.0) * row_height).min(height)
+}
+
+pub(super) fn follow_row(state: &State, top: f32, offset: f32) -> f32 {
+    let Some(id) = current_library(state) else {
+        return offset;
+    };
+    let surface = SurfaceId::Library(id);
+    let mode = library_surface::retained(state).preferences.mode(surface);
+    let grid = geometry(state, mode, state.window_size.width);
+    let rows = count(state, id).unwrap_or_default().div_ceil(grid.columns);
+    let capacity = (viewport_height(state) / grid.row_height).floor().max(1.0);
+    let row = (top / grid.row_height).round();
+    let first = (offset / grid.row_height).floor();
+    let first = first.clamp((row + 1.0 - capacity).max(0.0), row);
+    first.min((rows as f32 - capacity).max(0.0)) * grid.row_height
+}
+
 /// The current concrete-library title order: the server-owned scoped index
 /// when one is applied, otherwise the tab's accepted query projection. One
 /// authority capture serves every title of a scene instead of one per title.
@@ -780,9 +838,17 @@ fn media_card<'a>(
             wide
         }
     } else {
-        container(make_poster(geometry.card_width, geometry.card_width * 1.5))
-            .height(geometry.card_height + 8.0 * scale)
-            .into()
+        {
+            let art_height = (geometry.card_height
+                - components::portrait_card_height(1.0, scale)
+                - 8.0 * scale)
+                .max(1.0);
+            let art_width = geometry.card_width.min(art_height / 1.5);
+            container(make_poster(art_width, art_width * 1.5))
+                .center_x(geometry.card_width)
+                .height(geometry.card_height)
+        }
+        .into()
     };
     if mode == ViewMode::Posters {
         content
@@ -790,7 +856,7 @@ fn media_card<'a>(
         components::artwork_action_overlay(
             content,
             geometry.card_width,
-            (geometry.card_width * 0.41).clamp(130.0 * scale, 220.0 * scale),
+            library_surface::view::wide_art_height(geometry, scale),
             details,
             nav::widget_id(&primary_key),
             focused,
@@ -1110,12 +1176,20 @@ fn content(state: &State) -> Element<'_, UiMessage> {
                 .get(&surface_id)
                 .cloned()
                 .unwrap_or_default();
-            retained.viewport_height = bounds.height.max(1.0);
-            library_surface::view::surface_indexed_inset(
+            let grid = fit_geometry(state, mode, bounds.width, bounds.height);
+            let inset = inset(state, bounds.width);
+            retained.viewport_height = if constrained(state) {
+                bounds.height
+            } else {
+                grid_window_height(bounds.height, grid.row_height)
+            }
+            .max(1.0);
+            library_surface::view::surface_indexed_window(
                 count,
                 &retained,
-                geometry(state, mode, bounds.width),
-                inset(state, bounds.width),
+                grid,
+                inset,
+                (!constrained(state)).then_some(retained.viewport_height),
                 |index, geometry| {
                     media_at(state, id, index).map_or_else(
                         || Space::new().into(),
@@ -1894,5 +1968,57 @@ mod scene_tests {
                 .any(|key| key.region == format!("browse:{id}")),
             "Down reaches the title grid"
         );
+    }
+    #[tokio::test]
+    async fn browse_dpad_keeps_whole_rows_and_returns_to_the_grid_start() {
+        use crate::common::focus::SpatialDirection;
+
+        let (mut state, id) = fixture().await;
+        let surface = SurfaceId::Library(id);
+        install_scoped(&mut state, id, (0..64).map(|n| movie(id, n)).collect());
+        resize(&mut state, 1920.0, 1080.0, 1.25);
+        let geometry =
+            geometry(&state, ViewMode::Posters, state.window_size.width);
+        let height =
+            grid_window_height(viewport_height(&state), geometry.row_height);
+        assert!(height >= 2.0 * geometry.row_height);
+        let first = scene(&state)
+            .targets
+            .into_iter()
+            .find(|t| t.item.is_some())
+            .unwrap()
+            .node
+            .id;
+        let nodes = scene(&state).targets.into_iter().map(|t| t.node).collect();
+        let nav = &mut state.domains.ui.state.tenfoot_library.focus;
+        nav.register(format!("browse:{id}"), nodes);
+        nav.focus(first);
+        let scroll = |state: &State| {
+            library_surface::retained(state)
+                .surfaces
+                .get(&surface)
+                .map_or(0.0, |grid| grid.scroll_y)
+        };
+        for _ in 0..5 {
+            drop(input(
+                &mut state,
+                SpatialAction::Move(SpatialDirection::Down),
+            ));
+            let y = scroll(&state);
+            assert_eq!(y % geometry.row_height, 0.0);
+            let focus = state.domains.ui.state.tenfoot_library.focus.focused();
+            let focused = scene(&state)
+                .targets
+                .into_iter()
+                .find(|t| Some(&t.node.id) == focus)
+                .unwrap();
+            let (top, card_height) = focused.scroll.unwrap();
+            assert!(top >= y && top + card_height <= y + height);
+        }
+        assert!(scroll(&state) > 0.0);
+        for _ in 0..5 {
+            drop(input(&mut state, SpatialAction::Move(SpatialDirection::Up)));
+        }
+        assert_eq!(scroll(&state), 0.0);
     }
 }

@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import com.ferrex.android.core.image.*
@@ -18,9 +19,9 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
 /** Shared normal Wide substrate: the same sharp source and reflected reading-plane treatment. */
 @Composable
 internal fun TvWideMaterial(entry: TvPosterEntry, images: Map<ImageRequestKey, ImageResolution>, loader: ImageLoader?,
-    scope: ServerCacheScope, modifier: Modifier = Modifier, artworkFocused: Boolean = false, content: @Composable BoxScope.() -> Unit) {
+    scope: ServerCacheScope, modifier: Modifier = Modifier, artworkFocused: Boolean = false, artworkHeight: Dp? = null, content: @Composable BoxScope.() -> Unit) {
     Column(modifier) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(TvCompactGeometry.artShape)
+        Box(Modifier.fillMaxWidth().then(if (artworkHeight == null) Modifier.aspectRatio(16f / 9f) else Modifier.height(artworkHeight)).clip(TvCompactGeometry.artShape)
             .then(if (artworkFocused) Modifier.border(1.5.dp, ModernBrowseTheme.Teal, TvCompactGeometry.artShape) else Modifier)) {
             TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, images, loader, scope,
                 Modifier.fillMaxSize(), placeholderLabel = if (entry.artworkNotLoaded) "Artwork not loaded" else "No backdrop",

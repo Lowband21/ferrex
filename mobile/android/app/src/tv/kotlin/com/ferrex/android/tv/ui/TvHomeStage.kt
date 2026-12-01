@@ -1,5 +1,10 @@
 package com.ferrex.android.tv.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,11 +20,28 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
@@ -63,6 +85,7 @@ import com.ferrex.android.ui.theme.FerrexDesignTokens
 
 private val tvHomeTheaterPlateViewport = TheaterPlateViewport.of(1920, 1080)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TvHomeContent(
     state: SignedInSession,
@@ -132,64 +155,260 @@ internal fun TvHomeContent(
     com.ferrex.android.ui.theme.ModernBrowseTypography {
     TvFullScreenSurface(paintBackground = !sharedBackground, contentPadding = contentPadding,
         allowCompactFocusOverflow = sharedBackground) {
-        Column(
-            Modifier.fillMaxSize().verticalScroll(scrollState).padding(top = 12.dp, bottom = TvCompactGeometry.pageVerticalInset),
-            verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.homeShelfGap),
-        ) {
-            if (connectionStatus.visible) TvCompactActionPanel(title = connectionStatus.title, supportingText = connectionStatus.message,
-                modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding),
-                actions = listOf(TvActionPanelAction("retry-connection", connectionStatus.retryLabel, TvActionRole.Retry,
-                    enabled = connectionStatus.retryEnabled, onSelect = onRetryConnection)), focusRestorer = focusRestorer,
-                surfaceKey = "home-connection", autoFocus = preferred == "home-connection")
-            playbackNotice?.let { TvCompactText(it, modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding)) }
-            if (statusVisible) TvCompactActionPanel(title = renderedHome.title, supportingText = renderedHome.message,
-                modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding),
-                actions = listOf(TvActionPanelAction("retry-home", "Retry", TvActionRole.Retry, onSelect = onRetryContinueWatching)),
-                focusRestorer = focusRestorer, surfaceKey = "home-service-status", autoFocus = preferred == "home-service-status")
-            renderedHome.rows.forEach { row -> key(row.key) {
-                val onDetails: (TvPosterEntry) -> Unit = { entry ->
-                    when {
-                        homeActions != null -> homeActions.onDetails(row.key, entry.stableKey)
-                        onSelectHome != null -> onSelectHome(row.key, entry.stableKey)
-                        else -> entry.route?.let(onOpenDetail)
-                    }
+        val sections = buildList {
+            if (connectionStatus.visible) add("home-connection")
+            if (playbackNotice != null) add("home-playback-notice")
+            if (statusVisible) add("home-service-status")
+            addAll(renderedHome.rows.map { it.surfaceKey })
+        }
+        val admittedShelves = buildSet {
+            if (connectionStatus.visible && connectionStatus.retryEnabled) add("home-connection")
+            if (statusVisible) add("home-service-status")
+            renderedHome.rows.forEach { row ->
+                if (row.surfaceKey in channelSurfaces || row.items.isNotEmpty() || row.subtitle.isNotBlank() ||
+                    row.destination is HomeRowDestination.Collection && homeActions?.onOpenRow != null ||
+                    row.kind == HomeRowKind.ContinueWatching &&
+                    (row.continueState.status == ContinueWatchingStatus.Empty ||
+                        row.continueState.status is ContinueWatchingStatus.ErrorRetryable)
+                ) add(row.surfaceKey)
+            }
+        }
+        val focusedSection = sections.firstOrNull { it == last || homeRowHeaderSurface(it) == last }
+        TvHomeViewport(sections, focusedSection, sections.firstOrNull { it in admittedShelves },
+            scrollState, focusAllowed, onFocusHeader) { shelfLayout ->
+            if (connectionStatus.visible) TvHomeViewportSection("home-connection", shelfLayout) {
+                TvCompactActionPanel(title = connectionStatus.title, supportingText = connectionStatus.message,
+                    modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding),
+                    actions = listOf(TvActionPanelAction("retry-connection", connectionStatus.retryLabel, TvActionRole.Retry,
+                        enabled = connectionStatus.retryEnabled, onSelect = onRetryConnection)), focusRestorer = focusRestorer,
+                    surfaceKey = "home-connection", autoFocus = preferred == "home-connection")
+            }
+            playbackNotice?.let { notice ->
+                TvHomeViewportSection("home-playback-notice", shelfLayout) {
+                    TvCompactText(notice, modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding))
                 }
-                val channelBinding = channelRows[row.key]
-                if (row.kind == HomeRowKind.Channels && channelBinding != null) {
-                    com.ferrex.android.tv.ui.channels.TvHomeChannelsRow(row.key, row.title, channelBinding,
-                        imageResolutions, imageLoader, scope, focusRestorer, preferred == row.surfaceKey,
-                        row.subtitle.takeIf { row.state == HomeRowState.Unavailable })
-                } else if (row.kind == HomeRowKind.ContinueWatching) {
-                    // Pure projection of the row items and action availability; equal inputs keep one list instance.
-                    val entries = remember(row.items, channelBinding) { tvHomeContinueEntries(row, channelBinding) }
-                    val continueState = if (channelBinding?.channelIds?.isNotEmpty() == true &&
-                        row.continueState.status == ContinueWatchingStatus.Empty)
-                        row.continueState.copy(status = ContinueWatchingStatus.Fresh(entries.size)) else row.continueState
-                    ContinueWatchingSection(continueState, entries, imageResolutions, imageLoader, scope,
-                        focusRestorer, preferred == row.surfaceKey, onRetryContinueWatching, { entry ->
-                            val id = entry.channelId
-                            if (id != null && channelBinding != null) {
-                                val play = channelBinding.actions[id]?.play?.enabled == true
-                                com.ferrex.android.tv.ui.channels.tvHomeActivateChannel(channelBinding, id, play)
-                            } else onDetails(entry)
-                        }, enabled = { entry -> entry.channelId?.let { id ->
-                            channelBinding?.isCurrent?.invoke() == true && (channelBinding.actions[id]?.play?.enabled == true ||
-                                channelBinding.actions[id]?.onOpen != null)
-                        } ?: true }, listState = channelBinding?.listState ?: railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() },
-                        onBrowse = { onOpenGrid(selectedTab) }, rowTitle = row.title, description = row.subtitle,
-                        headerAutoFocus = preferred == homeRowHeaderSurface(row.surfaceKey))
-                } else {
-                    // Only the actual collection destination can expose See all; no fixture route is promoted.
-                    TvShelfSection(row, imageResolutions, imageLoader, scope, focusRestorer,
-                        preferred == row.surfaceKey, onDetails,
-                        onSeeAll = homeActions?.onOpenRow?.takeIf { row.destination is HomeRowDestination.Collection }
-                            ?.let { openRow -> { openRow(row.key) } },
-                        headerAutoFocus = preferred == homeRowHeaderSurface(row.surfaceKey),
-                        listState = railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() })
+            }
+            if (statusVisible) TvHomeViewportSection("home-service-status", shelfLayout) {
+                TvCompactActionPanel(title = renderedHome.title, supportingText = renderedHome.message,
+                    modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding),
+                    actions = listOf(TvActionPanelAction("retry-home", "Retry", TvActionRole.Retry, onSelect = onRetryContinueWatching)),
+                    focusRestorer = focusRestorer, surfaceKey = "home-service-status", autoFocus = preferred == "home-service-status")
+            }
+            renderedHome.rows.forEach { row -> key(row.key) {
+                TvHomeViewportSection(row.surfaceKey, shelfLayout) {
+                    val onDetails: (TvPosterEntry) -> Unit = { entry ->
+                        when {
+                            homeActions != null -> homeActions.onDetails(row.key, entry.stableKey)
+                            onSelectHome != null -> onSelectHome(row.key, entry.stableKey)
+                            else -> entry.route?.let(onOpenDetail)
+                        }
+                    }
+                    val channelBinding = channelRows[row.key]
+                    if (row.kind == HomeRowKind.Channels && channelBinding != null) {
+                        com.ferrex.android.tv.ui.channels.TvHomeChannelsRow(row.key, row.title, channelBinding,
+                            imageResolutions, imageLoader, scope, focusRestorer, preferred == row.surfaceKey,
+                            row.subtitle.takeIf { row.state == HomeRowState.Unavailable })
+                    } else if (row.kind == HomeRowKind.ContinueWatching) {
+                        // Pure projection of the row items and action availability; equal inputs keep one list instance.
+                        val entries = remember(row.items, channelBinding) { tvHomeContinueEntries(row, channelBinding) }
+                        val continueState = if (channelBinding?.channelIds?.isNotEmpty() == true &&
+                            row.continueState.status == ContinueWatchingStatus.Empty)
+                            row.continueState.copy(status = ContinueWatchingStatus.Fresh(entries.size)) else row.continueState
+                        ContinueWatchingSection(continueState, entries, imageResolutions, imageLoader, scope,
+                            focusRestorer, preferred == row.surfaceKey, onRetryContinueWatching, { entry ->
+                                val id = entry.channelId
+                                if (id != null && channelBinding != null) {
+                                    val play = channelBinding.actions[id]?.play?.enabled == true
+                                    com.ferrex.android.tv.ui.channels.tvHomeActivateChannel(channelBinding, id, play)
+                                } else onDetails(entry)
+                            }, enabled = { entry -> entry.channelId?.let { id ->
+                                channelBinding?.isCurrent?.invoke() == true && (channelBinding.actions[id]?.play?.enabled == true ||
+                                    channelBinding.actions[id]?.onOpen != null)
+                            } ?: true }, listState = channelBinding?.listState ?: railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() },
+                            onBrowse = { onOpenGrid(selectedTab) }, rowTitle = row.title, description = row.subtitle,
+                            headerAutoFocus = preferred == homeRowHeaderSurface(row.surfaceKey))
+                    } else {
+                        // Only the actual collection destination can expose See all; no fixture route is promoted.
+                        TvShelfSection(row, imageResolutions, imageLoader, scope, focusRestorer,
+                            preferred == row.surfaceKey, onDetails,
+                            onSeeAll = homeActions?.onOpenRow?.takeIf { row.destination is HomeRowDestination.Collection }
+                                ?.let { openRow -> { openRow(row.key) } },
+                            headerAutoFocus = preferred == homeRowHeaderSurface(row.surfaceKey),
+                            listState = railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() })
+                    }
                 }
             } }
         }
     }
+    }
+}
+
+internal val LocalTvHomeShelfHeight = staticCompositionLocalOf<Dp?> { null }
+
+internal class TvHomeShelfLayout(private val scroll: ScrollState) {
+    private val sizes = mutableStateMapOf<String, Int>()
+    private var geometry: ShelfGeometry? = null
+    private var entryOffset: Int? = scroll.value
+    var focused: String? = null
+        private set
+    var pendingStart by mutableStateOf<Int?>(null)
+        private set
+    private var revealingStart = false
+
+    data class ShelfGeometry(
+        val keys: List<String>,
+        val edges: List<Int>,
+        val capacity: Int,
+        val firstFocusable: String?,
+        val focusAllowed: Boolean,
+    )
+
+    fun measure(key: String, height: Int) { sizes[key] = height }
+
+    fun edges(keys: List<String>, gap: Int, leading: Int, trailing: Int): List<Int>? =
+        tvShelfEdges(keys, sizes, gap, leading, trailing)
+
+    fun bind(next: ShelfGeometry?) {
+        if (geometry == next) return
+        geometry = next
+        if (next?.focusAllowed != true) {
+            pendingStart = null
+        } else if (!revealingStart) {
+            revealFocusedShelf()
+        }
+    }
+
+    fun focus(key: String, hasFocus: Boolean) {
+        if (hasFocus) {
+            if (focused == key) return
+            focused = key
+            revealingStart = false
+            revealFocusedShelf()
+        } else if (focused == key) {
+            focused = null
+            pendingStart = null
+        }
+    }
+
+    private fun revealFocusedShelf() {
+        val layout = geometry?.takeIf { it.focusAllowed } ?: return
+        val index = layout.keys.indexOf(focused)
+        if (index < 0) return
+        val offset = if (focused == layout.firstFocusable && layout.edges[index + 1] <= layout.capacity) {
+            0
+        } else {
+            tvShelfStart(layout.edges, index, entryOffset ?: scroll.value, layout.capacity) ?: layout.edges[index]
+        }
+        entryOffset = null
+        moveTo(offset)
+    }
+
+    fun revealStart() {
+        revealingStart = true
+        moveTo(0)
+    }
+
+    private fun moveTo(offset: Int) {
+        pendingStart = offset
+        settle()
+    }
+
+    fun settle() {
+        val offset = pendingStart ?: return
+        // The previous clip can have a smaller maximum. Retry only after the
+        // native viewport has laid out with the destination window's height.
+        if (offset > scroll.maxValue) return
+        scroll.dispatchRawDelta((offset - scroll.value).toFloat())
+        if (scroll.value == offset) pendingStart = null
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun TvHomeViewport(
+    sections: List<String>,
+    focused: String?,
+    firstFocusable: String?,
+    scroll: ScrollState,
+    focusAllowed: Boolean,
+    onFocusHeader: (() -> Boolean)? = null,
+    content: @Composable (TvHomeShelfLayout) -> Unit,
+) {
+    val shelfLayout = remember(scroll) { TvHomeShelfLayout(scroll) }
+    val current = shelfLayout.pendingStart ?: scroll.value
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val capacity = with(density) { maxHeight.roundToPx() }.coerceAtLeast(1)
+        val gap = with(density) { TvCompactGeometry.homeShelfGap.roundToPx() }
+        val topPadding = 12.dp
+        val bottomPadding = TvCompactGeometry.pageVerticalInset
+        val leading = with(density) { topPadding.roundToPx() }
+        val trailing = with(density) { bottomPadding.roundToPx() }
+        val edges = shelfLayout.edges(sections, gap, leading, trailing)
+        // Allow the last shelf's top to be reached even while the previous
+        // window is taller. The visible window still ends at the shelf edge.
+        val tail = edges?.takeIf { it.size > 1 }?.let {
+            (capacity - (it.last() - it[it.lastIndex - 1])).coerceAtLeast(0)
+        } ?: 0
+        val scrollPadding = with(density) { (trailing + tail).toDp() }
+        val end = edges?.takeIf { current in it }?.let { tvShelfWindowEnd(it, current, capacity) }
+        val height = with(density) { (end?.minus(current) ?: capacity).toDp() }
+        val shelfBudget = if (maxHeight >= 422.dp) maxHeight / 2 else maxHeight
+        SideEffect {
+            shelfLayout.bind(edges?.let {
+                TvHomeShelfLayout.ShelfGeometry(sections, it, capacity, firstFocusable, focusAllowed)
+            })
+        }
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides TvRowOwnedScroll,
+            LocalTvHomeShelfHeight provides shelfBudget,
+        ) {
+            Column(
+                Modifier.fillMaxWidth().height(height)
+                    .onGloballyPositioned { shelfLayout.settle() }
+                    .verticalScroll(scroll)
+                    .onPreviewKeyEvent { event ->
+                        val shelf = shelfLayout.focused ?: focused
+                        val target = sections.indexOf(shelf)
+                        if (!focusAllowed || event.type != KeyEventType.KeyDown || event.key != Key.DirectionUp ||
+                            shelf == null || shelf != firstFocusable
+                        ) {
+                            false
+                        } else if (scroll.value > 0) {
+                            shelfLayout.revealStart()
+                            true
+                        } else if (edges != null && target >= 0 &&
+                            edges[target + 1] > (tvShelfWindowEnd(edges, 0, capacity) ?: capacity)
+                        ) {
+                            // The top may contain a passive section and no
+                            // focus target. Route the next Up to the header.
+                            onFocusHeader?.invoke() ?: false
+                        } else {
+                            false
+                        }
+                    }
+                    .padding(top = topPadding, bottom = scrollPadding),
+                verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.homeShelfGap),
+            ) {
+                content(shelfLayout)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun TvHomeViewportSection(key: String, layout: TvHomeShelfLayout, content: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth()
+            .onSizeChanged { layout.measure(key, it.height) }
+            .onFocusChanged { layout.focus(key, it.hasFocus) }
+            .focusGroup(),
+        verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.homeHeadingGap),
+    ) {
+        CompositionLocalProvider(LocalBringIntoViewSpec provides TvDefaultFocusScroll) {
+            content()
+        }
     }
 }
 

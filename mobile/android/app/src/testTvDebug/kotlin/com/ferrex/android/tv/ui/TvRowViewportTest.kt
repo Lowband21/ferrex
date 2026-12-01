@@ -1,0 +1,258 @@
+package com.ferrex.android.tv.ui
+
+import android.app.Application
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.ScrollState
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsOwner
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.core.browse.BrowseSourceSurface
+import com.ferrex.android.core.browse.BrowseViewMode
+import com.ferrex.android.core.browse.LibraryMediaCard
+import com.ferrex.android.core.browse.MediaRouteArgs
+import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.core.tvfocus.TvGridFocusPolicy
+import com.ferrex.android.tv.ui.foundation.RememberTvFocusEntry
+import com.ferrex.android.tv.ui.foundation.TvFocusableSurface
+import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
+import com.ferrex.android.ui.qa.FerrexQaTags
+import com.ferrex.android.ui.theme.FerrexTheme
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+import java.time.Duration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class TvRowViewportTest {
+    @Test(timeout = 60_000)
+    fun browseDpadFitsWholeRowsAndBackRestoresTheScrolledCard() = withScreen(640, 400, 2f) { screen ->
+        val cards = (1..32).map { n ->
+            LibraryMediaCard("movie$n", "Movie with a longer title $n", "2026", "Movies",
+                MediaRouteArgs(BrowseMediaType.Movie, "movie$n", "movies", BrowseSourceSurface.LibraryGrid),
+                null, null, null)
+        }
+        val scope = ServerCacheScope.from("https://example.test", "test")
+        val focus = TvFocusRestorer("browse")
+        val grid = LazyGridState()
+        val toolbar = FocusRequester()
+        var details by mutableStateOf(false)
+        screen.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                FerrexTheme {
+                    if (details) {
+                        BackHandler { details = false }
+                        TvFocusableSurface({}, "Title details", testTag = "title-details", compact = true) {}
+                    } else {
+                        RememberTvFocusEntry(focus)
+                        Column {
+                            TvFocusableSurface({}, "Browse controls", modifier = Modifier.height(100.dp),
+                                focusRequester = toolbar, testTag = "toolbar", compact = true) {}
+                            TvBrowseMediaGrid(cards, BrowseViewMode.Posters, emptyMap(), null,
+                                scope, focus, grid, true, { details = true }, { null },
+                                null, { false }, { "Play" },
+                                onMoveUp = { toolbar.requestFocus(); true })
+                        }
+                    }
+                }
+            }
+        }
+        screen.settle()
+        repeat(4) {
+            screen.press(KeyEvent.KEYCODE_DPAD_DOWN)
+            val viewport = grid.layoutInfo
+            assertTrue(viewport.visibleItemsInfo.isNotEmpty())
+            assertTrue(viewport.visibleItemsInfo.all {
+                it.offset.y >= viewport.viewportStartOffset &&
+                    it.offset.y + it.size.height <= viewport.viewportEndOffset
+            })
+        }
+        val before = focus.state.lastTarget(focus.screen)
+        val item = grid.firstVisibleItemIndex
+        assertTrue(item > 0)
+        assertEquals(0, grid.firstVisibleItemScrollOffset)
+        screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertTrue(details)
+        screen.activity.onBackPressedDispatcher.onBackPressed()
+        screen.settle()
+        assertEquals(before, focus.state.lastTarget(focus.screen))
+        assertEquals(item, grid.firstVisibleItemIndex)
+        val target = requireNotNull(before)
+        assertTrue(screen.tag(FerrexQaTags.Tv.poster(TvGridFocusPolicy.SURFACE_CARDS, target.item))
+            .config.getOrNull(SemanticsProperties.Focused) == true)
+        repeat(8) { screen.press(KeyEvent.KEYCODE_DPAD_UP) }
+        assertEquals(0, grid.firstVisibleItemIndex)
+        assertEquals(0, grid.firstVisibleItemScrollOffset)
+        assertTrue(screen.tag("toolbar").config.getOrNull(SemanticsProperties.Focused) == true)
+    }
+
+    @Test(timeout = 60_000)
+    fun homeDpadRevealsLeadingContentBeforeLeavingTheFirstShelf() = withScreen(720, 380, 1f) { screen ->
+        val scroll = ScrollState(0)
+        val header = FocusRequester()
+        val sections = listOf("notice", "first", "second", "third")
+        var focused by mutableStateOf<String?>(null)
+        screen.setContent {
+            FerrexTheme {
+                Column {
+                    TvFocusableSurface({}, "Home header", focusRequester = header, testTag = "header", compact = true) {}
+                    TvHomeViewport(sections, focused, "first", scroll, true,
+                        onFocusHeader = { header.requestFocus(); true }) { sizes ->
+                        TvHomeViewportSection("notice", sizes) {
+                            androidx.compose.foundation.layout.Spacer(Modifier.height(285.dp))
+                        }
+                        sections.drop(1).forEach { shelf ->
+                            TvHomeViewportSection(shelf, sizes) {
+                                TvFocusableSurface({}, shelf, modifier = Modifier.height(154.dp), compact = true,
+                                    onFocused = { focused = shelf }, testTag = shelf) {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        screen.settle()
+        assertTrue(screen.tag("first").config[SemanticsActions.RequestFocus].action!!.invoke())
+        screen.settle()
+        assertEquals("first", focused)
+        repeat(2) { screen.press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        assertEquals("third", focused)
+        assertEquals("Home scroll ${scroll.value}/${scroll.maxValue}",
+            154f, screen.tag("third").boundsInRoot.height, 1f)
+        assertTrue(scroll.value > 0)
+        repeat(3) { screen.press(KeyEvent.KEYCODE_DPAD_UP) }
+        assertEquals("first", focused)
+        assertEquals(0, scroll.value)
+        screen.press(KeyEvent.KEYCODE_DPAD_UP)
+        assertTrue(screen.tag("header").config.getOrNull(SemanticsProperties.Focused) == true)
+    }
+
+    private fun withScreen(width: Int, height: Int, fontScale: Float, body: (Screen) -> Unit) {
+        android.os.Trace::class.java.getDeclaredMethod("setAppTracingAllowed", Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(null, false)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        Shadows.shadowOf(activity.packageManager).setSystemFeature(PackageManager.FEATURE_LEANBACK, true)
+        val metrics = activity.resources.displayMetrics.apply {
+            density = 1f
+            scaledDensity = fontScale
+            densityDpi = 160
+            widthPixels = width
+            heightPixels = height
+        }
+        val config = activity.resources.configuration.apply { densityDpi = 160; this.fontScale = fontScale }
+        @Suppress("DEPRECATION") activity.resources.updateConfiguration(config, metrics)
+        controller.visible()
+        val screen = Screen(activity, width, height)
+        try {
+            body(screen)
+        } finally {
+            screen.close()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    // Robolectric lacks continuous window vsync. Drive the same Compose
+    // recomposition, focus relocation and placement phases as the device.
+    private class Screen(val activity: ComponentActivity, val width: Int, val height: Int) : AutoCloseable {
+        private val dispatcher = StandardTestDispatcher()
+        private val clock = BroadcastFrameClock()
+        private val recomposer = Recomposer(dispatcher + clock)
+        private val runner = CoroutineScope(dispatcher + clock).launch { recomposer.runRecomposeAndApplyChanges() }
+        private var frameTime = 0L
+
+        fun setContent(content: @Composable () -> Unit) {
+            activity.setContentView(ComposeView(activity).apply {
+                setParentCompositionContext(recomposer)
+                setContent(content)
+            })
+        }
+
+        fun settle() {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            val decor = activity.window.decorView
+            try {
+                repeat(16) {
+                    Snapshot.sendApplyNotifications()
+                    dispatcher.scheduler.runCurrent()
+                    frameTime += 16_000_000L
+                    clock.sendFrame(frameTime)
+                    dispatcher.scheduler.runCurrent()
+                    Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(48))
+                    views(decor).forEach { it.forceLayout() }
+                    decor.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                    decor.layout(0, 0, width, height)
+                    decor.draw(canvas)
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+
+        fun press(code: Int) {
+            activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            settle()
+        }
+
+        override fun close() {
+            views(activity.window.decorView).filterIsInstance<ComposeView>().forEach { it.disposeComposition() }
+            recomposer.cancel()
+            runner.cancel()
+            dispatcher.scheduler.runCurrent()
+        }
+
+        fun tag(tag: String): SemanticsNode = views(activity.window.decorView).mapNotNull { child ->
+            child.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
+                ?.invoke(child) as? SemanticsOwner
+        }.flatMap { descendants(it.rootSemanticsNode) }.single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+    }
+
+    private companion object {
+        fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
+            (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
+
+        fun descendants(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::descendants)
+    }
+}

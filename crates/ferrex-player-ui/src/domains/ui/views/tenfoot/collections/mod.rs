@@ -119,7 +119,7 @@ fn menu(id: CollectionId, member: &CollectionMember) -> Option<MenuActions> {
     })
 }
 pub fn geometry(state: &State, mode: ViewMode, width: f32) -> SurfaceGeometry {
-    let mut geometry = browse::geometry(state, mode, width);
+    let mut geometry = browse::base_geometry(state, mode, width);
     if layout::constrained(state) {
         let scale = state.domains.ui.state.size_provider.scale;
         geometry.columns = 1;
@@ -144,7 +144,7 @@ pub fn geometry(state: &State, mode: ViewMode, width: f32) -> SurfaceGeometry {
 }
 fn directory_geometry(state: &State, width: f32) -> SurfaceGeometry {
     let scale = state.domains.ui.state.size_provider.scale;
-    let mut geometry = browse::geometry(state, ViewMode::Wide, width);
+    let mut geometry = browse::base_geometry(state, ViewMode::Wide, width);
     if layout::constrained(state) {
         geometry.columns = 1;
         geometry.card_width =

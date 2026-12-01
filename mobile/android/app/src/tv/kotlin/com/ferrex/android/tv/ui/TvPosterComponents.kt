@@ -23,6 +23,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
@@ -117,7 +121,15 @@ internal fun TvPosterRow(
         val columns = tvPosterColumns(maxWidth)
         val posterWidth = (maxWidth - TvCompactGeometry.gridGap * (columns - 1) - TvCompactGeometry.focusGutter * 2) / columns
         // Artwork keeps its established size; every rail shares the full viewport.
-        val resumeWidth = TvCompactGeometry.continueWidth
+        val budget = LocalTvHomeShelfHeight.current
+        val metrics = LocalDensity.current
+        val posterCaption = with(metrics) { 62.sp.toDp() } + 25.dp
+        val resumeCaption = with(metrics) { 82.sp.toDp() } + 32.dp
+        val header = with(metrics) { 22.sp.toDp() } + 12.dp
+        val fittedPoster = budget?.let { ((it - posterCaption - header) / 1.5f).coerceAtLeast(40.dp) }
+        val fittedResume = budget?.let { ((it - resumeCaption - header) * (16f / 9f)).coerceAtLeast(72.dp) }
+        val resumeWidth = fittedResume?.coerceAtMost(TvCompactGeometry.continueWidth) ?: TvCompactGeometry.continueWidth
+        val cardWidth = fittedPoster?.coerceAtMost(posterWidth) ?: posterWidth
         LazyRow(
             state = listState,
             horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
@@ -142,7 +154,7 @@ internal fun TvPosterRow(
                     semanticLabel = railItem.identity.semanticLabel(entry.title),
                     onFocused = { focusRestorer.record(surfaceKey, itemKey) },
                     onSelect = { onSelect(entry) },
-                    modifier = Modifier.width(if (wide) resumeWidth else posterWidth),
+                    modifier = Modifier.width(if (wide) resumeWidth else cardWidth),
                     density = if (wide) TvPosterCardDensity.Continue else TvPosterCardDensity.Standard,
                     testTag = FerrexQaTags.Tv.poster(surfaceKey, itemKey),
                 )
@@ -167,6 +179,7 @@ internal fun TvPosterCard(
     density: TvPosterCardDensity = TvPosterCardDensity.Standard,
     testTag: String? = null,
     enabled: Boolean = true,
+    artworkWidth: Dp? = null,
 ) {
     val imageResolutions = rememberEntryImages(entry, posterResolution, backdropResolution)
     var artFocused by remember { mutableStateOf(false) }
@@ -199,6 +212,7 @@ internal fun TvPosterCard(
                 imageResolutions = imageResolutions,
                 imageLoader = imageLoader,
                 scope = scope,
+                artworkWidth = artworkWidth,
             )
             TvPosterCardDensity.Continue -> ContinueTvPosterCardContent(entry, imageResolutions, imageLoader, scope, artFocused)
         }
@@ -232,11 +246,14 @@ private fun DenseTvPosterCardContent(
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
+    artworkWidth: Dp?,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.fillMaxWidth().clip(TvCompactGeometry.artShape)
+        Box(Modifier.then(if (artworkWidth == null) Modifier else Modifier.widthIn(max = artworkWidth))
+            .fillMaxWidth().clip(TvCompactGeometry.artShape)
             .then(if (focused) Modifier.border(1.5.dp, ModernBrowseTheme.Teal, TvCompactGeometry.artShape) else Modifier)) {
             if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
                 imageKey = entry.imageKey, title = entry.title, fallbackPath = entry.publicFallbackPath,

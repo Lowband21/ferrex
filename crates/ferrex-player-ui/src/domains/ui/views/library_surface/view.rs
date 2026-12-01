@@ -13,6 +13,12 @@ use iced::{
     widget::{Space, Stack, button, column, container, row, scrollable},
 };
 
+pub(crate) fn wide_art_height(geometry: SurfaceGeometry, scale: f32) -> f32 {
+    (geometry.card_width * 0.41)
+        .clamp(130.0 * scale, 220.0 * scale)
+        .min((geometry.card_height - 236.0 * scale).max(1.0))
+}
+
 /// Bounded row virtualization shared by ordinary library and collection results.
 pub fn surface<'a, Message: Clone + 'a>(
     items: &[LibraryCard],
@@ -52,6 +58,26 @@ pub(crate) fn surface_indexed_inset<'a, Message: Clone + 'a>(
     render_card: impl Fn(usize, SurfaceGeometry) -> Element<'a, Message>,
     on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
 ) -> Element<'a, Message> {
+    surface_indexed_window(
+        count,
+        retained,
+        geometry,
+        inset,
+        None,
+        render_card,
+        on_scroll,
+    )
+}
+
+pub(crate) fn surface_indexed_window<'a, Message: Clone + 'a>(
+    count: usize,
+    retained: &SurfaceState,
+    geometry: SurfaceGeometry,
+    inset: f32,
+    window: Option<f32>,
+    render_card: impl Fn(usize, SurfaceGeometry) -> Element<'a, Message>,
+    on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
+) -> Element<'a, Message> {
     let visible = geometry.visible(count, retained);
     let first_row = visible.start / geometry.columns;
     let end_row = visible.end.div_ceil(geometry.columns);
@@ -86,7 +112,10 @@ pub(crate) fn surface_indexed_inset<'a, Message: Clone + 'a>(
     ));
     scrollable(
         container(content)
-            .padding(iced::Padding::from([8.0, inset]))
+            .padding(iced::Padding::from([
+                if window.is_some() { 0.0 } else { 8.0 },
+                inset,
+            ]))
             .width(Length::Fill),
     )
     .direction(scrollable::Direction::Vertical(
@@ -94,7 +123,7 @@ pub(crate) fn surface_indexed_inset<'a, Message: Clone + 'a>(
     ))
     .id(retained.scroll_id.clone())
     .on_scroll(on_scroll)
-    .height(Length::Fill)
+    .height(window.map_or(Length::Fill, Length::Fixed))
     .into()
 }
 
@@ -288,8 +317,18 @@ fn wide_card_content<'a>(
     let card_text = |content, size, color| {
         super::wide_text::retained_text(text_cache, content, size, color)
     };
-    let art_height =
-        (geometry.card_width * 0.41).clamp(130.0 * scale, 220.0 * scale);
+    let art_height = if card.natural_height {
+        (geometry.card_width * 0.41)
+            .clamp(130.0 * scale, 220.0 * scale)
+            .min((geometry.card_height - 160.0 * scale).max(1.0))
+    } else if matches!(
+        super::super::tenfoot::route(state),
+        Some(super::super::tenfoot::Route::Browse(_))
+    ) {
+        wide_art_height(geometry, scale)
+    } else {
+        (geometry.card_width * 0.41).clamp(130.0 * scale, 220.0 * scale)
+    };
     let poster_width = 76.0 * scale;
     let poster_height = 114.0 * scale;
     let artwork: Element<'a, UiMessage> = card
