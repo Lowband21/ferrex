@@ -250,7 +250,7 @@ internal fun TvMediaDetailScreen(
         modifier = Modifier.testTag(FerrexQaTags.Tv.Detail),
         contentMaxWidth = FerrexDesignTokens.Tv.DetailMaxWidth,
         horizontalPadding = TvCompactGeometry.horizontalMargin,
-        verticalPadding = 20.dp,
+        verticalPadding = 0.dp,
         verticalArrangement = Arrangement.Top,
         scrollable = true,
         retainedScrollState = retainedScrollState,

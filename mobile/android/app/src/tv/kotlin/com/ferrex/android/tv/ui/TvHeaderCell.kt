@@ -13,6 +13,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -32,8 +34,11 @@ internal val TvBrowseControlsHeight = 52.dp
 internal fun Modifier.tvHeaderRow(contextual: Boolean = false): Modifier =
     background(if (contextual) Color(0xFF0D171E) else Color(0xFF111D25)).drawWithContent {
         drawContent()
-        drawLine(ModernBrowseTheme.Muted.copy(alpha = .24f), Offset(0f, size.height - .5.dp.toPx()),
-            Offset(size.width, size.height - .5.dp.toPx()), 1.dp.toPx())
+        // Resolve alpha against the row, never against each selected/focused cell.
+        val background = if (contextual) Color(0xFF0D171E) else Color(0xFF111D25)
+        val thickness = 1.dp.roundToPx().toFloat().coerceAtLeast(1f)
+        drawRect(ModernBrowseTheme.Muted.copy(alpha = .24f).compositeOver(background),
+            Offset(0f, size.height - thickness), Size(size.width, thickness))
     }
 
 /** An entire rectangular header cell is the hit target; focus stays inside its dividers. */
@@ -51,6 +56,8 @@ internal fun TvHeaderCell(
     onFocused: () -> Unit = {},
     testTag: String? = null,
     library: Boolean = false,
+    layoutChoice: Boolean = false,
+    trailingDivider: Boolean = true,
 ) {
     var focused by remember { mutableStateOf(false) }
     val allowed = enabled && LocalTvFocusAllowed.current
@@ -62,7 +69,7 @@ internal fun TvHeaderCell(
             Modifier.fillMaxSize().semantics { this.selected = selected }.drawWithContent {
                 drawContent()
                 val divider = ModernBrowseTheme.Muted.copy(alpha = .24f)
-                drawLine(divider, Offset(size.width - .5.dp.toPx(), 0f), Offset(size.width - .5.dp.toPx(), size.height), 1.dp.toPx())
+                if (trailingDivider) drawLine(divider, Offset(size.width - .5.dp.toPx(), 0f), Offset(size.width - .5.dp.toPx(), size.height), 1.dp.toPx())
                 if (selected && selectionUnderline) drawLine(ModernBrowseTheme.Teal, Offset(0f, size.height - 1.5.dp.toPx()), Offset(size.width, size.height - 1.5.dp.toPx()), 3.dp.toPx())
                 if (focused) {
                     val inset = 3.dp.toPx()
@@ -70,6 +77,7 @@ internal fun TvHeaderCell(
                 }
             },
             enabled = allowed,
+            semanticRole = if (layoutChoice) Role.RadioButton else Role.Button,
             focusRequester = focusRequester,
             onFocused = onFocused,
             onFocusStateChanged = { focused = it },
@@ -77,7 +85,7 @@ internal fun TvHeaderCell(
             selected = false,
             presentation = TvControlPresentation.Compact.copy(minHeight = 0.dp, contentPadding = PaddingValues(horizontal = if (iconOnly) 0.dp else 14.dp)),
             containerShape = RectangleShape,
-            containerColor = if (focused || selected) ModernBrowseTheme.Teal.copy(alpha = .12f) else Color.Transparent,
+            containerColor = if (layoutChoice && selected) Color(0xFF2B4852) else if (focused || selected) ModernBrowseTheme.Teal.copy(alpha = .12f) else Color.Transparent,
             contentColor = tint,
             showFocusDecoration = false,
             testTag = testTag,
@@ -88,6 +96,10 @@ internal fun TvHeaderCell(
                 Text(label, style = tvCompactTextStyle(TvCompactTextRole.Control).let { if (library) it.copy(fontWeight = FontWeight.SemiBold) else it }, color = tint,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = if (library) Modifier.weight(1f, fill = false) else Modifier)
+                if (layoutChoice) {
+                    Spacer(Modifier.width(8.dp))
+                    if (selected) BrowseIcon("check", size = 14.dp, tint = tint) else Spacer(Modifier.width(14.dp))
+                }
                 if (library) { Spacer(Modifier.width(8.dp)); BrowseIcon("down", size = 14.dp, tint = tint) }
             }
         }

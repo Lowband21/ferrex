@@ -32,15 +32,15 @@ import com.ferrex.android.tv.ui.foundation.TvControlPresentation
 import com.ferrex.android.ui.components.statusTone
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 
-/** Approved 043/044 composition at the existing 960 × 540dp TV viewport; never a density override. */
+/** Native TV geometry: edge-to-edge screens, internal gaps, and inward focus decoration. */
 internal object TvCompactGeometry {
-    val horizontalMargin = 36.dp
-    val verticalMargin = 24.dp
+    val horizontalMargin = 0.dp
+    val verticalMargin = 0.dp
     val contentPadding = PaddingValues(horizontal = horizontalMargin, vertical = verticalMargin)
     val controlHeight = 32.dp
     val gridGap = 12.dp
-    val focusGutter = 3.dp
-    val focusViewportInset = 4.5.dp
+    val focusGutter = 0.dp
+    val focusViewportInset = 0.dp
     val artShape = RoundedCornerShape(4.dp)
     const val posterColumns = 10
     const val wideColumns = 4

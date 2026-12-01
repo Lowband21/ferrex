@@ -50,8 +50,7 @@ fun TvPhoneSignInScreen(
     }
     BackHandler { onAction(TvSignInAction.Back) }
     TvAuthorizationSurface(modifier) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(horizontal = FerrexDesignTokens.Space.ScreenTvHorizontal, vertical = FerrexDesignTokens.Space.ScreenTvVertical)) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Text("FERREX", style = MaterialTheme.typography.bodySmall)
             Text(presentation.title, style = MaterialTheme.typography.displaySmall,
                 modifier = Modifier.padding(top = 24.dp, bottom = 12.dp).semantics { heading() })

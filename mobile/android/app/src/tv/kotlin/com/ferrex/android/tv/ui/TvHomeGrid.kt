@@ -10,6 +10,15 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.style.TextOverflow
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -172,7 +181,7 @@ internal fun TvLibraryGridScreen(
     }
     val sharedBackground = com.ferrex.android.core.appearance.LocalSelectedBackground.current
     TvFullScreenSurface(paintBackground = !sharedBackground,
-        contentPadding = contentPadding, allowCompactFocusOverflow = sharedBackground) {
+        contentPadding = PaddingValues(0.dp), edgeToEdge = true) {
         val selectedId = when (tab) {
             HomeLibraryTab.Movies -> selectedMovieLibraryId
             HomeLibraryTab.Series -> selectedSeriesLibraryId
@@ -186,6 +195,9 @@ internal fun TvLibraryGridScreen(
             ) {
                 TvBrowseHeader(
                     navigation = navigation,
+                    countLabel = browseQuery.currentOrder?.counts?.let {
+                        if (it.matched == it.total) "${it.total} titles" else "${it.matched} of ${it.total} titles"
+                    } ?: if (browseQuery.state.loading) "Updating…" else "Unavailable",
                     actions = tvGridTopActions(
                         selectedLibrary = selectedLibrary,
                         hasCards = cards.isNotEmpty(),
@@ -218,7 +230,7 @@ internal fun TvLibraryGridScreen(
                         onOpenDiagnostics = onOpenDiagnostics,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
+                            .weight(1f).padding(contentPadding),
                     )
                 } else {
                     TvBrowseMediaGrid(
@@ -239,7 +251,7 @@ internal fun TvLibraryGridScreen(
                         onMoveUp = { runCatching { toolbarEntry.requestFocus(); true }.getOrDefault(false) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f),
+                            .weight(1f).padding(contentPadding),
                     )
                 }
             }
@@ -313,6 +325,7 @@ internal fun TvBrowseHeader(
     toolbarEntry: FocusRequester,
     onMoveDown: () -> Boolean,
     onMoveUp: (() -> Boolean)?,
+    countLabel: String = "",
 ) {
     val keys = actions.map { it.key }
     val requesters = remember(keys) { keys.associateWith { FocusRequester() } }
@@ -336,17 +349,21 @@ internal fun TvBrowseHeader(
             val right = actions.filter { it.key != "library" }
             val measured = right.map { action ->
                 with(density) { measurer.measure(action.label, style, softWrap = false, maxLines = 1).size.width.toDp() } +
-                    (if (action.key == "status-more") 28.dp else 56.dp)
+                    (if (action.key == "status-more") 28.dp else if (action.key.startsWith("browse-")) 78.dp else 56.dp)
             }
-            val iconOnly = measured.fold(0.dp) { sum, width -> sum + width } + 104.dp > maxWidth
-            val widths = if (iconOnly) right.map { 48.dp } else measured
+            val countWidth = with(density) { measurer.measure(countLabel, style, softWrap = false, maxLines = 1).size.width.toDp() } + 28.dp
+            val layoutWidth = measured.take(2).maxOrNull() ?: 48.dp
+            val equalMeasured = measured.mapIndexed { index, width -> if (index < 2) layoutWidth else width }
+            val viewLabelWidth = with(density) { measurer.measure("View", style, softWrap = false, maxLines = 1).size.width.toDp() } + 28.dp
+            val iconOnly = equalMeasured.fold(0.dp) { sum, width -> sum + width } + countWidth + viewLabelWidth + 104.dp > maxWidth
+            val widths = if (iconOnly) right.map { 48.dp } else equalMeasured
             val libraryAction = actions.firstOrNull { it.key == "library" }
             val libraryLabelWidth = with(density) {
                 measurer.measure(libraryAction?.label.orEmpty(), style.copy(fontWeight = FontWeight.SemiBold), softWrap = false, maxLines = 1).size.width.toDp()
             }
             // The cap is a ceiling, not a reserved block. Empty space belongs outside the picker.
             val desiredLibraryWidth = libraryLabelWidth + 14.dp + 8.dp + 28.dp
-            val availableLibraryWidth = (maxWidth - widths.fold(0.dp) { sum, width -> sum + width } - 8.dp).coerceAtLeast(48.dp)
+            val availableLibraryWidth = (maxWidth - widths.fold(0.dp) { sum, width -> sum + width } - countWidth - (if (iconOnly) 0.dp else viewLabelWidth) - 8.dp).coerceAtLeast(48.dp)
             val libraryWidth = minOf(desiredLibraryWidth.coerceAtLeast(48.dp), 200.dp, availableLibraryWidth)
             Row(Modifier.fillMaxWidth().height(TvBrowseControlsHeight).zIndex(1f).tvHeaderRow(contextual = true)
                 .testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_TOP_CONTROLS))
@@ -364,8 +381,9 @@ internal fun TvBrowseHeader(
                         onFocused = { focusRestorer.record(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, action.key) },
                         testTag = FerrexQaTags.Tv.action(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, action.key))
                 }
-                Spacer(Modifier.weight(1f))
-                right.forEachIndexed { index, action ->
+                Text(countLabel, Modifier.weight(1f).align(Alignment.CenterVertically).padding(horizontal = 14.dp),
+                    style = style, color = ModernBrowseTheme.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                @Composable fun actionCell(index: Int, action: TvButtonAction) {
                     val icon = when (action.key) {
                         "browse-wide" -> "wide-layout"
                         "browse-posters" -> "poster-layout"
@@ -374,10 +392,22 @@ internal fun TvBrowseHeader(
                     }
                     TvHeaderCell(action.label, action.onSelect, Modifier.width(widths[index]).height(TvBrowseControlsHeight),
                         icon = icon, iconOnly = iconOnly, selected = action.selected, enabled = action.enabled,
+                        layoutChoice = action.key.startsWith("browse-"), trailingDivider = !action.key.startsWith("browse-"),
                         focusRequester = if (action.key == restoredKey) toolbarEntry else requesters[action.key],
                         onFocused = { focusRestorer.record(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, action.key) },
                         testTag = FerrexQaTags.Tv.action(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, action.key))
                 }
+                Row(Modifier.background(Color(0xFF081116)).selectableGroup().drawWithContent {
+                    drawContent()
+                    val stroke = 1.dp.roundToPx().toFloat().coerceAtLeast(1f)
+                    drawRect(Color(0xFF33434C), Offset.Zero, Size(stroke, size.height))
+                    drawRect(Color(0xFF33434C), Offset(size.width - stroke, 0f), Size(stroke, size.height))
+                }) {
+                    if (!iconOnly) Text("View", Modifier.width(viewLabelWidth).align(Alignment.CenterVertically).padding(horizontal = 14.dp),
+                        style = style, color = ModernBrowseTheme.Muted)
+                    right.take(2).forEachIndexed { index, action -> actionCell(index, action) }
+                }
+                right.drop(2).forEachIndexed { index, action -> actionCell(index + 2, action) }
             }
         }
     }
@@ -399,15 +429,14 @@ private fun tvGridTopActions(
         onSelect = { onOpenPanel(TvGridControlPanel.Library) },
     ),
     TvButtonAction("browse-wide", "Wide", TvActionRole.Cache, selected = viewMode == BrowseViewMode.Wide) {
-        onViewModeChanged(BrowseViewMode.Wide)
+        if (viewMode != BrowseViewMode.Wide) onViewModeChanged(BrowseViewMode.Wide)
     },
     TvButtonAction("browse-posters", "Posters", TvActionRole.Cache, selected = viewMode == BrowseViewMode.Posters) {
-        onViewModeChanged(BrowseViewMode.Posters)
+        if (viewMode != BrowseViewMode.Posters) onViewModeChanged(BrowseViewMode.Posters)
     },
     TvButtonAction(
         key = "status-more",
-        label = browseQuery.currentOrder?.let { "Status · ${it.counts.matched}/${it.counts.total}" }
-            ?: if (browseQuery.state.loading) "Status · Updating" else "Status · Unavailable",
+        label = "Status",
         role = if (hasCards) TvActionRole.Cache else TvActionRole.Retry,
         onSelect = { onOpenPanel(TvGridControlPanel.StatusMore) },
     ),
@@ -644,7 +673,7 @@ internal fun TvBrowseMediaGrid(
     ObserveComposedGridFocus(registry, index.items.size, index)
     // Reflow only the cells: occurrence keys, retained scroll and the focus registry keep their lifetime.
     BoxWithConstraints(modifier.fillMaxWidth()) {
-    val columns = if (wide) TvCompactGeometry.wideColumns else tvPosterColumns(maxWidth)
+    val columns = if (wide) TvCompactGeometry.wideColumns else tvPosterColumns((maxWidth - 24.dp).coerceAtLeast(0.dp))
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = gridState,
@@ -657,10 +686,8 @@ internal fun TvBrowseMediaGrid(
                     (index.indexForAction(focused) ?: -1) in 0 until columns && (onMoveUp?.invoke() ?: false)
             }
             .testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_CARDS)),
-        contentPadding = PaddingValues(
-            horizontal = TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset,
-            vertical = TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset,
-        ),
+        // Browse owns its breathing room; headers and horizontal carousels stay edge-to-edge.
+        contentPadding = PaddingValues(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
         verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
     ) {

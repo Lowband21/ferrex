@@ -332,9 +332,10 @@ internal fun TvFullScreenSurface(
     paintBackground: Boolean = true,
     contentPadding: PaddingValues? = null,
     allowCompactFocusOverflow: Boolean = false,
+    edgeToEdge: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val expandFocusClip = allowCompactFocusOverflow && !paintBackground
+    val expandFocusClip = allowCompactFocusOverflow && !paintBackground && !edgeToEdge
     val ownBackground = paintBackground && !com.ferrex.android.core.appearance.LocalSelectedBackground.current
     val surface: @Composable () -> Unit = {
         Surface(
@@ -347,11 +348,8 @@ internal fun TvFullScreenSurface(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(if (expandFocusClip) Modifier.padding(TvCompactGeometry.focusViewportInset) else Modifier)
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(contentPadding ?: PaddingValues(
-                        horizontal = FerrexDesignTokens.Space.ScreenTvHorizontal,
-                        vertical = FerrexDesignTokens.Tv.FullScreenVerticalPadding,
-                    )),
+                    .then(if (edgeToEdge) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
+                    .padding(contentPadding ?: PaddingValues(0.dp)),
                 content = content,
             )
         }

@@ -45,7 +45,6 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.drawscope.Stroke
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import androidx.compose.ui.draw.scale
@@ -192,8 +191,8 @@ fun rememberTvFocusRestorer(screen: String): TvFocusRestorer = remember(screen) 
 fun TvScaffold(
     modifier: Modifier = Modifier,
     contentMaxWidth: Dp = FerrexDesignTokens.Tv.FormActionMaxWidth,
-    horizontalPadding: Dp = FerrexDesignTokens.Space.ScreenTvHorizontal,
-    verticalPadding: Dp = FerrexDesignTokens.Space.ScreenTvVertical,
+    horizontalPadding: Dp = 0.dp,
+    verticalPadding: Dp = 0.dp,
     verticalArrangement: Arrangement.Vertical = Arrangement.Center,
     horizontalAlignment: Alignment.Horizontal = Alignment.CenterHorizontally,
     scrollable: Boolean = false,
@@ -283,20 +282,8 @@ data class TvControlPresentation(
     }
 }
 
-/** Give a clipped viewport room for the separate outline without moving its controls. */
-fun Modifier.tvCompactFocusViewport(): Modifier = layout { measurable, constraints ->
-    val gutter = 4.5.dp.roundToPx()
-    val expanded = constraints.copy(
-        minWidth = constraints.minWidth + gutter * 2,
-        maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + gutter * 2 else constraints.maxWidth,
-        minHeight = constraints.minHeight + gutter * 2,
-        maxHeight = if (constraints.hasBoundedHeight) constraints.maxHeight + gutter * 2 else constraints.maxHeight,
-    )
-    val placeable = measurable.measure(expanded)
-    layout((placeable.width - gutter * 2).coerceAtLeast(0), (placeable.height - gutter * 2).coerceAtLeast(0)) {
-        placeable.placeRelative(-gutter, -gutter)
-    }
-}
+/** Compact focus is drawn inward, so viewports need no outer guard or negative placement. */
+fun Modifier.tvCompactFocusViewport(): Modifier = this
 
 @Composable
 fun TvFocusableSurface(
@@ -322,6 +309,7 @@ fun TvFocusableSurface(
     presentation: TvControlPresentation? = null,
     containerShape: Shape? = null,
     showFocusDecoration: Boolean = true,
+    semanticRole: Role = Role.Button,
     onFocusStateChanged: (Boolean) -> Unit = {},
     content: @Composable RowScope.() -> Unit,
 ) {
@@ -365,15 +353,15 @@ fun TvFocusableSurface(
                 drawContent()
                 if (useCompact && focused && showFocusDecoration) {
                     val width = 1.5.dp.toPx()
-                    val gap = 3.dp.toPx() + width / 2
-                    drawRoundRect(ModernBrowseTheme.Teal, Offset(-gap, -gap), Size(size.width + gap * 2, size.height + gap * 2),
-                        cornerRadius = CornerRadius(4.dp.toPx() + gap), style = Stroke(width))
+                    val inset = width / 2
+                    drawRoundRect(ModernBrowseTheme.Teal, Offset(inset, inset), Size(size.width - width, size.height - width),
+                        cornerRadius = CornerRadius(4.dp.toPx()), style = Stroke(width))
                 }
                 if (useCompact && selected) drawLine(ModernBrowseTheme.Teal, Offset(0f, size.height - 1.dp.toPx()), Offset(size.width, size.height - 1.dp.toPx()), 2.dp.toPx())
             }
             .tvRemoteActivation(enabled = enabled, onActivate = onClick)
             .semantics(mergeDescendants = true) {
-                role = Role.Button
+                role = semanticRole
                 contentDescription = semanticLabel
                 if (enabled) {
                     onClick(label = semanticLabel) {

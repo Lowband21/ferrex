@@ -34,7 +34,7 @@ internal val LocalTvBrowseNavigation = compositionLocalOf<TvBrowseNavigation?> {
 
 private val HeaderButtonSize = TvHeaderHeight
 
-/** Root header has one safe-area owner; compact leaves receive the remaining content inset. */
+/** Headers and content reach the screen edges; controls own their internal spacing. */
 @Composable
 internal fun TvNavigationShell(
     destination: String,
@@ -111,10 +111,9 @@ internal fun TvNavigationShell(
     }
     val contextualBrowse = destination == "browse" && !homeStageNavigation
     ModernBrowseTypography(enabled = modernTypography || destination in setOf("home", "browse", "collections")) {
-        Column(Modifier.fillMaxSize().browseViewportDiagnostics("tv-root").windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
-            Spacer(Modifier.height(24.dp))
+        Column(Modifier.fillMaxSize().browseViewportDiagnostics("tv-root")) {
             CompositionLocalProvider(LocalTvFocusAllowed provides (!modalVisible && !drawer && !more)) {
-            if (homeStageNavigation) Row(Modifier.fillMaxWidth().height(TvHeaderHeight).zIndex(2f).padding(horizontal = 36.dp).tvHeaderRow(),
+            if (homeStageNavigation) Row(Modifier.fillMaxWidth().height(TvHeaderHeight).zIndex(2f).tvHeaderRow(),
                 verticalAlignment = Alignment.CenterVertically) {
                 listOf("home" to "Home", "browse" to "Browse", "collections" to "Collections", "channels" to "Channels").forEach { (key,label) ->
                     HeaderButton(key, "Open $label", headerRequesters.getValue(key),
@@ -131,14 +130,14 @@ internal fun TvNavigationShell(
                 }
                 HeaderButton("account", "Account and server", headerRequesters.getValue("account"), onFocused = { recordHeader("account") }) { navigate("account", true) }
             } else if (!contextualBrowse) {
-                compactNavigation(Modifier.padding(horizontal = 36.dp))
+                compactNavigation(Modifier)
             }
             }
             CompositionLocalProvider(
                 LocalTvFocusAllowed provides (!modalVisible && !drawer && !more),
                 LocalTvBrowseNavigation provides compactNavigation.takeIf { contextualBrowse },
             ) {
-                Box(Modifier.weight(1f)) { content(PaddingValues(start = 36.dp, top = 0.dp, end = 36.dp, bottom = 24.dp)) }
+                Box(Modifier.weight(1f)) { content(PaddingValues(0.dp)) }
             }
         }
         if (drawer) {
