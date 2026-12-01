@@ -9,6 +9,7 @@ import android.graphics.drawable.BitmapDrawable
 import coil.ImageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import coil.size.Scale
 import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.image.BackdropImageSize
 import com.ferrex.android.core.image.BrowseImageCategory
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
+import kotlin.math.min
 
 /** Presentation only, captured with the same authorized detail that admitted playback. */
 internal data class PlaybackArtworkMedia(val mediaId: String, val images: List<ImageRequestKey>) {
@@ -41,7 +43,7 @@ internal data class PlaybackArtworkMedia(val mediaId: String, val images: List<I
                     detail.detail.images.poster, detail.parentSeries?.images?.poster))
             else -> null
         }?.let { media -> media.copy(images = media.images.map { key ->
-            if (key.category == BrowseImageCategory.Backdrop) key.copy(backdropSize = BackdropImageSize.W300) else key
+            if (key.category == BrowseImageCategory.Backdrop) key.copy(backdropSize = BackdropImageSize.W780) else key
         }.distinct()) }
     }
 }
@@ -97,7 +99,7 @@ internal suspend fun loadPlaybackArtwork(context: Context, cache: ServerCacheSco
         for (key in media.images) {
             val ready = resolutions[key] as? ImageResolution.Ready ?: continue
             val result = loader.execute(ImageRequest.Builder(context.applicationContext)
-                .data(ready.url).size(512, 288).allowHardware(false).build()) as? SuccessResult ?: continue
+                .data(ready.url).size(512, 288).scale(Scale.FIT).allowHardware(false).build()) as? SuccessResult ?: continue
             if (!current()) return null
             val bitmap = (result.drawable as? BitmapDrawable)?.bitmap ?: continue
             val prepared = withContext(Dispatchers.Default) { blurredPlaybackArtwork(bitmap) }
@@ -113,8 +115,36 @@ internal suspend fun loadPlaybackArtwork(context: Context, cache: ServerCacheSco
     return null
 }
 
-/** Reuse Ferrex's bounded, premultiplied artwork blur; Android supplies its own contrast scrim. */
+/** Keep the subject recognizable; Android supplies its own contrast scrim and final card crop. */
 internal fun blurredPlaybackArtwork(original: Bitmap): PlaybackArtwork? {
+    val bitmap = Bitmap.createBitmap(512, 288, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    // Landscape art fits without extra zoom. Limit portrait fallback to a modest vertical crop
+    // so it remains substantial without enlarging a narrow strip until the face leaves the frame.
+    val contentHeight = if (original.height > original.width) 360f else 288f
+    val scale = min(512f / original.width, contentHeight / original.height)
+    val width = original.width * scale
+    val height = original.height * scale
+    if (width < 512f || height < 288f) {
+        val backdrop = playbackArtworkEdgeFill(original)
+        if (backdrop != null) {
+            canvas.drawBitmap(backdrop, null, RectF(0f, 0f, 512f, 288f), paint)
+            backdrop.recycle()
+        }
+    }
+    canvas.drawBitmap(original, null, RectF((512 - width) / 2, (288 - height) / 2,
+        (512 + width) / 2, (288 + height) / 2), paint)
+    softenPlaybackArtwork(bitmap)
+    val encoded = ByteArrayOutputStream().use { output ->
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+        output.toByteArray()
+    }
+    return PlaybackArtwork(bitmap, encoded)
+}
+
+/** Strong blur is only the edge fill, behind the lightly softened subject. */
+private fun playbackArtworkEdgeFill(original: Bitmap): Bitmap? {
     val small = Bitmap.createBitmap(128, 72, Bitmap.Config.ARGB_8888)
     try {
         val scale = max(128f / original.width, 72f / original.height)
@@ -134,11 +164,46 @@ internal fun blurredPlaybackArtwork(original: Bitmap): PlaybackArtwork? {
             override fun close() {}
         }, { true }) ?: return null
         small.setPixels(pixels.pixels, 0, pixels.width, 0, 0, pixels.width, pixels.height)
-        val bitmap = Bitmap.createScaledBitmap(small, 512, 288, true)
-        val encoded = ByteArrayOutputStream().use { output ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
-            output.toByteArray()
-        }
-        return PlaybackArtwork(bitmap, encoded)
+        return small.copy(Bitmap.Config.ARGB_8888, false)
     } finally { small.recycle() }
+}
+
+/** Three small box passes at output resolution, about one tenth of the old effective blur. */
+private fun softenPlaybackArtwork(bitmap: Bitmap) {
+    val width = bitmap.width
+    val height = bitmap.height
+    val pixels = IntArray(width * height)
+    bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+    // Blur premultiplied channels so transparent source edges do not acquire dark fringes.
+    val channels = Array(4) { c -> IntArray(pixels.size) { i ->
+        val alpha = pixels[i] ushr 24
+        if (c == 0) alpha else ((pixels[i] ushr ((3 - c) * 8)) and 255) * alpha / 255
+    } }
+    val scratch = IntArray(pixels.size)
+    fun pass(input: IntArray, output: IntArray, horizontal: Boolean) {
+        val length = if (horizontal) width else height
+        val lines = if (horizontal) height else width
+        fun index(line: Int, at: Int) = if (horizontal) line * width + at else at * width + line
+        for (line in 0 until lines) {
+            var sum = 0
+            for (i in -2..2) sum += input[index(line, i.coerceIn(0, length - 1))]
+            for (i in 0 until length) {
+                output[index(line, i)] = (sum + 2) / 5
+                sum -= input[index(line, (i - 2).coerceIn(0, length - 1))]
+                sum += input[index(line, (i + 3).coerceIn(0, length - 1))]
+            }
+        }
+    }
+    channels.forEach { channel -> repeat(3) {
+        pass(channel, scratch, true)
+        pass(scratch, channel, false)
+    } }
+    for (i in pixels.indices) {
+        val alpha = channels[0][i]
+        pixels[i] = if (alpha == 0) 0 else (alpha shl 24) or
+            ((channels[1][i] * 255 / alpha).coerceAtMost(255) shl 16) or
+            ((channels[2][i] * 255 / alpha).coerceAtMost(255) shl 8) or
+            (channels[3][i] * 255 / alpha).coerceAtMost(255)
+    }
+    bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
 }
