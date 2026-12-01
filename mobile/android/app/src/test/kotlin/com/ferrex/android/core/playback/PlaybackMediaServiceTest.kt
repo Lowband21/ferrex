@@ -106,6 +106,15 @@ class PlaybackMediaServiceTest {
                 override fun release() { local.release() }
             }
         }, serviceReady = false)
+        val notificationBitmap = android.graphics.Bitmap.createBitmap(32, 18, android.graphics.Bitmap.Config.ARGB_8888)
+        val bytes = java.io.ByteArrayOutputStream().apply {
+            notificationBitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, this)
+        }.toByteArray()
+        host.notificationArtwork = {
+            if (host.notificationPlayer === local) PlaybackArtworkSource("local-art", { host.notificationPlayer === local }) {
+                PlaybackArtwork(notificationBitmap, bytes)
+            } else null
+        }
         retained.set(null, host)
         val controller = Robolectric.buildService(FerrexPlaybackService::class.java).create()
         try {
@@ -115,6 +124,8 @@ class PlaybackMediaServiceTest {
             runCurrent(); ShadowLooper.idleMainLooper()
             assertTrue(host.notificationControlsCurrent)
             val service = controller.get()
+            val notifications = org.robolectric.Shadows.shadowOf(service.getSystemService(android.app.NotificationManager::class.java))
+            assertNotNull(notifications.getNotification(1001).getLargeIcon())
             val sessionField = FerrexPlaybackService::class.java.getDeclaredField("session").apply { isAccessible = true }
             val session = sessionField.get(service)
             assertNotNull(session)
@@ -139,6 +150,7 @@ class PlaybackMediaServiceTest {
             assertSame(remote, host.notificationPlayer)
             assertFalse(local.playWhenReady)
             assertFalse(remote.playWhenReady)
+            assertNull(notifications.getNotification(1001).getLargeIcon())
             host.selectLocal()
             assertEquals(1, closed)
             assertSame(local, host.notificationPlayer)

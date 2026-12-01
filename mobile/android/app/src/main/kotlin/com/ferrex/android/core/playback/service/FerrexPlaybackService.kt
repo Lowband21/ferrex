@@ -28,6 +28,12 @@ import com.google.common.util.concurrent.MoreExecutors
 import com.ferrex.android.core.playback.PlaybackSessionHost
 import com.ferrex.android.core.playback.PlaybackControl
 import com.ferrex.android.core.playback.FencedPlaybackPlayer
+import com.ferrex.android.core.playback.PlaybackArtwork
+import com.ferrex.android.core.playback.PlaybackArtworkController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 /** The only Android MediaSession host. Local playback remains owned while remote controls are selected. */
 class FerrexPlaybackService : MediaSessionService() {
@@ -35,11 +41,14 @@ class FerrexPlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var idle: ExoPlayer? = null
     private var delegated: Player? = null
+    private var sessionPlayer: ArtworkSessionPlayer? = null
+    private val artworkScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val artwork = PlaybackArtworkController(artworkScope) { updateNotification() }
     private var foreground = false
         set(value) { field=value; PlaybackServiceConnection.isForeground=value }
     private data class NotificationState(val generation: Long, val launch: Long, val title: String?, val subtitle: String?,
         val wanted: Boolean, val state: Int?, val loaded: Boolean, val playing: Boolean,
-        val controls: Boolean, val remote: Boolean, val next: CompanionDisplayedCommand?)
+        val controls: Boolean, val remote: Boolean, val next: CompanionDisplayedCommand?, val artwork: PlaybackArtwork?)
     private var lastNotification: NotificationState? = null
     private var foregroundState: Boolean? = null
     private var notificationNonce = java.util.UUID.randomUUID().toString()
@@ -61,7 +70,8 @@ class FerrexPlaybackService : MediaSessionService() {
         val owner = PlaybackServiceConnection.current() ?: return
         host = owner
         val empty = ExoPlayer.Builder(this).build().also { idle = it }
-        session = MediaSession.Builder(this, guarded(empty))
+        session = MediaSession.Builder(this, decorated(empty))
+            .setBitmapLoader(ArtworkSessionBitmapLoader { artwork.value })
             .setCallback(object : MediaSession.Callback {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
                     if (controller.packageName != packageName && !controller.isTrusted) return MediaSession.ConnectionResult.reject()
@@ -128,13 +138,20 @@ class FerrexPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun decorated(player: Player): ArtworkSessionPlayer = ArtworkSessionPlayer(guarded(player)) {
+        artwork.value?.encoded
+    }.also { sessionPlayer = it }
+
     private fun selectSessionPlayer() {
         val owner = host ?: return
         val selected = owner.notificationPlayer ?: idle ?: return
         if (delegated === selected) return
         delegated?.removeListener(notificationListener)
+        val previous = sessionPlayer
+        artwork.select(null)
         delegated = selected
-        session?.setPlayer(guarded(selected))
+        session?.setPlayer(decorated(selected))
+        previous?.close()
         selected.addListener(notificationListener)
         session?.let { mediaSession ->
             mediaSession.connectedControllers.forEach { controller ->
@@ -204,12 +221,14 @@ class FerrexPlaybackService : MediaSessionService() {
         val mediaSession = session ?: return
         val owner = host ?: return
         val selected = owner.notificationPlayer
+        artwork.select(if (selected?.currentMediaItem != null) owner.notificationArtwork() else null)
+        sessionPlayer?.refreshArtwork()
         val loaded = owner.activeRoute != null && owner.player?.currentMediaItem != null
         val playing = ongoing(owner.player) || ongoing(selected)
         val displayedNext = owner.captureRemoteNext(owner.controlGeneration)
         val current = NotificationState(owner.controlGeneration, owner.launchId, selected?.mediaMetadata?.title?.toString(),
             selected?.mediaMetadata?.subtitle?.toString(), selected?.playWhenReady == true, selected?.playbackState,
-            loaded, playing, owner.notificationControlsCurrent, owner.remoteControlSelected, displayedNext)
+            loaded, playing, owner.notificationControlsCurrent, owner.remoteControlSelected, displayedNext, artwork.value)
         if (lastNotification == current) return
         val previousPlaying = lastNotification?.playing == true
         lastNotification = current
@@ -241,6 +260,7 @@ class FerrexPlaybackService : MediaSessionService() {
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(selected?.mediaMetadata?.title ?: "Ferrex")
+            .setLargeIcon(current.artwork?.bitmap)
             .setContentText(if (owner.remoteControlSelected) selected?.mediaMetadata?.subtitle
                 ?.takeIf { it.isNotBlank() }?.let { "Controls on $it" } ?: "Remote playback controls" else "Playback")
             .setStyle(Notification.MediaStyle().setMediaSession(mediaSession.platformToken))
@@ -297,10 +317,14 @@ class FerrexPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         foreground=false
+        artwork.close()
+        artworkScope.cancel()
         delegated?.removeListener(notificationListener)
         delegated = null
         nextAction = null
         session?.release()
+        sessionPlayer?.close()
+        sessionPlayer = null
         session = null
         host?.serviceDetached()
         host = null

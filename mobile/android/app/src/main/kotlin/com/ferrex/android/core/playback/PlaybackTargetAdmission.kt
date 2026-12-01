@@ -41,6 +41,7 @@ internal class ResolvedPlaybackTarget private constructor(
     val authority: LibraryIndexBinding,
     val identity: PlaybackTargetIdentity,
     val isCurrent: () -> Boolean,
+    val artwork: PlaybackArtworkMedia?,
 ) {
     /** Canonical remote load route. A local caller keeps its own navigation and start intent. */
     val route = PlaybackRouteContract(identity.fileId, identity.logicalMediaId, identity.mediaType, null, true,
@@ -67,7 +68,7 @@ internal class ResolvedPlaybackTarget private constructor(
                 (detail.route.libraryId != null && detail.route.libraryId != identity.libraryId) ||
                 identity.libraryId !in authority.route.permittedLibraries || !current() ||
                 runCatching { UUID.fromString(identity.libraryId); UUID.fromString(identity.logicalMediaId); UUID.fromString(identity.fileId) }.isFailure) return null
-            return ResolvedPlaybackTarget(authority, identity, current)
+            return ResolvedPlaybackTarget(authority, identity, current, PlaybackArtworkMedia.from(detail))
         }
     }
 }

@@ -40,6 +40,7 @@ internal class PlaybackSessionHost(
     private var readiness = CompletableDeferred<Unit>().also { if (serviceReady) it.complete(Unit) }
     var onLocalPlayerChanged: (Player?) -> Unit = {}
     var onPlaybackChanged: () -> Unit = {}
+    var notificationArtwork: () -> PlaybackArtworkSource? = { null }
     var onOrdinarySourceSelection: () -> Unit = {}
     var onOrdinaryDiscontinuity: () -> Unit = {}
     internal var onNativePlaybackEnded: (NativePlaybackEnd) -> Unit = {}

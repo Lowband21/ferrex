@@ -57,6 +57,7 @@ internal class AndroidConnectedPlaybackRoot(
     private val queueImagePipeline: com.ferrex.android.core.image.FerrexImagePipeline? = null,
 ) : AutoCloseable {
     private val closed = AtomicBoolean()
+    private val artworkContext = context.applicationContext
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]) + Dispatchers.Main.immediate)
     private val now: () -> Long = SystemClock::elapsedRealtime
     // Local identity of this retained service/host graph; never a server device/incarnation ID.
@@ -368,6 +369,16 @@ internal class AndroidConnectedPlaybackRoot(
         listOf(com.ferrex.android.core.companion.wire.MediaId.Kind.Movie,com.ferrex.android.core.companion.wire.MediaId.Kind.Episode)
             .firstNotNullOfOrNull { kind -> companionMediaDisplay(com.ferrex.android.core.companion.wire.MediaId(kind,WireUuid(item.id.value))) }
     private fun companionMediaDisplay(media: com.ferrex.android.core.companion.wire.MediaId): CompanionDisplay? {
+        return when (val detail = companionMediaDetail(media)) {
+            is DetailLoadResult.Movie -> CompanionDisplay(detail.detail.title)
+            is DetailLoadResult.Episode -> {
+                val label = "S${detail.detail.seasonNumber.toString().padStart(2, '0')} E${detail.detail.episodeNumber.toString().padStart(2, '0')}"
+                CompanionDisplay(detail.detail.title, listOfNotNull(detail.parentSeries?.title, label).joinToString(" • "))
+            }
+            else -> null
+        }
+    }
+    private fun companionMediaDetail(media: com.ferrex.android.core.companion.wire.MediaId): DetailLoadResult? {
         val binding = channelBinding() ?: return null
         val state = library.state.value
         val cache = state.scope
@@ -376,12 +387,44 @@ internal class AndroidConnectedPlaybackRoot(
             DetailCache.resolve(state, MediaRouteArgs(BrowseMediaType.fromApi(media.kind.name.lowercase()), media.id.value, null, BrowseSourceSurface.LibraryGrid)) else null
         val detail = selectedReceiverMetadata.read(binding, CollectionMediaId(media.kind.name.lowercase(), media.id.value)) ?: cached
         return when (detail) {
-            is DetailLoadResult.Movie -> if (detail.detail.libraryId in binding.route.permittedLibraries) CompanionDisplay(detail.detail.title) else null
-            is DetailLoadResult.Episode -> if (detail.detail.libraryId in binding.route.permittedLibraries) {
-                val label = "S${detail.detail.seasonNumber.toString().padStart(2, '0')} E${detail.detail.episodeNumber.toString().padStart(2, '0')}"
-                CompanionDisplay(detail.detail.title, listOfNotNull(detail.parentSeries?.title, label).joinToString(" • "))
-            } else null
+            is DetailLoadResult.Movie -> detail.takeIf { it.detail.libraryId in binding.route.permittedLibraries }
+            is DetailLoadResult.Episode -> detail.takeIf { it.detail.libraryId in binding.route.permittedLibraries }
             else -> null
+        }
+    }
+
+    private fun notificationArtwork(): PlaybackArtworkSource? {
+        val binding = channelBinding() ?: return null
+        val route = host.activeRoute
+        val remoteSelected = host.remoteControlSelected
+        val selected = if (remoteSelected) liveController.selectedPlayback() ?: return null else null
+        val media = if (selected != null) {
+            val id = selected.context.media()
+            playbackTargets.find(BrowseMediaType.fromApi(id.kind.name.lowercase()), id.id.value)?.artwork
+                ?: companionMediaDetail(id)?.let(PlaybackArtworkMedia::from)
+        } else route?.let { playbackTargets.find(it)?.artwork }
+        if (media == null || media.images.isEmpty()) return null
+        val cache = com.ferrex.android.core.library.ServerCacheScope.from(binding.origin, binding.route.identity.accountId)
+        if (!ContentAccessAuthority.isCurrent(cache)) return null
+        val images = queueImages ?: return null
+        val pipeline = queueImagePipeline ?: return null
+        val generation = pipeline.imageLoaderGenerations.value[cache.directoryName]
+        val player = host.notificationPlayer ?: return null
+        val loadedMediaId = player.currentMediaItem?.mediaId ?: return null
+        if (selected == null && loadedMediaId != media.mediaId) return null
+        val launch = host.launchId
+        val controls = host.controlGeneration
+        fun current() = current(binding) && ContentAccessAuthority.isCurrent(cache) &&
+            pipeline.imageLoaderGenerations.value[cache.directoryName] == generation &&
+            host.notificationPlayer === player && host.launchId == launch && host.controlGeneration == controls &&
+            player.currentMediaItem?.mediaId == loadedMediaId &&
+            host.remoteControlSelected == remoteSelected &&
+            (if (selected != null) liveController.selectedPlayback() == selected else host.activeRoute == route)
+        if (!current()) return null
+        val loader = try { pipeline.imageLoader(cache) }
+            catch (_: IllegalStateException) { return null } // Access can be revoked while acquiring the loader.
+        return PlaybackArtworkSource(listOf(binding, cache, media, selected, launch, controls, generation, player), ::current) {
+            loadPlaybackArtwork(artworkContext, cache, media, images, loader, ::current)
         }
     }
     private fun channelCredential(binding: ChannelBinding): ChannelStreamCredentials? = synchronized(interceptor) {
@@ -463,6 +506,7 @@ internal class AndroidConnectedPlaybackRoot(
     init {
         check(Looper.myLooper() == Looper.getMainLooper())
         host = PlaybackServiceConnection.get(context, playback, streaming)
+        host.notificationArtwork = ::notificationArtwork
         val preparation = AcknowledgedChannelStreamPreparation { channelCredential(it.binding) }
         channelRuntime = ChannelRuntimeControllerBinding(host,
             OkHttpChannelTransport(capture = { binding -> channelCredential(binding)?.let { ChannelCredentials(it.bearer, it.answered, it.current) } }),
@@ -597,7 +641,10 @@ internal class AndroidConnectedPlaybackRoot(
         scope.launch {
             merge(host.updates.map { Unit }, host.state.map { Unit }, library.state.map { Unit },
                 channels.state.map { Unit }, queueWatch?.state?.map { Unit } ?: kotlinx.coroutines.flow.emptyFlow())
-                .collect { playerQueue.refresh(); ensureQueueSeries(); publishPlayerQueue() }
+                .collect { playerQueue.refresh(); ensureQueueSeries(); publishPlayerQueue(); host.onPlaybackChanged() }
+        }
+        queueImagePipeline?.let { pipeline ->
+            scope.launch { pipeline.imageLoaderGenerations.collect { host.onPlaybackChanged() } }
         }
         scope.launch { while (isActive) { delay(1_000); playerQueue.refresh(); publishPlayerQueue() } }
         host.onPlaceChanged = ordinaryPlayback::retainPlace
@@ -634,6 +681,7 @@ internal class AndroidConnectedPlaybackRoot(
             channels.bind(channelBinding())
             ordinaryPlayback.publicationChanged()
             host.authorityChanged()
+            host.onPlaybackChanged()
             ordinaryPlayback.restorePlace()
         } }
     }
@@ -677,6 +725,8 @@ internal class AndroidConnectedPlaybackRoot(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         val dispose = {
+            host.notificationArtwork = { null }
+            host.onPlaybackChanged()
             programmeMetadata.close()
             selectedReceiverMetadata.close()
             channels.bind(null); channelLaunchRefusalMutable.value = null
