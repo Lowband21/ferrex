@@ -31,6 +31,13 @@ internal data class PhoneBrowseQueryPresentation(
         !state.loading && it === state.order && it.query == state.applied && it.library.id == state.library?.id
     }
     val activeFilterCount get() = state.applied.requiredFilterModes.size - 1
+    val countLabel get() = when {
+        state.loading -> "Updating…"
+        state.error != null -> "Unavailable"
+        currentOrder == null -> "Not ready"
+        else -> currentOrder!!.counts.let { if (it.matched == it.total) "${it.total} titles" else "${it.matched} of ${it.total}" }
+    }
+    val queryDescription get() = "$countLabel, ${state.applied.sort.phoneLabel()}, ${state.applied.sort.directionLabel(state.applied.direction)}, $activeFilterCount filter groups"
 }
 
 /** Labels only accepted applied state; a requested query or unsent draft never supplies counts. */

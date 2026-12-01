@@ -10,12 +10,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -42,7 +44,8 @@ import kotlinx.coroutines.launch
 import com.ferrex.android.ui.qa.browseViewportDiagnostics
 
 private val PhoneShellHeaderHeight = 56.dp
-private val PhoneBrowseHeaderHeight = 60.dp
+private val PhoneBrowseHeaderHeight = 64.dp
+private val PhoneHeaderDivider = ModernBrowseTheme.Muted.copy(alpha = .24f).compositeOver(ModernBrowseTheme.Canvas)
 private val BrowseLibraryNameSize = 16.sp
 private val BrowseScopeChevronWidth = 14.dp
 private val BrowseScopeChevronGap = 8.dp
@@ -55,6 +58,8 @@ internal data class PhoneBrowseHeaderPresentation(
     val onOpenSortFilter: () -> Unit,
     val onLayout: (PhoneLibraryViewMode) -> Unit,
     val panels: PhoneBrowsePanels,
+    val countLabel: String = "",
+    val queryDescription: String = "",
 )
 
 @Composable
@@ -209,10 +214,11 @@ internal fun AuthenticatedPhoneShell(
                                     }
                                 }
                                 if (currentBrowse != null) {
+                                    val browseHeight = maxOf(PhoneBrowseHeaderHeight, (40f * LocalDensity.current.fontScale + 12f).dp)
                                     val cellWidth = if (safeWidth >= 360.dp) 58.dp else 48.dp
                                     val maximumPickerWidth = (safeWidth - cellWidth * 3 - 12.dp).coerceIn(48.dp, 148.dp)
-                                    val pickerWidth = phoneBrowsePickerWidth(currentBrowse.libraryName, maximumPickerWidth)
-                                    Row(Modifier.fillMaxWidth().height(PhoneBrowseHeaderHeight).headerBaseline(), verticalAlignment = Alignment.CenterVertically) {
+                                    val pickerWidth = phoneBrowsePickerWidth(currentBrowse.libraryName, currentBrowse.countLabel, maximumPickerWidth)
+                                    Row(Modifier.fillMaxWidth().height(browseHeight).headerBaseline(), verticalAlignment = Alignment.CenterVertically) {
                                         PhoneBrowseLibraryPicker(currentBrowse, !modalVisible, Modifier.width(pickerWidth))
                                         Spacer(Modifier.weight(1f))
                                         PhoneBrowseHeaderControls(currentBrowse, cellWidth, !modalVisible)
@@ -246,51 +252,69 @@ internal fun AuthenticatedPhoneShell(
 }
 
 @Composable
-private fun phoneBrowsePickerWidth(libraryName: String?, maximum: Dp): Dp {
+private fun phoneBrowsePickerWidth(libraryName: String?, countLabel: String, maximum: Dp): Dp {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val labelStyle = LocalTextStyle.current.copy(fontSize = BrowseLibraryNameSize, fontWeight = FontWeight.SemiBold)
     val labelWidth = with(density) {
         measurer.measure(libraryName ?: "Choose library", labelStyle, maxLines = 1, softWrap = false).size.width.toDp()
     }
-    return (labelWidth + BrowseScopeChevronWidth + BrowseScopeChevronGap + 32.dp).coerceIn(48.dp, maximum)
+    val countWidth = with(density) {
+        measurer.measure(countLabel, LocalTextStyle.current.copy(fontSize = 11.sp), maxLines = 1, softWrap = false).size.width.toDp()
+    }
+    return (maxOf(labelWidth + BrowseScopeChevronWidth + BrowseScopeChevronGap, countWidth) + 32.dp).coerceIn(48.dp, maximum)
 }
 
 @Composable
 private fun PhoneBrowseLibraryPicker(header: PhoneBrowseHeaderPresentation, enabled: Boolean, modifier: Modifier) {
     val label = header.libraryName ?: "Choose library"
-    Row(
+    Column(
         modifier.fillMaxHeight().headerCell()
             .clickable(enabled = enabled, role = Role.Button, onClick = header.onOpenLibraryChooser)
-            .semantics { contentDescription = header.libraryName?.let { "Choose library: $it" } ?: label }
+            .semantics {
+                contentDescription = header.libraryName?.let { "Choose library: $it" } ?: label
+                stateDescription = header.countLabel
+            }
             .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(BrowseScopeChevronGap),
+        verticalArrangement = Arrangement.Center,
     ) {
-        Text(label, fontSize = BrowseLibraryNameSize, fontWeight = FontWeight.SemiBold, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        BrowseIcon("down", size = BrowseScopeChevronWidth, tint = ModernBrowseTheme.Muted)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(BrowseScopeChevronGap)) {
+            Text(label, fontSize = BrowseLibraryNameSize, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            BrowseIcon("down", size = BrowseScopeChevronWidth, tint = ModernBrowseTheme.Muted)
+        }
+        if (header.countLabel.isNotEmpty()) Text(header.countLabel, fontSize = 11.sp, lineHeight = 16.sp,
+            color = ModernBrowseTheme.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 private fun PhoneBrowseHeaderControls(header: PhoneBrowseHeaderPresentation, cellWidth: Dp, enabled: Boolean) {
     Row(Modifier.fillMaxHeight().testTag(FerrexQaTags.Phone.LibraryTabs), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.fillMaxHeight().selectableGroup()) {
-            PhoneLibraryViewMode.entries.forEach { mode ->
-                Box(Modifier.width(cellWidth).fillMaxHeight().headerCell(header.layout == mode)
-                    .clickable(enabled = enabled, role = Role.Tab) { header.onLayout(mode) }
+        Row(Modifier.fillMaxHeight().background(Color(0xFF081116)).headerCell().drawWithContent {
+            drawContent()
+            drawLine(PhoneHeaderDivider, Offset(0f, 0f), Offset(0f, size.height), 1.dp.toPx())
+        }.selectableGroup()) {
+            listOf(PhoneLibraryViewMode.Wide, PhoneLibraryViewMode.Posters).forEach { mode ->
+                Box(Modifier.width(cellWidth).fillMaxHeight().drawWithContent {
+                        if (header.layout == mode) drawRect(Color(0xFF2B4852))
+                        drawContent()
+                        if (header.layout == mode) drawRect(ModernBrowseTheme.Teal, Offset(0f, size.height - 3.dp.toPx()), Size(size.width, 3.dp.toPx()))
+                    }
+                    .selectable(selected = header.layout == mode, enabled = enabled, role = Role.RadioButton) {
+                        if (header.layout != mode) header.onLayout(mode)
+                    }
                     .semantics { contentDescription = "${mode.name} layout"; selected = header.layout == mode }
                     .testTag(FerrexQaTags.Phone.libraryControl("layout-${mode.name.lowercase()}")),
                     contentAlignment = Alignment.Center) {
                     BrowseIcon(if (mode == PhoneLibraryViewMode.Posters) "poster-layout" else "wide-layout",
-                        tint = if (header.layout == mode) ModernBrowseTheme.Teal else ModernBrowseTheme.Muted)
+                        tint = if (header.layout == mode) ModernBrowseTheme.Text else ModernBrowseTheme.Muted)
                 }
             }
         }
         Box(Modifier.width(cellWidth).fillMaxHeight().headerCell()
             .clickable(enabled = enabled && header.libraryName != null, role = Role.Button, onClick = header.onOpenSortFilter)
-            .semantics { contentDescription = "Sort/filter"; stateDescription = "${header.activeFilterCount} active filters" }
+            .semantics { contentDescription = "Sort/filter"; stateDescription = header.queryDescription.ifEmpty { "${header.activeFilterCount} active filters" } }
             .testTag(FerrexQaTags.Phone.libraryControl("sort")), contentAlignment = Alignment.Center) {
             BrowseIcon("sort-filter", tint = if (enabled && header.libraryName != null) ModernBrowseTheme.Text else ModernBrowseTheme.Muted.copy(alpha = .4f))
             if (header.activeFilterCount > 0) Badge(Modifier.align(Alignment.TopEnd).padding(top = 7.dp, end = 6.dp),
@@ -303,14 +327,16 @@ private fun PhoneBrowseHeaderControls(header: PhoneBrowseHeaderPresentation, cel
 
 private fun Modifier.headerBaseline(): Modifier = drawWithContent {
     drawContent()
-    drawLine(ModernBrowseTheme.Muted.copy(alpha = .24f), Offset(0f, size.height - .5.dp.toPx()), Offset(size.width, size.height - .5.dp.toPx()), 1.dp.toPx())
+    // An opaque rule keeps selected cells from tinting the row-owned divider.
+    val height = 1.dp.toPx().toInt().coerceAtLeast(1).toFloat()
+    drawRect(PhoneHeaderDivider, Offset(0f, size.height - height), Size(size.width, height))
 }
 
 /** Native full-cell hit targets; dividers separate controls without inset button boxes. */
 private fun Modifier.headerCell(selected: Boolean = false, selectionUnderline: Boolean = true): Modifier = drawWithContent {
     if (selected) drawRect(ModernBrowseTheme.Teal.copy(alpha = .12f))
     drawContent()
-    val divider = ModernBrowseTheme.Muted.copy(alpha = .24f)
+    val divider = PhoneHeaderDivider
     drawLine(divider, Offset(size.width, 0f), Offset(size.width, size.height), 1.dp.toPx())
     if (selected && selectionUnderline) drawRect(ModernBrowseTheme.Teal, Offset(0f, size.height - 2.dp.toPx()), Size(size.width, 2.dp.toPx()))
 }

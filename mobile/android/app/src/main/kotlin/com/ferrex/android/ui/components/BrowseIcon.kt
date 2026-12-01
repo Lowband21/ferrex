@@ -29,6 +29,7 @@ fun BrowseIcon(name: String, modifier: Modifier = Modifier, size: Dp = 20.dp, ti
         "channels" -> "M3 5h18v15H3ZM9 9l6 3.5-6 3.5ZM7 2h10"
         "account" -> "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21v-3a8 8 0 0 1 16 0v3"
         "back" -> "m10 5-7 7 7 7M3 12h18"
+        "check" -> "M5 12l4 4L19 6"
         "down" -> "m5 9 7 7 7-7"
         "wide-layout" -> "M3 5h18v6H3ZM3 14h18v5H3Z"
         "poster-layout" -> "M3 4h7v16H3ZM14 4h7v16h-7Z"

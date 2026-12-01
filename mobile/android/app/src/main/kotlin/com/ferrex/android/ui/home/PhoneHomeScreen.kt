@@ -1667,6 +1667,8 @@ internal fun PhoneHomeScreen(
             }
             val browseHeader = if (browseVisible) PhoneBrowseHeaderPresentation(
                 libraryName = activeLibraryInfo?.name,
+                countLabel = phoneBrowseQuery.countLabel,
+                queryDescription = phoneBrowseQuery.queryDescription,
                 layout = browseLayout,
                 activeFilterCount = phoneBrowseQuery.activeFilterCount,
                 onOpenLibraryChooser = { libraryChooserRequested = true },

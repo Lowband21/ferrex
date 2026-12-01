@@ -195,9 +195,9 @@ internal fun LibraryDestinationContent(
             } else {
                 androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
                     columns = GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f).testTag(FerrexQaTags.Phone.LibraryGrid),
-                    contentPadding = PaddingValues(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(top = if (shellPanels != null) 16.dp else 0.dp, bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    item("browse-section:${selectedTab.name}", span = { GridItemSpan(maxLineSpan) }) {
+                    if (shellPanels == null) item("browse-section:${selectedTab.name}", span = { GridItemSpan(maxLineSpan) }) {
                         val title = if (shellPanels == null) activeInfo?.name ?: selectedTab.label else null
                         PhoneBrowseAppliedSummary(title, browseQuery)
                     }
