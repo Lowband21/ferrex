@@ -89,6 +89,8 @@ pub enum PlayerMessage {
     Seek(f64),
     SeekTo(Duration), // Direct command for seeking to specific duration
     SeekRelative(f64),
+    /// Skip while preserving the current transport controls visibility.
+    SeekRelativeWithoutControls(f64),
     SeekRelease,
     /// End a lost pointer capture without issuing its pending seek or progress.
     SeekDragCancelled,
@@ -257,6 +259,9 @@ impl fmt::Debug for PlayerMessage {
             }
             PlayerMessage::SeekRelative(delta) => {
                 write!(f, "SeekRelative({})", delta)
+            }
+            PlayerMessage::SeekRelativeWithoutControls(delta) => {
+                write!(f, "SeekRelativeWithoutControls({})", delta)
             }
             PlayerMessage::SeekRelease => write!(f, "SeekRelease"),
             PlayerMessage::SeekDragCancelled => write!(f, "SeekDragCancelled"),

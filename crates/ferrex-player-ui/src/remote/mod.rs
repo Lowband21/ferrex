@@ -284,6 +284,7 @@ pub fn observe_input(state: &mut State, input: &PlayerMessage) {
         input,
         PlayerMessage::SeekTo(_)
             | PlayerMessage::SeekRelative(_)
+            | PlayerMessage::SeekRelativeWithoutControls(_)
             | PlayerMessage::SeekRelease
             | PlayerMessage::Play
             | PlayerMessage::Pause

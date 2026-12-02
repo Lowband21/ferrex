@@ -333,6 +333,7 @@ fn ordinary_input(input: &PlayerMessage) -> bool {
                 | PlayerMessage::Seek(_)
                 | PlayerMessage::SeekTo(_)
                 | PlayerMessage::SeekRelative(_)
+                | PlayerMessage::SeekRelativeWithoutControls(_)
                 | PlayerMessage::SeekRelease
                 | PlayerMessage::SetVolume(_)
                 | PlayerMessage::AdjustVolume(_)
@@ -374,6 +375,7 @@ fn generation_input(input: &PlayerMessage) -> bool {
             | PlayerMessage::Seek(_)
             | PlayerMessage::SeekTo(_)
             | PlayerMessage::SeekRelative(_)
+            | PlayerMessage::SeekRelativeWithoutControls(_)
             | PlayerMessage::SeekRelease
             | PlayerMessage::AudioTrackSelected(_)
             | PlayerMessage::SubtitleTrackSelected(_)

@@ -24,19 +24,21 @@ class TvPlaybackOverlayReducerTest {
     }
 
     @Test
-    fun hiddenDpadCenterAndSeekKeysProducePlaybackEffectsAndShowControls() {
+    fun repeatedHorizontalPressesSeekUntilSelectRevealsTheControls() {
         val hidden = TvPlaybackOverlayUiState(controlsVisible = false, isPlaying = true)
 
-        val (centerState, centerEffect) = TvPlaybackOverlayReducer.reduce(hidden, TvPlaybackOverlayEvent.DpadCenter)
-        val (leftState, leftEffect) = TvPlaybackOverlayReducer.reduce(hidden, TvPlaybackOverlayEvent.DpadLeft)
-        val (rightState, rightEffect) = TvPlaybackOverlayReducer.reduce(hidden, TvPlaybackOverlayEvent.DpadRight)
+        val (afterLeft, leftEffect) = TvPlaybackOverlayReducer.reduce(hidden, TvPlaybackOverlayEvent.DpadLeft)
+        val (afterRight, rightEffect) = TvPlaybackOverlayReducer.reduce(afterLeft, TvPlaybackOverlayEvent.DpadRight)
+        val (shown, selectEffect) = TvPlaybackOverlayReducer.reduce(afterRight, TvPlaybackOverlayEvent.DpadCenter)
 
-        assertEquals(true, centerState.controlsVisible)
-        assertEquals(TvPlaybackOverlayEffect.TogglePlayPause, centerEffect)
-        assertEquals(true, leftState.controlsVisible)
         assertEquals(TvPlaybackOverlayEffect.SeekBackward, leftEffect)
-        assertEquals(true, rightState.controlsVisible)
         assertEquals(TvPlaybackOverlayEffect.SeekForward, rightEffect)
+        assertEquals(hidden, afterRight)
+        assertEquals(hidden.copy(controlsVisible = true), shown)
+        assertEquals(TvPlaybackOverlayEffect.RestoreSafeFocus, selectEffect)
+        for (direction in listOf(TvPlaybackOverlayEvent.DpadLeft, TvPlaybackOverlayEvent.DpadRight)) {
+            assertEquals(shown to TvPlaybackOverlayEffect.None, TvPlaybackOverlayReducer.reduce(shown, direction))
+        }
     }
 
     @Test

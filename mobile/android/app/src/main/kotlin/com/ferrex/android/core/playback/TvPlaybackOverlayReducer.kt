@@ -45,26 +45,21 @@ object TvPlaybackOverlayReducer {
             else -> state to TvPlaybackOverlayEffect.ExitPlayback
         }
 
-        TvPlaybackOverlayEvent.DpadCenter -> if (state.picker == null && !state.controlsVisible) {
-            state.copy(controlsVisible = true) to TvPlaybackOverlayEffect.TogglePlayPause
+        TvPlaybackOverlayEvent.DpadCenter,
+        TvPlaybackOverlayEvent.DpadVertical -> if (state.picker == null && !state.controlsVisible) {
+            state.copy(controlsVisible = true) to TvPlaybackOverlayEffect.RestoreSafeFocus
         } else {
             state to TvPlaybackOverlayEffect.None
         }
 
         TvPlaybackOverlayEvent.DpadLeft -> if (state.picker == null && !state.controlsVisible) {
-            state.copy(controlsVisible = true) to TvPlaybackOverlayEffect.SeekBackward
+            state to TvPlaybackOverlayEffect.SeekBackward
         } else {
             state to TvPlaybackOverlayEffect.None
         }
 
         TvPlaybackOverlayEvent.DpadRight -> if (state.picker == null && !state.controlsVisible) {
-            state.copy(controlsVisible = true) to TvPlaybackOverlayEffect.SeekForward
-        } else {
-            state to TvPlaybackOverlayEffect.None
-        }
-
-        TvPlaybackOverlayEvent.DpadVertical -> if (state.picker == null && !state.controlsVisible) {
-            state.copy(controlsVisible = true) to TvPlaybackOverlayEffect.RestoreSafeFocus
+            state to TvPlaybackOverlayEffect.SeekForward
         } else {
             state to TvPlaybackOverlayEffect.None
         }

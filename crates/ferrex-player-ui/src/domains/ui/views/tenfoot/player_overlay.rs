@@ -565,6 +565,7 @@ impl TenFootPlayerInputSnapshot {
         let RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
             key,
             modifiers,
+            repeat,
             ..
         }) = event
         else {
@@ -576,6 +577,9 @@ impl TenFootPlayerInputSnapshot {
         }
 
         let action = spatial_action_for_player_key(key, modifiers)?;
+        if repeat && action == SpatialAction::Activate {
+            return None;
+        }
         Some(DomainMessage::Ui(
             UiShellMessage::TenFoot(ShellInput::Input(action)).into(),
         ))
@@ -636,6 +640,20 @@ impl TenFootPlayerInputSnapshot {
         let focusables = self.focusables();
 
         match action {
+            SpatialAction::Move(SpatialDirection::Left)
+                if !self.overlay_visible =>
+            {
+                player_message(PlayerMessage::SeekRelativeWithoutControls(
+                    SEEK_BACKWARD_COURSE,
+                ))
+            }
+            SpatialAction::Move(SpatialDirection::Right)
+                if !self.overlay_visible =>
+            {
+                player_message(PlayerMessage::SeekRelativeWithoutControls(
+                    SEEK_FORWARD_COURSE,
+                ))
+            }
             SpatialAction::Move(direction) => {
                 show_overlay_controls();
                 move_focus(&focusables, direction);
@@ -2236,7 +2254,7 @@ mod tests {
     }
 
     #[test]
-    fn completion_player_hidden_controls_reveal_before_activation_and_back_exits_after_hide()
+    fn completion_player_horizontal_input_switches_from_skipping_to_focus_when_controls_open()
      {
         let _serial = PLAYER_RUNTIME_TEST_LOCK.lock().unwrap();
         *overlay_runtime() = OverlayRuntime::default();
@@ -2250,14 +2268,45 @@ mod tests {
             overlay_visible: false,
             ..visible
         };
+        for (direction, offset) in [
+            (SpatialDirection::Left, SEEK_BACKWARD_COURSE),
+            (SpatialDirection::Right, SEEK_FORWARD_COURSE),
+        ] {
+            assert!(matches!(
+                hidden.handle_action(SpatialAction::Move(direction)),
+                DomainMessage::Player(PlayerMessage::SeekRelativeWithoutControls(seconds))
+                    if seconds == offset
+            ));
+            assert!(overlay_runtime().controls_hidden);
+        }
+        assert!(matches!(
+            hidden.handle_action(SpatialAction::Back),
+            DomainMessage::Player(PlayerMessage::NavigateBack)
+        ));
+
         assert!(matches!(
             hidden.handle_action(SpatialAction::Activate),
             DomainMessage::Player(PlayerMessage::ShowControls)
         ));
         assert!(!overlay_runtime().controls_hidden);
+        let reopened = TenFootPlayerInputSnapshot {
+            overlay_visible: true,
+            ..hidden
+        };
         assert!(matches!(
-            hidden.handle_action(SpatialAction::Back),
-            DomainMessage::Player(PlayerMessage::NavigateBack)
+            reopened
+                .handle_action(SpatialAction::Move(SpatialDirection::Right)),
+            DomainMessage::Player(PlayerMessage::ShowControls)
+        ));
+        assert_eq!(
+            overlay_runtime().focused,
+            Some(SpatialFocusId::from(FORWARD_ID))
+        );
+        assert!(matches!(
+            reopened.handle_action(SpatialAction::Activate),
+            DomainMessage::Player(PlayerMessage::SeekRelative(
+                SEEK_FORWARD_COURSE
+            ))
         ));
     }
 }

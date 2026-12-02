@@ -825,6 +825,7 @@ where
             PlayerMessage::SeekRelease
                 | PlayerMessage::SeekTo(_)
                 | PlayerMessage::SeekRelative(_)
+                | PlayerMessage::SeekRelativeWithoutControls(_)
         ) {
             state.channel_seek_after =
                 state.playback_snapshot().and_then(|s| s.last_sequence);
@@ -898,6 +899,7 @@ where
                 | PlayerMessage::SeekRelease
                 | PlayerMessage::SeekTo(_)
                 | PlayerMessage::SeekRelative(_)
+                | PlayerMessage::SeekRelativeWithoutControls(_)
         ) && !state.channel_seek_supported()
         {
             state.dragging = false;
@@ -909,6 +911,7 @@ where
             PlayerMessage::SeekRelease
                 | PlayerMessage::SeekTo(_)
                 | PlayerMessage::SeekRelative(_)
+                | PlayerMessage::SeekRelativeWithoutControls(_)
         ) {
             state.channel_seek_after = state
                 .video_opt
@@ -1428,7 +1431,10 @@ where
             }
         }
 
-        PlayerMessage::SeekRelative(secs) => {
+        PlayerMessage::SeekRelative(secs)
+        | PlayerMessage::SeekRelativeWithoutControls(secs) => {
+            let show_controls =
+                matches!(message, PlayerMessage::SeekRelative(_));
             if let Some(video) = &mut state.video_opt {
                 // Prefer backend position, then state.position, then last_valid_position
                 let backend_pos = video.position().as_secs_f64();
@@ -1464,11 +1470,7 @@ where
                 };
                 if delta.magnitude() == Duration::ZERO {
                     state.last_valid_position = new_position;
-                    state.update_controls(true);
-                    return DomainUpdateResult::task(Task::none());
-                }
-
-                if let Err(err) =
+                } else if let Err(err) =
                     video.apply_command(PlaybackCommand::SeekRelative(delta))
                 {
                     error!(
@@ -1484,7 +1486,9 @@ where
                     state.last_valid_position = new_position;
                 }
 
-                state.update_controls(true);
+                if show_controls {
+                    state.update_controls(true);
+                }
             }
             DomainUpdateResult::task(Task::none())
         }

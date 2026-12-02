@@ -1107,8 +1107,8 @@ private fun TvPlayerOverlay(
     val queue by session.queue.collectAsState()
     val rootFocusRequester = remember(player) { FocusRequester() }
     val safeControlFocusRequester = remember(player) { FocusRequester() }
-    // Focus moves to Play/Pause between the down and up of an OK press that the root consumed, so the
-    // root swallows that release; otherwise the button's key-up activation toggles playback back.
+    // Focus moves to Play/Pause during the OK press that shows the controls.
+    // Consume the rest of that press so the newly focused button stays idle.
     val consumedActivationKey = remember(player) { arrayOfNulls<Key>(1) }
 
     val audioOptions = remember(currentTracks, trackSelectionParameters) {
@@ -1212,7 +1212,6 @@ private fun TvPlayerOverlay(
         modifier = modifier
             .fillMaxSize()
             .focusRequester(rootFocusRequester)
-            .focusable()
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyUp && event.key.isTvActivationKey()) {
                     if (consumedActivationKey[0] != event.key) return@onPreviewKeyEvent false
@@ -1220,44 +1219,28 @@ private fun TvPlayerOverlay(
                     return@onPreviewKeyEvent true
                 }
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (event.key) {
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        if (!overlayState.controlsVisible && overlayState.picker == null) {
-                            consumedActivationKey[0] = event.key
-                            dispatch(TvPlaybackOverlayEvent.DpadCenter)
-                            true
-                        } else {
-                            if (event.nativeKeyEvent.repeatCount == 0) consumedActivationKey[0] = null
-                            false
-                        }
-                    }
-                    Key.DirectionLeft -> {
-                        if (!overlayState.controlsVisible && overlayState.picker == null) {
-                            dispatch(TvPlaybackOverlayEvent.DpadLeft)
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    Key.DirectionRight -> {
-                        if (!overlayState.controlsVisible && overlayState.picker == null) {
-                            dispatch(TvPlaybackOverlayEvent.DpadRight)
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    Key.DirectionUp, Key.DirectionDown -> {
-                        if (!overlayState.controlsVisible && overlayState.picker == null) {
-                            dispatch(TvPlaybackOverlayEvent.DpadVertical)
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    else -> false
+                val dpadEvent = when (event.key) {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> TvPlaybackOverlayEvent.DpadCenter
+                    Key.DirectionLeft -> TvPlaybackOverlayEvent.DpadLeft
+                    Key.DirectionRight -> TvPlaybackOverlayEvent.DpadRight
+                    Key.DirectionUp, Key.DirectionDown -> TvPlaybackOverlayEvent.DpadVertical
+                    else -> return@onPreviewKeyEvent false
                 }
-            },
+                val activation = dpadEvent == TvPlaybackOverlayEvent.DpadCenter
+                if (activation) {
+                    if (event.nativeKeyEvent.repeatCount == 0) consumedActivationKey[0] = null
+                    if (consumedActivationKey[0] == event.key) return@onPreviewKeyEvent true
+                }
+                if (overlayState.picker != null) return@onPreviewKeyEvent false
+                if (overlayState.controlsVisible) {
+                    interactionTick += 1
+                    return@onPreviewKeyEvent false
+                }
+                if (activation) consumedActivationKey[0] = event.key
+                dispatch(dpadEvent)
+                true
+            }
+            .focusable(),
     ) {
         val controlsVisible = overlayState.controlsVisible && overlayState.picker == null
         AnimatedVisibility(
