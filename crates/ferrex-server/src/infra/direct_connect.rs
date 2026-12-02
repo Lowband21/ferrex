@@ -2,6 +2,8 @@
 //! clients find a direct path; ferrex_connect::route keeps every response off it.
 use std::{net::SocketAddr, sync::Arc};
 
+use anyhow::Context as _;
+
 use axum::{
     Router,
     extract::{ConnectInfo, Request},
@@ -236,7 +238,13 @@ pub async fn start(
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("direct key path is required"))?;
     let key = crate::infra::direct_identity::load_or_create(path, server_id)?;
-    if !config.advertised_addresses.is_empty() {
+    let relay = config
+        .relay_url
+        .as_deref()
+        .map(str::parse::<RelayUrl>)
+        .transpose()
+        .context("invalid FERREX_DIRECT_RELAY_URL")?;
+    if !config.advertised_addresses.is_empty() || relay.is_some() {
         configured_descriptor(config, server_id, key.public().to_string())?
             .validate()?;
     }
@@ -244,7 +252,7 @@ pub async fn start(
         key.clone(),
         config.bind,
         config.map_port,
-        None,
+        relay,
         crate::infra::http_app::create_app(state.clone(), true),
         server_id,
     )
@@ -269,7 +277,7 @@ pub async fn start(
             &listener.tasks,
         );
     }
-    tracing::info!(address = %config.bind, server_id = %server_id, mapping_requested = config.map_port, "direct remote listener started; external reachability unverified");
+    tracing::info!(address = %config.bind, server_id = %server_id, mapping_requested = config.map_port, relay = config.relay_url.as_deref().unwrap_or("none"), "direct remote listener started; external reachability unverified");
     Ok(Some(listener))
 }
 
@@ -291,16 +299,17 @@ pub fn configured_descriptor(
     {
         addresses = report.public_candidates;
     }
+    // With a relay, a link may name no address: clients hole-punch instead.
     anyhow::ensure!(
-        !addresses.is_empty(),
-        "set FERREX_DIRECT_ADDRESSES to reachable host:port candidates, or wait for a reported public gateway mapping, before sharing"
+        !addresses.is_empty() || config.relay_url.is_some(),
+        "set FERREX_DIRECT_ADDRESSES to reachable host:port candidates, set FERREX_DIRECT_RELAY_URL, or wait for a reported public gateway mapping, before sharing"
     );
     let descriptor = ConnectionDescriptor::new(
         server_id,
         endpoint_key,
         addresses,
         config.directory_url.clone(),
-        None,
+        config.relay_url.clone(),
     );
     descriptor.validate()?;
     Ok(descriptor)

@@ -1008,6 +1008,7 @@ async fn run_direct_command(command: DirectCommand) -> anyhow::Result<()> {
             ferrex_connect::discovery::resolve_connection_link(&connection)
                 .await?;
         let server_id = descriptor.server_id;
+        let relay_enabled = descriptor.relay_url.is_some();
         let bridge = ferrex_connect::Bridge::start(descriptor).await?;
         let began = std::time::Instant::now();
         let result = bridge.connect().await;
@@ -1015,7 +1016,7 @@ async fn run_direct_command(command: DirectCommand) -> anyhow::Result<()> {
         bridge.close().await;
         println!(
             "{}",
-            serde_json::json!({"server_id":server_id,"status":status,"elapsed_ms":began.elapsed().as_millis(),"observation":"from_this_machine","relay_enabled":false})
+            serde_json::json!({"server_id":server_id,"status":status,"elapsed_ms":began.elapsed().as_millis(),"observation":"from_this_machine","relay_enabled":relay_enabled})
         );
         return result.context(
             "The pinned server could not be reached from this machine",
@@ -1040,7 +1041,7 @@ async fn run_direct_command(command: DirectCommand) -> anyhow::Result<()> {
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "configured_enabled":config.enabled,"configured_bind":config.bind,"mapping_requested":config.map_port,
-                "directory_url":config.directory_url,"publication_enabled":config.publish,"recent_listener_report":recent,
+                "directory_url":config.directory_url,"relay_url":config.relay_url,"publication_enabled":config.publish,"recent_listener_report":recent,
                 "last_report":report,"external_reachability":"unverified","next_step":"Run direct probe from the viewer's network to verify that path"
             }))?
         );

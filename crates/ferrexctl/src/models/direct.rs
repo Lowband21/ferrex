@@ -13,6 +13,9 @@ pub struct DirectConfig {
     pub map_port: bool,
     pub directory_url: Option<String>,
     pub publish: bool,
+    /// Optional HTTPS relay that helps clients find a direct path to this
+    /// server. It carries connection setup only, never Ferrex data.
+    pub relay_url: Option<String>,
 }
 
 impl DirectConfig {
@@ -44,18 +47,11 @@ impl DirectConfig {
             flag(env.direct_publish.as_deref(), "FERREX_DIRECT_PUBLISH")?;
         let directory_url = env.direct_directory_url.clone();
         if let Some(url) = &directory_url {
-            let url = url::Url::parse(url)
-                .context("invalid FERREX_DIRECT_DIRECTORY_URL")?;
-            ensure!(
-                url.as_str().len() <= 2048
-                    && url.scheme() == "https"
-                    && url.host_str().is_some()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.query().is_none()
-                    && url.fragment().is_none(),
-                "FERREX_DIRECT_DIRECTORY_URL must be HTTPS without credentials, query or fragment"
-            );
+            https_url(url, "FERREX_DIRECT_DIRECTORY_URL")?;
+        }
+        let relay_url = env.direct_relay_url.clone();
+        if let Some(url) = &relay_url {
+            https_url(url, "FERREX_DIRECT_RELAY_URL")?;
         }
         ensure!(
             !publish
@@ -76,8 +72,24 @@ impl DirectConfig {
             map_port,
             directory_url,
             publish,
+            relay_url,
         })
     }
+}
+fn https_url(value: &str, name: &str) -> anyhow::Result<()> {
+    let url =
+        url::Url::parse(value).with_context(|| format!("invalid {name}"))?;
+    ensure!(
+        url.as_str().len() <= 2048
+            && url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "{name} must be HTTPS without credentials, query or fragment"
+    );
+    Ok(())
 }
 fn flag(value: Option<&str>, name: &str) -> anyhow::Result<bool> {
     match value.map(str::trim).filter(|s| !s.is_empty()) {
@@ -111,6 +123,11 @@ mod tests {
         env.direct_directory_url = None;
         env.direct_publish = None;
         env.direct_enabled = Some("tru".into());
+        assert!(DirectConfig::from_source(&env).is_err());
+        env.direct_enabled = Some("true".into());
+        env.direct_relay_url = Some("https://relay.example".into());
+        assert!(DirectConfig::from_source(&env).unwrap().relay_url.is_some());
+        env.direct_relay_url = Some("http://relay.example".into());
         assert!(DirectConfig::from_source(&env).is_err());
     }
 }

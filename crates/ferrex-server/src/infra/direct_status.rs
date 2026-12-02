@@ -240,6 +240,7 @@ mod tests {
             map_port: false,
             directory_url: None,
             publish: false,
+            relay_url: None,
         };
         let (sender, receiver) = watch::channel(GatewayMapping::Disabled);
         drop(sender);

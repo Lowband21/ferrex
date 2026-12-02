@@ -22,6 +22,7 @@ let
     FERREX_DIRECT_MAP_PORT = lib.boolToString cfg.direct.mapPort;
     FERREX_DIRECT_DIRECTORY_URL = if cfg.direct.directory.url == null then "" else cfg.direct.directory.url;
     FERREX_DIRECT_PUBLISH = lib.boolToString cfg.direct.directory.publish;
+    FERREX_DIRECT_RELAY_URL = if cfg.direct.relayUrl == null then "" else cfg.direct.relayUrl;
 
     # Experimental quality-first transcoding remains off in normal deployments.
     FERREX_EXPERIMENTAL_TRANSCODING = if cfg.experimentalTranscoding.enable then "1" else "0";
@@ -139,6 +140,18 @@ in
         description = "Reachable host:port candidates included in connection links. IPv6 addresses need brackets.";
       };
       mapPort = lib.mkEnableOption "owner-requested gateway mapping for the direct listener";
+      relayUrl = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "https://relay.example.org";
+        description = ''
+          Optional HTTPS iroh-relay that helps clients reach the direct listener
+          without a router forward (hole punching). It carries connection setup
+          only; Ferrex data always travels over a direct path, and a client that
+          cannot form one reports the server unavailable. Links shared while this
+          is set are version 2, which older apps reject.
+        '';
+      };
       openFirewall = lib.mkEnableOption "opening the direct listener's UDP port in the host firewall";
       directory = {
         url = lib.mkOption {
