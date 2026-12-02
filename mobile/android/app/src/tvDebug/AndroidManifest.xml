@@ -4,5 +4,7 @@
             android:label="TV compact isolated leaf preview" />
         <activity android:name=".qa.TvCollectionSaveQaActivity" android:exported="true"
             android:label="TV Collection isolated preview" android:process=":tv_collection_preview" />
+        <activity android:name=".qa.TvRowsReferenceActivity" android:exported="true"
+            android:label="TV rows reference" />
     </application>
 </manifest>
