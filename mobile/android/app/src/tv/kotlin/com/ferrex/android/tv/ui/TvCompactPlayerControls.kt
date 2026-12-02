@@ -11,14 +11,21 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.tv.ui.channels.TvChannelPlayerPresentation
 import com.ferrex.android.ui.theme.ModernBrowseTypography
+import kotlin.math.sqrt
 
 /** Rendering only: the existing overlay owns visibility, remote input, attachment and every effect. */
 @Composable
@@ -47,9 +54,9 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
             Row(Modifier.height(58.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 PlayerIconControl("back", "Back", onBack)
                 PlayerIconControl("previous", queue?.previousLabel ?: "Previous episode", onPrevious, enabled = queue?.canPrevious == true)
-                PlayerIconControl("backward", "Seek back 10 seconds", onSeekBack, badge = "10")
+                PlayerIconControl("backward", "Seek back 10 seconds", onSeekBack, seekSeconds = 10)
                 PlayerIconControl(if (isPlaying) "pause" else "play", if (isPlaying) "Pause playback" else "Play playback", onPlayPause, safeFocus)
-                PlayerIconControl("forward", "Seek forward 30 seconds", onSeekForward, badge = "30")
+                PlayerIconControl("forward", "Seek forward 30 seconds", onSeekForward, seekSeconds = 30)
                 PlayerDivider()
                 PlayerIconControl("audio", "Audio track picker. Current audio: $audioSummary", onAudio)
                 PlayerIconControl("subtitle", "Subtitle track picker. Current subtitles: $subtitleSummary", onSubtitle)
@@ -75,21 +82,73 @@ private fun PlayerDivider() = Box(Modifier.padding(horizontal = 5.dp).width(1.dp
 
 @Composable
 private fun PlayerIconControl(glyph: String, label: String, onClick: () -> Unit,
-    focus: FocusRequester? = null, badge: String? = null, enabled: Boolean = true) {
+    focus: FocusRequester? = null, seekSeconds: Int? = null, enabled: Boolean = true) {
     var focused by remember { mutableStateOf(false) }
     Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) {
         TvCompactButton(label, onClick, modifier = Modifier.fillMaxSize().onFocusChanged { focused = it.isFocused }, enabled = enabled,
             focusRequester = focus, contentDescription = label, testTag = "tv-player:$glyph",
             onFocused = { focused = true }, containerColor = Color.Transparent) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                PlayerGlyph(glyph, enabled)
-                badge?.let { androidx.compose.material3.Text(it, Modifier.offset(2.dp, 2.dp).clearAndSetSemantics {},
-                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(fontSize = 9.sp), color = Color(0xFFF2F2EB)) }
+                if (seekSeconds != null) {
+                    PlayerSeekGlyph(seekSeconds, forward = glyph == "forward", enabled = enabled)
+                } else {
+                    PlayerGlyph(glyph, enabled)
+                }
             }
         }
         if (focused && enabled) Box(Modifier.offset(y = (-43).dp).wrapContentSize(unbounded = true).widthIn(max = 280.dp).background(Color(0xE80A1117)).padding(horizontal = 6.dp, vertical = 3.dp)) {
             TvCompactText(label, TvCompactTextRole.Control, maxLines = 1, color = Color(0xFFF2F2EB))
         }
+    }
+}
+
+@Composable
+private fun PlayerSeekGlyph(seconds: Int, forward: Boolean, enabled: Boolean) {
+    val color = Color(0xFFF2F2EB).copy(alpha = if (enabled) 1f else .4f)
+    // Keep the digits sized to the ring. The focus label uses normal text scaling.
+    val digitSize = with(LocalDensity.current) { 11.dp.toSp() }
+    val digits = rememberTextMeasurer().measure(
+        text = seconds.toString(),
+        style = androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(
+            fontSize = digitSize,
+            lineHeight = digitSize,
+            letterSpacing = 0.sp,
+            fontWeight = FontWeight.SemiBold,
+        ),
+        maxLines = 1,
+    )
+    Canvas(Modifier.size(28.dp)) {
+        val unit = size.width / 24f
+        val radius = 9f * unit
+        val diagonal = radius / sqrt(2f)
+        val tip = center - Offset(diagonal, diagonal)
+        val wing = 3.5f * unit
+        val stroke = Stroke(width = 1.8f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        scale(scaleX = if (forward) -1f else 1f, scaleY = 1f) {
+            drawArc(
+                color = color,
+                startAngle = 225f,
+                sweepAngle = 290f,
+                useCenter = false,
+                topLeft = center - Offset(radius, radius),
+                size = Size(2 * radius, 2 * radius),
+                style = stroke,
+            )
+            drawPath(
+                path = Path().apply {
+                    moveTo(tip.x, tip.y - wing)
+                    lineTo(tip.x, tip.y)
+                    lineTo(tip.x + wing, tip.y)
+                },
+                color = color,
+                style = stroke,
+            )
+        }
+        drawText(
+            textLayoutResult = digits,
+            color = color,
+            topLeft = center - Offset(digits.size.width / 2f, digits.size.height / 2f),
+        )
     }
 }
 
@@ -111,11 +170,6 @@ private fun PlayerGlyph(kind: String, enabled: Boolean) {
                 line(5f,5f,5f,19f)
             }
             "queue" -> { line(3f,5f,21f,5f);line(3f,11f,21f,11f);line(3f,17f,15f,17f) }
-            "backward", "forward" -> {
-                drawArc(c, if(kind=="backward") -140f else -40f, if(kind=="backward") -290f else 290f, false,
-                    point(4f,4f), Size(16f*scale,16f*scale),style=Stroke(2f*scale))
-                if(kind=="backward") {line(4f,3f,4f,8f);line(4f,8f,9f,8f)} else {line(20f,3f,20f,8f);line(20f,8f,15f,8f)}
-            }
             "subtitle" -> { drawRect(c,point(3f,5f),Size(18f*scale,14f*scale),style=Stroke(2f*scale));line(6f,10f,11f,10f);line(13f,10f,18f,10f);line(6f,14f,9f,14f);line(11f,14f,18f,14f) }
             "audio" -> {
                 drawPath(Path().apply {moveTo(3f*scale,9f*scale);lineTo(7f*scale,9f*scale);lineTo(12f*scale,5f*scale);lineTo(12f*scale,19f*scale);lineTo(7f*scale,15f*scale);lineTo(3f*scale,15f*scale);close()},c,style=Stroke(2f*scale))
