@@ -1,6 +1,7 @@
 //! Real UDP/TCP sockets in owned Linux namespaces, with no route to production.
 use std::{
-    collections::BTreeMap, net::Ipv4Addr, path::PathBuf, time::Duration,
+    collections::BTreeMap, net::Ipv4Addr, path::PathBuf, sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -201,6 +202,12 @@ impl Network {
                 .filter(TransportAddr::is_relay),
         );
         ensure!(target.addrs.iter().all(TransportAddr::is_relay));
+        let server_config = Arc::new(
+            server
+                .create_server_config_builder(vec![ALPN.to_vec()])
+                .set_migration(false)
+                .build(),
+        );
         let (client_conn, server_conn) = tokio::time::timeout(WAIT, async {
             tokio::try_join!(
                 async {
@@ -214,6 +221,7 @@ impl Network {
                         .accept()
                         .await
                         .context("endpoint closed")?
+                        .accept_with(server_config)?
                         .await
                         .context("accept bootstrap")
                 }

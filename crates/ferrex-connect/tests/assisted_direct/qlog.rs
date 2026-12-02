@@ -2,13 +2,22 @@
 //! PathList alone caches transport labels and cannot prove migration safety.
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::{collections::HashMap, net::IpAddr, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    net::IpAddr,
+    path::Path,
+};
+
+#[derive(Default)]
+pub struct Summary {
+    pub retransmitted_stream_frames: usize,
+}
 
 pub async fn check(
     directory: &Path,
     expect_relay_data: bool,
     expected_files: usize,
-) -> Result<()> {
+) -> Result<Summary> {
     // Endpoint::close does not destroy application-held Connection/stream
     // handles. Wait for every writer's final flush, never ignore a partial tail.
     tokio::time::timeout(super::lab::WAIT, async {
@@ -32,6 +41,7 @@ pub async fn check(
     })
     .await
     .context("qlog writers did not close")??;
+    let mut summary = Summary::default();
     let mut files = 0;
     let mut relay_stream_frames = 0;
     let mut direct_stream_frames = 0;
@@ -44,6 +54,8 @@ pub async fn check(
         files += 1;
         let text = std::fs::read_to_string(&path)?;
         let mut tuples = HashMap::new();
+        let mut application_tuples = HashSet::new();
+        let mut sent_offsets = HashSet::new();
         for record in text.split('\u{1e}').filter(|s| !s.trim().is_empty()) {
             let value: Value = serde_json::from_str(record)?;
             let data = &value["data"];
@@ -72,6 +84,12 @@ pub async fn check(
                     }
                     _ => Some(false),
                 };
+                ensure!(
+                    expect_relay_data
+                        || !application_tuples.contains(&tuple)
+                        || relay == Some(false),
+                    "an application path changed to a non-direct tuple"
+                );
                 tuples.insert(tuple, relay);
             } else if value["name"] == "quic:packet_sent" {
                 let tuple =
@@ -86,6 +104,23 @@ pub async fn check(
                     if frame["frame_type"] == "stream"
                         || frame["frame_type"] == "datagram"
                     {
+                        ensure!(
+                            data["header"]["packet_type"] == "1RTT",
+                            "early application data is forbidden"
+                        );
+                        if frame["frame_type"] == "stream"
+                            && frame["raw"]["length"].as_u64().unwrap_or(0) > 0
+                        {
+                            let stream = frame["stream_id"]
+                                .as_u64()
+                                .context("stream id missing")?;
+                            let offset = frame["offset"]
+                                .as_u64()
+                                .context("stream offset missing")?;
+                            if !sent_offsets.insert((stream, offset)) {
+                                summary.retransmitted_stream_frames += 1;
+                            }
+                        }
                         let relay = route.context(
                             "application frame used bootstrap/custom tuple",
                         )?;
@@ -96,6 +131,7 @@ pub async fn check(
                                 .context("application frame length missing")?;
                         } else {
                             direct_stream_frames += 1;
+                            application_tuples.insert(tuple.to_owned());
                         }
                     }
                 }
@@ -113,7 +149,11 @@ pub async fn check(
         (relay_stream_frames > 0) == expect_relay_data,
         "qlog relay application-frame invariant failed"
     );
-    Ok(())
+    println!(
+        "qlog retransmitted STREAM offsets: {}",
+        summary.retransmitted_stream_frames
+    );
+    Ok(summary)
 }
 
 /// Marks a trace complete only when the transport releases its final writer.

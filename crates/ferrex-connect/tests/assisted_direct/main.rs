@@ -1,9 +1,9 @@
 //! Opt-in network acceptance lab. Run through ferrex-dev check with nft, tc,
 //! tcpdump and conntrack on PATH. Set FERREX_ASSISTED_OUTPUT outside the source
 //! tree (fresh per invocation). Only throwaway identities and synthetic payloads
-//! are used. This is characterization, not a product relay mode: the migration
-//! case MUST reproduce Iroh/Noq 1.5.0's known Sticky(PathId) limitation. A passing
-//! suite therefore records a NO-GO for enabling assisted transport as-is.
+//! are used. This tests stream affinity plus disabled passive path migration;
+//! it does not enable a product relay mode. The positive controls deliberately
+//! allow relayed payloads so the packet-level oracle must detect them.
 #[cfg(target_os = "linux")]
 mod direct;
 #[cfg(target_os = "linux")]

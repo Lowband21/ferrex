@@ -29,7 +29,9 @@ pub async fn run() -> Result<()> {
         "http",
         "wrong-key",
         "wrong-uuid",
-        "migration-counterexample",
+        "migration-before-write",
+        "migration-buffered",
+        "migration-positive-control",
     ] {
         if filter.as_ref().is_some_and(|filter| filter != name) {
             continue;
@@ -51,14 +53,6 @@ pub async fn run() -> Result<()> {
     }
     ensure!(ran > 0, "unknown FERREX_ASSISTED_CASE filter: {filter:?}");
     ensure!(failures.is_empty(), "failed cases: {failures:?}");
-    if filter
-        .as_ref()
-        .is_none_or(|name| name == "migration-counterexample")
-    {
-        println!(
-            "FEASIBILITY: NO-GO for production relay assistance with Sticky(PathId) alone; the passing migration case reproduces a relayed-data counterexample"
-        );
-    }
     Ok(())
 }
 async fn echo(pair: &Pair, cancel: &CancellationToken) -> Result<()> {
@@ -76,8 +70,8 @@ async fn case(name: &str) -> Result<()> {
     if ["http", "wrong-key", "wrong-uuid"].contains(&name) {
         return super::http::run(name).await;
     }
-    if name == "migration-counterexample" {
-        return super::migration::run().await;
+    if name.starts_with("migration-") {
+        return super::migration::run(name).await;
     }
     let mut network = Network::new(name, name == "unavailable").await?;
     let mut pair = network.pair().await?;

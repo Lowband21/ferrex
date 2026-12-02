@@ -30,7 +30,7 @@ members = [
   "crates/ferrex-flatbuffers",
   "crates/ferrexctl",
 ]
-exclude = ["vendor/subwave-appsink"]
+exclude = ["vendor/subwave-appsink", "vendor/iroh"]
 default-members = ["crates/ferrex-server", "crates/ferrex-core"]
 resolver = "3"
 
@@ -388,6 +388,7 @@ panic = "unwind"
 strip = "symbols"
 
 [patch.crates-io]
+iroh = { path = "vendor/iroh" }
 iced = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced" }
 iced_core = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_core" }
 iced_widget = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_widget" }
