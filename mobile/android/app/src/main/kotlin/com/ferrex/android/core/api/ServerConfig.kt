@@ -92,6 +92,16 @@ class ServerConfig : AutoCloseable {
             throw java.io.IOException("The direct connection is closed")
         }
 
+        /** Why a direct route failed, when the transport knows; null otherwise. */
+        fun directProblem(value: String): String? {
+            if (!isDirect(value)) return null
+            val status = try { routes[identity(value)]?.handle?.status() } catch (_: Exception) { null }
+            return if (status == DirectConnectionStatus.NO_DIRECT_ROUTE) NO_DIRECT_ROUTE else null
+        }
+
+        const val NO_DIRECT_ROUTE =
+            "No direct route to the server from this network. Try another network, or ask the server owner about a port forward."
+
         fun expectedServerId(value: String): String? = identity(value)
             .takeIf { it.startsWith("ferrex://server/") }?.removePrefix("ferrex://server/")?.substringBefore('/')
 

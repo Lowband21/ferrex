@@ -21,6 +21,10 @@ pub enum ConnectError {
     #[error("This connection is closed")]
     Closed,
     #[error(
+        "No direct route to the server from this network. Try another network, or ask the server owner about a port forward"
+    )]
+    NoDirectRoute,
+    #[error(
         "Could not look up that connection. Check the code link or ask the owner for a new one"
     )]
     CodeUnavailable,
@@ -82,6 +86,7 @@ pub enum DirectConnectionStatus {
     Connecting,
     Direct,
     Unavailable,
+    NoDirectRoute,
     IdentityMismatch,
     Closed,
 }
@@ -122,6 +127,9 @@ impl DirectConnection {
             BridgeStatus::Connecting => DirectConnectionStatus::Connecting,
             BridgeStatus::Direct => DirectConnectionStatus::Direct,
             BridgeStatus::Unavailable => DirectConnectionStatus::Unavailable,
+            BridgeStatus::NoDirectRoute => {
+                DirectConnectionStatus::NoDirectRoute
+            }
             BridgeStatus::IdentityMismatch => {
                 DirectConnectionStatus::IdentityMismatch
             }
@@ -140,6 +148,7 @@ impl DirectConnection {
     pub async fn connect(&self) -> Result<(), ConnectError> {
         self.0.connect().await.map_err(|_| match self.0.status() {
             BridgeStatus::IdentityMismatch => ConnectError::IdentityMismatch,
+            BridgeStatus::NoDirectRoute => ConnectError::NoDirectRoute,
             BridgeStatus::Closed => ConnectError::Closed,
             _ => ConnectError::Unavailable,
         })

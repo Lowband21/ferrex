@@ -169,9 +169,14 @@ impl State {
 
     pub fn connection_problem(&self) -> Option<&str> {
         self.direct_connection_error.as_deref().or_else(|| {
-            self.direct_connection.as_ref().and_then(|connection| {
-                (connection.status() == ferrex_connect::BridgeStatus::IdentityMismatch)
-                    .then_some("The server identity has changed. Ask its owner for a fresh connection link.")
+            self.direct_connection.as_ref().and_then(|connection| match connection.status() {
+                ferrex_connect::BridgeStatus::IdentityMismatch => Some(
+                    "The server identity has changed. Ask its owner for a fresh connection link.",
+                ),
+                ferrex_connect::BridgeStatus::NoDirectRoute => Some(
+                    "No direct route to the server from this network. Try another network, or ask the server owner about a port forward.",
+                ),
+                _ => None,
             })
         })
     }

@@ -29,7 +29,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
     ALPN, ConnectionDescriptor, client_endpoint,
-    route::{DIRECT_PATH_WAIT, DirectRoute},
+    route::{DIRECT_PATH_WAIT, DirectRoute, NoDirectPath},
 };
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -45,6 +45,9 @@ pub enum BridgeStatus {
     Direct,
     /// No direct connection is available.
     Unavailable,
+    /// The relay reached the server, but no direct path formed from this
+    /// network, and Ferrex never sends application data through a relay.
+    NoDirectRoute,
     /// The encrypted peer did not confirm the pinned database identity.
     IdentityMismatch,
     /// This bridge has permanently closed.
@@ -354,6 +357,8 @@ impl Shared {
                     BridgeStatus::Closed
                 } else if error.is::<IdentityMismatch>() {
                     BridgeStatus::IdentityMismatch
+                } else if error.is::<NoDirectPath>() {
+                    BridgeStatus::NoDirectRoute
                 } else {
                     BridgeStatus::Unavailable
                 });

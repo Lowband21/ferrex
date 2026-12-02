@@ -78,6 +78,11 @@ pub async fn run(name: &str) -> Result<()> {
             "relay-only redial returned {}",
             refused.status()
         );
+        ensure!(
+            bridge.status() == BridgeStatus::NoDirectRoute,
+            "relay-only redial reported {:?}, not NoDirectRoute",
+            bridge.status()
+        );
         println!("PRODUCT: lost direct path reported unavailable; relay-only redial refused");
 
         // A restored network supports a fresh hole-punched connection.

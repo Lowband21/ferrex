@@ -164,6 +164,10 @@ class FerrexApiClient(
                 (if (binding == null) httpClient else if (!binding.refreshAllowed) credentialValidationClient else boundClient)
                     .newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
+                        // The local bridge answers 502 when no direct path formed.
+                        if (response.code == 502) {
+                            ServerConfig.directProblem(baseUrl)?.let { return@withContext ApiResult.NetworkError(it) }
+                        }
                         return@withContext ApiResult.HttpError(
                             response.code,
                             response.message.ifBlank { "HTTP ${response.code}" },
