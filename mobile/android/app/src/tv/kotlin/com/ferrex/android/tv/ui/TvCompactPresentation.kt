@@ -84,6 +84,15 @@ internal fun tvCompactTextStyle(role: TvCompactTextRole): TextStyle = MaterialTh
     fontWeight = role.weight,
 )
 
+/** A role's style at the Home row scale: the size shrinks with the rows choice down to the role's floor. */
+@Composable
+internal fun tvRowTextStyle(metrics: TvRowMetrics, role: TvCompactTextRole): TextStyle =
+    tvCompactTextStyle(role).copy(fontSize = metrics.textSp(role).sp, lineHeight = metrics.lineSp(role).sp)
+
+/** Exact physical pixels from [TvRowMetrics] as Dp in the current density. */
+@Composable
+internal fun Int.tvPx(): Dp = with(LocalDensity.current) { this@tvPx.toDp() }
+
 /** Keep the authored density when a complete year/runtime fits at the actual native text size. */
 @Composable
 internal fun tvPosterColumns(availableWidth: Dp, maximum: Int = TvCompactGeometry.posterColumns): Int {

@@ -30,13 +30,16 @@ class TvRowMetricsTest {
             val m = tvRowMetrics(capacity, density, 1f, rows)
             val keys = listOf("resume") + (1..rows + 4).map { "shelf$it" }
             val sizes = keys.associateWith { if (it == "resume") m.resumeSlot else m.shelf }
-            val edges = tvShelfEdges(keys, sizes, m.gap, m.top, m.bottom)!!
+            val edges = m.homeEdges(keys, sizes)!!
             val case = "rows=$rows density=$density"
+            // The insets frame the scrolling window, so a scrolled window keeps the first window's margins.
+            assertEquals(case, capacity, m.top + m.window - m.gap + m.bottom)
             // From the top: Continue Watching plus the shelves that share its screen.
-            assertEquals(case, 1 + rows - m.resumePitches, edges.indexOf(tvShelfWindowEnd(edges, 0, capacity)!!))
-            // Every later section edge starts a window of exactly the chosen number of shelves.
+            assertEquals(case, 1 + rows - m.resumePitches, edges.indexOf(tvShelfWindowEnd(edges, 0, m.window)!!))
+            // Every later section edge starts a window of exactly the chosen number of shelves, on a whole pitch.
             for (start in 1 until keys.size - rows) {
-                assertEquals("$case start=$start", start + rows, edges.indexOf(tvShelfWindowEnd(edges, edges[start], capacity)!!))
+                assertEquals("$case start=$start", start + rows, edges.indexOf(tvShelfWindowEnd(edges, edges[start], m.window)!!))
+                assertEquals("$case start=$start", 0, edges[start] % m.pitch)
             }
             assertEquals(case, m.resumePitches, m.sectionPitches(m.resumeSlot))
             assertEquals(case, 1, m.sectionPitches(m.shelf))

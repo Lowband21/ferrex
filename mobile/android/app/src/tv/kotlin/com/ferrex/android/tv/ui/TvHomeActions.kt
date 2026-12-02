@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
@@ -253,16 +254,29 @@ internal fun TvHomeRowHeader(
             restoreInfo = 0
         }
     }
-    // One line tall: the actions are icon cells the height of the title line, not 48dp boxes.
-    val cell = with(androidx.compose.ui.platform.LocalDensity.current) {
+    // One line tall: the actions are icon cells the height of the title line, not 48dp boxes. Inside
+    // Home the row metrics size the line, so the header is exactly its slot of the shelf pitch.
+    val rowMetrics = LocalTvRowMetrics.current
+    val cell = rowMetrics?.header?.tvPx() ?: (with(androidx.compose.ui.platform.LocalDensity.current) {
         TvCompactTextRole.Section.lineHeight.sp.toDp()
-    } + 2.dp
+    } + 2.dp)
+    val icon = rowMetrics?.let { (it.headerLine * 0.7f).toInt().tvPx() } ?: 16.dp
+    val iconTint = if (rowMetrics != null) com.ferrex.android.ui.theme.ModernBrowseTheme.Muted else com.ferrex.android.ui.theme.ModernBrowseTheme.Text
     val cellPresentation = TvControlPresentation.Compact.copy(minHeight = cell, contentPadding = PaddingValues(4.dp))
-    Row(Modifier.fillMaxWidth().padding(TvCompactGeometry.homeLabelPadding),
+    val sidePadding = rowMetrics?.let { PaddingValues(start = it.railStart.tvPx(), end = it.railStart.tvPx()) }
+        ?: TvCompactGeometry.homeLabelPadding
+    Row(Modifier.fillMaxWidth().then(if (rowMetrics != null) Modifier.height(cell) else Modifier).padding(sidePadding),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TvCompactText(title, TvCompactTextRole.Section, Modifier.weight(1f, fill = false), maxLines = 1)
+            if (rowMetrics != null) {
+                androidx.compose.material3.Text(title, Modifier.weight(1f, fill = false),
+                    color = com.ferrex.android.ui.theme.ModernBrowseTheme.Text,
+                    style = tvRowTextStyle(rowMetrics, TvCompactTextRole.Section), maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            } else {
+                TvCompactText(title, TvCompactTextRole.Section, Modifier.weight(1f, fill = false), maxLines = 1)
+            }
             if ("info" in keys) TvCompactButton(
                 label = "About $title", contentDescription = "About $title",
                 modifier = Modifier.size(cell).focusProperties { if (onSeeAll != null) right = allRequester },
@@ -270,7 +284,7 @@ internal fun TvHomeRowHeader(
                 onClick = { infoOpen = true }, focusRequester = infoRequester,
                 testTag = FerrexQaTags.Tv.action(headerSurface, "info"),
                 onFocused = { focusRestorer.record(headerSurface, "info") },
-            ) { TvRowInfoIcon() }
+            ) { TvRowInfoIcon(icon, iconTint) }
         }
         if (onSeeAll != null) TvCompactButton(
             label = "See all $title", contentDescription = "See all $title", onClick = onSeeAll,
@@ -278,7 +292,7 @@ internal fun TvHomeRowHeader(
             presentation = cellPresentation,
             focusRequester = allRequester, testTag = FerrexQaTags.Tv.action(headerSurface, "see-all"),
             onFocused = { focusRestorer.record(headerSurface, "see-all") },
-        ) { BrowseIcon("browse", size = 16.dp) }
+        ) { BrowseIcon("browse", size = icon, tint = iconTint) }
     }
     if (infoOpen && description.isNotBlank()) {
         fun closeInfo() { infoOpen = false; restoreInfo++ }
@@ -326,9 +340,9 @@ internal fun TvHomeRowHeader(
 }
 
 @Composable
-private fun TvRowInfoIcon() {
-    val color = com.ferrex.android.ui.theme.ModernBrowseTheme.Text
-    androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
+private fun TvRowInfoIcon(iconSize: androidx.compose.ui.unit.Dp = 16.dp,
+    color: androidx.compose.ui.graphics.Color = com.ferrex.android.ui.theme.ModernBrowseTheme.Text) {
+    androidx.compose.foundation.Canvas(Modifier.size(iconSize)) {
         val stroke = 1.1.dp.toPx()
         drawCircle(color, radius = size.minDimension / 2 - stroke, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
         drawCircle(color, radius = stroke / 1.5f, center = androidx.compose.ui.geometry.Offset(size.width / 2, size.height * .30f))

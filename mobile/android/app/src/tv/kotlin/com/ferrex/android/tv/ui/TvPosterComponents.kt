@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
@@ -117,22 +118,17 @@ internal fun TvPosterRow(
             TvCompactText(it, maxLines = 2)
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Inside Home the row metrics own every size; outside it (debug references) the authored fit applies.
+        val rowMetrics = LocalTvRowMetrics.current
         val columns = tvPosterColumns(maxWidth)
-        val posterWidth = (maxWidth - TvCompactGeometry.gridGap * (columns - 1) - TvCompactGeometry.focusGutter * 2) / columns
-        // Artwork keeps its established size; every rail shares the full viewport.
-        val budget = LocalTvHomeShelfHeight.current
-        val metrics = LocalDensity.current
-        val posterCaption = with(metrics) { 31.sp.toDp() } + 9.dp
-        val resumeCaption = with(metrics) { 82.sp.toDp() } + 32.dp
-        val header = with(metrics) { 22.sp.toDp() } + 12.dp
-        val fittedPoster = budget?.let { ((it - posterCaption - header) / 1.5f).coerceAtLeast(40.dp) }
-        val fittedResume = budget?.let { ((it - resumeCaption - header) * (16f / 9f)).coerceAtLeast(72.dp) }
-        val resumeWidth = fittedResume?.coerceAtMost(TvCompactGeometry.continueWidth) ?: TvCompactGeometry.continueWidth
-        val cardWidth = fittedPoster?.coerceAtMost(posterWidth) ?: posterWidth
+        val fittedWidth = (maxWidth - TvCompactGeometry.gridGap * (columns - 1) - TvCompactGeometry.focusGutter * 2) / columns
+        val cardWidth = rowMetrics?.posterWidth?.tvPx() ?: fittedWidth
+        val resumeWidth = rowMetrics?.resumeWidth?.tvPx() ?: TvCompactGeometry.continueWidth
         LazyRow(
             state = listState,
-            horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
-            contentPadding = TvCompactGeometry.homeRailPadding,
+            horizontalArrangement = Arrangement.spacedBy(rowMetrics?.cardGap?.tvPx() ?: TvCompactGeometry.gridGap),
+            contentPadding = rowMetrics?.let { PaddingValues(start = it.railStart.tvPx(), end = it.railEnd.tvPx()) }
+                ?: TvCompactGeometry.homeRailPadding,
             modifier = Modifier
                 .fillMaxWidth()
                 .tvCompactFocusViewport()
@@ -156,6 +152,7 @@ internal fun TvPosterRow(
                     modifier = Modifier.width(if (wide) resumeWidth else cardWidth),
                     density = if (wide) TvPosterCardDensity.Continue else TvPosterCardDensity.Standard,
                     testTag = FerrexQaTags.Tv.poster(surfaceKey, itemKey),
+                    rowMetrics = rowMetrics,
                 )
             }
         }
@@ -179,6 +176,7 @@ internal fun TvPosterCard(
     testTag: String? = null,
     enabled: Boolean = true,
     artworkWidth: Dp? = null,
+    rowMetrics: TvRowMetrics? = null,
 ) {
     val imageResolutions = rememberEntryImages(entry, posterResolution, backdropResolution)
     var artFocused by remember { mutableStateOf(false) }
@@ -200,7 +198,9 @@ internal fun TvPosterCard(
         onFocusStateChanged = { artFocused = it },
     ) {
         when (density) {
-            TvPosterCardDensity.Standard -> StandardTvPosterCardContent(
+            TvPosterCardDensity.Standard -> if (rowMetrics != null) RowTvPosterCardContent(
+                entry, artFocused, imageResolutions, imageLoader, scope, rowMetrics,
+            ) else StandardTvPosterCardContent(
                 entry = entry, focused = artFocused,
                 imageResolutions = imageResolutions,
                 imageLoader = imageLoader,
@@ -213,7 +213,7 @@ internal fun TvPosterCard(
                 scope = scope,
                 artworkWidth = artworkWidth,
             )
-            TvPosterCardDensity.Continue -> ContinueTvPosterCardContent(entry, imageResolutions, imageLoader, scope, artFocused)
+            TvPosterCardDensity.Continue -> TvResumeWideContent(entry, imageResolutions, imageLoader, scope, artFocused, rowMetrics)
         }
     }
 }
@@ -242,6 +242,43 @@ private fun StandardTvPosterCardContent(
             }
         }
         TvPosterCaption(entry, titleLines = 1)
+    }
+}
+
+/** Home rail card on the row metrics: exact art and caption slots, so every rail is one shelf tall. */
+@Composable
+private fun RowTvPosterCardContent(
+    entry: TvPosterEntry,
+    focused: Boolean,
+    imageResolutions: Map<ImageRequestKey, ImageResolution>,
+    imageLoader: ImageLoader?,
+    scope: ServerCacheScope,
+    m: TvRowMetrics,
+) {
+    Column(Modifier.width(m.posterWidth.tvPx())) {
+        Box(Modifier.size(m.posterWidth.tvPx(), m.posterHeight.tvPx()).clip(TvCompactGeometry.artShape)
+            .then(if (focused) Modifier.border(m.focusRing.tvPx(), ModernBrowseTheme.Teal, TvCompactGeometry.artShape) else Modifier)) {
+            if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
+                imageKey = entry.imageKey, title = entry.title, fallbackPath = entry.publicFallbackPath,
+                imageResolutions = imageResolutions, imageLoader = imageLoader, scope = scope,
+            )
+            entry.progressFraction?.takeIf { it.isFinite() && it in 0f..1f }?.let { progress ->
+                Canvas(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomCenter)) {
+                    drawRect(ModernBrowseTheme.DetailsAction)
+                    drawRect(ModernBrowseTheme.Teal, size = size.copy(width = size.width * progress))
+                }
+            }
+        }
+        if (m.density.caption != TvRowCaption.None) {
+            Spacer(Modifier.height(m.captionGap.tvPx()))
+            Text(entry.title, Modifier.height(m.cardTitleLine.tvPx()), color = ModernBrowseTheme.Text,
+                style = tvRowTextStyle(m, TvCompactTextRole.CardTitle), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (m.density.caption == TvRowCaption.TitleAndMetadata) {
+            Spacer(Modifier.height(m.captionLineGap.tvPx()))
+            Text(entry.subtitle, Modifier.height(m.metadataLine.tvPx()), color = ModernBrowseTheme.Muted,
+                style = tvRowTextStyle(m, TvCompactTextRole.Metadata), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -277,17 +314,6 @@ private fun TvPosterCaption(entry: TvPosterEntry, titleLines: Int) {
     TvCompactText(entry.title, TvCompactTextRole.CardTitle, minLines = titleLines, maxLines = titleLines)
     Spacer(Modifier.height(3.dp))
     TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, minLines = 1, maxLines = 1)
-}
-
-@Composable
-private fun ContinueTvPosterCardContent(
-    entry: TvPosterEntry,
-    imageResolutions: Map<ImageRequestKey, ImageResolution>,
-    imageLoader: ImageLoader?,
-    scope: ServerCacheScope,
-    focused: Boolean,
-) {
-    TvResumeWideContent(entry, imageResolutions, imageLoader, scope, focused)
 }
 
 @Composable

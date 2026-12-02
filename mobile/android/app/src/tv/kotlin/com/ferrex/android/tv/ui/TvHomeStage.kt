@@ -32,7 +32,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -176,7 +178,7 @@ internal fun TvHomeContent(
         val focusedSection = sections.firstOrNull { it == last || homeRowHeaderSurface(it) == last }
         TvHomeViewport(sections, focusedSection, sections.firstOrNull { it in admittedShelves },
             scrollState, focusAllowed, onFocusHeader) { shelfLayout ->
-            if (connectionStatus.visible) TvHomeViewportSection("home-connection", shelfLayout) {
+            if (connectionStatus.visible) TvHomeViewportSection("home-connection", shelfLayout, pitchAligned = false) {
                 TvCompactActionPanel(title = connectionStatus.title, supportingText = connectionStatus.message,
                     modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding),
                     actions = listOf(TvActionPanelAction("retry-connection", connectionStatus.retryLabel, TvActionRole.Retry,
@@ -184,18 +186,23 @@ internal fun TvHomeContent(
                     surfaceKey = "home-connection", autoFocus = preferred == "home-connection")
             }
             playbackNotice?.let { notice ->
-                TvHomeViewportSection("home-playback-notice", shelfLayout) {
+                TvHomeViewportSection("home-playback-notice", shelfLayout, pitchAligned = false) {
                     TvCompactText(notice, modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding))
                 }
             }
-            if (statusVisible) TvHomeViewportSection("home-service-status", shelfLayout) {
+            if (statusVisible) TvHomeViewportSection("home-service-status", shelfLayout, pitchAligned = false) {
                 TvCompactActionPanel(title = renderedHome.title, supportingText = renderedHome.message,
                     modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding),
                     actions = listOf(TvActionPanelAction("retry-home", "Retry", TvActionRole.Retry, onSelect = onRetryContinueWatching)),
                     focusRestorer = focusRestorer, surfaceKey = "home-service-status", autoFocus = preferred == "home-service-status")
             }
             renderedHome.rows.forEach { row -> key(row.key) {
-                TvHomeViewportSection(row.surfaceKey, shelfLayout) {
+                // Rows of posters and Continue Watching (whose empty and error panels fill its slot) span
+                // whole pitches. The Channels row keeps its own, taller geometry, and a shelf with no items
+                // is only its header line, so both keep their own height as before rows.
+                val channelsRow = row.kind == HomeRowKind.Channels && channelRows[row.key] != null
+                val pitchAligned = !channelsRow && (row.kind == HomeRowKind.ContinueWatching || row.items.isNotEmpty())
+                TvHomeViewportSection(row.surfaceKey, shelfLayout, pitchAligned = pitchAligned) {
                     val onDetails: (TvPosterEntry) -> Unit = { entry ->
                         when {
                             homeActions != null -> homeActions.onDetails(row.key, entry.stableKey)
@@ -243,7 +250,15 @@ internal fun TvHomeContent(
     }
 }
 
-internal val LocalTvHomeShelfHeight = staticCompositionLocalOf<Dp?> { null }
+/** Home row geometry for the current viewport; null outside the Home viewport. */
+internal val LocalTvRowMetrics = staticCompositionLocalOf<TvRowMetrics?> { null }
+
+/** Lays a section out on whole pitches (content top-aligned), so no window ends inside a shelf. */
+internal fun Modifier.tvSnapToPitches(metrics: TvRowMetrics): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+    val height = metrics.sectionHeight(metrics.sectionPitches(placeable.height))
+    layout(placeable.width, height) { placeable.place(0, 0) }
+}
 
 internal class TvHomeShelfLayout(private val scroll: ScrollState) {
     private val sizes = mutableStateMapOf<String, Int>()
@@ -265,8 +280,7 @@ internal class TvHomeShelfLayout(private val scroll: ScrollState) {
 
     fun measure(key: String, height: Int) { sizes[key] = height }
 
-    fun edges(keys: List<String>, gap: Int, leading: Int, trailing: Int): List<Int>? =
-        tvShelfEdges(keys, sizes, gap, leading, trailing)
+    fun edges(keys: List<String>, metrics: TvRowMetrics): List<Int>? = metrics.homeEdges(keys, sizes)
 
     fun bind(next: ShelfGeometry?) {
         if (geometry == next) return
@@ -332,6 +346,7 @@ internal fun TvHomeViewport(
     scroll: ScrollState,
     focusAllowed: Boolean,
     onFocusHeader: (() -> Boolean)? = null,
+    rows: Int = TvRowDensity.DefaultRows,
     content: @Composable (TvHomeShelfLayout) -> Unit,
 ) {
     val shelfLayout = remember(scroll) { TvHomeShelfLayout(scroll) }
@@ -339,32 +354,34 @@ internal fun TvHomeViewport(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val capacity = with(density) { maxHeight.roundToPx() }.coerceAtLeast(1)
-        val gap = with(density) { TvCompactGeometry.homeShelfGap.roundToPx() }
-        val topPadding = 12.dp
-        val bottomPadding = TvCompactGeometry.pageVerticalInset
-        val leading = with(density) { topPadding.roundToPx() }
-        val trailing = with(density) { bottomPadding.roundToPx() }
-        val edges = shelfLayout.edges(sections, gap, leading, trailing)
+        // Whole-pixel rows: every section spans whole pitches, so each window ends on a shelf edge.
+        val metrics = remember(capacity, density.density, density.fontScale, rows) {
+            tvRowMetrics(capacity, density.density, density.fontScale, rows)
+        }
+        val gap = metrics.gap
+        // The insets sit outside the scroll, so every window has the first window's margins.
+        val window = metrics.window
+        val topPadding = with(density) { metrics.top.toDp() }
+        val edges = shelfLayout.edges(sections, metrics)
         // Allow the last shelf's top to be reached even while the previous
         // window is taller. The visible window still ends at the shelf edge.
         val tail = edges?.takeIf { it.size > 1 }?.let {
-            (capacity - (it.last() - it[it.lastIndex - 1])).coerceAtLeast(0)
+            (window - (it.last() - it[it.lastIndex - 1])).coerceAtLeast(0)
         } ?: 0
-        val scrollPadding = with(density) { (trailing + tail).toDp() }
-        val end = edges?.takeIf { current in it }?.let { tvShelfWindowEnd(it, current, capacity) }
-        val height = with(density) { (end?.minus(current) ?: capacity).toDp() }
-        val shelfBudget = if (maxHeight >= 422.dp) maxHeight / 2 else maxHeight
+        val scrollPadding = with(density) { (gap + tail).toDp() }
+        val end = edges?.takeIf { current in it }?.let { tvShelfWindowEnd(it, current, window) }
+        val height = with(density) { (end?.minus(current) ?: window).toDp() }
         SideEffect {
             shelfLayout.bind(edges?.let {
-                TvHomeShelfLayout.ShelfGeometry(sections, it, capacity, firstFocusable, focusAllowed)
+                TvHomeShelfLayout.ShelfGeometry(sections, it, window, firstFocusable, focusAllowed)
             })
         }
         CompositionLocalProvider(
             LocalBringIntoViewSpec provides TvRowOwnedScroll,
-            LocalTvHomeShelfHeight provides shelfBudget,
+            LocalTvRowMetrics provides metrics,
         ) {
             Column(
-                Modifier.fillMaxWidth().height(height)
+                Modifier.fillMaxWidth().padding(top = topPadding).height(height)
                     .onGloballyPositioned { shelfLayout.settle() }
                     .verticalScroll(scroll)
                     .onPreviewKeyEvent { event ->
@@ -378,7 +395,7 @@ internal fun TvHomeViewport(
                             shelfLayout.revealStart()
                             true
                         } else if (edges != null && target >= 0 &&
-                            edges[target + 1] > (tvShelfWindowEnd(edges, 0, capacity) ?: capacity)
+                            edges[target + 1] > (tvShelfWindowEnd(edges, 0, window) ?: window)
                         ) {
                             // The top may contain a passive section and no
                             // focus target. Route the next Up to the header.
@@ -387,8 +404,8 @@ internal fun TvHomeViewport(
                             false
                         }
                     }
-                    .padding(top = topPadding, bottom = scrollPadding),
-                verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.homeShelfGap),
+                    .padding(bottom = scrollPadding),
+                verticalArrangement = Arrangement.spacedBy(with(density) { gap.toDp() }),
             ) {
                 content(shelfLayout)
             }
@@ -398,13 +415,22 @@ internal fun TvHomeViewport(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun TvHomeViewportSection(key: String, layout: TvHomeShelfLayout, content: @Composable () -> Unit) {
+internal fun TvHomeViewportSection(
+    key: String,
+    layout: TvHomeShelfLayout,
+    // Shelves span whole pitches. Notices and status panels keep their own height, as before rows,
+    // so a one-line notice never leaves a shelf-sized hole; windows past them align to shelves again.
+    pitchAligned: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val metrics = LocalTvRowMetrics.current
     Column(
         Modifier.fillMaxWidth()
             .onSizeChanged { layout.measure(key, it.height) }
+            .then(if (metrics != null && pitchAligned) Modifier.tvSnapToPitches(metrics) else Modifier)
             .onFocusChanged { layout.focus(key, it.hasFocus) }
             .focusGroup(),
-        verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.homeHeadingGap),
+        verticalArrangement = Arrangement.spacedBy(metrics?.headingGap?.tvPx() ?: TvCompactGeometry.homeHeadingGap),
     ) {
         CompositionLocalProvider(LocalBringIntoViewSpec provides TvDefaultFocusScroll) {
             content()
@@ -475,7 +501,7 @@ internal fun ContinueWatchingSection(
     description: String = "",
     headerAutoFocus: Boolean = false,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.homeHeadingGap)) {
+    Column(verticalArrangement = Arrangement.spacedBy(LocalTvRowMetrics.current?.headingGap?.tvPx() ?: TvCompactGeometry.homeHeadingGap)) {
         TvHomeRowHeader(rowTitle, null, focusRestorer, TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
             headerAutoFocus, description)
         if (continueState.status !is ContinueWatchingStatus.Fresh) {
@@ -550,7 +576,7 @@ internal fun TvShelfSection(
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     val entries = remember(shelf.items) { shelf.items.map { it.toHomePosterEntry() } }
-    Column(verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.homeHeadingGap)) {
+    Column(verticalArrangement = Arrangement.spacedBy(LocalTvRowMetrics.current?.headingGap?.tvPx() ?: TvCompactGeometry.homeHeadingGap)) {
         TvHomeRowHeader(shelf.title, onSeeAll, focusRestorer, shelf.surfaceKey, headerAutoFocus, shelf.subtitle)
         TvPosterRow(
             title = null,

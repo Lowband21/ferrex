@@ -98,6 +98,15 @@ internal data class TvRowMetrics(
 
     fun sectionHeight(pitches: Int): Int = pitches * pitch - gap
 
+    /**
+     * The scrolling window: exactly [rows] pitches. [top] and [bottom] stay outside it, so a
+     * scrolled window keeps the same margins as the first one.
+     */
+    val window: Int get() = rows * pitch
+
+    /** Section edges inside [window]: every section with the gap after it spans whole pitches. */
+    fun homeEdges(keys: List<String>, sizes: Map<String, Int>): List<Int>? = tvShelfEdges(keys, sizes, gap, 0, gap)
+
     fun textSp(role: TvCompactTextRole): Float = role.scaledSp(scale)
 
     fun lineSp(role: TvCompactTextRole): Float = role.scaledLineSp(scale)

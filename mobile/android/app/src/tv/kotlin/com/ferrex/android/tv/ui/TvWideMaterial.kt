@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,13 +47,53 @@ internal fun TvWideMaterial(entry: TvPosterEntry, images: Map<ImageRequestKey, I
 /** Resume is the normal Wide material with its synopsis/second action omitted. */
 @Composable
 internal fun TvResumeWideContent(entry: TvPosterEntry, images: Map<ImageRequestKey, ImageResolution>,
-    loader: ImageLoader?, scope: ServerCacheScope, focused: Boolean = false) {
+    loader: ImageLoader?, scope: ServerCacheScope, focused: Boolean = false, rowMetrics: TvRowMetrics? = null) {
+    if (rowMetrics != null) {
+        TvRowResumeContent(entry, images, loader, scope, focused, rowMetrics)
+        return
+    }
     TvWideMaterial(entry, images, loader, scope, Modifier.fillMaxWidth(), artworkFocused = focused) {
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             // Text reserves measured line slots at the current font scale for the whole rail.
             TvCompactText(entry.title, TvCompactTextRole.WideTitle, maxLines = 2, minLines = 2)
             TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, maxLines = 2, minLines = 2)
             TvCompactText(entry.playbackLabel ?: entry.actionLabel, TvCompactTextRole.Body, maxLines = 1)
+        }
+    }
+}
+
+/** Resume on the row metrics: exact art and reading-plane slots; reserved lines fall at the block's end. */
+@Composable
+private fun TvRowResumeContent(entry: TvPosterEntry, images: Map<ImageRequestKey, ImageResolution>,
+    loader: ImageLoader?, scope: ServerCacheScope, focused: Boolean, m: TvRowMetrics) {
+    TvWideMaterial(entry, images, loader, scope, Modifier.width(m.resumeWidth.tvPx()), artworkFocused = focused,
+        artworkHeight = m.resumeHeight.tvPx()) {
+        Column(Modifier.fillMaxWidth().height(m.resumeReading.tvPx())
+            .padding(horizontal = m.readingPadding.tvPx(), vertical = m.readingPadding.tvPx())) {
+            val title = tvRowTextStyle(m, TvCompactTextRole.WideTitle)
+            val metadata = tvRowTextStyle(m, TvCompactTextRole.Metadata)
+            when (m.density.resumeReading) {
+                TvResumeReading.Line -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(entry.title, Modifier.weight(1f, fill = false), color = ModernBrowseTheme.Text, style = title,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    entry.tertiary?.takeIf { it.isNotBlank() }?.let {
+                        Text(" · $it", color = ModernBrowseTheme.Muted, style = metadata, maxLines = 1)
+                    }
+                }
+                TvResumeReading.TitleAndSubtitle -> {
+                    Text(entry.title, color = ModernBrowseTheme.Text, style = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(m.readingGap.tvPx()))
+                    Text(entry.subtitle, color = ModernBrowseTheme.Muted, style = metadata, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                TvResumeReading.Full -> {
+                    Text(entry.title, color = ModernBrowseTheme.Text, style = title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(m.readingGap.tvPx()))
+                    Text(entry.subtitle, color = ModernBrowseTheme.Muted, style = metadata, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(m.readingGap.tvPx()))
+                    Text(entry.playbackLabel ?: entry.actionLabel, color = ModernBrowseTheme.Text,
+                        style = tvRowTextStyle(m, TvCompactTextRole.Body), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
     }
 }
