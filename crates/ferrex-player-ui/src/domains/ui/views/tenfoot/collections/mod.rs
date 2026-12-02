@@ -9,6 +9,7 @@ use super::{
         self, Poster, action, frame, label,
         navigation::{self as nav, MenuActions, Scene, Subject, Target},
     },
+    content_width,
 };
 use crate::{
     common::{
@@ -382,7 +383,7 @@ fn directory(state: &State) -> Element<'_, UiMessage> {
         container(heading)
             .padding([
                 if compact { 4.0 * scale } else { 16.0 * scale },
-                browse::inset(state, state.window_size.width)
+                browse::inset(state, content_width(state))
             ])
             .height(if compact {
                 64.0 * scale
@@ -935,7 +936,7 @@ fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
             definition.summary.title.clone(),
             state.domains.ui.state.size_provider.scale_font(34.0),
         ))
-        .padding([10.0 * scale, browse::inset(state, state.window_size.width)])
+        .padding([10.0 * scale, browse::inset(state, content_width(state))])
         .height(title_height(state))
         .clip(true)
         .into()
@@ -945,7 +946,7 @@ fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
         heading = heading.push(container(label(
             crate::domains::ui::views::collections::collection_summary_row(&definition.summary).item_count,
             22.0 * scale).color(components::MUTED))
-            .padding([0.0,browse::inset(state,state.window_size.width)]));
+            .padding([0.0,browse::inset(state,content_width(state))]));
     }
     heading = heading.push(
         scrollable(controls)
@@ -1207,7 +1208,7 @@ pub fn scene(state: &State) -> Scene {
         let mode = library_surface::retained(state)
             .preferences
             .mode(SurfaceId::Collection(id));
-        let geometry = geometry(state, mode, state.window_size.width);
+        let geometry = geometry(state, mode, content_width(state));
         if let Some(input) = tab
             .and_then(|t| t.workspaces.get(&id))
             .and_then(|w| w.library_input())
@@ -1351,7 +1352,7 @@ pub fn scene(state: &State) -> Scene {
         FocusRect::new(0.0, 0.0, 160.0 * scale, 56.0 * scale),
         M::Refresh.into(),
     )];
-    let geometry = directory_geometry(state, state.window_size.width);
+    let geometry = directory_geometry(state, content_width(state));
     if tab.is_none_or(|tab| tab.summaries.is_empty()) {
         targets.push(Target::new(
             nav::key("collections-empty", "browse", "activate"),

@@ -405,7 +405,8 @@ pub fn input(
                 .focus
                 .focused()
                 .cloned();
-            if direction == SpatialDirection::Up && before == after && !modal {
+            if direction == SpatialDirection::Left && before == after && !modal
+            {
                 return crate::domains::ui::update::update_ui(
                     state,
                     UiShellMessage::TenFoot(Message::FocusHeader).into(),

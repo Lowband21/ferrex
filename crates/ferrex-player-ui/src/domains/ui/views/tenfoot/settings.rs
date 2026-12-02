@@ -410,7 +410,7 @@ pub fn input(state: &mut State, action: SpatialAction) -> DomainUpdateResult {
             let retained = &mut state.domains.ui.state.tenfoot_shell.settings;
             let before = retained.focus.focused().cloned();
             retained.focus.move_focus(direction);
-            if direction == SpatialDirection::Up
+            if direction == SpatialDirection::Left
                 && retained.focus.focused() == before.as_ref()
             {
                 return crate::domains::ui::shell_ui::tenfoot::update(
@@ -500,7 +500,7 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                 .height(Length::Shrink)
                 .padding([
                     12.0 * scale,
-                    (20.0 * scale).min(state.window_size.width * 0.025),
+                    (20.0 * scale).min(super::content_width(state) * 0.025),
                 ])
                 .on_press_maybe(enabled.then(|| {
                     shell(UiShellMessage::TenFoot(Message::SettingsAction {
@@ -527,7 +527,7 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
     let content: Element<'_, DomainMessage> =
         scrollable(container(content).max_width(1100.0 * scale).padding([
             24.0 * scale,
-            (48.0 * scale).min(state.window_size.width * 0.035),
+            (48.0 * scale).min(super::content_width(state) * 0.035),
         ]))
         .id(retained.scrollable_id.clone())
         .on_scroll(|viewport| {

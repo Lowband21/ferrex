@@ -133,7 +133,7 @@ pub(crate) fn change_browse_mode(
             super::tenfoot::browse::geometry(
                 state,
                 mode,
-                state.window_size.width,
+                super::tenfoot::content_width(state),
             )
         } else {
             super::library::geometry(state, mode, state.window_size.width)

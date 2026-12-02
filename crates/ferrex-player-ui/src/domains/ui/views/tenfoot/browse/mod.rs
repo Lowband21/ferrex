@@ -5,6 +5,7 @@ use super::components::{
     self, Poster, action, label,
     navigation::{self as nav, MenuActions, Scene, Subject, Target},
 };
+use super::content_width;
 use crate::{
     common::{
         focus::{FocusRect, SpatialAction},
@@ -161,7 +162,7 @@ fn controls(state: &State, id: LibraryId) -> Vec<Control> {
             }
         }
     }
-    if state.window_size.width < 1100.0 * scale {
+    if content_width(state) < 1100.0 * scale {
         for control in &mut controls {
             control.width = 48.0 * scale;
         }
@@ -195,7 +196,7 @@ fn toolbar_controls(state: &State) -> Vec<Control> {
         (super::super::header::picker_text_width(title, 22.0 * scale)
             + 60.0 * scale)
             .min(320.0 * scale)
-            .min(state.window_size.width * 0.25)
+            .min(content_width(state) * 0.25)
             .max(48.0 * scale);
     let mut choices = vec![picker];
     if let Some(id) = current_library(state) {
@@ -217,7 +218,7 @@ fn strip<'a>(
     });
     let total: f32 = controls.iter().map(|c| c.width).sum();
     let gap = if picker {
-        (state.window_size.width - total).max(0.0)
+        (content_width(state) - total).max(0.0)
     } else {
         0.0
     };
@@ -228,7 +229,7 @@ fn strip<'a>(
             picker && matches!(control.key.entity.as_str(), "wide" | "posters");
         let text: Element<'_, UiMessage> = if picker
             && index > 0
-            && state.window_size.width < 1100.0 * scale
+            && content_width(state) < 1100.0 * scale
         {
             let icon = match control.key.entity.as_str() {
                 "wide" => lucide_icons::Icon::Rows2,
@@ -546,7 +547,7 @@ pub(super) fn follow_row(state: &State, top: f32, offset: f32) -> f32 {
     };
     let surface = SurfaceId::Library(id);
     let mode = library_surface::retained(state).preferences.mode(surface);
-    let grid = geometry(state, mode, state.window_size.width);
+    let grid = geometry(state, mode, content_width(state));
     let rows = count(state, id).unwrap_or_default().div_ceil(grid.columns);
     let capacity = (viewport_height(state) / grid.row_height).floor().max(1.0);
     let row = (top / grid.row_height).round();
@@ -1012,8 +1013,8 @@ fn filters(state: &State) -> Element<'_, UiMessage> {
             column![container(label(title, 26.0 * scale)).height(40.0 * scale)]
                 .spacing(0);
         // Explicit wrapped rows keep every control reachable without a pointer.
-        let max_width = (state.window_size.width
-            - 2.0 * inset(state, state.window_size.width))
+        let max_width = (content_width(state)
+            - 2.0 * inset(state, content_width(state)))
         .max(1.0);
         let mut line = row![].spacing(8.0 * scale);
         let mut width = 0.0;
@@ -1066,7 +1067,7 @@ fn content(state: &State) -> Element<'_, UiMessage> {
     }
     if state.domains.ui.state.show_filter_panel {
         return container(filters(state))
-            .padding([24.0 * scale, inset(state, state.window_size.width)])
+            .padding([24.0 * scale, inset(state, content_width(state))])
             .height(Length::Fill)
             .into();
     }
@@ -1416,7 +1417,7 @@ pub fn scene(state: &State) -> Scene {
                     FocusRect::new(
                         0.0,
                         (64.0 + i as f32 * 64.0) * scale,
-                        state.window_size.width,
+                        content_width(state),
                         64.0 * scale,
                     ),
                     c.message,
@@ -1448,8 +1449,8 @@ pub fn scene(state: &State) -> Scene {
     if state.domains.ui.state.show_filter_panel {
         let mut targets: Vec<Target> = Vec::new();
         let mut y = 64.0 * scale;
-        let available = state.window_size.width
-            - 2.0 * inset(state, state.window_size.width);
+        let available =
+            content_width(state) - 2.0 * inset(state, content_width(state));
         for (_, controls) in filter_groups(state) {
             y += 40.0 * scale;
             let mut x = 0.0;
@@ -1498,7 +1499,7 @@ pub fn scene(state: &State) -> Scene {
             targets.push(Target::new(
                 nav::key("browse-status", kind, "retry"),
                 FocusRect::new(
-                    (state.window_size.width - 240.0 * scale).max(0.0),
+                    (content_width(state) - 240.0 * scale).max(0.0),
                     controls_height(state) + index as f32 * 64.0 * scale,
                     240.0 * scale,
                     56.0 * scale,
@@ -1510,7 +1511,7 @@ pub fn scene(state: &State) -> Scene {
     let mode = library_surface::retained(state)
         .preferences
         .mode(SurfaceId::Library(id));
-    let geometry = geometry(state, mode, state.window_size.width);
+    let geometry = geometry(state, mode, content_width(state));
     let titles = titles(state, id);
     let count = titles.as_ref().map_or(0, Titles::len);
     // Resolve the viewport geometry once for all titles in the scene.
@@ -1599,7 +1600,7 @@ fn toolbar_targets(state: &State) -> Vec<Target> {
     let scale = state.domains.ui.state.size_provider.scale;
     let controls = toolbar_controls(state);
     let total: f32 = controls.iter().map(|c| c.width).sum();
-    let gap = (state.window_size.width - total).max(0.0);
+    let gap = (content_width(state) - total).max(0.0);
     let mut targets = control_targets(controls, 0.0, scale, TOOLBAR);
     for (index, target) in targets.iter_mut().enumerate() {
         target.node.rect.x -= index as f32 * 8.0 * scale;
@@ -1610,40 +1611,7 @@ fn toolbar_targets(state: &State) -> Vec<Target> {
     targets
 }
 
-pub(crate) fn focus_inline_toolbar(state: &mut State) -> DomainUpdateResult {
-    state.domains.ui.state.tenfoot_shell.header_focus = None;
-    drop(nav::prepare(state));
-    let Some(first) = toolbar_controls(state)
-        .into_iter()
-        .find(|control| control.enabled)
-    else {
-        return DomainUpdateResult::task(Task::none());
-    };
-    state
-        .domains
-        .ui
-        .state
-        .tenfoot_library
-        .focus
-        .focus(first.key.clone());
-    DomainUpdateResult::task(input_focus::main(nav::widget_id(&first.key)))
-}
-
 pub fn input(state: &mut State, action: SpatialAction) -> DomainUpdateResult {
-    use crate::common::focus::SpatialDirection;
-    use crate::domains::ui::shell_ui::tenfoot::HeaderTarget;
-    if action == SpatialAction::Move(SpatialDirection::Left)
-        && inline_toolbar_width(state).is_some()
-        && let Some(first) = toolbar_controls(state)
-            .into_iter()
-            .find(|control| control.enabled)
-        && state.domains.ui.state.tenfoot_library.focus.focused()
-            == Some(&first.key)
-    {
-        state.domains.ui.state.tenfoot_shell.header_focus =
-            Some(HeaderTarget::Account);
-        return DomainUpdateResult::task(Task::none());
-    }
     let scene = scene(state);
     nav::input(state, action, scene)
 }
@@ -1893,12 +1861,12 @@ mod scene_tests {
         use crate::common::focus::SpatialDirection;
         use crate::domains::ui::shell_ui::tenfoot::{HeaderTarget, update};
         let (mut state, id) = fixture().await;
-        resize(&mut state, 1920.0, 1080.0, 1.0);
+        resize(&mut state, 1280.0, 720.0, 1.0);
         state.domains.ui.state.tenfoot_shell.header_focus =
             Some(HeaderTarget::Browse);
         drop(update(
             &mut state,
-            ShellMessage::Input(SpatialAction::Move(SpatialDirection::Down)),
+            ShellMessage::Input(SpatialAction::Move(SpatialDirection::Right)),
         ));
         assert!(state.domains.ui.state.tenfoot_shell.header_focus.is_none());
         let picker = nav::key("browse-picker", "library", "activate");
@@ -1909,6 +1877,24 @@ mod scene_tests {
             .tenfoot_library
             .focus
             .focus(picker.clone());
+        for (direction, expected) in [
+            (SpatialDirection::Left, Some(HeaderTarget::Home)),
+            (SpatialDirection::Down, Some(HeaderTarget::Browse)),
+            (SpatialDirection::Right, None),
+        ] {
+            drop(update(
+                &mut state,
+                ShellMessage::Input(SpatialAction::Move(direction)),
+            ));
+            assert_eq!(
+                state.domains.ui.state.tenfoot_shell.header_focus,
+                expected
+            );
+            assert_eq!(
+                state.domains.ui.state.tenfoot_library.focus.focused(),
+                Some(&picker)
+            );
+        }
         drop(update(
             &mut state,
             ShellMessage::Input(SpatialAction::Activate),
@@ -1978,7 +1964,7 @@ mod scene_tests {
         install_scoped(&mut state, id, (0..64).map(|n| movie(id, n)).collect());
         resize(&mut state, 1920.0, 1080.0, 1.25);
         let geometry =
-            geometry(&state, ViewMode::Posters, state.window_size.width);
+            geometry(&state, ViewMode::Posters, content_width(&state));
         let height =
             grid_window_height(viewport_height(&state), geometry.row_height);
         assert!(height >= 2.0 * geometry.row_height);
@@ -2016,6 +2002,42 @@ mod scene_tests {
             assert!(top >= y && top + card_height <= y + height);
         }
         assert!(scroll(&state) > 0.0);
+        let return_point = (
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_library
+                .focus
+                .focused()
+                .cloned(),
+            scroll(&state),
+        );
+        drop(input(
+            &mut state,
+            SpatialAction::Move(SpatialDirection::Left),
+        ));
+        assert!(state.domains.ui.state.tenfoot_shell.header_focus.is_some());
+        drop(crate::domains::ui::shell_ui::tenfoot::update(
+            &mut state,
+            ShellMessage::Input(SpatialAction::Move(SpatialDirection::Right)),
+        ));
+        assert!(state.domains.ui.state.tenfoot_shell.header_focus.is_none());
+        assert_eq!(
+            (
+                state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_library
+                    .focus
+                    .focused()
+                    .cloned(),
+                scroll(&state)
+            ),
+            return_point,
+        );
+
         for _ in 0..5 {
             drop(input(&mut state, SpatialAction::Move(SpatialDirection::Up)));
         }

@@ -100,10 +100,6 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
 }
 
 fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
-    if state.interface_mode.is_tenfoot() {
-        return view_tenfoot_primary_header(state);
-    }
-
     let sizes = &state.domains.ui.state.size_provider;
     let height =
         if matches!(state.domains.ui.state.view, ViewState::UserSettings)
@@ -650,19 +646,18 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
     }
 }
 
-fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
+pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
     use crate::domains::ui::shell_ui::tenfoot::{
         HEADER_TARGETS, HeaderTarget, Message,
     };
-    let scale = state.domains.ui.state.size_provider.scale;
-    let height = super::tenfoot::header_height(state);
-    let width = (88.0 * scale)
-        .min(state.window_size.width / HEADER_TARGETS.len() as f32);
+    let width = super::tenfoot::sidebar_width(state);
+    let height = super::tenfoot::sidebar_item_height(state);
     let active = crate::domains::ui::shell_ui::destinations::active(state);
-    let mut controls = row![];
+    let search_overlay = state.domains.search.state.presentation.is_overlay();
+    let mut controls = iced::widget::column![].spacing(height * 0.07);
     for target in HEADER_TARGETS {
         if target == HeaderTarget::Search {
-            controls = controls.push(Space::new().width(Length::Fill));
+            controls = controls.push(Space::new().height(height * 0.23));
         }
         let icon = match target {
             HeaderTarget::Home => Icon::House,
@@ -674,78 +669,67 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
             HeaderTarget::Account => Icon::User,
             HeaderTarget::WatchRecovery => Icon::RotateCcw,
         };
-        let selected = match target {
-            HeaderTarget::Home => active == Some(Destination::Home),
-            HeaderTarget::Browse => matches!(
-                active,
-                Some(Destination::Browse(_) | Destination::BrowseAll)
-            ),
-            HeaderTarget::Collections => {
-                active == Some(Destination::Collections)
+        let selected = if search_overlay {
+            target == HeaderTarget::Search
+        } else {
+            match target {
+                HeaderTarget::Home => active == Some(Destination::Home),
+                HeaderTarget::Browse => matches!(
+                    active,
+                    Some(Destination::Browse(_) | Destination::BrowseAll)
+                ),
+                HeaderTarget::Collections => {
+                    active == Some(Destination::Collections)
+                }
+                HeaderTarget::Channels => active == Some(Destination::Channels),
+                HeaderTarget::Search => matches!(
+                    super::tenfoot::route(state),
+                    Some(super::tenfoot::Route::Search)
+                ),
+                HeaderTarget::Account => matches!(
+                    super::tenfoot::route(state),
+                    Some(
+                        super::tenfoot::Route::Settings
+                            | super::tenfoot::Route::Management(_)
+                    )
+                ),
+                _ => false,
             }
-            HeaderTarget::Channels => active == Some(Destination::Channels),
-            HeaderTarget::Search => matches!(
-                super::tenfoot::route(state),
-                Some(super::tenfoot::Route::Search)
-            ),
-            HeaderTarget::Account => matches!(
-                super::tenfoot::route(state),
-                Some(
-                    super::tenfoot::Route::Settings
-                        | super::tenfoot::Route::Management(_)
-                )
-            ),
-            _ => false,
         };
         let focused =
             state.domains.ui.state.tenfoot_shell.header_focus == Some(target);
         let button = button(
-            container(icon_text_with_size(icon, 26.0 * scale))
-                .center_x(Length::Fill)
-                .center_y(Length::Fill),
+            container(icon_text_with_size(
+                icon,
+                (height * 0.45).min(width * 0.45),
+            ))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
         )
-        .on_press(Message::ActivateHeader(target).into())
-        .width(width)
+        .on_press_maybe(
+            (!search_overlay).then(|| Message::ActivateHeader(target).into()),
+        )
+        .width(Length::Fill)
         .height(height)
-        .padding(0)
+        .padding([0.0, width * 0.055])
+        .clip(true)
         .style(cell_style(selected, focused));
-        let framed = cell_frame(button, false, focused);
-        let framed: Element<'a, UiMessage> = if focused {
-            Stack::new()
-                .push(framed)
-                .push(
-                    iced::widget::float(
-                        container(text(target.label()).size(16.0 * scale))
-                            .padding(8.0 * scale)
-                            .style(theme::Container::Card.style()),
-                    )
-                    .translate(move |bounds, viewport| {
-                        iced::Vector::new(
-                            (viewport.x + viewport.width
-                                - bounds.x
-                                - bounds.width)
-                                .min(0.0),
-                            height + 4.0 * scale,
-                        )
-                    }),
-                )
-                .into()
-        } else {
-            framed
-        };
         controls = controls.push(
             container(hint_tooltip(
-                framed,
+                segment_frame(button, selected, focused, false),
                 target.label(),
-                tooltip::Position::Bottom,
-                scale,
+                tooltip::Position::Right,
+                state.domains.ui.state.size_provider.scale,
             ))
             .id(iced::widget::Id::from(format!("tenfoot-header:{target:?}"))),
         );
     }
-    container(row_baseline(controls.width(Length::Fill).height(height)))
+    container(controls.width(Length::Fill))
+        .width(width)
+        .height(Length::Fill)
+        .padding([height * 0.14, width * 0.045])
         .style(|_| container::Style {
-            background: Some(iced::Color::from_rgb8(17, 29, 37).into()),
+            background: Some(iced::Color::from_rgb8(16, 33, 41).into()),
             ..Default::default()
         })
         .into()
@@ -1154,7 +1138,7 @@ fn interface_mode_toggle_button<'a>(state: &State) -> Element<'a, UiMessage> {
 /// Height of the existing native primary header wrapper.
 pub fn actual_height(state: &State) -> f32 {
     if state.interface_mode.is_tenfoot() {
-        crate::domains::ui::views::tenfoot::header_height(state)
+        0.0
     } else {
         let minimum = 64.0 * state.domains.ui.state.size_provider.scale;
         if super::browse_controls::active(state) {

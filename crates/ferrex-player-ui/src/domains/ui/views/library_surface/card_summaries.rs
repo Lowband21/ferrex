@@ -401,7 +401,9 @@ fn owner(
                         super::retained(state)
                             .preferences
                             .mode(SurfaceId::BrowseAll),
-                        state.window_size.width,
+                        crate::domains::ui::views::tenfoot::content_width(
+                            state,
+                        ),
                     )
                 } else {
                     super::super::library::geometry(
@@ -484,7 +486,7 @@ fn owner(
                 crate::domains::ui::views::tenfoot::collections::geometry(
                     state,
                     retained.preferences.mode(surface_id),
-                    state.window_size.width,
+                    crate::domains::ui::views::tenfoot::content_width(state),
                 )
             } else {
                 super::SurfaceGeometry::new(
@@ -647,7 +649,7 @@ pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
         crate::domains::ui::views::tenfoot::browse::geometry(
             state,
             mode,
-            state.window_size.width,
+            crate::domains::ui::views::tenfoot::content_width(state),
         )
     } else {
         super::super::library::geometry(state, mode, state.window_size.width)

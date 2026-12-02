@@ -108,7 +108,6 @@ fn native_tenfoot_populated_home_search_return_and_wide_material() {
         size,
     );
     assert_eq!(state.domains.ui.state.tenfoot_home.scroll_y, 0.0);
-    assert!(state.domains.ui.state.tenfoot_shell.header_focus.is_some());
 
     // This isolated preset supplies presentation data only. Production Details
     // hydration and exact Back are exercised by the real HTTP layout tests.

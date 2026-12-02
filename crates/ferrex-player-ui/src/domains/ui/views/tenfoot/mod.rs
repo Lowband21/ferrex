@@ -91,15 +91,30 @@ pub fn header_collapsed(_state: &State) -> bool {
     false
 }
 
-fn header_row_height(state: &State) -> f32 {
-    let sizes = &state.domains.ui.state.size_provider;
-    sizes
-        .scale(72.0)
-        .max(sizes.scale_font(24.0) + sizes.scale(32.0))
+pub(crate) fn sidebar_visible(state: &State) -> bool {
+    state.interface_mode.is_tenfoot()
+        && state.is_authenticated
+        && state.domains.ui.state.view.has_header()
 }
 
-pub fn header_height(state: &State) -> f32 {
-    header_row_height(state) * if header_wraps(state) { 2.0 } else { 1.0 }
+pub(crate) fn sidebar_width(state: &State) -> f32 {
+    let sizes = &state.domains.ui.state.size_provider;
+    sizes.scale(72.0).min(state.window_size.width * 0.16)
+}
+
+pub(crate) fn sidebar_item_height(state: &State) -> f32 {
+    use crate::domains::ui::shell_ui::tenfoot::HEADER_TARGETS;
+    state
+        .domains
+        .ui
+        .state
+        .size_provider
+        .scale(55.0)
+        .min(state.window_size.height / (HEADER_TARGETS.len() as f32 + 1.0))
+}
+
+pub(crate) fn content_width(state: &State) -> f32 {
+    (state.window_size.width - sidebar_width(state)).max(1.0)
 }
 
 pub(crate) fn library_surface_id(

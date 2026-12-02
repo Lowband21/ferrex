@@ -26,7 +26,7 @@ pub(super) fn action_width(title: &str, scale: f32) -> f32 {
 pub(super) fn constrained(state: &State) -> bool {
     let scale = state.domains.ui.state.size_provider.scale;
     components::content_height(state) < (72.0 + 84.0 + 128.0) * scale
-        || state.window_size.width < 680.0 * scale
+        || super::super::content_width(state) < 680.0 * scale
 }
 
 fn content_focus(state: &State) -> Option<&SemanticFocusKey> {
@@ -236,7 +236,10 @@ pub(super) fn title<'a>(
         })
     });
     container(content)
-        .padding([10.0 * scale, browse::inset(state, state.window_size.width)])
+        .padding([
+            10.0 * scale,
+            browse::inset(state, super::super::content_width(state)),
+        ])
         .width(Length::Fill)
         .into()
 }

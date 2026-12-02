@@ -1053,7 +1053,7 @@ pub(crate) fn layout_demands(state: &State) -> Vec<LayoutDemand> {
     let Some(data) = LayoutHome::from_state(state) else {
         return Vec::new();
     };
-    let layout = Layout::new(state, state.window_size.width);
+    let layout = Layout::new(state, super::content_width(state));
     let vertical = vertical(state);
     let mut top = layout.section_gap
         + layout_notice(state)
@@ -1143,8 +1143,11 @@ fn shelf_offset(
         .rows
         .iter()
         .position(|candidate| candidate.row_key == row.row_key)?;
-    let edges =
-        shelf_edges(state, Layout::new(state, state.window_size.width), &data);
+    let edges = shelf_edges(
+        state,
+        Layout::new(state, super::content_width(state)),
+        &data,
+    );
     let shelf = index + usize::from(layout_notice(state).is_some());
     let (top, bottom) = (edges[shelf], edges[shelf + 1]);
     if bottom - top > viewport {
@@ -1192,7 +1195,7 @@ fn set_layout_focus(
     state: &mut State,
     focus: LayoutFocusId,
 ) -> Task<UiMessage> {
-    let layout = Layout::new(state, state.window_size.width);
+    let layout = Layout::new(state, super::content_width(state));
     let native = (!matches!(focus, LayoutFocusId::Channel { .. }))
         .then(|| TenFootFocusId::Layout(focus.clone()));
     let remember_item = matches!(
@@ -1591,11 +1594,19 @@ pub(crate) fn menu_scroll(
     layout_full_menu(state, &focus)
         .then(|| state.domains.ui.state.tenfoot_home.scrollable_id.clone())
 }
-pub fn at_header_boundary(state: &State, direction: SpatialDirection) -> bool {
-    direction == SpatialDirection::Up
-        && state.domains.ui.state.tenfoot_home.row_info.is_none()
-        && state.domains.ui.state.poster_menu_open.is_none()
-        && move_home_focus(state, direction).is_none()
+pub(crate) fn at_content_boundary(
+    state: &State,
+    direction: SpatialDirection,
+) -> bool {
+    if state.domains.ui.state.tenfoot_home.row_info.is_some()
+        || state.domains.ui.state.poster_menu_open.is_some()
+    {
+        return false;
+    }
+    let next = move_home_focus(state, direction);
+    next.is_none()
+        || (direction == SpatialDirection::Left
+            && next == resolved_home_focus(state))
 }
 fn set_focus(state: &mut State, focus: TenFootFocusId) -> Task<UiMessage> {
     let TenFootFocusId::Layout(focus) = focus;
@@ -1659,7 +1670,7 @@ fn remember_channel_point(
     else {
         return false;
     };
-    let layout = Layout::new(state, state.window_size.width);
+    let layout = Layout::new(state, super::content_width(state));
     let visit = data.visit;
     let home = &mut state.domains.ui.state.tenfoot_home;
     // A press records its actual point without running reveal first: the caller

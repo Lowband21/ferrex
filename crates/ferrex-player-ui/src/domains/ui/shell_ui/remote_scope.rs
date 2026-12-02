@@ -1093,7 +1093,7 @@ impl RemoteScope<'_> {
                 {
                     messages.push(message);
                 } else if before == next
-                    && direction == SpatialDirection::Up
+                    && direction == SpatialDirection::Left
                     && self.allow_header
                     && !self.modal
                 {
@@ -1761,7 +1761,7 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
                 {
                     shell.publish(self.bind_detail_outcome(message));
                 } else if before == next
-                    && direction == SpatialDirection::Up
+                    && direction == SpatialDirection::Left
                     && !self.modal
                     && self.allow_header
                 {

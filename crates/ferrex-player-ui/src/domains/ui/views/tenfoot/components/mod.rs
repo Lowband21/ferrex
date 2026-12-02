@@ -24,11 +24,9 @@ pub const PRIMARY: Color = Color::from_rgb8(242, 242, 235);
 pub const MUTED: Color = Color::from_rgb8(179, 192, 194);
 pub const EDGE: Color = Color::from_rgb8(56, 80, 90);
 
-/// Leaf coordinates start below the shared shell header. Native responsive
-/// bounds take precedence when rendering; this is the same fallback used by
-/// logical input and service demand before a viewport has been observed.
+/// Fallback until a couch route measures its own content viewport.
 pub fn content_height(state: &State) -> f32 {
-    (state.window_size.height - super::header_height(state)).max(1.0)
+    state.window_size.height.max(1.0)
 }
 
 fn poster_caption_height(scale: f32) -> f32 {

@@ -365,7 +365,7 @@ class TvCompactQaActivity : ComponentActivity() {
                             false
                         }) {
                     TvNavigationShell(if(scene=="browse") "browse" else "collections",if(scene=="browse") "Authored cinema preview" else "Strange company",
-                        enabled=true,modalVisible=qaEditorVisit!=null,connectionLabel="Authored fixture",headerFocus=headerEntry,
+                        enabled=true,modalVisible=qaEditorVisit!=null,headerFocus=headerEntry,
                         onDestination={ action="Authored navigation $it" },onDiagnostics={ action="Authored diagnostics" }) { rootPadding ->
                     Box(Modifier.fillMaxSize().onFocusChanged { bodyHasFocus=it.hasFocus }.focusGroup()) {
                     if(scene=="browse") {
@@ -411,7 +411,7 @@ class TvCompactQaActivity : ComponentActivity() {
                             onPlay={card->action="Authored Play ${card.route.mediaId}";detail=members[cards.indexOfFirst { it.stableKey==card.stableKey }]},
                             playable={true},playLabel={"Play"},
                             onSyncSelected={hydrate("Retry selected library")},onRetryAll={hydrate("Retry all libraries")},onClearSelected={},onClearAll={},onChangeServer={},onResetConnection={},onOpenDiagnostics={},
-                            contentPadding=rootPadding,onFocusHeader={runCatching {headerEntry.requestFocus();true}.getOrDefault(false)})
+                            contentPadding=rootPadding)
                     } else {
                         Column(Modifier.fillMaxSize().padding(rootPadding).cancelTvFocusEntryOnNavigation(focus),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                             // This owner exists only while the displayed collection branch exists.

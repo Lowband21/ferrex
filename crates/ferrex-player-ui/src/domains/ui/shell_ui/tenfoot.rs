@@ -106,13 +106,6 @@ pub const HEADER_TARGETS: [HeaderTarget; 7] = [
     HeaderTarget::Account,
 ];
 
-pub fn header_row_split() -> usize {
-    HEADER_TARGETS
-        .iter()
-        .position(|target| *target == HeaderTarget::Channels)
-        .expect("Channels starts the second wrapped header row")
-}
-
 #[derive(Debug, Clone)]
 pub enum Message {
     OpenRemoteController,
@@ -1458,19 +1451,12 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                         update(state, Message::ActivateHeader(target))
                     }
                     SpatialAction::Back
-                    | SpatialAction::Move(SpatialDirection::Down) => {
+                    | SpatialAction::Move(SpatialDirection::Right) => {
                         update(state, Message::FocusContent)
                     }
-                    SpatialAction::Move(
-                        SpatialDirection::Up | SpatialDirection::Left,
-                    ) => {
+                    SpatialAction::Move(SpatialDirection::Up) => {
                         state.domains.ui.state.tenfoot_shell.header_focus =
                             Some(HeaderTarget::Account);
-                        DomainUpdateResult::task(Task::none())
-                    }
-                    SpatialAction::Move(SpatialDirection::Right) => {
-                        state.domains.ui.state.tenfoot_shell.header_focus =
-                            Some(HeaderTarget::Home);
                         DomainUpdateResult::task(Task::none())
                     }
                     _ => DomainUpdateResult::task(Task::none()),
@@ -1486,59 +1472,28 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     .iter()
                     .position(|item| *item == target)
                     .unwrap_or(0);
-                let row_split = header_row_split();
                 match action {
-                    SpatialAction::Move(SpatialDirection::Right) if target==HeaderTarget::Account && super::super::bulk_watch::recovery_footer_visible(state) => {
-                        state.domains.ui.state.tenfoot_shell.header_focus=Some(HeaderTarget::WatchRecovery);
-                    }
-                    SpatialAction::Move(SpatialDirection::Right)
-                        if target == HeaderTarget::Account
-                            && tenfoot::browse::inline_toolbar_width(state).is_some() =>
-                    {
-                        return tenfoot::browse::focus_inline_toolbar(state);
-                    }
                     SpatialAction::Move(SpatialDirection::Down)
-                        if tenfoot::header_wraps(state)
-                            && header_index < row_split =>
+                        if target == HeaderTarget::Account
+                            && super::super::bulk_watch::recovery_footer_visible(state) =>
                     {
                         state.domains.ui.state.tenfoot_shell.header_focus =
-                            Some(
-                                HEADER_TARGETS[(header_index + row_split)
-                                    .min(HEADER_TARGETS.len() - 1)],
-                            );
+                            Some(HeaderTarget::WatchRecovery);
                     }
-                    SpatialAction::Move(SpatialDirection::Up)
-                        if tenfoot::header_wraps(state)
-                            && header_index >= row_split =>
-                    {
-                        state.domains.ui.state.tenfoot_shell.header_focus =
-                            Some(
-                                HEADER_TARGETS[(header_index - row_split)
-                                    .min(row_split - 1)],
-                            );
-                    }
-                    SpatialAction::Move(
-                        SpatialDirection::Left | SpatialDirection::Right,
-                    ) => {
-                        let index = HEADER_TARGETS
-                            .iter()
-                            .position(|item| *item == target)
-                            .unwrap_or(0);
-                        let index = if action
-                            == SpatialAction::Move(SpatialDirection::Left)
-                        {
-                            index.saturating_sub(1)
+                    SpatialAction::Move(direction @ (SpatialDirection::Up | SpatialDirection::Down)) => {
+                        let next = if direction == SpatialDirection::Up {
+                            header_index.saturating_sub(1)
                         } else {
-                            (index + 1).min(HEADER_TARGETS.len() - 1)
+                            (header_index + 1).min(HEADER_TARGETS.len() - 1)
                         };
                         state.domains.ui.state.tenfoot_shell.header_focus =
-                            Some(HEADER_TARGETS[index]);
+                            Some(HEADER_TARGETS[next]);
                     }
                     SpatialAction::Activate => {
                         return update(state, Message::ActivateHeader(target));
                     }
                     SpatialAction::Back
-                    | SpatialAction::Move(SpatialDirection::Down) => {
+                    | SpatialAction::Move(SpatialDirection::Right) => {
                         return update(state, Message::FocusContent);
                     }
                     SpatialAction::Search => {
@@ -1583,8 +1538,19 @@ pub fn content_input(
                     state,
                 );
             }
-            let boundary = matches!(action,SpatialAction::Move(direction) if tenfoot::home::at_header_boundary(state,direction));
-            if boundary
+            if action == SpatialAction::Move(SpatialDirection::Left)
+                && tenfoot::home::at_content_boundary(
+                    state,
+                    SpatialDirection::Left,
+                )
+            {
+                return update(state, Message::FocusHeader);
+            }
+            if action == SpatialAction::Move(SpatialDirection::Up)
+                && tenfoot::home::at_content_boundary(
+                    state,
+                    SpatialDirection::Up,
+                )
                 && let Some(task) = tenfoot::home::reveal_page_start(state)
             {
                 return DomainUpdateResult::task(task);
@@ -1599,24 +1565,13 @@ pub fn content_input(
                     SpatialAction::Search => H::Search,
                 },
             );
-            if boundary && state.domains.ui.state.poster_menu_open.is_none() {
-                let _ = update(state, Message::FocusHeader);
-            }
             result.task = Task::batch([result.task,
                 super::super::home_rows::runtime::channels::release_moved_native_focus(state)]);
             result
         }
         Some(Route::Detail) => {
             if let SpatialAction::Move(direction) = action {
-                // One detail build and plan solve serve both the header
-                // boundary check and the move; neither reads state the other
-                // changes before the move runs.
                 let frame = tenfoot::detail::TenFootDetailFrame::new(state);
-                if tenfoot::detail::at_header_boundary_with(
-                    state, &frame, direction,
-                ) {
-                    return update(state, Message::FocusHeader);
-                }
                 return tenfoot::detail::move_tenfoot_detail_focus(
                     state, frame, direction,
                 );
@@ -1663,7 +1618,7 @@ pub fn content_input(
             SpatialAction::Back => {
                 super::update_shell_ui(state, UiShellMessage::NavigateBack)
             }
-            SpatialAction::Move(SpatialDirection::Up) => {
+            SpatialAction::Move(SpatialDirection::Left) => {
                 update(state, Message::FocusHeader)
             }
             _ => DomainUpdateResult::task(Task::none()),

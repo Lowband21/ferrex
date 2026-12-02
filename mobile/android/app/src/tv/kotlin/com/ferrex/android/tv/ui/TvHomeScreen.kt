@@ -1290,12 +1290,12 @@ internal fun TvHomeScreen(
     CompositionLocalProvider(LocalTvFocusAllowed provides !modalVisible) {
     val rootDestination = when (childScreen) { TvHomeChild.Collections -> "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; is TvHomeChild.Grid -> "browse"; else -> "home" }
     TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> "Collections"; "browse" -> "Browse"; "search" -> "Search"; "channels" -> channelPresentation?.board?.board?.title ?: "Channels"; "account" -> "Account & Server"; else -> "Home" },
-        enabled = childScreen !is TvHomeChild.Detail, modalVisible = modalVisible, connectionLabel = state.view.status.short,
+        enabled = childScreen !is TvHomeChild.Detail, modalVisible = modalVisible,
         headerFocus = headerFocus, onDestination = ::selectRoot, onBack = if(nav.collectionFrame() != null) ({ handleBack(BackSource.EXPLICIT) }) else null,
         onRefresh = if(childScreen == TvHomeChild.Collections && inspection == null) ({ collectionSaveController?.loadDirectory() }) else null,
         onDiagnostics = onOpenDiagnostics, onNavigationInterrupted = { browsePlayRequest = null }, channelsEnabled = channelFeature != null,
         modernTypography = childScreen == TvHomeChild.Search || childScreen == TvHomeChild.Channels,
-        homeStageNavigation = childScreen == null, homeFocusRestorer = homeFocusRestorer) { rootPadding ->
+        homeFocusRestorer = homeFocusRestorer) { rootPadding ->
     when (val screen = childScreen) {
         TvHomeChild.Account -> TvAccountServerScreen(rootPadding, state.view.status.short,
             onRetryConnection, { accountCacheAction(TvAccountCacheAction.Refresh) },
@@ -1308,7 +1308,7 @@ internal fun TvHomeScreen(
             cardForMember=cachedBrowse::cardForMember, contentPadding=rootPadding,wide=collectionMode==CollectionViewMode.Wide,onWideChanged={changeCollectionLayout(if(it) CollectionViewMode.Wide else CollectionViewMode.Posters)},
             directoryPreview=collectionState.preview,directoryList=collectionDirectoryList,directoryRestorer=directoryFocus,
             onPreview={id,_ -> if(admittedCollectionAuthority()!=null && childScreen==TvHomeChild.Collections) controller.preview(id)},
-            memberPresentation=cachedBrowse::presentation,onPlayOccurrence={resolveCollectionMember(it,true)},onFocusHeader={runCatching {headerFocus.requestFocus();true}.getOrDefault(false)},showHeader=false) }
+            memberPresentation=cachedBrowse::presentation,onPlayOccurrence={resolveCollectionMember(it,true)},showHeader=false) }
         TvHomeChild.Channels -> channelPresentation?.let { p -> com.ferrex.android.tv.ui.channels.TvChannelsScreen(p,
             channelFocus, imageResolutions, imageLoader, scope, onBack={
                 if (channelFeature?.feature?.currentFence() == p.model.fence) handleBack(BackSource.EXPLICIT)
@@ -1370,7 +1370,7 @@ internal fun TvHomeScreen(
             onChangeServer = onChangeServer,
             onResetConnection = onResetConnection,
             onOpenDiagnostics = onOpenDiagnostics,
-            contentPadding = rootPadding, onFocusHeader = { runCatching { headerFocus.requestFocus(); true }.getOrDefault(false) },
+            contentPadding = rootPadding,
         )
         is TvHomeChild.Detail -> TvMediaDetailScreen(
             detailResult = detailResult,

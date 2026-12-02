@@ -86,6 +86,7 @@ import com.ferrex.android.ui.theme.FerrexDesignTokens
 import com.ferrex.android.ui.theme.TvFocusTreatmentRole
 
 val LocalTvFocusAllowed = compositionLocalOf { true }
+internal val LocalTvPaneFocus = compositionLocalOf<((FocusRequester) -> Unit)?> { null }
 
 @Stable
 class TvFocusRestorer internal constructor(
@@ -314,6 +315,10 @@ fun TvFocusableSurface(
     content: @Composable RowScope.() -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val recordPaneFocus = LocalTvPaneFocus.current
+    // Route requesters can move between lazy cells as focus changes. Keep a requester
+    // attached to this particular control for the return from the sidebar.
+    val paneRequester = if (recordPaneFocus != null) remember { FocusRequester() } else null
     val useCompact = compact || presentation != null
     val focusTreatment = FerrexDesignTokens.Focus.tvTreatment(focusTreatmentRole)
     val scale by animateFloatAsState(
@@ -343,10 +348,14 @@ fun TvFocusableSurface(
             .heightIn(min = presentation?.minHeight ?: minHeight)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .then(if (paneRequester != null) Modifier.focusRequester(paneRequester) else Modifier)
             .onFocusChanged {
                 focused = it.isFocused
                 onFocusStateChanged(it.isFocused)
-                if (it.isFocused) onFocused()
+                if (it.isFocused) {
+                    if (paneRequester != null) recordPaneFocus?.invoke(paneRequester)
+                    onFocused()
+                }
             }
             .scale(scale)
             .drawWithContent {

@@ -1,3 +1,4 @@
+use super::content_width;
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
@@ -80,9 +81,9 @@ fn tenfoot_detail_layout_plan(state: &State) -> DetailLayoutPlan {
     let sizes = &state.domains.ui.state.size_provider;
     let mut plan = solve_detail_layout_with_sizes(
         DetailLayoutInput::from_runtime(
-            state.window_size.width,
+            content_width(state),
             state.window_size.height,
-            super::header_height(state),
+            0.0,
             DetailInterfaceMode::TenFoot,
             &state.domains.ui.state.size_provider,
             &state.domains.ui.state.scaled_layout,
@@ -3230,27 +3231,6 @@ pub(crate) fn channel_controls_active(state: &State, media: MediaID) -> bool {
             == Some(TenFootDetailFocusId::ChannelControls(media))
 }
 
-/// Up from the hero's action row reaches the shared remembered header. Panel
-/// movement still uses the owned logical rail graph and scroll following.
-pub fn at_header_boundary(state: &State, direction: SpatialDirection) -> bool {
-    at_header_boundary_with(state, &TenFootDetailFrame::new(state), direction)
-}
-
-/// [`at_header_boundary`] over a frame the caller already built for `state`.
-pub(crate) fn at_header_boundary_with(
-    state: &State,
-    frame: &TenFootDetailFrame,
-    direction: SpatialDirection,
-) -> bool {
-    let data = &frame.data;
-    direction == SpatialDirection::Up
-        && match state.domains.ui.state.tenfoot_detail.resolved_focus(data) {
-            Some(TenFootDetailFocusId::Title(0)) => true,
-            Some(TenFootDetailFocusId::Action(_)) => data.title_pages() == 0,
-            _ => false,
-        }
-}
-
 /// One solved layout plan and the detail data built against it, so a D-pad
 /// press can answer the header-boundary question and then move focus without
 /// rebuilding either. Valid only while `state` is unchanged.
@@ -3277,16 +3257,23 @@ pub(crate) fn move_tenfoot_detail_focus(
     let current = state.domains.ui.state.tenfoot_detail.resolved_focus(&data);
     let (columns, rows) = data.panel_grid_for_focus(
         current.as_ref(),
-        state.window_size.width,
+        content_width(state),
         &plan,
     );
-    let Some(next) =
-        data.move_focus(current.as_ref(), direction, columns, rows)
-    else {
+    let next = data.move_focus(current.as_ref(), direction, columns, rows);
+    if direction == SpatialDirection::Left
+        && (next.is_none() || next == current)
+    {
+        return crate::domains::ui::shell_ui::tenfoot::update(
+            state,
+            crate::domains::ui::shell_ui::tenfoot::Message::FocusHeader,
+        );
+    }
+    let Some(next) = next else {
         return DomainUpdateResult::task(Task::none());
     };
     let (next_columns, next_rows) =
-        data.panel_grid_for_focus(Some(&next), state.window_size.width, &plan);
+        data.panel_grid_for_focus(Some(&next), content_width(state), &plan);
     let fallback_height = plan.available_height;
     let task = {
         let detail = &mut state.domains.ui.state.tenfoot_detail;
@@ -3783,7 +3770,7 @@ pub fn update_tenfoot_detail(
             }
             let (columns, rows) = data.panel_grid_for_focus(
                 Some(&focus),
-                state.window_size.width,
+                content_width(state),
                 &plan,
             );
             let fallback_height = plan.available_height;
@@ -3885,7 +3872,7 @@ pub fn update_tenfoot_detail(
             {
                 let (columns, rows) = data.panel_grid_for_focus(
                     Some(&focus),
-                    state.window_size.width,
+                    content_width(state),
                     &plan,
                 );
                 let detail = &mut state.domains.ui.state.tenfoot_detail;
@@ -4795,11 +4782,8 @@ fn view_panel<'a>(
     measured_height: Option<f32>,
 ) -> Element<'a, UiMessage> {
     let metrics = panel_metrics_for_panel(panel, plan);
-    let columns = visible_panel_columns_for_metrics(
-        state.window_size.width,
-        plan,
-        metrics,
-    );
+    let columns =
+        visible_panel_columns_for_metrics(content_width(state), plan, metrics);
     let rows = panel_rows_for_metrics(metrics);
     // Header only: cards are converted below for the visible window alone.
     let rail = panel.media_rail_header();
@@ -6432,9 +6416,9 @@ pub(crate) mod tests {
             let sizes = &state.domains.ui.state.size_provider;
             let original = solve_detail_layout_with_sizes(
                 DetailLayoutInput::from_runtime(
-                    width,
+                    content_width(&state),
                     height,
-                    super::super::header_height(&state),
+                    0.0,
                     DetailInterfaceMode::TenFoot,
                     sizes,
                     &state.domains.ui.state.scaled_layout,
@@ -6532,7 +6516,7 @@ pub(crate) mod tests {
             );
             let metrics = panel_metrics_for_panel(&panel, &plan);
             let columns = visible_panel_columns_for_metrics(
-                state.window_size.width,
+                content_width(&state),
                 &plan,
                 metrics,
             );
@@ -6637,7 +6621,7 @@ pub(crate) mod tests {
                 data.focus_for_panel_index(&data.panels[0], 11).unwrap();
             let metrics = panel_metrics_for_panel(&data.panels[0], &plan);
             let columns = visible_panel_columns_for_metrics(
-                state.window_size.width,
+                content_width(&state),
                 &plan,
                 metrics,
             );
@@ -7315,7 +7299,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn d6_max_scale_short_header_and_detail_keep_primary_reachable() {
+    async fn d6_max_scale_sidebar_and_detail_keep_primary_reachable() {
         use crate::domains::ui::shell_ui::tenfoot::{
             self as shell, HEADER_TARGETS, HeaderTarget,
         };
@@ -7354,7 +7338,8 @@ pub(crate) mod tests {
                 state.domains.ui.state.tenfoot_shell.header_focus,
                 Some(target)
             );
-            let header = crate::domains::ui::views::header::view_header(&state);
+            let header =
+                crate::domains::ui::views::header::view_tenfoot_sidebar(&state);
             let mut ui = iced_test::Simulator::with_size(
                 iced::Settings::default(),
                 state.window_size,
@@ -7371,17 +7356,17 @@ pub(crate) mod tests {
                 (bounds.width - visible.width).abs() < 0.01
                     && (bounds.height - visible.height).abs() < 0.01
                     && bounds.x >= 0.0
-                    && bounds.x + bounds.width <= state.window_size.width
-                    && bounds.y + bounds.height
-                        <= super::super::header_height(&state),
-                "native header target {target:?} must fit: {bounds:?}, {visible:?}"
+                    && bounds.x + bounds.width
+                        <= super::super::sidebar_width(&state)
+                    && bounds.y + bounds.height <= state.window_size.height,
+                "native sidebar target {target:?} must fit: {bounds:?}, {visible:?}"
             );
             drop(ui);
             let _ = shell::update(
                 &mut state,
                 shell::Message::Input(
                     crate::common::focus::SpatialAction::Move(
-                        SpatialDirection::Right,
+                        SpatialDirection::Down,
                     ),
                 ),
             );
@@ -9124,7 +9109,7 @@ pub(crate) mod tests {
         .await;
         lines.push(eq_line(&state, "Activate Primary", &task));
 
-        // FocusHeader early return from an action while the title fits.
+        // Move to the sidebar from the first action.
         let task = eq_task(update_tenfoot_detail(
             &mut state,
             TenFootDetailMessage::Focus(TenFootDetailFocusId::Action(
@@ -9133,7 +9118,7 @@ pub(crate) mod tests {
         ))
         .await;
         lines.push(eq_line(&state, "Focus Primary", &task));
-        eq_dpad(&mut state, &mut lines, &[Up, Right, Up, Left]).await;
+        eq_dpad(&mut state, &mut lines, &[Left, Right, Up, Left]).await;
 
         // Channel controls for the followed series.
         state.domains.ui.state.channels.personal.follow_context = Some(
@@ -9238,8 +9223,12 @@ pub(crate) mod tests {
         ))
         .await;
         lines.push(eq_line(&state, "Focus Title(0)", &task));
-        eq_dpad(&mut state, &mut lines, &[Up, Down, Down, Up, Up, Up, Up])
-            .await;
+        eq_dpad(
+            &mut state,
+            &mut lines,
+            &[Left, Down, Down, Up, Up, Left, Up],
+        )
+        .await;
         let task = eq_task(update_tenfoot_detail(
             &mut state,
             TenFootDetailMessage::Focus(TenFootDetailFocusId::Action(
@@ -9311,27 +9300,27 @@ pub(crate) mod tests {
     /// actions. It pins task kinds, retained focus/windows and rejected stale
     /// measurements; the data digest covers what the native view renders.
     const EQ_SERIES_NAVIGATION_GOLDEN: &[&str] = &[
-        r#"initial: -; focus=None; header=None; scroll_y=0.0; viewport_height=0.0; openers=None/None/None; title_context=None; description=None; title=None; hero=None; channel=None; metadata=None; bands=[]; windows=[]; positions=[]; native_heights=[]; heading_panels=[]; data=7902dd0ff7513244/10671"#,
+        r#"initial: -; focus=None; header=None; scroll_y=0.0; viewport_height=0.0; openers=None/None/None; title_context=None; description=None; title=None; hero=None; channel=None; metadata=None; bands=[]; windows=[]; positions=[]; native_heights=[]; heading_panels=[]; data=0e712adb8490dcc8/10674"#,
         r#"view: -"#,
-        r#"ReadingMeasured: tasks=1["Widget"] events=0; description=Some(DetailReadingMeasure { media: Series(SeriesID(5e00000000)), width: 1155399680, viewport_height: 1149698048, scale: 1065353216, revision: 1953662442589975733, height: 900.0 }); data=34bb877d5371a7f5/10673"#,
-        r#"TitleMeasured: tasks=1["Widget"] events=0; title=Some((Series(SeriesID(5e00000000)), 1155399680, 1149698048, 1065353216, 16268011792599101783, 80.0)); data=4bb6f785b4b0c52b/10674"#,
-        r#"PanelBandMeasured: tasks=0[] events=0; bands=["SeriesEpisodes(SeriesID(5e00000000))=PanelBandMeasure { width: 1155399680, viewport_height: 1149698048, scale: 1065353216, caption_revision: 5842541638972262166, height: 640.0 }"]; native_heights=["SeriesEpisodes(SeriesID(5e00000000))=640.0"]; data=bb2571bb7e561661/10744"#,
+        r#"ReadingMeasured: tasks=1["Widget"] events=0; description=Some(DetailReadingMeasure { media: Series(SeriesID(5e00000000)), width: 1154809856, viewport_height: 1149698048, scale: 1065353216, revision: 1953662442589975733, height: 900.0 }); data=d541e4a80730e7fb/10676"#,
+        r#"TitleMeasured: tasks=1["Widget"] events=0; title=Some((Series(SeriesID(5e00000000)), 1154809856, 1149698048, 1065353216, 16268011792599101783, 80.0)); data=f6a5d7648086a81d/10677"#,
+        r#"PanelBandMeasured: tasks=0[] events=0; bands=["SeriesEpisodes(SeriesID(5e00000000))=PanelBandMeasure { width: 1154809856, viewport_height: 1149698048, scale: 1065353216, caption_revision: 5842541638972262166, height: 640.0 }"]; native_heights=["SeriesEpisodes(SeriesID(5e00000000))=640.0"]; data=2fd919c06e9500af/10747"#,
         r#"rejected PanelBandMeasured: tasks=0[] events=0"#,
-        r#"HeroMeasured: tasks=1["Widget"] events=0; hero=Some((Series(SeriesID(5e00000000)), 1155399680, 1149698048, 1065353216, 700.0))"#,
+        r#"HeroMeasured: tasks=1["Widget"] events=0; hero=Some((Series(SeriesID(5e00000000)), 1154809856, 1149698048, 1065353216, 700.0))"#,
         r#"rejected TitleMeasured: tasks=0[] events=0"#,
-        r#"D-pad Down: tasks=0[] events=0; focus=Some(Description(0)); openers=None/None/Some(Primary); data=c6121d79855670f8/10753"#,
+        r#"D-pad Down: tasks=0[] events=0; focus=Some(Description(0)); openers=None/None/Some(Primary); data=9454aeaf2053e0f8/10756"#,
         r#"D-pad Right: tasks=0[] events=0"#,
         r#"D-pad Down: tasks=0[] events=0; focus=Some(PanelHeading { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010001)), part: Playback(PlaySeason) }); windows=["SeriesSeasons(SeriesID(5e00000000))=0"]; positions=["SeriesSeasons(SeriesID(5e00000000))=0"]"#,
+        r#"D-pad Right: tasks=0[] events=0; focus=Some(PanelHeading { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010001)), part: Watch })"#,
         r#"D-pad Right: tasks=0[] events=0"#,
-        r#"D-pad Right: tasks=0[] events=0"#,
-        r#"D-pad Left: tasks=0[] events=0"#,
+        r#"D-pad Left: tasks=0[] events=0; focus=Some(PanelHeading { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010001)), part: Playback(PlaySeason) })"#,
         r#"D-pad Down: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010001)) })"#,
-        r#"D-pad Left: tasks=0[] events=0"#,
-        r#"D-pad Up: tasks=0[] events=0; focus=Some(PanelHeading { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010001)), part: Playback(PlaySeason) })"#,
+        r#"D-pad Left: tasks=0[] events=0; header=Some(Home)"#,
+        r#"D-pad Up: tasks=0[] events=0; focus=Some(PanelHeading { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010001)), part: Playback(PlaySeason) }); header=None"#,
         r#"D-pad Up: tasks=0[] events=0; focus=Some(Action(Primary))"#,
-        r#"D-pad Up: tasks=0[] events=0; header=Some(Home)"#,
         r#"D-pad Up: tasks=0[] events=0"#,
-        r#"Focus PanelItem: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesEpisodes(SeriesID(5e00000000)), item: Episode(EpisodeID(5e000203ee)) }); header=None; windows=["SeriesEpisodes(SeriesID(5e00000000))=0", "SeriesSeasons(SeriesID(5e00000000))=0"]; positions=["SeriesEpisodes(SeriesID(5e00000000))=5", "SeriesSeasons(SeriesID(5e00000000))=0"]"#,
+        r#"D-pad Up: tasks=0[] events=0"#,
+        r#"Focus PanelItem: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesEpisodes(SeriesID(5e00000000)), item: Episode(EpisodeID(5e000203ee)) }); windows=["SeriesEpisodes(SeriesID(5e00000000))=0", "SeriesSeasons(SeriesID(5e00000000))=0"]; positions=["SeriesEpisodes(SeriesID(5e00000000))=5", "SeriesSeasons(SeriesID(5e00000000))=0"]"#,
         r#"D-pad Right: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesEpisodes(SeriesID(5e00000000)), item: Episode(EpisodeID(5e000203ef)) }); positions=["SeriesEpisodes(SeriesID(5e00000000))=6", "SeriesSeasons(SeriesID(5e00000000))=0"]"#,
         r#"D-pad Right: tasks=0[] events=0; focus=Some(PanelItem { panel: SeriesEpisodes(SeriesID(5e00000000)), item: Episode(EpisodeID(5e000203f0)) }); positions=["SeriesEpisodes(SeriesID(5e00000000))=7", "SeriesSeasons(SeriesID(5e00000000))=0"]"#,
         r#"D-pad Down: tasks=0[] events=0; focus=Some(PanelItem { panel: Credits(Series(SeriesID(5e00000000)), Cast), item: Credit("2:Character 2:0") }); windows=["Credits(Series(SeriesID(5e00000000)), Cast)=0", "SeriesEpisodes(SeriesID(5e00000000))=0", "SeriesSeasons(SeriesID(5e00000000))=0"]; positions=["Credits(Series(SeriesID(5e00000000)), Cast)=2", "SeriesEpisodes(SeriesID(5e00000000))=7", "SeriesSeasons(SeriesID(5e00000000))=0"]"#,
@@ -9339,13 +9328,13 @@ pub(crate) mod tests {
         r#"Activate PanelItem: tasks=1["UI::ViewSeason"] events=0; focus=Some(PanelItem { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010002)) }); positions=["Credits(Series(SeriesID(5e00000000)), Cast)=1", "SeriesEpisodes(SeriesID(5e00000000))=7", "SeriesSeasons(SeriesID(5e00000000))=1"]"#,
         r#"Activate Primary: tasks=1["UI::PlaySeriesNextEpisode"] events=0; focus=Some(Action(Primary))"#,
         r#"Focus Primary: tasks=0[] events=0"#,
-        r#"D-pad Up: tasks=0[] events=0; header=Some(Home)"#,
+        r#"D-pad Left: tasks=0[] events=0; header=Some(Home)"#,
         r#"D-pad Right: tasks=0[] events=0; focus=Some(Action(Save)); header=None"#,
-        r#"D-pad Up: tasks=0[] events=0; header=Some(Home)"#,
-        r#"D-pad Left: tasks=0[] events=0; focus=Some(Action(Primary)); header=None"#,
-        r#"follow context: -; data=f0a9f8a9a62ea46e/10809"#,
+        r#"D-pad Up: tasks=0[] events=0"#,
+        r#"D-pad Left: tasks=0[] events=0; focus=Some(Action(Primary))"#,
+        r#"follow context: -; data=c042c4e6bac1ad7a/10812"#,
         r#"Focus ChannelControls: tasks=0[] events=0; focus=Some(ChannelControls(Series(SeriesID(5e00000000)))); openers=Some(Primary)/None/Some(Primary)"#,
-        r#"ChannelMeasured: tasks=0[] events=0; channel=Some((Series(SeriesID(5e00000000)), 1155399680, 1065353216, 180.0)); data=b2b727854398cc61/10811"#,
+        r#"ChannelMeasured: tasks=0[] events=0; channel=Some((Series(SeriesID(5e00000000)), 1154809856, 1065353216, 180.0)); data=a8bb8e057aa30bff/10814"#,
         r#"rejected ChannelMeasured: tasks=0[] events=0"#,
         r#"D-pad Up: tasks=0[] events=0; focus=Some(Description(0))"#,
         r#"D-pad Down: tasks=0[] events=0; focus=Some(ChannelControls(Series(SeriesID(5e00000000))))"#,
@@ -9353,29 +9342,29 @@ pub(crate) mod tests {
         r#"D-pad Up: tasks=0[] events=0; focus=Some(ChannelControls(Series(SeriesID(5e00000000))))"#,
         r#"D-pad Up: tasks=0[] events=0; focus=Some(Description(0))"#,
         r#"D-pad Up: tasks=0[] events=0; focus=Some(Action(Primary))"#,
-        r#"tall HeroMeasured: tasks=1["Widget"] events=0; hero=Some((Series(SeriesID(5e00000000)), 1155399680, 1149698048, 1065353216, 3000.0))"#,
-        r#"Focus ChannelControls (tall hero): tasks=1["Widget"] events=0; focus=Some(ChannelControls(Series(SeriesID(5e00000000)))); scroll_y=2300.28"#,
+        r#"tall HeroMeasured: tasks=1["Widget"] events=0; hero=Some((Series(SeriesID(5e00000000)), 1154809856, 1149698048, 1065353216, 3000.0))"#,
+        r#"Focus ChannelControls (tall hero): tasks=1["Widget"] events=0; focus=Some(ChannelControls(Series(SeriesID(5e00000000)))); scroll_y=2228.28"#,
         r#"D-pad Down: tasks=0[] events=0; focus=Some(PanelHeading { panel: SeriesSeasons(SeriesID(5e00000000)), item: Season(SeasonID(5e00010001)), part: Playback(PlaySeason) })"#,
         r#"D-pad Up: tasks=0[] events=0; focus=Some(ChannelControls(Series(SeriesID(5e00000000))))"#,
         r#"D-pad Up: tasks=0[] events=0; focus=Some(Description(0))"#,
         r#"D-pad Down: tasks=0[] events=0; focus=Some(ChannelControls(Series(SeriesID(5e00000000))))"#,
         r#"Focus Metadata(0): tasks=0[] events=0"#,
         r#"Activate Save: tasks=1["UI::CollectionSave"] events=0; focus=Some(Action(Save))"#,
-        r#"tall TitleMeasured: tasks=1["Widget"] events=0; title=Some((Series(SeriesID(5e00000000)), 1155399680, 1149698048, 1065353216, 16268011792599101783, 5000.0)); data=6d6477ea90385e9c/10813"#,
+        r#"tall TitleMeasured: tasks=1["Widget"] events=0; title=Some((Series(SeriesID(5e00000000)), 1154809856, 1149698048, 1065353216, 16268011792599101783, 5000.0)); data=282bc6f619627954/10816"#,
         r#"Focus Title(0): tasks=0[] events=0; focus=Some(Title(0))"#,
-        r#"D-pad Up: tasks=0[] events=0; header=Some(Home)"#,
+        r#"D-pad Left: tasks=0[] events=0; header=Some(Home)"#,
         r#"D-pad Down: tasks=0[] events=0; focus=Some(Title(1)); header=None"#,
         r#"D-pad Down: tasks=0[] events=0; focus=Some(Title(2))"#,
         r#"D-pad Up: tasks=0[] events=0; focus=Some(Title(1))"#,
         r#"D-pad Up: tasks=0[] events=0; focus=Some(Title(0))"#,
-        r#"D-pad Up: tasks=0[] events=0; header=Some(Home)"#,
+        r#"D-pad Left: tasks=0[] events=0; header=Some(Home)"#,
+        r#"D-pad Up: tasks=0[] events=0; header=None"#,
+        r#"Focus Primary (tall title): tasks=0[] events=0; focus=Some(Action(Primary))"#,
+        r#"D-pad Up: tasks=0[] events=0; focus=Some(Title(0)); openers=Some(Primary)/Some(Primary)/Some(Primary); data=f7b72c9be562daed/10825"#,
         r#"D-pad Up: tasks=0[] events=0"#,
-        r#"Focus Primary (tall title): tasks=0[] events=0; focus=Some(Action(Primary)); header=None"#,
-        r#"D-pad Up: tasks=0[] events=0; focus=Some(Title(0)); openers=Some(Primary)/Some(Primary)/Some(Primary); data=55b0d5e09ea5bc7b/10822"#,
-        r#"D-pad Up: tasks=0[] events=0; header=Some(Home)"#,
-        r#"D-pad Down: tasks=0[] events=0; focus=Some(Title(1)); header=None"#,
-        r#"D-pad Left: tasks=0[] events=0"#,
-        r#"D-pad Right: tasks=0[] events=0"#,
+        r#"D-pad Down: tasks=0[] events=0; focus=Some(Title(1))"#,
+        r#"D-pad Left: tasks=0[] events=0; header=Some(Home)"#,
+        r#"D-pad Right: tasks=0[] events=0; header=None"#,
     ];
 
     #[tokio::test]
@@ -9538,7 +9527,7 @@ pub(crate) mod tests {
         assert!(refinished.native_panel_heights.contains_key(&panel.id));
 
         // FocusHeader early return, which shares the D-pad's single frame:
-        // Up from an action while the title fits, then Up from Title(0) once
+        // Left from the first action, then Left from Title(0) once
         // the title needs pages. Each press builds one frame, leaves the
         // detail focus where it was and moves focus to the shared header.
         state.domains.ui.state.tenfoot_shell.header_focus = None;
@@ -9581,7 +9570,7 @@ pub(crate) mod tests {
             reset_work_counts();
             let result = crate::domains::ui::shell_ui::tenfoot::content_input(
                 &mut state,
-                SpatialAction::Move(SpatialDirection::Up),
+                SpatialAction::Move(SpatialDirection::Left),
             );
             assert_eq!(work_counts(), (1, 1), "{label}");
             assert_eq!(result.task.units(), 0, "{label}");

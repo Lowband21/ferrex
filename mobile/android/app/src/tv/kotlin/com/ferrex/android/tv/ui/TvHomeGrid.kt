@@ -136,7 +136,6 @@ internal fun TvLibraryGridScreen(
     playable: (LibraryMediaCard) -> Boolean,
     playLabel: (LibraryMediaCard) -> String,
     contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
-    onFocusHeader: (() -> Boolean)? = null,
     onNavigationInterrupted: () -> Unit = {},
 ) {
     RememberTvFocusEntry(focusRestorer)
@@ -174,7 +173,6 @@ internal fun TvLibraryGridScreen(
         }
     }.value
 
-    val navigation = LocalTvBrowseNavigation.current
     val focusAllowed = LocalTvFocusAllowed.current
     LaunchedEffect(browseQuery.restoreOpener, browseQuery.open, focusRestorer, focusAllowed) {
         if (browseQuery.restoreOpener && !browseQuery.open && focusAllowed) {
@@ -199,7 +197,6 @@ internal fun TvLibraryGridScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 TvBrowseHeader(
-                    navigation = navigation,
                     countLabel = browseQuery.currentOrder?.counts?.let {
                         if (it.matched == it.total) "${it.total} titles" else "${it.matched} of ${it.total} titles"
                     } ?: if (browseQuery.state.loading) "Updating…" else "Unavailable",
@@ -216,7 +213,6 @@ internal fun TvLibraryGridScreen(
                     autoFocus = preferredSurface == TvGridFocusPolicy.SURFACE_TOP_CONTROLS,
                     toolbarEntry = toolbarEntry,
                     onMoveDown = { runCatching { cardEntry.requestFocus(); true }.getOrDefault(false) },
-                    onMoveUp = onFocusHeader,
                 )
                 if (cards.isEmpty()) {
                     TvGridEmptyState(
@@ -324,13 +320,11 @@ internal fun TvLibraryGridScreen(
 
 @Composable
 internal fun TvBrowseHeader(
-    navigation: TvBrowseNavigation?,
     actions: List<TvButtonAction>,
     focusRestorer: TvFocusRestorer,
     autoFocus: Boolean,
     toolbarEntry: FocusRequester,
     onMoveDown: () -> Boolean,
-    onMoveUp: (() -> Boolean)?,
     countLabel: String = "",
 ) {
     val keys = actions.map { it.key }
@@ -344,10 +338,6 @@ internal fun TvBrowseHeader(
         if (focusAllowed && autoFocus && restoredKey != null) runCatching { toolbarEntry.requestFocus() }
     }
     Column(Modifier.fillMaxWidth().zIndex(1f)) {
-        navigation?.invoke(Modifier.onPreviewKeyEvent { event ->
-            event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown &&
-                runCatching { toolbarEntry.requestFocus(); true }.getOrDefault(false)
-        })
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val measurer = rememberTextMeasurer()
             val density = LocalDensity.current
@@ -378,7 +368,6 @@ internal fun TvBrowseHeader(
                 .onPreviewKeyEvent { event ->
                     event.type == KeyEventType.KeyDown && when (event.key) {
                         Key.DirectionDown -> onMoveDown()
-                        Key.DirectionUp -> onMoveUp?.invoke() ?: false
                         else -> false
                     }
                 }.focusGroup()) {

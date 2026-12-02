@@ -17,11 +17,12 @@ use crate::domains::ui::views::detail::{
     DetailArtAspect, DetailLayoutInput, DetailTheaterPlateLayout,
     solve_detail_layout,
 };
-use crate::domains::ui::views::header::view_header;
+use crate::domains::ui::views::header::{view_header, view_tenfoot_sidebar};
 use crate::domains::ui::views::library::view_library;
 use crate::domains::ui::views::movies::view_movie_detail;
 use crate::domains::ui::views::settings::view_unified_settings;
 use crate::domains::ui::views::tenfoot::{
+    self,
     detail::{is_tenfoot_detail_route, view_tenfoot_detail},
     home::view_tenfoot_home,
     player_overlay::{
@@ -43,7 +44,9 @@ use ferrex_core::player_prelude::{
     EpisodeSize, ImageRequest, ImageSize, Media, MediaID, TheaterPlateColor,
     TheaterPlateViewport, theater_plate_backdrop_size_for_viewport,
 };
-use iced::widget::{Space, Stack, button, column, container, scrollable, text};
+use iced::widget::{
+    Space, Stack, button, column, container, row, scrollable, text,
+};
 use iced::{Element, Font, Length, Theme};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -209,7 +212,7 @@ fn view_content(
             )
         })
     {
-        use crate::domains::ui::views::tenfoot::{self, Route};
+        use tenfoot::Route;
         match route {
             Route::Browse(_) => {
                 tenfoot::browse::view(state).map(DomainMessage::from)
@@ -373,12 +376,9 @@ fn view_content(
         content
     };
 
-    // Add the shared shell header whenever the active surface needs a top bar.
-    // 10-foot home/detail routes are rendered through dedicated TV surfaces, but
-    // they still use the same header container so the runtime mode switch stays
-    // available without exposing settings/admin/profile controls.
-    let should_show_header = state.domains.ui.state.view.has_header();
-    let content_with_header = if should_show_header {
+    let content_with_header = if state.domains.ui.state.view.has_header()
+        && !state.interface_mode.is_tenfoot()
+    {
         let header = view_header(state).map(|message| {
             if crate::domains::settings::sections::theme::background::on_appearance(state)
                 && state.background.editor
@@ -605,6 +605,18 @@ fn view_content(
             layered
         };
 
+    let with_search_overlay = if tenfoot::sidebar_visible(state) {
+        row![
+            view_tenfoot_sidebar(state).map(DomainMessage::from),
+            with_search_overlay
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    } else {
+        with_search_overlay
+    };
+
     let with_maintenance_confirmation =
         if let Some(overlay) = view_library_maintenance_confirmation(state) {
             Stack::new()
@@ -693,13 +705,18 @@ fn detail_theater_plate_context(
         _ => return None,
     };
 
+    let width = if state.interface_mode.is_tenfoot() {
+        tenfoot::content_width(state)
+    } else {
+        state.window_size.width
+    };
     let viewport = TheaterPlateViewport::from_logical_size(
-        state.window_size.width,
+        width,
         state.window_size.height,
     );
     let layout_plan = solve_detail_layout(
         DetailLayoutInput::from_runtime(
-            state.window_size.width,
+            width,
             state.window_size.height,
             detail_theater_plate_header_height(state, view),
             state.interface_mode,
@@ -722,7 +739,7 @@ fn detail_theater_plate_context(
 
 fn detail_theater_plate_header_height(state: &State, view: &ViewState) -> f32 {
     if state.interface_mode.is_tenfoot() && view.has_header() {
-        crate::domains::ui::views::tenfoot::header_height(state)
+        0.0
     } else {
         view.header_height().unwrap_or(0.0)
     }
