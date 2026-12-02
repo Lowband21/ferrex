@@ -200,6 +200,7 @@ mod tests {
             ferrex_connect::SecretKey::generate(),
             "127.0.0.1:0".parse().unwrap(),
             false,
+            None,
         )
         .await
         .unwrap();
@@ -224,6 +225,7 @@ mod tests {
             ferrex_connect::SecretKey::generate(),
             "127.0.0.1:0".parse().unwrap(),
             false,
+            None,
         )
         .await
         .unwrap();

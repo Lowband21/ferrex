@@ -147,6 +147,7 @@ impl SignedAddressRecord {
             endpoint_key: self.record.endpoint_key.clone(),
             addresses: self.record.addresses.clone(),
             directory_url: Some(directory_url),
+            relay_url: None,
         }
     }
 }
@@ -620,10 +621,14 @@ mod tests {
         let key = SecretKey::generate();
         let now = unix_now().unwrap();
         let record = signed(&key, Uuid::new_v4(), 1, now);
-        let server =
-            crate::direct_endpoint(key, "127.0.0.1:0".parse().unwrap(), false)
-                .await
-                .unwrap();
+        let server = crate::direct_endpoint(
+            key,
+            "127.0.0.1:0".parse().unwrap(),
+            false,
+            None,
+        )
+        .await
+        .unwrap();
         let actual = *server.addr().ip_addrs().next().unwrap();
         let stale = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let mut saved = record.descriptor("https://directory.invalid".into());
@@ -633,7 +638,7 @@ mod tests {
             tokio::spawn(
                 async move { peer.accept().await.unwrap().await.unwrap() },
             );
-        let client = crate::client_endpoint().await.unwrap();
+        let client = crate::client_endpoint(None).await.unwrap();
         let mut previous = None;
         let connection = connect_with_discovery(
             &saved,

@@ -49,6 +49,7 @@ impl Server {
             SecretKey::generate(),
             address.parse().unwrap(),
             false,
+            None,
         )
         .await
         .unwrap();
@@ -70,6 +71,7 @@ impl Server {
             endpoint_key: endpoint.id().to_string(),
             addresses: vec![address.to_string()],
             directory_url: None,
+            relay_url: None,
         };
         let identity = serde_json::json!({"version":1,"server_id":descriptor.server_id,"endpoint_key":descriptor.endpoint_key});
         let state = StateData::default();
@@ -408,6 +410,7 @@ fn descriptor_preserves_identity_and_rejects_proxy_inputs() {
         endpoint_key: SecretKey::generate().public().to_string(),
         addresses: vec!["media.example:33111".into()],
         directory_url: None,
+        relay_url: None,
     };
     assert_eq!(
         ConnectionDescriptor::from_link(&descriptor.to_link().unwrap())

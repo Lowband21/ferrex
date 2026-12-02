@@ -13,48 +13,73 @@ const MAX_DESCRIPTOR_BYTES: usize = 16 * 1024;
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionDescriptor {
-    /// Descriptor protocol version, currently one.
+    /// Descriptor protocol version: 1 for direct addresses only, 2 when a relay
+    /// helps establish the direct path. Use [`Self::new`] to pick it.
     pub version: u32,
     /// Ferrex's existing persistent server UUID.
     pub server_id: Uuid,
     /// Pinned Iroh endpoint public key, encoded as hex.
     pub endpoint_key: String,
-    /// Explicit socket addresses or DNS names with a port; at most eight.
+    /// Explicit socket addresses or DNS names with a port; at most eight. A
+    /// version 2 descriptor may have none and rely on its relay instead.
     pub addresses: Vec<String>,
     /// Optional HTTPS address directory, never a media proxy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directory_url: Option<String>,
+    /// Version 2 only: an HTTPS relay that helps both ends find a direct UDP
+    /// path. It carries connection setup, never Ferrex application data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<String>,
 }
 
 impl ConnectionDescriptor {
+    /// Build a descriptor with the oldest version that can express it, so links
+    /// without a relay stay readable by older apps.
+    pub fn new(
+        server_id: Uuid,
+        endpoint_key: String,
+        addresses: Vec<String>,
+        directory_url: Option<String>,
+        relay_url: Option<String>,
+    ) -> Self {
+        Self {
+            version: if relay_url.is_some() { 2 } else { 1 },
+            server_id,
+            endpoint_key,
+            addresses,
+            directory_url,
+            relay_url,
+        }
+    }
+
     /// Validate a connection descriptor before storing or using it.
     pub fn validate(&self) -> anyhow::Result<()> {
-        ensure!(
-            self.version == 1,
-            "unsupported connection descriptor version"
-        );
+        match self.version {
+            1 => ensure!(
+                self.relay_url.is_none(),
+                "version 1 connections cannot name a relay"
+            ),
+            2 => ensure!(
+                self.relay_url.is_some(),
+                "version 2 connections require a relay"
+            ),
+            _ => anyhow::bail!("unsupported connection descriptor version"),
+        }
         ensure!(!self.server_id.is_nil(), "missing server identity");
         validate_endpoint_key(&self.endpoint_key)?;
         ensure!(
-            !self.addresses.is_empty() && self.addresses.len() <= 8,
-            "a connection requires one to eight direct addresses"
+            self.addresses.len() <= 8
+                && (self.relay_url.is_some() || !self.addresses.is_empty()),
+            "a connection requires one to eight direct addresses, or a relay"
         );
         for address in &self.addresses {
             validate_address(address)?;
         }
         if let Some(directory) = &self.directory_url {
-            ensure!(directory.len() <= 2048, "directory URL too long");
-            let url =
-                url::Url::parse(directory).context("invalid directory URL")?;
-            ensure!(
-                url.scheme() == "https"
-                    && url.host_str().is_some()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.query().is_none()
-                    && url.fragment().is_none(),
-                "directory must be an HTTPS URL without credentials, query or fragment"
-            );
+            validate_https_url(directory, "directory")?;
+        }
+        if let Some(relay) = &self.relay_url {
+            validate_https_url(relay, "relay")?;
         }
         Ok(())
     }
@@ -199,6 +224,22 @@ fn validate_endpoint_key(key: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn validate_https_url(value: &str, what: &str) -> anyhow::Result<()> {
+    ensure!(value.len() <= 2048, "{what} URL too long");
+    let url = url::Url::parse(value)
+        .with_context(|| format!("invalid {what} URL"))?;
+    ensure!(
+        url.scheme() == "https"
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "{what} must be an HTTPS URL without credentials, query or fragment"
+    );
+    Ok(())
+}
+
 fn valid_ip(addr: SocketAddr) -> bool {
     addr.port() != 0 && !addr.ip().is_unspecified() && !addr.ip().is_multicast()
 }
@@ -237,6 +278,7 @@ mod tests {
             endpoint_key: "ab".repeat(32),
             addresses: vec!["media.example:33111".into()],
             directory_url: None,
+            relay_url: None,
         };
         let first = ServerProfile::parse(&original.to_link().unwrap()).unwrap();
         let mut moved = original.clone();
@@ -282,5 +324,49 @@ mod tests {
             normalize_identity("https://example.org/Ferrex").unwrap(),
             normalize_identity("https://example.org/ferrex").unwrap()
         );
+    }
+
+    #[test]
+    fn relay_links_are_version_two_and_keep_the_server_identity() {
+        let server_id = Uuid::new_v4();
+        let key = "ab".repeat(32);
+        let direct = ConnectionDescriptor::new(
+            server_id,
+            key.clone(),
+            vec!["media.example:33111".into()],
+            None,
+            None,
+        );
+        let relayed = ConnectionDescriptor::new(
+            server_id,
+            key,
+            vec![],
+            None,
+            Some("https://relay.example".into()),
+        );
+        assert_eq!((direct.version, relayed.version), (1, 2));
+        let link = relayed.to_link().unwrap();
+        assert_eq!(ConnectionDescriptor::from_link(&link).unwrap(), relayed);
+        // A saved v1 profile keeps its account when the owner moves to a relay link.
+        assert_eq!(
+            direct.identity_key().unwrap(),
+            relayed.identity_key().unwrap()
+        );
+        // Links without a relay stay readable by version 1 apps, which reject
+        // unknown fields.
+        assert!(!serde_json::to_string(&direct).unwrap().contains("relay"));
+
+        let mut invalid = relayed.clone();
+        invalid.version = 1;
+        assert!(invalid.validate().is_err(), "v1 cannot name a relay");
+        invalid = direct.clone();
+        invalid.version = 2;
+        assert!(invalid.validate().is_err(), "v2 requires a relay");
+        invalid = relayed.clone();
+        invalid.relay_url = Some("http://relay.example".into());
+        assert!(invalid.validate().is_err(), "relay must use HTTPS");
+        invalid = direct;
+        invalid.addresses.clear();
+        assert!(invalid.validate().is_err(), "v1 needs an address");
     }
 }

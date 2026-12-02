@@ -151,6 +151,7 @@ async fn segmented_playback_over_https_and_direct_quic(
         key,
         "127.0.0.1:0".parse()?,
         false,
+        None,
         router.clone(),
         server_id,
     )

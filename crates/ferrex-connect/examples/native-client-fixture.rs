@@ -21,6 +21,7 @@ async fn main() -> anyhow::Result<()> {
         SecretKey::from_bytes(&[42; 32]),
         "127.0.0.1:0".parse()?,
         false,
+        None,
     )
     .await?;
     let address = endpoint
@@ -38,6 +39,7 @@ async fn main() -> anyhow::Result<()> {
         endpoint_key: endpoint.id().to_string(),
         addresses: vec![address.to_string()],
         directory_url: None,
+        relay_url: None,
     };
     let identity = serde_json::json!({"version":1,"server_id":descriptor.server_id,"endpoint_key":descriptor.endpoint_key});
     let app = Router::new()

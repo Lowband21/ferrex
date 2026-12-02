@@ -32,6 +32,7 @@ pub async fn run() -> Result<()> {
         "migration-before-write",
         "migration-buffered",
         "migration-positive-control",
+        "product-bridge",
     ] {
         if filter.as_ref().is_some_and(|filter| filter != name) {
             continue;
@@ -72,6 +73,9 @@ async fn case(name: &str) -> Result<()> {
     }
     if name.starts_with("migration-") {
         return super::migration::run(name).await;
+    }
+    if name == "product-bridge" {
+        return super::product::run(name).await;
     }
     let mut network = Network::new(name, name == "unavailable").await?;
     let mut pair = network.pair().await?;

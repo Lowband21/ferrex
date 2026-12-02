@@ -166,6 +166,7 @@ mod direct_route_tests {
                 endpoint_key: "11".repeat(32),
                 addresses: vec!["127.0.0.1:9".into()],
                 directory_url: None,
+                relay_url: None,
             },
         };
         let api = ApiClient::for_profile(&profile, route).unwrap();

@@ -18,7 +18,7 @@ use hyper::{
     Request, Response, StatusCode, body::Incoming, header, service::service_fn,
 };
 use hyper_util::rt::TokioIo;
-use iroh::{Endpoint, endpoint::Connection};
+use iroh::Endpoint;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
@@ -27,7 +27,10 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-use crate::{ALPN, ConnectionDescriptor, client_endpoint};
+use crate::{
+    ALPN, ConnectionDescriptor, client_endpoint,
+    route::{DIRECT_PATH_WAIT, DirectRoute},
+};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type Body = UnsyncBoxBody<Bytes, BoxError>;
@@ -60,7 +63,9 @@ pub struct TransferBytes {
 struct Shared {
     endpoint: Endpoint,
     descriptor: ConnectionDescriptor,
-    connection: Mutex<Option<Connection>>,
+    /// The endpoint has a relay transport, so streams need a pinned direct path.
+    relayed: bool,
+    connection: Mutex<Option<DirectRoute>>,
     discovered: Mutex<Option<crate::discovery::SignedAddressRecord>>,
     cancel: CancellationToken,
     tasks: TaskTracker,
@@ -95,7 +100,21 @@ impl Bridge {
         descriptor: ConnectionDescriptor,
     ) -> anyhow::Result<Self> {
         descriptor.validate()?;
-        let endpoint = client_endpoint().await?;
+        let endpoint =
+            client_endpoint(crate::descriptor::relay(&descriptor)?).await?;
+        Self::with_endpoint(descriptor, endpoint).await
+    }
+
+    /// Network lab only: use a caller-built endpoint (for a test relay's
+    /// certificate). It must have a relay transport exactly when the descriptor
+    /// names a relay, or the direct-only rule is not enforced.
+    #[cfg(feature = "assisted-direct-prototype")]
+    #[doc(hidden)]
+    pub async fn with_endpoint_for_lab(
+        descriptor: ConnectionDescriptor,
+        endpoint: Endpoint,
+    ) -> anyhow::Result<Self> {
+        descriptor.validate()?;
         Self::with_endpoint(descriptor, endpoint).await
     }
 
@@ -103,6 +122,7 @@ impl Bridge {
         descriptor: ConnectionDescriptor,
         endpoint: Endpoint,
     ) -> anyhow::Result<Self> {
+        let relayed = descriptor.relay_url.is_some();
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let local = listener.local_addr()?;
         let secret: [u8; 32] = rand::random();
@@ -113,6 +133,7 @@ impl Bridge {
         let shared = Arc::new(Shared {
             endpoint,
             descriptor,
+            relayed,
             connection: Mutex::new(None),
             discovered: Mutex::new(None),
             cancel: CancellationToken::new(),
@@ -224,7 +245,7 @@ impl Shared {
 
     async fn verify_identity(
         self: &Arc<Self>,
-        connection: &Connection,
+        route: &DirectRoute,
     ) -> anyhow::Result<()> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -233,7 +254,7 @@ impl Shared {
             server_id: uuid::Uuid,
             endpoint_key: String,
         }
-        let (send, recv) = connection.open_bi().await?;
+        let (send, recv) = route.open_bi().await?;
         let io = Metered {
             inner: tokio::io::join(recv, send),
             state: self.clone(),
@@ -263,20 +284,21 @@ impl Shared {
         if identity.version != 1
             || identity.server_id != self.descriptor.server_id
             || identity.endpoint_key.parse::<iroh::EndpointId>().ok()
-                != Some(connection.remote_id())
+                != Some(route.connection().remote_id())
         {
             return Err(IdentityMismatch.into());
         }
         Ok(())
     }
-    async fn connection(self: &Arc<Self>) -> anyhow::Result<Connection> {
+    async fn connection(self: &Arc<Self>) -> anyhow::Result<DirectRoute> {
         ensure!(!self.cancel.is_cancelled(), "connection closed");
         let mut current = self.connection.lock().await;
         ensure!(!self.cancel.is_cancelled(), "connection closed");
-        if let Some(connection) =
-            current.as_ref().filter(|c| c.close_reason().is_none())
+        if let Some(route) = current
+            .as_ref()
+            .filter(|r| r.connection().close_reason().is_none())
         {
-            return Ok(connection.clone());
+            return Ok(route.clone());
         }
         self.set_status(BridgeStatus::Connecting);
         let attempt = async {
@@ -304,26 +326,28 @@ impl Shared {
                 result.map_err(|_| anyhow::anyhow!("direct connection timed out")).and_then(|r| r),
         };
         match result {
-            Ok(connection) => {
+            Ok(route) => {
                 ensure!(!self.cancel.is_cancelled(), "connection closed");
                 self.set_status(BridgeStatus::Direct);
-                *current = Some(connection.clone());
+                *current = Some(route.clone());
                 let state = self.clone();
-                let observed = connection.clone();
+                let observed = route.clone();
                 self.tasks.spawn(async move {
                     tokio::select! {
                         biased;
                         _ = state.cancel.cancelled() => {},
-                        _ = observed.closed() => {
+                        // Also closes a relayed connection whose direct path died.
+                        _ = observed.close_when_path_lost() => {
                             // Do not let a retired connection overwrite a newer route's state.
                             let current = state.connection.lock().await;
-                            if current.as_ref().is_some_and(|c| c.stable_id() == observed.stable_id()) {
+                            let id = observed.connection().stable_id();
+                            if current.as_ref().is_some_and(|c| c.connection().stable_id() == id) {
                                 state.set_status(BridgeStatus::Unavailable);
                             }
                         },
                     }
                 });
-                Ok(connection)
+                Ok(route)
             }
             Err(error) => {
                 self.set_status(if self.cancel.is_cancelled() {
@@ -341,18 +365,28 @@ impl Shared {
     async fn dial(
         self: &Arc<Self>,
         descriptor: &ConnectionDescriptor,
-    ) -> anyhow::Result<Connection> {
+    ) -> anyhow::Result<DirectRoute> {
         let address = crate::descriptor::resolve(descriptor).await?;
         let connection = self.endpoint.connect(address, ALPN).await?;
-        ensure!(
-            connection.paths().iter().all(|p| !p.is_relay()),
-            "unexpected relay transport"
-        );
-        if let Err(error) = self.verify_identity(&connection).await {
+        let route = match DirectRoute::establish(
+            connection.clone(),
+            self.relayed,
+            DIRECT_PATH_WAIT,
+        )
+        .await
+        {
+            Ok(route) => route,
+            Err(error) => {
+                connection.close(1u32.into(), b"no direct path");
+                return Err(error);
+            }
+        };
+        // Identity is the first application request, so it is pinned too.
+        if let Err(error) = self.verify_identity(&route).await {
             connection.close(1u32.into(), b"identity verification failed");
             return Err(error);
         }
-        Ok(connection)
+        Ok(route)
     }
 }
 
@@ -379,8 +413,8 @@ async fn forward(
         }
         request.headers_mut().insert(header::HOST, hyper::header::HeaderValue::from_static("ferrex"));
         let client_upgrade = hyper::upgrade::on(&mut request);
-        let connection = state.connection().await?;
-        let (send, recv) = connection.open_bi().await?;
+        let route = state.connection().await?;
+        let (send, recv) = route.open_bi().await?;
         let io = Metered { inner: tokio::io::join(recv, send), state: state.clone() };
         let (mut sender, http) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
         let cancel = state.cancel.clone();

@@ -1,4 +1,5 @@
-//! HTTP ingress over the relay-disabled Ferrex transport.
+//! HTTP ingress over the direct-only Ferrex transport. An optional relay helps
+//! clients find a direct path; ferrex_connect::route keeps every response off it.
 use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
@@ -8,7 +9,9 @@ use axum::{
     middleware::{Next, from_fn},
 };
 use ferrex_connect::{
-    ConnectionDescriptor, Endpoint, SecretKey, TransportAddr, direct_endpoint,
+    ConnectionDescriptor, DirectRoute, Endpoint, RelayUrl, SecretKey,
+    TransportAddr, direct_endpoint,
+    route::{DIRECT_PATH_WAIT, server_config},
 };
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use tokio::sync::Semaphore;
@@ -26,6 +29,7 @@ pub struct DirectPeer {
 pub struct DirectListener {
     endpoint: Endpoint,
     server_id: Uuid,
+    relay: Option<RelayUrl>,
     cancel: CancellationToken,
     tasks: TaskTracker,
     mapping: tokio::sync::watch::Receiver<super::direct_status::GatewayMapping>,
@@ -38,6 +42,7 @@ impl DirectListener {
         key: SecretKey,
         bind: SocketAddr,
         map_port: bool,
+        relay: Option<RelayUrl>,
         router: Router,
         server_id: Uuid,
     ) -> anyhow::Result<Self> {
@@ -46,7 +51,10 @@ impl DirectListener {
             "missing persistent server identity"
         );
         // Lease ownership is explicit below; avoid a second mapper inside Iroh.
-        let endpoint = direct_endpoint(key, bind, false).await?;
+        let relayed = relay.is_some();
+        let endpoint = direct_endpoint(key, bind, false, relay.clone()).await?;
+        // With a relay, migration stays off so a path cannot move onto it.
+        let accept_config = server_config(&endpoint, relayed);
         let identity = serde_json::json!({"version":1,"server_id":server_id,"endpoint_key":endpoint.id().to_string()});
         // Available only after the pinned encrypted handshake. Clients verify
         // this database binding before forwarding credentials or trusting caches.
@@ -97,17 +105,29 @@ impl DirectListener {
                 let router = router.clone();
                 let stop = stop.clone();
                 let streams = children.clone();
+                let accept_config = accept_config.clone();
                 children.spawn(async move {
                     let _permit = permit;
-                    let connection = tokio::select! { biased; _ = stop.cancelled() => return, connection = incoming => match connection {Ok(c) => c,Err(_) => return} };
+                    let accepting = async { anyhow::Ok(incoming.accept_with(accept_config)?.await?) };
+                    let connection = tokio::select! { biased; _ = stop.cancelled() => return, connection = accepting => match connection {Ok(c) => c,Err(_) => return} };
+                    // No stream is accepted, and so no response written, before a direct path exists.
+                    let route = tokio::select! { biased; _ = stop.cancelled() => return, route = DirectRoute::establish(connection.clone(), relayed, DIRECT_PATH_WAIT) => match route {
+                        Ok(route) => route,
+                        Err(error) => { tracing::debug!(%error, "direct connection refused"); connection.close(1u32.into(), b"no direct path"); return; }
+                    } };
                     let peer = DirectPeer { endpoint_key: connection.remote_id().to_string() };
-                    let Some(address) = connection.paths().iter().find_map(|p| match p.remote_addr() {TransportAddr::Ip(addr) => Some(*addr), _ => None}) else { return; };
+                    let Some(address) = route.remote_ip() else { return; };
+                    let watched = route.clone();
+                    let watch_stop = stop.clone();
+                    streams.spawn(async move {
+                        tokio::select! { biased; _ = watch_stop.cancelled() => {}, _ = watched.close_when_path_lost() => {} }
+                    });
                     let app = router.layer(from_fn(remote_request))
                         .layer(axum::Extension(peer))
                         .layer(axum::Extension(ConnectInfo(address)));
                     let stream_capacity = Arc::new(Semaphore::new(64));
                     loop {
-                        let stream = tokio::select! {biased; _ = stop.cancelled() => break, stream = connection.accept_bi() => match stream {Ok(s) => s,Err(_) => break} };
+                        let stream = tokio::select! {biased; _ = stop.cancelled() => break, stream = route.accept_bi() => match stream {Ok(s) => s,Err(_) => break} };
                         let Ok(permit) = stream_capacity.clone().try_acquire_owned() else { drop(stream); continue; };
                         let app = app.clone();
                         let stop = stop.clone();
@@ -129,6 +149,7 @@ impl DirectListener {
         Ok(Self {
             endpoint,
             server_id,
+            relay,
             cancel,
             tasks,
             mapping,
@@ -138,12 +159,10 @@ impl DirectListener {
     /// Export direct address hints; callers replace these with configured public
     /// addresses when the socket is behind NAT. This does not claim reachability.
     pub fn descriptor(&self) -> ConnectionDescriptor {
-        ConnectionDescriptor {
-            version: 1,
-            server_id: self.server_id,
-            endpoint_key: self.endpoint.id().to_string(),
-            addresses: self
-                .endpoint
+        ConnectionDescriptor::new(
+            self.server_id,
+            self.endpoint.id().to_string(),
+            self.endpoint
                 .addr()
                 .addrs
                 .iter()
@@ -153,8 +172,9 @@ impl DirectListener {
                 })
                 .take(8)
                 .collect(),
-            directory_url: None,
-        }
+            None,
+            self.relay.as_ref().map(ToString::to_string),
+        )
     }
 
     pub async fn close(&self) {
@@ -224,6 +244,7 @@ pub async fn start(
         key.clone(),
         config.bind,
         config.map_port,
+        None,
         crate::infra::http_app::create_app(state.clone(), true),
         server_id,
     )
@@ -274,13 +295,13 @@ pub fn configured_descriptor(
         !addresses.is_empty(),
         "set FERREX_DIRECT_ADDRESSES to reachable host:port candidates, or wait for a reported public gateway mapping, before sharing"
     );
-    let descriptor = ConnectionDescriptor {
-        version: 1,
+    let descriptor = ConnectionDescriptor::new(
         server_id,
         endpoint_key,
         addresses,
-        directory_url: config.directory_url.clone(),
-    };
+        config.directory_url.clone(),
+        None,
+    );
     descriptor.validate()?;
     Ok(descriptor)
 }

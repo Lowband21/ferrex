@@ -373,6 +373,7 @@ mod tests {
             endpoint_key: "11".repeat(32),
             addresses: vec!["127.0.0.1:9".into()],
             directory_url: None,
+            relay_url: None,
         };
         let link = descriptor.to_link().unwrap();
         let mut state = authenticated_state(&link, Uuid::new_v4());

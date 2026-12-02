@@ -1254,6 +1254,7 @@ mod direct_profile_tests {
             endpoint_key: "ab".repeat(32),
             addresses: vec!["media.example:33111".into()],
             directory_url: None,
+            relay_url: None,
         };
         let original = root.for_endpoint(&descriptor.to_link().unwrap());
         let user = Uuid::new_v4();

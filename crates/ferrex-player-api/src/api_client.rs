@@ -3694,6 +3694,7 @@ mod direct_scope_tests {
             endpoint_key: "ab".repeat(32),
             addresses: vec!["media.example:33111".into()],
             directory_url: None,
+            relay_url: None,
         };
         let profile = crate::ServerProfile::Direct { descriptor };
         let first_route = format!(
