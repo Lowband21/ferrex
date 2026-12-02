@@ -53,7 +53,7 @@ pub fn grid(duration: f64, step: f64) -> Result<Vec<Segment>> {
     );
     let count = (duration / step).ceil() as usize;
     ensure!(count <= 20_000, "too many segments");
-    Ok((0..count)
+    let mut segments: Vec<_> = (0..count)
         .map(|i| {
             let start = i as f64 * step;
             Segment {
@@ -62,7 +62,15 @@ pub fn grid(duration: f64, step: f64) -> Result<Vec<Segment>> {
                 frames: None,
             }
         })
-        .collect())
+        .collect();
+    // Container duration can include a codec's final audio padding after video
+    // ends. Do not advertise a tiny separate video segment that has no frames.
+    // Merging retains the entire interval (including genuine final video frames).
+    if segments.len() > 1 && segments.last().unwrap().duration < 1.0 {
+        let tail = segments.pop().unwrap();
+        segments.last_mut().unwrap().duration += tail.duration;
+    }
+    Ok(segments)
 }
 
 /// Index actual packet boundaries for stream copy. Audio packet sizes and encoder
@@ -194,6 +202,25 @@ pub fn playlist(segments: &[Segment], url: impl Fn(&str) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_container_tail_never_becomes_an_empty_seek_target() {
+        for duration in [18.021333, 18.5] {
+            let segments = grid(duration, 6.0).unwrap();
+            assert_eq!(segments.len(), 3);
+            assert_eq!(segments.last().unwrap().start, 12.0);
+            assert!(
+                (segments.iter().map(|s| s.duration).sum::<f64>() - duration)
+                    .abs()
+                    < 1e-9
+            );
+            assert!(
+                (segments.last().unwrap().duration - (duration - 12.0)).abs()
+                    < 1e-9
+            );
+        }
+        assert_eq!(grid(19.0, 6.0).unwrap().len(), 4);
+        assert_eq!(grid(0.5, 6.0).unwrap()[0].duration, 0.5);
+    }
     #[test]
     fn vod_exposes_future_seek_targets_on_one_continuous_timeline() {
         let text = playlist(
