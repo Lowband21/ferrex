@@ -798,3 +798,24 @@ internal fun DetailLoadResult.withSourceSurface(source: com.ferrex.android.core.
     is DetailLoadResult.Episode -> copy(route = route.copy(sourceSurface = source))
     is DetailLoadResult.Missing -> copy(route = route.copy(sourceSurface = source))
 }
+
+/**
+ * This loaded result shown on [target], or null when it is Missing or names other media.
+ *
+ * A targeted resolve answers with the media's bare canonical route, while a frame reached inside a
+ * series also carries its season and episode selection and navigation flags. The same media in the
+ * same owning library is the same page, so the result is rebound to [target]: the page then reads
+ * the frame's own selection, and route checks against the frame keep holding.
+ */
+internal fun DetailLoadResult.hydrationFor(target: MediaRouteArgs): DetailLoadResult? {
+    // Navigation frames carry lowercased ids (AndroidNavigation.itemKey); the media is the same.
+    if (route.mediaType != target.mediaType || !route.mediaId.equals(target.mediaId, ignoreCase = true) ||
+        route.libraryId == null || !route.libraryId.equals(target.libraryId, ignoreCase = true)) return null
+    return when (this) {
+        is DetailLoadResult.Movie -> copy(route = target)
+        is DetailLoadResult.Series -> copy(route = target)
+        is DetailLoadResult.Season -> copy(route = target)
+        is DetailLoadResult.Episode -> copy(route = target)
+        is DetailLoadResult.Missing -> null
+    }
+}

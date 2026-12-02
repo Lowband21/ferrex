@@ -1083,8 +1083,9 @@ object DetailPageMapper {
             rails = plan.rails(rails),
             prefetchPolicy = prefetchPolicy,
         ).copy(parentLinks = episode.seasonId?.let { season ->
+            // An episode reached as a sibling keeps replaceEpisode on its route; Up is never a sibling step.
             val parent = result.route.copy(mediaType = BrowseMediaType.Series, mediaId = episode.seriesId,
-                seriesId = episode.seriesId, selectedSeasonId = season, selectedEpisodeId = episode.id, navigateUp = true)
+                seriesId = episode.seriesId, selectedSeasonId = season, selectedEpisodeId = episode.id, navigateUp = true, replaceEpisode = false)
             com.ferrex.presentation.ffi.detailParentActions(com.ferrex.presentation.core.DetailParents(
                 presentationKey(episode.seriesId), result.parentSeries?.title ?: "Series", presentationKey(season), episode.seasonNumber.toUInt(), presentationKey(episode.id)))
                 .map { action -> DetailParentLink(action.label.en, parent) }

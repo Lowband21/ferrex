@@ -105,6 +105,7 @@ import com.ferrex.android.core.image.VisibleImageRequestPlanner
 import com.ferrex.android.core.detail.DetailCache
 import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.detail.withSourceSurface
+import com.ferrex.android.core.detail.hydrationFor
 import com.ferrex.android.core.detail.refreshDetailProgress
 import com.ferrex.android.core.mediaart.MediaArtGrounding
 import com.ferrex.android.core.mediaart.MediaArtObject
@@ -889,11 +890,15 @@ internal fun PhoneHomeScreen(
             appliedBrowseQuery.identityKey, libraryGridState, collectionGridState, selectedTab.name,
             selectedMovieLibraryId, selectedSeriesLibraryId, observer)
     }
+    // A page already loaded this visit for the same media, shown on [route]: a series frame's
+    // selection (season chip, sibling step, Up) changes its route but not its details.
+    fun retainedDetail(route: MediaRouteArgs): DetailLoadResult? = detailHydrations.adopt(route) ?: hydratedDetail?.hydrationFor(route)
     // The result reads only this route's hydration, so that entry (not a copy of the whole map)
-    // is the key; DetailCache.resolve then reruns only when one of its own inputs changes.
+    // is the key; DetailCache.resolve then reruns only when one of its own inputs changes. A route
+    // with no entry of its own adopts a retained page when it is selected, else it is hydrated.
     val selectedDetailHydration = selectedDetailRoute?.let { detailHydrations[it] }
     val detailResult = remember(repositoryState, selectedDetailRoute, hydratedDetail, selectedDetailHydration) {
-        selectedDetailRoute?.let { route -> selectedDetailHydration ?: hydratedDetail?.takeIf { it.route == route } ?: DetailCache.resolve(repositoryState, route) }
+        selectedDetailRoute?.let { route -> selectedDetailHydration ?: retainedDetail(route) ?: DetailCache.resolve(repositoryState, route) }
     }
     val seasonParentCaller = routes.caller
     LaunchedEffect(detailResult, seasonParentCaller) {
@@ -920,17 +925,15 @@ internal fun PhoneHomeScreen(
             detailHydrations.put(target, DetailLoadResult.Missing(target, "Loading details…", "Loading media information.", target.libraryId), route, hydrationParent)
             val result = collectionOccurrenceResolver?.resolve(authority, CollectionMediaId(target.mediaType.routeValue, target.mediaId))
             if (!current()) return
-            val resolved = (result as? com.ferrex.android.core.api.ApiResult.Success)?.data?.withSourceSurface(target.sourceSurface)
-            detailHydrations.put(target, if (resolved != null && resolved !is DetailLoadResult.Missing && resolved.route == target &&
-                resolved.route.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true) resolved
-            else DetailLoadResult.Missing(target, "Details unavailable", "Couldn't load this media. Retry details or check the connection.", target.libraryId),
+            // The resolver answers with the bare canonical route; the frame's route keeps its series selection.
+            detailHydrations.put(target, admitHydratedDetail(target, result) { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) },
                 route, hydrationParent)
         }
         if (detailResult is DetailLoadResult.Missing || detailHydrationRetry != 0) hydrate(route)
         // The immediate caller also supplies its title after Activity/process recreation.
         // Resolving this one typed route reuses the canonical bundle cache, never a library sync.
         hydrationParent?.takeIf { it != route }?.let { parent ->
-            val loaded = detailHydrations[parent] ?: hydratedDetail?.takeIf { it.route == parent } ?: DetailCache.resolve(repositoryState, parent)
+            val loaded = detailHydrations[parent] ?: retainedDetail(parent) ?: DetailCache.resolve(repositoryState, parent)
             if (loaded is DetailLoadResult.Missing) hydrate(parent)
         }
     }
@@ -1588,7 +1591,7 @@ internal fun PhoneHomeScreen(
             val callerTitle = remember(callerRoute, repositoryState, hydratedDetail, callerHydration) {
                 lazy(LazyThreadSafetyMode.NONE) {
                     callerRoute?.let { parent ->
-                        (callerHydration ?: hydratedDetail?.takeIf { it.route == parent } ?: DetailCache.resolve(repositoryState, parent)).displayTitle
+                        (callerHydration ?: retainedDetail(parent) ?: DetailCache.resolve(repositoryState, parent)).displayTitle
                     }
                 }
             }
