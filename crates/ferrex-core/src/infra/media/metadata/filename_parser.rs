@@ -77,7 +77,9 @@ impl FilenameParser {
     fn try_parse_movie(&self, file_path: &Path) -> Option<ParsedMediaInfo> {
         let filename = file_path.file_stem()?.to_str()?;
 
-        if TvParser::parse_episode_info(file_path).is_some() {
+        if TvParser::has_numbered_episode_address(file_path)
+            || TvParser::parse_episode_info(file_path).is_some()
+        {
             return None;
         }
 
@@ -538,6 +540,18 @@ mod tests {
         } else {
             panic!("Expected Episode variant");
         }
+    }
+
+    #[test]
+    fn rejected_episode_range_does_not_parse_as_a_movie() {
+        let parser = FilenameParser::with_library_type(LibraryType::Movies);
+        assert!(
+            parser
+                .parse_filename_with_type(Path::new(
+                    "/movies/Show (2023) S02E18-35-36.mkv"
+                ),)
+                .is_none()
+        );
     }
 
     #[test]

@@ -62,8 +62,7 @@ impl EpisodeAddress {
         })
     }
 
-    /// Use explicit full-coordinate and chained ranges before the general
-    /// filename parser, which historically returns only two endpoints.
+    /// Parse an episode address, preserving the full range when present.
     pub fn from_path(path: &Path) -> Option<Self> {
         Self::from_path_with_season(path, None)
     }
@@ -72,78 +71,108 @@ impl EpisodeAddress {
         path: &Path,
         directory_season: Option<u16>,
     ) -> Option<Self> {
-        static FULL_RANGE: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)(?:^|[^a-z0-9])s([0-9]+)e([0-9]+)\s*-\s*s([0-9]+)e([0-9]+)(?:[^a-z0-9]|$)").unwrap()
+        let stem = path.file_stem()?.to_str()?;
+        Self::filename_range(stem).or_else(|| {
+            TvParser::single_episode_info(path, directory_season)
+                .as_ref()
+                .and_then(Self::from_info)
+        })
+    }
+
+    fn filename_range(stem: &str) -> Option<Self> {
+        static SEASON_RANGE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)(?:^|[^a-z0-9])s([0-9]+)e([0-9]+)((?:[\s_]*-[\s_]*(?:s[0-9]+)?e[0-9]+)+)(?:[^a-z0-9]|$)").unwrap()
         });
-        static DASH_RANGE: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)(?:^|[^a-z0-9])s([0-9]+)e([0-9]+)[ _]*-[ _]*e([0-9]+)(?:[^a-z0-9]|$)").unwrap()
+        static X_RANGE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)(?:^|[^a-z0-9])([0-9]+)x([0-9]+)((?:[\s_]*-[\s_]*(?:[0-9]+)?x[0-9]+)+)(?:[^a-z0-9]|$)").unwrap()
         });
-        static CHAIN: LazyLock<Regex> = LazyLock::new(|| {
+        static CONCATENATED: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
                 r"(?i)(?:^|[^a-z0-9])s([0-9]+)((?:e[0-9]+){2,})(?:[^a-z0-9]|$)",
             )
             .unwrap()
         });
-        let stem = path.file_stem()?.to_str()?;
-        if let Some(found) = FULL_RANGE.captures(stem) {
-            let season = found[1].parse().ok()?;
-            let first = found[2].parse().ok()?;
-            let last = found[4].parse().ok()?;
-            return Some(
-                if found[3].parse::<u16>().ok()? == season
-                    && Self::numbers(first, last).is_some()
-                {
-                    Self::Numbered {
-                        season,
-                        first,
-                        last,
-                    }
-                } else {
-                    Self::InvalidRange
-                },
-            );
+        static COMPACT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)(?:^|[^a-z0-9])(?:s([0-9]{1,3})e|([0-9]{1,2})x)([0-9]{1,3}(?:-[0-9]{1,3})+)(?:[^a-z0-9]|$)").unwrap()
+        });
+
+        for (pattern, marker) in
+            [(&*SEASON_RANGE, ['e', 'E']), (&*X_RANGE, ['x', 'X'])]
+        {
+            if let Some(found) = pattern.captures(stem) {
+                let Ok(season) = found[1].parse() else {
+                    return Some(Self::InvalidRange);
+                };
+                let members = std::iter::once(found[2].parse().ok()).chain(
+                    found[3].split('-').skip(1).map(|member| {
+                        let (prefix, episode) = member
+                            .trim_matches(|c: char| {
+                                c.is_whitespace() || c == '_'
+                            })
+                            .split_once(marker)?;
+                        let prefix = prefix.trim_start_matches(['s', 'S']);
+                        if !prefix.is_empty()
+                            && prefix.parse::<u16>().ok() != Some(season)
+                        {
+                            return None;
+                        }
+                        episode.parse().ok()
+                    }),
+                );
+                return Some(Self::checked_filename_range(
+                    season, members, true,
+                ));
+            }
         }
-        if let Some(found) = DASH_RANGE.captures(stem) {
-            let season = found[1].parse().ok()?;
-            let first = found[2].parse().ok()?;
-            let last = found[3].parse().ok()?;
-            return Some(if Self::numbers(first, last).is_some() {
-                Self::Numbered {
-                    season,
-                    first,
-                    last,
-                }
-            } else {
-                Self::InvalidRange
-            });
-        }
-        if let Some(found) = CHAIN.captures(stem) {
-            let season = found[1].parse().ok()?;
-            let members: Vec<u16> = found[2]
+
+        if let Some(found) = CONCATENATED.captures(stem) {
+            let Ok(season) = found[1].parse() else {
+                return Some(Self::InvalidRange);
+            };
+            let members = found[2]
                 .split(['e', 'E'])
                 .skip(1)
-                .map(str::parse)
-                .collect::<Result<_, _>>()
-                .ok()?;
-            let [first, .., last] = members.as_slice() else {
-                return None;
-            };
-            if !members
-                .windows(2)
-                .all(|pair| pair[0].checked_add(1) == Some(pair[1]))
-                || Self::numbers(*first, *last).is_none()
-            {
-                return Some(Self::InvalidRange);
-            }
-            return Some(Self::Numbered {
-                season,
-                first: *first,
-                last: *last,
-            });
+                .map(|value| value.parse().ok());
+            return Some(Self::checked_filename_range(season, members, false));
         }
-        TvParser::parse_episode_info_with_season(path, directory_season)
-            .as_ref()
-            .and_then(Self::from_info)
+
+        // A title can start with a number after the spaced " - " separator.
+        // Require the unmarked range to be attached to the episode token.
+        let found = COMPACT.captures(stem)?;
+        let season = found
+            .get(1)
+            .or_else(|| found.get(2))?
+            .as_str()
+            .parse()
+            .ok()?;
+        let members = found[3].split('-').map(|value| value.parse().ok());
+        Some(Self::checked_filename_range(season, members, true))
+    }
+
+    fn checked_filename_range(
+        season: u16,
+        members: impl Iterator<Item = Option<u16>>,
+        two_endpoints_allowed: bool,
+    ) -> Self {
+        let Some(members) = members.collect::<Option<Vec<_>>>() else {
+            return Self::InvalidRange;
+        };
+        let [first, .., last] = members.as_slice() else {
+            return Self::InvalidRange;
+        };
+        if Self::numbers(*first, *last).is_none()
+            || (!(two_endpoints_allowed && members.len() == 2)
+                && !members
+                    .windows(2)
+                    .all(|pair| pair[0].checked_add(1) == Some(pair[1])))
+        {
+            return Self::InvalidRange;
+        }
+        Self::Numbered {
+            season,
+            first: *first,
+            last: *last,
+        }
     }
 
     pub fn numbers(
@@ -159,19 +188,6 @@ type NamedPattern = (&'static str, Regex);
 
 static EPISODE_PATTERNS: LazyLock<Vec<NamedPattern>> = LazyLock::new(|| {
     vec![
-        // Multi-episode patterns (must check before single episode)
-        (
-            "multi_episode_dash",
-            Regex::new(r"(?i)(?:^|[^a-z0-9])s(\d{1,3})e(\d{1,3})[ _]*-[ _]*e?(\d{1,3})(?:[^a-z0-9]|$)").unwrap(),
-        ),
-        (
-            "multi_episode_concat",
-            Regex::new(r"(?i)(?:^|[^a-z0-9])s(\d{1,3})e(\d{1,3})e(\d{1,3})(?:[^0-9]|$)").unwrap(),
-        ),
-        (
-            "multi_episode_x",
-            Regex::new(r"(?i)(?:^|[^a-z0-9])(\d{1,2})x(\d{1,3})[ _]*-[ _]*x?(\d{1,3})(?:[^a-z0-9]|$)").unwrap(),
-        ),
         // Standard patterns with boundary checks
         (
             "s00e00",
@@ -287,7 +303,7 @@ static EPISODE_TITLE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 });
 
 impl TvParser {
-    /// Episode naming patterns in order of preference
+    /// Single-episode naming patterns in order of preference
     /// Based on Jellyfin's episode parsing logic with enhanced robustness
     pub fn episode_patterns() -> &'static [NamedPattern] {
         &EPISODE_PATTERNS
@@ -305,10 +321,27 @@ impl TvParser {
 
     /// Extract detailed episode information from a file path
     pub fn parse_episode_info(path: &Path) -> Option<EpisodeInfo> {
-        Self::parse_episode_info_with_season(path, None)
+        match EpisodeAddress::filename_range(path.file_stem()?.to_str()?) {
+            Some(EpisodeAddress::Numbered {
+                season,
+                first,
+                last,
+            }) => Some(EpisodeInfo {
+                season,
+                episode: first,
+                end_episode: Some(last),
+                year: None,
+                month: None,
+                day: None,
+                absolute_episode: None,
+                is_special: season == 0,
+            }),
+            Some(EpisodeAddress::InvalidRange) => None,
+            _ => Self::single_episode_info(path, None),
+        }
     }
 
-    fn parse_episode_info_with_season(
+    fn single_episode_info(
         path: &Path,
         directory_season: Option<u16>,
     ) -> Option<EpisodeInfo> {
@@ -375,48 +408,6 @@ impl TvParser {
         for (pattern_name, pattern) in Self::episode_patterns() {
             if let Some(captures) = pattern.captures(filename) {
                 match *pattern_name {
-                    "multi_episode_dash" | "multi_episode_x" => {
-                        if captures.len() >= 4 {
-                            let season: u16 = captures[1].parse().ok()?;
-                            let start_ep: u16 = captures[2].parse().ok()?;
-                            let end_ep: u16 = captures[3].parse().ok()?;
-                            debug!(
-                                "Parsed multi-episode: S{:02}E{:02}-E{:02} from {}",
-                                season, start_ep, end_ep, filename
-                            );
-                            return Some(EpisodeInfo {
-                                season,
-                                episode: start_ep,
-                                end_episode: Some(end_ep),
-                                year: None,
-                                month: None,
-                                day: None,
-                                absolute_episode: None,
-                                is_special: season == 0,
-                            });
-                        }
-                    }
-                    "multi_episode_concat" => {
-                        if captures.len() >= 4 {
-                            let season: u16 = captures[1].parse().ok()?;
-                            let start_ep: u16 = captures[2].parse().ok()?;
-                            let end_ep: u16 = captures[3].parse().ok()?;
-                            debug!(
-                                "Parsed concat episodes: S{:02}E{:02}E{:02} from {}",
-                                season, start_ep, end_ep, filename
-                            );
-                            return Some(EpisodeInfo {
-                                season,
-                                episode: start_ep,
-                                end_episode: Some(end_ep),
-                                year: None,
-                                month: None,
-                                day: None,
-                                absolute_episode: None,
-                                is_special: season == 0,
-                            });
-                        }
-                    }
                     "absolute_3digit" | "absolute_2digit" => {
                         // Only use absolute numbering if no other pattern matched
                         // and we're in an anime-like structure. Bracketed tags
@@ -527,13 +518,10 @@ impl TvParser {
         Self::episode_patterns().iter().any(|(name, pattern)| {
             matches!(
                 *name,
-                "multi_episode_dash"
-                    | "multi_episode_concat"
-                    | "s00e00"
+                "s00e00"
                     | "s00e00_dots"
                     | "season_episode"
                     | "s00_e00"
-                    | "multi_episode_x"
                     | "0x00"
             ) && pattern.is_match(filename)
         })
@@ -548,7 +536,10 @@ impl TvParser {
     pub fn has_numbered_episode_address(path: &Path) -> bool {
         path.file_stem()
             .and_then(|name| name.to_str())
-            .is_some_and(Self::has_explicit_episode_marker)
+            .is_some_and(|stem| {
+                Self::has_explicit_episode_marker(stem)
+                    || EpisodeAddress::filename_range(stem).is_some()
+            })
     }
 
     pub fn has_flat_episode_address(path: &Path) -> bool {
@@ -899,6 +890,72 @@ mod tests {
             })
         );
         assert_eq!(address("/Shows/Series/Season 1/5.1.1080p.mkv"), None);
+    }
+
+    #[test]
+    fn number_at_start_of_episode_title_is_not_a_range() {
+        for (filename, season, episode) in [
+            ("Show - S01E01 - 12-00 A.M. - 1-00 A.M.mkv", 1, 1),
+            ("Show - S01E04 - 6 Days.mkv", 1, 4),
+            ("Show - S03E03 - 4-5-1.mkv", 3, 3),
+            ("Show - S01E01 - 3.33.mkv", 1, 1),
+            ("Show - 1x01 - 12 Hours.mkv", 1, 1),
+        ] {
+            let path = Path::new(filename);
+            assert_eq!(
+                EpisodeAddress::from_path(path),
+                Some(EpisodeAddress::Numbered {
+                    season,
+                    first: episode,
+                    last: episode
+                }),
+                "{filename}"
+            );
+            assert!(
+                TvParser::parse_episode_info(path)
+                    .unwrap()
+                    .end_episode
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn compact_chains_validate_every_member() {
+        for (filename, first, last) in [
+            ("Show S01E04-05-06 - Three episodes.mkv", 4, 6),
+            ("Show S01E04-06 - Three episodes.mkv", 4, 6),
+            ("Show S01E04 - E05 - E06.mkv", 4, 6),
+            ("Show 1x04 - x06.mkv", 4, 6),
+        ] {
+            let path = Path::new(filename);
+            assert_eq!(
+                EpisodeAddress::from_path(path),
+                Some(EpisodeAddress::Numbered {
+                    season: 1,
+                    first,
+                    last
+                }),
+                "{filename}"
+            );
+            assert_eq!(
+                TvParser::parse_episode_info(path).unwrap().end_episode,
+                Some(last)
+            );
+        }
+        for filename in [
+            "Show S02E18-35-36.mkv",
+            "Show S01E06-E08-E09.mkv",
+            "Show S01E08-E09-S02E01.mkv",
+        ] {
+            let path = Path::new(filename);
+            assert_eq!(
+                EpisodeAddress::from_path(path),
+                Some(EpisodeAddress::InvalidRange),
+                "{filename}"
+            );
+            assert!(TvParser::parse_episode_info(path).is_none());
+        }
     }
 
     #[test]
