@@ -46,8 +46,8 @@ internal object TvCompactGeometry {
     val homeRailEnd = 16.dp
     val homeRailPadding = PaddingValues(start = homeRailStart, end = homeRailEnd)
     val homeLabelPadding = PaddingValues(start = homeRailStart, end = pageSideInset)
-    val homeHeadingGap = 8.dp
-    val homeShelfGap = 16.dp
+    val homeHeadingGap = 4.dp
+    val homeShelfGap = 8.dp
     val focusGutter = 0.dp
     val focusViewportInset = 0.dp
     val artShape = RoundedCornerShape(4.dp)

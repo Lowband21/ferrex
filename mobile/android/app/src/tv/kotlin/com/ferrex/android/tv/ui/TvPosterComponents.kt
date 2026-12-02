@@ -235,7 +235,7 @@ private fun StandardTvPosterCardContent(
                 imageResolutions = imageResolutions, imageLoader = imageLoader, scope = scope,
             )
         }
-        TvPosterCaption(entry, showTertiary = true)
+        TvPosterCaption(entry, minTitleLines = 1, showTertiary = true)
     }
 }
 
@@ -260,14 +260,20 @@ private fun DenseTvPosterCardContent(
                 imageResolutions = imageResolutions, imageLoader = imageLoader, scope = scope,
             )
         }
-        TvPosterCaption(entry, showTertiary = false)
+        TvPosterCaption(entry, minTitleLines = 2, showTertiary = false)
     }
 }
 
 @Composable
-private fun TvPosterCaption(entry: TvPosterEntry, showTertiary: Boolean) {
+private fun TvPosterCaption(entry: TvPosterEntry, minTitleLines: Int, showTertiary: Boolean) {
     Spacer(Modifier.height(6.dp))
-    TvCompactText(entry.title, TvCompactTextRole.CardTitle, Modifier.heightIn(min = 32.dp), minLines = 2, maxLines = 2)
+    TvCompactText(
+        entry.title,
+        TvCompactTextRole.CardTitle,
+        Modifier.heightIn(min = (TvCompactTextRole.CardTitle.lineHeight * minTitleLines).dp),
+        minLines = minTitleLines,
+        maxLines = 2,
+    )
     Spacer(Modifier.height(3.dp))
     TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, maxLines = 1)
     if (showTertiary) entry.tertiary?.let {
