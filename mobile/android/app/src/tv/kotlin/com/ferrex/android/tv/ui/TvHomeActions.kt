@@ -52,6 +52,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.ferrex.android.tv.ui.foundation.TvActionRole
 import com.ferrex.android.tv.ui.foundation.TvActionPanel
 import com.ferrex.android.tv.ui.foundation.TvActionPanelAction
@@ -252,14 +253,20 @@ internal fun TvHomeRowHeader(
             restoreInfo = 0
         }
     }
+    // One line tall: the actions are icon cells the height of the title line, not 48dp boxes.
+    val cell = with(androidx.compose.ui.platform.LocalDensity.current) {
+        TvCompactTextRole.Section.lineHeight.sp.toDp()
+    } + 2.dp
+    val cellPresentation = TvControlPresentation.Compact.copy(minHeight = cell, contentPadding = PaddingValues(4.dp))
     Row(Modifier.fillMaxWidth().padding(TvCompactGeometry.homeLabelPadding),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TvCompactText(title, TvCompactTextRole.Section, Modifier.weight(1f, fill = false), maxLines = 2)
+            TvCompactText(title, TvCompactTextRole.Section, Modifier.weight(1f, fill = false), maxLines = 1)
             if ("info" in keys) TvCompactButton(
                 label = "About $title", contentDescription = "About $title",
-                modifier = Modifier.size(48.dp).focusProperties { if (onSeeAll != null) right = allRequester },
+                modifier = Modifier.size(cell).focusProperties { if (onSeeAll != null) right = allRequester },
+                presentation = cellPresentation,
                 onClick = { infoOpen = true }, focusRequester = infoRequester,
                 testTag = FerrexQaTags.Tv.action(headerSurface, "info"),
                 onFocused = { focusRestorer.record(headerSurface, "info") },
@@ -267,7 +274,8 @@ internal fun TvHomeRowHeader(
         }
         if (onSeeAll != null) TvCompactButton(
             label = "See all $title", contentDescription = "See all $title", onClick = onSeeAll,
-            modifier = Modifier.size(48.dp).focusProperties { if ("info" in keys) left = infoRequester },
+            modifier = Modifier.size(cell).focusProperties { if ("info" in keys) left = infoRequester },
+            presentation = cellPresentation,
             focusRequester = allRequester, testTag = FerrexQaTags.Tv.action(headerSurface, "see-all"),
             onFocused = { focusRestorer.record(headerSurface, "see-all") },
         ) { BrowseIcon("browse", size = 16.dp) }

@@ -144,6 +144,7 @@ internal fun TvCompactButton(
     containerColor: Color? = null,
     contentColor: Color? = null,
     containerShape: Shape? = null,
+    presentation: TvControlPresentation = TvControlPresentation.Compact,
     content: @Composable RowScope.() -> Unit = { TvCompactText(label, TvCompactTextRole.Control, maxLines = 1, color = LocalContentColor.current) },
 ) {
     val observer = LocalTvCompactControlBoundsObserver.current
@@ -168,7 +169,7 @@ internal fun TvCompactButton(
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
         testTag = testTag,
         onFocused = onFocused,
-        presentation = TvControlPresentation.Compact,
+        presentation = presentation,
         selected = selected,
         containerColor = containerColor,
         contentColor = contentColor,
