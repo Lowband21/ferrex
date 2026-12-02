@@ -92,6 +92,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     private val audioRecovery = AudioDecoderRecovery(renderers::preferSoftware)
     private var recoveringAudio = false
     private var errorDelivered = false
+    private var released = false
     override val media3: ExoPlayer
     override var renderingObserved = false
         private set
@@ -299,6 +300,10 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         }
     }
     override fun release() {
+        // Both owner shutdown and disposal may retire the same player. Media3's
+        // track selector owns platform listeners that can only be removed once.
+        if (released) return
+        released = true
         handler.removeCallbacks(watchdog)
         callbacks = null
         retireConnection()
