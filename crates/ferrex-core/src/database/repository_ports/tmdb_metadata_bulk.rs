@@ -778,7 +778,8 @@ pub(crate) async fn load_series_details_bulk(
     }
 
     let company_rows = sqlx::query!(
-        "SELECT series_id, company_id, name, origin_country FROM series_production_companies WHERE series_id = ANY($1)",
+        "SELECT series_id, company_id, name, origin_country FROM series_production_companies
+         WHERE series_id = ANY($1) ORDER BY series_id, name, company_id",
         series_ids
     )
     .fetch_all(pool)

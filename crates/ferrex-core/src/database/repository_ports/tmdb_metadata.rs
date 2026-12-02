@@ -2198,7 +2198,9 @@ async fn sync_series_child_tables(
 
     for company in &details.production_companies {
         sqlx::query!(
-            "INSERT INTO series_production_companies (series_id, company_id, name, origin_country) VALUES ($1, $2, $3, $4)",
+            "INSERT INTO series_production_companies (series_id, company_id, name, origin_country)
+               VALUES ($1, $2, $3, $4)
+               ON CONFLICT (series_id, name, company_id) DO NOTHING",
             series_id,
             company.id as i64,
             company.name,
@@ -3407,7 +3409,8 @@ async fn load_series_details(
     .collect();
 
     let production_companies = sqlx::query!(
-        "SELECT company_id, name, origin_country FROM series_production_companies WHERE series_id = $1",
+        "SELECT company_id, name, origin_country FROM series_production_companies
+         WHERE series_id = $1 ORDER BY name, company_id",
         series_id
     )
     .fetch_all(pool)
