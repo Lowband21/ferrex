@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::Datelike;
 use ordered_float::NotNan;
@@ -324,6 +324,34 @@ pub fn rank_movie_candidates<'a>(
     ranked
 }
 
+pub(super) fn select_movie_alias_match<'a>(
+    query_title: &str,
+    ranked: &[RankedCandidate<'a, MovieShort>],
+    aliases: &HashMap<u64, Vec<String>>,
+) -> Result<Option<&'a MovieShort>, AmbiguousMatch> {
+    let query = TitleKey::new(query_title);
+    let mut confirmed = Vec::new();
+    for entry in ranked {
+        let Some(titles) = aliases.get(&entry.candidate.inner.id) else {
+            continue;
+        };
+        let title = best_title_match(
+            &query,
+            &titles.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        if title.exact_normalized {
+            let mut rank = entry.rank.clone();
+            rank.title = title;
+            confirmed.push(RankedCandidate {
+                candidate: entry.candidate,
+                rank,
+            });
+        }
+    }
+    confirmed.sort_by(|a, b| a.rank.cmp_best(&b.rank).reverse());
+    select_match(&confirmed)
+}
+
 pub fn rank_series_candidates<'a>(
     query_title: &str,
     query_year: Option<u16>,
@@ -481,6 +509,46 @@ mod tests {
             let ranked = rank_movie_candidates(title, Some(1977), &results);
             assert!(select_match(&ranked).unwrap().is_none(), "{title}");
         }
+    }
+
+    #[test]
+    fn provider_alias_requires_exact_title_and_compatible_year() {
+        let results = [
+            movie(11, "Star Wars", Some(1977), None, 1.0, 1),
+            movie(12, "A Remake", Some(2005), None, 10.0, 200),
+        ];
+        let title = "Star Wars, Episode IV - A New Hope";
+        let alias = "Star Wars: Episode IV - A New Hope".to_owned();
+        let aliases =
+            HashMap::from([(11, vec![alias.clone()]), (12, vec![alias])]);
+        let ranked = rank_movie_candidates(title, Some(1977), &results);
+        assert!(select_match(&ranked).unwrap().is_none());
+        assert_eq!(
+            select_movie_alias_match(title, &ranked, &aliases)
+                .unwrap()
+                .unwrap()
+                .inner
+                .id,
+            11,
+        );
+
+        let incomplete = "Episode IV - A New Hope";
+        let ranked = rank_movie_candidates(incomplete, Some(1977), &results);
+        assert!(
+            select_movie_alias_match(incomplete, &ranked, &aliases)
+                .unwrap()
+                .is_none()
+        );
+
+        let ambiguous = rank_movie_candidates(title, None, &results);
+        assert!(select_movie_alias_match(title, &ambiguous, &aliases).is_err());
+
+        let wrong_year = rank_movie_candidates(title, Some(1985), &results);
+        assert!(
+            select_movie_alias_match(title, &wrong_year, &aliases)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

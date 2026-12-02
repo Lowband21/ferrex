@@ -58,15 +58,10 @@ use tmdb_api::{
     genre::Response as GenreResponse,
     movie::{
         Movie as TmdbMovieDetails, MovieShort,
-        alternative_titles::{
-            Params as CountryParams, Response as MovieAltTitleResponse,
-        },
-        credits::GetMovieCreditsResponse,
-        external_ids::MovieExternalIds,
-        images::GetMovieImagesResponse,
-        keywords::Response as KeywordsResponse,
-        popular::Params,
-        search::Params as MovieSearchParams,
+        alternative_titles::Response as MovieAltTitleResponse,
+        credits::GetMovieCreditsResponse, external_ids::MovieExternalIds,
+        images::GetMovieImagesResponse, keywords::Response as KeywordsResponse,
+        popular::Params, search::Params as MovieSearchParams,
         translations::Response as TranslationResponse,
     },
     tvshow::{
@@ -679,14 +674,25 @@ impl TmdbApiProvider {
         id: u64,
         country: Option<&str>,
     ) -> Result<MovieAltTitleResponse, ProviderError> {
-        let params = CountryParams {
-            country: country.or(self.env_region.as_deref()).map(Into::into),
-        };
+        #[derive(Deserialize)]
+        struct ScopedTitles {
+            id: u64,
+            #[serde(flatten)]
+            aliases: MovieAltTitleResponse,
+        }
 
-        self.client
-            .get_movie_alternative_titles(id, &params)
-            .await
-            .map_err(client_error)
+        let mut params = vec![("api_key", self.api_key.as_str())];
+        if let Some(country) = country.or(self.env_region.as_deref()) {
+            params.push(("country", country));
+        }
+        let response: ScopedTitles = self
+            .get_tmdb_json(
+                &format!("{TMDB_V3_BASE}/movie/{id}/alternative_titles"),
+                &params,
+            )
+            .await?;
+        Self::confirm_metadata_identity(id, response.id)?;
+        Ok(response.aliases)
     }
 
     /// Get movie recommendations

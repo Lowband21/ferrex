@@ -19,7 +19,8 @@ use tracing::{error, warn};
 
 use super::identity_evidence::{IdentityEvidence, ProviderId};
 use super::tmdb_match::{
-    rank_movie_candidates, rank_series_candidates, select_match,
+    YearRank, rank_movie_candidates, rank_series_candidates, select_match,
+    select_movie_alias_match,
 };
 
 use crate::{
@@ -2347,6 +2348,8 @@ impl TmdbMetadataActor {
         };
 
         let mut tried_without_year = false;
+        const MAX_ALIAS_CANDIDATES: usize = 6;
+        let mut alias_candidates = Some(HashMap::new());
 
         for mode in search_plan {
             let (search_year, label) = match mode {
@@ -2403,6 +2406,61 @@ impl TmdbMetadataActor {
                 MediaError::Conflict("media_match_ambiguous".into())
             })? {
                 return Ok(candidate.inner.id);
+            }
+
+            // Review a bounded pool of plausible results from both searches.
+            if search_results.total_pages > 1 {
+                alias_candidates = None;
+            }
+            if let Some(candidates) = alias_candidates.as_mut() {
+                for entry in &ranked {
+                    if matches!(
+                        entry.rank.year,
+                        YearRank::NotApplicable | YearRank::Diff(0 | 1)
+                    ) {
+                        candidates
+                            .entry(entry.candidate.inner.id)
+                            .or_insert_with(|| (*entry.candidate).clone());
+                    }
+                }
+                if candidates.len() > MAX_ALIAS_CANDIDATES {
+                    alias_candidates = None;
+                }
+            }
+        }
+
+        if let Some(candidates) = alias_candidates {
+            let mut movies: Vec<_> = candidates.into_values().collect();
+            movies.sort_by_key(|movie| movie.inner.id);
+            let ranked = rank_movie_candidates(clean_title, year_hint, &movies);
+            let mut aliases = HashMap::new();
+            for movie in &movies {
+                let id = movie.inner.id;
+                let response = self
+                    .tmdb
+                    .get_movie_alternative_titles(id, None)
+                    .await
+                    .map_err(|error| {
+                        MediaError::Internal(format!(
+                            "TMDB alternative title lookup failed: {error}"
+                        ))
+                    })?;
+                aliases.insert(
+                    id,
+                    response
+                        .titles
+                        .into_iter()
+                        .map(|item| item.title)
+                        .collect(),
+                );
+            }
+            if let Some(movie) =
+                select_movie_alias_match(clean_title, &ranked, &aliases)
+                    .map_err(|_| {
+                        MediaError::Conflict("media_match_ambiguous".into())
+                    })?
+            {
+                return Ok(movie.inner.id);
             }
         }
 
