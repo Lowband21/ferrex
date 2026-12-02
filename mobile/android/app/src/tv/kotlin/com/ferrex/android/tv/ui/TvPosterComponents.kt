@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.unit.Dp
@@ -123,7 +122,7 @@ internal fun TvPosterRow(
         // Artwork keeps its established size; every rail shares the full viewport.
         val budget = LocalTvHomeShelfHeight.current
         val metrics = LocalDensity.current
-        val posterCaption = with(metrics) { 62.sp.toDp() } + 25.dp
+        val posterCaption = with(metrics) { 31.sp.toDp() } + 9.dp
         val resumeCaption = with(metrics) { 82.sp.toDp() } + 32.dp
         val header = with(metrics) { 22.sp.toDp() } + 12.dp
         val fittedPoster = budget?.let { ((it - posterCaption - header) / 1.5f).coerceAtLeast(40.dp) }
@@ -234,8 +233,15 @@ private fun StandardTvPosterCardContent(
                 imageKey = entry.imageKey, title = entry.title, fallbackPath = entry.publicFallbackPath,
                 imageResolutions = imageResolutions, imageLoader = imageLoader, scope = scope,
             )
+            // Progress sits on the art, as on Continue Watching; the caption never grows for it.
+            entry.progressFraction?.takeIf { it.isFinite() && it in 0f..1f }?.let { progress ->
+                Canvas(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomCenter)) {
+                    drawRect(ModernBrowseTheme.DetailsAction)
+                    drawRect(ModernBrowseTheme.Teal, size = size.copy(width = size.width * progress))
+                }
+            }
         }
-        TvPosterCaption(entry, minTitleLines = 1, showTertiary = true)
+        TvPosterCaption(entry, titleLines = 1)
     }
 }
 
@@ -260,26 +266,17 @@ private fun DenseTvPosterCardContent(
                 imageResolutions = imageResolutions, imageLoader = imageLoader, scope = scope,
             )
         }
-        TvPosterCaption(entry, minTitleLines = 2, showTertiary = false)
+        TvPosterCaption(entry, titleLines = 2)
     }
 }
 
+/** A fixed number of lines, so every card in a rail, and so the rail itself, has one height. */
 @Composable
-private fun TvPosterCaption(entry: TvPosterEntry, minTitleLines: Int, showTertiary: Boolean) {
+private fun TvPosterCaption(entry: TvPosterEntry, titleLines: Int) {
     Spacer(Modifier.height(6.dp))
-    TvCompactText(
-        entry.title,
-        TvCompactTextRole.CardTitle,
-        Modifier.heightIn(min = (TvCompactTextRole.CardTitle.lineHeight * minTitleLines).dp),
-        minLines = minTitleLines,
-        maxLines = 2,
-    )
+    TvCompactText(entry.title, TvCompactTextRole.CardTitle, minLines = titleLines, maxLines = titleLines)
     Spacer(Modifier.height(3.dp))
-    TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, maxLines = 1)
-    if (showTertiary) entry.tertiary?.let {
-        Spacer(Modifier.height(3.dp))
-        TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 1)
-    }
+    TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, minLines = 1, maxLines = 1)
 }
 
 @Composable
