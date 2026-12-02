@@ -7,7 +7,7 @@ sidebar:
 
 Direct access lets the desktop player, Android phone app, and Android TV app browse and stream from a Ferrex server without joining a VPN or tailnet. The media connection uses encrypted QUIC directly between the client and server. There is no relay fallback. Existing HTTP/HTTPS server addresses remain supported.
 
-The server must be reachable over UDP. This first version supports a reachable public IPv4 or IPv6 address, a manual router forward, or an explicitly enabled gateway mapping. It does not provide relay-assisted hole punching. A server behind carrier-grade NAT may need a public address from its ISP or usable IPv6. A viewer network that blocks UDP cannot use this direct transport.
+The client needs a direct UDP path to the server. It can come from a reachable public IPv4 or IPv6 address, a manual router forward, an explicitly enabled gateway mapping, or [relay-assisted setup](#optional-relay-assisted-setup), where a relay you run helps both ends punch through their NATs. In every case Ferrex data travels only on the direct path; a relay never carries it. Some networks (strict firewalls, some carrier-grade NAT) allow no direct path at all, and a viewer network that blocks UDP cannot use this transport.
 
 Remote access, gateway mapping, and directory publication are off by default. Finish initial server setup using the existing local HTTP/HTTPS path. Remote direct ingress does not accept setup/bootstrap mutations. Viewers use the server's existing accounts and permissions; a connection link does not sign anyone in.
 
@@ -52,6 +52,24 @@ A gateway response is not proof that a remote viewer can reach the server. Doubl
 
 With no explicit advertised addresses, sharing can use a fresh matching runtime report's public candidates. A mapping attempt with no public candidate cannot produce a usable link; configure an explicit reachable address or wait for the lease. Publication can likewise use a mapped public address when mapping is enabled.
 
+## Optional relay-assisted setup
+
+A relay removes the need for a router forward on most networks. Both the server and the client connect out to it; it reports each side's public address and passes the encrypted QUIC handshake and NAT traversal messages between them. Once the two ends hole-punch a direct UDP path, every Ferrex request and response is pinned to that path:
+
+- Nothing is sent before a direct path exists, including the server identity check.
+- Each stream is restricted to the direct path before its first byte, retransmissions included. The server accepts these connections with passive path migration disabled, so a path cannot move onto the relay.
+- If the direct path is lost, the client closes the connection and reconnects with a fresh hole punch. If no direct path forms within about eight seconds, the client reports **No direct route to the server from this network** instead of using the relay.
+
+The relay therefore sees which endpoints connect and when, and carries a few tens of kilobytes of setup traffic per connection. Run your own: an `iroh-relay` 1.x server with a publicly trusted HTTPS certificate on any TCP port, and UDP 7842 open for address discovery (clients always use 7842). Per-client rate limits of tens of KB/s are ample. Then set the relay URL on the Ferrex server:
+
+```sh
+FERREX_DIRECT_RELAY_URL=https://relay.example.org:8447
+```
+
+NixOS: `services.ferrex.direct.relayUrl = "https://relay.example.org:8447";`. The listener registers with the relay at start. Keep `FERREX_DIRECT_ADDRESSES` if you also have a forward or reachable address; clients try those directly as well. With a relay, an address list is optional.
+
+Links shared while a relay is configured are version 2. Apps from 0.24.0 read them; older apps reject them, so update clients first. Version 1 links stay valid, and a saved server keeps its account when you switch it to a version 2 link of the same server. Unset the relay URL to return to version 1 links.
+
 ## Share and connect
 
 Run owner commands with the same configuration and database environment as the server, as a user permitted to read its identity file. The command reads the existing database UUID and identity; it does not initialize an account, start a listener, or create a mapping.
@@ -63,7 +81,7 @@ ferrex-server direct share --format svg > ferrex-connection.svg
 ferrex-server direct share --format qr
 ```
 
-`direct descriptor` is an alias for the full-link export. `share` defaults to a full `ferrex://connect/v1/...` link containing the public key, server UUID, address candidates, and optional directory address. It contains no account credentials, session token, playback ticket, or client loopback capability. It can expose the server's network addresses, so give it to intended viewers.
+`direct descriptor` is an alias for the full-link export. `share` defaults to a full `ferrex://connect/v1/...` link containing the public key, server UUID, address candidates, and the optional directory and relay addresses. It contains no account credentials, session token, playback ticket, or client loopback capability. It can expose the server's network addresses, so give it to intended viewers.
 
 Use the SVG QR export when a terminal is too narrow for the terminal QR. QR codes contain the full descriptor and work without a directory. If a descriptor is too large for QR, share its text link; it is never silently truncated.
 
@@ -85,7 +103,7 @@ On a machine on the viewer's network with the server CLI available:
 ferrex-server direct probe 'ferrex://connect/v1/PASTE_THE_FULL_DESCRIPTOR'
 ```
 
-The probe also accepts a directory code link. It performs the pinned key/UUID handshake and reports its result, elapsed time, and `relay_enabled: false`. It reports an observation **from that machine**, not a global guarantee. It needs no viewer credentials or database configuration. It does not establish that login, authorization, or sustained playback will succeed.
+The probe also accepts a directory code link. It performs the pinned key/UUID handshake and reports its result, elapsed time, and whether the link names a relay (`relay_enabled`). A `no_direct_route` status means the relay reached the server but no direct path formed from that network. It reports an observation **from that machine**, not a global guarantee. It needs no viewer credentials or database configuration. It does not establish that login, authorization, or sustained playback will succeed.
 
 Finish acceptance in the actual client: sign in, browse artwork, start authorized media, seek forward/back, pause/resume, stop, and reconnect. For a useful streaming trial, watch at least 30 minutes of representative high-bitrate media on desktop and TV and complete a film on one client. Record the network, bitrate, stalls, and seek results. Loopback or synthetic fault tests do not qualify an ISP path or a physical Android device.
 
@@ -160,6 +178,8 @@ To disable the feature, set direct access and publication off and apply the norm
 | Saved pin/UUID is refused | Verify the intended server and its backed-up database/key. Re-pair explicitly only after confirming an intentional identity change. |
 | Setup rejected remotely | Complete initial setup on the existing local HTTP/HTTPS path; remote bootstrap mutations are disabled. |
 | Login works but media is refused | Check the existing account permissions, session expiry/revocation, playback ticket, and media availability. A direct connection grants no content authority by itself. |
-| Connection fails after network change | Retry the selected server; restore a reachable address and seek/resume. There is no media relay fallback or guaranteed seamless handoff. |
+| "No direct route to the server from this network" | The relay worked but hole punching failed, typically a strict firewall or carrier-grade NAT on one side. Try another network, or add a manual forward and keep it in `FERREX_DIRECT_ADDRESSES`. Ferrex will not relay the data. |
+| Relay link rejected by the app | Version 2 links need app 0.24.0 or newer. Update the client, or share without a relay. |
+| Connection fails after network change | Retry the selected server; restore a reachable address and seek/resume. With a relay, the client reconnects with a fresh hole punch. There is no media relay fallback or guaranteed seamless handoff. |
 
 For controlled transport fault tests, use the repository's process-owned UDP proxy fixture rather than altering a live host firewall. Check direct path loss, cancellation, new range refusal, pinned reconnect, and directory outage independently. Developer builds/tests on the managed workstation run only through `ferrex-dev check`; client packages come from the automatic release channel.
