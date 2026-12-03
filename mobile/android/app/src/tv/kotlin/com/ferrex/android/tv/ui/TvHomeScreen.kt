@@ -201,6 +201,11 @@ internal fun TvHomeScreen(
     val homeStageScroll = homeVisit.scroll
     val homeRailStates = homeVisit.rails
     val homeFocusRestorer = homeVisit.focus
+    // Rows on Home belong to this TV, not to the account. Only the rows preview changes them.
+    val homeRowsContext = LocalContext.current
+    val homeRowsStore = remember(homeRowsContext) { TvHomeRowsStore.of(homeRowsContext.applicationContext) }
+    var homeRows by remember(homeRowsStore) { mutableStateOf(homeRowsStore.read()) }
+    var homeRowsAdjust by remember { mutableStateOf<TvHomeRowsAdjust?>(null) }
     val searchFocusRestorer = com.ferrex.android.tv.ui.search.rememberTvSearchFocus(collectionAuthority)
 
 
@@ -243,6 +248,7 @@ internal fun TvHomeScreen(
         libraryRepository?.refreshLibraries(scope)
     }
     val homeVisible = childScreen == null && playbackSession?.activeRoute == null
+    LaunchedEffect(childScreen) { if (childScreen != TvHomeChild.Account) homeRowsAdjust = null }
     LaunchedEffect(homeController, state.sessionKey, indexAuthority.epoch, homeVisible,
         homeFeature.status == HomeStatus.Unbound, homeFeature.status == HomeStatus.Idle) {
         if (homeVisible && homeFeature.status == HomeStatus.Idle) homeController?.loadIfNeeded()?.await()
@@ -1279,7 +1285,8 @@ internal fun TvHomeScreen(
             if (modalVisible) modalFocus else "", observer)
     }
     com.ferrex.android.tv.ui.channels.TvArtworkReadHost(artworkController, imageResolutions, imageLoader, artworkDemand) {
-    SelectedBackgroundHost(enabled = childScreen == null || childScreen is TvHomeChild.Grid || childScreen == TvHomeChild.Collections) {
+    SelectedBackgroundHost(enabled = childScreen == null || childScreen is TvHomeChild.Grid || childScreen == TvHomeChild.Collections ||
+        homeRowsAdjust != null) {
     Box(Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(focus)) {
     // A stored stack is admitted only after its reads (I5); until then nothing on the shell can be
     // pressed, so no tap abandons it, as on the phone.
@@ -1289,20 +1296,87 @@ internal fun TvHomeScreen(
     }
     CompositionLocalProvider(LocalTvFocusAllowed provides !modalVisible) {
     val rootDestination = when (childScreen) { TvHomeChild.Collections -> "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; is TvHomeChild.Grid -> "browse"; else -> "home" }
-    TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> "Collections"; "browse" -> "Browse"; "search" -> "Search"; "channels" -> channelPresentation?.board?.board?.title ?: "Channels"; "account" -> "Account & Server"; else -> "Home" },
+    TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> "Collections"; "browse" -> "Browse"; "search" -> "Search"; "channels" -> channelPresentation?.board?.board?.title ?: "Channels"; "account" -> if (homeRowsAdjust != null) "Rows on Home" else "Account & Server"; else -> "Home" },
         enabled = childScreen !is TvHomeChild.Detail, modalVisible = modalVisible,
         headerFocus = headerFocus, onDestination = ::selectRoot, onBack = if(nav.collectionFrame() != null) ({ handleBack(BackSource.EXPLICIT) }) else null,
         onRefresh = if(childScreen == TvHomeChild.Collections && inspection == null) ({ collectionSaveController?.loadDirectory() }) else null,
         onDiagnostics = onOpenDiagnostics, onNavigationInterrupted = { browsePlayRequest = null }, channelsEnabled = channelFeature != null,
         modernTypography = childScreen == TvHomeChild.Search || childScreen == TvHomeChild.Channels,
         homeFocusRestorer = homeFocusRestorer) { rootPadding ->
+    // Home and its rows preview: the same stage, each with its own place and focus.
+    val homeStage: @Composable (Int, TvFocusRestorer, androidx.compose.foundation.ScrollState,
+        MutableMap<String, androidx.compose.foundation.lazy.LazyListState>, (() -> Boolean)?) -> Unit =
+        { rows, focus, scroll, rails, focusHeader -> TvHomeContent(
+                state = state,
+                repositoryState = repositoryState,
+                homeFeature = homeFeature,
+                movieLibraryInfos = movieLibraryInfos,
+                seriesLibraryInfos = seriesLibraryInfos,
+                movieLibraries = movieLibraries,
+                seriesLibraries = seriesLibraries,
+                selectedTab = selectedTab,
+                onSelectedTab = { selectedTab = it },
+                selectedMovieLibraryId = selectedMovieLibraryId,
+                selectedSeriesLibraryId = selectedSeriesLibraryId,
+                selectedMovieInfo = selectedMovieInfo,
+                selectedSeriesInfo = selectedSeriesInfo,
+                onSelectedMovieLibrary = { browsePlayRequest = null; selectedMovieLibraryId = it },
+                onSelectedSeriesLibrary = { browsePlayRequest = null; selectedSeriesLibraryId = it },
+                imageResolutions = imageResolutions,
+                imageLoader = imageLoader,
+                scope = scope,
+                focusRestorer = focus,
+                searchAvailable = searchRepository != null,
+                playbackNotice = playbackNotice,
+                connectionStatus = homeConnectionUi,
+                onRetryContinueWatching = { coroutineScope.launch { homeController?.load()?.await() } },
+                onRetryConnection = onRetryConnection,
+                onOpenSearch = { nav.selectDestination(NavDestination.SEARCH) },
+                onOpenCollections = if (collectionSaveController != null) { { if (admittedCollectionAuthority() != null) { collectionSaveController.loadDirectory(); nav.selectDestination(NavDestination.COLLECTIONS) } } } else null,
+                onOpenGrid = {
+                    selectedTab = it
+                    nav.selectDestination(NavDestination.LIBRARIES)
+                },
+                onOpenDetail = { openDetail(it) },
+                onSelectHome = homeActions.onDetails,
+                homeActions = homeActions,
+                channelRows = homeChannelRows,
+                scrollState = scroll,
+                railStates = rails,
+                homeHeaderKeys = tvHomeHeaderKeys(channelFeature != null),
+                onFocusHeader = focusHeader,
+                onRetryLibraries = { syncSelectedLibrary(selectedTab) },
+                onSyncSelected = { syncSelectedLibrary(selectedTab) },
+                onClearSelected = {
+                    val libraryId = when (selectedTab) {
+                        HomeLibraryTab.Movies -> selectedMovieInfo?.id
+                        HomeLibraryTab.Series -> selectedSeriesInfo?.id
+                    } ?: return@TvHomeContent
+                    libraryRepository?.clearSelectedCache(scope, libraryId)
+                },
+                onClearAll = { libraryRepository?.clearAllCache(scope) },
+                onSignOut = onSignOut,
+                onChangeServer = onChangeServer,
+                onResetConnection = onResetConnection,
+                onOpenDiagnostics = onOpenDiagnostics,
+                contentPadding = rootPadding,
+                rows = rows,
+        ) }
     when (val screen = childScreen) {
-        TvHomeChild.Account -> TvAccountServerScreen(rootPadding, state.view.status.short,
+        TvHomeChild.Account -> TvHomeRowsHost(homeRows, homeRowsAdjust, onAdjust = { homeRowsAdjust = it }, onKeep = { kept ->
+            homeRows = kept
+            coroutineScope.launch(Dispatchers.IO) { runCatching { homeRowsStore.write(kept) } }
+        }, home = { rows ->
+            // The preview starts at the top of Home with its own place and focus, leaving Home's own untouched.
+            homeStage(rows, rememberTvFocusRestorer("${TvHomeFocusPolicy.SCREEN_HOME}-rows-preview"),
+                androidx.compose.foundation.rememberScrollState(), rememberTvHomeRailStates(scope), null)
+        }) { focusActions, openPreview -> TvAccountServerScreen(rootPadding, state.view.status.short,
             onRetryConnection, { accountCacheAction(TvAccountCacheAction.Refresh) },
             { accountCacheAction(TvAccountCacheAction.ClearSelected) }, { accountCacheAction(TvAccountCacheAction.ClearAll) },
             onSignOut,onChangeServer,onResetConnection,onOpenDiagnostics,{ handleBack(BackSource.EXPLICIT) }, requiresPinSetup = state.requiresPinSetup,
             selectedLibraryName = accountLibrary?.name, cacheStatus = accountCacheFeedback.visibleStatus(currentAccountCacheContext()),
-            adminTransport = adminTransport, preferenceIdentity = com.ferrex.android.core.admin.AdminIdentity(state.serverUrl, state.user.id, state.sessionKey))
+            adminTransport = adminTransport, preferenceIdentity = com.ferrex.android.core.admin.AdminIdentity(state.serverUrl, state.user.id, state.sessionKey),
+            homeRows = homeRows, onAdjustHomeRows = openPreview, focusActions = focusActions) }
         TvHomeChild.Collections -> collectionSaveController?.let { controller -> TvCollectionsScreen(collectionState,controller,imageResolutions,imageLoader,scope,currentCollectionFocus,currentCollectionGrid,
             onInspect=::inspectCollection,onMemberOccurrence={ resolveCollectionMember(it,false) },onBack={ handleBack(BackSource.EXPLICIT) },
             cardForMember=cachedBrowse::cardForMember, contentPadding=rootPadding,wide=collectionMode==CollectionViewMode.Wide,onWideChanged={changeCollectionLayout(if(it) CollectionViewMode.Wide else CollectionViewMode.Posters)},
@@ -1428,61 +1502,9 @@ internal fun TvHomeScreen(
             onOpenDetail = { openDetail(it) },
             onOpenDiagnostics = onOpenDiagnostics,
         )
-        null -> TvHomeContent(
-            state = state,
-            repositoryState = repositoryState,
-            homeFeature = homeFeature,
-            movieLibraryInfos = movieLibraryInfos,
-            seriesLibraryInfos = seriesLibraryInfos,
-            movieLibraries = movieLibraries,
-            seriesLibraries = seriesLibraries,
-            selectedTab = selectedTab,
-            onSelectedTab = { selectedTab = it },
-            selectedMovieLibraryId = selectedMovieLibraryId,
-            selectedSeriesLibraryId = selectedSeriesLibraryId,
-            selectedMovieInfo = selectedMovieInfo,
-            selectedSeriesInfo = selectedSeriesInfo,
-            onSelectedMovieLibrary = { browsePlayRequest = null; selectedMovieLibraryId = it },
-            onSelectedSeriesLibrary = { browsePlayRequest = null; selectedSeriesLibraryId = it },
-            imageResolutions = imageResolutions,
-            imageLoader = imageLoader,
-            scope = scope,
-            focusRestorer = homeFocusRestorer,
-            searchAvailable = searchRepository != null,
-            playbackNotice = playbackNotice,
-            connectionStatus = homeConnectionUi,
-            onRetryContinueWatching = { coroutineScope.launch { homeController?.load()?.await() } },
-            onRetryConnection = onRetryConnection,
-            onOpenSearch = { nav.selectDestination(NavDestination.SEARCH) },
-            onOpenCollections = if (collectionSaveController != null) { { if (admittedCollectionAuthority() != null) { collectionSaveController.loadDirectory(); nav.selectDestination(NavDestination.COLLECTIONS) } } } else null,
-            onOpenGrid = {
-                selectedTab = it
-                nav.selectDestination(NavDestination.LIBRARIES)
-            },
-            onOpenDetail = { openDetail(it) },
-            onSelectHome = homeActions.onDetails,
-            homeActions = homeActions,
-            channelRows = homeChannelRows,
-            scrollState = homeStageScroll,
-            railStates = homeRailStates,
-            homeHeaderKeys = tvHomeHeaderKeys(channelFeature != null),
-            onFocusHeader = { runCatching { headerFocus.requestFocus(); true }.getOrDefault(false) },
-            onRetryLibraries = { syncSelectedLibrary(selectedTab) },
-            onSyncSelected = { syncSelectedLibrary(selectedTab) },
-            onClearSelected = {
-                val libraryId = when (selectedTab) {
-                    HomeLibraryTab.Movies -> selectedMovieInfo?.id
-                    HomeLibraryTab.Series -> selectedSeriesInfo?.id
-                } ?: return@TvHomeContent
-                libraryRepository?.clearSelectedCache(scope, libraryId)
-            },
-            onClearAll = { libraryRepository?.clearAllCache(scope) },
-            onSignOut = onSignOut,
-            onChangeServer = onChangeServer,
-            onResetConnection = onResetConnection,
-            onOpenDiagnostics = onOpenDiagnostics,
-            contentPadding = rootPadding,
-        )
+        null -> homeStage(homeRows, homeFocusRestorer, homeStageScroll, homeRailStates) {
+            runCatching { headerFocus.requestFocus(); true }.getOrDefault(false)
+        }
     }
     }
     }

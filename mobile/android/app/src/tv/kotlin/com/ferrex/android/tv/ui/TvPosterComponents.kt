@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
@@ -86,6 +87,8 @@ internal fun TvPosterRow(
     wide: Boolean = false,
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
     enabled: (TvPosterEntry) -> Boolean = { true },
+    /** The focused card while this row holds focus, then null. */
+    onFocusedEntry: ((TvPosterEntry?) -> Unit)? = null,
 ) {
     if (entries.isEmpty()) return
     val railItems = remember(surfaceKey, entries) {
@@ -133,6 +136,7 @@ internal fun TvPosterRow(
                 .fillMaxWidth()
                 .tvCompactFocusViewport()
                 .testTag(FerrexQaTags.Tv.surface(surfaceKey))
+                .then(if (onFocusedEntry != null) Modifier.onFocusChanged { if (!it.hasFocus) onFocusedEntry(null) } else Modifier)
                 .focusGroup(),
         ) {
             items(railItems, key = { it.identity.focusKey }) { railItem ->
@@ -147,7 +151,7 @@ internal fun TvPosterRow(
                     scope = scope,
                     focusRequester = requesters[itemKey],
                     semanticLabel = railItem.identity.semanticLabel(entry.title),
-                    onFocused = { focusRestorer.record(surfaceKey, itemKey) },
+                    onFocused = { focusRestorer.record(surfaceKey, itemKey); onFocusedEntry?.invoke(entry) },
                     onSelect = { onSelect(entry) },
                     modifier = Modifier.width(if (wide) resumeWidth else cardWidth),
                     density = if (wide) TvPosterCardDensity.Continue else TvPosterCardDensity.Standard,

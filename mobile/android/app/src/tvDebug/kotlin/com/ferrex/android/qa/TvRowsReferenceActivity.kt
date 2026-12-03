@@ -2,8 +2,16 @@ package com.ferrex.android.qa
 
 import android.os.Bundle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.rememberScrollState
+import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
 import com.ferrex.android.core.auth.connectionRecoveryUi
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.BrowseSourceSurface
@@ -22,6 +30,12 @@ import com.ferrex.android.core.tvfocus.TvHomeFocusPolicy
 import com.ferrex.android.core.watch.ContinueWatchingCard
 import com.ferrex.android.core.watch.ContinueWatchingProgressState
 import com.ferrex.android.tv.ui.TvHomeContent
+import com.ferrex.android.tv.ui.TvHomeRowChoices
+import com.ferrex.android.tv.ui.TvHomeRowsAdjust
+import com.ferrex.android.tv.ui.TvHomeRowsHost
+import com.ferrex.android.tv.ui.TvAccountServerScreen
+import com.ferrex.android.tv.ui.rememberTvHomeRailStates
+
 import com.ferrex.android.tv.ui.TvNavigationShell
 import com.ferrex.android.tv.ui.foundation.rememberTvFocusRestorer
 import com.ferrex.android.ui.qa.FerrexVisualQaFixtures
@@ -54,7 +68,11 @@ import java.util.UUID
  * on the same fixture, so the two can be compared on the same display. Home-only extras show the
  * sections the fixture otherwise lacks: `offline` (connection banner), `notice` (playback notice
  * text), `status` (Home service status panel), `no_resume` (no Continue Watching), `resume_state`
- * (`empty` or `error` Continue Watching) and `empty_shelf` (first shelf unavailable, no items). Art comes
+ * (`empty` or `error` Continue Watching) and `empty_shelf` (first shelf unavailable, no items). `rows`
+ * applies to the production Home too. `account` opens the real Account & Server screen with its rows
+ * preview (the sidebar switches between Home and Account, keeping Home's place, as on the TV), and
+ * `adjust` opens it with the preview already showing. `nudge_px` moves Home's scroll that far off its
+ * window a few seconds after it settles, as a place restored late from another row count would. Art comes
  * from the TV preview fixture in files/compact-tv-preview/fixture.json when it is present
  * (the format TvCompactQaActivity reads); otherwise cards show placeholders.
  */
@@ -80,7 +98,9 @@ class TvRowsReferenceActivity : ComponentActivity() {
         setContent {
             FerrexTheme(tv = true) {
                 ModernBrowseTypography {
-                    if (home) ProductionHomeRows(fixture, loader, scope, variant)
+                    if (home) ProductionHomeRows(fixture, loader, scope, variant, rows,
+                        account = intent.getBooleanExtra("account", false), adjust = intent.getBooleanExtra("adjust", false),
+                        nudge = intent.getIntExtra("nudge_px", 0))
                     else TvRowsReference(rows, fixture.posters, fixture.resumes, fixture.images, loader, scope,
                         scrolled = scrolled, focusedCard = focusCard, anchor = anchor)
                 }
@@ -101,7 +121,10 @@ private data class HomeVariant(val offline: Boolean, val notice: String?, val st
 
 /** The production Home on the fixture: the real shell, viewport, rails and cards. */
 @Composable
-private fun ProductionHomeRows(fixture: RowsReferenceFixture, loader: ImageLoader, scope: ServerCacheScope, variant: HomeVariant) {
+private fun ProductionHomeRows(
+    fixture: RowsReferenceFixture, loader: ImageLoader, scope: ServerCacheScope, variant: HomeVariant,
+    rows: Int, account: Boolean, adjust: Boolean, nudge: Int = 0,
+) {
     val state = remember { FerrexVisualQaFixtures.signedInSession(online = !variant.offline) }
     val homeFeature = remember(variant) {
         var firstShelf = true
@@ -125,9 +148,26 @@ private fun ProductionHomeRows(fixture: RowsReferenceFixture, loader: ImageLoade
     val actions = remember { HomePresentationActions(onDetails = { _, _ -> }, onOpenRow = {}) }
     val focusRestorer = rememberTvFocusRestorer(TvHomeFocusPolicy.SCREEN_HOME)
     val header = remember { FocusRequester() }
-    TvNavigationShell("home", "Home", enabled = true, modalVisible = false, headerFocus = header,
-        onDestination = {}, onDiagnostics = {}, modernTypography = true, homeFocusRestorer = focusRestorer) {
-        TvHomeContent(
+    var destination by remember { mutableStateOf(if (account || adjust) "account" else "home") }
+    var homeRows by remember { mutableStateOf(rows) }
+    var rowsAdjust by remember { mutableStateOf(if (adjust) TvHomeRowsAdjust(rows.coerceIn(TvHomeRowChoices)) else null) }
+    // Home's place outlives a visit to Account, as TvHomeScreen's retained visit does.
+    val homeScroll = rememberScrollState()
+    val homeRails = rememberTvHomeRailStates(scope)
+    if (nudge != 0) LaunchedEffect(nudge) {
+        kotlinx.coroutines.delay(4_000)
+        homeScroll.scrollTo(homeScroll.value + nudge)
+    }
+    val title = when {
+        destination != "account" -> "Home"
+        rowsAdjust != null -> "Rows on Home"
+        else -> "Account & Server"
+    }
+    TvNavigationShell(destination, title, enabled = true, modalVisible = false, headerFocus = header,
+        onDestination = { if (it == "home" || it == "account") destination = it }, onDiagnostics = {},
+        modernTypography = true, homeFocusRestorer = focusRestorer) { padding ->
+        val home: @Composable (Int, TvFocusRestorer, ScrollState, MutableMap<String, LazyListState>, (() -> Boolean)?) -> Unit =
+            { shown, focus, scroll, rails, focusHeader -> TvHomeContent(
             state = state, repositoryState = null, homeFeature = homeFeature, homeActions = actions,
             movieLibraryInfos = emptyList(), seriesLibraryInfos = emptyList(),
             movieLibraries = emptyList(), seriesLibraries = emptyList(),
@@ -136,13 +176,27 @@ private fun ProductionHomeRows(fixture: RowsReferenceFixture, loader: ImageLoade
             selectedMovieInfo = null, selectedSeriesInfo = null,
             onSelectedMovieLibrary = {}, onSelectedSeriesLibrary = {},
             imageResolutions = fixture.images, imageLoader = loader, scope = scope,
-            focusRestorer = focusRestorer, searchAvailable = false, playbackNotice = variant.notice,
+            focusRestorer = focus, searchAvailable = false, playbackNotice = variant.notice,
             connectionStatus = state.connectionRecoveryUi(),
             onRetryContinueWatching = {}, onRetryConnection = {}, onOpenSearch = {}, onOpenGrid = {}, onOpenDetail = {},
             onRetryLibraries = {}, onSyncSelected = {}, onClearSelected = {}, onClearAll = {},
             onSignOut = {}, onChangeServer = {}, onResetConnection = {}, onOpenDiagnostics = {},
-            onFocusHeader = { runCatching { header.requestFocus() }.isSuccess },
-        )
+            onFocusHeader = focusHeader, scrollState = scroll, railStates = rails, contentPadding = padding,
+            rows = shown,
+        ) }
+        if (destination == "account") {
+            TvHomeRowsHost(homeRows, rowsAdjust, onAdjust = { rowsAdjust = it }, onKeep = { homeRows = it }, home = { shown ->
+                home(shown, rememberTvFocusRestorer("${TvHomeFocusPolicy.SCREEN_HOME}-rows-preview"), rememberScrollState(),
+                    rememberTvHomeRailStates(scope), null)
+            }) { focusActions, openPreview ->
+                TvAccountServerScreen(padding, "Online", onRetryConnection = {}, onRetryLibrary = {}, onClearSelected = {},
+                    onClearAll = {}, onSignOut = {}, onChangeServer = {}, onResetConnection = {}, onDiagnostics = {},
+                    onBack = { destination = "home" }, homeRows = homeRows, onAdjustHomeRows = openPreview,
+                    focusActions = focusActions)
+            }
+        } else {
+            home(homeRows, focusRestorer, homeScroll, homeRails) { runCatching { header.requestFocus() }.isSuccess }
+        }
     }
 }
 

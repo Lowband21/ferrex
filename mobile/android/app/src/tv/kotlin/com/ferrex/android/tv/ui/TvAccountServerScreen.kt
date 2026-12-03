@@ -235,6 +235,11 @@ internal fun TvAccountServerScreen(
     cacheStatus: TvAccountCacheStatus? = null,
     adminTransport: com.ferrex.android.core.admin.AdminTransport? = null,
     preferenceIdentity: com.ferrex.android.core.admin.AdminIdentity? = null,
+    /** This TV's rows on Home, with the action that previews and changes them. */
+    homeRows: Int = TvRowDensity.DefaultRows,
+    onAdjustHomeRows: (() -> Unit)? = null,
+    /** False while the rows preview covers this screen; turning true again restores the focused action. */
+    focusActions: Boolean = true,
 ) {
     var toolsVisible by rememberSaveable { mutableStateOf(false) }
     val focusRestorer = rememberSaveable(saver = TvAccountFocusSaver) { TvFocusRestorer(AccountFocusScreen) }
@@ -280,7 +285,10 @@ internal fun TvAccountServerScreen(
                     }
                 TvActionPanel(
                     supportingText = if (requiresPinSetup) "Connection: $connectionLabel · Password sign-in is active. PIN sign-in is not set up for this TV." else "Connection: $connectionLabel",
-                    actions = listOf(
+                    actions = listOfNotNull(
+                        onAdjustHomeRows?.let {
+                            TvActionPanelAction("home-rows", "Rows on Home · $homeRows", TvActionRole.SettingsExit, onSelect = it)
+                        },
                         TvActionPanelAction("diagnostics", "Diagnostics", TvActionRole.SettingsExit, onSelect = onDiagnostics),
                         TvActionPanelAction("server", "Change server", TvActionRole.SettingsExit, onSelect = onChangeServer),
                         TvActionPanelAction("signout", "Sign out", TvActionRole.SettingsExit, onSelect = onSignOut),
@@ -289,6 +297,7 @@ internal fun TvAccountServerScreen(
                     ),
                     focusRestorer = focusRestorer,
                     surfaceKey = AccountActionsSurface,
+                    autoFocus = focusActions,
                     presentation = TvControlPresentation.Compact,
                 )
             }

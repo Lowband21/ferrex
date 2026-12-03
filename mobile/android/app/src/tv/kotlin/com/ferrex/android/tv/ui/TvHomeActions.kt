@@ -238,6 +238,11 @@ internal fun TvHomeRowHeader(
     surfaceKey: String,
     autoFocus: Boolean,
     description: String = "",
+    /**
+     * The focused card's full line (title, then its details) where a compact tier shortens it on the
+     * card: the one-line Continue Watching at 4 rows.
+     */
+    focusedLine: Pair<String, String>? = null,
 ) {
     val headerSurface = homeRowHeaderSurface(surfaceKey)
     val keys = homeRowHeaderKeys(description, onSeeAll != null)
@@ -285,6 +290,19 @@ internal fun TvHomeRowHeader(
                 testTag = FerrexQaTags.Tv.action(headerSurface, "info"),
                 onFocused = { focusRestorer.record(headerSurface, "info") },
             ) { TvRowInfoIcon(icon, iconTint) }
+            if (focusedLine != null && rowMetrics != null) Row(Modifier.weight(1f, fill = false).padding(start = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(width = 1.dp, height = rowMetrics.headerLine.tvPx())
+                    .background(com.ferrex.android.ui.theme.ModernBrowseTheme.Muted.copy(alpha = .35f)))
+                androidx.compose.material3.Text(focusedLine.first, Modifier.weight(1f, fill = false),
+                    color = com.ferrex.android.ui.theme.ModernBrowseTheme.Text,
+                    style = tvRowTextStyle(rowMetrics, TvCompactTextRole.WideTitle), maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                if (focusedLine.second.isNotBlank()) androidx.compose.material3.Text(focusedLine.second,
+                    Modifier.weight(1f, fill = false), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Muted,
+                    style = tvRowTextStyle(rowMetrics, TvCompactTextRole.Metadata), maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
         }
         if (onSeeAll != null) TvCompactButton(
             label = "See all $title", contentDescription = "See all $title", onClick = onSeeAll,

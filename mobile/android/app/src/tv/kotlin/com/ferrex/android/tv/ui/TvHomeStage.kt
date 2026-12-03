@@ -137,6 +137,8 @@ internal fun TvHomeContent(
     onFocusHeader: (() -> Boolean)? = null,
     channelRows: Map<String, com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding> = emptyMap(),
     homeHeaderKeys: List<String> = emptyList(),
+    /** Shelves per Home window: the TV's rows-on-Home choice. */
+    rows: Int = TvRowDensity.DefaultRows,
 ) {
     val renderedHome = homeFeature ?: previewHomeRows(continueState, shelves)
     // Rail moves record focus on every D-pad step; only a change of focused surface affects Home's
@@ -177,7 +179,7 @@ internal fun TvHomeContent(
         }
         val focusedSection = sections.firstOrNull { it == last || homeRowHeaderSurface(it) == last }
         TvHomeViewport(sections, focusedSection, sections.firstOrNull { it in admittedShelves },
-            scrollState, focusAllowed, onFocusHeader) { shelfLayout ->
+            scrollState, focusAllowed, onFocusHeader, rows) { shelfLayout ->
             if (connectionStatus.visible) TvHomeViewportSection("home-connection", shelfLayout, pitchAligned = false) {
                 TvCompactActionPanel(title = connectionStatus.title, supportingText = connectionStatus.message,
                     modifier = Modifier.padding(TvCompactGeometry.homeLabelPadding),
@@ -317,6 +319,24 @@ internal class TvHomeShelfLayout(private val scroll: ScrollState) {
         moveTo(offset)
     }
 
+    /**
+     * Brings a window that stopped off a section edge back to one: a restored place saved at another
+     * row count, or sections above it that changed height. Moves already under way are left alone.
+     */
+    fun keepOnEdge() {
+        val layout = geometry?.takeIf { it.focusAllowed } ?: return
+        if (pendingStart != null || scroll.value in layout.edges) return
+        // Never past the last full window, so a late place still fills the screen at the end of Home.
+        val lastFull = layout.edges.firstOrNull { layout.edges.last() - it <= layout.capacity } ?: 0
+        val from = minOf(scroll.value, lastFull)
+        if (focused in layout.keys) {
+            entryOffset = from
+            revealFocusedShelf()
+        } else {
+            moveTo(layout.edges.last { it <= from })
+        }
+    }
+
     fun revealStart() {
         revealingStart = true
         moveTo(0)
@@ -349,7 +369,8 @@ internal fun TvHomeViewport(
     rows: Int = TvRowDensity.DefaultRows,
     content: @Composable (TvHomeShelfLayout) -> Unit,
 ) {
-    val shelfLayout = remember(scroll) { TvHomeShelfLayout(scroll) }
+    // Section sizes measured at another row count are stale.
+    val shelfLayout = remember(scroll, rows) { TvHomeShelfLayout(scroll) }
     val current = shelfLayout.pendingStart ?: scroll.value
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
@@ -375,6 +396,8 @@ internal fun TvHomeViewport(
             shelfLayout.bind(edges?.let {
                 TvHomeShelfLayout.ShelfGeometry(sections, it, window, firstFocusable, focusAllowed)
             })
+            // The viewport reads the scroll offset, so this runs after every scroll change too.
+            shelfLayout.keepOnEdge()
         }
         CompositionLocalProvider(
             LocalBringIntoViewSpec provides TvRowOwnedScroll,
@@ -501,9 +524,15 @@ internal fun ContinueWatchingSection(
     description: String = "",
     headerAutoFocus: Boolean = false,
 ) {
+    // At 4 rows the card keeps one line, so the focused card's full line moves to the header.
+    val lineTier = LocalTvRowMetrics.current?.density?.resumeReading == TvResumeReading.Line
+    var focusedEntry by remember { mutableStateOf<TvPosterEntry?>(null) }
+    val focusedLine = focusedEntry?.takeIf { lineTier }?.let { entry ->
+        entry.title to listOfNotNull(entry.subtitle, entry.tertiary).filter { it.isNotBlank() }.joinToString(" · ")
+    }
     Column(verticalArrangement = Arrangement.spacedBy(LocalTvRowMetrics.current?.headingGap?.tvPx() ?: TvCompactGeometry.homeHeadingGap)) {
         TvHomeRowHeader(rowTitle, null, focusRestorer, TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
-            headerAutoFocus, description)
+            headerAutoFocus, description, focusedLine)
         if (continueState.status !is ContinueWatchingStatus.Fresh) {
             Column(Modifier.padding(TvCompactGeometry.homeLabelPadding)) {
                 when (val status = continueState.status) {
@@ -557,6 +586,7 @@ internal fun ContinueWatchingSection(
                 wide = true,
                 listState = listState,
                 enabled = enabled,
+                onFocusedEntry = if (lineTier) ({ focusedEntry = it }) else null,
             )
         }
     }
