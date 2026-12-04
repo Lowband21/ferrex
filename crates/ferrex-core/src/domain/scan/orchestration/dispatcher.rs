@@ -914,12 +914,14 @@ where
             .list_media_directly_under(library_id, &folder_path)
             .await
             .map_err(classify_media_error)?;
-        // A dedicated movie folder is one movie: a new file there replaces or
-        // joins that movie rather than being identified again from its name.
-        let folder_movie = matches!(context, FolderScanContext::Movie(_))
-            .then(|| folder_movie_identity(&stored))
-            .flatten();
         let mut delta = reconcile_direct_media(stored, discovered);
+        // A new file in a dedicated movie folder whose movie's current file
+        // is gone from the listing (deleted now, or tombstoned earlier) is
+        // that movie's replacement. A file added beside a present movie file
+        // is identified by its own name: it may be a different film.
+        let folder_movie = matches!(context, FolderScanContext::Movie(_))
+            .then(|| folder_movie_identity(&delta.removals))
+            .flatten();
 
         for move_delta in &delta.moves {
             self.deltas

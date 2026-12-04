@@ -479,6 +479,22 @@ async fn replacement_file_keeps_the_movie_of_its_folder() -> Result<()> {
     tokio::fs::create_dir_all(&fresh).await?;
     let fresh_file = fresh.join("Fresh Movie (2001).mkv");
     tokio::fs::write(&fresh_file, b"fresh").await?;
+    // A file added beside a present movie file may be a different film; it
+    // is identified by its own name.
+    let sibling = root.join("Kill Bill");
+    tokio::fs::create_dir_all(&sibling).await?;
+    let first = sibling.join("Kill Bill Vol 1.mkv");
+    tokio::fs::write(&first, b"volume one").await?;
+    seed_media_file(
+        &db.pool,
+        library_id,
+        &first,
+        &fingerprint_for_path(&first)?,
+    )
+    .await?;
+    let first_movie = seed_movie_for_file(&db.pool, library_id, &first).await?;
+    let second = sibling.join("Kill Bill Vol 2.mkv");
+    tokio::fs::write(&second, b"volume two is longer").await?;
 
     // Migration 071 reopens only the folder whose movie points at a
     // tombstoned file, so an unchanged listing is scanned again.
@@ -506,7 +522,7 @@ async fn replacement_file_keeps_the_movie_of_its_folder() -> Result<()> {
     }
 
     clear_jobs_for_library(&db.pool, library_id).await?;
-    for folder in [&upgraded, &stranded, &fresh] {
+    for folder in [&upgraded, &stranded, &fresh, &sibling] {
         let job =
             folder_scan_job(library_id, &root, folder, ScanReason::HotChange)?;
         harness
@@ -524,9 +540,17 @@ async fn replacement_file_keeps_the_movie_of_its_folder() -> Result<()> {
         8,
     )
     .await?;
-    assert_eq!(scanned, 3);
+    assert_eq!(scanned, 4);
 
     let mut analyzed = ready_analyze_media_ids(&db.pool, library_id).await?;
+    let second_id = analyzed
+        .remove(&normalize_path(&second)?)
+        .context("second film is analyzed")?;
+    assert_ne!(
+        second_id,
+        MediaID::Movie(MovieID(first_movie)),
+        "a film beside a present movie file keeps its own identity"
+    );
     let fresh_id = analyzed
         .remove(&normalize_path(&fresh_file)?)
         .context("fresh file is analyzed")?;

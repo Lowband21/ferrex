@@ -313,15 +313,14 @@ pub fn reconcile_direct_media(
     delta
 }
 
-/// The movie a dedicated movie folder holds: the one movie whose current file
-/// is stored directly under the folder, whether that file is present, gone or
-/// already tombstoned. A new file in the folder (a quality upgrade, or a file
-/// written before or after the old one was deleted) keeps this identity
-/// instead of being identified again from its name. Returns `None` when no
-/// movie, or more than one, has its current file here.
-pub fn folder_movie_identity(stored: &[StoredMediaFile]) -> Option<MovieID> {
-    let mut movies =
-        stored.iter().filter_map(|file| file.current_file_of_movie);
+/// The one movie whose current file is among `gone`: stored files missing
+/// from a folder listing, including files tombstoned earlier. A new file in
+/// a dedicated movie folder (a quality upgrade, written before or after the
+/// old file was deleted) keeps this identity instead of being identified
+/// again from its name. Returns `None` when no movie, or more than one, has
+/// its current file there.
+pub fn folder_movie_identity(gone: &[StoredMediaFile]) -> Option<MovieID> {
+    let mut movies = gone.iter().filter_map(|file| file.current_file_of_movie);
     let movie = movies.next()?;
     movies.all(|other| other == movie).then_some(movie)
 }
