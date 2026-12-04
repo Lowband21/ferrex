@@ -43,10 +43,14 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
 import kotlinx.coroutines.launch
 import com.ferrex.android.ui.qa.browseViewportDiagnostics
 
-private val PhoneShellHeaderHeight = 56.dp
-private val PhoneBrowseHeaderHeight = 64.dp
+// Both bars are 2/3 of their earlier 56dp and 64dp, so more of the screen is media.
+private val PhoneShellHeaderHeight = 37.dp
+private val PhoneBrowseHeaderHeight = 43.dp
 private val PhoneHeaderDivider = ModernBrowseTheme.Muted.copy(alpha = .24f).compositeOver(ModernBrowseTheme.Canvas)
 private val BrowseLibraryNameSize = 16.sp
+// Line heights of the library name and its count: tight enough for the 43dp bar at font scale 1.
+private val BrowseLibraryNameLine = 20.sp
+private val BrowseCountLine = 14.sp
 private val BrowseScopeChevronWidth = 14.dp
 private val BrowseScopeChevronGap = 8.dp
 
@@ -107,7 +111,7 @@ internal fun AuthenticatedPhoneShell(
                     drawerContentColor = ModernBrowseTheme.Text,
                     windowInsets = WindowInsets.safeDrawing,
                 ) {
-                    Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth().height(PhoneShellHeaderHeight).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ShellIconButton("close", "Close navigation") { scope.launch { drawer.close() } }
                         Text("FERREX", fontSize = 15.sp, letterSpacing = 2.sp, color = ModernBrowseTheme.Teal, fontWeight = FontWeight.Medium)
                     }
@@ -214,7 +218,9 @@ internal fun AuthenticatedPhoneShell(
                                     }
                                 }
                                 if (currentBrowse != null) {
-                                    val browseHeight = maxOf(PhoneBrowseHeaderHeight, (40f * LocalDensity.current.fontScale + 12f).dp)
+                                    // Larger font scales grow the bar to fit the name and count lines with 4dp above and below.
+                                    val browseHeight = maxOf(PhoneBrowseHeaderHeight,
+                                        ((BrowseLibraryNameLine.value + BrowseCountLine.value) * LocalDensity.current.fontScale + 8f).dp)
                                     val cellWidth = if (safeWidth >= 360.dp) 58.dp else 48.dp
                                     val maximumPickerWidth = (safeWidth - cellWidth * 3 - 12.dp).coerceIn(48.dp, 148.dp)
                                     val pickerWidth = phoneBrowsePickerWidth(currentBrowse.libraryName, currentBrowse.countLabel, maximumPickerWidth)
@@ -279,11 +285,11 @@ private fun PhoneBrowseLibraryPicker(header: PhoneBrowseHeaderPresentation, enab
         verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(BrowseScopeChevronGap)) {
-            Text(label, fontSize = BrowseLibraryNameSize, fontWeight = FontWeight.SemiBold, maxLines = 1,
+            Text(label, fontSize = BrowseLibraryNameSize, lineHeight = BrowseLibraryNameLine, fontWeight = FontWeight.SemiBold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             BrowseIcon("down", size = BrowseScopeChevronWidth, tint = ModernBrowseTheme.Muted)
         }
-        if (header.countLabel.isNotEmpty()) Text(header.countLabel, fontSize = 11.sp, lineHeight = 16.sp,
+        if (header.countLabel.isNotEmpty()) Text(header.countLabel, fontSize = 11.sp, lineHeight = BrowseCountLine,
             color = ModernBrowseTheme.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -317,7 +323,7 @@ private fun PhoneBrowseHeaderControls(header: PhoneBrowseHeaderPresentation, cel
             .semantics { contentDescription = "Sort/filter"; stateDescription = header.queryDescription.ifEmpty { "${header.activeFilterCount} active filters" } }
             .testTag(FerrexQaTags.Phone.libraryControl("sort")), contentAlignment = Alignment.Center) {
             BrowseIcon("sort-filter", tint = if (enabled && header.libraryName != null) ModernBrowseTheme.Text else ModernBrowseTheme.Muted.copy(alpha = .4f))
-            if (header.activeFilterCount > 0) Badge(Modifier.align(Alignment.TopEnd).padding(top = 7.dp, end = 6.dp),
+            if (header.activeFilterCount > 0) Badge(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 4.dp),
                 containerColor = ModernBrowseTheme.Teal, contentColor = ModernBrowseTheme.Canvas) {
                 Text(header.activeFilterCount.toString())
             }
@@ -350,7 +356,7 @@ internal fun PhoneHomeConnectionIndicator(health: AuthenticatedConnectionUi, ena
             stateDescription = health.title
         }, contentAlignment = Alignment.Center) {
         BrowseIcon("account")
-        Box(Modifier.align(Alignment.TopEnd).padding(10.dp).size(6.dp).clip(androidx.compose.foundation.shape.CircleShape).background(health.connectionColor()))
+        Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(6.dp).clip(androidx.compose.foundation.shape.CircleShape).background(health.connectionColor()))
     }
 }
 

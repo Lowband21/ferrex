@@ -42,6 +42,10 @@ import com.ferrex.android.ui.home.MovieIndexUiState
 import com.ferrex.android.ui.home.SeriesIndexUiState
 import com.ferrex.android.ui.home.PhoneCatalogSectionHeading
 import com.ferrex.android.ui.home.PhoneLibraryViewMode
+import com.ferrex.android.ui.home.AuthenticatedPhoneShell
+import com.ferrex.android.ui.home.PhoneBrowseHeaderPresentation
+import com.ferrex.android.ui.home.PhoneBrowsePanels
+import com.ferrex.android.core.browse.PhoneShellDestination
 import com.ferrex.android.ui.theme.FerrexTheme
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.theme.ModernBrowseTypography
@@ -70,6 +74,8 @@ class PhoneBrowseLeafQaActivity : ComponentActivity() {
         )
         val variant = intent.getStringExtra("variant") ?: "normal"
         val layout = intent.getStringExtra("layout") ?: "posters"
+        // `shell`: draw the home and browse leaves inside the production phone shell and its bars.
+        val shell = intent.getBooleanExtra("shell", false) && scene in setOf("home", "browse")
         val homeActionsMode = AuthoredHomeActionMode.from(intent.getStringExtra("home_actions") ?: "full")
         val continueCaptionCase = AuthoredContinueCaptionCase.from(intent.getStringExtra("continue_caption") ?: "existing")
         journal["boundary"] = JsonPrimitive("Authored leaf QA only; no authenticated journey, server data, admission, watch history or playback claim")
@@ -106,7 +112,25 @@ class PhoneBrowseLeafQaActivity : ComponentActivity() {
                             writeJournal()
                             action = it
                         }
-                        Column(Modifier.fillMaxSize().safeDrawingPadding().testTag("phone-leaf-qa").onGloballyPositioned {
+                        if (shell) {
+                            var shellLayout by remember { mutableStateOf(if (layout == "wide") PhoneLibraryViewMode.Wide else PhoneLibraryViewMode.Posters) }
+                            val panels = remember { PhoneBrowsePanels() }
+                            AuthenticatedPhoneShell(
+                                selectedDestination = if (scene == "browse") PhoneShellDestination.Libraries else PhoneShellDestination.Home,
+                                onDestinationSelected = { onAction("destination:${it.name}") },
+                                browseHeader = if (scene == "browse") PhoneBrowseHeaderPresentation("Authored Movies", shellLayout,
+                                    activeFilterCount = 1, onOpenLibraryChooser = { onAction("library-chooser") },
+                                    onOpenSortFilter = { onAction("sort/filter") }, onLayout = { shellLayout = it }, panels = panels,
+                                    countLabel = "${samples.size} titles") else null,
+                                onOpenDiagnostics = { onAction("diagnostics") },
+                            ) { padding ->
+                                Box(Modifier.padding(padding)) {
+                                    AuthoredPhoneLeaves(scene, layout, samples, resolutions, imageLoader, homeActionsMode, onAction,
+                                        longContinueTitle = variant == "long", continueCaptionCase = continueCaptionCase,
+                                        layoutOverride = shellLayout, shellPanels = panels)
+                                }
+                            }
+                        } else Column(Modifier.fillMaxSize().safeDrawingPadding().testTag("phone-leaf-qa").onGloballyPositioned {
                             journal["root_bounds_px"] = JsonArray(listOf(it.size.width, it.size.height).map(::JsonPrimitive))
                             writeJournal()
                         }) {
@@ -227,7 +251,8 @@ private const val SERIES_LIBRARY = "636f6c6c-6c69-7000-8000-000000000002"
 private data class AuthoredPhoneSample(val slug: String, val card: LibraryMediaCard, val presentation: BrowseMediaPresentation?, val poster: String, val backdrop: String)
 
 @Composable
-private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: List<AuthoredPhoneSample>, resolutions: Map<ImageRequestKey, ImageResolution>, imageLoader: ImageLoader, homeActionsMode: AuthoredHomeActionMode, onAction: (String) -> Unit, longContinueTitle: Boolean = false, continueCaptionCase: AuthoredContinueCaptionCase = AuthoredContinueCaptionCase.Existing) {
+private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: List<AuthoredPhoneSample>, resolutions: Map<ImageRequestKey, ImageResolution>, imageLoader: ImageLoader, homeActionsMode: AuthoredHomeActionMode, onAction: (String) -> Unit, longContinueTitle: Boolean = false, continueCaptionCase: AuthoredContinueCaptionCase = AuthoredContinueCaptionCase.Existing,
+    layoutOverride: PhoneLibraryViewMode? = null, shellPanels: PhoneBrowsePanels? = null) {
     val session = remember { com.ferrex.android.ui.qa.FerrexVisualQaFixtures.signedInSession("https://phone-leaf-preview.invalid",
         CurrentUser("636f6c6c-7361-7000-8000-000000000999", "authored-leaf"), online = true, loginGeneration = null) }
     val scope = remember { ServerCacheScope.from(session.serverUrl, session.user.id) }
@@ -274,7 +299,8 @@ private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: L
                 indexedMovieCards = IndexedMovieCards(cards, 0, 0), selectedSeriesCards = seriesCards, browseQuery = queryPresentation, imageResolutions = resolutions, imageLoaderAvailable = true, imageLoader = imageLoader, scope = scope,
                 gridState = rememberLazyGridState(), freshness = freshness, selectedLibraryId = movies.id, onSelect = { onAction("details:${it.stableKey}") }, onSyncSelected = { onAction("sync") },
                 onClearSelected = { onAction("clear") }, onChangeServer = { onAction("change-server") }, onResetConnection = { onAction("reset") }, onOpenDiagnostics = { onAction("diagnostics") },
-                layout = layout, onLayout = { layout = it }, presentationFor = { presentation[it.stableKey] }, onPlay = { onAction("play:${it.stableKey}") })
+                layout = layoutOverride ?: layout, onLayout = { layout = it }, presentationFor = { presentation[it.stableKey] }, onPlay = { onAction("play:${it.stableKey}") },
+                shellPanels = shellPanels)
         }
         else -> LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item("heading") { PhoneCatalogSectionHeading("Movies") }
