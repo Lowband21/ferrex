@@ -1,0 +1,73 @@
+// Native platform validation is required; Linux host checks do not execute this adapter.
+#if os(iOS)
+import Foundation
+import CryptoKit
+
+/// A host cache capability, bound to the shared controller's verified authority.
+/// Call activate from AuthorityRestored and revoke on AuthorityLost/background.
+/// This does not grant authority or replace the shared rules' lease validation.
+public actor ScopedContentCache {
+    public struct Scope: Codable, Hashable, Sendable {
+        public let server: String
+        public let account: String
+        public let contentAccess: String
+        public init(server: String, account: String, contentAccess: String) {
+            self.server = server; self.account = account; self.contentAccess = contentAccess
+        }
+    }
+    public struct Permit: Equatable, Sendable {
+        fileprivate let id: UUID
+        fileprivate let scope: Scope
+        fileprivate let untilUS: UInt64
+    }
+    public enum Failure: Error { case unavailable, invalidFile }
+    private let directory: URL
+    private let now: @Sendable () -> UInt64
+    private var active: Permit?
+
+    public init(directory: URL, now: @escaping @Sendable () -> UInt64 = { HostClock.sample().continuousUS }) {
+        self.directory = directory
+        self.now = now
+    }
+    public func activate(scope: Scope, validUntilContinuousUS: UInt64) -> Permit {
+        let permit = Permit(id: UUID(), scope: scope, untilUS: validUntilContinuousUS)
+        active = permit
+        return permit
+    }
+    public func revoke() { active = nil }
+
+    private func path(_ name: String, permit: Permit) throws -> URL {
+        guard active == permit, now() < permit.untilUS else {
+            throw Failure.unavailable
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let partition = SHA256.hash(data: try encoder.encode(permit.scope))
+            .map { String(format: "%02x", $0) }.joined()
+        let file = SHA256.hash(data: Data(name.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent(partition, isDirectory: true).appendingPathComponent(file)
+    }
+    public func read(_ name: String, permit: Permit) throws -> Data? {
+        let url = try path(name, permit: permit)
+        // Missing alone is a cache miss; protection/corruption errors propagate.
+        do {
+            let bytes = try Data(contentsOf: url)
+            _ = try path(name, permit: permit) // a slow protected-file read may cross expiry
+            return bytes
+        }
+        catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            return nil
+        }
+    }
+    public func write(_ bytes: Data, name: String, permit: Permit) throws {
+        let url = try path(name, permit: permit)
+        let folder = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var resources = URLResourceValues()
+        resources.isExcludedFromBackup = true
+        var mutableFolder = folder
+        try mutableFolder.setResourceValues(resources)
+        try bytes.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
+#endif
