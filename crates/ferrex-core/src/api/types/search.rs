@@ -4,7 +4,47 @@
 use crate::query::types::{MediaFilters, SearchField};
 use ferrex_model::{LibraryId, Media, MediaID};
 use serde::{Deserialize, Serialize};
+use unicode_normalization::{
+    IsNormalized, UnicodeNormalization,
+    char::{decompose_canonical, is_combining_mark},
+    is_nfc_quick,
+};
 use uuid::Uuid;
+
+/// Ignore Latin diacritics without erasing meaningful marks in other scripts.
+/// Canonical composition keeps typed and decomposed spellings equivalent.
+pub fn fold_search_accents(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_owned();
+    }
+    let mut latin = false;
+    let mut folded = String::with_capacity(text.len());
+    let mut emit = |ch: char| {
+        if is_combining_mark(ch) {
+            if !latin {
+                folded.push(ch);
+            }
+        } else {
+            latin = ch.is_ascii_alphabetic()
+                || matches!(ch, '\u{00c0}'..='\u{024f}' | '\u{1e00}'..='\u{1eff}');
+            folded.push(ch);
+        }
+    };
+    // Decompose only non-ASCII codepoints; most catalog text around an accented
+    // name is already ASCII and needs no normalization buffer.
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            emit(ch);
+        } else {
+            decompose_canonical(ch, &mut emit);
+        }
+    }
+    if is_nfc_quick(folded.chars()) == IsNormalized::Yes {
+        folded
+    } else {
+        folded.nfc().collect()
+    }
+}
 
 pub const GLOBAL_SEARCH_DEFAULT_PAGE_SIZE: usize = 20;
 pub const GLOBAL_SEARCH_MAX_PAGE_SIZE: usize = 100;

@@ -51,6 +51,7 @@ ffmpeg-next = { workspace = true, optional = true }
 
 # Regex
 regex.workspace = true
+unicode-normalization.workspace = true
 globset = "0.4"
 ignore = "0.4"
 roxmltree = "0.20"

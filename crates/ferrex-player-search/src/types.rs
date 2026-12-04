@@ -122,6 +122,21 @@ pub struct SearchResponse {
     pub library_id: Option<LibraryId>,
 }
 
+impl SearchResponse {
+    /// Explain credits and alternate names without repeating an ordinary title match.
+    pub fn visible_match_evidence(&self) -> Option<&str> {
+        let label = self
+            .match_label
+            .split_once(" · ")
+            .map_or(self.match_label.as_str(), |(_, label)| label);
+        (!label.is_empty()
+            && (self.match_field != SearchField::Title
+                || label.starts_with("Original title: ")
+                || label.starts_with("Alternate title: ")))
+        .then_some(label)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SearchPage {
     pub results: Vec<SearchResponse>,

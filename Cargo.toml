@@ -286,6 +286,7 @@ regex = "1.12"
 
 # UUID generation
 uuid = { version = "1.23", features = ["v4", "v5", "v7", "serde", "std"] }
+unicode-normalization = "0.1.25"
 
 # Configuration
 config = "0.15"

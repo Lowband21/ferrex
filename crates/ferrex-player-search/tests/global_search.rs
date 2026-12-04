@@ -172,6 +172,19 @@ async fn match_sections_follow_group_evidence_without_reordering_cards() {
     assert_eq!(title_highlights("Été 2", "été 2"), [0..5, 6..7]);
     assert!(title_highlights("The Terminator", "the matrix").is_empty());
     assert!(title_highlights("Interminable", "termi").is_empty());
+    assert_eq!(title_highlights("Amélie", "amelie"), [0..7]);
+    assert_eq!(title_highlights("Ame\u{301}lie", "ame"), [0..5]);
+    assert_eq!(title_highlights("İstanbul", "ist"), [0..4]);
+    assert!(title_highlights("ガラス", "カラス").is_empty());
+    assert!(title_highlights("Model A20", "model a2").is_empty());
+    let mut alias = result.results[0].clone();
+    alias.title = "Spirited Away".into();
+    alias.match_label = "Exact · Original title: 千と千尋の神隠し".into();
+    assert_eq!(
+        alias.visible_match_evidence(),
+        Some("Original title: 千と千尋の神隠し")
+    );
+    assert!(title_highlights(&alias.title, "千と千尋の神隠し").is_empty());
 }
 
 #[tokio::test]

@@ -1,9 +1,25 @@
 //! Match explanations for native search; server order and group identity stay intact.
 use ferrex_core::{
-    api::types::search::{GlobalSearchMatch, GlobalSearchMatchTier},
+    api::types::search::{
+        GlobalSearchMatch, GlobalSearchMatchTier, fold_search_accents,
+    },
     query::types::SearchField,
 };
 use std::ops::Range;
+use unicode_normalization::char::is_combining_mark;
+
+fn word_character(ch: char) -> bool {
+    ch.is_alphanumeric() || is_combining_mark(ch)
+}
+
+fn folded_word(word: &str) -> String {
+    fold_search_accents(
+        &word
+            .chars()
+            .flat_map(char::to_lowercase)
+            .collect::<String>(),
+    )
+}
 
 /// The server's relevance bands, including the distinction between exact people
 /// and speculative title spellings. Episode evidence belongs to its parent group.
@@ -55,23 +71,23 @@ pub struct SearchMatchPresentation {
 /// last query word to complete; numerical tokens must always match in full.
 pub fn title_highlights(title: &str, query: &str) -> Vec<Range<usize>> {
     let mut words: Vec<_> = query
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| !word_character(c))
         .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
+        .map(folded_word)
         .collect();
     if words.len() > 1 && matches!(words[0].as_str(), "the" | "a" | "an") {
         words.remove(0);
     }
     let title_words: Vec<_> = title
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| !word_character(c))
         .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
+        .map(folded_word)
         .collect();
     if !words.iter().enumerate().all(|(i, query)| {
         title_words.iter().any(|word| {
             word == query
                 || (i + 1 == words.len()
-                    && !query.chars().all(char::is_numeric)
+                    && !query.chars().any(char::is_numeric)
                     && word.starts_with(query))
         })
     }) {
@@ -80,30 +96,36 @@ pub fn title_highlights(title: &str, query: &str) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     let mut start = None;
     for (index, ch) in title.char_indices().chain([(title.len(), ' ')]) {
-        if ch.is_alphanumeric() {
+        if word_character(ch) {
             start.get_or_insert(index);
         } else if let Some(begin) = start.take() {
             let word = &title[begin..index];
-            let lower = word.to_lowercase();
+            let lower = folded_word(word);
             let matched = words.iter().enumerate().find(|(i, query)| {
                 lower == **query
                     || (*i + 1 == words.len()
-                        && !query.chars().all(char::is_numeric)
+                        && !query.chars().any(char::is_numeric)
                         && lower.starts_with(query.as_str()))
             });
             if let Some((_, query)) = matched {
-                // Lowercasing can expand a codepoint. Map the normalized prefix
-                // back to a complete original character, never slice a codepoint.
-                let mut count = 0;
-                let end = word
+                // Case folding can expand a character and accent folding can
+                // remove one. Measure whole original prefixes, then include any
+                // following combining marks so emphasis never splits an accent.
+                let mut end = word
                     .char_indices()
                     .find_map(|(offset, ch)| {
-                        count += ch.to_lowercase().count();
-                        (count >= query.chars().count())
-                            .then_some(begin + offset + ch.len_utf8())
+                        let end = offset + ch.len_utf8();
+                        (folded_word(&word[..end]).chars().count()
+                            >= query.chars().count())
+                        .then_some(end)
                     })
-                    .unwrap_or(index);
-                ranges.push(begin..end);
+                    .unwrap_or(word.len());
+                end += word[end..]
+                    .chars()
+                    .take_while(|ch| is_combining_mark(*ch))
+                    .map(char::len_utf8)
+                    .sum::<usize>();
+                ranges.push(begin..begin + end);
             }
         }
     }

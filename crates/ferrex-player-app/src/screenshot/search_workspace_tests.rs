@@ -137,7 +137,7 @@ fn native_search_match_sections() {
     fs::create_dir_all(&evidence).unwrap();
     let mut state = fixture();
     let search = &mut state.domains.search.state;
-    search.query = "arri".into();
+    search.query = "arrí".into();
     search.results.sort_by_key(|row| row.title != "Arrival");
     assert_eq!(search.results[0].title, "Arrival");
     // Controlled evidence exercises the boundary and does not assert film credits.
@@ -197,6 +197,20 @@ fn native_search_match_sections() {
             );
         }
     }
+    let search = &mut state.domains.search.state;
+    search.query = "premier contact".into();
+    search.results.truncate(1);
+    search.results[0].match_label =
+        "Exact · Alternate title: Premier Contact".into();
+    search.reset_result_positions();
+    state.domains.ui.state.scaling_context.set_user_scale(1.);
+    crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+    stage(
+        state,
+        &[Step::Frames(4)],
+        &evidence.join("search-alternate-title.png"),
+        Size::new(640., 900.),
+    );
 }
 
 /// Material-only layouts on an isolated native renderer. No live-window,

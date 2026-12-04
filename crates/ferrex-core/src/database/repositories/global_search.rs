@@ -60,7 +60,7 @@ fn fingerprint(
     stable.filters.genres.sort();
     stable.fields.sort_by_key(|field| format!("{field:?}"));
     let bytes = serde_json::to_vec(&(
-        2u8, // Ranking revision: cursors cannot cross ordering changes.
+        3u8, // Ranking revision: cursors cannot cross ordering changes.
         stable,
         corpus.account_id(),
         corpus.server_id(),
@@ -79,14 +79,16 @@ struct SearchCandidate {
     matched: Option<RankedMatch>,
 }
 fn prefer_match(current: &mut Option<RankedMatch>, next: RankedMatch) {
-    let key = |matched: &RankedMatch| {
-        (
-            matched.rank,
-            normalize(&matched.evidence.label),
-            matched.evidence.label.clone(),
-        )
-    };
-    if current.as_ref().is_none_or(|old| key(&next) < key(old)) {
+    if current.as_ref().is_none_or(|old| {
+        next.rank
+            .cmp(&old.rank)
+            .then_with(|| {
+                normalize(&next.evidence.label)
+                    .cmp(&normalize(&old.evidence.label))
+                    .then_with(|| next.evidence.label.cmp(&old.evidence.label))
+            })
+            .is_lt()
+    }) {
         *current = Some(next);
     }
 }
@@ -276,7 +278,8 @@ impl PostgresQueryRepository {
                 SELECT mr.id,mr.library_id,'movie'::text kind,NULL::uuid series_id,mr.title::text title,NULL::text series_title,NULL::smallint season_number,NULL::smallint episode_number,
                     CASE WHEN $10 THEN mm.overview END overview,EXTRACT(YEAR FROM mm.release_date)::int AS year,mm.vote_average AS rating,(mf.technical_metadata->>'height')::int resolution,
                     CASE WHEN $11 THEN ARRAY(SELECT name FROM movie_genres WHERE movie_id=mr.id) ELSE ARRAY[]::text[] END genres,
-                    (cardinality($3::text[])=0 OR EXISTS(SELECT 1 FROM movie_genres WHERE movie_id=mr.id AND name=ANY($3))) genre_ok
+                    (cardinality($3::text[])=0 OR EXISTS(SELECT 1 FROM movie_genres WHERE movie_id=mr.id AND name=ANY($3))) genre_ok,
+                    CASE WHEN $12 THEN NULLIF(mm.original_title,mr.title::text) END original_title
                 FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id
                 WHERE mr.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL
                 UNION ALL
@@ -284,20 +287,36 @@ impl PostgresQueryRepository {
                     CASE WHEN $10 THEN sm.overview END,EXTRACT(YEAR FROM sm.first_air_date)::int,sm.vote_average,
                     CASE WHEN $8::int IS NOT NULL THEN (SELECT MAX((mf.technical_metadata->>'height')::int) FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL) END,
                     CASE WHEN $11 THEN ARRAY(SELECT name FROM series_genres WHERE series_id=s.id) ELSE ARRAY[]::text[] END,
-                    (cardinality($3::text[])=0 OR EXISTS(SELECT 1 FROM series_genres WHERE series_id=s.id AND name=ANY($3)))
+                    (cardinality($3::text[])=0 OR EXISTS(SELECT 1 FROM series_genres WHERE series_id=s.id AND name=ANY($3))), CASE WHEN $12 THEN NULLIF(sm.original_name,s.title::text) END
                 FROM series s LEFT JOIN series_metadata sm ON sm.series_id=s.id
                 WHERE s.library_id=ANY($1) AND EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL)
                 UNION ALL
                 SELECT er.id,s.library_id,'episode',s.id,COALESCE(em.name,''),s.title::text,er.season_number,er.episode_number,
                     CASE WHEN $10 THEN em.overview END,EXTRACT(YEAR FROM em.air_date)::int,em.vote_average,(mf.technical_metadata->>'height')::int,
                     CASE WHEN $11 THEN ARRAY(SELECT name FROM series_genres WHERE series_id=s.id) ELSE ARRAY[]::text[] END,
-                    (cardinality($3::text[])=0 OR EXISTS(SELECT 1 FROM series_genres WHERE series_id=s.id AND name=ANY($3)))
+                    (cardinality($3::text[])=0 OR EXISTS(SELECT 1 FROM series_genres WHERE series_id=s.id AND name=ANY($3))), NULL::text
                 FROM episode_references er JOIN series s ON s.id=er.series_id JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id LEFT JOIN episode_metadata em ON em.episode_id=er.id
                 WHERE s.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL
             )
-            SELECT id AS "id!",kind AS "kind!",series_id,title AS "title!",series_title,season_number,episode_number,overview,genres AS "genres!"
+            SELECT id AS "id!",kind AS "kind!",series_id,title AS "title!",series_title,season_number,episode_number,overview,genres AS "genres!",original_title
             FROM visible WHERE ($2::text IS NULL OR kind=$2) AND genre_ok AND ($4::int IS NULL OR year BETWEEN $4 AND $5) AND ($6::real IS NULL OR rating BETWEEN $6 AND $7) AND ($8::int IS NULL OR resolution BETWEEN $8 AND $9)
-        "#,&libraries,kind,&request.filters.genres,year_min,year_max,rating_min,rating_max,resolution_min,resolution_max,include_overview,include_genre).fetch_all(&mut *tx).await?;
+        "#,&libraries,kind,&request.filters.genres,year_min,year_max,rating_min,rating_max,resolution_min,resolution_max,include_overview,include_genre,include_title).fetch_all(&mut *tx).await?;
+        // Fetch catalog aliases once, rather than a correlated subquery per work.
+        // Batch/library joins exclude stale metadata and unauthorized libraries.
+        let mut alternatives: HashMap<Uuid, Vec<String>> = HashMap::new();
+        if include_title {
+            let aliases = sqlx::query!(r#"
+                SELECT a.movie_id,a.title FROM movie_alternative_titles a
+                JOIN movie_references m ON m.id=a.movie_id AND m.library_id=a.library_id AND m.batch_id=a.batch_id
+                WHERE m.library_id=ANY($1)
+            "#, &libraries).fetch_all(&mut *tx).await?;
+            for alias in aliases {
+                alternatives
+                    .entry(alias.movie_id)
+                    .or_default()
+                    .push(alias.title);
+            }
+        }
         let mut credit_matches = HashMap::new();
         if include_cast || include_crew {
             // Match each authorized credited person once, then traverse only
@@ -380,12 +399,45 @@ impl PostgresQueryRepository {
                             "Episode number match".into(),
                         ),
                     );
-                } else if let Some(found) = title_matcher.get(&row.title) {
+                } else if let Some(found) = if row.kind == "episode" {
+                    title_matcher.get(&row.title)
+                } else {
+                    title_matcher.score(&row.title)
+                } {
                     prefer_match(
                         &mut matched,
                         found
                             .evidence(SearchField::Title, "Title match".into()),
                     );
+                }
+                if let Some(original) = row.original_title.as_deref()
+                    && original != row.title
+                    && let Some(found) = title_matcher.score(original)
+                {
+                    prefer_match(
+                        &mut matched,
+                        found.title_variant(2).evidence(
+                            SearchField::Title,
+                            format!("Original title: {original}"),
+                        ),
+                    );
+                }
+                if row.kind == "movie"
+                    && let Some(aliases) = alternatives.remove(&row.id)
+                {
+                    for alias in aliases {
+                        if alias != row.title
+                            && let Some(found) = title_matcher.score(&alias)
+                        {
+                            prefer_match(
+                                &mut matched,
+                                found.title_variant(4).evidence(
+                                    SearchField::Title,
+                                    format!("Alternate title: {alias}"),
+                                ),
+                            );
+                        }
+                    }
                 }
             }
             if include_overview {
@@ -785,6 +837,11 @@ mod tests {
         );
         assert_eq!(match_tier("star wars", "Star Trek"), None);
         assert_eq!(
+            match_tier("rings lor", "Lord of the Rings"),
+            Some(GlobalSearchMatchTier::FullToken)
+        );
+        assert_eq!(match_tier("night night", "Night Watch"), None);
+        assert_eq!(
             match_tier("lord rings", "The Lord of the Rings"),
             Some(GlobalSearchMatchTier::FullToken)
         );
@@ -820,6 +877,36 @@ mod tests {
             match_tier("lotr", "The Lord of the Rings"),
             Some(GlobalSearchMatchTier::StrongFuzzy)
         );
+    }
+    #[test]
+    fn accents_are_optional_but_non_latin_marks_keep_their_meaning() {
+        let exact = GlobalSearchMatchTier::Exact;
+        assert_eq!(
+            MatchMemo::new("amelie", false, true)
+                .get("Amélie")
+                .map(|m| m.tier),
+            Some(exact)
+        );
+        assert_eq!(
+            MatchMemo::new("ame\u{301}lie", false, true)
+                .get("Amélie")
+                .map(|m| m.tier),
+            Some(exact)
+        );
+        assert_eq!(
+            MatchMemo::new("istanbul", false, true)
+                .get("İstanbul")
+                .map(|m| m.tier),
+            Some(exact)
+        );
+        assert!(
+            MatchMemo::new("カラス", false, true)
+                .get("ガラス")
+                .is_none()
+        );
+        assert!(MatchMemo::new("маи", false, true).get("май").is_none());
+        assert_eq!(fold_search_accents("किताब"), "किताब");
+        assert_eq!(fold_search_accents("カ\u{3099}ラス"), "ガラス");
     }
     #[test]
     fn episode_lookup_retains_series_qualifier() {

@@ -843,15 +843,7 @@ fn episode_card<'a>(
     ]
     .spacing(3.0 * scale)
     .width(Length::Fill);
-    if !matches!(
-        result.match_field,
-        ferrex_core::query::types::SearchField::Title
-    ) && !result.match_label.is_empty()
-    {
-        let label = result
-            .match_label
-            .split_once(" · ")
-            .map_or(result.match_label.as_str(), |(_, label)| label);
+    if let Some(label) = result.visible_match_evidence() {
         copy = copy.push(
             text(label)
                 .size(12.0 * scale)
@@ -1019,17 +1011,7 @@ pub(crate) fn result_card<'a>(
     if !expanded && let Some(credits) = credits(result) {
         copy = copy.push(text(credits).size(14.0 * scale).color(MUTED));
     }
-    if !discovery
-        && !matches!(
-            result.match_field,
-            ferrex_core::query::types::SearchField::Title
-        )
-        && !result.match_label.is_empty()
-    {
-        let matched = result
-            .match_label
-            .split_once(" · ")
-            .map_or(result.match_label.as_str(), |(_, matched)| matched);
+    if !discovery && let Some(matched) = result.visible_match_evidence() {
         copy = copy.push(text(matched).size(14.0 * scale).color(FOCUS));
     }
     if !expanded

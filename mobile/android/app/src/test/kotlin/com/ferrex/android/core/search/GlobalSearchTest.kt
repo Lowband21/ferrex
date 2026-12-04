@@ -30,6 +30,11 @@ class GlobalSearchTest {
         assertEquals(listOf(0..2, 4..4), titleHighlightRanges("Été 2", "été 2"))
         assertEquals(emptyList<IntRange>(), titleHighlightRanges("The Terminator", "the matrix"))
         assertEquals(emptyList<IntRange>(), titleHighlightRanges("Interminable", "termi"))
+        assertEquals(listOf(0..5), titleHighlightRanges("Amélie", "amelie"))
+        assertEquals(listOf(0..3), titleHighlightRanges("Ame\u0301lie", "ame"))
+        assertEquals(listOf(0..2), titleHighlightRanges("İstanbul", "ist"))
+        assertEquals(emptyList<IntRange>(), titleHighlightRanges("ガラス", "カラス"))
+        assertEquals(emptyList<IntRange>(), titleHighlightRanges("Model A20", "model a2"))
     }
     private val movie = SearchMediaId(SearchMediaType.Movie, "00000000-0000-0000-0000-000000000001")
     private val series = SearchMediaId(SearchMediaType.Series, "00000000-0000-0000-0000-000000000002")

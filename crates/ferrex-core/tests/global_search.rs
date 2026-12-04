@@ -38,6 +38,98 @@ async fn movie(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn original_and_alternate_titles_preserve_identity_scope_and_literal_priority(
+    pool: PgPool,
+) {
+    let account = Uuid::new_v4();
+    let library = Uuid::new_v4();
+    let hidden = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Title variants')")
+        .bind(account).bind(format!("variants-{account}")).execute(&pool).await.unwrap();
+    for id in [library, hidden] {
+        sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,$2,'movies',ARRAY['/tmp'])")
+            .bind(id).bind(format!("Variant library {id}")).execute(&pool).await.unwrap();
+    }
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1").bind(account).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)").bind(account).bind(library).execute(&pool).await.unwrap();
+    let accented = movie(&pool, library, "Amélie", 1, true).await;
+    let literal = movie(&pool, library, "Amelie", 2, true).await;
+    let spirited = movie(&pool, library, "Spirited Away", 3, true).await;
+    sqlx::query("UPDATE movie_metadata SET original_title='千と千尋の神隠し' WHERE movie_id=$1").bind(spirited).execute(&pool).await.unwrap();
+    let numbered = movie(&pool, library, "A Sequel", 4, true).await;
+    let twenty = movie(&pool, library, "Another Sequel", 5, true).await;
+    let unavailable = movie(&pool, library, "Unavailable", 6, false).await;
+    let denied = movie(&pool, hidden, "Denied", 7, true).await;
+    for (id, lib, title, country) in [
+        (spirited, library, "Sen to Chihiro no Kamikakushi", "JP"),
+        (spirited, library, "Sen to Chihiro no Kamikakushi", "US"),
+        (numbered, library, "Terminator 2", "US"),
+        (twenty, library, "Terminator 20", "US"),
+        (unavailable, library, "Secret name", "US"),
+        (denied, hidden, "Secret name", "US"),
+    ] {
+        sqlx::query("INSERT INTO movie_alternative_titles(movie_id,library_id,batch_id,title,iso_3166_1) VALUES($1,$2,1,$3,$4)")
+            .bind(id).bind(lib).bind(title).bind(country).execute(&pool).await.unwrap();
+    }
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(account)
+        .await
+        .unwrap();
+    let repository = PostgresQueryRepository::new(pool);
+    for (text, expected, label) in [
+        ("Amélie", accented, "Title match"),
+        ("Ame\u{301}lie", accented, "Title match"),
+        ("Amelie", literal, "Title match"),
+        (
+            "千と千尋の神隠し",
+            spirited,
+            "Original title: 千と千尋の神隠し",
+        ),
+        (
+            "sen to chihiro",
+            spirited,
+            "Alternate title: Sen to Chihiro no Kamikakushi",
+        ),
+        ("terminator 2", numbered, "Alternate title: Terminator 2"),
+    ] {
+        let mut query = GlobalSearchRequest::new(text);
+        query.fuzzy = false;
+        let page = repository.global_search(&query, &corpus).await.unwrap();
+        assert_eq!(
+            page.groups[0].card.media_id,
+            MediaID::Movie(MovieID(expected)),
+            "{text}"
+        );
+        assert_eq!(page.groups[0].primary_match.as_ref().unwrap().label, label);
+        if expected == spirited {
+            assert_eq!(page.total_groups, 1, "aliases never duplicate a work");
+            assert_eq!(page.groups[0].card.title, "Spirited Away");
+        }
+        if expected == numbered {
+            assert_eq!(page.total_groups, 1, "sequel numbers remain exact");
+        }
+    }
+    let hidden = repository
+        .global_search(&GlobalSearchRequest::new("Secret name"), &corpus)
+        .await
+        .unwrap();
+    assert_eq!(
+        hidden.total_groups, 0,
+        "alias lookup cannot admit hidden or unavailable titles"
+    );
+    let mut credits = GlobalSearchRequest::new("sen to chihiro");
+    credits.fields = vec![SearchField::Cast];
+    assert_eq!(
+        repository
+            .global_search(&credits, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        0
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn title_completion_beats_credit_floods_across_pages(pool: PgPool) {
     let account = Uuid::new_v4();
     let library = Uuid::new_v4();
@@ -279,6 +371,23 @@ async fn grouped_search_does_not_pad_descendants_or_starve_exact_works(
         series_only.groups[0].card.media_id,
         MediaID::Series(_)
     ));
+    sqlx::query("UPDATE series_metadata SET original_name='La Señal' WHERE series_id=$1").bind(series).execute(&pool).await.unwrap();
+    tab.text = "la senal".into();
+    tab.fuzzy = false;
+    let original_series =
+        repository.global_search(&tab, &corpus).await.unwrap();
+    assert_eq!(original_series.total_groups, 1);
+    assert_eq!(original_series.groups[0].card.title, "Signal");
+    assert_eq!(
+        original_series.groups[0]
+            .primary_match
+            .as_ref()
+            .unwrap()
+            .label,
+        "Original title: La Señal"
+    );
+    assert!(original_series.groups[0].episodes.is_empty());
+    tab.fuzzy = true;
     tab.text = "Unique Landing".into();
     let episode_only = repository.global_search(&tab, &corpus).await.unwrap();
     assert_eq!(episode_only.total_groups, 1);

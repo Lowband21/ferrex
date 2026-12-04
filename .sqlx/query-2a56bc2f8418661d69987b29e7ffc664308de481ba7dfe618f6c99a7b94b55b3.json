@@ -1,0 +1,87 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH visible AS (\n                SELECT mr.id,mr.library_id,'movie'::text kind,NULL::uuid series_id,mr.title::text title,NULL::text series_title,NULL::smallint season_number,NULL::smallint episode_number,\n                    CASE WHEN $10 THEN mm.overview END overview,EXTRACT(YEAR FROM mm.release_date)::int AS year,mm.vote_average AS rating,(mf.technical_metadata->>'height')::int resolution,\n                    CASE WHEN $11 THEN ARRAY(SELECT name FROM movie_genres WHERE movie_id=mr.id) ELSE ARRAY[]::text[] END genres,\n                    (cardinality($3::text[])=0 OR EXISTS(SELECT 1 FROM movie_genres WHERE movie_id=mr.id AND name=ANY($3))) genre_ok,\n                    CASE WHEN $12 THEN NULLIF(mm.original_title,mr.title::text) END original_title\n                FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id\n                WHERE mr.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL\n                UNION ALL\n                SELECT s.id,s.library_id,'series',NULL::uuid,s.title::text,NULL::text,NULL::smallint,NULL::smallint,\n                    CASE WHEN $10 THEN sm.overview END,EXTRACT(YEAR FROM sm.first_air_date)::int,sm.vote_average,\n                    CASE WHEN $8::int IS NOT NULL THEN (SELECT MAX((mf.technical_metadata->>'height')::int) FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL) END,\n                    CASE WHEN $11 THEN ARRAY(SELECT name FROM series_genres WHERE series_id=s.id) ELSE ARRAY[]::text[] END,\n                    (cardinality($3::text[])=0 OR EXISTS(SELECT 1 FROM series_genres WHERE series_id=s.id AND name=ANY($3))), CASE WHEN $12 THEN NULLIF(sm.original_name,s.title::text) END\n                FROM series s LEFT JOIN series_metadata sm ON sm.series_id=s.id\n                WHERE s.library_id=ANY($1) AND EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL)\n                UNION ALL\n                SELECT er.id,s.library_id,'episode',s.id,COALESCE(em.name,''),s.title::text,er.season_number,er.episode_number,\n                    CASE WHEN $10 THEN em.overview END,EXTRACT(YEAR FROM em.air_date)::int,em.vote_average,(mf.technical_metadata->>'height')::int,\n                    CASE WHEN $11 THEN ARRAY(SELECT name FROM series_genres WHERE series_id=s.id) ELSE ARRAY[]::text[] END,\n                    (cardinality($3::text[])=0 OR EXISTS(SELECT 1 FROM series_genres WHERE series_id=s.id AND name=ANY($3))), NULL::text\n                FROM episode_references er JOIN series s ON s.id=er.series_id JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id LEFT JOIN episode_metadata em ON em.episode_id=er.id\n                WHERE s.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL\n            )\n            SELECT id AS \"id!\",kind AS \"kind!\",series_id,title AS \"title!\",series_title,season_number,episode_number,overview,genres AS \"genres!\",original_title\n            FROM visible WHERE ($2::text IS NULL OR kind=$2) AND genre_ok AND ($4::int IS NULL OR year BETWEEN $4 AND $5) AND ($6::real IS NULL OR rating BETWEEN $6 AND $7) AND ($8::int IS NULL OR resolution BETWEEN $8 AND $9)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "series_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "series_title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "season_number",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 6,
+        "name": "episode_number",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 7,
+        "name": "overview",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "genres!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 9,
+        "name": "original_title",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Text",
+        "TextArray",
+        "Int4",
+        "Int4",
+        "Float4",
+        "Float4",
+        "Int4",
+        "Int4",
+        "Bool",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "2a56bc2f8418661d69987b29e7ffc664308de481ba7dfe618f6c99a7b94b55b3"
+}

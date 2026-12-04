@@ -1,5 +1,7 @@
 //! Opt-in release acceptance against 30,000 works and 90,000 episodes.
 //! Uses the real account corpus, matching, grouping, and card hydration paths.
+//! Run through `ferrex-dev check` with `--profile release-server` to measure
+//! shipping latency rather than unoptimized test-code overhead.
 use ferrex_core::{
     api::types::search::GlobalSearchRequest,
     database::{
@@ -18,8 +20,12 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-#[ignore = "release scale acceptance: 30k works, 90k episodes, warm p95 below 750ms"]
+#[ignore = "optimized release scale acceptance: 30k works, 90k episodes, warm p95 below 750ms"]
 async fn global_search_30k_works_90k_episodes_warm_p95(pool: PgPool) {
+    assert!(
+        !cfg!(debug_assertions),
+        "Run this latency acceptance with --profile release-server"
+    );
     let account = Uuid::new_v4();
     let library = Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Scale fixture')")
@@ -47,6 +53,12 @@ async fn global_search_30k_works_90k_episodes_warm_p95(pool: PgPool) {
         .bind(library).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO series_metadata(series_id,tmdb_id,name,primary_poster_image_id,first_air_date,vote_average) SELECT id,100000+n,title,image_id,'2024-01-01',8 FROM scale_search_works WHERE kind='series'")
         .execute(&pool).await.unwrap();
+    sqlx::query("UPDATE movie_metadata SET original_title=CASE WHEN tmdb_id%4=0 THEN 'Cinéma '||title ELSE title END")
+        .execute(&pool).await.unwrap();
+    sqlx::query("UPDATE series_metadata SET original_name=CASE WHEN tmdb_id%4=0 THEN 'Télévision '||name ELSE name END")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO movie_alternative_titles(movie_id,library_id,batch_id,iso_3166_1,title) SELECT id,$1,1,'US','Catalog Film '||lpad(n::text,6,'0') FROM scale_search_works WHERE kind='movie'")
+        .bind(library).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO episode_metadata(episode_id,tmdb_id,name,season_number,episode_number,air_date,vote_average) SELECT id,200000+n,'Landing',1,number,'2024-01-01',8 FROM scale_search_episodes")
         .execute(&pool).await.unwrap();
     let person = Uuid::new_v4();
@@ -60,6 +72,7 @@ async fn global_search_30k_works_90k_episodes_warm_p95(pool: PgPool) {
         "series",
         "episode_references",
         "movie_metadata",
+        "movie_alternative_titles",
         "series_metadata",
         "episode_metadata",
         "movie_cast",
@@ -85,6 +98,8 @@ async fn global_search_30k_works_90k_episodes_warm_p95(pool: PgPool) {
         ("Landing", 10000),
         ("Sigourney Weaver", 100),
         ("Archive", 30000),
+        ("Árchive", 30000),
+        ("Catalog Film 010000", 1),
     ];
     let mut exceeded = Vec::new();
     for (text, count) in cases {
@@ -92,7 +107,7 @@ async fn global_search_30k_works_90k_episodes_warm_p95(pool: PgPool) {
         request.page_size = 20;
         let first = repository.global_search(&request, &corpus).await.unwrap();
         assert_eq!(first.total_groups, count, "{text}");
-        if text == "Archive Film 010000" {
+        if text == "Archive Film 010000" || text == "Catalog Film 010000" {
             assert_eq!(
                 first.groups[0].card.media_id,
                 MediaID::Movie(MovieID(expected_movie))
