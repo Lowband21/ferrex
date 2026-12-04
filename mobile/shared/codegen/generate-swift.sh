@@ -24,4 +24,17 @@ flatc --swift -o "$OUT_DIR" -I "$SCHEMA_DIR" \
   "$SCHEMA_DIR/files.fbs" "$SCHEMA_DIR/details.fbs" \
   "$SCHEMA_DIR/media.fbs" "$SCHEMA_DIR/library.fbs" \
   "$SCHEMA_DIR/auth.fbs" "$SCHEMA_DIR/image.fbs"
+# flatc's enum accessor substitutes its default for an unknown raw value.
+# Preserve the wire value so credential adapters can reject a future scope
+# instead of silently promoting it to Full. Keep the generated field offset.
+python3 - "$OUT_DIR/auth_generated.swift" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+s = p.read_text()
+needle = '  public var scope: ferrex_auth_SessionScope {'
+assert s.count(needle) == 2, 'review auth scope generation after schema/compiler change'
+raw = '  public var scopeRawValue: Int8 { let o = _accessor.offset(VTOFFSET.scope.v); return o == 0 ? 0 : _accessor.readBuffer(of: Int8.self, at: o) }\n'
+p.write_text(s.replace(needle, raw + needle))
+PY
 printf 'Generated Swift bindings with %s\n' "$(flatc --version)"

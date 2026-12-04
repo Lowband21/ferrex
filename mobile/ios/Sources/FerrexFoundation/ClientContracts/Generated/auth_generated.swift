@@ -251,6 +251,7 @@ public struct ferrex_auth_AuthToken: FlatBufferTable, FlatbuffersVectorInitializ
   public var mutableDeviceSessionId: ferrex_ids_Uuid_Mutable? { let o = _accessor.offset(VTOFFSET.deviceSessionId.v); return o == 0 ? nil : ferrex_ids_Uuid_Mutable(_accessor.bb, o: o + _accessor.position) }
   public var userId: ferrex_ids_Uuid? { let o = _accessor.offset(VTOFFSET.userId.v); return o == 0 ? nil : _accessor.readBuffer(of: ferrex_ids_Uuid.self, at: o) }
   public var mutableUserId: ferrex_ids_Uuid_Mutable? { let o = _accessor.offset(VTOFFSET.userId.v); return o == 0 ? nil : ferrex_ids_Uuid_Mutable(_accessor.bb, o: o + _accessor.position) }
+  public var scopeRawValue: Int8 { let o = _accessor.offset(VTOFFSET.scope.v); return o == 0 ? 0 : _accessor.readBuffer(of: Int8.self, at: o) }
   public var scope: ferrex_auth_SessionScope { let o = _accessor.offset(VTOFFSET.scope.v); return o == 0 ? .full : ferrex_auth_SessionScope(rawValue: _accessor.readBuffer(of: Int8.self, at: o)) ?? .full }
   public static func startAuthToken(_ fbb: inout FlatBufferBuilder) -> UOffset { fbb.startTable(with: 7) }
   public static func add(accessToken: Offset, _ fbb: inout FlatBufferBuilder) { fbb.add(offset: accessToken, at: VTOFFSET.accessToken.p) }
@@ -525,6 +526,7 @@ public struct ferrex_auth_DeviceLoginResponse: FlatBufferTable, FlatbuffersVecto
   public var mutableDeviceSessionId: ferrex_ids_Uuid_Mutable? { let o = _accessor.offset(VTOFFSET.deviceSessionId.v); return o == 0 ? nil : ferrex_ids_Uuid_Mutable(_accessor.bb, o: o + _accessor.position) }
   public var userId: ferrex_ids_Uuid? { let o = _accessor.offset(VTOFFSET.userId.v); return o == 0 ? nil : _accessor.readBuffer(of: ferrex_ids_Uuid.self, at: o) }
   public var mutableUserId: ferrex_ids_Uuid_Mutable? { let o = _accessor.offset(VTOFFSET.userId.v); return o == 0 ? nil : ferrex_ids_Uuid_Mutable(_accessor.bb, o: o + _accessor.position) }
+  public var scopeRawValue: Int8 { let o = _accessor.offset(VTOFFSET.scope.v); return o == 0 ? 0 : _accessor.readBuffer(of: Int8.self, at: o) }
   public var scope: ferrex_auth_SessionScope { let o = _accessor.offset(VTOFFSET.scope.v); return o == 0 ? .full : ferrex_auth_SessionScope(rawValue: _accessor.readBuffer(of: Int8.self, at: o)) ?? .full }
   public var deviceRegistration: ferrex_auth_DeviceRegistration? { let o = _accessor.offset(VTOFFSET.deviceRegistration.v); return o == 0 ? nil : ferrex_auth_DeviceRegistration(_accessor.bb, o: _accessor.indirect(o + _accessor.position)) }
   public var requiresPinSetup: Bool { let o = _accessor.offset(VTOFFSET.requiresPinSetup.v); return o == 0 ? false : _accessor.readBuffer(of: Bool.self, at: o) }
