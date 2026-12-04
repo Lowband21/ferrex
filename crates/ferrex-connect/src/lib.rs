@@ -18,6 +18,7 @@ pub mod discovery;
 mod native;
 pub mod persistence;
 pub mod route;
+pub mod tv_setup;
 pub use native::NativeConnection;
 
 pub use bridge::{Bridge, BridgeStatus, IdentityMismatch, TransferBytes};

@@ -1,6 +1,14 @@
 //! Narrow native bindings. Networking stays in ferrex-connect, independently
 //! of the pure presentation core and of the host's coroutine executor.
-use ferrex_connect::{BridgeStatus, NativeConnection, ServerProfile};
+use std::sync::Arc;
+
+use ferrex_connect::{
+    BridgeStatus, NativeConnection, ServerProfile,
+    tv_setup::{
+        self, SetupError, SetupListener, SetupRequest, SetupSession,
+        SetupUpdate, on_runtime,
+    },
+};
 
 uniffi::setup_scaffolding!();
 
@@ -162,6 +170,181 @@ impl DirectConnection {
     /// Revoke and join all tasks. Safe to call after stop or more than once.
     pub async fn shutdown(&self) {
         let _ = self.0.close().await;
+    }
+}
+
+/// Setting up a TV from a phone on the same network (see `ferrex_connect::tv_setup`).
+/// Flat, so hosts receive each message as the exception text they show.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum TvSetupError {
+    #[error("This is not a Ferrex TV setup code")]
+    InvalidInvite,
+    #[error("This server address can't be sent to a TV")]
+    InvalidLink,
+    #[error("This TV has no local network address. Connect it to your network")]
+    NoLocalNetwork,
+    #[error("This setup code expired")]
+    Expired,
+    #[error(
+        "Couldn't reach the TV. Put this phone on the same Wi-Fi network as the TV"
+    )]
+    Unreachable,
+    #[error("The setup was interrupted")]
+    Interrupted,
+    #[error("Could not start TV setup on this device")]
+    RuntimeUnavailable,
+}
+
+impl From<SetupError> for TvSetupError {
+    fn from(error: SetupError) -> Self {
+        match error {
+            SetupError::InvalidInvite => Self::InvalidInvite,
+            SetupError::InvalidLink => Self::InvalidLink,
+            SetupError::NoLocalNetwork => Self::NoLocalNetwork,
+            SetupError::Expired => Self::Expired,
+            SetupError::Unreachable => Self::Unreachable,
+            SetupError::Interrupted => Self::Interrupted,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum TvSetupUpdate {
+    Connecting,
+    SignIn { authorize: String },
+    SignedIn,
+    Failed { message: String },
+}
+
+impl From<SetupUpdate> for TvSetupUpdate {
+    fn from(update: SetupUpdate) -> Self {
+        match update {
+            SetupUpdate::Connecting => Self::Connecting,
+            SetupUpdate::SignIn { authorize } => Self::SignIn { authorize },
+            SetupUpdate::SignedIn => Self::SignedIn,
+            SetupUpdate::Failed { message } => Self::Failed { message },
+        }
+    }
+}
+
+impl From<TvSetupUpdate> for SetupUpdate {
+    fn from(update: TvSetupUpdate) -> Self {
+        match update {
+            TvSetupUpdate::Connecting => Self::Connecting,
+            TvSetupUpdate::SignIn { authorize } => Self::SignIn { authorize },
+            TvSetupUpdate::SignedIn => Self::SignedIn,
+            TvSetupUpdate::Failed { message } => Self::Failed { message },
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn is_tv_setup_link(input: String) -> bool {
+    tv_setup::is_invite_link(&input)
+}
+
+/// TV: listen on the local network and show [`TvSetupListener::invite`] as a QR code.
+#[uniffi::export]
+pub async fn start_tv_setup() -> Result<Arc<TvSetupListener>, TvSetupError> {
+    let listener = on_runtime(SetupListener::start())
+        .await
+        .ok_or(TvSetupError::RuntimeUnavailable)??;
+    let invite = listener
+        .invite()
+        .to_link()
+        .map_err(|_| TvSetupError::NoLocalNetwork)?;
+    Ok(Arc::new(TvSetupListener {
+        listener: Arc::new(listener),
+        invite,
+    }))
+}
+
+#[derive(Debug, uniffi::Object)]
+pub struct TvSetupListener {
+    listener: Arc<SetupListener>,
+    invite: String,
+}
+
+#[uniffi::export]
+impl TvSetupListener {
+    /// The QR payload. It names no server and grants nothing by itself.
+    pub fn invite(&self) -> String {
+        self.invite.clone()
+    }
+
+    /// Waits for a phone that scanned this invite. `Expired` means show a new one.
+    pub async fn next_request(
+        &self,
+    ) -> Result<Arc<TvSetupRequest>, TvSetupError> {
+        let listener = self.listener.clone();
+        let request = on_runtime(async move { listener.next_request().await })
+            .await
+            .ok_or(TvSetupError::RuntimeUnavailable)??;
+        Ok(Arc::new(TvSetupRequest(Arc::new(request))))
+    }
+
+    /// Stops accepting phones; a request already handed over keeps working.
+    pub fn stop(&self) {
+        self.listener.stop();
+    }
+}
+
+#[derive(Debug, uniffi::Object)]
+pub struct TvSetupRequest(Arc<SetupRequest>);
+
+#[uniffi::export]
+impl TvSetupRequest {
+    /// The phone's server link, already checked like chooser input.
+    pub fn link(&self) -> String {
+        self.0.link().to_owned()
+    }
+
+    /// Tells the phone how setup is going. Any update but `Connecting` ends it.
+    pub async fn report(
+        &self,
+        update: TvSetupUpdate,
+    ) -> Result<(), TvSetupError> {
+        let request = self.0.clone();
+        on_runtime(async move { request.report(update.into()).await })
+            .await
+            .ok_or(TvSetupError::RuntimeUnavailable)?
+            .map_err(|_| TvSetupError::Interrupted)
+    }
+}
+
+/// Phone: send this phone's server link to the TV that shows `invite`.
+#[uniffi::export]
+pub async fn send_tv_setup(
+    invite: String,
+    link: String,
+) -> Result<Arc<PhoneTvSetup>, TvSetupError> {
+    let session =
+        on_runtime(async move { SetupSession::send(&invite, &link).await })
+            .await
+            .ok_or(TvSetupError::RuntimeUnavailable)??;
+    Ok(Arc::new(PhoneTvSetup(Arc::new(session))))
+}
+
+#[derive(Debug, uniffi::Object)]
+pub struct PhoneTvSetup(Arc<SetupSession>);
+
+#[uniffi::export]
+impl PhoneTvSetup {
+    /// The TV's next update; `None` after its final one.
+    pub async fn next_update(
+        &self,
+    ) -> Result<Option<TvSetupUpdate>, TvSetupError> {
+        let session = self.0.clone();
+        Ok(on_runtime(async move { session.next_update().await })
+            .await
+            .ok_or(TvSetupError::RuntimeUnavailable)??
+            .map(Into::into))
+    }
+
+    /// Ends the session early. Safe to call more than once.
+    pub fn cancel(&self) {
+        self.0.finish();
     }
 }
 

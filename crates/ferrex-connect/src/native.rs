@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::{Bridge, BridgeStatus, ConnectionDescriptor, TransferBytes};
 
-fn runtime() -> anyhow::Result<&'static tokio::runtime::Runtime> {
+pub(crate) fn runtime() -> anyhow::Result<&'static tokio::runtime::Runtime> {
     static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, std::io::Error>> =
         OnceLock::new();
     RUNTIME
