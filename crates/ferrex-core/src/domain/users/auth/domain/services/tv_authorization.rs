@@ -383,7 +383,10 @@ impl AuthenticationService {
             .map_err(|_| TvAuthError::Invalid)?;
         let all = self.session_repo.find_by_user_id(owner).await?;
         // Refuse identity/key reuse even when altered metadata changes the fingerprint.
-        for existing in &all {
+        // The same device presenting both its registered ID and key is not reuse: the
+        // fingerprint includes the app's User-Agent, so every app update changes it.
+        let mut registered = None;
+        for existing in all {
             let same_id = existing
                 .metadata()
                 .get("device_id")
@@ -398,28 +401,37 @@ impl AuthenticationService {
                     || !same_key
                     || existing.device_key_alg() != Some("ed25519")
                 {
+                    tracing::warn!(
+                        revoked = existing.is_revoked(),
+                        same_id,
+                        same_key,
+                        "TV sign-in refused: device ID or key belongs to another device record"
+                    );
                     return Err(TvAuthError::Forbidden);
                 }
+                registered.get_or_insert(existing);
             }
         }
         let old = self
             .session_repo
             .find_by_user_and_fingerprint(owner, &fp)
             .await?;
-        if let Some(ref old) = old {
-            if old.is_revoked()
+        if let Some(ref old) = old
+            && (old.is_revoked()
                 || old.device_key_alg() != Some("ed25519")
                 || old.device_public_key() != Some(d.public_key.as_str())
                 || old.metadata().get("device_id").and_then(|v| v.as_str())
-                    != Some(d.device_id.to_string().as_str())
-            {
-                return Err(TvAuthError::Forbidden);
-            }
-        } else if all.iter().any(|existing| {
-            existing.device_public_key() == Some(d.public_key.as_str())
-        }) {
+                    != Some(d.device_id.to_string().as_str()))
+        {
+            tracing::warn!(
+                revoked = old.is_revoked(),
+                "TV sign-in refused: device fingerprint belongs to another device record"
+            );
             return Err(TvAuthError::Forbidden);
         }
+        // Every session holding this key also holds this ID (checked above), so the
+        // device is re-admitted on its existing record rather than registered again.
+        let old = old.or(registered);
         let user = self
             .user_repo
             .find_by_id(owner)
