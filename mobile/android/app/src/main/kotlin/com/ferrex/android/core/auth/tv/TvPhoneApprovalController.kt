@@ -10,6 +10,8 @@ data class TvPhoneApprovalState(
     val stage: TvPhoneStage = TvPhoneStage.EnterCode,
     val deviceName: String? = null, val rememberDevice: Boolean? = null,
     val status: TvStatus? = null, val failure: TvFailure? = null, val nextActionAtMillis: Long = 0,
+    /** The server answered the decision itself with a refusal, so nothing was recorded. */
+    val decisionRefused: Boolean = false,
 ) { override fun toString() = "TvPhoneApprovalState(stage=$stage)" }
 
 class TvPhoneApprovalController(
@@ -73,7 +75,13 @@ class TvPhoneApprovalController(
             if (epoch != start.first || binding != start.second) return
             when (reply) {
                 is TvResult.Ok -> settle(reply.value)
-                is TvResult.Failed -> {
+                // A refusal answered by the server cannot commit later; only an unanswered or
+                // failed exchange leaves the decision unknown.
+                is TvResult.Failed -> if (reply.failure in REFUSALS) {
+                    review = null; decision = null
+                    mutable.value = TvPhoneApprovalState(TvPhoneStage.Unavailable, mutable.value.deviceName, mutable.value.rememberDevice,
+                        failure = reply.failure, decisionRefused = true)
+                } else {
                     mutable.value = mutable.value.copy(stage = TvPhoneStage.DecisionUnknown, failure = reply.failure, nextActionAtMillis = clock.elapsedMillis() + (reply.retryAfterSeconds ?: 5) * 1000L)
                     expireReviewIfNeeded()
                 }
@@ -111,6 +119,10 @@ class TvPhoneApprovalController(
         mutable.value = mutable.value.copy(stage = stage, status = status, failure = null)
     }
     fun tick() = synchronized(lock) { expireReviewIfNeeded() }
+    private companion object {
+        val REFUSALS = setOf(TvFailure.Denied, TvFailure.NotFound, TvFailure.Conflict, TvFailure.InvalidRequest,
+            TvFailure.AuthenticationRequired, TvFailure.RateLimited)
+    }
     private fun expireReviewIfNeeded() {
         if (mutable.value.stage in setOf(TvPhoneStage.Review, TvPhoneStage.DecisionUnknown) && clock.elapsedMillis() >= expires) {
             // Closing local recovery does not claim that a prior decision never committed.

@@ -65,7 +65,8 @@ fun PhoneTvAuthorizationScreen(
             TextButton(onClick = onBack, modifier = Modifier.testTag("phone-tv-auth-back")) { Text("‹  Account", color = ModernBrowseTheme.Text) }
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 Spacer(Modifier.height(20.dp))
-                Text(if (!entry && !differentServer && state.failure == TvFailure.Denied) "Phone enrollment required" else phoneTitle(state.stage, entry, differentServer), style = MaterialTheme.typography.headlineLarge,
+                Text(if (!entry && !differentServer && state.failure == TvFailure.Denied)
+                    (if (state.decisionRefused) "TV sign-in refused" else "Phone enrollment required") else phoneTitle(state.stage, entry, differentServer), style = MaterialTheme.typography.headlineLarge,
                     modifier = Modifier.semantics { heading() })
                 Text(phoneBody(state.stage, entry, differentServer), style = MaterialTheme.typography.bodyLarge, color = ModernBrowseTheme.Muted,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
@@ -91,7 +92,8 @@ fun PhoneTvAuthorizationScreen(
                         Text("Only approve a request you started.", style = MaterialTheme.typography.bodyLarge, color = ModernBrowseTheme.Muted)
                     }
                     state.stage in setOf(TvPhoneStage.Loading, TvPhoneStage.Submitting) -> CircularProgressIndicator(Modifier.size(28.dp))
-                    state.stage == TvPhoneStage.Unavailable -> Text(phoneFailure(state.failure), style = MaterialTheme.typography.bodyLarge, color = ModernBrowseTheme.Muted)
+                    state.stage == TvPhoneStage.Unavailable -> Text(if (state.decisionRefused) decisionFailure(state.failure) else phoneFailure(state.failure),
+                        style = MaterialTheme.typography.bodyLarge, color = ModernBrowseTheme.Muted)
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -99,7 +101,7 @@ fun PhoneTvAuthorizationScreen(
                 when {
                     differentServer -> PhoneAction("Back to account", onBack)
                     entry -> PhoneAction("Review TV", ::reviewEnteredCode, canAct && normalizeTvCode(code) != null)
-                    state.stage == TvPhoneStage.Unavailable && state.failure == TvFailure.Denied -> {
+                    state.stage == TvPhoneStage.Unavailable && state.failure == TvFailure.Denied && !state.decisionRefused -> {
                         onEnrollPhone?.let { PhoneAction("Set up this phone", it, canAct) }
                         PhoneAction("Enter a new code", { enterNewCode = true }, canAct, secondary = true)
                         PhoneAction("Back to account", onBack, secondary = true)
@@ -160,6 +162,14 @@ private fun phoneBody(stage: TvPhoneStage, entry: Boolean, differentServer: Bool
         TvPhoneStage.Expired -> "Get a new code on the TV, then enter it here."
         TvPhoneStage.Unavailable -> "This request could not be reviewed."
     }
+}
+/** The server refused the approval itself; no decision was recorded. */
+private fun decisionFailure(failure: TvFailure?): String = when (failure) {
+    TvFailure.Denied -> "The server would not sign in this TV from a phone. On the TV, choose Use username and password."
+    TvFailure.Conflict, TvFailure.NotFound -> "This request is no longer waiting for approval. Get a new code on the TV, then try again."
+    TvFailure.RateLimited -> "Too many attempts. Wait a moment, get a new code on the TV, then try again."
+    TvFailure.AuthenticationRequired -> "Sign in on this phone again, then get a new code on the TV."
+    else -> "The server refused this approval. Get a new code on the TV, then try again."
 }
 private fun phoneFailure(failure: TvFailure?): String = when (failure) {
     TvFailure.NotFound -> "The code was not found or is no longer available. Check the code and selected server."

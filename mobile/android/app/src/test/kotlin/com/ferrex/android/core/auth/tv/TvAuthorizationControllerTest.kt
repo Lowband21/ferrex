@@ -173,6 +173,19 @@ class TvAuthorizationControllerTest {
         assertEquals(originalRedeemId,transport.abandonRequest!!.original_redeem_id)
         assertEquals(TvSignInStage.Terminal,c.state.value.stage)
     }
+    @Test fun aDecisionTheServerRefusesEndsTheReviewInsteadOfWaitingForReadback() = runBlocking {
+        val transport=object: FixtureTransport() {
+            override suspend fun decide(phone: TvPhoneBinding,id:String,request:TvDecision):TvResult<TvStatus> {
+                decisionCalls++; return TvResult.Failed(TvFailure.Denied) // Answered: nothing was recorded.
+            }
+        }
+        val clock=TestClock();val c=TvPhoneApprovalController(transport,clock);c.bind(phone);c.reviewCode("0123ABCD");c.decide(true)
+        assertEquals(TvPhoneStage.Unavailable,c.state.value.stage);assertEquals(TvFailure.Denied,c.state.value.failure)
+        assertTrue(c.state.value.decisionRefused);assertEquals("Living room TV",c.state.value.deviceName)
+        c.decide(true);c.checkDecision();assertEquals(1,transport.decisionCalls)
+        // A fresh code can be reviewed at once; there is no unknown decision to wait out.
+        c.reviewCode("0123ABCD");assertEquals(TvPhoneStage.Review,c.state.value.stage);assertFalse(c.state.value.decisionRefused)
+    }
     @Test fun uncommittedDecisionNotFoundRecoveryExpiresAndPermitsFreshCodeWithoutReplay() = runBlocking {
         val clock=TestClock();var reviews=0;val decisions=mutableListOf<TvDecision>()
         val transport=object:FixtureTransport() {
