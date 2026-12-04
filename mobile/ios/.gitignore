@@ -1,0 +1,9 @@
+/.build/
+/Artifacts/
+/Sources/FerrexPresentationCore/
+/Sources/FerrexPresentationFfi/
+/Sources/FerrexConnectFfi/
+/Tests/PresentationFixtures/Corpus/
+/FerrexEngineering.xcodeproj/
+/Sources/FerrexRemoteCoreFfi/
+/Tests/ClientContracts/RemoteCorpus/

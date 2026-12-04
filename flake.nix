@@ -1139,6 +1139,9 @@
         {
           default = playerShell;
           ferrex-player = playerShell;
+          # Supplemental Linux Swift ABI/fixture execution. This is not an Apple SDK.
+          # mkShell runs Swift/XCTest setup hooks; merely adding swift to PATH does not.
+          swift-host = import ./nix/swift-host.nix { inherit system playerShell; };
           server = serverShell;
         }
       );

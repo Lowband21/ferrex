@@ -2603,6 +2603,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrex-apple-ffi"
+version = "0.1.2-alpha"
+dependencies = [
+ "ferrex-connect-ffi",
+ "ferrex-presentation-ffi",
+]
+
+[[package]]
 name = "ferrex-connect"
 version = "0.1.2-alpha"
 dependencies = [

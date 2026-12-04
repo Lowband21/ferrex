@@ -1,0 +1,16 @@
+[defaults.bindings.swift]
+ffi_module_name = "FerrexNative"
+generate_module_map = false
+generate_immutable_records = true
+
+[crates.ferrex_presentation.bindings.swift]
+ffi_module_filename = "FerrexPresentationCoreFFI"
+
+[crates.ferrex_presentation_ffi.bindings.swift]
+ffi_module_filename = "FerrexPresentationFfiFFI"
+
+[crates.ferrex_connect_ffi.bindings.swift]
+ffi_module_filename = "FerrexConnectFfiFFI"
+
+[crates.ferrex_remote_core.bindings.swift]
+ffi_module_filename = "FerrexRemoteCoreFfiFFI"

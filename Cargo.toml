@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "mobile/ios/rust",
   "crates/ferrex-connect",
   "crates/ferrex-connect-ffi",
   "crates/ferrex-connect-directory",
@@ -379,10 +380,14 @@ opt-level = 2
 inherits = "release"
 lto = "thin"
 
-# Android presentation FFI libraries. Unwinding turns a Rust panic into a
-# uniffi InternalException (as in host tests) instead of aborting the app.
-# Stripping symbols keeps .dynsym, which JNA needs; bindings are generated from
-# the unstripped host library.
+# Native FFI libraries. Unwinding turns a Rust panic into a
+# UniFFI error (as in host tests) instead of aborting the app.
+[profile.apple-ffi]
+inherits = "release"
+panic = "unwind"
+strip = "none"
+
+# Android strips symbols but keeps .dynsym for JNA. Apple retains archive symbols.
 [profile.android-ffi]
 inherits = "release"
 panic = "unwind"
