@@ -28,7 +28,8 @@ import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 internal val TvHeaderHeight = 48.dp
-internal val TvBrowseControlsHeight = 52.dp
+/** Browse's top bar: about two thirds of the former 52dp, still taller than a control's text line and focus ring. */
+internal val TvBrowseControlsHeight = 34.dp
 
 /** The rule spans the flexible non-clickable region as well as the cells. */
 internal fun Modifier.tvHeaderRow(contextual: Boolean = false): Modifier =

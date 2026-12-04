@@ -251,9 +251,10 @@ internal fun TvLibraryGridScreen(
                         playLabel = playLabel,
                         entryFocusRequester = cardEntry,
                         onMoveUp = { runCatching { toolbarEntry.requestFocus(); true }.getOrDefault(false) },
+                        // The last row's captions keep the grid's 12dp margin from the screen's bottom edge.
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f).padding(contentPadding),
+                            .weight(1f).padding(contentPadding).padding(bottom = TvCompactGeometry.gridSideInset),
                     )
                 }
             }
@@ -343,14 +344,17 @@ internal fun TvBrowseHeader(
             val density = LocalDensity.current
             val style = tvCompactTextStyle(TvCompactTextRole.Control)
             val right = actions.filter { it.key != "library" }
+            // Paddings round to whole pixels, so a label measured to the pixel can lose its last letters
+            // (213 dpi showed "Vie / w", "Stat…"). A little slack keeps every label on its one line.
+            val labelSlack = 2.dp
             val measured = right.map { action ->
-                with(density) { measurer.measure(action.label, style, softWrap = false, maxLines = 1).size.width.toDp() } +
+                with(density) { measurer.measure(action.label, style, softWrap = false, maxLines = 1).size.width.toDp() } + labelSlack +
                     (if (action.key == "status-more") 28.dp else if (action.key.startsWith("browse-")) 78.dp else 56.dp)
             }
-            val countWidth = with(density) { measurer.measure(countLabel, style, softWrap = false, maxLines = 1).size.width.toDp() } + 28.dp
+            val countWidth = with(density) { measurer.measure(countLabel, style, softWrap = false, maxLines = 1).size.width.toDp() } + labelSlack + 28.dp
             val layoutWidth = measured.take(2).maxOrNull() ?: 48.dp
             val equalMeasured = measured.mapIndexed { index, width -> if (index < 2) layoutWidth else width }
-            val viewLabelWidth = with(density) { measurer.measure("View", style, softWrap = false, maxLines = 1).size.width.toDp() } + 28.dp
+            val viewLabelWidth = with(density) { measurer.measure("View", style, softWrap = false, maxLines = 1).size.width.toDp() } + labelSlack + 28.dp
             val controlsWidth = (maxWidth - TvCompactGeometry.gridSideInset * 2).coerceAtLeast(0.dp)
             val iconOnly = equalMeasured.fold(0.dp) { sum, width -> sum + width } + countWidth + viewLabelWidth + 104.dp > controlsWidth
             val widths = if (iconOnly) right.map { 48.dp } else equalMeasured
@@ -359,7 +363,7 @@ internal fun TvBrowseHeader(
                 measurer.measure(libraryAction?.label.orEmpty(), style.copy(fontWeight = FontWeight.SemiBold), softWrap = false, maxLines = 1).size.width.toDp()
             }
             // The cap is a ceiling, not a reserved block. Empty space belongs outside the picker.
-            val desiredLibraryWidth = libraryLabelWidth + 14.dp + 8.dp + 28.dp
+            val desiredLibraryWidth = libraryLabelWidth + labelSlack + 14.dp + 8.dp + 28.dp
             val availableLibraryWidth = (controlsWidth - widths.fold(0.dp) { sum, width -> sum + width } - countWidth - (if (iconOnly) 0.dp else viewLabelWidth) - 8.dp).coerceAtLeast(48.dp)
             val libraryWidth = minOf(desiredLibraryWidth.coerceAtLeast(48.dp), 200.dp, availableLibraryWidth)
             Row(Modifier.fillMaxWidth().height(TvBrowseControlsHeight).zIndex(1f).tvHeaderRow(contextual = true)
@@ -401,7 +405,7 @@ internal fun TvBrowseHeader(
                     drawRect(Color(0xFF33434C), Offset(size.width - stroke, 0f), Size(stroke, size.height))
                 }) {
                     if (!iconOnly) Text("View", Modifier.width(viewLabelWidth).align(Alignment.CenterVertically).padding(horizontal = 14.dp),
-                        style = style, color = ModernBrowseTheme.Muted)
+                        style = style, color = ModernBrowseTheme.Muted, maxLines = 1, softWrap = false)
                     right.take(2).forEachIndexed { index, action -> actionCell(index, action) }
                 }
                 right.drop(2).forEachIndexed { index, action -> actionCell(index + 2, action) }
@@ -682,8 +686,10 @@ internal fun TvBrowseMediaGrid(
         val caption = with(density) { 47.sp.toDp() } + 13.dp
         val compactReading = with(density) { 69.sp.toDp() } + 54.dp
         val richReading = compactReading + with(density) { 62.sp.toDp() } + 16.dp
+        // A poster row count is accepted while the art keeps 95% of its column width (it centres in
+        // the cell). At 1080p and 213 dpi that gives three rows, not two, with posters no smaller.
         val preferred = if (wide) cellWidth * (9f / 16f) + richReading
-            else cellWidth * 1.5f + caption
+            else cellWidth * 1.5f * 0.95f + caption
         val minimum = if (wide) compactReading + 48.dp else caption + 82.dp
         val geometry = with(density) {
             tvGridRowWindow(maxHeight.roundToPx(), gap.roundToPx(), preferred.roundToPx(), minimum.roundToPx())

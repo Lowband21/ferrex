@@ -39,6 +39,10 @@ private val sidebarDestinations = listOf(
 )
 private val sidebarUtilities = listOf("search" to "Search", "account" to "Account & Server", "more" to "More actions")
 
+/** About two thirds of the former 64dp rail: a 32dp icon cell with a 5dp margin each side. */
+internal val TvSidebarWidth = 42.dp
+private val SidebarInset = 5.dp
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun TvNavigationShell(
@@ -102,7 +106,7 @@ internal fun TvNavigationShell(
         CompositionLocalProvider(LocalTvFocusAllowed provides allowed) {
             Row(Modifier.fillMaxSize().browseViewportDiagnostics("tv-root").windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Column(
-                    Modifier.width(64.dp).fillMaxHeight()
+                    Modifier.width(TvSidebarWidth).fillMaxHeight()
                         .background(ModernBrowseTheme.Drawer).testTag("tv-navigation-sidebar")
                         .verticalScroll(rememberScrollState()).focusRestorer().focusGroup()
                         .onPreviewKeyEvent { event ->
@@ -114,7 +118,7 @@ internal fun TvNavigationShell(
                                 } ?: false
                             }
                         }
-                        .padding(horizontal = 8.dp, vertical = 12.dp),
+                        .padding(horizontal = SidebarInset, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     (sidebarDestinations + sidebarUtilities).forEach { (key, label) ->
@@ -196,15 +200,15 @@ private fun SidebarItem(
             .drawWithContent {
                 drawContent()
                 if (selected) {
-                    val inset = 9.dp.toPx()
+                    val inset = 8.dp.toPx()
                     drawRect(ModernBrowseTheme.Teal, Offset(0f, inset), Size(2.dp.toPx(), size.height - 2 * inset))
                 }
             },
         enabled = allowed, focusRequester = requester, onFocused = onFocused,
         testTag = "tv-sidebar:$key",
-        presentation = TvControlPresentation.Compact.copy(minHeight = 44.dp, contentPadding = PaddingValues(horizontal = 10.dp)),
+        presentation = TvControlPresentation.Compact.copy(minHeight = 36.dp, contentPadding = PaddingValues(horizontal = 6.dp)),
         containerColor = Color.Transparent, contentColor = tint,
     ) {
-        BrowseIcon(key, size = 22.dp, tint = tint)
+        BrowseIcon(key, size = 20.dp, tint = tint)
     }
 }
