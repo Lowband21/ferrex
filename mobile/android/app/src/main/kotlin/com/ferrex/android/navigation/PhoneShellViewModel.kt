@@ -2,6 +2,7 @@ package com.ferrex.android.navigation
 
 import android.os.Bundle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
@@ -54,8 +55,19 @@ class PhoneShellViewModel internal constructor(
     searchRepository: com.ferrex.android.core.search.MediaSearchRepository? = null,
     private val now: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
-    internal var state by mutableStateOf<PhoneShellRestoreEnvelope?>(null)
-        private set
+    /**
+     * The shell envelope. Composition reads it (layout modes, the route facade, a pending restore),
+     * so every change notifies readers through [revision], except a scroll frame: the browse grids
+     * and lists record their viewport on every frame, and notifying for that recomposed the whole
+     * phone Home screen on every frame of a scroll. [viewport] still returns the latest frame.
+     */
+    internal var state: PhoneShellRestoreEnvelope?
+        get() = revision.let { envelope }
+        private set(value) {
+            if (value != envelope) { envelope = value; revision++ }
+        }
+    private var envelope: PhoneShellRestoreEnvelope? = null
+    private var revision by mutableIntStateOf(0)
     internal val navigation = AndroidNavigation()
     private var pending = PhoneShellRestoreEnvelope.decode(savedState[PhoneShellRestoreEnvelope.KEY])
     private var binding: RouteRestoreBinding? = null
@@ -207,11 +219,12 @@ class PhoneShellViewModel internal constructor(
 
     /**
      * A scroll frame only moves a viewport the envelope already records, so the envelope stays
-     * within its bounds and is not bounded through Rust per frame. Nothing is encoded here.
+     * within its bounds and is not bounded through Rust per frame, and composition is not told
+     * (see [state]). Nothing is encoded here.
      */
     private fun publish(value: PhoneShellRestoreEnvelope, scrollFrame: Boolean = false) {
         val bounded = if (scrollFrame) value else value.bounded()
-        state = bounded
+        if (scrollFrame) envelope = bounded else state = bounded
         pending = bounded
         unsaved = bounded
     }
