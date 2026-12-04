@@ -25,6 +25,11 @@ import com.ferrex.android.core.collections.CollectionSaveController
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.navigation.ContentAccessGate
 import com.ferrex.android.core.connection.ConnectionHost
+import com.ferrex.android.core.connection.TvPhoneSetup
+import com.ferrex.android.core.auth.tv.TvSignInStage
+import com.ferrex.android.ui.auth.tv.TvSignInAction
+import com.ferrex.android.ui.auth.tv.tvSignInPresentation
+import androidx.compose.runtime.DisposableEffect
 import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.connection.serverOrNull
 import com.ferrex.presentation.core.ConnectionActionKind
@@ -134,6 +139,36 @@ internal fun TvFerrexNavGraph(
     }
     fun act(kind: ConnectionActionKind) = connection.activate(kind)
 
+    // "Set up with your phone": the chooser shows an invite; a phone's link connects like typed
+    // input, then this TV's sign-in code goes back to the phone for review.
+    val setupScope = rememberCoroutineScope()
+    val phoneSetup = remember(connection) { TvPhoneSetup(setupScope, connection::chooseServer) }
+    val phoneSetupState by phoneSetup.state.collectAsState()
+    var phoneSetupStarted by remember { mutableStateOf<com.ferrex.android.core.auth.tv.TvServerBinding?>(null) }
+    // Only a session that begins after the phone's request (not one held while changing server).
+    val sessionAtPhoneSetup = remember(phoneSetupState.phoneActive) { session }
+    LaunchedEffect(phoneSetupState.phoneActive, session) {
+        if (phoneSetupState.phoneActive && session != null && session !== sessionAtPhoneSetup) phoneSetup.signedIn()
+    }
+    LaunchedEffect(phoneSetupState.phoneActive, tvAuthState) {
+        if (!phoneSetupState.phoneActive) { phoneSetupStarted = null; return@LaunchedEffect }
+        val owner = tvAuthorization ?: return@LaunchedEffect
+        val binding = tvAuthState.binding ?: return@LaunchedEffect
+        val feature = tvAuthState.feature
+        val code = feature.code
+        when {
+            tvAuthState.passwordSelected -> phoneSetup.abandon(PHONE_SETUP_PASSWORD)
+            tvAuthState.failed -> phoneSetup.abandon(PHONE_SETUP_SIGN_IN_FAILED)
+            code != null && tvSignInPresentation(feature).showCode -> phoneSetup.signInCode(binding.serverId, code)
+            // The phone is waiting for a code, so get one without asking on the TV.
+            tvAuthState.visible && !tvAuthState.connecting && !tvAuthState.preparing &&
+                feature.stage == TvSignInStage.Idle && phoneSetupStarted != binding -> {
+                phoneSetupStarted = binding
+                owner.tvAction(tvAuthState, TvSignInAction.Start)
+            }
+        }
+    }
+
     // Auth and recovery screens keep Back; a bound session and the lifecycle's own checks do not.
     BackHandler(enabled = session == null && view != null && view?.state !is ConnectionState.Connecting) {
         // Auth and recovery screens intentionally stay on their current state-driven route.
@@ -143,14 +178,21 @@ internal fun TvFerrexNavGraph(
     val current = view
     val state = session
     when {
-        picking || state == null && current?.state is ConnectionState.NoServer -> TvServerConnectScreen(
-            view = current,
-            currentServer = current?.state?.serverOrNull?.let(com.ferrex.android.core.api.ServerConfig::publicProfile),
-            onConnect = connection::chooseServer,
-            lookingUp = lookingUp,
-            onAction = ::act,
-            onCancel = if (picking && current?.state !is ConnectionState.NoServer) connection::pickerCancelled else null,
-        )
+        picking || state == null && current?.state is ConnectionState.NoServer -> {
+            DisposableEffect(phoneSetup) {
+                phoneSetup.show()
+                onDispose { phoneSetup.hide() }
+            }
+            TvServerConnectScreen(
+                view = current,
+                currentServer = current?.state?.serverOrNull?.let(com.ferrex.android.core.api.ServerConfig::publicProfile),
+                onConnect = connection::chooseServer,
+                lookingUp = lookingUp,
+                onAction = ::act,
+                onCancel = if (picking && current?.state !is ConnectionState.NoServer) connection::pickerCancelled else null,
+                phoneSetup = phoneSetupState,
+            )
+        }
         state == null && (current == null || current.state is ConnectionState.Connecting) -> TvLoadingScreen()
         state == null && current != null && loginShown -> if (tvAuthorization != null && !tvAuthState.passwordSelected) {
             if (tvAuthState.visible) TvAuthorizationHost(tvAuthorization, tvAuthState) else TvLoadingScreen()
@@ -225,3 +267,6 @@ internal fun TvFerrexNavGraph(
         }
     }
 }
+
+private const val PHONE_SETUP_PASSWORD = "The TV is signing in with a username and password instead."
+private const val PHONE_SETUP_SIGN_IN_FAILED = "The TV connected but couldn't start its sign-in. Finish signing in on the TV."

@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
@@ -256,6 +257,7 @@ fun TvServerConnectScreen(
     onAction: (ConnectionActionKind) -> Unit,
     onCancel: (() -> Unit)? = null,
     lookingUp: Boolean = false,
+    phoneSetup: com.ferrex.android.core.connection.TvPhoneSetup.State = com.ferrex.android.core.connection.TvPhoneSetup.State(),
 ) {
     // Keyed on the screen's reason, not the status: a check in flight flips the status, and the
     // form (its draft and an in-flight Connect) belongs to the visit.
@@ -337,6 +339,7 @@ fun TvServerConnectScreen(
             buttonMaxWidth = FerrexDesignTokens.Tv.FormActionMaxWidth,
         )
         TvMessage(form.message)
+        TvPhoneSetupPanel(phoneSetup)
     }
 }
 
@@ -535,6 +538,39 @@ internal fun tvConnectionActions(actions: List<ConnectionAction>, enabled: Boole
         enabled = enabled && focusable,
         onSelect = { onAction(action.kind) },
     )
+}
+
+/** Not focusable: D-pad navigation stays on the address field and actions. */
+@Composable
+private fun TvPhoneSetupPanel(state: com.ferrex.android.core.connection.TvPhoneSetup.State) {
+    val invite = state.invite
+    val unavailable = state.unavailable
+    when {
+        state.phoneActive -> androidx.compose.foundation.layout.Row(
+            Modifier.fillMaxWidth().padding(top = FerrexDesignTokens.Space.Xxxl),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+        ) {
+            CircularProgressIndicator(Modifier.size(28.dp))
+            Text("Connecting with your phone…", style = MaterialTheme.typography.titleMedium, color = ModernBrowseTheme.Text)
+        }
+        invite != null -> androidx.compose.foundation.layout.Row(
+            Modifier.fillMaxWidth().padding(top = FerrexDesignTokens.Space.Xxxl),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            com.ferrex.android.navigation.TvAuthorizationQr(invite, Modifier.size(200.dp).background(androidx.compose.ui.graphics.Color.White))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Set up with your phone", style = MaterialTheme.typography.titleLarge, color = ModernBrowseTheme.Text)
+                Text("Scan this code with your phone’s camera. The phone needs the Ferrex app, a connected server and the same Wi-Fi as this TV.",
+                    style = MaterialTheme.typography.bodyLarge, color = ModernBrowseTheme.Muted)
+            }
+        }
+        unavailable != null -> {
+            Spacer(Modifier.height(FerrexDesignTokens.Space.Xl))
+            Text(unavailable, style = MaterialTheme.typography.bodyLarge, color = ModernBrowseTheme.Muted, textAlign = TextAlign.Center)
+        }
+    }
 }
 
 @Composable

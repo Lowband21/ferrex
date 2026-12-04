@@ -240,6 +240,13 @@ internal class AndroidAuthDependencies(
             java.io.File(context.filesDir, "auth/enrollment-recovery.json")),
     )
 
+    /** Phone: "Set up this TV" from a scanned TV invite; continues into [tvAuthorization]'s review. */
+    internal val tvSetup by lazy {
+        com.ferrex.android.core.connection.PhoneTvSetupCoordinator(collectionScope,
+            server = { ServerConfig.publicProfile(serverConfig.serverUrl) },
+            continueSignIn = tvAuthorization::acceptLink)
+    }
+
     internal val playbackTargets by lazy {
         com.ferrex.android.core.playback.PlaybackTargetAdmission(::libraryIndexBinding,
             { libraryRepository.state.value }, collectionOccurrenceResolver)

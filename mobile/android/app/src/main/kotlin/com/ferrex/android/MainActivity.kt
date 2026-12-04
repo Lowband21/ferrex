@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
         if (freshIntent) {
             dependencies.tvAuthorization.acceptLink(intent?.dataString)
             dependencies.connection.offerConnectionLink(intent?.dataString)
+            dependencies.tvSetup.acceptLink(intent?.dataString)
         }
         val shell = ViewModelProvider(this, viewModelFactory {
             initializer {
@@ -117,6 +118,7 @@ class MainActivity : ComponentActivity() {
                         adminTransport = dependencies.adminTransport,
                         artworkTransport = dependencies.artworkTransport,
                         tvAuthorization = dependencies.tvAuthorization,
+                        tvSetup = dependencies.tvSetup,
                         playbackSession = playbackSession,
                         playbackOpen = playbackOpen,
                         ordinaryPlayback = connectedPlayback.ordinaryPlayback,
@@ -188,5 +190,6 @@ class MainActivity : ComponentActivity() {
         applyNativeQaControl(intent)
         dependencies.tvAuthorization.acceptLink(intent.dataString)
         dependencies.connection.offerConnectionLink(intent.dataString)
+        dependencies.tvSetup.acceptLink(intent.dataString)
     }
 }

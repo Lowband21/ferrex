@@ -93,6 +93,7 @@ internal fun FerrexNavGraph(
     diagnostics: AndroidDiagnosticsCore? = null,
     navController: NavHostController = rememberNavController(),
     tvAuthorization: TvAuthorizationCoordinator? = null,
+    tvSetup: com.ferrex.android.core.connection.PhoneTvSetupCoordinator? = null,
     playbackOpen: Int = 0,
 ) {
     val view by connection.view.collectAsState()
@@ -108,6 +109,8 @@ internal fun FerrexNavGraph(
     LaunchedEffect(playbackOpen) { if (playbackOpen != 0) diagnosticsOpen = false }
     val route = routeOf(view, session, picking)
     val phoneTvState by tvAuthorization?.phone?.collectAsState() ?: remember { mutableStateOf(PhoneTvAuthorizationRootState()) }
+    val tvSetupState by tvSetup?.state?.collectAsState()
+        ?: remember { mutableStateOf(com.ferrex.android.core.connection.PhoneTvSetupCoordinator.State()) }
 
     if (BuildConfig.DEBUG) {
         val entry by navController.currentBackStackEntryAsState()
@@ -141,6 +144,11 @@ internal fun FerrexNavGraph(
             diagnostics = diagnostics,
             onBack = { diagnosticsOpen = false },
         )
+        return
+    }
+
+    if (!pictureOnly && tvSetup != null && tvSetupState.visible) {
+        com.ferrex.android.ui.auth.tv.PhoneTvSetupScreen(tvSetupState, onConfirm = tvSetup::confirm, onClose = tvSetup::close)
         return
     }
 

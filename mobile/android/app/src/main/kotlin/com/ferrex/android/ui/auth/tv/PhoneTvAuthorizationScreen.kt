@@ -118,14 +118,14 @@ fun PhoneTvAuthorizationScreen(
 }
 
 @Composable
-private fun IdentityRow(label: String, value: String) {
+internal fun IdentityRow(label: String, value: String) {
     Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = ModernBrowseTheme.Muted)
         Text(value, style = MaterialTheme.typography.titleLarge)
     }
 }
 @Composable
-private fun PhoneAction(label: String, action: () -> Unit, enabled: Boolean = true, secondary: Boolean = false) {
+internal fun PhoneAction(label: String, action: () -> Unit, enabled: Boolean = true, secondary: Boolean = false) {
     FerrexActionButton(label = label, onClick = action, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         role = if (secondary) FerrexActionRole.Secondary else FerrexActionRole.Primary) {
         Text(label, style = MaterialTheme.typography.bodyLarge)
