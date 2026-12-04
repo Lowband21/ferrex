@@ -257,6 +257,7 @@ async fn mixed_scope_keeps_same_uuid_movie_and_series_and_rejects_wrong_scope_ow
                 year: None,
                 poster_url: None,
                 match_label: String::new(),
+                search_match: None,
                 group_id: c.id.clone(),
                 is_episode_match: false,
                 discovery_facts: vec![],

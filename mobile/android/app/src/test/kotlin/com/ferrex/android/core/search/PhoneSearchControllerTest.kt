@@ -16,6 +16,31 @@ class PhoneSearchControllerTest {
     private val binding = PhoneSearchBinding(scope, RouteRestoreBinding(RouteRestoreIdentity(scope.canonicalServerUrl, "owner", "login", "server"),
         "session", "grant", 1, setOf("library")))
 
+    @Test fun approachingTheEndPrefetchesOnceAndFailuresWaitForExplicitRetry() = runTest {
+        val cursors = mutableListOf<String?>()
+        var attempts = 0
+        val owner = owner(search = { _, q, cursor, _ ->
+            cursors += cursor
+            if (cursor == null) result(q, *(0..7).map { row("row-$it") }.toTypedArray(), cursor = "next")
+            else if (attempts++ == 0) MediaSearchOutcome.Failure(q, SearchFailureKind.NetworkOffline, "offline", true)
+            else result(q, row("last"))
+        })
+        bind(owner, "Signal"); runCurrent()
+        val keys = owner.state.value.rows.map { it.key }
+        owner.visibleRows(keys.take(2)); runCurrent()
+        assertEquals(1, cursors.size)
+        owner.visibleRows(keys.takeLast(2)); owner.visibleRows(keys.takeLast(2)); runCurrent()
+        assertEquals(listOf(null, "next"), cursors)
+        assertEquals(8, owner.state.value.rows.size)
+        owner.visibleRows(keys.takeLast(2)); runCurrent()
+        assertEquals(2, cursors.size)
+        owner.retry(); runCurrent()
+        assertEquals(listOf(null, "next", "next"), cursors)
+        assertEquals(9, owner.state.value.rows.size)
+        assertNull(owner.state.value.appendError)
+        owner.close()
+    }
+
     @Test fun delayedABACannotReplaceCurrentOutcome() = runTest {
         val first = CompletableDeferred<MediaSearchOutcome>()
         var a = 0

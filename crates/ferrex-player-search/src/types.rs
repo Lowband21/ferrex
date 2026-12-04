@@ -107,6 +107,7 @@ pub struct SearchResponse {
     pub poster_url: Option<String>,
     /// Server evidence label; never a fabricated confidence percentage.
     pub match_label: String,
+    pub search_match: Option<crate::presentation::SearchMatchPresentation>,
     pub group_id: String,
     pub is_episode_match: bool,
     pub discovery_facts: Vec<String>,
@@ -160,6 +161,7 @@ pub struct SearchTabPage {
     total: usize,
     loaded: usize,
     cursor: Option<String>,
+    consumed_cursors: Vec<String>,
     scroll: f32,
     selected: Option<usize>,
     card_offsets: HashMap<String, f32>,
@@ -193,6 +195,7 @@ pub struct SearchState {
     pub discovery_target_count: usize,
     pub generation: u64,
     pub next_cursor: Option<String>,
+    pub consumed_cursors: Vec<String>,
     pub loaded_groups: usize,
     /// Current search query
     pub query: String,
@@ -264,6 +267,7 @@ impl Default for SearchState {
             discovery_target_count: 12,
             generation: 0,
             next_cursor: None,
+            consumed_cursors: Vec::new(),
             loaded_groups: 0,
             query: String::new(),
             previous_query: None,
@@ -318,6 +322,7 @@ impl SearchState {
             total: self.total_results,
             loaded: self.loaded_groups,
             cursor: self.next_cursor.clone(),
+            consumed_cursors: self.consumed_cursors.clone(),
             scroll: self.window_scroll_offset,
             selected: self.selected_index,
             card_offsets: self.card_scroll_offsets.clone(),
@@ -365,6 +370,7 @@ impl SearchState {
         self.loaded_groups = page.loaded;
         self.displayed_results = self.results.len();
         self.next_cursor = page.cursor;
+        self.consumed_cursors = page.consumed_cursors;
         self.window_scroll_offset = page.scroll;
         self.selected_index = page.selected;
         self.card_scroll_offsets = page.card_offsets;
@@ -583,6 +589,7 @@ impl SearchState {
         self.discovery_started = None;
         self.generation = self.generation.wrapping_add(1);
         self.next_cursor = None;
+        self.consumed_cursors.clear();
         self.loaded_groups = 0;
         self.query.clear();
         self.previous_query = None;

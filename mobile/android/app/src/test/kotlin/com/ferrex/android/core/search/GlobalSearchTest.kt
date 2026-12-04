@@ -23,6 +23,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GlobalSearchTest {
+    @Test fun titleEmphasisKeepsOriginalOffsetsAndRequiresVisibleQueryWords() {
+        assertEquals(listOf(4..8), titleHighlightRanges("The Terminator", "termi"))
+        assertEquals(listOf(4..13), titleHighlightRanges("The Terminator", "the terminator"))
+        assertEquals(emptyList<IntRange>(), titleHighlightRanges("Été 20", "été 2"))
+        assertEquals(listOf(0..2, 4..4), titleHighlightRanges("Été 2", "été 2"))
+        assertEquals(emptyList<IntRange>(), titleHighlightRanges("The Terminator", "the matrix"))
+        assertEquals(emptyList<IntRange>(), titleHighlightRanges("Interminable", "termi"))
+    }
     private val movie = SearchMediaId(SearchMediaType.Movie, "00000000-0000-0000-0000-000000000001")
     private val series = SearchMediaId(SearchMediaType.Series, "00000000-0000-0000-0000-000000000002")
     private val episode = SearchMediaId(SearchMediaType.Episode, "00000000-0000-0000-0000-000000000003")
@@ -40,6 +48,25 @@ class GlobalSearchTest {
         ), totalGroups = 3, nextCursor = "page-2", policyRevision = 1,
     )
 
+    @Test fun personMatchesAndSimilarTitlesKeepTheServerOrderAndTheirOwnExplanation() = runTest {
+        val first = page().groups.first()
+        val groups = listOf(first,
+            first.copy(id = "movie:credit", card = first.card.copy(mediaId = SearchMediaId(SearchMediaType.Movie, "00000000-0000-0000-0000-000000000004")),
+                primaryMatch = GlobalSearchMatch("exact", "cast", "Cast: Sigourney Weaver")),
+            first.copy(id = "movie:similar", card = first.card.copy(mediaId = SearchMediaId(SearchMediaType.Movie, "00000000-0000-0000-0000-000000000005")),
+                primaryMatch = GlobalSearchMatch("strong_fuzzy", "title", "Title match")))
+        val transport = object : MediaSearchTransport {
+            override val supportsGlobalSearch = true
+            override suspend fun globalSearch(request: GlobalSearchRequest) = ApiResult.Success(page().copy(groups = groups))
+            override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("legacy")
+        }
+        val rows = (MediaSearchRepository(transport, noCache).search(scope, "Signal") as MediaSearchOutcome.Results).rows.filterIsInstance<SearchResultRow.Resolved>()
+        assertEquals(groups.map { it.id }, rows.map { it.groupId })
+        assertEquals(listOf(SearchResultSection.Titles, SearchResultSection.People, SearchResultSection.SimilarTitles), rows.map { it.searchSection })
+        assertEquals(listOf(true, false, false), rows.map { it.highlightTitle })
+        assertTrue(rows[1].subtitle.contains("Cast: Sigourney Weaver"))
+    }
+
     @Test fun cardsWorkOnColdCacheAndEpisodesKeepTheirExactTarget() = runTest {
         val requests = mutableListOf<GlobalSearchRequest>()
         val transport = object : MediaSearchTransport {
@@ -56,6 +83,10 @@ class GlobalSearchTest {
         assertEquals(rows[1].groupId, rows[2].groupId)
         assertEquals("page-2", results.nextCursor)
         assertEquals("previous", requests.single().cursor)
+        assertEquals(listOf(SearchResultSection.Titles, SearchResultSection.Titles, SearchResultSection.Titles), rows.map { it.searchSection })
+        assertFalse("An episode anchor is not a title match", rows[1].highlightTitle)
+        assertTrue(rows.last().highlightTitle)
+        assertFalse(rows[0].subtitle.contains("Title match"))
     }
 
     @Test fun seriesGroupPagingPreservesEpisodeTargetsAndDeliberateFilters() = runTest {

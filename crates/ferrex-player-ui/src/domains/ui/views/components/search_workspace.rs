@@ -11,6 +11,51 @@ fn text<'a>(
 ) -> iced::widget::Text<'a> {
     iced::widget::text(value).font(iced::Font::with_name("Inter"))
 }
+
+fn result_title<'a>(
+    result: &'a crate::domains::search::SearchResponse,
+    query: &str,
+    size: f32,
+    surfaces: SurfaceTokens,
+) -> Element<'a, Message> {
+    let ranges = result
+        .search_match
+        .filter(|matched| matched.highlight_title)
+        .map(|_| {
+            ferrex_player_search::presentation::title_highlights(
+                &result.title,
+                query,
+            )
+        })
+        .unwrap_or_default();
+    if ranges.is_empty() {
+        return text(&result.title).size(size).into();
+    }
+    let mut spans: Vec<iced::widget::text::Span<'a, (), iced::Font>> =
+        Vec::new();
+    let mut start = 0;
+    for range in ranges {
+        if range.start > start {
+            spans.push(iced::widget::span(&result.title[start..range.start]));
+        }
+        spans.push(
+            iced::widget::span(&result.title[range.clone()])
+                .color(surfaces.focus(FOCUS))
+                .font(iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..iced::Font::with_name("Inter")
+                }),
+        );
+        start = range.end;
+    }
+    if start < result.title.len() {
+        spans.push(iced::widget::span(&result.title[start..]));
+    }
+    iced::widget::rich_text(spans)
+        .font(iced::Font::with_name("Inter"))
+        .size(size)
+        .into()
+}
 use crate::domains::{
     search::{SearchMessage, SearchResponse, types::SearchMediaTab},
     ui::{
@@ -150,6 +195,24 @@ pub(crate) fn query_strip<'a>(
 
 pub(crate) fn view(state: &State, detached: bool) -> Element<'_, Message> {
     responsive(move |bounds| workspace(state, detached, bounds)).into()
+}
+
+pub(crate) fn results_scrolled(
+    search: &crate::domains::search::SearchState,
+    viewport: scrollable::Viewport,
+) -> Message {
+    let offset = viewport.absolute_offset().y;
+    if search.discovery.is_some() || search.is_discovering {
+        return Message::Search(SearchMessage::ResultsScrolled(offset));
+    }
+    let remaining =
+        viewport.content_bounds().height - viewport.bounds().height - offset;
+    Message::Search(SearchMessage::ResultsViewport {
+        generation: search.generation,
+        cursor: search.next_cursor.clone(),
+        offset,
+        near_end: remaining <= viewport.bounds().height * 0.75,
+    })
 }
 
 fn workspace(
@@ -533,30 +596,44 @@ fn workspace(
         }
         start = end;
     }
-    for chunk in groups.chunks(columns) {
-        let mut cards = row![].spacing(pad);
-        for &(index, end) in chunk {
-            let result = &search.results[index];
-            let card = result_card(
-                state,
-                result,
-                index,
-                end,
-                None,
-                discovery,
-                sideways,
-                card_width,
-                bounds.height,
-                scale,
-                surfaces,
-            );
-            cards = cards.push(
-                container(card)
-                    .width(card_width)
-                    .id(super::search_input_scope::result_id(index)),
+    for section in groups.chunk_by(|a, b| {
+        search.results[a.0].search_match.map(|m| m.section)
+            == search.results[b.0].search_match.map(|m| m.section)
+    }) {
+        if !discovery
+            && let Some(matched) = search.results[section[0].0].search_match
+        {
+            body = body.push(
+                text(matched.section.label())
+                    .size(16.0 * scale)
+                    .color(surfaces.secondary(MUTED)),
             );
         }
-        body = body.push(cards);
+        for chunk in section.chunks(columns) {
+            let mut cards = row![].spacing(pad);
+            for &(index, end) in chunk {
+                let result = &search.results[index];
+                let card = result_card(
+                    state,
+                    result,
+                    index,
+                    end,
+                    None,
+                    discovery,
+                    sideways,
+                    card_width,
+                    bounds.height,
+                    scale,
+                    surfaces,
+                );
+                cards = cards.push(
+                    container(card)
+                        .width(card_width)
+                        .id(super::search_input_scope::result_id(index)),
+                );
+            }
+            body = body.push(cards);
+        }
     }
     if let Some(considered) =
         crate::domains::ui::exploration::view::considered(state, scale)
@@ -609,6 +686,8 @@ fn workspace(
             button(
                 text(if search.is_searching {
                     "Loading…"
+                } else if search.error.is_some() {
+                    "Retry more titles"
                 } else {
                     "Load more titles"
                 })
@@ -630,11 +709,7 @@ fn workspace(
         .id(crate::domains::ui::search_surface::viewport::results_id(
             state, detached,
         ))
-        .on_scroll(|viewport| {
-            Message::Search(SearchMessage::ResultsScrolled(
-                viewport.absolute_offset().y,
-            ))
-        })
+        .on_scroll(move |viewport| results_scrolled(search, viewport))
         .width(Length::Fill)
         .height(Length::Fill);
     let main: Element<'_, Message> = match inspector {
@@ -756,7 +831,12 @@ fn episode_card<'a>(
     };
     let mut copy = column![
         text(number).size(12.0 * scale).color(surfaces.focus(FOCUS)),
-        text(&result.title).size(17.0 * scale),
+        result_title(
+            result,
+            &state.domains.search.state.query,
+            17.0 * scale,
+            surfaces
+        ),
         text(metadata(result))
             .size(12.0 * scale)
             .color(surfaces.secondary(MUTED)),
@@ -896,9 +976,14 @@ pub(crate) fn result_card<'a>(
     let hydrated = result.media_ref.is_some();
     let poster_width = 76.0 * scale;
     let poster_height = 114.0 * scale;
-    let mut heading = column![text(&result.title).size(23.0 * scale)]
-        .spacing(6.0 * scale)
-        .width(Length::Fill);
+    let mut heading = column![result_title(
+        result,
+        &state.domains.search.state.query,
+        23.0 * scale,
+        surfaces
+    )]
+    .spacing(6.0 * scale)
+    .width(Length::Fill);
     let facts = metadata(result);
     if !facts.is_empty() {
         heading = heading.push(text(facts).size(14.0 * scale).color(MUTED));

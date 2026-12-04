@@ -53,6 +53,11 @@ pub enum SearchMessage {
     SelectResult(Media),
     /// Load more results (pagination)
     LoadMore,
+    /// Viewport-triggered paging is bound to the page that was actually shown.
+    PrefetchMore {
+        generation: u64,
+        cursor: String,
+    },
     /// Toggle between dropdown and fullscreen modes
     ToggleMode,
     /// Set specific mode
@@ -69,6 +74,12 @@ pub enum SearchMessage {
     },
     /// Actual result-list scroll, retained across a Save modal.
     ResultsScrolled(f32),
+    ResultsViewport {
+        generation: u64,
+        cursor: Option<String>,
+        offset: f32,
+        near_end: bool,
+    },
     /// A bounded card reading surface or episode list was scrolled.
     CardScrolled(String, f32),
     /// The native query editor gained pointer or keyboard focus.
@@ -141,6 +152,7 @@ impl std::fmt::Debug for SearchMessage {
                 write!(f, "SelectResult({:?})", media_ref)
             }
             Self::LoadMore => write!(f, "LoadMore"),
+            Self::PrefetchMore { .. } => write!(f, "PrefetchMore"),
             Self::ToggleMode => write!(f, "ToggleMode"),
             Self::SetMode(mode) => write!(f, "SetMode({:?})", mode),
             Self::SelectPrevious => write!(f, "SelectPrevious"),
@@ -150,6 +162,9 @@ impl std::fmt::Debug for SearchMessage {
                 write!(f, "ToggleSaveFocus({backward})")
             }
             Self::ResultsScrolled(y) => write!(f, "ResultsScrolled({y})"),
+            Self::ResultsViewport { offset, .. } => {
+                write!(f, "ResultsViewport({offset})")
+            }
             Self::CardScrolled(_, y) => write!(f, "CardScrolled({y})"),
             Self::QueryFocused => write!(f, "QueryFocused"),
             Self::SetMediaTab(tab) => write!(f, "SetMediaTab({tab:?})"),
@@ -241,6 +256,7 @@ impl SearchMessage {
             Self::ClearSearch => "ClearSearch",
             Self::SelectResult(_) => "SelectResult",
             Self::LoadMore => "LoadMore",
+            Self::PrefetchMore { .. } => "PrefetchMore",
             Self::ToggleMode => "ToggleMode",
             Self::SetMode(_) => "SetMode",
             Self::SelectPrevious => "SelectPrevious",
@@ -248,6 +264,7 @@ impl SearchMessage {
             Self::SelectCurrent => "SelectCurrent",
             Self::ToggleSaveFocus { .. } => "ToggleSaveFocus",
             Self::ResultsScrolled(_) => "ResultsScrolled",
+            Self::ResultsViewport { .. } => "ResultsViewport",
             Self::CardScrolled(..) => "CardScrolled",
             Self::QueryFocused => "QueryFocused",
             Self::SetMediaTab(_) => "SetMediaTab",

@@ -3,6 +3,7 @@ package com.ferrex.android.tv.ui.search
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
@@ -19,6 +20,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
@@ -30,6 +33,7 @@ import com.ferrex.android.core.tvfocus.TvSearchFocusPolicy
 import com.ferrex.android.tv.ui.*
 import com.ferrex.android.tv.ui.foundation.*
 import com.ferrex.android.ui.components.*
+import com.ferrex.android.ui.search.searchTitleHighlight
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import androidx.compose.material3.MaterialTheme
@@ -204,7 +208,12 @@ private fun ResultRows(p: TvSearchPresentation, focus: TvFocusRestorer, preferre
                 null -> "No matches in these results"
             })
         }
-        items(p.rows, key = p.rowKey) { row ->
+        itemsIndexed(p.rows, key = { _, row -> p.rowKey(row) }) { index, row ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val section = (row as? SearchResultRow.Resolved)?.searchSection
+            val previous = (p.rows.getOrNull(index - 1) as? SearchResultRow.Resolved)?.searchSection
+            if (section != null && section != previous) TvCompactText(section.label, TvCompactTextRole.Section,
+                modifier = Modifier.semantics { heading() })
             val key = p.rowKey(row)
             when (row) {
                 is SearchResultRow.CacheMiss -> TvSearchCacheMissRow(row, focus,
@@ -232,7 +241,7 @@ private fun ResultRows(p: TvSearchPresentation, focus: TvFocusRestorer, preferre
                                     else SearchResultImage(row, row.imageKey?.let(p.resolutionFor), p.imageLoader, p.scope)
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    TvCompactText(row.title, TvCompactTextRole.Section, maxLines = 2)
+                                    TvCompactText(searchTitleHighlight(row, p.query, ModernBrowseTheme.Teal), TvCompactTextRole.Section, maxLines = 2)
                                     TvCompactText(row.subtitle.substringBefore(" • Library ").substringBefore(" • Opens series detail"), TvCompactTextRole.Metadata, maxLines = 2)
                                     if (source?.interpretation != null) TvCompactText(source.interpretation, maxLines = 2)
                                 }
@@ -243,6 +252,7 @@ private fun ResultRows(p: TvSearchPresentation, focus: TvFocusRestorer, preferre
                         else Box(Modifier.fillMaxWidth(), content = content)
                     }
                 }
+            }
             }
         }
         if (p.canLoadMore && (p.uiState as? TvSearchUiState.Loaded)?.outcome is MediaSearchOutcome.Results) {

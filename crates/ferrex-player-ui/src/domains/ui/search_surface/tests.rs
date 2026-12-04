@@ -26,6 +26,34 @@ fn detached_scroll(
 }
 
 #[tokio::test]
+async fn detached_prefetch_preserves_its_view_and_retires_old_scroll_callbacks()
+{
+    use crate::domains::search::SearchMessage;
+    let (mut state, _, _) = fixture().await;
+    state.domains.search.state.next_cursor = Some("next".into());
+    drop(pop_out(&mut state));
+    let before = viewport::identity(&state).unwrap();
+    let generation = state.domains.search.state.generation;
+    detached_scroll(
+        &mut state,
+        before,
+        SearchMessage::ResultsViewport {
+            generation,
+            cursor: Some("next".into()),
+            offset: 498.0,
+            near_end: true,
+        },
+    );
+    let after = viewport::identity(&state).unwrap();
+    assert_ne!(before, after);
+    assert!(state.domains.search.state.is_searching);
+    assert_eq!(viewport::position(&state, after).0, 498.0);
+    assert_eq!(state.domains.search.state.window_scroll_offset, 317.0);
+    detached_scroll(&mut state, before, SearchMessage::ResultsScrolled(999.0));
+    assert_eq!(viewport::position(&state, after).0, 498.0);
+}
+
+#[tokio::test]
 async fn detached_viewport_reflow_and_card_scroll_preserve_the_parent_cursor() {
     use crate::domains::search::SearchMessage;
     let (mut s, _, _) = fixture().await;
@@ -422,6 +450,7 @@ async fn fixture() -> (State, SeriesBundleResponse, Media) {
         year: None,
         poster_url: None,
         match_label: "Exact".into(),
+        search_match: None,
         group_id: "series-result".into(),
         is_episode_match: false,
         discovery_facts: vec![],

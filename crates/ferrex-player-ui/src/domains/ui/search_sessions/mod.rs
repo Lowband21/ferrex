@@ -714,8 +714,13 @@ pub fn back(state: &mut State) -> DomainUpdateResult {
 pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
     match msg {
         Message::Viewport { identity, scroll } => {
-            super::search_surface::viewport::update(state, identity, scroll);
-            DomainUpdateResult::task(Task::none())
+            if let Some(message) =
+                super::search_surface::viewport::update(state, identity, scroll)
+            {
+                crate::domains::search::update::update(state, message)
+            } else {
+                DomainUpdateResult::task(Task::none())
+            }
         }
         Message::Sync(msg) => {
             DomainUpdateResult::task(sync_binding::update(state, msg))

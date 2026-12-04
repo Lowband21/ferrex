@@ -24,6 +24,11 @@ pub struct Identity {
 #[derive(Debug, Clone)]
 pub enum Scroll {
     Results(f32),
+    Viewport {
+        offset: f32,
+        near_end: bool,
+        cursor: Option<String>,
+    },
     Card(String, f32),
 }
 
@@ -64,6 +69,16 @@ impl Identity {
             DomainMessage::Search(SearchMessage::ResultsScrolled(offset)) => {
                 Scroll::Results(offset)
             }
+            DomainMessage::Search(SearchMessage::ResultsViewport {
+                offset,
+                near_end,
+                cursor,
+                ..
+            }) => Scroll::Viewport {
+                offset,
+                near_end,
+                cursor,
+            },
             DomainMessage::Search(SearchMessage::CardScrolled(key, offset)) => {
                 Scroll::Card(key, offset)
             }
@@ -124,15 +139,15 @@ pub(crate) fn position(
     }
 }
 
-/// Tab requests advance the response generation without starting a new editor.
+/// Tab and page requests advance the response generation without a new editor.
 /// Keep this window's independent positions while retiring its old callbacks.
-pub(crate) fn tab_changed(state: &mut State, previous: Identity) {
+pub(crate) fn request_changed(state: &mut State, previous: Identity) {
     let Some(current) = identity(state) else {
         return;
     };
     if current.window != previous.window
         || current.session != previous.session
-        || current.tab == previous.tab
+        || current == previous
     {
         return;
     }
@@ -149,15 +164,21 @@ pub(crate) fn tab_changed(state: &mut State, previous: Identity) {
     }
 }
 
-pub(crate) fn update(state: &mut State, token: Identity, scroll: Scroll) {
+pub(crate) fn update(
+    state: &mut State,
+    token: Identity,
+    scroll: Scroll,
+) -> Option<SearchMessage> {
     if state.domains.search.state.presentation
         != SearchPresentation::DetachedWindow
         || identity(state) != Some(token)
     {
-        return;
+        return None;
     }
     let valid = match &scroll {
-        Scroll::Results(offset) => offset.is_finite() && *offset >= 0.0,
+        Scroll::Results(offset) | Scroll::Viewport { offset, .. } => {
+            offset.is_finite() && *offset >= 0.0
+        }
         Scroll::Card(key, offset) => {
             offset.is_finite()
                 && *offset >= 0.0
@@ -169,7 +190,7 @@ pub(crate) fn update(state: &mut State, token: Identity, scroll: Scroll) {
         }
     };
     if !valid {
-        return;
+        return None;
     }
     opened(state);
     let view = state
@@ -182,10 +203,24 @@ pub(crate) fn update(state: &mut State, token: Identity, scroll: Scroll) {
         .unwrap();
     match scroll {
         Scroll::Results(offset) => view.offsets[token.tab.index()] = offset,
+        Scroll::Viewport {
+            offset,
+            near_end,
+            cursor,
+        } => {
+            view.offsets[token.tab.index()] = offset;
+            if near_end {
+                return cursor.map(|cursor| SearchMessage::PrefetchMore {
+                    generation: token.generation,
+                    cursor,
+                });
+            }
+        }
         Scroll::Card(key, offset) => {
             view.cards.insert(key, offset);
         }
     }
+    None
 }
 
 pub(crate) fn results_id(state: &State, detached: bool) -> iced::widget::Id {

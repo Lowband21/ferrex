@@ -3285,6 +3285,7 @@ async fn search_controller_return_reveals_first_media_card_after_later_rows() {
                 year: None,
                 poster_url: None,
                 match_label: "Title".into(),
+                search_match: None,
                 group_id: format!("result-{index}"),
                 is_episode_match: false,
                 discovery_facts: vec![],

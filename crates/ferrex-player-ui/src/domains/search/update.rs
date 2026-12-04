@@ -126,16 +126,23 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
         Task::none()
     };
     let received = matches!(&message, SearchMessage::ResultsReceived { .. });
-    let tab_viewport = matches!(&message, SearchMessage::SetMediaTab(_))
-        .then(|| crate::domains::ui::search_surface::viewport::identity(state))
-        .flatten();
+    let tab_viewport = matches!(
+        &message,
+        SearchMessage::SetMediaTab(_)
+            | SearchMessage::LoadMore
+            | SearchMessage::PrefetchMore { .. }
+            | SearchMessage::ResultsViewport { .. }
+            | SearchMessage::SelectNext
+    )
+    .then(|| crate::domains::ui::search_surface::viewport::identity(state))
+    .flatten();
     // Navigation checkpoints retain view cursors; wheel events must not add a
     // second fsync stream alongside the existing recovery journal.
     let save = received;
     let id = state.domains.ui.state.search_sessions.active;
     let mut result = update_inner(state, message);
     if let Some(previous) = tab_viewport {
-        crate::domains::ui::search_surface::viewport::tab_changed(
+        crate::domains::ui::search_surface::viewport::request_changed(
             state, previous,
         );
     }
@@ -240,8 +247,8 @@ fn update_inner(
             // Continue through server pages with the same result-navigation
             // gesture instead of wrapping to the first loaded result.
             let search = &state.domains.search.state;
-            if !state.interface_mode.is_tenfoot()
-                && search.presentation.is_open()
+            if search.presentation.is_open()
+                && !search.tenfoot_keyboard.is_open()
                 && search.next_cursor.is_some()
                 && search.selected_index.is_some_and(|index| {
                     search.visible_result_indices().last() == Some(&index)
@@ -263,14 +270,34 @@ fn update_inner(
                 } else {
                     state.domains.search.state.select_in_media_tab(false);
                 }
+                let search = &state.domains.search.state;
+                let near_end = search.selected_index.is_some_and(|selected| {
+                    search
+                        .visible_result_indices()
+                        .iter()
+                        .rev()
+                        .take(4)
+                        .any(|index| *index == selected)
+                });
+                let prefetch =
+                    search.next_cursor.clone().filter(|_| near_end).map(
+                        |cursor| SearchMessage::PrefetchMore {
+                            generation: search.generation,
+                            cursor,
+                        },
+                    );
+                let page = prefetch
+                    .map(|message| update_data_domain(state, message).task)
+                    .unwrap_or_else(Task::none);
                 let scroll_task = scroll_selected_into_view(state);
                 return DomainUpdateResult::task(if entered {
                     Task::batch([
+                        page,
                         scroll_task,
                         crate::common::input_focus::blur_search(state),
                     ])
                 } else {
-                    scroll_task
+                    Task::batch([page, scroll_task])
                 });
             }
             DomainUpdateResult::task(Task::none())
@@ -507,6 +534,7 @@ fn update_data_domain(
     let view_change = matches!(
         message,
         SearchMessage::ResultsScrolled(_)
+            | SearchMessage::ResultsViewport { .. }
             | SearchMessage::SetMediaTab(_)
             | SearchMessage::CardScrolled(..)
     );

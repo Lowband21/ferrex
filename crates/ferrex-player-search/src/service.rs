@@ -2,6 +2,7 @@
 use crate::{
     error::SearchError,
     metrics::SearchPerformanceMetrics,
+    presentation::{SearchMatchPresentation, SearchResultSection},
     types::{SearchPage, SearchResponse, SearchStrategy},
 };
 use ferrex_core::{
@@ -117,6 +118,7 @@ impl SearchService {
                         year: None,
                         poster_url: None,
                         match_label: String::new(),
+                        search_match: None,
                         group_id: choice.media_id.as_uuid().to_string(),
                         is_episode_match: false,
                         discovery_facts: Vec::new(),
@@ -156,6 +158,7 @@ impl SearchService {
                 year: candidate.year,
                 poster_url: None,
                 match_label: String::new(),
+                search_match: None,
                 group_id: group,
                 is_episode_match: false,
                 discovery_facts: Vec::new(),
@@ -275,13 +278,21 @@ impl SearchService {
         }
         let mut results = Vec::new();
         for group in page.groups {
+            let section = group
+                .primary_match
+                .iter()
+                .chain(group.episodes.iter().map(|episode| &episode.matched))
+                .map(SearchResultSection::for_match)
+                .min()
+                .unwrap_or(SearchResultSection::Other);
             let group_id = group.id;
             let episode_count = group.total_matching_episodes;
-            let mut parent = convert_card(
+            let mut parent = convert_search_card(
                 group.card,
                 group.primary_match,
                 group_id.clone(),
                 false,
+                section,
             );
             if episode_count > 0 {
                 parent.subtitle = Some(format!(
@@ -298,11 +309,12 @@ impl SearchService {
             }
             results.push(parent);
             for episode in group.episodes {
-                results.push(convert_card(
+                results.push(convert_search_card(
                     episode.card,
                     Some(episode.matched),
                     group_id.clone(),
                     true,
+                    section,
                 ));
             }
         }
@@ -341,6 +353,24 @@ impl SearchService {
         (result, metric)
     }
 }
+fn convert_search_card(
+    card: GlobalSearchCard,
+    matched: Option<GlobalSearchMatch>,
+    group_id: String,
+    child: bool,
+    section: SearchResultSection,
+) -> SearchResponse {
+    let highlight_title = matched.as_ref().is_some_and(|m| {
+        m.field == SearchField::Title
+            && m.tier != ferrex_core::api::types::search::GlobalSearchMatchTier::StrongFuzzy
+    });
+    let mut result = convert_card(card, matched, group_id, child);
+    result.search_match = Some(SearchMatchPresentation {
+        section,
+        highlight_title,
+    });
+    result
+}
 fn convert_card(
     card: GlobalSearchCard,
     matched: Option<GlobalSearchMatch>,
@@ -355,6 +385,7 @@ fn convert_card(
         year: card.year.map(i32::from),
         poster_url: card.poster_path,
         match_label: label,
+        search_match: None,
         match_field: matched.map_or(SearchField::Title, |m| m.field),
         library_id: Some(card.library_id),
         group_id,

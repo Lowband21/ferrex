@@ -1047,6 +1047,7 @@ mod tests {
             year: Some(2009),
             poster_url: None,
             match_label: "Fixture title match".into(),
+            search_match: None,
             group_id: format!("series:{}", id.as_uuid()),
             is_episode_match: false,
             discovery_facts: Vec::new(),

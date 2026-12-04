@@ -359,6 +359,27 @@ where
             }
             DomainUpdateResult::task(DomainTask::none())
         }
+        SearchMessage::ResultsViewport {
+            generation,
+            cursor,
+            offset,
+            near_end,
+        } => {
+            if generation != context.search_state().generation
+                || !offset.is_finite()
+                || offset < 0.0
+            {
+                return DomainUpdateResult::task(DomainTask::none());
+            }
+            context.search_state_mut().window_scroll_offset = offset;
+            if near_end && let Some(cursor) = cursor {
+                return prefetch_page(context, generation, cursor);
+            }
+            DomainUpdateResult::task(DomainTask::none())
+        }
+        SearchMessage::PrefetchMore { generation, cursor } => {
+            prefetch_page(context, generation, cursor)
+        }
         SearchMessage::CardScrolled(key, y) => {
             let state = context.search_state_mut();
             if y.is_finite()
@@ -409,9 +430,39 @@ where
             if is_current(context, &identity) {
                 let state = context.search_state_mut();
                 if append {
+                    let mut groups: std::collections::HashSet<_> = state
+                        .results
+                        .iter()
+                        .filter(|row| !row.is_episode_match)
+                        .map(|row| row.group_id.as_str())
+                        .collect();
+                    let valid = total_count == state.total_results
+                        && state.loaded_groups.saturating_add(group_count)
+                            <= total_count
+                        && (next_cursor.is_none()
+                            || state.loaded_groups.saturating_add(group_count)
+                                < total_count)
+                        && (group_count > 0 || next_cursor.is_none())
+                        && next_cursor.as_ref().is_none_or(|cursor| {
+                            state.next_cursor.as_ref() != Some(cursor)
+                                && !state.consumed_cursors.contains(cursor)
+                        })
+                        && results
+                            .iter()
+                            .filter(|row| !row.is_episode_match)
+                            .all(|row| groups.insert(row.group_id.as_str()));
+                    if !valid {
+                        state.is_searching = false;
+                        state.error = Some("The search page changed. Run Search again to refresh these results.".into());
+                        return DomainUpdateResult::task(DomainTask::none());
+                    }
+                    if let Some(cursor) = &state.next_cursor {
+                        state.consumed_cursors.push(cursor.clone());
+                    }
                     state.results.extend(results);
                     state.loaded_groups += group_count;
                 } else {
+                    state.consumed_cursors.clear();
                     state.results = results;
                     state.reset_result_positions();
                     state.loaded_groups = group_count;
@@ -500,6 +551,26 @@ where
             DomainUpdateResult::task(DomainTask::none())
         }
     }
+}
+
+fn prefetch_page<C: SearchUpdateContext + 'static>(
+    context: &mut C,
+    generation: u64,
+    cursor: String,
+) -> DomainUpdateResult<DomainTask<C::AppMessage>, ()> {
+    let state = context.search_state();
+    if state.generation != generation
+        || state.next_cursor.as_ref() != Some(&cursor)
+        || state.is_searching
+        || state.error.is_some()
+        || state.discovery.is_some()
+        || state.is_discovering
+        || state.results.is_empty()
+        || !state.presentation.is_open()
+    {
+        return DomainUpdateResult::task(DomainTask::none());
+    }
+    execute_page(context, true)
 }
 
 fn cancel_discovery_task<C: SearchUpdateContext + 'static>(

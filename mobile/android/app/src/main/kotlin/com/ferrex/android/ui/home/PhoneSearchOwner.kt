@@ -213,7 +213,10 @@ internal fun rememberPhoneSearchPresentation(
                 liveOpen(it.target)
             }
         } },
-        onVisibleRows = { keys -> if (action()) visibleRows = keys.take(PhoneSearchArtworkDemand.MAX_KEYS).filter { it in demand.indexByKey }.distinct() },
+        onVisibleRows = { keys -> if (action()) {
+            visibleRows = keys.take(PhoneSearchArtworkDemand.MAX_KEYS).filter { it in demand.indexByKey }.distinct()
+            if (online) owner?.visibleRows(visibleRows)
+        } },
         onSelectDiscovery = { key -> if (reviewAction()) discoveryRow(key)?.let { owner?.review?.toggleSelection(it) } },
         onKeepDiscovery = { key -> if (reviewAction()) discoveryRow(key)?.let { owner?.review?.toggleKeep(it) } },
         onExcludeDiscovery = { key -> if (reviewAction()) discoveryRow(key)?.let { owner?.review?.exclude(it) } },

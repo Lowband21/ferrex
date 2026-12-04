@@ -9,6 +9,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
@@ -36,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
@@ -230,13 +232,21 @@ internal fun PhoneSearchPanel(
                 if (outcome?.staleCache == true) item(key = "search:notice:stale", contentType = "notice") {
                     SearchStatusCard("Cache needs retry", "Cache misses stay visible and can be repaired with Retry sync.", density, FerrexStatusTone.StaleOffline)
                 }
-                items(state.rows, key = { it.key }, contentType = { if (it.row is SearchResultRow.Resolved) "result" else "cache-miss" }) { entry ->
+                itemsIndexed(state.rows, key = { _, entry -> entry.key }, contentType = { _, entry -> if (entry.row is SearchResultRow.Resolved) "result" else "cache-miss" }) { index, entry ->
+                    Column(verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap)) {
+                    val section = (entry.row as? SearchResultRow.Resolved)?.searchSection
+                    val previous = (state.rows.getOrNull(index - 1)?.row as? SearchResultRow.Resolved)?.searchSection
+                    if (state.mode == PhoneSearchMode.Search && section != null && section != previous) {
+                        TheaterPlateText(section.label, TheaterPlateTypographyRole.SectionTitle,
+                            modifier = Modifier.semantics { heading() }, densityRole = density.toSearchTypographyDensity())
+                    }
                     when (val row = entry.row) {
                         is SearchResultRow.Resolved -> ResolvedSearchRow(entry, rendered, density, rowActionLabel)
                         is SearchResultRow.CacheMiss -> Column(verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap)) {
                             CacheMissRow(row, state.canRetry, actions.onRetry, actions.onClear, onOpenDiagnostics,
                                 density, selectedLibraryId, onClearSelectedCache, onClearAllCache, onChangeServer, onResetConnection)
                         }
+                    }
                     }
                 }
                 if (state.mode == PhoneSearchMode.Discovery && state.review != null) item(key = "search:discovery-excluded", contentType = "review") {
@@ -371,7 +381,7 @@ internal fun ResolvedSearchRow(entry: PhoneSearchRow, presentation: PhoneSearchP
         ) {
             PhoneSearchResultArtwork(artwork, row.title, Modifier.width(76.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xs)) {
-                TheaterPlateText(row.title, TheaterPlateTypographyRole.RailTitle,
+                TheaterPlateText(searchTitleHighlight(row, presentation.state.query, MaterialTheme.colorScheme.primary), TheaterPlateTypographyRole.RailTitle,
                     densityRole = typographyDensity, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 TheaterPlateText(row.subtitle, TheaterPlateTypographyRole.RailSubtitle,
                     densityRole = typographyDensity, maxLines = 2, overflow = TextOverflow.Ellipsis)

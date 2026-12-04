@@ -2134,6 +2134,7 @@ mod tests {
             year: None,
             poster_url: None,
             match_label: "Exact".into(),
+            search_match: None,
             group_id: "selected-result".into(),
             is_episode_match: false,
             discovery_facts: vec![],

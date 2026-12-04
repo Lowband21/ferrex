@@ -14,6 +14,8 @@ pub mod keyboard;
 pub mod messages;
 /// Search timing/strategy metrics.
 pub mod metrics;
+/// Native result grouping and literal title emphasis.
+pub mod presentation;
 /// Search service that chooses server or repository-backed execution.
 pub mod service;
 /// Search state and DTO types.

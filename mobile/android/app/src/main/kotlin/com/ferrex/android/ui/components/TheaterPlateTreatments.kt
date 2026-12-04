@@ -173,6 +173,28 @@ fun TheaterPlateText(
 }
 
 @Composable
+fun TheaterPlateText(
+    text: androidx.compose.ui.text.AnnotatedString,
+    role: TheaterPlateTypographyRole,
+    modifier: Modifier = Modifier,
+    densityRole: TheaterPlateDensityRole = TheaterPlateDensityRole.PhonePortrait,
+    color: Color = role.defaultColor(),
+    textAlign: TextAlign? = null,
+    maxLines: Int = role.defaultMaxLines(densityRole),
+    overflow: TextOverflow = TextOverflow.Ellipsis,
+) {
+    Text(
+        text = text,
+        modifier = modifier,
+        style = role.textStyle(densityRole),
+        color = color,
+        textAlign = textAlign,
+        maxLines = maxLines,
+        overflow = overflow,
+    )
+}
+
+@Composable
 private fun TheaterPlateTypographyRole.textStyle(densityRole: TheaterPlateDensityRole): TextStyle {
     val typography = MaterialTheme.typography
     return when (this) {

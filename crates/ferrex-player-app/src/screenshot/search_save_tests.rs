@@ -201,6 +201,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
                 year: None,
                 poster_url: None,
                 match_label: "Fixture title match".into(),
+                search_match: None,
                 group_id: match &media {
                     Media::Movie(m) => format!("movie:{}", m.id),
                     Media::Series(s) => format!("series:{}", s.id),
@@ -853,6 +854,7 @@ fn search_save_origin_cannot_cross_api_or_logout_authority() {
             year: None,
             poster_url: None,
             match_label: "Fixture title match".into(),
+            search_match: None,
             group_id: format!("movie:{}", target.as_uuid()),
             is_episode_match: false,
             discovery_facts: Vec::new(),

@@ -119,8 +119,9 @@ class MediaSearchRepository(
                     }) return resultScopeFailure(query)
                     if (response.data.groups.isEmpty()) MediaSearchOutcome.NoResults(query)
                     else MediaSearchOutcome.Results(query, response.data.groups.flatMap { group ->
-                        listOf(group.card.toServerRow(group.id, false, group.primaryMatch?.label ?: "Matching episodes", group.totalMatchingEpisodes)) +
-                            group.episodes.map { episode -> episode.card.toServerRow(group.id, true, episode.matched.label, 0) }
+                        val section = group.resultSection()
+                        listOf(group.card.toSearchRow(group.id, false, group.primaryMatch, group.totalMatchingEpisodes, section)) +
+                            group.episodes.map { episode -> episode.card.toSearchRow(group.id, true, episode.matched, 0, section) }
                     }, staleCache = false, nextCursor = response.data.nextCursor, totalGroups = response.data.totalGroups)
                 }
                 else -> response.toFailure(query)
@@ -390,6 +391,8 @@ sealed interface SearchResultRow {
         val discoveryFacts: List<String> = emptyList(),
         val discoveryInterpretation: String? = null,
         val seriesTitle: String? = null,
+        val searchSection: SearchResultSection? = null,
+        val highlightTitle: Boolean = false,
     ) : SearchResultRow
 
     data class CacheMiss(
@@ -429,13 +432,18 @@ internal fun SearchMediaFilters.toDiscoveryFilters(): DiscoveryHardFilters {
     return DiscoveryHardFilters(mediaKinds = kinds, genresAny = genres, minYear = range?.first, maxYear = range?.second, availableOnly = true)
 }
 
+private fun GlobalSearchCard.toSearchRow(groupId: String, child: Boolean, match: GlobalSearchMatch?, episodeCount: Int,
+    section: SearchResultSection): SearchResultRow.Resolved = toServerRow(groupId, child,
+        match?.label?.takeUnless { it == "Title match" } ?: if (match == null) "Matching episodes" else "", episodeCount)
+    .copy(searchSection = section, highlightTitle = match?.field == "title" && match.tier != "strong_fuzzy")
+
 internal fun GlobalSearchCard.toServerRow(groupId: String, child: Boolean, evidence: String, episodeCount: Int): SearchResultRow.Resolved = SearchResultRow.Resolved(
         sourceId = mediaId,
         title = if (child) "↳ $title" else title,
         subtitle = listOfNotNull(
             subtitle,
             year?.toString(),
-            evidence.takeUnless { it == "Matching episodes" && episodeCount > 0 },
+            evidence.takeUnless { it.isBlank() || it == "Matching episodes" && episodeCount > 0 },
             if (episodeCount > 0) "$episodeCount matching ${if (episodeCount == 1) "episode" else "episodes"}" else null,
         ).joinToString(" • "),
         libraryId = libraryId,

@@ -117,28 +117,42 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let width = ((bounds.width - spacing * (columns - 1) as f32)
         / columns as f32)
         .max(1.0);
-    for chunk in groups.chunks(columns) {
-        let mut cards = row![].spacing(spacing);
-        for &(index, end) in chunk {
-            let card = search_workspace::result_card(
+    for section in groups.chunk_by(|a, b| {
+        search.results[a.0].search_match.map(|m| m.section)
+            == search.results[b.0].search_match.map(|m| m.section)
+    }) {
+        if !discovering
+            && let Some(matched) = search.results[section[0].0].search_match
+        {
+            body = body.push(controls::label(
                 state,
-                &search.results[index],
-                index,
-                end,
-                None,
-                discovering,
-                false,
-                width,
-                bounds.height,
-                scale,
-                surfaces,
-            );
-            cards =
-                cards.push(container(card).width(width).id(
+                matched.section.label(),
+                24.0,
+                true,
+            ));
+        }
+        for chunk in section.chunks(columns) {
+            let mut cards = row![].spacing(spacing);
+            for &(index, end) in chunk {
+                let card = search_workspace::result_card(
+                    state,
+                    &search.results[index],
+                    index,
+                    end,
+                    None,
+                    discovering,
+                    false,
+                    width,
+                    bounds.height,
+                    scale,
+                    surfaces,
+                );
+                cards = cards.push(container(card).width(width).id(
                     iced::widget::Id::from(format!("search-result:{index}")),
                 ));
+            }
+            body = body.push(cards);
         }
-        body = body.push(cards);
     }
     let e = &state.domains.ui.state.exploration;
     if groups.is_empty()
@@ -206,6 +220,8 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             "tenfoot-search-more",
             if search.is_searching {
                 "Loading…"
+            } else if search.error.is_some() {
+                "Retry more titles"
             } else {
                 "Load more titles"
             },
@@ -223,10 +239,8 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         container(body).padding(iced::Padding::ZERO.right(sizes.scale(12.0))),
     )
     .id(crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID)
-    .on_scroll(|v| {
-        DomainMessage::Search(SearchMessage::ResultsScrolled(
-            v.absolute_offset().y,
-        ))
+    .on_scroll(move |viewport| {
+        search_workspace::results_scrolled(search, viewport)
     })
     .height(Length::Fill);
     let mut content = column![results]

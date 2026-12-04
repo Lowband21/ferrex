@@ -137,6 +137,28 @@ internal fun TvCompactText(
     )
 }
 
+@Composable
+internal fun TvCompactText(
+    text: androidx.compose.ui.text.AnnotatedString,
+    role: TvCompactTextRole = TvCompactTextRole.Body,
+    modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    color: Color? = null,
+    minLines: Int = 1,
+) {
+    Text(
+        text = text,
+        modifier = modifier,
+        style = tvCompactTextStyle(role),
+        color = color ?: if (role == TvCompactTextRole.Metadata || role == TvCompactTextRole.Body) {
+            ModernBrowseTheme.Muted
+        } else ModernBrowseTheme.Text,
+        maxLines = maxLines,
+        minLines = minLines,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
 /** Keeps the shared activation, accessibility and focus service; only this leaf's geometry differs. */
 @Composable
 internal fun TvCompactButton(

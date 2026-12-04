@@ -41,6 +41,7 @@ fn fixture() -> State {
                     .and_then(|year| year.parse().ok()),
                 poster_url: None,
                 match_label: "Title match".into(),
+                search_match: None,
                 is_episode_match: false,
                 discovery_facts: vec![],
                 discovery_interpretation: None,
@@ -124,6 +125,78 @@ fn native_search_result_material() {
         &evidence.join("search-material-short.png"),
         Size::new(1280.0, 700.0),
     );
+}
+
+#[test]
+#[ignore = "native match sections, query emphasis and retained result focus"]
+fn native_search_match_sections() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    let mut state = fixture();
+    let search = &mut state.domains.search.state;
+    search.query = "arri".into();
+    search.results.sort_by_key(|row| row.title != "Arrival");
+    assert_eq!(search.results[0].title, "Arrival");
+    // Controlled evidence exercises the boundary and does not assert film credits.
+    for (index, row) in search.results.iter_mut().enumerate() {
+        use crate::domains::search::presentation::{
+            SearchMatchPresentation, SearchResultSection,
+        };
+        row.search_match = Some(SearchMatchPresentation {
+            section: if index == 0 {
+                SearchResultSection::Titles
+            } else {
+                SearchResultSection::People
+            },
+            highlight_title: index == 0,
+        });
+        if index > 0 {
+            row.match_field = SearchField::Cast;
+            row.match_label = "Prefix · Cast: Fixture credit".into();
+        }
+    }
+    for (name, size, scale) in [
+        ("standard", Size::new(1620., 1080.), 1.),
+        ("narrow", Size::new(640., 900.), 1.),
+        ("large-text", Size::new(1280., 1440.), 1.5),
+    ] {
+        state.domains.search.state.reset_result_positions();
+        state.domains.ui.state.scaling_context.set_user_scale(scale);
+        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        state = stage(
+            state,
+            &[Step::Frames(4)],
+            &evidence.join(format!("search-matches-{name}.png")),
+            size,
+        );
+        assert_eq!(state.domains.search.state.results[0].title, "Arrival");
+        for expected in [0, 1] {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                size,
+                crate::domains::ui::views::components::view_search_overlay(
+                    &state,
+                )
+                .unwrap(),
+            );
+            ui.tap_key(iced::keyboard::key::Named::ArrowDown);
+            for message in ui.into_messages() {
+                if let DomainMessage::Search(message) = message {
+                    drop(crate::domains::search::update::update(
+                        &mut state, message,
+                    ));
+                }
+            }
+            assert_eq!(
+                state.domains.search.state.selected_index,
+                Some(expected),
+                "headings must not take result focus"
+            );
+        }
+    }
 }
 
 /// Material-only layouts on an isolated native renderer. No live-window,
@@ -277,6 +350,7 @@ fn grouped_fixture() -> State {
         media_ref: Some(Media::Series(series.clone())),
         poster_url: None,
         match_label: String::new(),
+        search_match: None,
         is_episode_match: false,
         discovery_facts: vec![],
         discovery_interpretation: None,
@@ -324,6 +398,7 @@ fn grouped_fixture() -> State {
             media_ref: Some(Media::Episode(Box::new(episode))),
             poster_url: None,
             match_label: String::new(),
+            search_match: None,
             is_episode_match: true,
             discovery_facts: vec![],
             discovery_interpretation: None,
@@ -1658,11 +1733,10 @@ fn native_search_media_tabs() {
     let movie_scroll = messages
         .iter()
         .filter_map(|message| match message {
-            DomainMessage::Search(SearchMessage::ResultsScrolled(y))
-                if *y > 0. =>
-            {
-                Some(*y)
-            }
+            DomainMessage::Search(
+                SearchMessage::ResultsScrolled(y)
+                | SearchMessage::ResultsViewport { offset: y, .. },
+            ) if *y > 0. => Some(*y),
             _ => None,
         })
         .last()
@@ -1811,7 +1885,7 @@ fn native_search_grouped_cards() {
     )]);
     let messages: Vec<_> = simulator.into_messages().collect();
     assert!(messages.iter().any(|m| matches!(m, DomainMessage::Search(SearchMessage::CardScrolled(key, y)) if key.starts_with("search-episodes:") && *y > 0.)));
-    assert!(!messages.iter().any(|m| matches!(m, DomainMessage::Search(SearchMessage::ResultsScrolled(y)) if *y > 0.)));
+    assert!(!messages.iter().any(|m| matches!(m, DomainMessage::Search(SearchMessage::ResultsScrolled(y) | SearchMessage::ResultsViewport { offset: y, .. }) if *y > 0.)));
     for message in messages {
         if let DomainMessage::Search(message) = message {
             let _ = crate::domains::search::update::update(&mut state, message);
@@ -2144,6 +2218,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
     state.domains.search.state.results.push(SearchResponse {
         media_ref: None, title: "The final returned suggestion".into(), subtitle: Some("Details unavailable".into()),
         year: None, poster_url: None, match_label: "Discovery suggestion".into(), group_id: "missing-card-last".into(),
+        search_match: None,
         is_episode_match: false, discovery_facts: vec!["A retained server-grounded fact".into()],
         discovery_interpretation: Some("This result stays inspectable even without its hydrated media card.".into()),
         discovery_selection_rationale: None,
@@ -2734,7 +2809,7 @@ fn native_reliability_reviewed_membership() {
         },
     })]);
     let messages: Vec<_> = ui.into_messages().collect();
-    assert!(messages.iter().any(|message| matches!(message, DomainMessage::Search(SearchMessage::ResultsScrolled(y)) if *y > 0.)));
+    assert!(messages.iter().any(|message| matches!(message, DomainMessage::Search(SearchMessage::ResultsScrolled(y) | SearchMessage::ResultsViewport { offset: y, .. }) if *y > 0.)));
     let mut steps: Vec<_> = messages.into_iter().map(Step::Message).collect();
     steps.push(Step::Frames(4));
     state = stage(

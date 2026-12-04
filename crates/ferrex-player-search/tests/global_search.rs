@@ -98,6 +98,171 @@ fn series_page() -> GlobalSearchResponse {
 }
 
 #[tokio::test]
+async fn match_sections_follow_group_evidence_without_reordering_cards() {
+    use ferrex_player_search::presentation::{
+        SearchResultSection as Section, title_highlights,
+    };
+    let mut page = api_page(None);
+    page.groups[0].card.title = "The Terminator".into();
+    let mut credit = api_page(None).groups.remove(0);
+    credit.primary_match = Some(GlobalSearchMatch {
+        tier: GlobalSearchMatchTier::Exact,
+        field: SearchField::Cast,
+        label: "Cast: Terminator Jones".into(),
+    });
+    let mut similar = api_page(None).groups.remove(0);
+    similar.primary_match.as_mut().unwrap().tier =
+        GlobalSearchMatchTier::StrongFuzzy;
+    let mut anchor = series_page().groups.remove(0);
+    anchor.primary_match = None;
+    anchor.episodes.push(GlobalSearchEpisode {
+        card: api_page(None).groups.remove(0).card,
+        matched: GlobalSearchMatch {
+            tier: GlobalSearchMatchTier::Prefix,
+            field: SearchField::Title,
+            label: "Title match".into(),
+        },
+    });
+    page.groups.extend([anchor, credit, similar]);
+    let ids: Vec<_> =
+        page.groups.iter().map(|group| group.id.clone()).collect();
+    let api = Arc::new(TestApiService::default());
+    api.set_global_search_response(page);
+    let result = SearchService::new(Some(api), None)
+        .search_page("termi", &[SearchField::All], None, 20, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        result
+            .results
+            .iter()
+            .filter(|row| !row.is_episode_match)
+            .map(|row| row.group_id.clone())
+            .collect::<Vec<_>>(),
+        ids
+    );
+    assert_eq!(
+        result
+            .results
+            .iter()
+            .map(|row| row.search_match.unwrap().section)
+            .collect::<Vec<_>>(),
+        [
+            Section::Titles,
+            Section::Titles,
+            Section::Titles,
+            Section::People,
+            Section::SimilarTitles
+        ]
+    );
+    assert_eq!(
+        result
+            .results
+            .iter()
+            .map(|row| row.search_match.unwrap().highlight_title)
+            .collect::<Vec<_>>(),
+        [true, false, true, false, false]
+    );
+    assert_eq!(title_highlights("The Terminator", "termi"), [4..9]);
+    assert_eq!(
+        title_highlights("The Terminator", "the terminator"),
+        [4..14]
+    );
+    assert!(title_highlights("Été 20", "été 2").is_empty());
+    assert_eq!(title_highlights("Été 2", "été 2"), [0..5, 6..7]);
+    assert!(title_highlights("The Terminator", "the matrix").is_empty());
+    assert!(title_highlights("Interminable", "termi").is_empty());
+}
+
+#[tokio::test]
+async fn viewport_prefetch_keeps_position_retries_explicitly_and_rejects_duplicate_pages()
+ {
+    let api = Arc::new(TestApiService::default());
+    let mut first = api_page(Some("next".into()));
+    first.total_groups = 3;
+    api.set_global_search_response(first);
+    let mut context = Context {
+        state: SearchState::default(),
+        service: Arc::new(SearchService::new(Some(api.clone()), None)),
+        scope: "account-A".into(),
+    };
+    context.state.query = "Signal".into();
+    context.state.presentation = ferrex_player_search::SearchPresentation::Page;
+    let DomainTask::Future(first) =
+        update::update(&mut context, SearchMessage::ExecuteSearch).task
+    else {
+        panic!()
+    };
+    update::update(&mut context, first.await);
+    context.state.selected_index = Some(0);
+    let viewport =
+        |state: &SearchState, near_end| SearchMessage::ResultsViewport {
+            generation: state.generation,
+            cursor: state.next_cursor.clone(),
+            offset: 317.0,
+            near_end,
+        };
+    let far = viewport(&context.state, false);
+    assert!(matches!(
+        update::update(&mut context, far).task,
+        DomainTask::None
+    ));
+    let near = viewport(&context.state, true);
+    let stale = near.clone();
+    api.fail_next_global_search("offline");
+    let DomainTask::Future(page) = update::update(&mut context, near).task
+    else {
+        panic!("near-end should prefetch")
+    };
+    assert!(matches!(
+        update::update(&mut context, stale).task,
+        DomainTask::None
+    ));
+    update::update(&mut context, page.await);
+    assert_eq!(context.state.results.len(), 1);
+    assert_eq!(context.state.selected_index, Some(0));
+    assert_eq!(context.state.window_scroll_offset, 317.0);
+    let retry = viewport(&context.state, true);
+    assert!(
+        matches!(update::update(&mut context, retry).task, DomainTask::None),
+        "scrolling never retries a failed page"
+    );
+    let mut accepted = api_page(Some("last".into()));
+    accepted.total_groups = 3;
+    api.set_global_search_response(accepted.clone());
+    let DomainTask::Future(page) =
+        update::update(&mut context, SearchMessage::LoadMore).task
+    else {
+        panic!()
+    };
+    update::update(&mut context, page.await);
+    assert_eq!(context.state.results.len(), 2);
+    assert_eq!(context.state.selected_index, Some(0));
+    assert_eq!(context.state.window_scroll_offset, 317.0);
+    assert!(context.state.error.is_none());
+    let near = viewport(&context.state, true);
+    let DomainTask::Future(page) = update::update(&mut context, near).task
+    else {
+        panic!()
+    };
+    api.set_global_search_response(accepted);
+    update::update(&mut context, page.await);
+    assert_eq!(
+        context.state.results.len(),
+        2,
+        "duplicate/looping pages cannot append"
+    );
+    assert!(context.state.error.is_some());
+    assert_eq!(
+        api.global_search_requests()
+            .iter()
+            .map(|r| r.cursor.as_deref())
+            .collect::<Vec<_>>(),
+        [None, Some("next"), Some("next"), Some("last")]
+    );
+}
+
+#[tokio::test]
 async fn media_tabs_fetch_scoped_pages_and_restore_their_own_results_and_position()
  {
     use ferrex_player_search::types::SearchMediaTab;
@@ -569,6 +734,8 @@ async fn cold_cache_keeps_server_cards_and_load_more_fetches_cursor() {
         scope: "server/account-A".into(),
     };
     context.state.query = "Signal".into();
+    context.state.total_results = first.total_groups;
+    context.state.loaded_groups = 1;
     context.state.next_cursor = first.next_cursor;
     context.state.results = first.results;
     api.set_global_search_response(api_page(None));

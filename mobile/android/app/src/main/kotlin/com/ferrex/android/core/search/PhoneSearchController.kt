@@ -94,6 +94,13 @@ internal class PhoneSearchController(
         }
     }
     fun loadMore() { if (state.value.canLoadMore) append() }
+
+    /** A visible page may prefetch once; failures wait for an explicit retry. */
+    fun visibleRows(keys: List<String>) {
+        val old = state.value
+        if (!visible || old.mode != PhoneSearchMode.Search || !old.canLoadMore || old.appendError != null) return
+        if (old.rows.takeLast(4).any { it.key in keys }) append()
+    }
     fun discover() { if (state.value.canDiscover && state.value.discoveryStatus != PhoneDiscoveryStatus.Running) startDiscovery() }
     fun rerunDiscovery() { if (state.value.canRerunDiscovery) startDiscovery() }
     fun cancelDiscovery() {
