@@ -166,6 +166,7 @@ pub struct Sessions {
     capabilities: tokio::sync::OnceCell<Vec<Operation>>,
     entries: Arc<Mutex<HashMap<Uuid, Arc<Session>>>>,
     workers: Arc<Semaphore>,
+    admissions: Arc<Semaphore>,
 }
 impl Default for Sessions {
     fn default() -> Self {
@@ -174,6 +175,7 @@ impl Default for Sessions {
             capabilities: Default::default(),
             entries: Default::default(),
             workers: Arc::new(Semaphore::new(2)),
+            admissions: Arc::new(Semaphore::new(MAX_SESSIONS)),
         }
     }
 }
@@ -238,6 +240,15 @@ impl Sessions {
         new: NewSession,
         shutdown: CancellationToken,
     ) -> Result<Arc<Session>> {
+        ensure!(!shutdown.is_cancelled(), "server is shutting down");
+        // Reserve capacity for both indexing and active sessions. Do not hold
+        // the registry mutex over probes: get/cancel must remain responsive
+        // while another request indexes a long movie or switches episodes.
+        let admission = self
+            .admissions
+            .clone()
+            .try_acquire_owned()
+            .context("transcode capacity reached")?;
         ensure!(!new.plan.direct, "direct playback does not need a session");
         let mut audio =
             super::renditions::audio(&new.description, &new.capabilities);
@@ -249,20 +260,20 @@ impl Sessions {
             "selected audio rendition is not supported"
         );
         let lease = self.cache_lease(config).await?;
-        let mut entries = self.entries.lock().await;
-        ensure!(entries.len() < MAX_SESSIONS, "transcode capacity reached");
         let fingerprint = Fingerprint::read(&new.source).await?;
         ensure!(
             new.description.fingerprint.as_ref() == Some(&fingerprint),
             "source changed after planning"
         );
-        let segments = timeline::build(
+        let segments = tokio::select! {
+            _ = shutdown.cancelled() => anyhow::bail!("server is shutting down"),
+            result = timeline::build(
             config,
             &new.source,
             &new.description,
             new.plan.video == Operation::Copy,
-        )
-        .await?;
+            ) => result?,
+        };
         ensure!(
             Fingerprint::read(&new.source).await? == fingerprint,
             "source changed during indexing"
@@ -271,15 +282,16 @@ impl Sessions {
         let directory = config.cache.join(format!("session-{id}"));
         for rendition in &mut audio {
             if rendition.operation == Operation::Copy {
-                (rendition.segments, rendition.priming_seconds) =
-                    timeline::packet_timeline(
-                        config,
-                        &new.source,
-                        rendition.index,
-                        new.description.duration_seconds,
-                        false,
-                    )
-                    .await?;
+                (rendition.segments, rendition.priming_seconds) = tokio::select! {
+                    _ = shutdown.cancelled() => anyhow::bail!("server is shutting down"),
+                    result = timeline::packet_timeline(
+                    config,
+                    &new.source,
+                    rendition.index,
+                    new.description.duration_seconds,
+                    false,
+                    ) => result?,
+                };
             } else {
                 rendition.priming_seconds =
                     1024.0 / f64::from(rendition.sample_rate);
@@ -293,7 +305,11 @@ impl Sessions {
             Fingerprint::read(&new.source).await? == fingerprint,
             "source changed during audio indexing"
         );
-        tokio::fs::create_dir_all(&directory).await?;
+        let mut entries = self.entries.lock().await;
+        ensure!(!shutdown.is_cancelled(), "server is shutting down");
+        // No await between directory creation and registration of its cleanup
+        // owner; cancellation of the request cannot strand this directory.
+        std::fs::create_dir(&directory)?;
         let active = Arc::new(Session {
             id,
             media: new.media,
@@ -327,6 +343,9 @@ impl Sessions {
             let _cache = session.cache.lock().await;
             entries.lock().await.remove(&id);
             let _ = tokio::fs::remove_dir_all(&session.directory).await;
+            // A caller may retain a cancelled Session Arc; that must not retain
+            // admission capacity after its worker/cache cleanup has finished.
+            drop(admission);
         });
         Ok(active)
     }
@@ -471,6 +490,127 @@ mod tests {
         drop(first_lease);
         assert!(second.cache_lease(&config).await.is_ok());
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn indexing_never_blocks_cancel_and_capacity_returns_after_cleanup() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        tokio::fs::write(&source, b"admission-only fixture")
+            .await
+            .unwrap();
+        let mut description = super::super::probe::parse(serde_json::json!({
+            "format":{"duration":"18","format_name":"mp4"},
+            "streams":[{"index":0,"codec_type":"video","codec_name":"h264","profile":"High","pix_fmt":"yuv420p","width":640,"height":360,"avg_frame_rate":"24/1"}]
+        }), &Default::default()).unwrap();
+        description.fingerprint =
+            Some(Fingerprint::read(&source).await.unwrap());
+        let ready = temp.path().join("indexing");
+        let probe = temp.path().join("probe");
+        // Deliberately hung external indexer. exec keeps cancellation responsible
+        // for one process, with no orphan shell child after the test.
+        std::fs::write(
+            &probe,
+            format!("#!/bin/sh\ntouch '{}'\nexec sleep 30\n", ready.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &probe,
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let config = WorkerConfig {
+            ffmpeg: "/absent".into(),
+            ffprobe: probe,
+            device: "/absent".into(),
+            cache: temp.path().join("cache"),
+        };
+        let request = |operation| NewSession {
+            capabilities: Capabilities {
+                version: 1,
+                containers: vec![],
+                video: vec![],
+                audio: vec![],
+                max_audio_channels: 0,
+                subtitles: vec![],
+                hls_fmp4: true,
+            },
+            source: source.clone(),
+            media: Uuid::new_v4(),
+            owner: Uuid::new_v4(),
+            plan: Plan {
+                version: 1,
+                direct: false,
+                video: operation,
+                audio: Operation::Copy,
+                output_video: description.selected.video.clone(),
+                reasons: vec![],
+            },
+            description: description.clone(),
+        };
+        let sessions = Arc::new(Sessions::default());
+        let shutdown = CancellationToken::new();
+        let active = sessions
+            .create(&config, request(Operation::H264), shutdown.clone())
+            .await
+            .unwrap();
+        let pending = request(Operation::Copy);
+        let indexing = {
+            let sessions = sessions.clone();
+            let config = config.clone();
+            let shutdown = shutdown.clone();
+            tokio::spawn(async move {
+                sessions.create(&config, pending, shutdown).await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            sessions.cancel(active.id, active.media, active.owner),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            sessions
+                .get(active.id, active.media, active.owner)
+                .await
+                .is_err()
+        );
+        // Keep active alive deliberately; cleanup, not the last client Arc,
+        // returns the slot used by the old episode.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while sessions.admissions.available_permits() != MAX_SESSIONS - 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!active.directory.exists());
+        shutdown.cancel();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), indexing)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(sessions.admissions.available_permits(), MAX_SESSIONS);
+        assert!(
+            sessions
+                .create(&config, request(Operation::H264), shutdown)
+                .await
+                .is_err()
+        );
+        assert_eq!(sessions.admissions.available_permits(), MAX_SESSIONS);
+    }
+
     #[test]
     fn asset_paths_cannot_escape_or_expose_logs() {
         for name in [
