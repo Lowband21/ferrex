@@ -14,5 +14,6 @@ workspace = true
 crate-type = ["cdylib", "staticlib", "lib"]
 
 [dependencies]
+ferrex-remote-core = { path = "../ferrex-remote-core", features = ["uniffi"] }
 ferrex-presentation = { path = "../ferrex-presentation", features = ["uniffi"] }
 uniffi = { workspace = true }

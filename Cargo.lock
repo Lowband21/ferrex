@@ -3165,6 +3165,7 @@ name = "ferrex-presentation-ffi"
 version = "0.1.2-alpha"
 dependencies = [
  "ferrex-presentation",
+ "ferrex-remote-core",
  "uniffi",
 ]
 
@@ -3174,6 +3175,7 @@ version = "0.1.2-alpha"
 dependencies = [
  "serde",
  "serde_json",
+ "uniffi",
  "uuid",
 ]
 

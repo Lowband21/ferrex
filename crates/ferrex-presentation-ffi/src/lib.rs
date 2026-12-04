@@ -7,6 +7,8 @@
 
 // Linking the core crate keeps its exported scaffolding symbols in the cdylib.
 pub use ferrex_presentation;
+// Keep remote-core scaffolding available to every native presentation binding.
+pub use ferrex_remote_core;
 
 use ferrex_presentation::access_lease::{
     self, AccessSnapshot, AccessVerdict, LeaseReply, RequestReceipt,
