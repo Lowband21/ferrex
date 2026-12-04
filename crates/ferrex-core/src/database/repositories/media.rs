@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ferrex_contracts::id::MediaIDLike;
 use ferrex_model::media_type::VideoMediaType;
 use ferrex_model::{MediaID, MovieID};
@@ -18,6 +19,9 @@ use crate::domain::scan::orchestration::delta::{
     FolderDeltaRepository, StoredMediaFile, is_direct_child_file,
 };
 use crate::domain::scan::orchestration::job::MediaFingerprint;
+use crate::domain::scan::orchestration::missing::{
+    MissingMediaFile, MissingMediaRepository,
+};
 use crate::error::{MediaError, Result};
 use crate::types::files::{MediaFile, MediaFileMetadata};
 use crate::types::ids::LibraryId;
@@ -971,6 +975,7 @@ impl PostgresMediaRepository {
             SET is_available = TRUE,
                 tombstoned_at = NULL,
                 tombstone_reason = NULL,
+                missing_since = NULL,
                 updated_at = NOW()
             WHERE id = $1
             "#,
@@ -1003,6 +1008,7 @@ impl PostgresMediaRepository {
             SET is_available = TRUE,
                 tombstoned_at = NULL,
                 tombstone_reason = NULL,
+                missing_since = NULL,
                 fingerprint_device_id = $3,
                 fingerprint_inode = $4,
                 fingerprint_size = $5,
@@ -1057,6 +1063,7 @@ impl PostgresMediaRepository {
                 is_available = TRUE,
                 tombstoned_at = NULL,
                 tombstone_reason = NULL,
+                missing_since = NULL,
                 fingerprint_device_id = $6,
                 fingerprint_inode = $7,
                 fingerprint_size = CASE WHEN $5::bigint > 0 THEN $5 ELSE fingerprint_size END,
@@ -1108,6 +1115,7 @@ impl PostgresMediaRepository {
         fingerprint_size: Option<i64>,
         fingerprint_mtime_ms: Option<i64>,
         fingerprint_weak_hash: Option<String>,
+        is_missing: bool,
         current_file_of_movie: Option<Uuid>,
     ) -> Result<StoredMediaFile> {
         let media_id = Self::media_id_from_parts(media_uuid, &media_type)?;
@@ -1125,6 +1133,7 @@ impl PostgresMediaRepository {
             path_norm: file_path,
             fingerprint,
             is_available,
+            is_missing,
             current_file_of_movie: current_file_of_movie.map(MovieID),
         })
     }
@@ -1145,6 +1154,7 @@ impl FolderDeltaRepository for PostgresMediaRepository {
                    mf.file_size, mf.is_available, mf.fingerprint_device_id,
                    mf.fingerprint_inode, mf.fingerprint_size, mf.fingerprint_mtime_ms,
                    mf.fingerprint_weak_hash,
+                   mf.missing_since IS NOT NULL AS "is_missing!",
                    (SELECT mr.id FROM movie_references mr
                     WHERE mr.file_id = mf.id AND mr.library_id = mf.library_id
                     LIMIT 1) AS "current_file_of_movie?"
@@ -1178,6 +1188,7 @@ impl FolderDeltaRepository for PostgresMediaRepository {
                     row.fingerprint_size,
                     row.fingerprint_mtime_ms,
                     row.fingerprint_weak_hash,
+                    row.is_missing,
                     row.current_file_of_movie,
                 )
             })
@@ -1213,7 +1224,8 @@ impl FolderDeltaRepository for PostgresMediaRepository {
             r#"
             SELECT id, media_id, media_type::text AS "media_type!", file_path, file_size,
                    is_available, fingerprint_device_id, fingerprint_inode,
-                   fingerprint_size, fingerprint_mtime_ms, fingerprint_weak_hash
+                   fingerprint_size, fingerprint_mtime_ms, fingerprint_weak_hash,
+                   missing_since IS NOT NULL AS "is_missing!"
             FROM media_files
             WHERE library_id = $1
               AND is_available = TRUE
@@ -1253,6 +1265,7 @@ impl FolderDeltaRepository for PostgresMediaRepository {
                     row.fingerprint_size,
                     row.fingerprint_mtime_ms,
                     row.fingerprint_weak_hash,
+                    row.is_missing,
                     None,
                 )
             })
@@ -1305,6 +1318,118 @@ impl FolderDeltaRepository for PostgresMediaRepository {
         .map_err(|e| {
             MediaError::Internal(format!(
                 "Failed to tombstone media paths for library {}: {}",
+                library_id, e
+            ))
+        })?;
+
+        Ok(result.rows_affected())
+    }
+
+    async fn mark_missing_by_paths(
+        &self,
+        library_id: LibraryId,
+        paths: Vec<String>,
+    ) -> Result<u64> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+
+        let result = sqlx::query!(
+            r#"
+            UPDATE media_files
+            SET missing_since = NOW(),
+                updated_at = NOW()
+            WHERE library_id = $1
+              AND file_path = ANY($2)
+              AND is_available = TRUE
+              AND missing_since IS NULL
+            "#,
+            library_id.as_uuid(),
+            &paths
+        )
+        .execute(self.pool())
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!(
+                "Failed to mark media paths missing for library {}: {}",
+                library_id, e
+            ))
+        })?;
+
+        Ok(result.rows_affected())
+    }
+
+    async fn mark_missing_by_prefixes(
+        &self,
+        library_id: LibraryId,
+        prefixes: Vec<String>,
+    ) -> Result<u64> {
+        if prefixes.is_empty() {
+            return Ok(0);
+        }
+
+        let roots: Vec<String> = prefixes
+            .iter()
+            .map(|prefix| prefix.trim_end_matches('/').to_owned())
+            .collect();
+
+        let result = sqlx::query!(
+            r#"
+            WITH target_prefixes AS (
+                SELECT root,
+                       root || '/' AS child_prefix
+                FROM UNNEST($2::text[]) AS root
+            )
+            UPDATE media_files AS mf
+            SET missing_since = NOW(),
+                updated_at = NOW()
+            FROM target_prefixes AS p
+            WHERE mf.library_id = $1
+              AND mf.is_available = TRUE
+              AND mf.missing_since IS NULL
+              AND (mf.file_path = p.root OR starts_with(mf.file_path, p.child_prefix))
+            "#,
+            library_id.as_uuid(),
+            &roots
+        )
+        .execute(self.pool())
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!(
+                "Failed to mark media prefixes missing for library {}: {}",
+                library_id, e
+            ))
+        })?;
+
+        Ok(result.rows_affected())
+    }
+
+    async fn clear_missing_by_paths(
+        &self,
+        library_id: LibraryId,
+        paths: Vec<String>,
+    ) -> Result<u64> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+
+        let result = sqlx::query!(
+            r#"
+            UPDATE media_files
+            SET missing_since = NULL,
+                updated_at = NOW()
+            WHERE library_id = $1
+              AND file_path = ANY($2)
+              AND missing_since IS NOT NULL
+            "#,
+            library_id.as_uuid(),
+            &paths
+        )
+        .execute(self.pool())
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!(
+                "Failed to clear missing media paths for library {}: {}",
                 library_id, e
             ))
         })?;
@@ -1414,5 +1539,131 @@ impl FolderDeltaRepository for PostgresMediaRepository {
         )
         .delete_by_path_prefixes_impl(library_id, prefixes)
         .await
+    }
+}
+
+#[async_trait]
+impl MissingMediaRepository for PostgresMediaRepository {
+    async fn list_missing_before(
+        &self,
+        cutoff: DateTime<Utc>,
+        after: Option<(DateTime<Utc>, Uuid)>,
+        limit: i64,
+    ) -> Result<Vec<MissingMediaFile>> {
+        let (after_since, after_id) = after.unzip();
+        let rows = sqlx::query!(
+            r#"
+            SELECT mf.id, mf.library_id, mf.media_id,
+                   mf.media_type::text AS "media_type!", mf.file_path,
+                   mf.missing_since AS "missing_since!", l.paths,
+                   (SELECT mr.id FROM movie_references mr
+                    WHERE mr.file_id = mf.id AND mr.library_id = mf.library_id
+                    LIMIT 1) AS "current_file_of_movie?"
+            FROM media_files mf
+            JOIN libraries l ON l.id = mf.library_id
+            WHERE mf.is_available = TRUE
+              AND mf.missing_since IS NOT NULL
+              AND mf.missing_since <= $1
+              AND ($2::timestamptz IS NULL
+                   OR (mf.missing_since, mf.id) > ($2::timestamptz, $3::uuid))
+            ORDER BY mf.missing_since, mf.id
+            LIMIT $4
+            "#,
+            cutoff,
+            after_since,
+            after_id,
+            limit
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!(
+                "Failed to list missing media files: {}",
+                e
+            ))
+        })?;
+
+        rows.into_iter()
+            .map(|row| {
+                Ok(MissingMediaFile {
+                    id: row.id,
+                    library_id: LibraryId(row.library_id),
+                    media_id: Self::media_id_from_parts(
+                        row.media_id,
+                        &row.media_type,
+                    )?,
+                    path_norm: row.file_path,
+                    missing_since: row.missing_since,
+                    library_roots: row.paths,
+                    current_file_of_movie: row
+                        .current_file_of_movie
+                        .map(MovieID),
+                })
+            })
+            .collect()
+    }
+
+    async fn tombstone_missing(
+        &self,
+        ids: &[Uuid],
+        cutoff: DateTime<Utc>,
+        reason: &str,
+    ) -> Result<Vec<Uuid>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        sqlx::query_scalar!(
+            r#"
+            UPDATE media_files
+            SET is_available = FALSE,
+                tombstoned_at = COALESCE(tombstoned_at, NOW()),
+                tombstone_reason = $3,
+                updated_at = NOW()
+            WHERE id = ANY($1)
+              AND is_available = TRUE
+              AND missing_since IS NOT NULL
+              AND missing_since <= $2
+            RETURNING id
+            "#,
+            ids,
+            cutoff,
+            reason
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!(
+                "Failed to tombstone missing media files: {}",
+                e
+            ))
+        })
+    }
+
+    async fn clear_missing(&self, ids: &[Uuid]) -> Result<u64> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+
+        let result = sqlx::query!(
+            r#"
+            UPDATE media_files
+            SET missing_since = NULL,
+                updated_at = NOW()
+            WHERE id = ANY($1)
+              AND missing_since IS NOT NULL
+            "#,
+            ids
+        )
+        .execute(self.pool())
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!(
+                "Failed to clear missing media files: {}",
+                e
+            ))
+        })?;
+
+        Ok(result.rows_affected())
     }
 }

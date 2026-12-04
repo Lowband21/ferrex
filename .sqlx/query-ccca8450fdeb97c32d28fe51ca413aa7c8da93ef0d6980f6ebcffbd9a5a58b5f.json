@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE media_files\n            SET missing_since = NULL,\n                updated_at = NOW()\n            WHERE library_id = $1\n              AND file_path = ANY($2)\n              AND missing_since IS NOT NULL\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ccca8450fdeb97c32d28fe51ca413aa7c8da93ef0d6980f6ebcffbd9a5a58b5f"
+}

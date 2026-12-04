@@ -193,6 +193,33 @@ pub mod orchestration {
             /// Optional transcript indexing orchestration.
             #[cfg_attr(feature = "serde", serde(default))]
             pub transcript_indexing: TranscriptIndexingConfig,
+            /// Grace period for media files that disappear from disk.
+            #[cfg_attr(feature = "serde", serde(default))]
+            pub missing_files: MissingFileConfig,
+        }
+
+        /// How long a media file a scan finds missing stays in the catalog.
+        /// A quality upgrade often deletes the old file before its replacement
+        /// is written; during the grace period the title stays listed, and a
+        /// replacement found in its folder takes over the title.
+        #[derive(Clone, Debug)]
+        #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+        #[cfg_attr(feature = "serde", serde(default))]
+        pub struct MissingFileConfig {
+            /// Milliseconds a missing file stays available before it is
+            /// tombstoned. Zero tombstones it as soon as a scan notices.
+            pub grace_ms: u64,
+            /// Milliseconds between checks for files past their grace period.
+            pub settle_interval_ms: u64,
+        }
+
+        impl Default for MissingFileConfig {
+            fn default() -> Self {
+                Self {
+                    grace_ms: 15 * 60 * 1_000,
+                    settle_interval_ms: 60 * 1_000,
+                }
+            }
         }
 
         /// Controls whether scan/index flows enqueue transcript extraction jobs

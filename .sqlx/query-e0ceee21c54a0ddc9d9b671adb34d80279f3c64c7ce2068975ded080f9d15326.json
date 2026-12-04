@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH target_prefixes AS (\n                SELECT root,\n                       root || '/' AS child_prefix\n                FROM UNNEST($2::text[]) AS root\n            )\n            UPDATE media_files AS mf\n            SET missing_since = NOW(),\n                updated_at = NOW()\n            FROM target_prefixes AS p\n            WHERE mf.library_id = $1\n              AND mf.is_available = TRUE\n              AND mf.missing_since IS NULL\n              AND (mf.file_path = p.root OR starts_with(mf.file_path, p.child_prefix))\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e0ceee21c54a0ddc9d9b671adb34d80279f3c64c7ce2068975ded080f9d15326"
+}

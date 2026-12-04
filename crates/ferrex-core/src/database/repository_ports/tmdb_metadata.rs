@@ -3068,6 +3068,7 @@ async fn store_media_file(
         SET is_available = TRUE,
             tombstoned_at = NULL,
             tombstone_reason = NULL,
+            missing_since = NULL,
             updated_at = NOW()
         WHERE id = $1
         "#,

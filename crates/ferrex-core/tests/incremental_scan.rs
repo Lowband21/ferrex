@@ -34,6 +34,9 @@ use ferrex_core::domain::scan::fs_watch::{
 use ferrex_core::domain::scan::orchestration::context::{
     FolderScanContext, MovieFolderScanContext, MovieRootPath, SeriesRootPath,
 };
+use ferrex_core::domain::scan::orchestration::missing::{
+    MISSING_AFTER_GRACE, MissingMediaSettler,
+};
 use ferrex_core::domain::scan::orchestration::{
     CorrelationCache, DefaultJobDispatcher, DefaultLibraryActor,
     DispatchStatus, DispatcherActors, EnqueueRequest, FolderScanJob,
@@ -543,6 +546,102 @@ async fn replacement_file_keeps_the_movie_of_its_folder() -> Result<()> {
     )
     .await?;
     assert_eq!(upgraded_old.is_available, Some(false));
+
+    db.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_file_waits_out_its_grace_period() -> Result<()> {
+    let db = TestDatabase::create().await?;
+    let temp = TempDir::new().context("create library tempdir")?;
+    let root = temp.path().join("library");
+    let outside = temp.path().join("outside");
+    tokio::fs::create_dir_all(&root).await?;
+    tokio::fs::create_dir_all(&outside).await?;
+    let library_id = LibraryId(Uuid::now_v7());
+    seed_movie_library(&db.pool, library_id, &root).await?;
+    let harness = build_harness(&db.pool, library_id, &root).await?;
+    let grace = Duration::from_secs(15 * 60);
+    let dispatcher = harness.dispatcher.with_missing_file_grace(grace);
+
+    // An upgrade deletes the old file well before the replacement lands.
+    let upgraded = root.join("Upgrade (2020)");
+    tokio::fs::create_dir_all(&upgraded).await?;
+    let old_file = upgraded.join("Upgrade (2020) Bluray-1080p.mkv");
+    tokio::fs::write(&old_file, b"old encode").await?;
+    seed_media_file(
+        &db.pool,
+        library_id,
+        &old_file,
+        &fingerprint_for_path(&old_file)?,
+    )
+    .await?;
+    let movie_id = seed_movie_for_file(&db.pool, library_id, &old_file).await?;
+    // A file moved away and back keeps its fingerprint.
+    let flaky = root.join("Flaky (2019)");
+    tokio::fs::create_dir_all(&flaky).await?;
+    let flaky_file = flaky.join("Flaky (2019).mkv");
+    tokio::fs::write(&flaky_file, b"flaky").await?;
+    seed_media_file(
+        &db.pool,
+        library_id,
+        &flaky_file,
+        &fingerprint_for_path(&flaky_file)?,
+    )
+    .await?;
+
+    tokio::fs::remove_file(&old_file).await?;
+    let parked = outside.join("Flaky (2019).mkv");
+    tokio::fs::rename(&flaky_file, &parked).await?;
+    scan_folders(
+        &harness.queue,
+        &dispatcher,
+        library_id,
+        &root,
+        [&upgraded, &flaky],
+    )
+    .await?;
+    for path in [&old_file, &flaky_file] {
+        let row = media_file_row(&db.pool, library_id, path).await?;
+        assert_eq!(row.is_available, Some(true), "{}", path.display());
+        assert!(is_missing(&db.pool, library_id, path).await?);
+    }
+
+    tokio::fs::rename(&parked, &flaky_file).await?;
+    let new_file = upgraded.join("Upgrade (2020) Remux-2160p.mkv");
+    tokio::fs::write(&new_file, b"new remux with many more bytes").await?;
+    clear_jobs_for_library(&db.pool, library_id).await?;
+    scan_folders(
+        &harness.queue,
+        &dispatcher,
+        library_id,
+        &root,
+        [&upgraded, &flaky],
+    )
+    .await?;
+    assert!(!is_missing(&db.pool, library_id, &flaky_file).await?);
+    let analyzed = ready_analyze_media_ids(&db.pool, library_id).await?;
+    assert_eq!(
+        analyzed.get(&normalize_path(&new_file)?),
+        Some(&MediaID::Movie(MovieID(movie_id))),
+        "the replacement takes over the movie"
+    );
+
+    let settler = MissingMediaSettler::new(
+        Arc::new(PostgresMediaRepository::new(db.pool.clone())),
+        grace,
+    );
+    let now = Utc::now();
+    assert_eq!(settler.settle(now).await?.tombstoned, 0, "still in grace");
+    let settled = settler.settle(now + chrono::Duration::minutes(16)).await?;
+    assert_eq!((settled.tombstoned, settled.returned), (1, 0));
+    let old_row = media_file_row(&db.pool, library_id, &old_file).await?;
+    assert_eq!(old_row.is_available, Some(false));
+    assert_eq!(
+        old_row.tombstone_reason.as_deref(),
+        Some(MISSING_AFTER_GRACE)
+    );
 
     db.cleanup().await?;
     Ok(())
@@ -1170,6 +1269,45 @@ async fn seed_media_file_with_path(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+async fn scan_folders<const N: usize>(
+    queue: &Arc<PostgresQueueService>,
+    dispatcher: &TestDispatcher,
+    library_id: LibraryId,
+    root: &Path,
+    folders: [&PathBuf; N],
+) -> Result<()> {
+    for folder in folders {
+        let job =
+            folder_scan_job(library_id, root, folder, ScanReason::HotChange)?;
+        queue
+            .enqueue(EnqueueRequest::new(
+                JobPriority::P0,
+                JobPayload::FolderScan(job),
+            ))
+            .await?;
+    }
+    let scanned =
+        dispatch_ready_jobs(queue, dispatcher, JobKind::FolderScan, N + 1)
+            .await?;
+    assert_eq!(scanned, N);
+    Ok(())
+}
+
+async fn is_missing(
+    pool: &PgPool,
+    library_id: LibraryId,
+    path: &Path,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT missing_since IS NOT NULL FROM media_files \
+         WHERE library_id = $1 AND file_path = $2",
+    )
+    .bind(library_id.0)
+    .bind(normalize_path(path)?)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Make the stored file at `path` the current file of a new movie.

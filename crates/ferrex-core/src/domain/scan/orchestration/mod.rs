@@ -43,6 +43,7 @@ pub mod events;
 pub mod job;
 pub mod lease;
 pub mod maintenance;
+pub mod missing;
 pub mod persistence;
 pub mod queue;
 pub mod runtime;
@@ -67,8 +68,8 @@ pub use budget::{
 };
 pub use config::{
     BulkModeTuning, LeaseConfig, LibraryQueuePolicy, MaintenanceConfig,
-    MetadataLimits, OrchestratorConfig, PriorityWeights, QueueConfig,
-    RetryConfig, WatchConfig, WatchStrategy,
+    MetadataLimits, MissingFileConfig, OrchestratorConfig, PriorityWeights,
+    QueueConfig, RetryConfig, WatchConfig, WatchStrategy,
 };
 pub use correlation::CorrelationCache;
 pub use delta::{

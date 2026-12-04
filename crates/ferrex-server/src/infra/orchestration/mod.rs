@@ -47,6 +47,7 @@ use ferrex_core::domain::scan::orchestration::{
         TranscriptExtractJob, TranscriptExtractTrigger,
     },
     lease::{DequeueRequest, JobLease},
+    missing::{MissingMediaRepository, MissingMediaSettler},
     queue::{DurableJobState, QueueService},
     runtime::{
         InProcJobEventBus, LibraryActorHandle, LibraryCommandExecutor,
@@ -73,6 +74,7 @@ use tracing::{debug, info, instrument};
 use uuid::Uuid;
 
 mod maintenance;
+mod missing_files;
 
 #[derive(Debug, Default)]
 struct ScanWatchObserver {
@@ -130,6 +132,9 @@ pub struct ScanOrchestrator {
     correlations: CorrelationCache,
     unit_of_work: Arc<AppUnitOfWork>,
     maintenance: Mutex<Option<maintenance::MaintenanceSchedulerHandle>>,
+    missing_files: Arc<MissingMediaSettler>,
+    missing_file_settler:
+        Mutex<Option<missing_files::MissingFileSettlerHandle>>,
     root_discovery_truncated_sweeps: AtomicU64,
     root_discovery_deferred_entries: AtomicU64,
 }
@@ -197,6 +202,16 @@ impl ScanOrchestrator {
 
         let delta_repo =
             Arc::new(PostgresMediaRepository::new(queue.pool().clone()));
+        let missing_file_grace =
+            std::time::Duration::from_millis(config.missing_files.grace_ms);
+        let missing_files = Arc::new(
+            MissingMediaSettler::new(
+                Arc::clone(&delta_repo) as Arc<dyn MissingMediaRepository>,
+                missing_file_grace,
+            )
+            .with_intelligence_repository(unit_of_work.intelligence.clone())
+            .with_collection_repository(unit_of_work.collections.clone()),
+        );
         let mut dispatcher = DefaultJobDispatcher::new(
             Arc::clone(&queue),
             Arc::clone(&events),
@@ -207,6 +222,7 @@ impl ScanOrchestrator {
             correlations.clone(),
         )
         .with_delta_repository(delta_repo)
+        .with_missing_file_grace(missing_file_grace)
         .with_intelligence_repository(unit_of_work.intelligence.clone())
         .with_collection_repository(unit_of_work.collections.clone());
         if config.transcript_indexing.enabled {
@@ -256,6 +272,8 @@ impl ScanOrchestrator {
             correlations,
             unit_of_work,
             maintenance: Mutex::new(None),
+            missing_files,
+            missing_file_settler: Mutex::new(None),
             root_discovery_truncated_sweeps: AtomicU64::new(0),
             root_discovery_deferred_entries: AtomicU64::new(0),
         })
@@ -521,7 +539,23 @@ impl ScanOrchestrator {
     pub async fn start(self: &Arc<Self>) -> Result<()> {
         self.runtime.start().await?;
         self.start_maintenance_scheduler().await;
+        self.start_missing_file_settler().await;
         Ok(())
+    }
+
+    /// Settles files a scan found missing, whether or not maintenance sweeps
+    /// are enabled, so marked files never stay listed indefinitely.
+    async fn start_missing_file_settler(self: &Arc<Self>) {
+        let mut guard = self.missing_file_settler.lock().await;
+        if guard.is_some() {
+            return;
+        }
+        let interval_ms =
+            self.runtime.config().missing_files.settle_interval_ms;
+        *guard = Some(missing_files::spawn_missing_file_settler(
+            Arc::clone(&self.missing_files),
+            interval_ms,
+        ));
     }
 
     async fn start_maintenance_scheduler(self: &Arc<Self>) {
@@ -545,6 +579,9 @@ impl ScanOrchestrator {
 
     pub async fn shutdown(&self) -> Result<()> {
         if let Some(handle) = self.maintenance.lock().await.take() {
+            handle.shutdown().await;
+        }
+        if let Some(handle) = self.missing_file_settler.lock().await.take() {
             handle.shutdown().await;
         }
         self.watchers.shutdown().await;

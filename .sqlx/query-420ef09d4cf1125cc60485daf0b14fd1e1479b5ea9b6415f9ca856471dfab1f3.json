@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE media_files\n        SET is_available = TRUE,\n            tombstoned_at = NULL,\n            tombstone_reason = NULL,\n            missing_since = NULL,\n            updated_at = NOW()\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "420ef09d4cf1125cc60485daf0b14fd1e1479b5ea9b6415f9ca856471dfab1f3"
+}

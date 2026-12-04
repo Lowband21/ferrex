@@ -24,6 +24,8 @@ pub struct StoredMediaFile {
     pub path_norm: String,
     pub fingerprint: MediaFingerprint,
     pub is_available: bool,
+    /// A scan found the file missing; it stays available for a grace period.
+    pub is_missing: bool,
     /// The movie whose current file this row is, if any. Tombstoned rows
     /// keep it, so a folder remembers its movie after the file is gone.
     pub current_file_of_movie: Option<MovieID>,
@@ -99,6 +101,28 @@ pub trait FolderDeltaRepository: Send + Sync {
         reason: &str,
     ) -> Result<u64>;
 
+    /// Record that available files at these paths are missing, keeping them
+    /// available for the grace period. Files already marked keep their time.
+    async fn mark_missing_by_paths(
+        &self,
+        library_id: LibraryId,
+        paths: Vec<String>,
+    ) -> Result<u64>;
+
+    /// Record that available files under these folders are missing.
+    async fn mark_missing_by_prefixes(
+        &self,
+        library_id: LibraryId,
+        prefixes: Vec<String>,
+    ) -> Result<u64>;
+
+    /// Clear the missing mark of files found again at these paths.
+    async fn clear_missing_by_paths(
+        &self,
+        library_id: LibraryId,
+        paths: Vec<String>,
+    ) -> Result<u64>;
+
     async fn list_media_by_prefixes(
         &self,
         library_id: LibraryId,
@@ -158,6 +182,30 @@ impl FolderDeltaRepository for NoopFolderDeltaRepository {
         _library_id: LibraryId,
         _paths: Vec<String>,
         _reason: &str,
+    ) -> Result<u64> {
+        Ok(0)
+    }
+
+    async fn mark_missing_by_paths(
+        &self,
+        _library_id: LibraryId,
+        _paths: Vec<String>,
+    ) -> Result<u64> {
+        Ok(0)
+    }
+
+    async fn mark_missing_by_prefixes(
+        &self,
+        _library_id: LibraryId,
+        _prefixes: Vec<String>,
+    ) -> Result<u64> {
+        Ok(0)
+    }
+
+    async fn clear_missing_by_paths(
+        &self,
+        _library_id: LibraryId,
+        _paths: Vec<String>,
     ) -> Result<u64> {
         Ok(0)
     }
@@ -424,6 +472,7 @@ mod tests {
             path_norm: path.to_string(),
             fingerprint,
             is_available: true,
+            is_missing: false,
             current_file_of_movie: None,
         }
     }

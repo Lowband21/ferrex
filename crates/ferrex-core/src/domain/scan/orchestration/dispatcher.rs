@@ -205,6 +205,17 @@ where
         self
     }
 
+    /// Keep files a scan finds missing available for a grace period instead
+    /// of tombstoning them at once; `MissingMediaSettler` tombstones them
+    /// later. A zero grace keeps the immediate tombstone.
+    pub fn with_missing_file_grace(
+        mut self,
+        grace: std::time::Duration,
+    ) -> Self {
+        self.folder_flow.defer_missing_files = !grace.is_zero();
+        self
+    }
+
     pub fn with_intelligence_repository(
         mut self,
         intelligence: Arc<dyn IntelligenceRepository>,
@@ -697,6 +708,8 @@ where
     deltas: Arc<dyn FolderDeltaRepository>,
     intelligence: Option<Arc<dyn IntelligenceRepository>>,
     collections: Option<Arc<dyn CollectionRepository>>,
+    /// Mark missing files instead of tombstoning them (grace period).
+    defer_missing_files: bool,
     planner: FollowUpPlanner,
     follow_ups: FollowUpEnqueuer<Q, E>,
 }
@@ -716,6 +729,7 @@ where
             .field("deltas", &"FolderDeltaRepository")
             .field("intelligence", &self.intelligence.is_some())
             .field("collections", &self.collections.is_some())
+            .field("defer_missing_files", &self.defer_missing_files)
             .field("planner", &self.planner)
             .field("follow_ups", &self.follow_ups)
             .finish()
@@ -745,6 +759,7 @@ where
             deltas,
             intelligence: None,
             collections: None,
+            defer_missing_files: false,
             planner,
             follow_ups,
         }
@@ -814,36 +829,52 @@ where
             return DispatchStatus::Success;
         }
 
-        let affected_media = match self
-            .deltas
-            .list_media_by_prefixes(library_id, prefixes.clone())
-            .await
-        {
-            Ok(media) => media,
-            Err(err) => return classify_media_error(err),
-        };
-
-        if let Err(err) = self
-            .deltas
-            .mark_unavailable_by_prefixes(library_id, prefixes.clone(), reason)
-            .await
-        {
-            return classify_media_error(err);
-        }
-        for media_id in affected_media {
+        if self.defer_missing_files {
+            // A renamed or recreated folder is common during upgrades; its
+            // files stay listed until the grace period ends.
             if let Err(err) = self
-                .invalidate_intelligence_catalog_change(
-                    library_id, media_id, reason,
+                .deltas
+                .mark_missing_by_prefixes(library_id, prefixes.clone())
+                .await
+            {
+                return classify_media_error(err);
+            }
+        } else {
+            let affected_media = match self
+                .deltas
+                .list_media_by_prefixes(library_id, prefixes.clone())
+                .await
+            {
+                Ok(media) => media,
+                Err(err) => return classify_media_error(err),
+            };
+
+            if let Err(err) = self
+                .deltas
+                .mark_unavailable_by_prefixes(
+                    library_id,
+                    prefixes.clone(),
+                    reason,
                 )
                 .await
             {
                 return classify_media_error(err);
             }
-        }
-        if let Err(err) =
-            self.mark_system_discovery_catalog_stale(library_id).await
-        {
-            return classify_media_error(err);
+            for media_id in affected_media {
+                if let Err(err) = self
+                    .invalidate_intelligence_catalog_change(
+                        library_id, media_id, reason,
+                    )
+                    .await
+                {
+                    return classify_media_error(err);
+                }
+            }
+            if let Err(err) =
+                self.mark_system_discovery_catalog_stale(library_id).await
+            {
+                return classify_media_error(err);
+            }
         }
         if let Err(err) = self
             .deltas
@@ -953,6 +984,20 @@ where
         }
         delta.additions = additions_requiring_pipeline;
 
+        // Files back at their stored path within the grace period.
+        let returned: Vec<String> = delta
+            .unchanged
+            .iter()
+            .filter(|media| media.is_missing)
+            .map(|media| media.path_norm.clone())
+            .collect();
+        if !returned.is_empty() {
+            self.deltas
+                .clear_missing_by_paths(library_id, returned)
+                .await
+                .map_err(classify_media_error)?;
+        }
+
         // Rows tombstoned by an earlier scan are listed as removals again on
         // every changed listing; only newly missing files change the catalog.
         let newly_missing: Vec<_> = delta
@@ -960,7 +1005,18 @@ where
             .iter()
             .filter(|media| media.is_available)
             .collect();
-        if !newly_missing.is_empty() {
+        if self.defer_missing_files {
+            let missing_paths: Vec<String> = newly_missing
+                .iter()
+                .map(|media| media.path_norm.clone())
+                .collect();
+            if !missing_paths.is_empty() {
+                self.deltas
+                    .mark_missing_by_paths(library_id, missing_paths)
+                    .await
+                    .map_err(classify_media_error)?;
+            }
+        } else if !newly_missing.is_empty() {
             let removed_paths = newly_missing
                 .iter()
                 .map(|media| media.path_norm.clone())

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT mf.id, mf.media_id, mf.media_type::text AS \"media_type!\", mf.file_path,\n                   mf.file_size, mf.is_available, mf.fingerprint_device_id,\n                   mf.fingerprint_inode, mf.fingerprint_size, mf.fingerprint_mtime_ms,\n                   mf.fingerprint_weak_hash,\n                   (SELECT mr.id FROM movie_references mr\n                    WHERE mr.file_id = mf.id AND mr.library_id = mf.library_id\n                    LIMIT 1) AS \"current_file_of_movie?\"\n            FROM media_files mf\n            WHERE mf.library_id = $1\n              AND mf.file_path LIKE $2\n            ",
+  "query": "\n            SELECT id, media_id, media_type::text AS \"media_type!\", file_path, file_size,\n                   is_available, fingerprint_device_id, fingerprint_inode,\n                   fingerprint_size, fingerprint_mtime_ms, fingerprint_weak_hash,\n                   missing_since IS NOT NULL AS \"is_missing!\"\n            FROM media_files\n            WHERE library_id = $1\n              AND is_available = TRUE\n              AND file_path <> $2\n              AND COALESCE(fingerprint_size, file_size) = $3\n              AND ($4::bigint IS NULL OR fingerprint_mtime_ms = $4)\n              AND ($5::text IS NULL OR fingerprint_weak_hash = $5)\n            ORDER BY updated_at DESC\n            LIMIT 2\n            ",
   "describe": {
     "columns": [
       {
@@ -60,13 +60,16 @@
       },
       {
         "ordinal": 11,
-        "name": "current_file_of_movie?",
-        "type_info": "Uuid"
+        "name": "is_missing!",
+        "type_info": "Bool"
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
+        "Text",
+        "Int8",
+        "Int8",
         "Text"
       ]
     },
@@ -85,5 +88,5 @@
       null
     ]
   },
-  "hash": "3f941979533a120723fa2667506b942ce5284166886d9eb9332e031f5cb3b816"
+  "hash": "06b1b30f44f0a9ffcfaf38baa3414b22f8fa804e46312e9d4c28205daa0c81df"
 }

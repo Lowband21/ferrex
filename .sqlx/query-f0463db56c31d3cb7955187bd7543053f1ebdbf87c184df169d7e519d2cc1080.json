@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT id, media_id, media_type::text AS \"media_type!\", file_path, file_size,\n                   is_available, fingerprint_device_id, fingerprint_inode,\n                   fingerprint_size, fingerprint_mtime_ms, fingerprint_weak_hash\n            FROM media_files\n            WHERE library_id = $1\n              AND is_available = TRUE\n              AND file_path <> $2\n              AND COALESCE(fingerprint_size, file_size) = $3\n              AND ($4::bigint IS NULL OR fingerprint_mtime_ms = $4)\n              AND ($5::text IS NULL OR fingerprint_weak_hash = $5)\n            ORDER BY updated_at DESC\n            LIMIT 2\n            ",
+  "query": "\n            SELECT mf.id, mf.media_id, mf.media_type::text AS \"media_type!\", mf.file_path,\n                   mf.file_size, mf.is_available, mf.fingerprint_device_id,\n                   mf.fingerprint_inode, mf.fingerprint_size, mf.fingerprint_mtime_ms,\n                   mf.fingerprint_weak_hash,\n                   mf.missing_since IS NOT NULL AS \"is_missing!\",\n                   (SELECT mr.id FROM movie_references mr\n                    WHERE mr.file_id = mf.id AND mr.library_id = mf.library_id\n                    LIMIT 1) AS \"current_file_of_movie?\"\n            FROM media_files mf\n            WHERE mf.library_id = $1\n              AND mf.file_path LIKE $2\n            ",
   "describe": {
     "columns": [
       {
@@ -57,14 +57,21 @@
         "ordinal": 10,
         "name": "fingerprint_weak_hash",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "is_missing!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 12,
+        "name": "current_file_of_movie?",
+        "type_info": "Uuid"
       }
     ],
     "parameters": {
       "Left": [
         "Uuid",
-        "Text",
-        "Int8",
-        "Int8",
         "Text"
       ]
     },
@@ -79,8 +86,10 @@
       true,
       true,
       true,
-      true
+      true,
+      null,
+      null
     ]
   },
-  "hash": "f155ce6abedadc63dbb483ec78ef46c475de2c808b62025ea69c05aa02f8784e"
+  "hash": "f0463db56c31d3cb7955187bd7543053f1ebdbf87c184df169d7e519d2cc1080"
 }
