@@ -87,7 +87,17 @@ Use the SVG QR export when a terminal is too narrow for the terminal QR. QR code
 
 - **Desktop and ten-foot mode:** choose Change server and paste the full link or code link into the server address field.
 - **Phone:** paste the link, or scan the full QR with the phone's scanner and open it in Ferrex. Scanning opens and fills the chooser; press Connect to accept it.
-- **Android TV:** paste/type the connection link in the existing server chooser. The existing phone-assisted TV sign-in remains available after selecting the server.
+- **Android TV:** set it up from a phone that already uses the server (below), or type the link into the server chooser.
+
+### Set up an Android TV with a phone
+
+The TV's server chooser shows a QR code under the address field. Scan it with the camera of a phone that has Ferrex connected to the server, on the same Wi-Fi network as the TV:
+
+1. The phone opens **Set up this TV?** and names its server. Nothing is sent until you tap **Set up TV**.
+2. The phone sends its saved server link (a connection link or HTTP address) directly to the TV over the local network. The TV connects as if the link had been typed.
+3. The TV starts its phone-assisted sign-in, and the phone opens its TV sign-in review with the TV's code filled in. Review and approve it as usual.
+
+The QR code names only the TV: a temporary key, a one-time secret and its local addresses. It carries no server or account information, changes every ten minutes, and is refused by the TV once replaced. The phone checks the TV's key; the TV accepts only a phone that presents the secret it is showing. No relay or directory is involved, so the phone and TV must reach each other on the local network. On guest Wi-Fi or other networks that isolate devices, type the link on the TV instead. A TV with no local network address shows only the address field.
 
 A directory code lookup happens before a server or account changes. Cancel remains available during lookup. A canceled or replaced lookup cannot select a server later. A valid link is discovery information; the client still verifies the pinned key and server UUID and then uses normal Ferrex sign-in and content permissions.
 
