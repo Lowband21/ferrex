@@ -39,6 +39,8 @@ class TvPhoneSetup(
         val unavailable: String? = null,
         /** A phone's request is being acted on. */
         val phoneActive: Boolean = false,
+        /** The TV chose the phone's server; its sign-in code may now go to the phone. */
+        val connected: Boolean = false,
     )
 
     private val mutable = MutableStateFlow(State())
@@ -62,7 +64,7 @@ class TvPhoneSetup(
 
     /** The TV's sign-in shows [code]: the phone continues with the TV's review link. */
     fun signInCode(serverId: String, code: String) {
-        val active = request ?: return
+        val active = request?.takeIf { mutable.value.connected } ?: return
         val link = runCatching { TvAuthorizationLink.encode(serverId, code) }.getOrNull() ?: return
         finish(active, TvSetupUpdate.SignIn(link))
     }
@@ -108,7 +110,7 @@ class TvPhoneSetup(
             return
         }
         request = next
-        mutable.update { it.copy(phoneActive = true) }
+        mutable.update { it.copy(phoneActive = true, connected = false) }
         deadline = scope.launch {
             delay(finishMillis)
             if (request === next) finish(next, TvSetupUpdate.Failed(TIMED_OUT))
@@ -120,7 +122,7 @@ class TvPhoneSetup(
                 // The phone left; the TV still connects to what it chose.
             }
             when (val result = connect(next.link())) {
-                is ConnectResult.Success -> Unit
+                is ConnectResult.Success -> if (request === next) mutable.update { it.copy(connected = true) }
                 is ConnectResult.Error -> if (request === next) finish(next, TvSetupUpdate.Failed(result.message))
             }
         }
@@ -131,7 +133,7 @@ class TvPhoneSetup(
         request = null
         deadline?.cancel()
         deadline = null
-        mutable.update { it.copy(phoneActive = false) }
+        mutable.update { it.copy(phoneActive = false, connected = false) }
         scope.launch { report(active, update) }
     }
 

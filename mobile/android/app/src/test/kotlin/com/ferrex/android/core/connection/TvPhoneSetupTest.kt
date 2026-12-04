@@ -37,7 +37,10 @@ class TvPhoneSetupTest {
 
     @Test fun aScannedTvConnectsToThePhonesServerAndSendsItsSignInCodeBack() = runBlocking {
         val chosen = CompletableDeferred<String>()
-        val tv = withContext(ui) { TvPhoneSetup(scope, connect = { chosen.complete(it); ConnectResult.Success(it) }) }
+        val connected = CompletableDeferred<Unit>()
+        val tv = withContext(ui) {
+            TvPhoneSetup(scope, connect = { chosen.complete(it); connected.await(); ConnectResult.Success(it) })
+        }
         val invite = showInvite(tv)
         val review = CompletableDeferred<String>()
         val phone = withContext(ui) { PhoneTvSetupCoordinator(scope, server = { SERVER }, continueSignIn = { review.complete(it) }) }
@@ -53,6 +56,10 @@ class TvPhoneSetupTest {
         withTimeout(10_000) { tv.state.first { it.phoneActive } }
         withTimeout(10_000) { phone.state.first { it.stage == Stage.Connecting } }
 
+        // A code still on screen from the previous server never reaches the phone.
+        withContext(ui) { tv.signInCode(OTHER_SERVER_ID, "WXYZ2345") }
+        connected.complete(Unit)
+        withTimeout(10_000) { tv.state.first { it.connected } }
         withContext(ui) { tv.signInCode(SERVER_ID, "ABCD2345") }
         assertEquals(TvAuthorizationLink.encode(SERVER_ID, "ABCD2345"), withTimeout(15_000) { review.await() })
         assertFalse(phone.state.value.visible)
@@ -92,6 +99,7 @@ class TvPhoneSetupTest {
 
     private companion object {
         const val SERVER_ID = "11111111-2222-4333-8444-555555555555"
+        const val OTHER_SERVER_ID = "66666666-7777-4888-9999-000000000000"
         val SERVER = "ferrex://connect/v1/" + Base64.getUrlEncoder().withoutPadding().encodeToString(
             """{"version":1,"server_id":"$SERVER_ID","endpoint_key":"${"11".repeat(32)}","addresses":["127.0.0.1:9"]}""".toByteArray())
     }

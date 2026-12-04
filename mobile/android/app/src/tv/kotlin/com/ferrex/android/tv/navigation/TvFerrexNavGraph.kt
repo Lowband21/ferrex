@@ -150,10 +150,13 @@ internal fun TvFerrexNavGraph(
     LaunchedEffect(phoneSetupState.phoneActive, session) {
         if (phoneSetupState.phoneActive && session != null && session !== sessionAtPhoneSetup) phoneSetup.signedIn()
     }
-    LaunchedEffect(phoneSetupState.phoneActive, tvAuthState) {
+    // Sign-in state left from the previous server must never reach the phone.
+    val bindingAtPhoneSetup = remember(phoneSetupState.phoneActive) { tvAuthState.binding }
+    LaunchedEffect(phoneSetupState.phoneActive, phoneSetupState.connected, tvAuthState) {
         if (!phoneSetupState.phoneActive) { phoneSetupStarted = null; return@LaunchedEffect }
+        if (!phoneSetupState.connected) return@LaunchedEffect
         val owner = tvAuthorization ?: return@LaunchedEffect
-        val binding = tvAuthState.binding ?: return@LaunchedEffect
+        val binding = tvAuthState.binding?.takeIf { it != bindingAtPhoneSetup } ?: return@LaunchedEffect
         val feature = tvAuthState.feature
         val code = feature.code
         when {

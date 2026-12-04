@@ -290,6 +290,8 @@ fun TvServerConnectScreen(
     TvAccessScaffold {
         TvAccessTitle("Connect to Ferrex", serverPickerCopy(view))
         state.previousServerUrl?.let { Text("Current server: ${com.ferrex.android.core.api.ServerConfig.label(it)}", style = MaterialTheme.typography.bodyLarge) }
+        // Above the field: the panel is not focusable, so focus scrolling would never reveal it below.
+        TvPhoneSetupPanel(phoneSetup)
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xxxl))
         OutlinedTextField(
             modifier = Modifier
@@ -339,7 +341,6 @@ fun TvServerConnectScreen(
             buttonMaxWidth = FerrexDesignTokens.Tv.FormActionMaxWidth,
         )
         TvMessage(form.message)
-        TvPhoneSetupPanel(phoneSetup)
     }
 }
 
@@ -547,7 +548,7 @@ private fun TvPhoneSetupPanel(state: com.ferrex.android.core.connection.TvPhoneS
     val unavailable = state.unavailable
     when {
         state.phoneActive -> androidx.compose.foundation.layout.Row(
-            Modifier.fillMaxWidth().padding(top = FerrexDesignTokens.Space.Xxxl),
+            Modifier.fillMaxWidth().padding(top = FerrexDesignTokens.Space.Xl),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
         ) {
@@ -555,11 +556,11 @@ private fun TvPhoneSetupPanel(state: com.ferrex.android.core.connection.TvPhoneS
             Text("Connecting with your phone…", style = MaterialTheme.typography.titleMedium, color = ModernBrowseTheme.Text)
         }
         invite != null -> androidx.compose.foundation.layout.Row(
-            Modifier.fillMaxWidth().padding(top = FerrexDesignTokens.Space.Xxxl),
+            Modifier.fillMaxWidth().padding(top = FerrexDesignTokens.Space.Xl),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            com.ferrex.android.navigation.TvAuthorizationQr(invite, Modifier.size(200.dp).background(androidx.compose.ui.graphics.Color.White))
+            com.ferrex.android.navigation.TvAuthorizationQr(invite, Modifier.size(168.dp).background(androidx.compose.ui.graphics.Color.White))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Set up with your phone", style = MaterialTheme.typography.titleLarge, color = ModernBrowseTheme.Text)
                 Text("Scan this code with your phone’s camera. The phone needs the Ferrex app, a connected server and the same Wi-Fi as this TV.",
