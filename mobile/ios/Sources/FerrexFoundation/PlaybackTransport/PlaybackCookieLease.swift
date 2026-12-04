@@ -1,0 +1,102 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+public enum PlaybackTransportError: Error, Sendable {
+    case invalidTicket
+    case invalidEndpoint
+    case expired
+    case proxyIsolationUnavailable
+    case staleAuthority
+    case renewalFailed
+}
+
+/// Decode the `data` field of GET /api/v1/stream/{media}/ticket?transport=cookie_v1.
+/// The request itself must use the active authenticated session. This value is
+/// never persisted or used as account authority.
+public struct PlaybackCookieTicket: Decodable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    let accessToken: String
+    public let expiresIn: Int
+    let transport: String
+    let cookieName: String
+
+    enum CodingKeys: String, CodingKey {
+        case accessToken = "access_token"
+        case expiresIn = "expires_in"
+        case transport
+        case cookieName = "cookie_name"
+    }
+
+    public var description: String { "PlaybackCookieTicket([REDACTED])" }
+    public var debugDescription: String { description }
+}
+
+/// Retain this only for the lifetime of one asset. The path includes any reverse
+/// proxy prefix or direct bridge capability. Never log the endpoint or cookie.
+public struct PlaybackCookieLease: CustomStringConvertible, CustomDebugStringConvertible {
+    let url: URL
+    let cookie: HTTPCookie
+    public let mediaID: UUID
+    public let expiresAt: Date
+    public let lifetime: Duration
+    let direct: Bool
+
+    public var description: String { "PlaybackCookieLease([REDACTED])" }
+    public var debugDescription: String { description }
+
+    /// `requestStartedAt` must be sampled BEFORE requesting the ticket. Using the
+    /// response receipt time would incorrectly extend its lifetime by network delay.
+    /// `elapsed` must come from a suspend-inclusive monotonic clock.
+    public init(ticket: PlaybackCookieTicket, mediaID: UUID, url: URL,
+                requestStartedAt: Date, elapsed: Duration) throws {
+        guard ticket.transport == "cookie_v1", ticket.cookieName == "ferrex_playback_v1",
+              (1...300).contains(ticket.expiresIn), elapsed >= .zero,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.user == nil, components.password == nil, components.fragment == nil,
+              let host = components.host, !host.isEmpty,
+              components.percentEncodedPath == components.path,
+              !components.path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
+              components.path.lowercased().hasSuffix("/api/v1/stream/\(mediaID.uuidString.lowercased())")
+        else { throw PlaybackTransportError.invalidEndpoint }
+        let fields = ticket.accessToken.split(separator: ".", omittingEmptySubsequences: false)
+        guard fields.count == 4, fields[0] == "fp1", UUID(uuidString: String(fields[1])) == mediaID,
+              UUID(uuidString: String(fields[2])) != nil, fields[3].utf8.count == 43,
+              fields[3].utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 })
+        else { throw PlaybackTransportError.invalidTicket }
+        let query = components.queryItems ?? []
+        guard Set(query.map(\.name)).count == query.count,
+              query.allSatisfy({ $0.name == "transcode_session" || $0.name == "asset" }),
+              query.first(where: { $0.name == "transcode_session" }).map({ UUID(uuidString: $0.value ?? "") != nil }) ?? true,
+              query.first(where: { $0.name == "asset" }).map({ value in
+                  guard let asset = value.value, !asset.isEmpty else { return false }
+                  return asset.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 || $0 == 95 }
+              }) ?? true
+        else { throw PlaybackTransportError.invalidEndpoint }
+        let direct = components.scheme == "http" && host == "127.0.0.1"
+            && components.port != nil && components.path.hasPrefix("/__ferrex_connect/")
+        guard components.scheme == "https" || direct else { throw PlaybackTransportError.invalidEndpoint }
+        let lifetime = Duration.seconds(ticket.expiresIn) - elapsed
+        guard lifetime > .seconds(5) else { throw PlaybackTransportError.expired }
+        let expiry = requestStartedAt.addingTimeInterval(TimeInterval(ticket.expiresIn))
+        // Version 1's documented Port attribute adds port scoping. OriginURL
+        // derives a host cookie; never use a wildcard/domain-wide cookie.
+        var properties: [HTTPCookiePropertyKey: Any] = [
+            .name: ticket.cookieName, .value: ticket.accessToken, .originURL: url,
+            .path: components.path, .version: "1", .port: String(components.port ?? 443),
+            .expires: expiry, .discard: "TRUE"
+        ]
+        if !direct { properties[.secure] = "TRUE" }
+        guard let cookie = HTTPCookie(properties: properties),
+              cookie.domain == host, cookie.path == components.path,
+              cookie.portList?.map(\.intValue) == [components.port ?? 443],
+              cookie.isSecure == !direct
+        else { throw PlaybackTransportError.invalidTicket }
+        self.url = url
+        self.cookie = cookie
+        self.mediaID = mediaID
+        self.expiresAt = expiry
+        self.lifetime = lifetime
+        self.direct = direct
+    }
+}

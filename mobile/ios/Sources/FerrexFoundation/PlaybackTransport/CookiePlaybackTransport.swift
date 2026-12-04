@@ -1,0 +1,192 @@
+import AVFoundation
+import CFNetwork
+import Foundation
+
+extension PlaybackCookieLease {
+    /// Construct with supported AVFoundation options only. No shared cookie jar
+    /// writes, account headers, tokenized playlist URLs or external playback.
+    @MainActor
+    func makeAsset() throws -> AVURLAsset {
+        guard Date() < expiresAt else { throw PlaybackTransportError.expired }
+        if direct && !Self.systemProxyIsDisabled() {
+            throw PlaybackTransportError.proxyIsolationUnavailable
+        }
+        let restrictions: AVAssetReferenceRestrictions = [
+            .forbidCrossSiteReference, .forbidRemoteReferenceToLocal,
+            .forbidLocalReferenceToRemote, .forbidLocalReferenceToLocal
+        ]
+        return AVURLAsset(url: url, options: [
+            AVURLAssetHTTPCookiesKey: [cookie],
+            AVURLAssetReferenceRestrictionsKey: restrictions.rawValue
+        ])
+    }
+
+    // AVURLAsset has no documented per-asset proxy override. Fail closed for a
+    // configured proxy/PAC rather than sending a secret loopback URL to it. The
+    // connectivity owner must invalidate playback on network/proxy changes and
+    // resume only with fresh authority. Physical acceptance must test this path.
+    static func systemProxyIsDisabled() -> Bool {
+        guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any]
+        else { return false }
+        return !containsEnabledProxy(settings)
+    }
+
+    static func containsEnabledProxy(_ settings: [String: Any]) -> Bool {
+        let switches = ["HTTPEnable", "HTTPSEnable", "SOCKSEnable", "FTPEnable",
+                        "ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"]
+        for (key, value) in settings {
+            if switches.contains(key), let number = value as? NSNumber, number.boolValue { return true }
+            if key == "ProxyAutoConfigURLString", let value = value as? String, !value.isEmpty { return true }
+            if let nested = value as? [String: Any], containsEnabledProxy(nested) { return true }
+        }
+        return false
+    }
+}
+
+/// Native media effect adapter, not the account/session state machine. The
+/// identity owner supplies a current authenticated ticket source and must call
+/// invalidate BEFORE logout, account/server switch, interruption, background
+/// authority loss or connectivity/proxy changes. Reconnect uses replace with
+/// the new bridge URL; never reuse an old loopback capability.
+@MainActor
+public final class CookiePlaybackTransport {
+    public typealias TicketSource = @MainActor () async throws -> PlaybackCookieTicket
+    public let player: AVPlayer
+    public var onAuthorityLoss: (@MainActor (PlaybackTransportError) -> Void)?
+    private var generation: UInt64 = 0
+    private var itemStatus: NSKeyValueObservation?
+    private var source: TicketSource?
+    private var endpoint: URL?
+    private var mediaID: UUID?
+    private var ticketTask: Task<PlaybackCookieTicket, Error>?
+    private var renewal: Task<Void, Never>?
+    private var cutoff: Task<Void, Never>?
+    private let clock = ContinuousClock()
+
+    public init(player: AVPlayer) {
+        self.player = player
+        // The loopback capability is local to this process/device. Sending it to
+        // an AirPlay receiver is not an authorized transport handoff.
+        player.allowsExternalPlayback = false
+    }
+
+    /// Prepare an item; the shared playback owner decides when to call play().
+    public func replace(url: URL, mediaID: UUID, ticketSource: @escaping TicketSource) async throws {
+        invalidate()
+        endpoint = url
+        self.mediaID = mediaID
+        source = ticketSource
+        try await renew()
+    }
+
+    /// Also call after the identity owner rotates a login token. A bound server
+    /// credential fails closed on parent rotation; it is not a refresh token.
+    public func renew() async throws {
+        guard let source, let endpoint, let mediaID else { throw PlaybackTransportError.staleAuthority }
+        generation &+= 1
+        let expected = generation
+        renewal?.cancel()
+        renewal = nil
+        ticketTask?.cancel()
+        // Keep the old hard cutoff armed while ticket acquisition is pending.
+        let started = clock.now
+        let wallStarted = Date()
+        do {
+            let pending = Task { @MainActor in try await source() }
+            ticketTask = pending
+            let ticket = try await withTaskCancellationHandler {
+                try await pending.value
+            } onCancel: {
+                pending.cancel()
+            }
+            try Task.checkCancellation()
+            guard generation == expected else { throw PlaybackTransportError.staleAuthority }
+            ticketTask = nil
+            let lease = try PlaybackCookieLease(ticket: ticket, mediaID: mediaID, url: endpoint,
+                                                requestStartedAt: wallStarted, elapsed: started.duration(to: clock.now))
+            let asset = try lease.makeAsset()
+            let previous = player.currentItem
+            let position = player.currentTime()
+            let rate = player.rate
+            let item = AVPlayerItem(asset: asset)
+            player.pause()
+            previous?.cancelPendingSeeks()
+            previous?.asset.cancelLoading()
+            itemStatus?.invalidate()
+            player.replaceCurrentItem(with: item)
+            itemStatus = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+                // Transfer only a Boolean and the operation fence between KVO's
+                // callback executor and the main actor, never a raw AV error.
+                guard observed.status == .failed else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == expected else { return }
+                    self.invalidate()
+                    self.onAuthorityLoss?(.renewalFailed)
+                }
+            }
+            armDeadlines(deadline: started.advanced(by: .seconds(ticket.expiresIn)), item: item, generation: expected)
+            if previous != nil && position.isNumeric && position.seconds >= 0 {
+                let sought = await player.seek(to: position, toleranceBefore: .zero, toleranceAfter: .zero)
+                guard generation == expected, player.currentItem === item else { throw PlaybackTransportError.staleAuthority }
+                guard sought else { throw PlaybackTransportError.renewalFailed }
+            }
+            if rate > 0 { player.playImmediately(atRate: rate) }
+        } catch {
+            if generation == expected {
+                invalidate()
+                onAuthorityLoss?(.renewalFailed)
+            }
+            // Do not propagate URLSession/AVPlayer errors that can contain secret
+            // URLs, cookies or Authorization values into the host's logging path.
+            throw PlaybackTransportError.renewalFailed
+        }
+    }
+
+    private func armDeadlines(deadline: ContinuousClock.Instant, item: AVPlayerItem, generation expected: UInt64) {
+        cutoff?.cancel()
+        let remaining = clock.now.duration(to: deadline)
+        let renewAt = deadline.advanced(by: -min(.seconds(30), remaining / 2))
+        let player = self.player
+        cutoff = Task { @MainActor [weak self] in
+            do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+            guard player.currentItem === item else { return }
+            // This old lease's cutoff stays active while renewal is pending,
+            // even though the operation generation changes. It also stops the
+            // player if the owner releases this adapter without invalidating it.
+            if let self {
+                self.invalidate()
+                self.onAuthorityLoss?(.expired)
+            } else {
+                player.pause()
+                item.cancelPendingSeeks()
+                item.asset.cancelLoading()
+                player.replaceCurrentItem(with: nil)
+            }
+        }
+        renewal = Task { @MainActor [weak self] in
+            do { try await ContinuousClock().sleep(until: renewAt) } catch { return }
+            guard let self, self.generation == expected else { return }
+            self.renewal = nil // Do not cancel the task that is performing renewal.
+            do { try await self.renew() } catch { /* renew already fails closed */ }
+        }
+    }
+
+    public func invalidate() {
+        generation &+= 1
+        renewal?.cancel()
+        cutoff?.cancel()
+        ticketTask?.cancel()
+        ticketTask = nil
+        itemStatus?.invalidate()
+        itemStatus = nil
+        renewal = nil
+        cutoff = nil
+        source = nil
+        endpoint = nil
+        mediaID = nil
+        player.pause()
+        player.currentItem?.cancelPendingSeeks()
+        player.currentItem?.asset.cancelLoading()
+        player.replaceCurrentItem(with: nil)
+    }
+}
