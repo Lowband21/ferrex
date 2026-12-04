@@ -1,6 +1,32 @@
 //! Audio variants use ordinary HLS rendition groups so native track controls work.
 use super::probe::Description;
-use ferrex_model::playback_plan::{Capabilities, Operation};
+use ferrex_model::playback_plan::{Capabilities, Operation, Plan, Refusal};
+
+/// Negotiate against the actual selected rendition, including speaker layout
+/// and sample rate that the portable version-1 capability model cannot express.
+/// Keep this check shared by the plan endpoint and session admission.
+pub fn negotiate(
+    description: &Description,
+    capabilities: &Capabilities,
+    encoders: &[Operation],
+) -> Result<Plan, Refusal> {
+    let plan = ferrex_model::playback_plan::negotiate(
+        &description.selected,
+        capabilities,
+        true,
+        encoders,
+    )?;
+    if !plan.direct && description.audio_index.is_some() {
+        let selected = audio(description, capabilities)
+            .into_iter()
+            .find(|track| track.default)
+            .ok_or(Refusal::NoAudioFormat)?;
+        if selected.operation != plan.audio {
+            return Err(Refusal::NoAudioFormat);
+        }
+    }
+    Ok(plan)
+}
 
 #[derive(Debug, Clone)]
 pub struct Audio {
@@ -126,5 +152,61 @@ mod tests {
         standard.tracks[1].channel_layout = Some("5.1".into());
         client.audio = vec!["aac".into()];
         assert_eq!(audio(&standard, &client)[0].operation, Operation::Aac);
+    }
+}
+
+#[cfg(test)]
+mod negotiation_tests {
+    use super::*;
+    use ferrex_model::playback_plan::VideoSupport;
+
+    #[test]
+    fn selected_audio_refusal_precedes_worker_start_without_hiding_alternates()
+    {
+        let mut source = super::super::probe::parse(serde_json::json!({
+            "format":{"duration":"18","format_name":"matroska"},
+            "streams":[
+                {"index":0,"codec_type":"video","codec_name":"h264","profile":"High","pix_fmt":"yuv420p","width":640,"height":360,"avg_frame_rate":"24/1"},
+                {"index":1,"codec_type":"audio","codec_name":"flac","channels":6,"sample_rate":"48000","channel_layout":"5.1(side)"},
+                {"index":2,"codec_type":"audio","codec_name":"aac","channels":2,"sample_rate":"48000","channel_layout":"stereo"}
+            ]
+        }), &Default::default()).unwrap();
+        let mut client = Capabilities {
+            version: 1,
+            containers: vec![],
+            video: vec![VideoSupport {
+                codec: "h264".into(),
+                profiles: vec!["High".into()],
+                max_width: 1920,
+                max_height: 1080,
+                max_bit_depth: 8,
+                hdr: false,
+            }],
+            audio: vec!["aac".into()],
+            max_audio_channels: 8,
+            subtitles: vec![],
+            hls_fmp4: true,
+        };
+        assert_eq!(
+            negotiate(&source, &client, &[]),
+            Err(Refusal::NoAudioFormat)
+        );
+        // A playable alternate must not silently replace the explicitly selected track.
+        assert_eq!(audio(&source, &client).len(), 1);
+        source.tracks[1].channel_layout = Some("5.1".into());
+        assert_eq!(
+            negotiate(&source, &client, &[]).unwrap().audio,
+            Operation::Aac
+        );
+        source.tracks[1].sample_rate = Some(192000);
+        assert_eq!(
+            negotiate(&source, &client, &[]),
+            Err(Refusal::NoAudioFormat)
+        );
+        // Existing local-decoder clients can still direct-play this source.
+        client.containers.push("matroska".into());
+        client.containers.push("mkv".into());
+        client.audio.push("flac".into());
+        assert!(negotiate(&source, &client, &[]).unwrap().direct);
     }
 }

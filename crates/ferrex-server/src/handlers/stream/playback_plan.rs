@@ -1,7 +1,10 @@
 //! Experimental planning is opt-in and uses the same corpus authorization as tickets.
 use crate::infra::{
     app_state::AppState,
-    transcoding::probe::{self, Description, Selection},
+    transcoding::{
+        probe::{self, Description, Selection},
+        renditions::negotiate,
+    },
 };
 use axum::{
     Extension, Json,
@@ -9,7 +12,7 @@ use axum::{
     http::StatusCode,
 };
 use ferrex_core::{api::ApiResponse, domain::content_access::AuthorizedCorpus};
-use ferrex_model::playback_plan::{Capabilities, Plan, Refusal, negotiate};
+use ferrex_model::playback_plan::{Capabilities, Plan, Refusal};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -78,10 +81,10 @@ pub async fn plan(
     {
         capabilities.containers.clear();
     }
-    let mut plan = negotiate(&source.selected, &capabilities, true, &[]);
+    let mut plan = negotiate(&source, &capabilities, &[]);
     if plan == Err(Refusal::NoVideoEncoder) {
         let encoders = state.transcoding_sessions.capabilities(config).await;
-        plan = negotiate(&source.selected, &capabilities, true, encoders);
+        plan = negotiate(&source, &capabilities, encoders);
     }
     Ok(Json(ApiResponse::success(Response {
         version: 1,

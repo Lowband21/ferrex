@@ -105,6 +105,11 @@ pub fn negotiate(
         || video.bit_depth == 0
         || video.profile.is_empty()
         || video.codec.is_empty()
+        || source
+            .audio_codec
+            .as_ref()
+            .is_some_and(|codec| codec.is_empty())
+        || (source.audio_codec.is_some() != (source.audio_channels > 0))
     {
         return Err(Refusal::InvalidMetadata);
     }
@@ -141,15 +146,17 @@ pub fn negotiate(
     if source.subtitle_codec.is_some() {
         return Err(Refusal::SubtitleConversion);
     }
+    // The segmented worker has no certified interlaced copy path either.
+    // Refuse at negotiation, rather than returning a plan that fails on seek.
+    if video.interlaced {
+        return Err(Refusal::Deinterlacing);
+    }
     let mut reasons = Vec::new();
     let mut output_metadata = video.clone();
     let output_video =
         if video_copy && matches!(video.codec.as_str(), "h264" | "hevc") {
             Operation::Copy
         } else {
-            if video.interlaced {
-                return Err(Refusal::Deinterlacing);
-            }
             // Do not silently drop source bit depth or resize for client compatibility.
             let selected = [
                 (Operation::Hevc, "hevc", "Main 10", 10),
@@ -285,5 +292,27 @@ mod tests {
             negotiate(&s, &c, true, &[]),
             Err(Refusal::SubtitleConversion)
         );
+    }
+    #[test]
+    fn interlaced_direct_play_is_retained_but_segmented_copy_is_refused() {
+        let (mut source, mut client) = inputs();
+        source.video.interlaced = true;
+        assert!(negotiate(&source, &client, true, &[]).unwrap().direct);
+        client.containers.clear();
+        assert_eq!(
+            negotiate(&source, &client, true, &[]),
+            Err(Refusal::Deinterlacing)
+        );
+    }
+    #[test]
+    fn missing_audio_metadata_cannot_claim_direct_compatibility() {
+        let (mut source, client) = inputs();
+        source.audio_channels = 0;
+        assert_eq!(
+            negotiate(&source, &client, true, &[]),
+            Err(Refusal::InvalidMetadata)
+        );
+        source.audio_codec = None;
+        assert!(negotiate(&source, &client, true, &[]).unwrap().direct);
     }
 }

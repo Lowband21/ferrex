@@ -238,6 +238,16 @@ impl Sessions {
         new: NewSession,
         shutdown: CancellationToken,
     ) -> Result<Arc<Session>> {
+        ensure!(!new.plan.direct, "direct playback does not need a session");
+        let mut audio =
+            super::renditions::audio(&new.description, &new.capabilities);
+        ensure!(
+            new.description.audio_index.is_none()
+                || audio
+                    .iter()
+                    .any(|a| a.default && a.operation == new.plan.audio),
+            "selected audio rendition is not supported"
+        );
         let lease = self.cache_lease(config).await?;
         let mut entries = self.entries.lock().await;
         ensure!(entries.len() < MAX_SESSIONS, "transcode capacity reached");
@@ -259,13 +269,6 @@ impl Sessions {
         );
         let id = Uuid::new_v4();
         let directory = config.cache.join(format!("session-{id}"));
-        let mut audio =
-            super::renditions::audio(&new.description, &new.capabilities);
-        ensure!(
-            new.description.audio_index.is_none()
-                || audio.iter().any(|a| a.default),
-            "selected audio rendition is not supported"
-        );
         for rendition in &mut audio {
             if rendition.operation == Operation::Copy {
                 (rendition.segments, rendition.priming_seconds) =
