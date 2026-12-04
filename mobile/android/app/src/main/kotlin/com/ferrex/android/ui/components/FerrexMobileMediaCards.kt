@@ -235,7 +235,10 @@ fun FerrexMobileMediaCard(
             color = PhoneMediaColors.Primary, minLines = if (alignTitleRows) layout.titleMaxLines else 1,
             maxLines = layout.titleMaxLines, overflow = TextOverflow.Ellipsis,
         )
-        listOfNotNull(subtitle?.takeIf(String::isNotBlank), metadata?.takeIf(String::isNotBlank)).distinct().forEach { copy ->
+        // Peer rows also keep one copy line when a card has none (a summary without a year), so
+        // a row cannot shrink under the reader when its cards' summaries arrive.
+        val copies = listOfNotNull(subtitle?.takeIf(String::isNotBlank), metadata?.takeIf(String::isNotBlank)).distinct()
+        copies.ifEmpty { if (alignTitleRows) listOf("") else emptyList() }.forEach { copy ->
             Text(copy, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
                 color = PhoneMediaColors.Secondary, maxLines = layout.subtitleMaxLines, overflow = TextOverflow.Ellipsis)
         }

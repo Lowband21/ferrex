@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,13 +33,16 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,6 +88,7 @@ import com.ferrex.android.ui.library.PhoneBrowseAppliedSummary
 import com.ferrex.android.ui.library.PhoneBrowseQueryPresentation
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
+import kotlinx.coroutines.delay
 
 /** Library preference is retained by the root independently of Collections. */
 internal enum class PhoneLibraryViewMode { Wide, Posters }
@@ -168,65 +173,62 @@ internal fun LibraryDestinationContent(
                 androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
             }
             contextContent?.invoke()
-            if (seriesMetadataLoading || seriesMetadataError != null) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(seriesMetadataError ?: "Loading artwork and summaries…", style = MaterialTheme.typography.bodySmall,
-                        color = PhoneMediaColors.Secondary, modifier = Modifier.weight(1f))
-                    if (seriesMetadataError != null) TextButton(onClick = onRetryQuery) { Text("Retry") }
-                }
-            }
-            val queryOrder = browseQuery.currentOrder
-            if (queryOrder == null) {
-                Box(Modifier.fillMaxWidth().weight(1f).padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(browseQuery.state.error ?: if (browseQuery.state.loading) "Updating Browse…" else "Browse results not ready",
-                            color = PhoneMediaColors.Secondary)
-                        if (!browseQuery.state.loading) TextButton(onClick = onRetryQuery) { Text("Retry") }
+            // The results own all of the remaining height; summary status floats over them (BrowseSummaryStatus).
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                val queryOrder = browseQuery.currentOrder
+                if (queryOrder == null) {
+                    Box(Modifier.fillMaxSize().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(browseQuery.state.error ?: if (browseQuery.state.loading) "Updating Browse…" else "Browse results not ready",
+                                color = PhoneMediaColors.Secondary)
+                            if (!browseQuery.state.loading) TextButton(onClick = onRetryQuery) { Text("Retry") }
+                        }
                     }
-                }
-            } else if (queryOrder.counts.matched == 0) {
-                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text("No ${selectedTab.label.lowercase()} match the applied filters in ${activeInfo?.name.orEmpty()}.", color = PhoneMediaColors.Secondary)
-                }
-            } else if (activeCards.isEmpty()) {
-                LibraryEmptyStatePanel(selectedTab, activeInfo?.name, freshness, selectedLibraryId, summary,
-                    FerrexStageDensityFamily.Compact, Modifier.weight(1f), onSyncSelected, onClearSelected,
-                    onChangeServer, onResetConnection, onOpenDiagnostics)
-            } else {
-                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f).testTag(FerrexQaTags.Phone.LibraryGrid),
-                    contentPadding = PaddingValues(top = if (shellPanels != null) 16.dp else 0.dp, bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    if (shellPanels == null) item("browse-section:${selectedTab.name}", span = { GridItemSpan(maxLineSpan) }) {
-                        val title = if (shellPanels == null) activeInfo?.name ?: selectedTab.label else null
-                        PhoneBrowseAppliedSummary(title, browseQuery)
+                } else if (queryOrder.counts.matched == 0) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("No ${selectedTab.label.lowercase()} match the applied filters in ${activeInfo?.name.orEmpty()}.", color = PhoneMediaColors.Secondary)
                     }
-                    items(count = activeCards.size, key = { activeCards[it].stableKey }) { index ->
-                        val card = activeCards[index]
-                        val chosen=selection?.selected(card.route)==true
-                        val select={ selection?.toggle(card.route); Unit }
-                        val open={ if(selection?.active==true) select() else onSelect(card) }
-                        val selectedModifier=Modifier.semantics {selected=chosen}.then(if(chosen) Modifier.border(2.dp,MaterialTheme.colorScheme.primary) else Modifier)
+                } else if (activeCards.isEmpty()) {
+                    LibraryEmptyStatePanel(selectedTab, activeInfo?.name, freshness, selectedLibraryId, summary,
+                        FerrexStageDensityFamily.Compact, Modifier.fillMaxSize(), onSyncSelected, onClearSelected,
+                        onChangeServer, onResetConnection, onOpenDiagnostics)
+                } else {
+                    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns), state = gridState, modifier = Modifier.fillMaxSize().testTag(FerrexQaTags.Phone.LibraryGrid),
+                        contentPadding = PaddingValues(top = if (shellPanels != null) 16.dp else 0.dp, bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        if (shellPanels == null) item("browse-section:${selectedTab.name}", span = { GridItemSpan(maxLineSpan) }) {
+                            val title = if (shellPanels == null) activeInfo?.name ?: selectedTab.label else null
+                            PhoneBrowseAppliedSummary(title, browseQuery)
+                        }
+                        items(count = activeCards.size, key = { activeCards[it].stableKey }) { index ->
+                            val card = activeCards[index]
+                            val chosen=selection?.selected(card.route)==true
+                            val select={ selection?.toggle(card.route); Unit }
+                            val open={ if(selection?.active==true) select() else onSelect(card) }
+                            val selectedModifier=Modifier.semantics {selected=chosen}.then(if(chosen) Modifier.border(2.dp,MaterialTheme.colorScheme.primary) else Modifier)
 
-                        if (layout == PhoneLibraryViewMode.Wide) {
-                            FerrexMobileWideMediaCard(card.title, presentationFor(card), card.subtitle,
-                                mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
-                                MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
-                                card.imageKey?.let(imageResolutions::get), card.backdropKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
-                                onDetails = open, onPlay = onPlay?.takeUnless {selection?.active==true}?.let { play -> { play(card) } },
-                                modifier=selectedModifier.combinedClickable(onClick=open,onLongClick=select,onLongClickLabel="Select ${card.title}",role=Role.Button),
-                                availability = if (onPlay == null) "Open Details to choose playback" else null,
-                                testTag = "browse-member-${card.stableKey}", imageScope = scope, alignActionRows = columns > 1)
-                        } else {
-                            FerrexMobileMediaCard(card.title, card.subtitle, null,
-                                mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
-                                card.imageKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
-                                layout = MobileMediaCardLayout.Grid, alignTitleRows = columns > 1,
-                                state = MobileMediaCardState(), onClick = open, onLongClick=select, modifier=selectedModifier,
-                                testTag = "browse-member-${card.stableKey}")
+                            if (layout == PhoneLibraryViewMode.Wide) {
+                                FerrexMobileWideMediaCard(card.title, presentationFor(card), card.subtitle,
+                                    mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
+                                    MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
+                                    card.imageKey?.let(imageResolutions::get), card.backdropKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
+                                    onDetails = open, onPlay = onPlay?.takeUnless {selection?.active==true}?.let { play -> { play(card) } },
+                                    modifier=selectedModifier.combinedClickable(onClick=open,onLongClick=select,onLongClickLabel="Select ${card.title}",role=Role.Button),
+                                    availability = if (onPlay == null) "Open Details to choose playback" else null,
+                                    testTag = "browse-member-${card.stableKey}", imageScope = scope, alignActionRows = columns > 1)
+                            } else {
+                                FerrexMobileMediaCard(card.title, card.subtitle, null,
+                                    mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
+                                    card.imageKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
+                                    layout = MobileMediaCardLayout.Grid, alignTitleRows = columns > 1,
+                                    state = MobileMediaCardState(), onClick = open, onLongClick=select, modifier=selectedModifier,
+                                    testTag = "browse-member-${card.stableKey}")
+                            }
                         }
                     }
                 }
+                BrowseSummaryStatus(seriesMetadataLoading, seriesMetadataError, onRetryQuery)
             }
         }
     }
@@ -255,6 +257,30 @@ internal fun LibraryDestinationContent(
     }, confirmButton = { TextButton(onClick = onLibraryChooserDismiss) { Text("Close") } })
     if (panels.open == PhoneBrowsePanel.Status) LibraryStatusDialog(summary, freshness, activeInfo?.name, activeCards.size, fullCachedCount, selectedTab, { panels.open = null }, onSyncSelected, onOpenDiagnostics)
     if (panels.open == PhoneBrowsePanel.Recovery) LibraryRecoveryDialog(freshness, selectedLibraryId, { panels.open = null }, onSyncSelected, onClearSelected, onChangeServer, onResetConnection, onOpenDiagnostics, onRepairSeriesCache.takeIf { selectedTab == HomeLibraryTab.Series })
+}
+
+/**
+ * Card summaries load in viewport batches that start and finish as the reader scrolls; after a
+ * fling, almost every row starts one. Their status draws over the results and takes no layout
+ * space: as a row above the grid it pushed every card down a line and back while a finger held it.
+ * The progress line shows only for a batch still loading after a moment, so quick batches do not
+ * flash it; a failure stays, with Retry, until a later batch succeeds.
+ */
+@Composable
+private fun BoxScope.BrowseSummaryStatus(loading: Boolean, error: String?, onRetry: () -> Unit) {
+    val showLoading by produceState(false, loading) { delay(if (loading) 400L else 250L); value = loading }
+    if (error != null) {
+        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 8.dp)
+            .background(com.ferrex.android.ui.theme.ModernBrowseTheme.Drawer, RoundedCornerShape(4.dp)).padding(start = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(error, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary, modifier = Modifier.weight(1f))
+            TextButton(onClick = onRetry) { Text("Retry") }
+        }
+    } else if (showLoading) {
+        LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp)
+            .semantics { contentDescription = "Loading artwork and summaries" },
+            color = PhoneMediaColors.Accent, trackColor = Color.Transparent)
+    }
 }
 
 internal val PhoneViewSwitchTextSize = 13.sp
