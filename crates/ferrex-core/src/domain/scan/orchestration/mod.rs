@@ -74,8 +74,8 @@ pub use correlation::CorrelationCache;
 pub use delta::{
     DirectMediaDelta, FolderDeltaRepository, MediaMoveDelta,
     NoopFolderDeltaRepository, StoredMediaFile, fingerprints_equivalent,
-    is_direct_child_file, is_immediate_child, reconcile_direct_media,
-    removed_child_prefixes,
+    folder_movie_identity, is_direct_child_file, is_immediate_child,
+    reconcile_direct_media, removed_child_prefixes,
 };
 pub use dispatcher::{
     DefaultJobDispatcher, DispatchStatus, DispatcherActors, JobDispatcher,

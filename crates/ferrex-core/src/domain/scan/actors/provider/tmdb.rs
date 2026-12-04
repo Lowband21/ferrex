@@ -2240,19 +2240,38 @@ impl TmdbMetadataActor {
             IdentityEvidence::for_movie(&path, dedicated_folder).await?;
         let tmdb_id = match self.resolve_explicit_ids(&evidence, false).await? {
             Some(id) => id,
-            None => {
-                let (title, year) = Self::derive_movie_info(
-                    metadata.as_ref(),
-                    &path,
-                    dedicated_folder,
-                );
-                let title = evidence.title.as_deref().unwrap_or(&title);
-                self.search_movie_identity(
-                    &clean_series_title(title),
-                    evidence.year.or(year),
+            None => match self
+                .known_movie_tmdb_id(
+                    command.analyzed.library_id,
+                    command.analyzed.media_id,
                 )
                 .await?
-            }
+            {
+                // A file that already belongs to a movie (rewritten in place,
+                // or a replacement in the movie's folder) keeps that movie
+                // unless its own sidecar or name says otherwise.
+                Some(id) => {
+                    tracing::info!(
+                        path = %command.analyzed.path_norm,
+                        tmdb_id = id,
+                        "keeping the existing movie identity for this file"
+                    );
+                    id
+                }
+                None => {
+                    let (title, year) = Self::derive_movie_info(
+                        metadata.as_ref(),
+                        &path,
+                        dedicated_folder,
+                    );
+                    let title = evidence.title.as_deref().unwrap_or(&title);
+                    self.search_movie_identity(
+                        &clean_series_title(title),
+                        evidence.year.or(year),
+                    )
+                    .await?
+                }
+            },
         };
         let movie_ref = self
             .build_movie_reference(
@@ -2321,6 +2340,21 @@ impl TmdbMetadataActor {
             prepared_at: Utc::now(),
             image_jobs,
         });
+    }
+
+    async fn known_movie_tmdb_id(
+        &self,
+        library_id: LibraryId,
+        media_id: MediaID,
+    ) -> Result<Option<u64>> {
+        match media_id {
+            MediaID::Movie(movie_id) => {
+                self.media_refs
+                    .get_movie_tmdb_id(library_id, &movie_id)
+                    .await
+            }
+            _ => Ok(None),
+        }
     }
 
     async fn search_movie_identity(

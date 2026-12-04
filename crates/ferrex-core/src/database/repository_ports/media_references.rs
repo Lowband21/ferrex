@@ -207,6 +207,12 @@ pub trait MediaReferencesRepository: Send + Sync {
 
     async fn get_movie_reference(&self, id: &MovieID)
     -> Result<MovieReference>;
+    /// The TMDB ID of a stored movie in this library, if the movie exists.
+    async fn get_movie_tmdb_id(
+        &self,
+        library_id: LibraryId,
+        id: &MovieID,
+    ) -> Result<Option<u64>>;
     async fn get_series_reference(&self, id: &SeriesID) -> Result<Series>;
     async fn get_season_reference(
         &self,

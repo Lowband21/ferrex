@@ -36,19 +36,21 @@ use ferrex_core::domain::scan::orchestration::context::{
 };
 use ferrex_core::domain::scan::orchestration::{
     CorrelationCache, DefaultJobDispatcher, DefaultLibraryActor,
-    DispatchStatus, DispatcherActors, FolderScanJob, InMemoryBudget,
-    InMemorySeriesScanStateRepository, InProcJobEventBus, JobDispatcher,
-    JobKind, JobLease, JobPayload, JobPriority, JobRecord, LibraryActorCommand,
-    LibraryActorConfig, LibraryActorHandle, LibraryCommandExecutor,
-    LibraryRootsId, MaintenanceLibrary, MaintenancePlanningLimits,
-    MediaAnalyzeJob, MediaFingerprint, NoopActorObserver, OrchestratorConfig,
-    OrchestratorRuntime, OrchestratorRuntimeBuilder, PostgresCursorRepository,
-    PostgresQueueService, QueueService, ScanCursor, ScanCursorId,
-    ScanCursorRepository, ScanReason, SeriesResolution, SeriesResolverPort,
-    SeriesScanState, SeriesScanStateRepository, WatchStrategy, normalize_path,
+    DispatchStatus, DispatcherActors, EnqueueRequest, FolderScanJob,
+    InMemoryBudget, InMemorySeriesScanStateRepository, InProcJobEventBus,
+    JobDispatcher, JobKind, JobLease, JobPayload, JobPriority, JobRecord,
+    LibraryActorCommand, LibraryActorConfig, LibraryActorHandle,
+    LibraryCommandExecutor, LibraryRootsId, MaintenanceLibrary,
+    MaintenancePlanningLimits, MediaAnalyzeJob, MediaFingerprint,
+    NoopActorObserver, OrchestratorConfig, OrchestratorRuntime,
+    OrchestratorRuntimeBuilder, PostgresCursorRepository, PostgresQueueService,
+    QueueService, ScanCursor, ScanCursorId, ScanCursorRepository, ScanReason,
+    SeriesResolution, SeriesResolverPort, SeriesScanState,
+    SeriesScanStateRepository, WatchStrategy, normalize_path,
     plan_maintenance_sweep,
 };
 use ferrex_core::error::Result as CoreResult;
+use ferrex_core::types::ids::MovieID;
 use ferrex_core::types::{LibraryId, LibraryReference, LibraryType};
 use ferrex_core::types::{MediaID, VideoMediaType};
 use notify::Event;
@@ -417,6 +419,131 @@ async fn forced_poll_strategy_discovers_changes_without_native_notify()
     );
 
     watcher.unregister_library(library_id).await;
+    db.cleanup().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn replacement_file_keeps_the_movie_of_its_folder() -> Result<()> {
+    let db = TestDatabase::create().await?;
+    let temp = TempDir::new().context("create library tempdir")?;
+    let root = temp.path().to_path_buf();
+    let library_id = LibraryId(Uuid::now_v7());
+    seed_movie_library(&db.pool, library_id, &root).await?;
+    let harness = build_harness(&db.pool, library_id, &root).await?;
+
+    // An upgrade deletes the movie's file and writes one with another name.
+    let upgraded = root.join("Terminator 2 Judgement Day (1991)");
+    // An earlier scan already tombstoned the old file and the replacement
+    // failed to be identified by name.
+    let stranded = root.join("Stranded Movie (1999)");
+    let mut expected = std::collections::BTreeMap::new();
+    for (folder, already_tombstoned) in [(&upgraded, false), (&stranded, true)]
+    {
+        tokio::fs::create_dir_all(folder).await?;
+        let old_file = folder.join("Movie (1991) Bluray-1080p.mkv");
+        tokio::fs::write(&old_file, b"old encode").await?;
+        seed_media_file(
+            &db.pool,
+            library_id,
+            &old_file,
+            &fingerprint_for_path(&old_file)?,
+        )
+        .await?;
+        let movie_id =
+            seed_movie_for_file(&db.pool, library_id, &old_file).await?;
+        tokio::fs::remove_file(&old_file).await?;
+        if already_tombstoned {
+            sqlx::query(
+                "UPDATE media_files SET is_available = FALSE, \
+                 tombstoned_at = NOW(), tombstone_reason = 'folder_delta_file_missing' \
+                 WHERE library_id = $1 AND file_path = $2",
+            )
+            .bind(library_id.0)
+            .bind(normalize_path(&old_file)?)
+            .execute(&db.pool)
+            .await?;
+        }
+        let new_file = folder.join("Movie (1991) Remux-2160p.mkv");
+        tokio::fs::write(&new_file, b"new remux with many more bytes").await?;
+        expected.insert(
+            normalize_path(&new_file)?,
+            MediaID::Movie(MovieID(movie_id)),
+        );
+    }
+    // A movie folder with no stored movie gets no borrowed identity.
+    let fresh = root.join("Fresh Movie (2001)");
+    tokio::fs::create_dir_all(&fresh).await?;
+    let fresh_file = fresh.join("Fresh Movie (2001).mkv");
+    tokio::fs::write(&fresh_file, b"fresh").await?;
+
+    // Migration 071 reopens only the folder whose movie points at a
+    // tombstoned file, so an unchanged listing is scanned again.
+    let scanned_at = Utc::now();
+    for folder in [&upgraded, &stranded] {
+        upsert_cursor(&harness.cursors, library_id, folder, scanned_at, "x")
+            .await?;
+    }
+    sqlx::raw_sql(include_str!(
+        "../migrations/071_reopen_movie_folders_missing_current_file.sql"
+    ))
+    .execute(&db.pool)
+    .await?;
+    for (folder, reopened) in [(&upgraded, false), (&stranded, true)] {
+        let cursor = harness
+            .cursors
+            .get(&cursor_id(library_id, folder)?)
+            .await?
+            .context("cursor is kept")?;
+        assert_eq!(cursor.listing_hash.is_empty(), reopened);
+        assert_eq!(
+            cursor.last_scan_at < scanned_at - chrono::Duration::days(1),
+            reopened
+        );
+    }
+
+    clear_jobs_for_library(&db.pool, library_id).await?;
+    for folder in [&upgraded, &stranded, &fresh] {
+        let job =
+            folder_scan_job(library_id, &root, folder, ScanReason::HotChange)?;
+        harness
+            .queue
+            .enqueue(EnqueueRequest::new(
+                JobPriority::P0,
+                JobPayload::FolderScan(job),
+            ))
+            .await?;
+    }
+    let scanned = dispatch_ready_jobs(
+        &harness.queue,
+        &harness.dispatcher,
+        JobKind::FolderScan,
+        8,
+    )
+    .await?;
+    assert_eq!(scanned, 3);
+
+    let mut analyzed = ready_analyze_media_ids(&db.pool, library_id).await?;
+    let fresh_id = analyzed
+        .remove(&normalize_path(&fresh_file)?)
+        .context("fresh file is analyzed")?;
+    assert!(
+        expected.values().all(|id| *id != fresh_id),
+        "a folder without a stored movie keeps the discovered identity"
+    );
+    assert_eq!(
+        analyzed, expected,
+        "each replacement is analyzed as its folder's movie"
+    );
+
+    let upgraded_old = media_file_row(
+        &db.pool,
+        library_id,
+        &upgraded.join("Movie (1991) Bluray-1080p.mkv"),
+    )
+    .await?;
+    assert_eq!(upgraded_old.is_available, Some(false));
+
     db.cleanup().await?;
     Ok(())
 }
@@ -1043,6 +1170,61 @@ async fn seed_media_file_with_path(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Make the stored file at `path` the current file of a new movie.
+async fn seed_movie_for_file(
+    pool: &PgPool,
+    library_id: LibraryId,
+    path: &Path,
+) -> Result<Uuid> {
+    let movie_id = Uuid::now_v7();
+    let path_norm = normalize_path(path)?;
+    let tmdb_id = (movie_id.as_u128() % 1_000_000_000) as i64 + 1;
+    let inserted = sqlx::query(
+        "INSERT INTO movie_references (id, library_id, file_id, tmdb_id, title) \
+         SELECT $1, library_id, id, $3, 'Seeded movie' FROM media_files \
+         WHERE library_id = $2 AND file_path = $4",
+    )
+    .bind(movie_id)
+    .bind(library_id.0)
+    .bind(tmdb_id)
+    .bind(&path_norm)
+    .execute(pool)
+    .await?;
+    assert_eq!(inserted.rows_affected(), 1);
+    sqlx::query(
+        "UPDATE media_files SET media_id = $1 \
+         WHERE library_id = $2 AND file_path = $3",
+    )
+    .bind(movie_id)
+    .bind(library_id.0)
+    .bind(&path_norm)
+    .execute(pool)
+    .await?;
+    Ok(movie_id)
+}
+
+async fn ready_analyze_media_ids(
+    pool: &PgPool,
+    library_id: LibraryId,
+) -> Result<std::collections::BTreeMap<String, MediaID>> {
+    let payloads: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT payload FROM orchestrator_jobs \
+         WHERE library_id = $1 AND kind = $2 AND state = 'ready'",
+    )
+    .bind(library_id.0)
+    .bind(JobKind::MediaAnalyze as i16)
+    .fetch_all(pool)
+    .await?;
+    let mut ids = std::collections::BTreeMap::new();
+    for payload in payloads {
+        if let JobPayload::MediaAnalyze(job) = serde_json::from_value(payload)?
+        {
+            ids.insert(job.path_norm, job.media_id);
+        }
+    }
+    Ok(ids)
 }
 
 struct MediaFileRow {

@@ -1035,6 +1035,31 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         self.get_movie(id).await
     }
 
+    async fn get_movie_tmdb_id(
+        &self,
+        library_id: LibraryId,
+        id: &MovieID,
+    ) -> Result<Option<u64>> {
+        let tmdb_id = sqlx::query_scalar!(
+            r#"
+            SELECT tmdb_id
+            FROM movie_references
+            WHERE id = $1 AND library_id = $2
+            "#,
+            id.to_uuid(),
+            library_id.as_uuid()
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!("Database query failed: {}", e))
+        })?;
+
+        Ok(tmdb_id
+            .and_then(|id| u64::try_from(id).ok())
+            .filter(|id| *id > 0))
+    }
+
     async fn get_series_reference(&self, id: &SeriesID) -> Result<Series> {
         let series_uuid = id.to_uuid();
 

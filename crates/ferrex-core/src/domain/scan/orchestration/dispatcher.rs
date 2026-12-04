@@ -27,7 +27,7 @@ use crate::domain::scan::orchestration::{
     correlation::CorrelationCache,
     delta::{
         FolderDeltaRepository, NoopFolderDeltaRepository,
-        fingerprints_equivalent, reconcile_direct_media,
+        fingerprints_equivalent, folder_movie_identity, reconcile_direct_media,
         removed_child_prefixes,
     },
     enqueuer::PipelineEnqueuer,
@@ -883,6 +883,11 @@ where
             .list_media_directly_under(library_id, &folder_path)
             .await
             .map_err(classify_media_error)?;
+        // A dedicated movie folder is one movie: a new file there replaces or
+        // joins that movie rather than being identified again from its name.
+        let folder_movie = matches!(context, FolderScanContext::Movie(_))
+            .then(|| folder_movie_identity(&stored))
+            .flatten();
         let mut delta = reconcile_direct_media(stored, discovered);
 
         for move_delta in &delta.moves {
@@ -898,7 +903,7 @@ where
         }
 
         let mut additions_requiring_pipeline = Vec::new();
-        for media in delta.additions.into_iter() {
+        for mut media in delta.additions.into_iter() {
             let candidates = self
                 .deltas
                 .find_available_media_by_fingerprint(
@@ -934,13 +939,29 @@ where
                 continue;
             }
 
+            if let Some(movie_id) = folder_movie
+                && matches!(media.media_id, MediaID::Movie(_))
+            {
+                debug!(
+                    path = %media.path_norm,
+                    movie_id = %movie_id.0,
+                    "new file in a movie folder keeps the folder's movie"
+                );
+                media.media_id = MediaID::Movie(movie_id);
+            }
             additions_requiring_pipeline.push(media);
         }
         delta.additions = additions_requiring_pipeline;
 
-        if !delta.removals.is_empty() {
-            let removed_paths = delta
-                .removals
+        // Rows tombstoned by an earlier scan are listed as removals again on
+        // every changed listing; only newly missing files change the catalog.
+        let newly_missing: Vec<_> = delta
+            .removals
+            .iter()
+            .filter(|media| media.is_available)
+            .collect();
+        if !newly_missing.is_empty() {
+            let removed_paths = newly_missing
                 .iter()
                 .map(|media| media.path_norm.clone())
                 .collect();
@@ -952,7 +973,13 @@ where
                 )
                 .await
                 .map_err(classify_media_error)?;
-            for removed in &delta.removals {
+            for removed in &newly_missing {
+                // A movie already re-pointed at its replacement is unchanged.
+                if matches!(removed.media_id, MediaID::Movie(_))
+                    && removed.current_file_of_movie.is_none()
+                {
+                    continue;
+                }
                 self.invalidate_intelligence_catalog_change(
                     library_id,
                     removed.media_id,

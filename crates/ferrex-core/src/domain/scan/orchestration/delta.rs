@@ -6,7 +6,7 @@
 //! paths.
 
 use async_trait::async_trait;
-use ferrex_model::MediaID;
+use ferrex_model::{MediaID, MovieID};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -24,6 +24,9 @@ pub struct StoredMediaFile {
     pub path_norm: String,
     pub fingerprint: MediaFingerprint,
     pub is_available: bool,
+    /// The movie whose current file this row is, if any. Tombstoned rows
+    /// keep it, so a folder remembers its movie after the file is gone.
+    pub current_file_of_movie: Option<MovieID>,
 }
 
 /// A fingerprint-preserving rename/move inside the same library.
@@ -262,6 +265,19 @@ pub fn reconcile_direct_media(
     delta
 }
 
+/// The movie a dedicated movie folder holds: the one movie whose current file
+/// is stored directly under the folder, whether that file is present, gone or
+/// already tombstoned. A new file in the folder (a quality upgrade, or a file
+/// written before or after the old one was deleted) keeps this identity
+/// instead of being identified again from its name. Returns `None` when no
+/// movie, or more than one, has its current file here.
+pub fn folder_movie_identity(stored: &[StoredMediaFile]) -> Option<MovieID> {
+    let mut movies =
+        stored.iter().filter_map(|file| file.current_file_of_movie);
+    let movie = movies.next()?;
+    movies.all(|other| other == movie).then_some(movie)
+}
+
 /// Returns true when two fingerprints identify the same file content/location
 /// for incremental reconciliation purposes.
 pub fn fingerprints_equivalent(
@@ -408,6 +424,7 @@ mod tests {
             path_norm: path.to_string(),
             fingerprint,
             is_available: true,
+            current_file_of_movie: None,
         }
     }
 
@@ -500,6 +517,34 @@ mod tests {
         );
 
         assert_eq!(removed, vec!["/library/Series/Season 01".to_string()]);
+    }
+
+    #[test]
+    fn folder_identity_is_the_single_movie_with_its_current_file_here() {
+        let movie = MovieID::new();
+        let mut old =
+            stored("/library/movie/old.mkv", MediaID::Movie(movie), fp(10, 20));
+        old.current_file_of_movie = Some(movie);
+        old.is_available = false;
+        // A legacy row without a movie reference does not count.
+        let orphan = stored(
+            "/library/movie/orphan.mkv",
+            MediaID::new(VideoMediaType::Movie),
+            fp(11, 21),
+        );
+        assert_eq!(
+            folder_movie_identity(&[old.clone(), orphan.clone()]),
+            Some(movie)
+        );
+        assert_eq!(folder_movie_identity(&[orphan]), None);
+
+        let mut other = stored(
+            "/library/movie/other.mkv",
+            MediaID::new(VideoMediaType::Movie),
+            fp(12, 22),
+        );
+        other.current_file_of_movie = Some(MovieID::new());
+        assert_eq!(folder_movie_identity(&[old, other]), None);
     }
 
     #[test]

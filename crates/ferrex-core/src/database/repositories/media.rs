@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use ferrex_contracts::id::MediaIDLike;
-use ferrex_model::MediaID;
 use ferrex_model::media_type::VideoMediaType;
+use ferrex_model::{MediaID, MovieID};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -1108,6 +1108,7 @@ impl PostgresMediaRepository {
         fingerprint_size: Option<i64>,
         fingerprint_mtime_ms: Option<i64>,
         fingerprint_weak_hash: Option<String>,
+        current_file_of_movie: Option<Uuid>,
     ) -> Result<StoredMediaFile> {
         let media_id = Self::media_id_from_parts(media_uuid, &media_type)?;
         let fingerprint = MediaFingerprint {
@@ -1124,6 +1125,7 @@ impl PostgresMediaRepository {
             path_norm: file_path,
             fingerprint,
             is_available,
+            current_file_of_movie: current_file_of_movie.map(MovieID),
         })
     }
 }
@@ -1139,12 +1141,16 @@ impl FolderDeltaRepository for PostgresMediaRepository {
         let child_prefix = format!("{root}/%");
         let rows = sqlx::query!(
             r#"
-            SELECT id, media_id, media_type::text AS "media_type!", file_path, file_size,
-                   is_available, fingerprint_device_id, fingerprint_inode,
-                   fingerprint_size, fingerprint_mtime_ms, fingerprint_weak_hash
-            FROM media_files
-            WHERE library_id = $1
-              AND file_path LIKE $2
+            SELECT mf.id, mf.media_id, mf.media_type::text AS "media_type!", mf.file_path,
+                   mf.file_size, mf.is_available, mf.fingerprint_device_id,
+                   mf.fingerprint_inode, mf.fingerprint_size, mf.fingerprint_mtime_ms,
+                   mf.fingerprint_weak_hash,
+                   (SELECT mr.id FROM movie_references mr
+                    WHERE mr.file_id = mf.id AND mr.library_id = mf.library_id
+                    LIMIT 1) AS "current_file_of_movie?"
+            FROM media_files mf
+            WHERE mf.library_id = $1
+              AND mf.file_path LIKE $2
             "#,
             library_id.as_uuid(),
             child_prefix
@@ -1172,6 +1178,7 @@ impl FolderDeltaRepository for PostgresMediaRepository {
                     row.fingerprint_size,
                     row.fingerprint_mtime_ms,
                     row.fingerprint_weak_hash,
+                    row.current_file_of_movie,
                 )
             })
             .filter_map(|result| match result {
@@ -1246,6 +1253,7 @@ impl FolderDeltaRepository for PostgresMediaRepository {
                     row.fingerprint_size,
                     row.fingerprint_mtime_ms,
                     row.fingerprint_weak_hash,
+                    None,
                 )
             })
             .collect()
