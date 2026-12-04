@@ -35,6 +35,7 @@ import com.ferrex.android.tv.ui.TvHomeRowsAdjust
 import com.ferrex.android.tv.ui.TvHomeRowsHost
 import com.ferrex.android.tv.ui.TvAccountServerScreen
 import com.ferrex.android.tv.ui.rememberTvHomeRailStates
+import com.ferrex.android.tv.ui.tvHomeHeaderKeys
 
 import com.ferrex.android.tv.ui.TvNavigationShell
 import com.ferrex.android.tv.ui.foundation.rememberTvFocusRestorer
@@ -68,7 +69,8 @@ import java.util.UUID
  * on the same fixture, so the two can be compared on the same display. Home-only extras show the
  * sections the fixture otherwise lacks: `offline` (connection banner), `notice` (playback notice
  * text), `status` (Home service status panel), `no_resume` (no Continue Watching), `resume_state`
- * (`empty` or `error` Continue Watching) and `empty_shelf` (first shelf unavailable, no items). `rows`
+ * (`empty` or `error` Continue Watching), `empty_shelf` (first shelf unavailable, no items) and
+ * `short_shelf` (first shelf of three posters, so its See all card is on screen). `rows`
  * applies to the production Home too. `account` opens the real Account & Server screen with its rows
  * preview (the sidebar switches between Home and Account, keeping Home's place, as on the TV), and
  * `adjust` opens it with the preview already showing. `nudge_px` moves Home's scroll that far off its
@@ -91,6 +93,7 @@ class TvRowsReferenceActivity : ComponentActivity() {
             noResume = intent.getBooleanExtra("no_resume", false),
             resumeState = intent.getStringExtra("resume_state"),
             emptyShelf = intent.getBooleanExtra("empty_shelf", false),
+            shortShelf = intent.getBooleanExtra("short_shelf", false),
         )
         val fixture = rowsReferenceFixture(File(filesDir, "compact-tv-preview"))
         val loader = ImageLoader.Builder(this).build()
@@ -117,7 +120,7 @@ private class RowsReferenceFixture(
 )
 
 private data class HomeVariant(val offline: Boolean, val notice: String?, val status: Boolean, val noResume: Boolean,
-    val resumeState: String? = null, val emptyShelf: Boolean = false)
+    val resumeState: String? = null, val emptyShelf: Boolean = false, val shortShelf: Boolean = false)
 
 /** The production Home on the fixture: the real shell, viewport, rails and cards. */
 @Composable
@@ -138,17 +141,22 @@ private fun ProductionHomeRows(
                     firstShelf = false
                     row.copy(state = HomeRowState.Unavailable, subtitle = "This collection could not load.", items = emptyList())
                 }
+                row.kind == HomeRowKind.Collection && variant.shortShelf && firstShelf -> {
+                    firstShelf = false
+                    row.copy(items = row.items.take(3))
+                }
                 else -> row
             }
         }
         if (variant.status) fixture.home.copy(status = HomeStatus.Error, message = "Home could not refresh. Showing saved rows.", rows = rows)
         else fixture.home.copy(rows = rows)
     }
-    // See all needs an open-row action and a collection destination; neither navigates here.
-    val actions = remember { HomePresentationActions(onDetails = { _, _ -> }, onOpenRow = {}) }
     val focusRestorer = rememberTvFocusRestorer(TvHomeFocusPolicy.SCREEN_HOME)
     val header = remember { FocusRequester() }
     var destination by remember { mutableStateOf(if (account || adjust) "account" else "home") }
+    // See all needs an open-row action and a collection destination. Here it opens Account, so Back
+    // shows where Home puts focus on return.
+    val actions = remember { HomePresentationActions(onDetails = { _, _ -> }, onOpenRow = { destination = "account" }) }
     var homeRows by remember { mutableStateOf(rows) }
     var rowsAdjust by remember { mutableStateOf(if (adjust) TvHomeRowsAdjust(rows.coerceIn(TvHomeRowChoices)) else null) }
     // Home's place outlives a visit to Account, as TvHomeScreen's retained visit does.
@@ -182,9 +190,11 @@ private fun ProductionHomeRows(
             onRetryLibraries = {}, onSyncSelected = {}, onClearSelected = {}, onClearAll = {},
             onSignOut = {}, onChangeServer = {}, onResetConnection = {}, onOpenDiagnostics = {},
             onFocusHeader = focusHeader, scrollState = scroll, railStates = rails, contentPadding = padding,
-            rows = shown,
+            rows = shown, homeHeaderKeys = tvHomeHeaderKeys(channelsEnabled = false),
         ) }
         if (destination == "account") {
+            // TvHomeScreen handles Back in production; here it returns to Home the same way.
+            androidx.activity.compose.BackHandler(enabled = rowsAdjust == null) { destination = "home" }
             TvHomeRowsHost(homeRows, rowsAdjust, onAdjust = { rowsAdjust = it }, onKeep = { homeRows = it }, home = { shown ->
                 home(shown, rememberTvFocusRestorer("${TvHomeFocusPolicy.SCREEN_HOME}-rows-preview"), rememberScrollState(),
                     rememberTvHomeRailStates(scope), null)

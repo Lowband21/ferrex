@@ -138,8 +138,8 @@ internal fun TvHomeRowsPreview(
     Box(modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalTvFocusAllowed provides false) { home(adjust.shown) }
         Row(
-            // Home's top inset is 12dp. The end inset clears a first shelf's see-all icon at every row count.
-            Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = HeaderActionsClearance).height(24.dp)
+            // Home's top inset is 12dp; the end inset is about the row headers' own.
+            Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 24.dp).height(24.dp)
                 .focusRequester(requester)
                 .onPreviewKeyEvent { event ->
                     // Every key stays here, so focus can't leave the preview for Home or the shell.
@@ -166,9 +166,6 @@ internal fun TvHomeRowsPreview(
         }
     }
 }
-
-/** The row header's end inset plus its icon cell, at 2 rows (the widest): about 56dp, with a gap. */
-private val HeaderActionsClearance = 64.dp
 
 @Composable
 private fun Chevron(degrees: Float, enabled: Boolean) {

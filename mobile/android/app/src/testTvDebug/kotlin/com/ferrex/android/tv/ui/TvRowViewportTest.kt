@@ -166,6 +166,35 @@ class TvRowViewportTest {
         assertTrue(screen.tag("header").config.getOrNull(SemanticsProperties.Focused) == true)
     }
 
+    @Test(timeout = 60_000)
+    fun seeAllIsTheRailsLastCardAndARestoredPlaceRevealsIt() = withScreen(640, 400, 1f) { screen ->
+        val entries = (1..12).map { n -> TvPosterEntry("movie$n", "Movie $n", "2026", null, null, null, null) }
+        val surface = "home-row:shelf"
+        val focus = TvFocusRestorer("home")
+        focus.record(surface, TvRailSeeAllKey)
+        val rail = androidx.compose.foundation.lazy.LazyListState()
+        var opened = 0
+        screen.setContent {
+            FerrexTheme {
+                TvPosterRow(null, "", entries, emptyMap(), null, ServerCacheScope.from("https://example.test", "test"),
+                    focus, surface, autoFocus = true, onSelect = {}, listState = rail,
+                    onSeeAll = { opened++ }, rowTitle = "Shelf")
+            }
+        }
+        screen.settle()
+        // The rail starts at its first poster; the restored place is off screen until revealed.
+        val seeAll = FerrexQaTags.Tv.action(surface, "see-all")
+        assertTrue(screen.tag(seeAll).config.getOrNull(SemanticsProperties.Focused) == true)
+        assertEquals(entries.size, rail.layoutInfo.visibleItemsInfo.last().index)
+        screen.press(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertEquals("movie12", focus.state.lastTarget("home")?.item)
+        screen.press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertEquals(TvRailSeeAllKey, focus.state.lastTarget("home")?.item)
+        assertTrue(screen.tag(seeAll).config.getOrNull(SemanticsProperties.Focused) == true)
+        screen.press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(1, opened)
+    }
+
     private fun withScreen(width: Int, height: Int, fontScale: Float, body: (Screen) -> Unit) {
         android.os.Trace::class.java.getDeclaredMethod("setAppTracingAllowed", Boolean::class.javaPrimitiveType)
             .apply { isAccessible = true }.invoke(null, false)

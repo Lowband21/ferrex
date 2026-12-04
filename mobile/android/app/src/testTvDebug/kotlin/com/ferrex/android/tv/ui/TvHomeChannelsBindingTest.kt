@@ -66,7 +66,7 @@ class TvHomeChannelsBindingTest {
         assertEquals(selected, binding.channelIds) // No window truncation becomes the saved source list.
         val row = HomeFeatureRow("channels", "Channels", "", HomeRowKind.Collection, HomeRowState.Ready, emptyList())
         val home = HomeFeatureState(HomeStatus.Ready, "Home", "", listOf(row))
-        assertEquals(row.surfaceKey, tvHomePreferredSurface(home, row.surfaceKey, false, false, setOf(row.surfaceKey)))
-        assertNull(tvHomePreferredSurface(home, row.surfaceKey, false, false, emptySet()))
+        assertEquals(row.surfaceKey, tvHomePreferredSurface(home, row.surfaceKey, false, setOf(row.surfaceKey)))
+        assertNull(tvHomePreferredSurface(home, row.surfaceKey, false, emptySet()))
     }
 }

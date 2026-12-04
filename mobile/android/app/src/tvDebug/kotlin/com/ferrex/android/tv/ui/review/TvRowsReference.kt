@@ -47,7 +47,6 @@ import com.ferrex.android.tv.ui.TvRowMetrics
 import com.ferrex.android.tv.ui.TvWideMaterial
 import com.ferrex.android.tv.ui.tvCompactTextStyle
 import com.ferrex.android.tv.ui.tvRowMetrics
-import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** Where a compact tier shows the focused card's full line. Compared on this reference only. */
@@ -121,7 +120,7 @@ private fun ResumeSection(
         focused.title to listOfNotNull(focused.subtitle, focused.tertiary).joinToString(" · ")
     } else null
     Column(Modifier.fillMaxWidth().height(m.resumeSlot.px())) {
-        ReferenceHeader(m, "Continue Watching", icons = false, line = line, anchor = anchor,
+        ReferenceHeader(m, "Continue Watching", line = line, anchor = anchor,
             focusedX = m.railStart + focusedCard * (m.resumeWidth + m.cardGap))
         Spacer(Modifier.height(m.headingGap.px()))
         LazyRow(
@@ -185,7 +184,7 @@ private fun PosterShelf(
         entry.title to entry.subtitle
     }
     Column(Modifier.fillMaxWidth().height(m.shelf.px())) {
-        ReferenceHeader(m, title, icons = true, line = line, anchor = anchor,
+        ReferenceHeader(m, title, line = line, anchor = anchor,
             focusedX = m.railStart + (focusedCard ?: 0) * (m.posterWidth + m.cardGap))
         Spacer(Modifier.height(m.headingGap.px()))
         LazyRow(
@@ -227,12 +226,11 @@ private fun ReferencePoster(
     }
 }
 
-/** Row title, the focused card's line in compact tiers, and header-height icon cells (no boxes). */
+/** Row title and the focused card's line in compact tiers. Headers take no focus and have no icons. */
 @Composable
 private fun ReferenceHeader(
     m: TvRowMetrics,
     title: String,
-    icons: Boolean,
     line: Pair<String, String>?,
     anchor: TvFocusedLineAnchor,
     focusedX: Int,
@@ -251,27 +249,19 @@ private fun ReferenceHeader(
                     ReferenceText(line.second, m.style(TvCompactTextRole.Metadata), ModernBrowseTheme.Muted)
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(m.cardGap.px())) {
-                if (icons) {
-                    BrowseIcon("status", size = (m.headerLine * 0.7f).toInt().px(), tint = ModernBrowseTheme.Muted)
-                    BrowseIcon("browse", size = (m.headerLine * 0.7f).toInt().px(), tint = ModernBrowseTheme.Muted)
-                }
-            }
         },
     ) { measurables, constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val iconCells = measurables[2].measure(loose)
-        val iconsX = constraints.maxWidth - m.railStart - iconCells.width
-        val heading = measurables[0].measure(loose.copy(maxWidth = (iconsX - m.railStart - spacing).coerceAtLeast(0)))
+        val lineEnd = constraints.maxWidth - m.railStart
+        val heading = measurables[0].measure(loose.copy(maxWidth = (lineEnd - m.railStart - spacing).coerceAtLeast(0)))
         val headingEnd = m.railStart + heading.width + spacing
-        val focusedLine = measurables[1].measure(loose.copy(maxWidth = (iconsX - spacing - headingEnd).coerceAtLeast(0)))
+        val focusedLine = measurables[1].measure(loose.copy(maxWidth = (lineEnd - spacing - headingEnd).coerceAtLeast(0)))
         layout(constraints.maxWidth, constraints.maxHeight) {
             fun centered(height: Int) = (constraints.maxHeight - height) / 2
             heading.place(m.railStart, centered(heading.height))
-            iconCells.place(iconsX, centered(iconCells.height))
             val lineX = when (anchor) {
                 TvFocusedLineAnchor.HeaderStart -> headingEnd
-                TvFocusedLineAnchor.AboveCard -> focusedX.coerceAtMost(iconsX - spacing - focusedLine.width).coerceAtLeast(headingEnd)
+                TvFocusedLineAnchor.AboveCard -> focusedX.coerceAtMost(lineEnd - spacing - focusedLine.width).coerceAtLeast(headingEnd)
             }
             focusedLine.place(lineX, centered(focusedLine.height))
         }

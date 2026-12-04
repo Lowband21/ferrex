@@ -30,23 +30,21 @@ class TvHomeFocusLifetimeTest {
         return HomeFeatureRow(id, id, "", HomeRowKind.Collection, HomeRowState.Ready, cards)
     }
 
-    @Test fun descriptionOnlyHeaderRestoresItsInfoOpenerWithoutInventingCollectionNavigation() {
-        val source = row("described", 2).copy(subtitle = "Available selections from this collection")
-        val home = HomeFeatureState(HomeStatus.Ready, "Home", "", listOf(source))
-        val focus = TvFocusRestorer("home")
-        val header = homeRowHeaderSurface(source.surfaceKey)
-        focus.record(header, "info")
-        assertEquals(header, tvHomePreferredSurface(home, header, false, false))
-        assertEquals("info", focus.restoreItem(header, homeRowHeaderKeys(source.subtitle, false), "info"))
-        // A later destination admission keeps this exact information opener.
-        assertEquals("info", focus.restoreItem(header, homeRowHeaderKeys(source.subtitle, true), "see-all"))
-        // Removing description retires only that opener, within the same header.
-        assertEquals("see-all", focus.restoreItem(header, homeRowHeaderKeys("", true), "see-all"))
-        val withoutDescription = home.copy(rows = listOf(source.copy(subtitle = "")))
-        assertEquals(source.surfaceKey, tvHomePreferredSurface(withoutDescription, header, false, false))
+    @Test fun aPlaceSavedOnARowHeaderLandsOnARenderedTargetAndCardlessRowsArePassive() {
+        // Row headers took focus (info, See all) before See all became the rail's last card. A place
+        // retained from then must land on a rendered target, never on a header with nothing to focus.
+        val source = row("described", 2).copy(subtitle = "Available selections from this collection",
+            destination = HomeRowDestination.Collection("described", "Described"))
+        val home = HomeFeatureState(HomeStatus.Ready, "Home", "", listOf(row("first", 1), source))
+        val retainedHeader = "${source.surfaceKey}:header"
+        assertEquals(home.rows.first().surfaceKey, tvHomePreferredSurface(home, retainedHeader, false))
+        assertEquals(source.surfaceKey, tvHomePreferredSurface(home, source.surfaceKey, false))
+        // A row with no cards is passive, whatever its description or destination.
+        val empty = source.copy(state = HomeRowState.Unavailable, items = emptyList())
+        assertNull(tvHomePreferredSurface(home.copy(rows = listOf(empty)), empty.surfaceKey, false))
         // Channel status text is rendered by its own owner, not a phantom header.
         val channels = source.copy(kind = HomeRowKind.Channels)
-        assertEquals(channels.surfaceKey, tvHomePreferredSurface(home.copy(rows = listOf(channels)), header, false, false,
+        assertEquals(channels.surfaceKey, tvHomePreferredSurface(home.copy(rows = listOf(channels)), retainedHeader, false,
             additionalSurfaces = setOf(channels.surfaceKey)))
     }
 
@@ -70,7 +68,7 @@ class TvHomeFocusLifetimeTest {
             val retained = rememberTvHomeRailStates("same-authority")
             SideEffect { rails = retained }
             if (homeVisible) {
-                val surface = tvHomePreferredSurface(home, focus.state.lastTarget("home")?.surface, false, false)
+                val surface = tvHomePreferredSurface(home, focus.state.lastTarget("home")?.surface, false)
                 SideEffect { preferred = surface; mounted = null }
                 home.rows.forEach { r -> key(r.key) {
                     val state = retained.getOrPut(r.key) { LazyListState() }
@@ -189,15 +187,15 @@ class TvHomeFocusLifetimeTest {
         }
         assertTrue(requests.isEmpty())
         for (state in listOf(loading, loaded, loaded.copy(rows = emptyList()))) {
-            assertEquals(TvHomeHeaderSurface, tvHomePreferredSurface(state, expected.surface, false, false, headerAvailable = true))
+            assertEquals(TvHomeHeaderSurface, tvHomePreferredSurface(state, expected.surface, false, headerAvailable = true))
         }
         attached.complete(Unit)
         assertTrue(pending.await())
         assertEquals(listOf("account"), requests)
         assertEquals(91, recreated.scroll.value)
         assertEquals(7, recreated.rails.getValue("a").firstVisibleItemIndex)
-        assertEquals(loaded.rows.first().surfaceKey, tvHomePreferredSurface(loaded, null, false, false, headerAvailable = true))
-        assertEquals(loaded.rows.first().surfaceKey, tvHomePreferredSurface(loaded, TvHomeHeaderSurface, false, false, headerAvailable = false))
+        assertEquals(loaded.rows.first().surfaceKey, tvHomePreferredSurface(loaded, null, false, headerAvailable = true))
+        assertEquals(loaded.rows.first().surfaceKey, tvHomePreferredSurface(loaded, TvHomeHeaderSurface, false, headerAvailable = false))
     }
 
     @Test fun actualUserFocusOrHiddenHomeSupersedesAHeaderRequestWaitingForAttachment() = runTest {

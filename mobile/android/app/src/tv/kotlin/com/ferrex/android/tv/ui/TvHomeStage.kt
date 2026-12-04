@@ -149,7 +149,7 @@ internal fun TvHomeContent(
     val statusVisible = renderedHome.status != HomeStatus.Ready || renderedHome.rows.isEmpty()
     val channelSurfaces = renderedHome.rows.filter { row -> channelRows[row.key]?.let {
         com.ferrex.android.tv.ui.channels.tvHomeChannelFocusKeys(it).isNotEmpty() } == true }.map { it.surfaceKey }.toSet()
-    val preferred = tvHomePreferredSurface(renderedHome, last, connectionStatus.visible, homeActions?.onOpenRow != null,
+    val preferred = tvHomePreferredSurface(renderedHome, last, connectionStatus.visible,
         channelSurfaces, headerAvailable = homeHeaderKeys.isNotEmpty())
     val focusAllowed = com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed.current
     androidx.compose.runtime.LaunchedEffect(preferred, focusAllowed) {
@@ -169,15 +169,15 @@ internal fun TvHomeContent(
             if (connectionStatus.visible && connectionStatus.retryEnabled) add("home-connection")
             if (statusVisible) add("home-service-status")
             renderedHome.rows.forEach { row ->
-                if (row.surfaceKey in channelSurfaces || row.items.isNotEmpty() || row.subtitle.isNotBlank() ||
-                    row.destination is HomeRowDestination.Collection && homeActions?.onOpenRow != null ||
+                // Only rows with a focus target: a row's header takes no focus, so a row with no cards is passive.
+                if (row.surfaceKey in channelSurfaces || row.items.isNotEmpty() ||
                     row.kind == HomeRowKind.ContinueWatching &&
                     (row.continueState.status == ContinueWatchingStatus.Empty ||
                         row.continueState.status is ContinueWatchingStatus.ErrorRetryable)
                 ) add(row.surfaceKey)
             }
         }
-        val focusedSection = sections.firstOrNull { it == last || homeRowHeaderSurface(it) == last }
+        val focusedSection = last?.takeIf { it in sections }
         TvHomeViewport(sections, focusedSection, sections.firstOrNull { it in admittedShelves },
             scrollState, focusAllowed, onFocusHeader, rows) { shelfLayout ->
             if (connectionStatus.visible) TvHomeViewportSection("home-connection", shelfLayout, pitchAligned = false) {
@@ -234,15 +234,13 @@ internal fun TvHomeContent(
                                 channelBinding?.isCurrent?.invoke() == true && (channelBinding.actions[id]?.play?.enabled == true ||
                                     channelBinding.actions[id]?.onOpen != null)
                             } ?: true }, listState = channelBinding?.listState ?: railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() },
-                            onBrowse = { onOpenGrid(selectedTab) }, rowTitle = row.title, description = row.subtitle,
-                            headerAutoFocus = preferred == homeRowHeaderSurface(row.surfaceKey))
+                            onBrowse = { onOpenGrid(selectedTab) }, rowTitle = row.title)
                     } else {
                         // Only the actual collection destination can expose See all; no fixture route is promoted.
                         TvShelfSection(row, imageResolutions, imageLoader, scope, focusRestorer,
                             preferred == row.surfaceKey, onDetails,
                             onSeeAll = homeActions?.onOpenRow?.takeIf { row.destination is HomeRowDestination.Collection }
                                 ?.let { openRow -> { openRow(row.key) } },
-                            headerAutoFocus = preferred == homeRowHeaderSurface(row.surfaceKey),
                             listState = railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() })
                     }
                 }
@@ -521,8 +519,6 @@ internal fun ContinueWatchingSection(
     onBrowse: (() -> Unit)? = null,
     enabled: (TvPosterEntry) -> Boolean = { true },
     rowTitle: String = "Continue Watching",
-    description: String = "",
-    headerAutoFocus: Boolean = false,
 ) {
     // At 4 rows the card keeps one line, so the focused card's full line moves to the header.
     val lineTier = LocalTvRowMetrics.current?.density?.resumeReading == TvResumeReading.Line
@@ -531,8 +527,7 @@ internal fun ContinueWatchingSection(
         entry.title to listOfNotNull(entry.subtitle, entry.tertiary).filter { it.isNotBlank() }.joinToString(" · ")
     }
     Column(verticalArrangement = Arrangement.spacedBy(LocalTvRowMetrics.current?.headingGap?.tvPx() ?: TvCompactGeometry.homeHeadingGap)) {
-        TvHomeRowHeader(rowTitle, null, focusRestorer, TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
-            headerAutoFocus, description, focusedLine)
+        TvHomeRowHeader(rowTitle, focusedLine)
         if (continueState.status !is ContinueWatchingStatus.Fresh) {
             Column(Modifier.padding(TvCompactGeometry.homeLabelPadding)) {
                 when (val status = continueState.status) {
@@ -601,13 +596,14 @@ internal fun TvShelfSection(
     focusRestorer: TvFocusRestorer,
     autoFocus: Boolean,
     onSelect: (TvPosterEntry) -> Unit,
+    /** See all, as the last card of the rail. A row with no cards has no rail, so no See all. */
     onSeeAll: (() -> Unit)? = null,
-    headerAutoFocus: Boolean = false,
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     val entries = remember(shelf.items) { shelf.items.map { it.toHomePosterEntry() } }
     Column(verticalArrangement = Arrangement.spacedBy(LocalTvRowMetrics.current?.headingGap?.tvPx() ?: TvCompactGeometry.homeHeadingGap)) {
-        TvHomeRowHeader(shelf.title, onSeeAll, focusRestorer, shelf.surfaceKey, headerAutoFocus, shelf.subtitle)
+        // Rows with cards keep their description off Home; a row without them says why on its header.
+        TvHomeRowHeader(shelf.title, note = shelf.subtitle.takeIf { entries.isEmpty() })
         TvPosterRow(
             title = null,
             supportingText = "",
@@ -621,6 +617,8 @@ internal fun TvShelfSection(
             onSelect = onSelect,
             wide = false,
             listState = listState,
+            onSeeAll = onSeeAll,
+            rowTitle = shelf.title,
         )
     }
 }

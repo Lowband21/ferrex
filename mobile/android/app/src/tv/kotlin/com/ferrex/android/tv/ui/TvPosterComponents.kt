@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -89,8 +90,12 @@ internal fun TvPosterRow(
     enabled: (TvPosterEntry) -> Boolean = { true },
     /** The focused card while this row holds focus, then null. */
     onFocusedEntry: ((TvPosterEntry?) -> Unit)? = null,
+    /** Opens the row's whole collection from a See all card after the last poster (poster rows only). */
+    onSeeAll: (() -> Unit)? = null,
+    rowTitle: String = title.orEmpty(),
 ) {
     if (entries.isEmpty()) return
+    val seeAll = onSeeAll?.takeIf { !wide }
     val railItems = remember(surfaceKey, entries) {
         entries.zip(
             MediaRailIdentityResolver.assign(
@@ -99,7 +104,8 @@ internal fun TvPosterRow(
             ),
         ).map { (entry, identity) -> TvRailPosterItem(entry, identity) }
     }
-    val keys = railItems.filter { enabled(it.entry) }.map { it.identity.renderKey }
+    val keys = railItems.filter { enabled(it.entry) }.map { it.identity.renderKey } +
+        listOfNotNull(TvRailSeeAllKey.takeIf { seeAll != null })
     val requesters = remember(keys) { keys.associateWith { FocusRequester() } }
     // Focus history changes on every D-pad move anywhere on Home; read it only through this derived
     // value so the rail recomposes only when its own restore target changes.
@@ -107,10 +113,16 @@ internal fun TvPosterRow(
         derivedStateOf { keys.firstOrNull()?.let { fallback -> focusRestorer.restoreItem(surfaceKey, keys, fallback) } }
     }.value
     val focusAllowed = LocalTvFocusAllowed.current
-    val renderKeysByLazyKey = remember(railItems) { railItems.associate { it.identity.focusKey to it.identity.renderKey } }
+    val renderKeysByLazyKey = remember(railItems, seeAll != null) {
+        railItems.associate { it.identity.focusKey to it.identity.renderKey } +
+            listOfNotNull((TvRailSeeAllKey to TvRailSeeAllKey).takeIf { seeAll != null })
+    }
     RestoreTvHomeRailFocus(listState, keys, restoredKey, focusAllowed && autoFocus,
         visibleKeys = { listState.layoutInfo.visibleItemsInfo.mapNotNull { renderKeysByLazyKey[it.key] } },
-        reveal = { index -> listState.scrollToItem(railItems.indexOfFirst { it.identity.renderKey == keys[index] }) },
+        reveal = { index ->
+            val key = keys[index]
+            listState.scrollToItem(if (key == TvRailSeeAllKey) railItems.size else railItems.indexOfFirst { it.identity.renderKey == key })
+        },
         request = { key -> requesters[key]?.let { requester -> runCatching { requester.requestFocus(); true }.getOrDefault(false) } ?: false })
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -159,7 +171,71 @@ internal fun TvPosterRow(
                     rowMetrics = rowMetrics,
                 )
             }
+            if (seeAll != null) item(key = TvRailSeeAllKey) {
+                TvSeeAllCard(rowTitle, seeAll, requesters[TvRailSeeAllKey], cardWidth, rowMetrics,
+                    testTag = FerrexQaTags.Tv.action(surfaceKey, "see-all"),
+                    onFocused = { focusRestorer.record(surfaceKey, TvRailSeeAllKey); onFocusedEntry?.invoke(null) })
+            }
         }
+        }
+    }
+}
+
+/** A rail's See all card among its focus keys and lazy keys. Item keys never contain a space. */
+internal const val TvRailSeeAllKey = "see all"
+
+/**
+ * The last card of a row with a whole collection behind it. It has a poster's art and caption slots,
+ * so focus moving right off the last poster lands on a card like the others and the rail keeps its
+ * height. It says "this row continues": a large chevron with its label on the art, which reads at
+ * every caption tier, and no outline until focused, like a poster.
+ */
+@Composable
+private fun TvSeeAllCard(
+    rowTitle: String,
+    onClick: () -> Unit,
+    focusRequester: FocusRequester?,
+    width: Dp,
+    m: TvRowMetrics?,
+    testTag: String,
+    onFocused: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    TvFocusableSurface(
+        onClick = onClick,
+        semanticLabel = if (rowTitle.isBlank()) "See all" else "See all $rowTitle",
+        modifier = Modifier.width(width),
+        focusRequester = focusRequester,
+        minHeight = TvPosterCardDensity.Standard.minHeight,
+        focusTreatmentRole = TvPosterCardDensity.Standard.focusTreatmentRole,
+        contentPadding = TvPosterCardDensity.Standard.contentPadding,
+        testTag = testTag,
+        onFocused = onFocused,
+        compact = true,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+        containerShape = RectangleShape,
+        showFocusDecoration = false,
+        onFocusStateChanged = { focused = it },
+    ) {
+        val ink = if (focused) ModernBrowseTheme.Text else ModernBrowseTheme.Muted
+        Column(Modifier.width(width)) {
+            Box(Modifier.fillMaxWidth()
+                .then(if (m != null) Modifier.height(m.posterHeight.tvPx()) else Modifier.aspectRatio(FerrexDesignTokens.Poster.AspectRatio))
+                .clip(TvCompactGeometry.artShape)
+                .background(ModernBrowseTheme.Text.copy(alpha = if (focused) .14f else .08f))
+                .then(if (focused) Modifier.border(m?.focusRing?.tvPx() ?: 1.5.dp, ModernBrowseTheme.Teal,
+                    TvCompactGeometry.artShape) else Modifier),
+                contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    com.ferrex.android.ui.components.BrowseIcon("down", Modifier.rotate(-90f),
+                        size = m?.let { (it.posterWidth / 3).tvPx() } ?: 40.dp, tint = ink)
+                    if (m != null) Text("See all", color = ink, style = tvRowTextStyle(m, TvCompactTextRole.CardTitle), maxLines = 1)
+                    else Text("See all", color = ink, maxLines = 1)
+                }
+            }
+            // Empty caption slots: the card is exactly a poster card's height.
+            if (m != null && m.density.caption != TvRowCaption.None) Spacer(Modifier.height((m.captionGap + m.cardTitleLine).tvPx()))
+            if (m != null && m.density.caption == TvRowCaption.TitleAndMetadata) Spacer(Modifier.height((m.captionLineGap + m.metadataLine).tvPx()))
         }
     }
 }
