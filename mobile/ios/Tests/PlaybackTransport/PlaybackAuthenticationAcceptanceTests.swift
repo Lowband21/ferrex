@@ -1,3 +1,4 @@
+#if canImport(AVFoundation) && canImport(CFNetwork)
 import AVFoundation
 import Foundation
 import XCTest
@@ -66,3 +67,5 @@ final class PlaybackAuthenticationAcceptanceTests: XCTestCase {
         throw PlaybackTransportError.renewalFailed
     }
 }
+
+#endif

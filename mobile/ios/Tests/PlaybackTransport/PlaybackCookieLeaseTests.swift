@@ -1,5 +1,10 @@
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 @testable import FerrexFoundation
 
@@ -50,6 +55,7 @@ final class PlaybackCookieLeaseTests: XCTestCase {
         XCTAssertFalse(PlaybackCookieLease.containsEnabledProxy(["HTTPEnable": 0]))
     }
 
+    #if canImport(AVFoundation) && canImport(CFNetwork)
     @MainActor
     func testAccountChangeDiscardsAnOutstandingTicket() async throws {
         let player = AVPlayer()
@@ -92,5 +98,7 @@ final class PlaybackCookieLeaseTests: XCTestCase {
         XCTAssertTrue(cancelled)
         XCTAssertNil(player.currentItem)
     }
+
+    #endif
 
 }

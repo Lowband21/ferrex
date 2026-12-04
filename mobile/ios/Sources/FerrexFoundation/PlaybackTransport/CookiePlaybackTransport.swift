@@ -1,3 +1,4 @@
+#if canImport(AVFoundation) && canImport(CFNetwork)
 import AVFoundation
 import CFNetwork
 import Foundation
@@ -31,16 +32,7 @@ extension PlaybackCookieLease {
         return !containsEnabledProxy(settings)
     }
 
-    static func containsEnabledProxy(_ settings: [String: Any]) -> Bool {
-        let switches = ["HTTPEnable", "HTTPSEnable", "SOCKSEnable", "FTPEnable",
-                        "ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"]
-        for (key, value) in settings {
-            if switches.contains(key), let number = value as? NSNumber, number.boolValue { return true }
-            if key == "ProxyAutoConfigURLString", let value = value as? String, !value.isEmpty { return true }
-            if let nested = value as? [String: Any], containsEnabledProxy(nested) { return true }
-        }
-        return false
-    }
+
 }
 
 /// Native media effect adapter, not the account/session state machine. The
@@ -190,3 +182,5 @@ public final class CookiePlaybackTransport {
         player.replaceCurrentItem(with: nil)
     }
 }
+
+#endif
