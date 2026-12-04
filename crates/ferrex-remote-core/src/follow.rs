@@ -73,6 +73,7 @@ const MAX_RATE_GAIN_PPM: u64 = 1_600_000;
 /// can be judged (`settle_us`), and the share of a rate burst the player
 /// actually delivers (`rate_gain_ppm`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Lead {
     pub start_us: u64,
     pub seek_us: u64,
@@ -106,6 +107,7 @@ impl Default for Lead {
 
 /// One fresh native observation, mapped to the server clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Sample {
     /// When the native query was issued; queries older than the last action are ignored.
     pub requested_us: u64,
@@ -120,6 +122,7 @@ pub struct Sample {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Act {
     /// Silence this output now (acquisition gain, never the user's volume).
     Mute,

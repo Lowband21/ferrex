@@ -89,6 +89,7 @@ impl<'de> Deserialize<'de> for Text {
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DeviceKey {
     pub account_id: Uuid,
     pub client_device_id: Uuid,
@@ -110,11 +111,13 @@ impl OwnerRev {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Kind {
     Video,
     Audio,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Item {
     pub id: Uuid,
     pub kind: Kind,
@@ -122,6 +125,7 @@ pub struct Item {
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Caps {
     pub video: bool,
     pub audio: bool,
@@ -135,6 +139,7 @@ impl Caps {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum LinkRole {
     Controller,
     Output,
@@ -142,22 +147,26 @@ pub enum LinkRole {
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Role {
     #[default]
     Leader,
     Follower,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Output {
     pub device: DeviceKey,
     pub role: Role,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Member {
     pub user: Uuid,
     pub role: Role,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Rendering {
     Loading,
     Playing,
@@ -170,6 +179,7 @@ impl Rendering {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PlaybackTimeline {
     pub clock_id: Uuid,
     pub anchor_us: u64,
@@ -178,6 +188,7 @@ pub struct PlaybackTimeline {
 }
 /// Portable human intent; native track identities and output formats stay local.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TrackIntent {
     pub subtitle_mode: SubtitleMode,
     #[serde(default, deserialize_with = "track_language")]
@@ -204,6 +215,7 @@ fn track_language<'de, D: Deserializer<'de>>(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SubtitleMode {
     #[default]
     Auto,
@@ -211,6 +223,7 @@ pub enum SubtitleMode {
     Off,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_intent: Option<TrackIntent>,
@@ -235,11 +248,13 @@ pub struct Session {
     pub channel: Option<ChannelSession>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ChannelKind {
     Finite,
     Personal,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ChannelSession {
     pub channel_id: Uuid,
     pub kind: ChannelKind,
@@ -248,6 +263,7 @@ pub struct ChannelSession {
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct IntentKey {
     pub controller: DeviceKey,
     pub id: Uuid,
@@ -264,11 +280,13 @@ pub fn play_session(key: IntentKey) -> SessionId {
     ))
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Remembered {
     pub intent: IntentKey,
     pub outcome: IntentOutcome,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DeviceState {
     pub name: Text,
     pub accepts_remote_start: bool,
@@ -293,6 +311,7 @@ impl DeviceState {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Hello {
     pub protocol: u16,
     pub run: Uuid,
@@ -302,22 +321,26 @@ pub struct Hello {
     pub state: DeviceState,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum From {
     Start,
     At { us: u64 },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Start {
     Playing,
     Paused,
     Prepare,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Mode {
     Now,
     Next,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Action {
     Play,
     Pause,
@@ -325,6 +348,7 @@ pub enum Action {
     Next { from_item: Uuid },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Intent {
     Play {
         to: DeviceKey,
@@ -348,6 +372,7 @@ pub enum Intent {
     },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum FailedReason {
     DeviceOffline,
     NotAccepting,
@@ -359,11 +384,13 @@ pub enum FailedReason {
     Superseded,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum IntentOutcome {
     Done,
     Failed { reason: FailedReason },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Status {
     Accepted,
     Confirm { replacing: SessionId },
@@ -379,6 +406,7 @@ impl std::convert::From<IntentOutcome> for Status {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CommandBody {
     Load {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -444,6 +472,7 @@ pub enum CommandBody {
     },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Command {
     pub id: Uuid,
     pub intent: Option<IntentKey>,
@@ -460,6 +489,7 @@ pub fn command_id(boot: Uuid, key: IntentKey, label: &[u8]) -> Uuid {
     Uuid::new_v5(&namespace, label)
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CommandResult {
     Ok,
     Err { detail: Text },
@@ -467,6 +497,7 @@ pub enum CommandResult {
 // Unknown variants are decode errors. The shell feeds Event::Invalid to obtain Error + Close.
 // Unknown object fields are accepted by serde. No extra client request family is reserved.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ClientFrame {
     Hello(Hello),
     State(DeviceState),
@@ -487,12 +518,14 @@ pub enum ClientFrame {
     Bye,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Presence {
     Online,
     Reconnecting,
     Offline,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Device {
     pub key: DeviceKey,
     pub presence: Presence,
@@ -515,6 +548,7 @@ pub struct Roster {
     pub devices: Vec<Device>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ErrorCode {
     ProtocolMismatch,
     InvalidData,
@@ -546,4 +580,45 @@ pub enum ServerFrame {
     Error {
         code: ErrorCode,
     },
+}
+
+// Concrete aliases give the foreign-language boundary bounded vectors while
+// preserving the original serde decoder and Rust type on every existing host.
+#[cfg(feature = "uniffi")]
+mod foreign_types {
+    use super::*;
+
+    uniffi::custom_type!(Uuid, String, {
+        remote,
+        lower: |value| value.to_string(),
+        try_lift: |value| Ok(Uuid::parse_str(&value)?),
+    });
+    uniffi::custom_type!(SessionId, String, {
+        lower: |value| value.0.to_string(),
+        try_lift: |value| Ok(SessionId(Uuid::parse_str(&value)?)),
+    });
+    uniffi::custom_newtype!(OwnerRev, u64);
+    uniffi::custom_type!(Text, String, {
+        lower: |value| value.0,
+        try_lift: |value| Text::new(value).map_err(|e| uniffi::deps::anyhow::anyhow!(e)),
+    });
+
+    type QueueItems = Limited<Item, 64>;
+    type Outputs = Limited<Output, 2>;
+    type Members = Limited<Member, 1>;
+    type Receipts = Limited<Remembered, MAX_HISTORY>;
+    type LinkRoles = Limited<LinkRole, 2>;
+    macro_rules! bounded {
+        ($alias:ident, $item:ty) => {
+            uniffi::custom_type!($alias, Vec<$item>, {
+                lower: |value| value.0,
+                try_lift: |value| $alias::new(value).map_err(|e| uniffi::deps::anyhow::anyhow!(e)),
+            });
+        };
+    }
+    bounded!(QueueItems, Item);
+    bounded!(Outputs, Output);
+    bounded!(Members, Member);
+    bounded!(Receipts, Remembered);
+    bounded!(LinkRoles, LinkRole);
 }
