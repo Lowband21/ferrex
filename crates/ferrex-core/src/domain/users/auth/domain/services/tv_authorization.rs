@@ -395,6 +395,15 @@ impl AuthenticationService {
                 == Some(d.device_id);
             let same_key =
                 existing.device_public_key() == Some(d.public_key.as_str());
+            // A username/password sign-in registers the TV's device ID without a key.
+            // That record holds no key to protect, so it neither blocks approval nor
+            // is reused: the approved TV gets its own keyed record.
+            if same_id
+                && !existing.is_revoked()
+                && existing.device_public_key().is_none()
+            {
+                continue;
+            }
             if same_id || same_key {
                 if existing.is_revoked()
                     || !same_id
@@ -405,6 +414,7 @@ impl AuthenticationService {
                         revoked = existing.is_revoked(),
                         same_id,
                         same_key,
+                        has_key = existing.device_public_key().is_some(),
                         "TV sign-in refused: device ID or key belongs to another device record"
                     );
                     return Err(TvAuthError::Forbidden);
@@ -425,6 +435,7 @@ impl AuthenticationService {
         {
             tracing::warn!(
                 revoked = old.is_revoked(),
+                has_key = old.device_public_key().is_some(),
                 "TV sign-in refused: device fingerprint belongs to another device record"
             );
             return Err(TvAuthError::Forbidden);

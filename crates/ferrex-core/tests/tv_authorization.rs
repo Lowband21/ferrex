@@ -135,17 +135,30 @@ async fn create(
     let seed = *Uuid::now_v7().as_bytes();
     let mut key = [0; 32];
     key[..16].copy_from_slice(&seed);
-    let key = SigningKey::from_bytes(&key);
+    create_as(s, SigningKey::from_bytes(&key), Uuid::now_v7(), "1").await
+}
+/// A request from one TV identity. Each app version gets its own fingerprint, as the
+/// User-Agent in the real one carries the version.
+async fn create_as(
+    s: &AuthenticationService,
+    key: SigningKey,
+    device_id: Uuid,
+    app_version: &str,
+) -> Result<(TvCreate, TvCreated, SigningKey)> {
+    let mut fingerprint = device_id.as_bytes().to_vec();
+    if app_version != "1" {
+        fingerprint.extend_from_slice(app_version.as_bytes());
+    }
     let mut r = TvCreate {
         server_id: s.tv_capabilities().await?.server_id,
         create_id: Uuid::now_v7(),
         issued_at_ms: Utc::now().timestamp_millis().to_string(),
         device: TvDevice {
-            device_id: Uuid::now_v7(),
+            device_id,
             key_algorithm: "ed25519".into(),
             public_key: STANDARD.encode(key.verifying_key().as_bytes()),
             platform: Platform::Android,
-            app_version: "1".into(),
+            app_version: app_version.into(),
             device_name: "Fixture TV".into(),
             hardware_id: None,
             user_agent: "Fixture".into(),
@@ -160,12 +173,46 @@ async fn create(
         .tv_create(
             ip(),
             r.clone(),
-            DeviceFingerprint::from_hash(hex::encode(tv_digest(
-                r.device.device_id.as_bytes(),
-            )))?,
+            DeviceFingerprint::from_hash(hex::encode(tv_digest(&fingerprint)))?,
         )
         .await?;
     Ok((r, created, key))
+}
+/// Approve and redeem a request from this TV identity; returns the device record used.
+async fn sign_in_as(
+    s: &AuthenticationService,
+    a: TvActor,
+    key: SigningKey,
+    device_id: Uuid,
+    app_version: &str,
+) -> Result<Uuid> {
+    let (request, created, key) =
+        create_as(s, key, device_id, app_version).await?;
+    let approved = approve(s, a, &created).await?;
+    let r = action("redeem", &request, &created, &approved, &key, None);
+    match s
+        .tv_redeem(
+            ip(),
+            approved.challenge_id,
+            r,
+            Duration::days(7),
+            Default::default(),
+        )
+        .await?
+    {
+        TvRedemption::Delivered { device, .. } => Ok(device.id()),
+        TvRedemption::Consumed(_) => anyhow::bail!("redemption not delivered"),
+    }
+}
+/// What a username/password sign-in on the TV leaves: its device ID and no key.
+async fn password_record(
+    pool: &PgPool,
+    user_id: Uuid,
+    device_id: Uuid,
+) -> Result<Uuid> {
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO auth_device_sessions(id,user_id,device_fingerprint,device_name,status,first_authenticated_by,metadata) VALUES($1,$2,$3,'Password TV','trusted',$2,$4)").bind(id).bind(user_id).bind(id.simple().to_string().repeat(2)).bind(serde_json::json!({"device_id":device_id,"remember_device":false})).execute(pool).await?;
+    Ok(id)
 }
 async fn approve(
     s: &AuthenticationService,
@@ -480,6 +527,39 @@ async fn revoked_and_mismatched_devices_cannot_be_revived(
     .fetch_one(&pool)
     .await?;
     assert_eq!(state, "pending");
+    Ok(())
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn password_sign_ins_and_app_updates_do_not_block_phone_approval(
+    pool: PgPool,
+) -> Result<()> {
+    let (s, c) = service(pool.clone())?;
+    let a = owner(&pool, &c).await?;
+    let device_id = Uuid::now_v7();
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let earlier = password_record(&pool, a.user_id, device_id).await?;
+    let approved = sign_in_as(&s, a, key.clone(), device_id, "1").await?;
+    assert_ne!(approved, earlier, "a keyless record is not taken over");
+    let later = password_record(&pool, a.user_id, device_id).await?;
+    // An app update changes the fingerprint; the TV keeps its ID and key.
+    let updated = sign_in_as(&s, a, key.clone(), device_id, "2").await?;
+    assert_eq!(updated, approved, "the keyed record is re-admitted");
+    for (id, expected) in [
+        (earlier, None),
+        (later, None),
+        (
+            approved,
+            Some(STANDARD.encode(key.verifying_key().as_bytes())),
+        ),
+    ] {
+        let stored: Option<String> = sqlx::query_scalar(
+            "SELECT device_public_key FROM auth_device_sessions WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(stored, expected);
+    }
     Ok(())
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
