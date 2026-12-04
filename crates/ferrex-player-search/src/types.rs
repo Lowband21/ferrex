@@ -43,7 +43,7 @@ pub enum SearchMode {
     FullScreen,
 }
 
-/// Presentation-only grouping of desktop results; never a retrieval/model filter.
+/// Parent group selection for Search; presentation-only for explicit Discover.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SearchMediaTab {
     #[default]
@@ -61,6 +61,15 @@ impl SearchMediaTab {
         match self {
             Self::Movies => "Movies",
             Self::Series => "Series",
+        }
+    }
+    pub fn group_type(
+        self,
+    ) -> ferrex_core::api::types::search::GlobalSearchGroupType {
+        use ferrex_core::api::types::search::GlobalSearchGroupType;
+        match self {
+            Self::Movies => GlobalSearchGroupType::Movie,
+            Self::Series => GlobalSearchGroupType::Series,
         }
     }
     pub fn for_id(id: ferrex_model::MediaID) -> Self {
@@ -131,6 +140,31 @@ pub struct SearchRequestIdentity {
     pub filters_identity: String,
 }
 
+impl SearchRequestIdentity {
+    fn same_query(&self, other: &Self) -> bool {
+        self.scope == other.scope
+            && self.query == other.query
+            && self.fields == other.fields
+            && self.library_id == other.library_id
+            && self.fuzzy == other.fuzzy
+            && self.filters_identity == other.filters_identity
+    }
+}
+
+/// In-memory admitted page and view, retained independently for each result tab.
+#[derive(Debug, Clone)]
+pub struct SearchTabPage {
+    identity: SearchRequestIdentity,
+    captured_at: Instant,
+    results: Vec<SearchResponse>,
+    total: usize,
+    loaded: usize,
+    cursor: Option<String>,
+    scroll: f32,
+    selected: Option<usize>,
+    card_offsets: HashMap<String, f32>,
+}
+
 /// Search cache entry
 #[derive(Debug, Clone)]
 pub struct CachedSearchResponses {
@@ -187,6 +221,7 @@ pub struct SearchState {
     pub media_tab: SearchMediaTab,
     pub tab_scroll_offsets: [f32; 2],
     pub tab_selections: [Option<usize>; 2],
+    pub tab_pages: [Option<SearchTabPage>; 2],
     /// Indicates that escape was pressed once and next press should close
     pub escape_pending: bool,
     pub save_focused: bool,
@@ -245,6 +280,7 @@ impl Default for SearchState {
             media_tab: SearchMediaTab::default(),
             tab_scroll_offsets: [0.0; 2],
             tab_selections: [None; 2],
+            tab_pages: [None, None],
             escape_pending: false,
             save_focused: false,
             cache: HashMap::new(),
@@ -255,7 +291,7 @@ impl Default for SearchState {
             error: None,
             library_id: None,
             filters: Default::default(),
-            search_fields: vec![SearchField::All], // Start with title-only search
+            search_fields: vec![SearchField::All],
             fuzzy_matching: true,
             decision_engine: SearchDecisionEngine::new_simple(), // Start with simple engine
             last_metric: None,
@@ -273,6 +309,84 @@ impl Default for SearchState {
     profiling::all_functions
 )]
 impl SearchState {
+    pub(crate) fn capture_tab_page(&mut self, identity: SearchRequestIdentity) {
+        self.retain_tab_pages(&identity);
+        self.tab_pages[self.media_tab.index()] = Some(SearchTabPage {
+            identity,
+            captured_at: Instant::now(),
+            results: self.results.clone(),
+            total: self.total_results,
+            loaded: self.loaded_groups,
+            cursor: self.next_cursor.clone(),
+            scroll: self.window_scroll_offset,
+            selected: self.selected_index,
+            card_offsets: self.card_scroll_offsets.clone(),
+        });
+    }
+
+    pub(crate) fn retain_tab_pages(
+        &mut self,
+        identity: &SearchRequestIdentity,
+    ) {
+        for page in &mut self.tab_pages {
+            if page.as_ref().is_some_and(|page| {
+                !page.identity.same_query(identity)
+                    || page.captured_at.elapsed() >= self.cache_ttl
+            }) {
+                *page = None;
+            }
+        }
+    }
+
+    pub(crate) fn remember_tab_view(&mut self) {
+        if let Some(page) = &mut self.tab_pages[self.media_tab.index()] {
+            page.scroll = self.window_scroll_offset;
+            page.selected = self.selected_index;
+            page.card_offsets.clone_from(&self.card_scroll_offsets);
+        }
+    }
+
+    pub(crate) fn restore_tab_page(
+        &mut self,
+        identity: &SearchRequestIdentity,
+    ) -> bool {
+        let Some(page) = self.tab_pages[self.media_tab.index()]
+            .as_ref()
+            .filter(|page| {
+                page.identity.same_query(identity)
+                    && page.captured_at.elapsed() < self.cache_ttl
+            })
+            .cloned()
+        else {
+            return false;
+        };
+        self.results = page.results;
+        self.total_results = page.total;
+        self.loaded_groups = page.loaded;
+        self.displayed_results = self.results.len();
+        self.next_cursor = page.cursor;
+        self.window_scroll_offset = page.scroll;
+        self.selected_index = page.selected;
+        self.card_scroll_offsets = page.card_offsets;
+        self.is_searching = false;
+        self.error = None;
+        true
+    }
+
+    /// Counts describe a complete selected-type query, never a loaded mixed page.
+    pub fn tab_result_count(&self, tab: SearchMediaTab) -> Option<usize> {
+        if self.discovery.is_some() || self.is_discovering {
+            return Some(
+                self.results
+                    .iter()
+                    .filter(|r| {
+                        !r.is_episode_match && self.visible_in_tab(r, tab)
+                    })
+                    .count(),
+            );
+        }
+        self.tab_pages[tab.index()].as_ref().map(|page| page.total)
+    }
     /// Guard at presentation time as well as conversion, including restored rows.
     pub fn supports_discovery_explanations(&self) -> bool {
         self.discovery
@@ -461,6 +575,7 @@ impl SearchState {
 
     /// Clear search state
     pub fn clear(&mut self) {
+        self.tab_pages = [None, None];
         self.discovery = None;
         self.explanation_id = None;
         self.discovery_id = None;

@@ -257,45 +257,39 @@ fn workspace(
     };
     let mut tabs = row![].spacing(6.0 * scale).align_y(Alignment::Center);
     for tab in [SearchMediaTab::Movies, SearchMediaTab::Series] {
-        let count = search
-            .results
-            .iter()
-            .filter(|result| {
-                !result.is_episode_match && search.visible_in_tab(result, tab)
-            })
-            .count();
+        let label = search.tab_result_count(tab).map_or_else(
+            || tab.label().to_owned(),
+            |count| format!("{} ({count})", tab.label()),
+        );
         let active = search.media_tab == tab;
         tabs = tabs.push(
             container(hint_tooltip(
-                button(
-                    text(format!("{} ({count})", tab.label()))
-                        .size(14.0 * scale),
-                )
-                .padding([6.0 * scale, 12.0 * scale])
-                .on_press(Message::Search(SearchMessage::SetMediaTab(tab)))
-                .style(move |_, status| button::Style {
-                    background: if active {
-                        Some(surfaces.background(INK).into())
-                    } else if matches!(
-                        status,
-                        button::Status::Hovered | button::Status::Pressed
-                    ) {
-                        Some(surfaces.surface(PLANE).into())
-                    } else {
-                        None
-                    },
-                    text_color: if active {
-                        surfaces.primary(WHITE)
-                    } else {
-                        surfaces.secondary(MUTED)
-                    },
-                    border: Border {
-                        color: surfaces.focus(FOCUS),
-                        width: if active { 1.0 } else { 0.0 },
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                }),
+                button(text(label).size(14.0 * scale))
+                    .padding([6.0 * scale, 12.0 * scale])
+                    .on_press(Message::Search(SearchMessage::SetMediaTab(tab)))
+                    .style(move |_, status| button::Style {
+                        background: if active {
+                            Some(surfaces.background(INK).into())
+                        } else if matches!(
+                            status,
+                            button::Status::Hovered | button::Status::Pressed
+                        ) {
+                            Some(surfaces.surface(PLANE).into())
+                        } else {
+                            None
+                        },
+                        text_color: if active {
+                            surfaces.primary(WHITE)
+                        } else {
+                            surfaces.secondary(MUTED)
+                        },
+                        border: Border {
+                            color: surfaces.focus(FOCUS),
+                            width: if active { 1.0 } else { 0.0 },
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    }),
                 text("Switch media type · Ctrl+Tab").size(13.0 * scale),
                 tooltip::Position::Bottom,
                 scale,

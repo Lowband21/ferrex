@@ -25,7 +25,7 @@ pub enum SearchMessage {
     Discover,
     CancelDiscovery,
     ToggleExplanation(String),
-    /// Select a result presentation tab without executing a request.
+    /// Select a Search parent type, or locally filter explicit Discover results.
     SetMediaTab(SearchMediaTab),
     DiscoveryStarted {
         identity: SearchRequestIdentity,

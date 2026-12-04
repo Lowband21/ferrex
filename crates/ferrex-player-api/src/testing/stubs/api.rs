@@ -1996,6 +1996,11 @@ impl ApiService for TestApiService {
                 (request.fields.contains(&SearchField::Title)
                     || request.fields.contains(&SearchField::All))
                     && card.title.to_lowercase().contains(&needle)
+                    && request.group_type.is_none_or(|kind| matches!(
+                        (kind, card.media_id),
+                        (ferrex_core::api::types::search::GlobalSearchGroupType::Movie, ferrex_model::MediaID::Movie(_)) |
+                        (ferrex_core::api::types::search::GlobalSearchGroupType::Series, ferrex_model::MediaID::Series(_))
+                    ))
                     && (request.filters.library_ids.is_empty()
                         || request
                             .filters
@@ -2040,7 +2045,7 @@ impl ApiService for TestApiService {
             next_cursor: (next < total_groups)
                 .then(|| format!("fixture:{next}")),
             policy_revision: 1,
-            group_type: None,
+            group_type: request.group_type,
         })
     }
 

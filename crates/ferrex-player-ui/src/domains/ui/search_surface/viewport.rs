@@ -124,6 +124,31 @@ pub(crate) fn position(
     }
 }
 
+/// Tab requests advance the response generation without starting a new editor.
+/// Keep this window's independent positions while retiring its old callbacks.
+pub(crate) fn tab_changed(state: &mut State, previous: Identity) {
+    let Some(current) = identity(state) else {
+        return;
+    };
+    if current.window != previous.window
+        || current.session != previous.session
+        || current.tab == previous.tab
+    {
+        return;
+    }
+    if let Some(view) = state
+        .domains
+        .ui
+        .state
+        .search_sessions
+        .detached_viewport
+        .as_mut()
+        .filter(|view| view.identity.same_editor(previous))
+    {
+        view.identity = current;
+    }
+}
+
 pub(crate) fn update(state: &mut State, token: Identity, scroll: Scroll) {
     if state.domains.search.state.presentation
         != SearchPresentation::DetachedWindow

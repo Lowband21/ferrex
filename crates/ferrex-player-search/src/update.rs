@@ -53,8 +53,36 @@ where
 {
     match message {
         SearchMessage::SetMediaTab(tab) => {
-            context.search_state_mut().set_media_tab(tab);
-            DomainUpdateResult::task(DomainTask::none())
+            if context.search_state().media_tab == tab {
+                return DomainUpdateResult::task(DomainTask::none());
+            }
+            if context.search_state().discovery.is_some()
+                || context.search_state().is_discovering
+            {
+                context.search_state_mut().set_media_tab(tab);
+                return DomainUpdateResult::task(DomainTask::none());
+            }
+            let identity = request_identity(context);
+            let state = context.search_state_mut();
+            state.retain_tab_pages(&identity);
+            state.remember_tab_view();
+            state.set_media_tab(tab);
+            state.generation = state.generation.wrapping_add(1);
+            if state.restore_tab_page(&identity) {
+                return DomainUpdateResult::task(DomainTask::none());
+            }
+            state.results.clear();
+            state.total_results = 0;
+            state.loaded_groups = 0;
+            state.displayed_results = 0;
+            state.next_cursor = None;
+            state.is_searching = false;
+            state.error = None;
+            state.reset_result_positions();
+            if state.query.trim().is_empty() {
+                return DomainUpdateResult::task(DomainTask::none());
+            }
+            execute_page(context, false)
         }
         SearchMessage::ToggleExplanation(id) => {
             let exists = context.explanation_target_exists(&id);
@@ -81,6 +109,7 @@ where
             state.escape_pending = false;
             state.save_focused = false;
             state.query = query.clone();
+            state.tab_pages = [None, None];
             state.selected_index = None;
             state.next_cursor = None;
             state.results.clear();
@@ -134,6 +163,7 @@ where
             state.explanation_id = None;
             state.discovery_id = None;
             state.is_discovering = true;
+            state.tab_pages = [None, None];
             state.discovery_started = Some(Instant::now());
             state.is_searching = true;
             state.results.clear();
@@ -394,6 +424,7 @@ where
                 state.displayed_results = state.results.len();
                 state.is_searching = false;
                 state.error = None;
+                state.capture_tab_page(identity);
             }
             DomainUpdateResult::task(DomainTask::none())
         }
@@ -573,6 +604,7 @@ fn execute_search<C: SearchUpdateContext + 'static>(
     if switch_to_fullscreen {
         context.search_state_mut().set_mode(SearchMode::FullScreen);
     }
+    context.search_state_mut().tab_pages = [None, None];
     execute_page(context, false)
 }
 fn execute_page<C: SearchUpdateContext + 'static>(
@@ -598,6 +630,7 @@ fn execute_page<C: SearchUpdateContext + 'static>(
     state.last_search_time = Some(Instant::now());
     let identity = request_identity(context);
     let page_size = context.search_state().page_size;
+    let group_type = Some(context.search_state().media_tab.group_type());
     let filters = context.search_state().filters.clone();
     let service = context.search_service();
     DomainUpdateResult::task(DomainTask::batch([
@@ -605,7 +638,7 @@ fn execute_page<C: SearchUpdateContext + 'static>(
         DomainTask::perform(
             async move {
                 let result = service
-                    .search_page_with_filters(
+                    .search_page_for_group(
                         &identity.query,
                         &identity.fields,
                         identity.library_id,
@@ -613,6 +646,7 @@ fn execute_page<C: SearchUpdateContext + 'static>(
                         identity.fuzzy,
                         page_size,
                         cursor,
+                        group_type,
                     )
                     .await;
                 (identity, result)

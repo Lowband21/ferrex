@@ -126,11 +126,19 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
         Task::none()
     };
     let received = matches!(&message, SearchMessage::ResultsReceived { .. });
+    let tab_viewport = matches!(&message, SearchMessage::SetMediaTab(_))
+        .then(|| crate::domains::ui::search_surface::viewport::identity(state))
+        .flatten();
     // Navigation checkpoints retain view cursors; wheel events must not add a
     // second fsync stream alongside the existing recovery journal.
     let save = received;
     let id = state.domains.ui.state.search_sessions.active;
     let mut result = update_inner(state, message);
+    if let Some(previous) = tab_viewport {
+        crate::domains::ui::search_surface::viewport::tab_changed(
+            state, previous,
+        );
+    }
     search_sessions::sync_binding::admissions::dispatched(state, submission);
     if received {
         search_sessions::restore_cursor(state);

@@ -34,15 +34,14 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let discovering = search.discovery.is_some() || search.is_discovering;
     let mut tabs = row![].spacing(sizes.scale(12.0));
     for tab in [SearchMediaTab::Movies, SearchMediaTab::Series] {
-        let count = search
-            .results
-            .iter()
-            .filter(|r| !r.is_episode_match && search.visible_in_tab(r, tab))
-            .count();
+        let label = search.tab_result_count(tab).map_or_else(
+            || tab.label().to_owned(),
+            |count| format!("{} · {count}", tab.label()),
+        );
         tabs = tabs.push(controls::action(
             state,
             iced::widget::Id::from(format!("search-tab:{}", tab.label())),
-            format!("{} · {count}", tab.label()),
+            label,
             Some(DomainMessage::Search(SearchMessage::SetMediaTab(tab))),
             search.media_tab == tab,
         ));

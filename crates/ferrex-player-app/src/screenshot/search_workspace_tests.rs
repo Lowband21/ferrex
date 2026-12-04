@@ -1522,38 +1522,111 @@ fn native_discovery_contract_versions() {
 #[test]
 #[ignore = "native media tabs, retained positions and synopsis visual review"]
 fn native_search_media_tabs() {
+    use ferrex_core::api::types::search::*;
+    use ferrex_core::player_prelude::MediaOps;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let evidence =
         PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
     fs::create_dir_all(&evidence).unwrap();
     let mut state = grouped_fixture();
+    let rows = state.domains.search.state.results.clone();
+    let page = |tab: SearchMediaTab| {
+        let card = |row: &SearchResponse| {
+            let media = row.media_ref.clone().unwrap();
+            let library_id = match &media {
+                Media::Movie(m) => m.library_id,
+                Media::Series(m) => m.library_id,
+                Media::Season(m) => m.library_id,
+                Media::Episode(m) => m.library_id,
+            };
+            GlobalSearchCard {
+                id: media.media_id().as_uuid().to_string(),
+                media_id: media.media_id(),
+                library_id,
+                title: row.title.clone(),
+                subtitle: row.subtitle.clone(),
+                year: row.year.and_then(|year| year.try_into().ok()),
+                poster_iid: None,
+                poster_path: None,
+                media,
+            }
+        };
+        let matched = || GlobalSearchMatch {
+            tier: GlobalSearchMatchTier::FullToken,
+            field: SearchField::Title,
+            label: "Title match".into(),
+        };
+        let groups: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                !r.is_episode_match
+                    && SearchMediaTab::for_id(
+                        r.media_ref.as_ref().unwrap().media_id(),
+                    ) == tab
+            })
+            .map(|r| {
+                let episodes: Vec<_> = rows
+                    .iter()
+                    .filter(|e| e.is_episode_match && e.group_id == r.group_id)
+                    .map(|e| GlobalSearchEpisode {
+                        card: card(e),
+                        matched: matched(),
+                    })
+                    .collect();
+                GlobalSearchGroup {
+                    id: r.group_id.clone(),
+                    card: card(r),
+                    primary_match: Some(matched()),
+                    total_matching_episodes: episodes.len(),
+                    episodes,
+                }
+            })
+            .collect();
+        GlobalSearchResponse {
+            total_groups: groups.len(),
+            groups,
+            next_cursor: None,
+            policy_revision: 1,
+            group_type: Some(tab.group_type()),
+        }
+    };
+    let api = std::sync::Arc::new(
+        crate::infra::preset_stubs::TestApiService::new("http://127.0.0.1:9"),
+    );
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
+    api.set_global_search_response(page(SearchMediaTab::Movies));
+    state.domains.search.service = std::sync::Arc::new(
+        crate::domains::search::SearchService::new(Some(api.clone()), None),
+    );
     let size = Size::new(1620., 1080.);
+    state = stage(
+        state,
+        &[
+            Step::Message(DomainMessage::Search(SearchMessage::ExecuteSearch)),
+            Step::Frames(4),
+        ],
+        &evidence.join("tabs-movies.png"),
+        size,
+    );
+    assert!(state.domains.search.state.error.is_none());
     let original: Vec<_> = state
         .domains
         .search
         .state
         .results
         .iter()
-        .map(|row| (row.group_id.clone(), row.title.clone()))
+        .map(|r| (r.group_id.clone(), r.title.clone()))
         .collect();
+    assert!(original.len() >= 6);
     let generation = state.domains.search.state.generation;
-    state = stage(
-        state,
-        &[Step::Frames(4)],
-        &evidence.join("tabs-movies.png"),
-        size,
-    );
-
-    // A keyboard user must skip the hidden series parent and its eight episodes.
-    for expected in [0, 10] {
+    for expected in [0, 1] {
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
             size,
             crate::domains::ui::views::components::view_search_overlay(&state)
                 .unwrap(),
         );
-        assert!(ui.find(iced_test::selector::id("search-result:1")).is_err());
         ui.tap_key(iced::keyboard::key::Named::ArrowDown);
         let messages: Vec<_> = ui.into_messages().collect();
         assert!(messages.iter().any(|m| matches!(
@@ -1562,13 +1635,13 @@ fn native_search_media_tabs() {
         )));
         for message in messages {
             if let DomainMessage::Search(message) = message {
-                let _ =
-                    crate::domains::search::update::update(&mut state, message);
+                drop(crate::domains::search::update::update(
+                    &mut state, message,
+                ));
             }
         }
         assert_eq!(state.domains.search.state.selected_index, Some(expected));
     }
-    // Point in the outer gutter, outside the bounded metadata scrollers.
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
@@ -1579,9 +1652,6 @@ fn native_search_media_tabs() {
     ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
         delta: iced::mouse::ScrollDelta::Lines { x: 0., y: -5. },
     })]);
-    // Keep the same widget tree from wheel through tab click. Recreating a
-    // keyboard-focused tree here would reveal its retained selection before
-    // clicking, which is not the pointer interaction being exercised.
     ui.click(iced_test::selector::id("search-tab:Series"))
         .unwrap();
     let messages: Vec<_> = ui.into_messages().collect();
@@ -1603,46 +1673,31 @@ fn native_search_media_tabs() {
             SearchMediaTab::Series
         ))
     )));
-    assert!(!messages.iter().any(|m| matches!(
-        m,
-        DomainMessage::Search(
-            SearchMessage::Discover
-                | SearchMessage::ExecuteSearch
-                | SearchMessage::LoadMore
-        ) | DomainMessage::Ui(UiMessage::Shell(UiShellMessage::ExecuteSearch))
-    )));
-    for message in messages {
-        if let DomainMessage::Search(message) = message {
-            let _ = crate::domains::search::update::update(&mut state, message);
-        }
-    }
-    assert_eq!(state.domains.search.state.window_scroll_offset, 0.);
-    let mut ui = iced_test::Simulator::with_size(
-        iced::Settings::default(),
-        size,
-        crate::domains::ui::views::components::view_search_overlay(&state)
-            .unwrap(),
-    );
-    assert!(ui.find(iced_test::selector::id("search-result:0")).is_err());
-    assert!(
-        ui.find(iced_test::selector::id("search-result:2"))
-            .unwrap()
-            .visible_bounds()
-            .is_some()
-    );
-    drop(ui);
+    api.set_global_search_response(page(SearchMediaTab::Series));
     state = stage(
         state,
-        &[Step::Frames(4)],
+        &messages.into_iter().map(Step::Message).collect::<Vec<_>>(),
         &evidence.join("tabs-series.png"),
         size,
     );
-
+    assert!(state.domains.search.state.error.is_none());
+    assert_eq!(state.domains.search.state.window_scroll_offset, 0.);
+    assert_eq!(state.domains.search.state.results.len(), 9);
+    assert!(matches!(
+        state.domains.search.state.results[0].media_ref,
+        Some(Media::Series(_))
+    ));
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
         crate::domains::ui::views::components::view_search_overlay(&state)
             .unwrap(),
+    );
+    assert!(
+        ui.find(iced_test::selector::id("search-result:1"))
+            .unwrap()
+            .visible_bounds()
+            .is_some()
     );
     let mut switch_tab =
         iced_test::simulator::press_key(iced::keyboard::key::Named::Tab, None);
@@ -1661,25 +1716,18 @@ fn native_search_media_tabs() {
             SearchMediaTab::Movies
         ))
     )));
-    assert!(!messages.iter().any(|m| matches!(
-        m,
-        DomainMessage::Search(
-            SearchMessage::Discover
-                | SearchMessage::ExecuteSearch
-                | SearchMessage::LoadMore
-        ) | DomainMessage::Ui(UiMessage::Shell(UiShellMessage::ExecuteSearch))
-    )));
-    for message in messages {
-        if let DomainMessage::Search(message) = message {
-            let _ = crate::domains::search::update::update(&mut state, message);
-        }
-    }
-    assert_eq!(state.domains.search.state.selected_index, Some(10));
-    assert_eq!(
-        state.domains.search.state.window_scroll_offset,
-        movie_scroll
+    state = stage(
+        state,
+        &messages.into_iter().map(Step::Message).collect::<Vec<_>>(),
+        &evidence.join("tabs-movies-restored.png"),
+        size,
     );
-    assert_eq!(state.domains.search.state.generation, generation);
+    assert_eq!(state.domains.search.state.selected_index, Some(1));
+    assert!(
+        (state.domains.search.state.window_scroll_offset - movie_scroll).abs()
+            < 1.
+    );
+    assert!(state.domains.search.state.generation > generation);
     assert_eq!(
         state
             .domains
@@ -1687,21 +1735,18 @@ fn native_search_media_tabs() {
             .state
             .results
             .iter()
-            .map(|row| (row.group_id.clone(), row.title.clone()))
+            .map(|r| (r.group_id.clone(), r.title.clone()))
             .collect::<Vec<_>>(),
         original
     );
-    state = stage(
-        state,
-        &[Step::Frames(4)],
-        &evidence.join("tabs-movies-restored.png"),
-        size,
+    let requests = api.global_search_requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "returning to an admitted tab does not fetch again"
     );
-    assert!(
-        (state.domains.search.state.window_scroll_offset - movie_scroll).abs()
-            < 1.
-    );
-
+    assert_eq!(requests[0].group_type, Some(GlobalSearchGroupType::Movie));
+    assert_eq!(requests[1].group_type, Some(GlobalSearchGroupType::Series));
     // Authored long catalog copy exercises truncation and visible actions.
     if let Some(Media::Movie(movie)) =
         state.domains.search.state.results[0].media_ref.as_mut()

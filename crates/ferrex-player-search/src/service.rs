@@ -6,7 +6,8 @@ use crate::{
 };
 use ferrex_core::{
     api::types::search::{
-        GlobalSearchCard, GlobalSearchMatch, GlobalSearchRequest,
+        GlobalSearchCard, GlobalSearchGroupType, GlobalSearchMatch,
+        GlobalSearchRequest,
     },
     query::types::SearchField,
 };
@@ -219,6 +220,24 @@ impl SearchService {
         page_size: usize,
         cursor: Option<String>,
     ) -> Result<SearchPage, SearchError> {
+        self.search_page_for_group(
+            query, fields, library_id, filters, fuzzy, page_size, cursor, None,
+        )
+        .await
+    }
+
+    /// Select parent groups before paging, independently of matching-item filters.
+    pub async fn search_page_for_group(
+        &self,
+        query: &str,
+        fields: &[SearchField],
+        library_id: Option<LibraryId>,
+        filters: ferrex_core::query::types::MediaFilters,
+        fuzzy: bool,
+        page_size: usize,
+        cursor: Option<String>,
+        group_type: Option<GlobalSearchGroupType>,
+    ) -> Result<SearchPage, SearchError> {
         let service = self.api_service.as_ref().ok_or_else(|| {
             SearchError::Server(
                 "Connect to a server to search your catalog".into(),
@@ -230,11 +249,30 @@ impl SearchService {
         request.filters = effective_filters(filters, library_id)?;
         request.page_size = page_size;
         request.cursor = cursor;
+        request.group_type = group_type;
         let page = service.global_search(request).await.map_err(|error| {
             SearchError::Server(format!(
                 "Search failed: {error}. Check the connection and retry."
             ))
         })?;
+        if let Some(kind) = group_type {
+            let valid = page.group_type == Some(kind)
+                && page.groups.iter().all(|group| {
+                    matches!(
+                        (kind, group.card.media_id),
+                        (
+                            GlobalSearchGroupType::Movie,
+                            ferrex_model::MediaID::Movie(_)
+                        ) | (
+                            GlobalSearchGroupType::Series,
+                            ferrex_model::MediaID::Series(_)
+                        )
+                    )
+                });
+            if !valid {
+                return Err(SearchError::Server("The server did not preserve the selected result type. Update the server and retry.".into()));
+            }
+        }
         let mut results = Vec::new();
         for group in page.groups {
             let group_id = group.id;

@@ -216,7 +216,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
             }
         })
         .collect();
-    // Exercise the current server-card transport, including grouped episodes.
+    // Exercise the selected Movies page through the server-card transport.
     // The retired local search cache is deliberately not a source of results.
     use ferrex_core::api::types::search::{
         GlobalSearchCard, GlobalSearchEpisode, GlobalSearchGroup,
@@ -255,9 +255,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     });
     let groups: Vec<_> = results
         .iter()
-        .filter(|r| {
-            matches!(r.media_ref, Some(Media::Movie(_) | Media::Series(_)))
-        })
+        .filter(|r| matches!(r.media_ref, Some(Media::Movie(_))))
         .map(|row| {
             let episodes: Vec<_> = results
                 .iter()
@@ -284,7 +282,9 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
         total_groups: group_count,
         next_cursor: None,
         policy_revision: 1,
-        group_type: None,
+        group_type: Some(
+            ferrex_core::api::types::search::GlobalSearchGroupType::Movie,
+        ),
     });
     state.domains.search.service =
         Arc::new(SearchService::new(Some(api.clone()), None));

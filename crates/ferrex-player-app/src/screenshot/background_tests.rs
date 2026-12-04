@@ -458,7 +458,9 @@ fn configured_search(
         total_groups: 2,
         next_cursor: None,
         policy_revision: 1,
-        group_type: None,
+        group_type: Some(
+            ferrex_core::api::types::search::GlobalSearchGroupType::Movie,
+        ),
     });
     state.domains.search.service =
         Arc::new(crate::domains::search::SearchService::new(

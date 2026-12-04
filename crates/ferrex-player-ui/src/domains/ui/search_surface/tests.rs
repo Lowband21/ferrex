@@ -166,6 +166,9 @@ async fn detached_viewport_rejects_retired_windows_queries_tabs_and_sessions() {
     ));
     let previous_session = viewport::identity(&s).unwrap();
     assert_eq!(viewport::position(&s, previous_session).0, 173.0);
+    // Returning to the same tab must not revive its previous callbacks.
+    detached_scroll(&mut s, new_query, SearchMessage::ResultsScrolled(999.0));
+    assert_eq!(viewport::position(&s, previous_session).0, 173.0);
     s.domains.ui.state.search_sessions.active = Uuid::new_v4();
     let new_session = viewport::identity(&s).unwrap();
     detached_scroll(

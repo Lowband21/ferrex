@@ -74,8 +74,186 @@ fn api_page(next_cursor: Option<String>) -> GlobalSearchResponse {
         total_groups: 2,
         next_cursor,
         policy_revision: 1,
-        group_type: None,
+        group_type: Some(GlobalSearchGroupType::Movie),
     }
+}
+
+fn series_page() -> GlobalSearchResponse {
+    let mut page = api_page(None);
+    page.group_type = Some(GlobalSearchGroupType::Series);
+    page.total_groups = 1;
+    let group = &mut page.groups[0];
+    let id = *group.card.media_id.as_uuid();
+    group.id = format!("series:{id}");
+    group.card.id.clone_from(&group.id);
+    group.card.media_id =
+        ferrex_model::MediaID::Series(ferrex_model::SeriesID(id));
+    group.card.title = "Signal series".into();
+    group.card.media = serde_json::from_value(serde_json::json!({"Series": {
+        "id": id, "library_id": group.card.library_id, "tmdb_id": 1, "title": "Signal series", "endpoint": "/series/signal",
+        "details": {"id": 1, "name": "Signal series", "images": {"posters": [], "backdrops": [], "logos": [], "stills": []},
+            "cast": [], "crew": [], "external_ids": {}}
+    }})).unwrap();
+    page
+}
+
+#[tokio::test]
+async fn media_tabs_fetch_scoped_pages_and_restore_their_own_results_and_position()
+ {
+    use ferrex_player_search::types::SearchMediaTab;
+    let api = Arc::new(TestApiService::default());
+    let mut movies = api_page(Some("movies-next".into()));
+    movies.total_groups = 200;
+    api.set_global_search_response(movies);
+    let mut context = Context {
+        state: SearchState::default(),
+        service: Arc::new(SearchService::new(Some(api.clone()), None)),
+        scope: "account-A".into(),
+    };
+    context.state.query = "Signal".into();
+    context.state.filters.genres = vec!["Mystery".into()];
+    let DomainTask::Future(task) =
+        update::update(&mut context, SearchMessage::ExecuteSearch).task
+    else {
+        panic!("first movie page");
+    };
+    update::update(&mut context, task.await);
+    let movie_id = context.state.results[0].group_id.clone();
+    assert_eq!(
+        context.state.tab_result_count(SearchMediaTab::Movies),
+        Some(200)
+    );
+    assert_eq!(context.state.tab_result_count(SearchMediaTab::Series), None);
+    context.state.window_scroll_offset = 317.0;
+    context.state.selected_index = Some(0);
+    context
+        .state
+        .card_scroll_offsets
+        .insert(movie_id.clone(), 51.0);
+
+    api.set_global_search_response(series_page());
+    let DomainTask::Future(task) = update::update(
+        &mut context,
+        SearchMessage::SetMediaTab(SearchMediaTab::Series),
+    )
+    .task
+    else {
+        panic!("series needs its own first page");
+    };
+    let series_request = identity(&context);
+    assert!(context.state.results.is_empty());
+    update::update(&mut context, task.await);
+    assert_eq!(context.state.results[0].title, "Signal series");
+    assert_eq!(context.state.total_results, 1);
+    assert!(context.state.next_cursor.is_none());
+    context.state.window_scroll_offset = 83.0;
+    let requests = api.global_search_requests();
+    assert_eq!(requests[0].group_type, Some(GlobalSearchGroupType::Movie));
+    assert_eq!(requests[1].group_type, Some(GlobalSearchGroupType::Series));
+    assert!(
+        requests[1].cursor.is_none(),
+        "movie cursor cannot cross tabs"
+    );
+    assert_eq!(requests[1].filters.genres, ["Mystery"]);
+    assert!(
+        requests[1].filters.media_type.is_none(),
+        "parent tab does not exclude matching episodes"
+    );
+
+    let result = update::update(
+        &mut context,
+        SearchMessage::SetMediaTab(SearchMediaTab::Movies),
+    );
+    assert!(matches!(result.task, DomainTask::None));
+    assert_eq!(context.state.results[0].group_id, movie_id);
+    assert_eq!(context.state.next_cursor.as_deref(), Some("movies-next"));
+    assert_eq!(context.state.window_scroll_offset, 317.0);
+    assert_eq!(context.state.selected_index, Some(0));
+    assert_eq!(context.state.card_scroll_offsets[&movie_id], 51.0);
+    update::update(
+        &mut context,
+        SearchMessage::SearchError {
+            identity: series_request,
+            error: "late series error".into(),
+        },
+    );
+    assert!(context.state.error.is_none());
+    update::update(
+        &mut context,
+        SearchMessage::SetMediaTab(SearchMediaTab::Series),
+    );
+    assert_eq!(context.state.window_scroll_offset, 83.0);
+    assert_eq!(api.global_search_requests().len(), 2);
+
+    context.scope = "account-B".into();
+    let DomainTask::Future(_) = update::update(
+        &mut context,
+        SearchMessage::SetMediaTab(SearchMediaTab::Movies),
+    )
+    .task
+    else {
+        panic!("account change invalidates retained pages");
+    };
+    assert!(context.state.results.is_empty());
+    update::update(&mut context, SearchMessage::UpdateQuery("Arrival".into()));
+    assert_eq!(context.state.tab_result_count(SearchMediaTab::Series), None);
+}
+
+#[tokio::test]
+async fn late_tab_page_cannot_replace_the_returned_tab_and_scope_failures_are_visible()
+ {
+    use ferrex_player_search::types::SearchMediaTab;
+    let api = Arc::new(TestApiService::default());
+    api.set_global_search_response(api_page(None));
+    let mut context = Context {
+        state: SearchState::default(),
+        service: Arc::new(SearchService::new(Some(api.clone()), None)),
+        scope: "account-A".into(),
+    };
+    context.state.query = "Signal".into();
+    let DomainTask::Future(task) =
+        update::update(&mut context, SearchMessage::ExecuteSearch).task
+    else {
+        panic!();
+    };
+    update::update(&mut context, task.await);
+    let DomainTask::Future(old) = update::update(
+        &mut context,
+        SearchMessage::SetMediaTab(SearchMediaTab::Series),
+    )
+    .task
+    else {
+        panic!();
+    };
+    api.set_global_search_response(series_page());
+    let old_response = old.await;
+    update::update(
+        &mut context,
+        SearchMessage::SetMediaTab(SearchMediaTab::Movies),
+    );
+    update::update(&mut context, old_response);
+    assert_eq!(context.state.results[0].title, "Signal");
+    assert_eq!(context.state.media_tab, SearchMediaTab::Movies);
+    // A server returning a mixed/default page cannot silently recreate the bug.
+    api.set_global_search_response(api_page(None));
+    let DomainTask::Future(task) = update::update(
+        &mut context,
+        SearchMessage::SetMediaTab(SearchMediaTab::Series),
+    )
+    .task
+    else {
+        panic!();
+    };
+    update::update(&mut context, task.await);
+    assert!(
+        context
+            .state
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("selected result type")
+    );
+    assert!(context.state.results.is_empty());
 }
 
 #[test]
