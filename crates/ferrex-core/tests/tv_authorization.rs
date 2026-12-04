@@ -508,17 +508,35 @@ async fn abandonment_preserves_later_independent_login(
     Ok(())
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn revoked_and_mismatched_devices_cannot_be_revived(
+async fn revoked_records_are_not_revived_and_mismatched_ones_refuse(
     pool: PgPool,
 ) -> Result<()> {
     let (s, c) = service(pool.clone())?;
     let a = owner(&pool, &c).await?;
+    // The TV's own earlier record, revoked: same ID, key and fingerprint.
+    let device_id = Uuid::now_v7();
+    let key = SigningKey::from_bytes(&[9; 32]);
+    let revoked = Uuid::now_v7();
+    let fp = hex::encode(tv_digest(device_id.as_bytes()));
+    sqlx::query("INSERT INTO auth_device_sessions(id,user_id,device_fingerprint,device_name,status,first_authenticated_by,device_public_key,device_key_alg,metadata,revoked_at) VALUES($1,$2,$3,'Old TV','revoked',$2,$4,'ed25519',$5,now())").bind(revoked).bind(a.user_id).bind(&fp).bind(STANDARD.encode(key.verifying_key().as_bytes())).bind(serde_json::json!({"device_id":device_id})).execute(&pool).await?;
+    let approved = sign_in_as(&s, a, key.clone(), device_id, "1").await?;
+    assert_ne!(approved, revoked, "a revoked record is not revived");
+    // The revoked and the new record now share a fingerprint; then an app update.
+    for version in ["1", "2"] {
+        let again = sign_in_as(&s, a, key.clone(), device_id, version).await?;
+        assert_eq!(again, approved, "the new record is re-admitted");
+    }
+    let status: String = sqlx::query_scalar(
+        "SELECT status::text FROM auth_device_sessions WHERE id=$1",
+    )
+    .bind(revoked)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(status, "revoked");
+    // A live record holding a TV's ID under another key still refuses approval.
     let (request, created, _key) = create(&s).await?;
-    let id = Uuid::now_v7();
     let fp = hex::encode(tv_digest(request.device.device_id.as_bytes()));
-    sqlx::query("INSERT INTO auth_device_sessions(id,user_id,device_fingerprint,device_name,status,first_authenticated_by,device_public_key,device_key_alg,metadata) VALUES($1,$2,$3,'Old TV','revoked',$2,$4,'ed25519',$5)").bind(id).bind(a.user_id).bind(&fp).bind(&request.device.public_key).bind(serde_json::json!({"device_id":request.device.device_id})).execute(&pool).await?;
-    assert!(approve(&s, a, &created).await.is_err());
-    sqlx::query("UPDATE auth_device_sessions SET status='trusted',device_public_key=$2 WHERE id=$1").bind(id).bind(STANDARD.encode([5;32])).execute(&pool).await?;
+    sqlx::query("INSERT INTO auth_device_sessions(id,user_id,device_fingerprint,device_name,status,first_authenticated_by,device_public_key,device_key_alg,metadata) VALUES($1,$2,$3,'Other TV','trusted',$2,$4,'ed25519',$5)").bind(Uuid::now_v7()).bind(a.user_id).bind(&fp).bind(STANDARD.encode([5;32])).bind(serde_json::json!({"device_id":request.device.device_id})).execute(&pool).await?;
     assert!(approve(&s, a, &created).await.is_err());
     let state: String = sqlx::query_scalar(
         "SELECT state FROM tv_authorization_requests WHERE id=$1",

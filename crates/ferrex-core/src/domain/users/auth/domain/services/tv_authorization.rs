@@ -386,6 +386,7 @@ impl AuthenticationService {
         // The same device presenting both its registered ID and key is not reuse: the
         // fingerprint includes the app's User-Agent, so every app update changes it.
         let mut registered = None;
+        let mut conflicts = 0;
         for existing in all {
             let same_id = existing
                 .metadata()
@@ -395,53 +396,55 @@ impl AuthenticationService {
                 == Some(d.device_id);
             let same_key =
                 existing.device_public_key() == Some(d.public_key.as_str());
-            // A username/password sign-in registers the TV's device ID without a key.
-            // That record holds no key to protect, so it neither blocks approval nor
-            // is reused: the approved TV gets its own keyed record.
-            if same_id
-                && !existing.is_revoked()
-                && existing.device_public_key().is_none()
-            {
+            if !same_id && !same_key {
                 continue;
             }
-            if same_id || same_key {
-                if existing.is_revoked()
-                    || !same_id
-                    || !same_key
-                    || existing.device_key_alg() != Some("ed25519")
-                {
-                    tracing::warn!(
-                        revoked = existing.is_revoked(),
-                        same_id,
-                        same_key,
-                        has_key = existing.device_public_key().is_some(),
-                        "TV sign-in refused: device ID or key belongs to another device record"
-                    );
-                    return Err(TvAuthError::Forbidden);
-                }
-                registered.get_or_insert(existing);
+            // Neither a revoked record (no trust left) nor a keyless one (left by a
+            // username/password sign-in; no key to protect) blocks approval or is
+            // reused: the approved TV gets its own keyed record, as a password sign-in
+            // on a revoked device gets a new one.
+            if existing.is_revoked() || existing.device_public_key().is_none() {
+                continue;
             }
+            if !same_id
+                || !same_key
+                || existing.device_key_alg() != Some("ed25519")
+            {
+                // Every conflict is logged before refusing, so none hides behind another.
+                conflicts += 1;
+                tracing::warn!(
+                    record = %existing.id(),
+                    same_id,
+                    same_key,
+                    "TV sign-in refused: device ID or key belongs to another device record"
+                );
+                continue;
+            }
+            registered.get_or_insert(existing);
+        }
+        if conflicts > 0 {
+            return Err(TvAuthError::Forbidden);
         }
         let old = self
             .session_repo
             .find_by_user_and_fingerprint(owner, &fp)
-            .await?;
+            .await?
+            .filter(|old| !old.is_revoked());
         if let Some(ref old) = old
-            && (old.is_revoked()
-                || old.device_key_alg() != Some("ed25519")
+            && (old.device_key_alg() != Some("ed25519")
                 || old.device_public_key() != Some(d.public_key.as_str())
                 || old.metadata().get("device_id").and_then(|v| v.as_str())
                     != Some(d.device_id.to_string().as_str()))
         {
             tracing::warn!(
-                revoked = old.is_revoked(),
+                record = %old.id(),
                 has_key = old.device_public_key().is_some(),
                 "TV sign-in refused: device fingerprint belongs to another device record"
             );
             return Err(TvAuthError::Forbidden);
         }
-        // Every session holding this key also holds this ID (checked above), so the
-        // device is re-admitted on its existing record rather than registered again.
+        // Every live session holding this key also holds this ID (checked above), so
+        // the device is re-admitted on its existing record rather than registered again.
         let old = old.or(registered);
         let user = self
             .user_repo
@@ -451,6 +454,10 @@ impl AuthenticationService {
         if !user.is_active() || user.is_locked() {
             return Err(TvAuthError::Forbidden);
         }
+        tracing::info!(
+            existing_record = ?old.as_ref().map(|o| o.id()),
+            "TV sign-in admitted (no existing record: a new one is registered)"
+        );
         Ok(old)
     }
     pub async fn tv_review(
