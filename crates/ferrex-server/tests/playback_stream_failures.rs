@@ -758,7 +758,11 @@ async fn ticket_ranges_survive_refresh_until_revocation(
             .add_header("Authorization", bearer(new_access))
             .await
     };
-    assert!(failed.status_code().is_server_error());
+    assert!(
+        failed.status_code().is_server_error(),
+        "expected transactional revocation failure, got {}",
+        failed.status_code()
+    );
     server
         .get(v1::users::CURRENT)
         .add_header("Authorization", bearer(new_access))
@@ -818,4 +822,346 @@ async fn playback_range_survives_full_refresh_then_device_revoke_rejects_it(
     pool: PgPool,
 ) -> Result<()> {
     ticket_ranges_survive_refresh_until_revocation(pool, true).await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn native_cookie_is_media_login_bound_and_revocable(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::domain::users::auth::domain::value_objects::RevocationReason;
+    let (server, state, tempdir) = build_server(pool.clone()).await?;
+    let login = seed_user_and_login(&server, &state, "native_cookie").await?;
+    let library = Uuid::new_v4();
+    seed_library(&pool, library).await;
+    let media = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    for id in [media, other] {
+        let path = tempdir.path().join(format!("{id}.mp4"));
+        tokio::fs::write(&path, b"0123456789").await?;
+        seed_media_file(&pool, library, Uuid::new_v4(), id, &path, true).await;
+    }
+    let ticket_path =
+        format!("{}?transport=cookie_v1", playback_ticket_path(media));
+    let issue = server
+        .get(&ticket_path)
+        .add_header("Authorization", bearer(&login))
+        .await;
+    issue.assert_status_ok();
+    assert_eq!(issue.header(header::CACHE_CONTROL), "private, no-store");
+    let body: serde_json::Value = issue.json();
+    let token = extract_token_field(&body, "access_token");
+    assert_eq!(body["data"]["transport"], "cookie_v1");
+    assert_eq!(body["data"]["cookie_name"], "ferrex_playback_v1");
+    assert!((1..=300).contains(&body["data"]["expires_in"].as_i64().unwrap()));
+    let cookie = format!("ferrex_playback_v1={token}");
+    let stream = playback_stream_path(media);
+    let seek = server
+        .get(&stream)
+        .add_header("Cookie", &cookie)
+        .add_header("Range", "bytes=2-5")
+        .await;
+    seek.assert_status(StatusCode::PARTIAL_CONTENT);
+    assert_eq!(seek.as_bytes().as_ref(), b"2345");
+    for (target, credential) in [
+        (playback_stream_path(other), cookie.clone()),
+        (stream.clone(), format!("ferrex_playback_v1={login}")),
+        (
+            playback_stream_path(other),
+            cookie.replace(&media.to_string(), &other.to_string()),
+        ),
+    ] {
+        let denied = server.get(&target).add_header("Cookie", credential).await;
+        denied.assert_status(StatusCode::UNAUTHORIZED);
+        assert_response_does_not_expose_token(&denied, token);
+    }
+    // Switching transport cannot bypass the bound media restriction.
+    server
+        .get(&playback_stream_ticket_path(other, token))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    server
+        .get(&playback_stream_path(other))
+        .add_header("Authorization", bearer(token))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    server
+        .get(v1::users::CURRENT)
+        .add_header("Authorization", bearer(token))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    // A native credential cannot mint a replacement (requires a real login).
+    server
+        .get(&ticket_path)
+        .add_header("Authorization", bearer(token))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    // The same auth gate protects every HLS request before session/asset lookup.
+    for asset in ["index.m3u8", "video.m3u8", "init.mp4", "segment00001.m4s"] {
+        let hls = format!(
+            "{stream}?transcode_session={}&asset={asset}",
+            Uuid::new_v4()
+        );
+        server
+            .get(&hls)
+            .await
+            .assert_status(StatusCode::UNAUTHORIZED);
+        server
+            .get(&hls)
+            .add_header("Cookie", &cookie)
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+    }
+    let validated = state.auth_service().validate_session_token(token).await?;
+    sqlx::query("UPDATE auth_sessions SET created_at = NOW() - interval '2 seconds', expires_at = NOW() - interval '1 second' WHERE id = $1")
+        .bind(validated.session_id).execute(&pool).await?;
+    server
+        .get(&stream)
+        .add_header("Cookie", &cookie)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let renewed = server
+        .get(&ticket_path)
+        .add_header("Authorization", bearer(&login))
+        .await;
+    renewed.assert_status_ok();
+    let renewed_body: serde_json::Value = renewed.json();
+    let renewed_cookie = format!(
+        "ferrex_playback_v1={}",
+        extract_token_field(&renewed_body, "access_token")
+    );
+    server
+        .get(&stream)
+        .add_header("Cookie", &renewed_cookie)
+        .await
+        .assert_status_ok();
+    let parent = state.auth_service().validate_session_token(&login).await?;
+    state
+        .auth_service()
+        .revoke_session_by_id(parent.session_id, RevocationReason::UserLogout)
+        .await?;
+    server
+        .get(&stream)
+        .add_header("Cookie", &renewed_cookie)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    server
+        .get(&ticket_path)
+        .add_header("Authorization", bearer(&login))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+/// Server/transport proof only. AVFoundation and physical-device acceptance are
+/// separate: reqwest deliberately attaches the cookie on each child request.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "real TLS/QUIC and FFmpeg playback authentication acceptance"]
+async fn native_cookie_hls_over_tls_and_direct_quic(
+    pool: PgPool,
+) -> Result<()> {
+    use anyhow::ensure;
+    use ferrex_server::infra::{
+        direct_connect::DirectListener, transcoding::WorkerConfig,
+    };
+    let (_, state, temp) = common::build_test_app_with_transport_security(
+        pool.clone(),
+        &NoopStartupHooks,
+    )
+    .await?
+    .into_parts();
+    let state = state.with_transcoding_config(Some(WorkerConfig {
+        ffmpeg: "ffmpeg".into(),
+        ffprobe: "ffprobe".into(),
+        device: "/missing/gpu".into(),
+        cache: temp.path().join("jobs"),
+    }));
+    let router =
+        ferrex_server::infra::http_app::create_app(state.clone(), true);
+    let setup = TestServer::new(router.clone())
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (_, login) =
+        common::create_test_account(&setup, &state, "cookie_hls").await?;
+    let library = Uuid::new_v4();
+    seed_library(&pool, library).await;
+    let media = Uuid::new_v4();
+    let source = temp.path().join("source.mp4");
+    let made = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24:duration=13",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=sample_rate=48000:duration=13",
+            "-c:v",
+            "libx264",
+            "-g",
+            "48",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&source)
+        .output()?;
+    ensure!(made.status.success(), "fixture generation failed");
+    seed_media_file(&pool, library, Uuid::new_v4(), media, &source, true).await;
+    let server_id: Uuid = sqlx::query_scalar(
+        "SELECT server_id FROM content_access_server WHERE singleton=true",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let key = ferrex_server::infra::direct_identity::load_or_create(
+        &temp.path().join("identity.json"),
+        server_id,
+    )?;
+    let listener = DirectListener::bind(
+        key,
+        "127.0.0.1:0".parse()?,
+        false,
+        None,
+        router.clone(),
+        server_id,
+    )
+    .await?;
+    let bridge = ferrex_connect::Bridge::start(listener.descriptor()).await?;
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+    let pem = cert.cert.pem();
+    let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
+        pem.clone().into_bytes(),
+        cert.signing_key.serialize_pem().into_bytes(),
+    )
+    .await?;
+    let socket = std::net::TcpListener::bind("127.0.0.1:0")?;
+    socket.set_nonblocking(true)?;
+    let address = socket.local_addr()?;
+    let handle = axum_server::Handle::new();
+    let serving = tokio::spawn(
+        axum_server::from_tcp_rustls(socket, tls)?
+            .handle(handle.clone())
+            .serve(router.into_make_service()),
+    );
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes())?)
+        .timeout(std::time::Duration::from_secs(90))
+        .build()?;
+    for origin in [
+        format!("https://localhost:{}", address.port()),
+        bridge.base_url().to_owned(),
+    ] {
+        let stream = format!("{origin}/api/v1/stream/{media}");
+        let start: serde_json::Value = client.post(format!("{stream}/transcode")).bearer_auth(&login).json(&json!({"capabilities": {
+            "version":1,"containers":[],"video":[{"codec":"h264","profiles":["High"],"max_width":1920,"max_height":1080,"max_bit_depth":8,"hdr":false}],
+            "audio":["aac"],"max_audio_channels":2,"subtitles":[],"hls_fmp4":true
+        }})).send().await?.error_for_status()?.json().await?;
+        let session = start["data"]["session_id"]
+            .as_str()
+            .context("HLS session missing")?;
+        let issued: serde_json::Value = client
+            .get(format!("{stream}/ticket?transport=cookie_v1"))
+            .bearer_auth(&login)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let token = extract_token_field(&issued, "access_token");
+        let cookie = format!("ferrex_playback_v1={token}");
+        let master_url = reqwest::Url::parse(&format!(
+            "{stream}?transcode_session={session}&asset=index.m3u8"
+        ))?;
+        let master = client
+            .get(master_url.clone())
+            .header("Cookie", &cookie)
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        ensure!(
+            !master.contains(token) && !master.contains(&login),
+            "playlist must not embed credentials"
+        );
+        let child = master
+            .lines()
+            .find(|s| !s.starts_with('#') && !s.is_empty())
+            .context("missing variant")?;
+        let variant_url = master_url.join(child)?;
+        let variant = client
+            .get(variant_url.clone())
+            .header("Cookie", &cookie)
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        let init = variant
+            .lines()
+            .find_map(|s| s.strip_prefix("#EXT-X-MAP:URI=\""))
+            .context("missing init")?
+            .trim_end_matches('"');
+        let segments: Vec<_> = variant
+            .lines()
+            .filter(|s| !s.is_empty() && !s.starts_with('#'))
+            .collect();
+        ensure!(
+            segments.len() >= 2,
+            "need forward and backward seek fragments"
+        );
+        for reference in
+            [child, init, segments[segments.len() - 1], segments[0]]
+        {
+            let url = master_url.join(reference)?;
+            assert_eq!(url.path(), master_url.path());
+            assert_eq!(url.origin(), master_url.origin());
+            assert_eq!(client.get(url.clone()).send().await?.status(), 401);
+            let response = client
+                .get(url.clone())
+                .header("Cookie", &cookie)
+                .send()
+                .await?
+                .error_for_status()?;
+            assert_eq!(
+                response.headers()["cache-control"],
+                "private, no-store"
+            );
+            let bytes = response.bytes().await?;
+            ensure!(bytes.len() > 4, "empty HLS asset");
+            let seek = client
+                .get(url)
+                .header("Cookie", &cookie)
+                .header("Range", "bytes=1-3")
+                .send()
+                .await?;
+            assert_eq!(seek.status(), 206);
+            assert_eq!(seek.bytes().await?.as_ref(), &bytes[1..4]);
+        }
+        assert_eq!(
+            client
+                .delete(format!("{stream}/transcode/{session}"))
+                .bearer_auth(&login)
+                .send()
+                .await?
+                .status(),
+            204
+        );
+        assert_eq!(
+            client
+                .get(master_url)
+                .header("Cookie", &cookie)
+                .send()
+                .await?
+                .status(),
+            404
+        );
+    }
+    bridge.close().await;
+    handle.shutdown();
+    serving.await??;
+    listener.close().await;
+    Ok(())
 }

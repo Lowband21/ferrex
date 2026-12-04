@@ -207,7 +207,7 @@ pub async fn asset(
     owner: Uuid,
     session: Uuid,
     name: &str,
-    _token: &str,
+    range: Option<&str>,
 ) -> Result<axum::response::Response, (StatusCode, &'static str)> {
     use crate::infra::transcoding::session::valid_asset;
     if state.transcoding_config.is_none() || !valid_asset(name) {
@@ -223,7 +223,7 @@ pub async fn asset(
             .playlist(name, |asset| {
                 // Query-relative references preserve configured URL prefixes and the
                 // local direct-QUIC bridge's authority. Playback credentials remain
-                // in request headers, never embedded in a playlist or log.
+                // in bearer headers or scoped native cookies, never in a playlist or log.
                 format!("?transcode_session={}&asset={asset}", session.id)
             })
             .map_err(|_| (StatusCode::NOT_FOUND, "Playlist not found"))?;
@@ -235,11 +235,9 @@ pub async fn asset(
         })?;
         (bytes, "video/mp4")
     };
-    axum::response::Response::builder()
-        .header("Content-Type", content_type)
-        .header("Cache-Control", "private, no-store")
-        .body(axum::body::Body::from(bytes))
-        .map_err(|_| {
-            (StatusCode::INTERNAL_SERVER_ERROR, "Could not serve segment")
-        })
+    Ok(super::stream_handlers::asset_bytes_response(
+        bytes,
+        content_type,
+        range,
+    ))
 }

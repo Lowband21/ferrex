@@ -1,3 +1,6 @@
+#[path = "playback_credential.rs"]
+mod playback_credential;
+pub use playback_credential::PlaybackCredential;
 #[cfg(feature = "database")]
 #[path = "device_enrollment.rs"]
 mod device_enrollment;
@@ -92,6 +95,8 @@ pub struct ValidatedSession {
     pub scope: SessionScope,
     /// Server-recorded PIN/device proof, separate from playback URL tickets.
     pub pin_authenticated: bool,
+    /// Present only for authenticated, media-bound native playback credentials.
+    pub playback_media_id: Option<Uuid>,
 }
 
 #[derive(Debug)]
@@ -362,6 +367,9 @@ impl AuthenticationService {
             return Err(AuthenticationError::SessionExpired);
         }
 
+        let playback_media_id =
+            self.validate_playback_binding(token, &record).await?;
+
         // The store decided `needs_touch` with the same interval guard the
         // UPDATE uses; a recently active session would match zero rows, so the
         // round trip is skipped. Revoked/expired sessions never reach here.
@@ -379,6 +387,7 @@ impl AuthenticationService {
             expires_at: record.expires_at,
             scope: record.scope,
             pin_authenticated: record.is_pin_authenticated(),
+            playback_media_id,
         })
     }
 

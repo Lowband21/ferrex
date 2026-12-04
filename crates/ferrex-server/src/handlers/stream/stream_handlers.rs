@@ -273,7 +273,7 @@ pub struct ProgressReport {
 }
 
 /// Stream media with automatic progress tracking.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct StreamAuthQuery {
     #[serde(default)]
     transcode_session: Option<Uuid>,
@@ -292,21 +292,23 @@ pub async fn stream_with_progress_handler(
     debug!("stream request");
     debug!("Requested media ID: {}", media_id);
 
-    // Accept either Authorization: Bearer <token> header or an
-    // access_token query parameter for clients that cannot set headers.
-    let token_opt = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(|s| s.to_string())
-        .or_else(|| query.access_token.clone());
-
-    let token = token_opt.ok_or_else(PlaybackHttpError::missing_token)?;
+    // An explicitly supplied credential never falls back to another authority.
+    let (token, from_cookie) = super::playback_cookie::stream_credential(
+        &headers,
+        query.access_token.as_deref(),
+    )
+    .map_err(|_| PlaybackHttpError::invalid_token())?
+    .ok_or_else(PlaybackHttpError::missing_token)?;
     let validated = state
         .auth_service()
-        .validate_session_token(&token)
+        .validate_session_token(token)
         .await
         .map_err(stream_auth_error)?;
+    if validated.playback_media_id.is_some_and(|id| id != media_id)
+        || (from_cookie && validated.playback_media_id != Some(media_id))
+    {
+        return Err(PlaybackHttpError::invalid_token());
+    }
     let corpus = state
         .unit_of_work()
         .content_access
@@ -323,19 +325,36 @@ pub async fn stream_with_progress_handler(
         return Err(PlaybackHttpError::media_not_found());
     }
 
+    let guard = |body| {
+        if validated.playback_media_id.is_some() {
+            super::playback_cookie::guard_body(
+                body,
+                state.clone(),
+                token.to_owned(),
+                media_id,
+                validated.expires_at,
+            )
+        } else {
+            body
+        }
+    };
     if let Some(session) = query.transcode_session {
-        return super::playback_plan::asset(
+        let response = super::playback_plan::asset(
             &state,
             media_id,
             validated.user_id,
             session,
             query.asset.as_deref().unwrap_or("index.m3u8"),
-            &token,
+            headers
+                .get(header::RANGE)
+                .and_then(|value| value.to_str().ok()),
         )
         .await
         .map_err(|(status, message)| {
             PlaybackHttpError::plain(status, message)
-        });
+        })?;
+        let (parts, body) = response.into_parts();
+        return Ok(Response::from_parts(parts, guard(body)));
     }
 
     let media_file = load_playback_source(&state, media_id).await?;
@@ -417,7 +436,7 @@ pub async fn stream_with_progress_handler(
             .header(header::ACCEPT_RANGES, "bytes")
             .header("Cache-Control", "private, no-store")
             .header("Connection", "keep-alive")
-            .body(body)
+            .body(guard(body))
             .expect("failed to build PARTIAL_CONTENT response"));
     }
 
@@ -437,8 +456,46 @@ pub async fn stream_with_progress_handler(
         .header(header::ACCEPT_RANGES, "bytes")
         .header("Cache-Control", "private, no-store")
         .header("Connection", "keep-alive")
-        .body(body)
+        .body(guard(body))
         .expect("failed to build OK response"))
+}
+
+/// HLS assets and direct files implement the same single-range semantics.
+pub(super) fn asset_bytes_response(
+    bytes: Vec<u8>,
+    content_type: &'static str,
+    range: Option<&str>,
+) -> Response {
+    let size = bytes.len() as u64;
+    let selected = range.map_or(RangeRequest::Ignored, |value| {
+        parse_range_header(value, size)
+    });
+    let builder = Response::builder()
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, CACHE_CONTROL_PRIVATE_NO_STORE)
+        .header(header::ACCEPT_RANGES, "bytes");
+    match selected {
+        RangeRequest::Unsatisfiable => builder
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+            .body(axum::body::Body::empty()),
+        RangeRequest::Satisfiable(range) => {
+            let bytes = axum::body::Bytes::from(bytes)
+                .slice(range.start as usize..=range.end as usize);
+            builder
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(
+                    header::CONTENT_RANGE,
+                    format!("bytes {}-{}/{size}", range.start, range.end),
+                )
+                .header(header::CONTENT_LENGTH, bytes.len())
+                .body(axum::body::Body::from(bytes))
+        }
+        RangeRequest::Ignored => builder
+            .header(header::CONTENT_LENGTH, size)
+            .body(axum::body::Body::from(bytes)),
+    }
+    .expect("valid static media headers")
 }
 
 const MEDIA_STREAM_CHUNK_BYTES: usize = 256 * 1024;
@@ -487,10 +544,14 @@ fn media_stream_body<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
     }))
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct PlaybackTicketResponse {
     pub access_token: String,
     pub expires_in: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cookie_name: Option<&'static str>,
     pub playback_defaults:
         ferrex_core::api::types::playback_defaults::PlaybackDefaults,
 }
@@ -507,9 +568,12 @@ pub async fn playback_ticket_handler(
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(user): Extension<User>,
     Extension(device_session_id): Extension<Option<Uuid>>,
+    Extension(auth): Extension<
+        crate::handlers::users::auth::middleware::ValidatedAuthSessionContext,
+    >,
     Path(media_id): Path<Uuid>,
-) -> Result<axum::Json<ApiResponse<PlaybackTicketResponse>>, PlaybackHttpError>
-{
+    Query(options): Query<super::playback_cookie::TicketOptions>,
+) -> Result<Response, PlaybackHttpError> {
     if !state
         .unit_of_work()
         .content_access
@@ -523,22 +587,34 @@ pub async fn playback_ticket_handler(
     let media_file = load_playback_source(&state, media_id).await?;
     ensure_playback_source_available(&state, &media_file).await?;
 
-    // Lifetime: 6 hours — long enough for extended playback/seeks
-    let lifetime = chrono::Duration::hours(6);
-    let token = state
-        .auth_service()
-        .issue_playback_session(user.id, device_session_id, lifetime)
-        .await
-        .map_err(|err| {
-            error!(?err, %media_id, user_id = %user.id, "failed to issue playback ticket");
-            PlaybackHttpError::internal()
-        })?;
-
-    let expires_in = (token.expires_at() - Utc::now()).num_seconds().max(0);
+    let native = options.transport.is_some();
+    let (access_token, expires_at) = if native {
+        let credential = state
+            .auth_service()
+            .issue_playback_credential(user.id, auth.session_id, media_id)
+            .await
+            .map_err(stream_auth_error)?;
+        (credential.value, credential.expires_at)
+    } else {
+        // Preserve the existing Android/desktop ticket lifetime and rotation behavior.
+        let token = state
+            .auth_service()
+            .issue_playback_session(
+                user.id,
+                device_session_id,
+                chrono::Duration::hours(6),
+            )
+            .await
+            .map_err(stream_auth_error)?;
+        (token.as_str().to_owned(), token.expires_at())
+    };
+    let expires_in = (expires_at - Utc::now()).num_seconds().max(0);
     let (language, region) = ferrex_core::infra::media::providers::tmdb_api_provider::configured_locale();
     let body = PlaybackTicketResponse {
-        access_token: token.as_str().to_string(),
+        access_token,
         expires_in,
+        transport: native.then_some("cookie_v1"),
+        cookie_name: native.then_some(super::playback_cookie::COOKIE_NAME),
         playback_defaults:
             ferrex_core::api::types::playback_defaults::PlaybackDefaults {
                 language,
@@ -550,7 +626,11 @@ pub async fn playback_ticket_handler(
             },
     };
 
-    Ok(axum::Json(ApiResponse::success(body)))
+    let mut response = axum::Json(ApiResponse::success(body)).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, CACHE_CONTROL_PRIVATE_NO_STORE);
+    Ok(response)
 }
 
 /// Report playback progress during streaming

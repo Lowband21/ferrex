@@ -1,0 +1,227 @@
+//! Opt-in native playback cookie contract. The credential is media- and login-
+//! bound by the auth service. Cookie scope alone never grants server authority.
+use axum::http::{HeaderMap, header};
+use serde::Deserialize;
+
+pub const COOKIE_NAME: &str = "ferrex_playback_v1";
+
+#[derive(Deserialize)]
+pub enum TicketTransport {
+    #[serde(rename = "cookie_v1")]
+    CookieV1,
+}
+#[derive(Default, Deserialize)]
+pub struct TicketOptions {
+    pub transport: Option<TicketTransport>,
+}
+
+/// Reject ambiguous cookie authorities, and do not fall back from an explicit
+/// invalid bearer/query credential. Never accept general account tokens in cookies.
+pub(super) fn stream_credential<'a>(
+    headers: &'a HeaderMap,
+    query: Option<&'a str>,
+) -> Result<Option<(&'a str, bool)>, ()> {
+    if let Some(value) = headers.get(header::AUTHORIZATION) {
+        let token = value
+            .to_str()
+            .map_err(|_| ())?
+            .strip_prefix("Bearer ")
+            .filter(|v| !v.is_empty())
+            .ok_or(())?;
+        return Ok(Some((token, false)));
+    }
+    if let Some(token) = query {
+        return Ok(Some((token, false)));
+    }
+    let mut result = None;
+    for value in headers.get_all(header::COOKIE) {
+        for pair in value.to_str().map_err(|_| ())?.split(';') {
+            let Some((name, value)) = pair.trim().split_once('=') else {
+                continue;
+            };
+            if name == COOKIE_NAME {
+                // Foundation may use RFC 2965 quoted cookie values. Only a
+                // balanced wrapper is removed; the auth service verifies the
+                // complete opaque value and its fixed-format media binding.
+                let value = if let Some(quoted) = value.strip_prefix('"') {
+                    quoted.strip_suffix('"').ok_or(())?
+                } else {
+                    value
+                };
+                if result.is_some()
+                    || !value.starts_with("fp1.")
+                    || value
+                        .bytes()
+                        .any(|b| b.is_ascii_whitespace() || b == b'"')
+                {
+                    return Err(());
+                }
+                result = Some((value, true));
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ambiguous_or_general_cookie_is_not_authority() {
+        for cookie in [
+            "ferrex_playback_v1=account",
+            "ferrex_playback_v1=fp1.a; ferrex_playback_v1=fp1.b",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::COOKIE, cookie.parse().unwrap());
+            assert!(stream_credential(&headers, None).is_err());
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            "ferrex_playback_v1=\"fp1.a\"".parse().unwrap(),
+        );
+        assert_eq!(
+            stream_credential(&headers, None),
+            Ok(Some(("fp1.a", true)))
+        );
+        headers.insert(header::AUTHORIZATION, "Basic invalid".parse().unwrap());
+        assert!(stream_credential(&headers, None).is_err());
+    }
+}
+
+/// A native response cannot keep delivering bytes indefinitely after its short
+/// authority expires. Revalidate revocation and content access at most every five
+/// seconds while streaming; dropping the body drops the reader and pending work.
+pub(super) fn guard_body(
+    body: axum::body::Body,
+    state: crate::infra::app_state::AppState,
+    token: String,
+    media: uuid::Uuid,
+    expires_at: chrono::DateTime<chrono::Utc>,
+) -> axum::body::Body {
+    bounded_body(
+        body,
+        expires_at,
+        std::time::Duration::from_secs(5),
+        move || {
+            let state = state.clone();
+            let token = token.clone();
+            async move {
+                let valid = async {
+                    let session = state
+                        .auth_service()
+                        .validate_session_token(&token)
+                        .await
+                        .ok()?;
+                    if session.playback_media_id != Some(media) {
+                        return None;
+                    }
+                    let corpus = state
+                        .unit_of_work()
+                        .content_access
+                        .resolve_corpus(session.user_id)
+                        .await
+                        .ok()?;
+                    state
+                        .unit_of_work()
+                        .content_access
+                        .ensure_file_access(&corpus, media)
+                        .await
+                        .ok()?
+                        .then_some(())
+                };
+                valid.await.is_some()
+            }
+        },
+    )
+}
+
+fn bounded_body<F, Fut>(
+    body: axum::body::Body,
+    expires_at: chrono::DateTime<chrono::Utc>,
+    recheck: std::time::Duration,
+    mut authorized: F,
+) -> axum::body::Body
+where
+    F: FnMut() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = bool> + Send,
+{
+    use futures_util::StreamExt;
+    let remaining = (expires_at - chrono::Utc::now())
+        .to_std()
+        .unwrap_or_default();
+    let deadline = tokio::time::Instant::now() + remaining;
+    let stream = async_stream::stream! {
+        let mut chunks = body.into_data_stream();
+        let mut check = tokio::time::interval(recheck);
+        // Request authorization has just been checked. Do not duplicate that read.
+        check.tick().await;
+        loop {
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(deadline) => {
+                    yield Err(std::io::Error::other("playback authority expired"));
+                    break;
+                }
+                _ = check.tick() => {
+                    // A stalled database must not postpone expiry or keep sending.
+                    if !matches!(tokio::time::timeout_at(deadline, authorized()).await, Ok(true)) {
+                        yield Err(std::io::Error::other("playback authority unavailable"));
+                        break;
+                    }
+                }
+                chunk = chunks.next() => match chunk {
+                    Some(chunk) => yield chunk.map_err(std::io::Error::other),
+                    None => break,
+                }
+            }
+        }
+    };
+    axum::body::Body::from_stream(stream)
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+    use axum::body::{Body, Bytes};
+    use futures_util::StreamExt;
+
+    #[tokio::test]
+    async fn expired_body_cannot_emit_buffered_media() {
+        let body = bounded_body(
+            Body::from("secret media"),
+            chrono::Utc::now() - chrono::Duration::seconds(1),
+            std::time::Duration::from_secs(5),
+            || async { true },
+        );
+        assert!(body.into_data_stream().next().await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn revocation_and_stalled_checks_stop_pending_media() {
+        for stall in [false, true] {
+            let body = Body::from_stream(futures_util::stream::pending::<
+                Result<Bytes, std::io::Error>,
+            >());
+            let body = bounded_body(
+                body,
+                chrono::Utc::now() + chrono::Duration::milliseconds(30),
+                std::time::Duration::from_millis(1),
+                move || async move {
+                    if stall {
+                        std::future::pending::<()>().await;
+                    }
+                    false
+                },
+            );
+            let first = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                body.into_data_stream().next(),
+            )
+            .await
+            .unwrap();
+            assert!(first.unwrap().is_err());
+        }
+    }
+}
