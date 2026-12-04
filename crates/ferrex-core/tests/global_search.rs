@@ -38,6 +38,124 @@ async fn movie(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn title_completion_beats_credit_floods_across_pages(pool: PgPool) {
+    let account = Uuid::new_v4();
+    let library = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Title search fixture')")
+        .bind(account).bind(format!("ranking-{account}")).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Title search','movies',ARRAY['/tmp'])")
+        .bind(library).execute(&pool).await.unwrap();
+    let original = movie(&pool, library, "The Terminator", 1, true).await;
+    let sequel =
+        movie(&pool, library, "Terminator 2: Judgment Day", 2, true).await;
+    movie(&pool, library, "Terminator Genisys", 3, true).await;
+    movie(&pool, library, "A Making of The Terminator", 4, true).await;
+    let alien = movie(&pool, library, "Alien", 5, true).await;
+    let the_alien = movie(&pool, library, "The Alien", 6, true).await;
+    movie(&pool, library, "Aliens", 7, true).await;
+    movie(&pool, library, "Arnold Schwarzeneggr", 8, true).await;
+    let rings = movie(&pool, library, "The Lord of the Rings", 9, true).await;
+    let person = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO persons(id,tmdb_id,name) VALUES($1,800,'Terminator')",
+    )
+    .bind(person)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for number in 0..30 {
+        let id = movie(
+            &pool,
+            library,
+            &format!("A Credit Result {number:02}"),
+            100 + number,
+            true,
+        )
+        .await;
+        sqlx::query("INSERT INTO movie_cast(movie_id,library_id,batch_id,person_tmdb_id,person_id,character) VALUES($1,$2,1,800,$3,'Lead')")
+            .bind(id).bind(library).bind(person).execute(&pool).await.unwrap();
+    }
+    let arnold = Uuid::new_v4();
+    sqlx::query("INSERT INTO persons(id,tmdb_id,name) VALUES($1,801,'Arnold Schwarzenegger')")
+        .bind(arnold).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO movie_cast(movie_id,library_id,batch_id,person_tmdb_id,person_id,character) VALUES($1,$2,1,801,$3,'Lead')")
+        .bind(original).bind(library).bind(arnold).execute(&pool).await.unwrap();
+
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(account)
+        .await
+        .unwrap();
+    let repository = PostgresQueryRepository::new(pool);
+    for (text, expected) in [
+        ("termi", original),
+        ("terminator", original),
+        ("the terminator", original),
+        ("terminator 2", sequel),
+        ("alien", alien),
+        ("the alien", the_alien),
+        ("lord of the ri", rings),
+        ("rings lord", rings),
+    ] {
+        let mut request = GlobalSearchRequest::new(text);
+        request.page_size = 1;
+        let page = repository.global_search(&request, &corpus).await.unwrap();
+        assert_eq!(
+            page.groups[0].card.media_id,
+            MediaID::Movie(MovieID(expected)),
+            "first page for {text:?}"
+        );
+        assert_eq!(
+            page.groups[0].primary_match.as_ref().unwrap().field,
+            SearchField::Title
+        );
+    }
+    // A real person match leads before a speculative title typo.
+    let people = repository
+        .global_search(
+            &GlobalSearchRequest::new("Arnold Schwarzenegger"),
+            &corpus,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        people.groups[0].card.media_id,
+        MediaID::Movie(MovieID(original))
+    );
+    assert_eq!(
+        people.groups[0].primary_match.as_ref().unwrap().field,
+        SearchField::Cast
+    );
+
+    let mut request = GlobalSearchRequest::new("termi");
+    request.page_size = 2;
+    let mut ids = Vec::new();
+    let mut fields = Vec::new();
+    loop {
+        let page = repository.global_search(&request, &corpus).await.unwrap();
+        assert_eq!(page.total_groups, 34);
+        for group in page.groups {
+            assert!(
+                !ids.contains(&group.id),
+                "no duplicate across relevance cursor pages"
+            );
+            ids.push(group.id);
+            fields.push(group.primary_match.unwrap().field);
+        }
+        request.cursor = page.next_cursor;
+        if request.cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        ids.len(),
+        34,
+        "no results lost across relevance cursor pages"
+    );
+    assert!(fields[..4].iter().all(|field| *field == SearchField::Title));
+    assert!(fields[4..].iter().all(|field| *field == SearchField::Cast));
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn grouped_search_does_not_pad_descendants_or_starve_exact_works(
     pool: PgPool,
 ) {

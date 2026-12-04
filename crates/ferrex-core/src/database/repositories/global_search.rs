@@ -21,151 +21,15 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-pub(crate) fn normalize(text: &str) -> String {
-    text.chars()
-        .flat_map(char::to_lowercase)
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+#[path = "global_search_ranking.rs"]
+mod ranking;
+use ranking::{MatchMemo, RankedMatch, SearchRank, TextMatch, normalize};
 
-/// Every query token must match. A loose first token must never pad the results.
-pub(crate) fn match_tier(
-    query: &str,
-    text: &str,
-) -> Option<GlobalSearchMatchTier> {
-    PreparedMatcher::new(query).score(text, true)
-}
-
-struct QueryToken {
-    text: String,
-    length: usize,
-    edits: usize,
-    digits: usize,
-    word_matches: HashMap<String, bool>,
-}
-struct PreparedMatcher {
-    query: String,
-    tokens: Vec<QueryToken>,
-    numeric_end: bool,
-}
-impl PreparedMatcher {
-    fn new(query: &str) -> Self {
-        let query = normalize(query);
-        let tokens: Vec<_> = query
-            .split_whitespace()
-            .map(|text| {
-                let length = text.chars().count();
-                QueryToken {
-                    text: text.to_owned(),
-                    length,
-                    edits: if length >= 8 { 2 } else { 1 },
-                    digits: text
-                        .chars()
-                        .filter(|character| character.is_ascii_digit())
-                        .count(),
-                    word_matches: HashMap::new(),
-                }
-            })
-            .collect();
-        let numeric_end = tokens
-            .last()
-            .is_some_and(|token| token.digits == token.length);
-        Self {
-            query,
-            tokens,
-            numeric_end,
-        }
-    }
-    fn score(
-        &mut self,
-        raw: &str,
-        fuzzy: bool,
-    ) -> Option<GlobalSearchMatchTier> {
-        let text = normalize(raw);
-        if self.query.is_empty() || text.is_empty() {
-            return None;
-        }
-        if text == self.query {
-            return Some(GlobalSearchMatchTier::Exact);
-        }
-        if text.starts_with(&self.query)
-            && (!self.numeric_end || text[self.query.len()..].starts_with(' '))
-        {
-            return Some(GlobalSearchMatchTier::Prefix);
-        }
-        let words: Vec<_> = text.split_whitespace().collect();
-        if self
-            .tokens
-            .iter()
-            .all(|token| words.iter().any(|word| *word == token.text))
-        {
-            return Some(GlobalSearchMatchTier::FullToken);
-        }
-        if !fuzzy {
-            return None;
-        }
-        if self.tokens.len() == 1 && self.query.len() >= 3 {
-            let initials =
-                || words.iter().filter_map(|word| word.chars().next());
-            let has_article = words
-                .first()
-                .is_some_and(|word| matches!(*word, "the" | "a" | "an"));
-            if initials().eq(self.query.chars())
-                || (has_article && initials().skip(1).eq(self.query.chars()))
-            {
-                return Some(GlobalSearchMatchTier::StrongFuzzy);
-            }
-        }
-        if self.tokens.iter_mut().all(|token| {
-            words.iter().any(|word| {
-                if *word == token.text {
-                    return true;
-                }
-                if token.length < 4 || token.digits > 0 {
-                    return false;
-                }
-                let length = word.chars().count();
-                let digits = word
-                    .chars()
-                    .filter(|character| character.is_ascii_digit())
-                    .count();
-                // Length/digit-count differences are lower bounds on edit distance.
-                // They reject numeric identifiers without computing a full matrix.
-                if token.length.abs_diff(length) > token.edits
-                    || token.digits.abs_diff(digits) > token.edits
-                {
-                    return false;
-                }
-                if let Some(matches) = token.word_matches.get(*word) {
-                    return *matches;
-                }
-                let matches = edit_distance(&token.text, word) <= token.edits;
-                token.word_matches.insert((*word).to_owned(), matches);
-                matches
-            })
-        }) {
-            return Some(GlobalSearchMatchTier::StrongFuzzy);
-        }
-        None
-    }
-}
-
-fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<_> = b.chars().collect();
-    let mut previous: Vec<_> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut current = vec![i + 1; b.len() + 1];
-        for (j, cb) in b.iter().enumerate() {
-            current[j + 1] = (current[j] + 1)
-                .min(previous[j + 1] + 1)
-                .min(previous[j] + usize::from(ca != *cb));
-        }
-        previous = current;
-    }
-    previous[b.len()]
+#[cfg(test)]
+fn match_tier(query: &str, text: &str) -> Option<GlobalSearchMatchTier> {
+    MatchMemo::new(query, true, true)
+        .get(text)
+        .map(|found| found.tier)
 }
 
 fn episode_lookup(text: &str) -> Option<(i16, i16, String)> {
@@ -180,7 +44,7 @@ fn episode_lookup(text: &str) -> Option<(i16, i16, String)> {
 #[derive(Serialize, Deserialize)]
 struct SearchCursor {
     fingerprint: String,
-    after: (GlobalSearchMatchTier, String, String),
+    after: (SearchRank, String, String),
 }
 
 fn fingerprint(
@@ -196,6 +60,7 @@ fn fingerprint(
     stable.filters.genres.sort();
     stable.fields.sort_by_key(|field| format!("{field:?}"));
     let bytes = serde_json::to_vec(&(
+        2u8, // Ranking revision: cursors cannot cross ordering changes.
         stable,
         corpus.account_id(),
         corpus.server_id(),
@@ -206,51 +71,19 @@ fn fingerprint(
     Ok(hex::encode(Sha256::digest(bytes)))
 }
 
-struct MatchMemo {
-    query: PreparedMatcher,
-    fuzzy: bool,
-    matches: HashMap<String, Option<GlobalSearchMatchTier>>,
-}
-impl MatchMemo {
-    fn new(query: &str, fuzzy: bool) -> Self {
-        Self {
-            query: PreparedMatcher::new(query),
-            fuzzy,
-            matches: HashMap::new(),
-        }
-    }
-    fn get(&mut self, text: &str) -> Option<GlobalSearchMatchTier> {
-        if let Some(tier) = self.matches.get(text) {
-            return *tier;
-        }
-        let tier = self.query.score(text, self.fuzzy);
-        self.matches.insert(text.to_owned(), tier);
-        tier
-    }
-}
 struct SearchCandidate {
     id: MediaID,
     parent: MediaID,
     title: String,
     parent_title: Option<String>,
-    matched: Option<GlobalSearchMatch>,
+    matched: Option<RankedMatch>,
 }
-fn prefer_match(
-    current: &mut Option<GlobalSearchMatch>,
-    next: GlobalSearchMatch,
-) {
-    let key = |matched: &GlobalSearchMatch| {
+fn prefer_match(current: &mut Option<RankedMatch>, next: RankedMatch) {
+    let key = |matched: &RankedMatch| {
         (
-            matched.tier,
-            match matched.field {
-                SearchField::Title => 0,
-                SearchField::Cast => 1,
-                SearchField::Crew => 2,
-                SearchField::Overview => 3,
-                _ => 4,
-            },
-            normalize(&matched.label),
-            matched.label.clone(),
+            matched.rank,
+            normalize(&matched.evidence.label),
+            matched.evidence.label.clone(),
         )
     };
     if current.as_ref().is_none_or(|old| key(&next) < key(old)) {
@@ -262,28 +95,28 @@ struct PendingGroup {
     id: String,
     media_id: MediaID,
     title: String,
-    matched: Option<GlobalSearchMatch>,
-    episodes: Vec<(MediaID, String, GlobalSearchMatch)>,
+    matched: Option<RankedMatch>,
+    episodes: Vec<(MediaID, String, RankedMatch)>,
 }
 fn sort_episodes(group: &mut PendingGroup) {
     group.episodes.sort_by_cached_key(|episode| {
         (
-            episode.2.tier,
+            episode.2.rank,
             normalize(&episode.1),
             episode.0.as_uuid().to_string(),
         )
     });
 }
 
-fn group_key(group: &PendingGroup) -> (GlobalSearchMatchTier, String, String) {
-    let tier = group
+fn group_key(group: &PendingGroup) -> (SearchRank, String, String) {
+    let rank = group
         .matched
         .iter()
-        .map(|m| m.tier)
-        .chain(group.episodes.iter().map(|e| e.2.tier))
+        .map(|m| m.rank)
+        .chain(group.episodes.iter().map(|e| e.2.rank))
         .min()
-        .unwrap_or(GlobalSearchMatchTier::StrongFuzzy);
-    (tier, normalize(&group.title), group.id.clone())
+        .expect("a result group contains an independent match");
+    (rank, normalize(&group.title), group.id.clone())
 }
 
 pub(super) fn card(media: Media) -> GlobalSearchCard {
@@ -383,13 +216,16 @@ impl PostgresQueryRepository {
         let include_overview = fields.contains(&SearchField::Overview);
         let include_genre = fields.contains(&SearchField::Genre);
         let lookup = episode_lookup(&request.text);
-        let mut matcher = MatchMemo::new(&request.text, request.fuzzy);
+        let mut matcher = MatchMemo::new(&request.text, request.fuzzy, false);
+        let mut title_matcher =
+            MatchMemo::new(&request.text, request.fuzzy, true);
         let mut series_matcher = MatchMemo::new(
             lookup
                 .as_ref()
                 .map(|(_, _, text)| text.as_str())
                 .unwrap_or_default(),
             request.fuzzy,
+            true,
         );
         let year_min = request
             .filters
@@ -478,8 +314,8 @@ impl PostgresQueryRepository {
             "#,&libraries,include_cast,include_crew).fetch_all(&mut *tx).await?;
             let mut matched_people = HashMap::new();
             for person in people {
-                if let Some(tier) = matcher.get(&person.name) {
-                    matched_people.insert(person.id, (person.name, tier));
+                if let Some(found) = matcher.get(&person.name) {
+                    matched_people.insert(person.id, (person.name, found));
                 }
             }
             if !matched_people.is_empty() {
@@ -500,21 +336,20 @@ impl PostgresQueryRepository {
                     };
                     {
                         let matched = credit_matches.entry(id).or_insert(None);
-                        let (name, tier) = &matched_people[&link.person_id];
+                        let (name, found) = &matched_people[&link.person_id];
                         prefer_match(
                             matched,
-                            GlobalSearchMatch {
-                                tier: *tier,
-                                field: if link.crew {
+                            found.evidence(
+                                if link.crew {
                                     SearchField::Crew
                                 } else {
                                     SearchField::Cast
                                 },
-                                label: format!(
+                                format!(
                                     "{}: {name}",
                                     if link.crew { "Crew" } else { "Cast" }
                                 ),
-                            },
+                            ),
                         );
                     }
                 }
@@ -540,47 +375,41 @@ impl PostgresQueryRepository {
                 }) {
                     prefer_match(
                         &mut matched,
-                        GlobalSearchMatch {
-                            tier: GlobalSearchMatchTier::Exact,
-                            field: SearchField::Title,
-                            label: "Episode number match".into(),
-                        },
+                        TextMatch::exact().evidence(
+                            SearchField::Title,
+                            "Episode number match".into(),
+                        ),
                     );
-                } else if let Some(tier) = matcher.get(&row.title) {
+                } else if let Some(found) = title_matcher.get(&row.title) {
                     prefer_match(
                         &mut matched,
-                        GlobalSearchMatch {
-                            tier,
-                            field: SearchField::Title,
-                            label: "Title match".into(),
-                        },
+                        found
+                            .evidence(SearchField::Title, "Title match".into()),
                     );
                 }
             }
             if include_overview {
-                if let Some(tier) =
+                if let Some(found) =
                     row.overview.as_deref().and_then(|text| matcher.get(text))
                 {
                     prefer_match(
                         &mut matched,
-                        GlobalSearchMatch {
-                            tier,
-                            field: SearchField::Overview,
-                            label: "Overview match".into(),
-                        },
+                        found.evidence(
+                            SearchField::Overview,
+                            "Overview match".into(),
+                        ),
                     );
                 }
             }
             if include_genre {
                 for genre in row.genres {
-                    if let Some(tier) = matcher.get(&genre) {
+                    if let Some(found) = matcher.get(&genre) {
                         prefer_match(
                             &mut matched,
-                            GlobalSearchMatch {
-                                tier,
-                                field: SearchField::Genre,
-                                label: format!("Genre: {genre}"),
-                            },
+                            found.evidence(
+                                SearchField::Genre,
+                                format!("Genre: {genre}"),
+                            ),
                         );
                     }
                 }
@@ -914,7 +743,7 @@ impl PostgresQueryRepository {
                                 .into(),
                         )
                     })?,
-                    matched,
+                    matched: matched.evidence,
                 });
             }
             rendered.push(GlobalSearchGroup {
@@ -925,7 +754,7 @@ impl PostgresQueryRepository {
                             .into(),
                     )
                 })?,
-                primary_match: group.matched,
+                primary_match: group.matched.map(|matched| matched.evidence),
                 episodes,
                 total_matching_episodes,
             });
