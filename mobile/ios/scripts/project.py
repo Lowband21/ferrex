@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
-"""Generate a deterministic Xcode engineering app + hosted test project.
+"""Generate a deterministic Xcode project: the engineering app and the product app.
 
-Used only against the assembled package. Native source and test directories are
-scanned so peer-owned modules require no concurrent project-file edits.
+Each app hosts its own unit tests under its own shared scheme (FerrexEngineering,
+FerrexApp). Used only against the assembled package. Native source, test and
+resource directories are scanned so peer-owned modules require no concurrent
+project-file edits.
 """
 import hashlib
 import json
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
+
+# Placeholder until the owner chooses the product bundle identifier. Changing it
+# after a first install orphans that install's Keychain items and app data.
+CLIENT_BUNDLE_ID = "org.ferrex.client.placeholder"
+CLIENT_APP = "FerrexApp"
+# App resources Xcode must process by type; anything else is copied as is.
+RESOURCE_TYPES = {".json": "text.json", ".png": "image.png", ".jpg": "image.jpeg", ".pdf": "image.pdf",
+                  ".strings": "text.plist.strings", ".ttf": "file", ".otf": "file"}
 
 
 def generate(stage, *, remote=False):
@@ -60,12 +70,59 @@ def generate(stage, *, remote=False):
                  build_file("Tests/ClientContracts/RemoteCorpus", "folder")]
     if (stage / "Tests/MediaCompatibility/GeneratedCorpus").is_dir():
         resources.append(build_file("Tests/MediaCompatibility/GeneratedCorpus", "folder"))
+    # Product client: FerrexApp hosts FerrexClientTests. App/FerrexApp and AppTests
+    # are scanned recursively; the corpora are the copies build.py stages there.
+    client_sources = [build_file(str(p.relative_to(stage)), "sourcecode.swift")
+                      for p in sorted((stage / "App" / CLIENT_APP).rglob("*.swift"))]
+    client_resources, resource_names = [], {}
+    resource_root = stage / "App" / CLIENT_APP / "Resources"
+    for p in sorted(resource_root.rglob("*")):
+        inner = p.relative_to(resource_root).parts
+        # An asset catalog is one compiled item; any other directory only groups files.
+        if any(part.startswith(".") for part in inner) or any(part.endswith(".xcassets") for part in inner[:-1]):
+            continue
+        if p.is_dir() and p.suffix != ".xcassets":
+            continue
+        # Xcode copies these flat into the app bundle, so names must be unique.
+        if p.name in resource_names:
+            raise ValueError(f"Duplicate app resource name: {resource_names[p.name]} and {p.relative_to(stage)}")
+        resource_names[p.name] = p.relative_to(stage)
+        client_resources.append(build_file(str(p.relative_to(stage)),
+                                           "folder.assetcatalog" if p.is_dir() else RESOURCE_TYPES.get(p.suffix, "file")))
+    client_test_sources = [build_file(str(p.relative_to(stage)), "sourcecode.swift")
+                           for p in sorted((stage / "AppTests").rglob("*.swift"))]
+    client_test_resources = [build_file("AppTests/Fixtures/PresentationCorpus", "folder"),
+                             build_file("AppTests/Fixtures/RemoteCorpus", "folder")]
+    client_settings = {
+        CLIENT_APP: {
+            "PRODUCT_BUNDLE_IDENTIFIER": CLIENT_BUNDLE_ID, "TARGETED_DEVICE_FAMILY": "1",
+            # Generated keys merge into the committed partial plist (URL types and
+            # background modes land there later); it owns the launch screen.
+            "INFOPLIST_FILE": f"App/{CLIENT_APP}/Info.plist", "INFOPLIST_KEY_UILaunchScreen_Generation": "NO",
+            "INFOPLIST_KEY_CFBundleDisplayName": "Ferrex",
+            "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": "YES",
+            "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents": "YES",
+            "INFOPLIST_KEY_UISupportedInterfaceOrientations":
+                "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight",
+            "CODE_SIGN_ENTITLEMENTS": f"App/{CLIENT_APP}/{CLIENT_APP}.entitlements",
+            "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+        },
+        "FerrexClientTests": {
+            "PRODUCT_BUNDLE_IDENTIFIER": CLIENT_BUNDLE_ID + ".tests", "TARGETED_DEVICE_FAMILY": "1",
+            "TEST_HOST": f"$(BUILT_PRODUCTS_DIR)/{CLIENT_APP}.app/{CLIENT_APP}",
+        },
+    }
     products = []
     targets = []
     for name, source, resource, modules, kind, ext in (
         ("FerrexEngineering", app_sources, [], ["FerrexFoundation"], "application", "app"),
         ("FerrexFoundationTests", test_sources, resources,
          ["FerrexFoundation", "FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi", "FlatBuffers"],
+         "bundle.unit-test", "xctest"),
+        (CLIENT_APP, client_sources, client_resources, ["FerrexClient", "FerrexDesign"], "application", "app"),
+        ("FerrexClientTests", client_test_sources, client_test_resources,
+         ["FerrexClient", "FerrexDesign", "FerrexFoundation", "FerrexPresentationCore", "FerrexPresentationFfi",
+          "FerrexConnectFfi", "FlatBuffers"],
          "bundle.unit-test", "xctest"),
     ):
         if remote and ext == "xctest":
@@ -87,6 +144,7 @@ def generate(stage, *, remote=False):
         else:
             settings.update(TEST_HOST="$(BUILT_PRODUCTS_DIR)/FerrexEngineering.app/FerrexEngineering",
                             BUNDLE_LOADER="$(TEST_HOST)")
+        settings.update(client_settings.get(name, {}))
         target = add(name, "PBXNativeTarget", name=name, productName=name, productReference=product,
                      productType="com.apple.product-type." + kind,
                      buildConfigurationList=configurations(name, settings),
@@ -107,6 +165,10 @@ def generate(stage, *, remote=False):
     proxy = add("test proxy", "PBXContainerItemProxy", containerPortal=project, proxyType=1,
                 remoteGlobalIDString=targets[0], remoteInfo="FerrexEngineering")
     objects[targets[1]]["dependencies"] = [add("test dependency", "PBXTargetDependency", target=targets[0], targetProxy=proxy)]
+    client_proxy = add("client test proxy", "PBXContainerItemProxy", containerPortal=project, proxyType=1,
+                       remoteGlobalIDString=targets[2], remoteInfo=CLIENT_APP)
+    objects[targets[3]]["dependencies"] = [add("client test dependency", "PBXTargetDependency",
+                                               target=targets[2], targetProxy=client_proxy)]
 
     def plist(value):
         if isinstance(value, dict):
@@ -119,28 +181,34 @@ def generate(stage, *, remote=False):
     directory.mkdir()
     (directory / "project.pbxproj").write_text("// !$*UTF8*$!\n" + plist({"archiveVersion": 1, "classes": {}, "objectVersion": 56,
                                                                         "objects": objects, "rootObject": project}) + "\n")
-    scheme = ET.Element("Scheme", LastUpgradeVersion="1600", version="1.3")
-
-    def reference(parent, index):
-        ET.SubElement(parent, "BuildableReference", BuildableIdentifier="primary", BlueprintIdentifier=targets[index],
-                      BuildableName=("FerrexEngineering.app" if index == 0 else "FerrexFoundationTests.xctest"),
-                      BlueprintName=("FerrexEngineering" if index == 0 else "FerrexFoundationTests"),
-                      ReferencedContainer="container:FerrexEngineering.xcodeproj")
-
-    build = ET.SubElement(scheme, "BuildAction", parallelizeBuildables="YES", buildImplicitDependencies="YES")
-    entries = ET.SubElement(build, "BuildActionEntries")
-    entry = ET.SubElement(entries, "BuildActionEntry", buildForTesting="YES", buildForRunning="YES", buildForProfiling="YES", buildForArchiving="YES", buildForAnalyzing="YES")
-    reference(entry, 0)
-    test = ET.SubElement(scheme, "TestAction", buildConfiguration="Debug", selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB",
-                         selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB", shouldUseLaunchSchemeArgsEnv="YES")
-    testables = ET.SubElement(test, "Testables")
-    reference(ET.SubElement(testables, "TestableReference", skipped="NO"), 1)
-    launch = ET.SubElement(scheme, "LaunchAction", buildConfiguration="Debug", selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB",
-                           selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB", launchStyle="0", useCustomWorkingDirectory="NO", ignoresPersistentStateOnLaunch="NO", debugDocumentVersioning="YES")
-    reference(ET.SubElement(launch, "BuildableProductRunnable", runnableDebuggingMode="0"), 0)
-    ET.SubElement(scheme, "AnalyzeAction", buildConfiguration="Debug")
-    ET.SubElement(scheme, "ArchiveAction", buildConfiguration="Release", revealArchiveInOrganizer="YES")
     path = directory / "xcshareddata/xcschemes"
     path.mkdir(parents=True)
-    ET.indent(scheme)
-    ET.ElementTree(scheme).write(path / "FerrexEngineering.xcscheme", encoding="utf-8", xml_declaration=True)
+
+    def shared_scheme(name, app, tests):
+        """Build, run and archive targets[app]; test targets[tests]."""
+        scheme = ET.Element("Scheme", LastUpgradeVersion="1600", version="1.3")
+
+        def reference(parent, index):
+            target = objects[targets[index]]
+            ET.SubElement(parent, "BuildableReference", BuildableIdentifier="primary", BlueprintIdentifier=targets[index],
+                          BuildableName=objects[target["productReference"]]["path"], BlueprintName=target["name"],
+                          ReferencedContainer="container:FerrexEngineering.xcodeproj")
+
+        build = ET.SubElement(scheme, "BuildAction", parallelizeBuildables="YES", buildImplicitDependencies="YES")
+        entries = ET.SubElement(build, "BuildActionEntries")
+        entry = ET.SubElement(entries, "BuildActionEntry", buildForTesting="YES", buildForRunning="YES", buildForProfiling="YES", buildForArchiving="YES", buildForAnalyzing="YES")
+        reference(entry, app)
+        test = ET.SubElement(scheme, "TestAction", buildConfiguration="Debug", selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB",
+                             selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB", shouldUseLaunchSchemeArgsEnv="YES")
+        testables = ET.SubElement(test, "Testables")
+        reference(ET.SubElement(testables, "TestableReference", skipped="NO"), tests)
+        launch = ET.SubElement(scheme, "LaunchAction", buildConfiguration="Debug", selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB",
+                               selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB", launchStyle="0", useCustomWorkingDirectory="NO", ignoresPersistentStateOnLaunch="NO", debugDocumentVersioning="YES")
+        reference(ET.SubElement(launch, "BuildableProductRunnable", runnableDebuggingMode="0"), app)
+        ET.SubElement(scheme, "AnalyzeAction", buildConfiguration="Debug")
+        ET.SubElement(scheme, "ArchiveAction", buildConfiguration="Release", revealArchiveInOrganizer="YES")
+        ET.indent(scheme)
+        ET.ElementTree(scheme).write(path / (name + ".xcscheme"), encoding="utf-8", xml_declaration=True)
+
+    shared_scheme("FerrexEngineering", 0, 1)
+    shared_scheme(CLIENT_APP, 2, 3)

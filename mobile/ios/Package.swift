@@ -17,6 +17,35 @@ let localEngineTargets: [Target] = []
 let localEngineDependencies: [Target.Dependency] = []
 #endif
 
+// The product client is iOS-only SwiftUI, so Linux host checks never see it and
+// its sources need no per-file platform guards. Sources, resources and tests are
+// discovered recursively: client slices add files and never edit this manifest.
+// Generated/FerrexTokens.swift is copied into FerrexDesign by scripts/build.py.
+#if os(macOS)
+let clientProducts: [Product] = [
+    .library(name: "FerrexDesign", targets: ["FerrexDesign"]),
+    .library(name: "FerrexClient", targets: ["FerrexClient"]),
+]
+let clientTargets: [Target] = [
+    .target(name: "FerrexDesign", resources: [.process("Resources")]),
+    .target(name: "FerrexClient", dependencies: [
+        // REMOTE_DEPENDENCY
+        "FerrexDesign", "FerrexFoundation", "FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi",
+        .product(name: "FlatBuffers", package: "flatbuffers"),
+    ]),
+    // Executed by the generated FerrexApp scheme (hosted by FerrexApp), as the
+    // engineering tests are; build.py stages the canonical corpora under Fixtures.
+    .testTarget(name: "FerrexClientTests", dependencies: [
+        // REMOTE_DEPENDENCY
+        "FerrexClient", "FerrexDesign", "FerrexFoundation", "FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi",
+        .product(name: "FlatBuffers", package: "flatbuffers"),
+    ], path: "AppTests", resources: [.copy("Fixtures/PresentationCorpus"), .copy("Fixtures/RemoteCorpus")]),
+]
+#else
+let clientProducts: [Product] = []
+let clientTargets: [Target] = []
+#endif
+
 let package = Package(
     name: "FerrexApple",
     platforms: [.iOS(.v17)],
@@ -26,7 +55,7 @@ let package = Package(
         .library(name: "FerrexPresentationCore", targets: ["FerrexPresentationCore"]),
         .library(name: "FerrexPresentationFfi", targets: ["FerrexPresentationFfi"]),
         .library(name: "FerrexConnectFfi", targets: ["FerrexConnectFfi"]),
-    ],
+    ] + clientProducts,
     dependencies: [
         // FlatBuffers v25.12.19, matching mobile/shared/codegen/generate-swift.sh.
         .package(url: "https://github.com/google/flatbuffers.git", revision: "7e163021e59cca4f8e1e35a7c828b5c6b7915953"),
@@ -47,5 +76,5 @@ let package = Package(
             "FerrexFoundation", "FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi",
             .product(name: "FlatBuffers", package: "flatbuffers"),
         ], path: "Tests", resources: [.copy("PresentationFixtures/Corpus"), .copy("ClientContracts/RemoteCorpus")]),
-    ] + localEngineTargets
+    ] + localEngineTargets + clientTargets
 )

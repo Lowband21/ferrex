@@ -4,6 +4,7 @@
 host-bindings: real host Rust library, two independent binding generations,
 C header compilation and a source/hash manifest (works on Linux).
 apple: the same checks plus device/simulator XCFramework and staged Swift package.
+client / client-test: the product client (FerrexApp scheme) only; see client().
 Outputs must be a fresh directory outside the checkout; tracked sources never change.
 """
 import argparse
@@ -28,6 +29,9 @@ IOS = ROOT / "mobile/ios"
 MODULES = ("FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi")
 REMOTE_MODULE = "FerrexRemoteCoreFfi"
 TARGETS = ("aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios")
+CLIENT_MODES = ("client", "client-test")
+# The product app target and shared scheme scripts/project.py generates.
+CLIENT_APP = "FerrexApp"
 
 
 def run(*args, **kwargs):
@@ -101,7 +105,10 @@ def package(out):
     manifest = manifest.replace("// REMOTE_TARGETS", f'.target(name: "{REMOTE_MODULE}", dependencies: ["FerrexNative"]),' if remote else "")
     manifest = manifest.replace("// REMOTE_DEPENDENCY", f'"{REMOTE_MODULE}",' if remote else "")
     (stage / "Package.swift").write_text(manifest)
-    shutil.copytree(IOS / "Sources/FerrexFoundation", stage / "Sources/FerrexFoundation")
+    for source in sorted((IOS / "Sources").iterdir()):
+        # Every committed native module; never a stale generated binding directory.
+        if source.is_dir() and source.name not in MODULES + (REMOTE_MODULE,):
+            shutil.copytree(source, stage / "Sources" / source.name)
     shutil.copytree(IOS / "Tests", stage / "Tests")
     shutil.copytree(ROOT / "fixtures/presentation", stage / "Tests/PresentationFixtures/Corpus")
     shutil.copytree(ROOT / "fixtures/remote", stage / "Tests/ClientContracts/RemoteCorpus")
@@ -117,17 +124,40 @@ def package(out):
     count = generate_fixture_decoders(out / "bindings-a", stage / "Tests/PresentationFixtures/GeneratedFixtureDecoders.swift")
     print(f"Generated fixture readers for {count} real Swift types", flush=True)
     shutil.copytree(IOS / "EngineeringApp", stage / "EngineeringApp")
+    stage_client(out, stage)
     return stage
 
 
-def apple(out, target, stage):
+def stage_client(out, stage):
+    """Product client inputs beside the engineering ones; Tests/** is never touched."""
+    reserved = ("Sources/FerrexDesign/Generated", "AppTests/Generated", "AppTests/Fixtures")
+    for path in reserved:
+        if (IOS / path).exists():
+            raise SystemExit(f"mobile/ios/{path} is reserved for staged inputs; commit nothing there")
+    tokens = stage / "Sources/FerrexDesign/Generated"
+    tokens.mkdir()
+    shutil.copy2(IOS / "Generated/FerrexTokens.swift", tokens)
+    shutil.copytree(IOS / "App", stage / "App")
+    shutil.copytree(IOS / "AppTests", stage / "AppTests")
+    shutil.copytree(ROOT / "fixtures/presentation", stage / "AppTests/Fixtures/PresentationCorpus")
+    shutil.copytree(ROOT / "fixtures/remote", stage / "AppTests/Fixtures/RemoteCorpus")
+    # The same test-only typed fixture readers the engineering tests use, so
+    # client tests replay the canonical corpus through the real generated types.
+    readers = stage / "AppTests/Generated"
+    readers.mkdir()
+    shutil.copy2(IOS / "Tests/PresentationFixtures/FixtureJSON.swift", readers)
+    count = generate_fixture_decoders(out / "bindings-a", readers / "GeneratedFixtureDecoders.swift")
+    print(f"Generated client fixture readers for {count} real Swift types", flush=True)
+
+
+def apple(out, target, stage, triples=TARGETS):
     if platform.system() != "Darwin":
         raise SystemExit("Apple SDK linking requires an isolated macOS queue runner")
     if "release: 1.92.0" not in output("rustc", "-vV"):
         raise SystemExit("Apple runner requires pinned Rust 1.92.0")
     env = dict(os.environ, IPHONEOS_DEPLOYMENT_TARGET="17.0")
     native_links = set()
-    for triple in TARGETS:
+    for triple in triples:
         command = ["cargo", "rustc", "--locked", "-p", "ferrex-apple-ffi", "--lib", "--crate-type", "staticlib",
                    "--profile", "apple-ffi", "--target", triple, "--", "--print", "native-static-libs"]
         built = subprocess.run(command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -149,14 +179,18 @@ def apple(out, target, stage):
                 raise SystemExit(f"Unrecognized Apple link requirement: {flag}")
     modulemap = out / "Headers/module.modulemap"
     modulemap.write_text(modulemap.read_text().replace("  export *", "\n".join(sorted(native_links)) + "\n  export *"))
-    simulator = out / "simulator/libferrex_apple_ffi.a"
-    simulator.parent.mkdir()
-    run("xcrun", "lipo", "-create", *(target / t / "apple-ffi/libferrex_apple_ffi.a" for t in TARGETS[1:]),
-        "-output", simulator)
+    libraries = []
+    if TARGETS[0] in triples:
+        libraries += ["-library", target / TARGETS[0] / "apple-ffi/libferrex_apple_ffi.a", "-headers", out / "Headers"]
+    simulators = [t for t in triples if t != TARGETS[0]]
+    if simulators:
+        simulator = out / "simulator/libferrex_apple_ffi.a"
+        simulator.parent.mkdir()
+        run("xcrun", "lipo", "-create", *(target / t / "apple-ffi/libferrex_apple_ffi.a" for t in simulators),
+            "-output", simulator)
+        libraries += ["-library", simulator, "-headers", out / "Headers"]
     (stage / "Artifacts").mkdir()
-    run("xcodebuild", "-create-xcframework", "-library", target / TARGETS[0] / "apple-ffi/libferrex_apple_ffi.a",
-        "-headers", out / "Headers", "-library", simulator, "-headers", out / "Headers",
-        "-output", stage / "Artifacts/FerrexNative.xcframework")
+    run("xcodebuild", "-create-xcframework", *libraries, "-output", stage / "Artifacts/FerrexNative.xcframework")
 
 
 def boot_simulator(udid):
@@ -171,11 +205,107 @@ def boot_simulator(udid):
     run("xcrun", "simctl", "bootstatus", udid, "-b", timeout=900)
 
 
-def verify_clock_privacy(out, platform_name):
+def simulator_triple():
+    """The Rust simulator slice for this Mac's own architecture.
+
+    Debug builds only the active architecture, so the product loop skips the
+    other simulator slice and, unless asked, the device slice.
+    """
+    arm64 = subprocess.run(["sysctl", "-n", "hw.optional.arm64"], text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.strip() == "1"
+    return "aarch64-apple-ios-sim" if arm64 else "x86_64-apple-ios"
+
+
+def run_logged(log, *args):
+    """run(), also keeping the complete transcript as evidence."""
+    print("+", " ".join(map(str, args)), flush=True)
+    with log.open("x") as transcript:
+        process = subprocess.Popen([str(a) for a in args], cwd=ROOT, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
+        for line in process.stdout:
+            transcript.write(line)
+            print(line, end="", flush=True)
+        status = process.wait()
+    if status:
+        raise subprocess.CalledProcessError(status, [str(a) for a in args])
+
+
+def client_tests_report(out, stage):
+    """Every AppTests case passed exactly once: no failure, skip or missing case.
+
+    Applies the engineering acceptance rule (one source for it) to the client's
+    own transcript, inventory and result bundle; xcodebuild alone passes skips.
+    """
+    from native_acceptance_report import summarize, summary_matches
+    report = summarize((out / "ClientTests.log").read_text(errors="replace"), stage / "AppTests")
+    xcresult = out / "ClientTests.xcresult"
+    inspected = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(xcresult)],
+                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        result = json.loads(inspected.stdout) if inspected.returncode == 0 else None
+    except ValueError:
+        result = None
+    report.update(schema=1, scheme=CLIENT_APP, xcresult=str(xcresult), log=str(out / "ClientTests.log"),
+                  xcresult_counts={key: result.get(key) for key in (
+                      "totalTestCount", "passedTests", "failedTests", "skippedTests", "expectedFailures", "result")
+                  } if isinstance(result, dict) else None)
+    report["complete"] = report["complete"] and summary_matches(report, result)
+    (out / "ClientTests.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    summary = {key: report[key] for key in ("expected_count", "passed_count", "failed_count", "skipped_count",
+                                            "missing", "failed", "skipped", "complete")}
+    print(json.dumps({"client_tests": summary}), flush=True)
+    if not report["complete"]:
+        raise SystemExit("Client tests incomplete: every AppTests case must pass once, with no skips")
+    return summary
+
+
+def client(args, out, target, library, stage, tools, revision):
+    """Product client only: never the FerrexEngineering scheme or its native inventory.
+
+    client: unsigned generic-device build of FerrexApp (device Rust slice only).
+    client-test: simulator build and test of FerrexClientTests into its own
+    ClientTests.xcresult, with only this Mac's simulator slice. --device-build
+    also runs the unsigned device build first, in the same job.
+    """
+    device = args.mode == "client" or args.device_build
+    simulator = args.mode == "client-test"
+    triples = ((TARGETS[0],) if device else ()) + ((simulator_triple(),) if simulator else ())
+    tools.update(xcode=output("xcodebuild", "-version"), swift=output("swift", "--version"),
+                 iphoneos=output("xcrun", "--sdk", "iphoneos", "--show-sdk-version"),
+                 iphonesimulator=output("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"))
+    apple(out, target, stage, triples)
+    common = ("xcodebuild", "-project", stage / "FerrexEngineering.xcodeproj", "-scheme", CLIENT_APP,
+              "-configuration", "Debug", "-clonedSourcePackagesDirPath", out / "SourcePackages")
+    if device:
+        run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", out / "DerivedData/device",
+            "CODE_SIGNING_ALLOWED=NO", "build")
+        verify_clock_privacy(out, "device", product=CLIENT_APP)
+    tests = None
+    if simulator:
+        try:
+            boot_simulator(args.simulator)
+            run_logged(out / "ClientTests.log", *common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
+                       "-destination-timeout", "600", "-derivedDataPath", out / "DerivedData/simulator",
+                       "-resultBundlePath", out / "ClientTests.xcresult", "CODE_SIGNING_ALLOWED=NO", "test")
+            verify_clock_privacy(out, "simulator", product=CLIENT_APP)
+        finally:
+            run("xcrun", "simctl", "shutdown", args.simulator, timeout=60)
+        tests = client_tests_report(out, stage)
+    manifest = {"schema": 1, "commit": revision, "mode": args.mode, "scheme": CLIENT_APP, "tools": tools,
+                "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": digest(library),
+                "deployment_target": "17.0", "rust_targets": list(triples), "device_build": device,
+                "client_tests": tests, "files": hashes(out), "simulator_tests_run": simulator,
+                "physical_tests_run": False, "host_swift_tests_run": False, "signed": False}
+    (out / "provenance.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    print(json.dumps({"artifact_directory": str(out), "provenance": str(out / "provenance.json"), "scheme": CLIENT_APP,
+                      "device_build": device, "simulator_tests_run": simulator, "physical_tests_run": False}))
+
+
+def verify_clock_privacy(out, platform_name, product="FerrexEngineering"):
     """Inspect actual Xcode output, including the SwiftPM resource bundle."""
     app = out / "DerivedData" / platform_name / "Build/Products" / (
         "Debug-iphoneos" if platform_name == "device" else "Debug-iphonesimulator"
-    ) / "FerrexEngineering.app"
+    ) / (product + ".app")
     expected = plistlib.loads((IOS / "Sources/FerrexFoundation/Resources/PrivacyInfo.xcprivacy").read_bytes())
     manifests = sorted(app.rglob("PrivacyInfo.xcprivacy"))
     matches = [p for p in manifests if plistlib.loads(p.read_bytes()) == expected]
@@ -191,16 +321,22 @@ def verify_clock_privacy(out, platform_name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("host-bindings", "host-tests", "apple", "apple-test"))
+    parser.add_argument("mode", choices=("host-bindings", "host-tests", "apple", "apple-test") + CLIENT_MODES)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--simulator", help="Explicit simulator UUID for apple-test; never a physical device")
+    parser.add_argument("--device-build", action="store_true",
+                        help="client-test: also build FerrexApp unsigned for a generic iOS device")
     parser.add_argument("--media-fixtures", help="Isolated synthetic fixture archive URL")
     parser.add_argument("--media-fixtures-sha256", help="Required SHA-256 for the fixture archive")
     args = parser.parse_args()
     if bool(args.media_fixtures) != bool(args.media_fixtures_sha256):
         parser.error("media fixtures require both URL and SHA-256")
-    if args.mode == "apple-test" and not re.fullmatch(r"[A-Fa-f0-9-]{36}", args.simulator or ""):
-        parser.error("apple-test requires --simulator UUID")
+    if args.mode in ("apple-test", "client-test") and not re.fullmatch(r"[A-Fa-f0-9-]{36}", args.simulator or ""):
+        parser.error(args.mode + " requires --simulator UUID")
+    if args.device_build and args.mode != "client-test":
+        parser.error("--device-build applies only to client-test")
+    if args.mode in CLIENT_MODES and args.media_fixtures:
+        parser.error("media fixtures belong to the engineering apple-test")
     revision = os.environ.get("FERREX_DEV_COMMIT")
     if not revision or output("git", "rev-parse", "HEAD") != revision:
         raise SystemExit("Run through ferrex-dev check against its exact exported revision")
@@ -209,7 +345,7 @@ def main():
         raise SystemExit("--out must be a fresh directory outside the checkout")
     target = Path(os.environ["CARGO_TARGET_DIR"]).resolve()
     out.mkdir(parents=True)
-    if args.mode in ("apple", "apple-test"):
+    if args.mode in ("apple", "apple-test") + CLIENT_MODES:
         atexit.register(cleanup_build_caches, out)
         # The pinned binary package alone expands to roughly 3 GiB. Leave room
         # for both app products, compilation, XCTest and the completion receipt.
@@ -223,6 +359,8 @@ def main():
         stage_fixture_archive(args.media_fixtures, args.media_fixtures_sha256, stage, out)
     generate_project(stage, remote=REMOTE_MODULE in modules(out))
     tools = {"rustc": output("rustc", "-vV"), "cargo": output("cargo", "--version")}
+    if args.mode in CLIENT_MODES:
+        return client(args, out, target, library, stage, tools, revision)
     if args.mode == "host-tests":
         # Linux Swift execution is a supplemental ABI/fixture check, not Apple acceptance.
         manifest = stage / "Package.swift"

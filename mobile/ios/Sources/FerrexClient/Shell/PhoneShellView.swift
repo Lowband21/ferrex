@@ -1,0 +1,113 @@
+import SwiftUI
+import FerrexDesign
+import FerrexPresentationCore
+
+/// Scaffold colors from the shipped tokens, until the design system's palette lands.
+enum ShellPalette {
+    static let canvas = Color(ferrexARGB: FerrexTokens.colorBrowseCanvas)
+    static let bar = Color(ferrexARGB: FerrexTokens.colorBrowseDrawer)
+    static let text = Color(ferrexARGB: FerrexTokens.colorBrowseText)
+    static let muted = Color(ferrexARGB: FerrexTokens.colorBrowseMuted)
+    static let line = Color(ferrexARGB: FerrexTokens.colorSlateLine)
+    static let accent = Color(ferrexARGB: FerrexTokens.colorAccent)
+}
+
+/// The phone shell: the top frame's slice view over an icon destination bar.
+struct PhoneShellView: View {
+    let model: PhoneShellModel
+
+    var body: some View {
+        ShellContent(route: ShellRoute(model.view))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                DestinationBar(selected: model.view.destination) { model.select($0) }
+            }
+            .background { ShellPalette.canvas.ignoresSafeArea() }
+            .foregroundStyle(ShellPalette.text)
+    }
+}
+
+/// One slice entry view per route.
+struct ShellContent: View {
+    let route: ShellRoute
+
+    var body: some View {
+        switch route {
+        case .browse(let destination): BrowseRoot(destination: destination)
+        case .account: AccountRoot()
+        case .detail(let item): DetailPage(item: item)
+        case .unavailable(let destination): UnavailableSurface(destination)
+        }
+    }
+}
+
+/// The six destinations as icons; VoiceOver reads each name and selection.
+struct DestinationBar: View {
+    let selected: NavDestination
+    let select: @MainActor (NavDestination) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(NavDestination.phoneOrder, id: \.self) { destination in
+                let isSelected = destination == selected
+                Button {
+                    select(destination)
+                } label: {
+                    Image(systemName: destination.shellSymbol)
+                        .font(.title3.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? ShellPalette.accent : ShellPalette.muted)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .overlay(alignment: .top) {
+                            Rectangle()
+                                .fill(ShellPalette.accent)
+                                .frame(height: 2)
+                                .opacity(isSelected ? 1 : 0)
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(destination.shellTitle)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .background { ShellPalette.bar.ignoresSafeArea(edges: .bottom) }
+        .overlay(alignment: .top) {
+            Rectangle().fill(ShellPalette.line).frame(height: 1)
+        }
+        .animation(reduceMotion ? nil : Animation.easeOut(duration: 0.15), value: selected)
+    }
+}
+
+/// The explicit state for a destination or surface whose slice has not landed.
+/// It says so plainly; it is never presented as a finished screen.
+struct UnavailableSurface: View {
+    let title: String
+    let symbol: String
+
+    init(title: String, symbol: String) {
+        self.title = title
+        self.symbol = symbol
+    }
+
+    init(_ destination: NavDestination) {
+        self.init(title: destination.shellTitle, symbol: destination.shellSymbol)
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.largeTitle)
+                .foregroundStyle(ShellPalette.muted)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.headline)
+            Text("Not available in this build")
+                .font(.subheadline)
+                .foregroundStyle(ShellPalette.muted)
+        }
+        .multilineTextAlignment(.center)
+        .padding()
+        .accessibilityElement(children: .combine)
+    }
+}

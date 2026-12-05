@@ -1,6 +1,8 @@
-# Ferrex Apple engineering dependency
+# Ferrex Apple package: engineering harness and product client
 
-This is the small shared-layer engineering harness, not the full iOS client.
+This package holds the shared-layer engineering harness (`FerrexFoundation`,
+`EngineeringApp/`, `Tests/`) and the product iOS client (`FerrexClient`,
+`FerrexDesign`, `App/`, `AppTests/`; see "Product client" below).
 Minimum deployment target: iOS 17. Swift language mode: 6. Rust dependencies and
 UniFFI 0.32.2 are locked by the workspace Cargo.lock. Apple builds must use the
 same Rust 1.92.0 compiler as the release packages, with the iOS device and both
@@ -18,6 +20,9 @@ in each build receipt; a runner image must pin them before native acceptance.
 - `FerrexRemoteCoreFfi`: generated shared remote contracts, included automatically
   once the accepted remote-core exposes UniFFI metadata.
 - `FerrexFoundation`: native adapters under `Sources/FerrexFoundation/`.
+- `FerrexDesign`: the product design system under `Sources/FerrexDesign/`, with
+  the shipped tokens (`Generated/FerrexTokens.swift`, copied in at staging).
+- `FerrexClient`: the product client under `Sources/FerrexClient/`.
 
 Keep peer-owned native modules in their assigned source directories. The package
 and generated Xcode project discover sources recursively. Tests live under
@@ -67,6 +72,66 @@ not a passing native check.
 The generated `FerrexEngineering.xcodeproj` links the local package, provides a
 shared app/test scheme, and includes every native test source. The app's probe
 calls the Rust selection controller and connection-profile parser offline.
+
+## Product client
+
+The iPhone client (parity target: the Android phone app) lives beside the
+engineering harness and never changes its scheme, tests or acceptance inventory.
+
+- `App/FerrexApp/`: the `@main` app (`FerrexClientApp`, which presents only
+  `FerrexClientRoot`), the committed partial `Info.plist` that generated keys
+  merge into, an empty `FerrexApp.entitlements`, and `Resources/` (the
+  `Assets.xcassets` catalog plus any other app resource, copied flat).
+  `AccentColor` and `LaunchBackground` mirror the `color.accent` and
+  `color.background` tokens.
+- `Sources/FerrexDesign/`: SwiftUI design system. Files under `Resources/` are
+  bundled (`.process`); fonts are listed in `Resources/FontManifest.json` and
+  registered with `FerrexBundledFonts.register()`.
+- `Sources/FerrexClient/{Shell,Session,Settings,Detail,Browse}/`: one directory
+  per client slice. iOS-only, Swift 6, iOS 17, no third-party dependencies.
+- `AppTests/`: XCTest cases (`FerrexClientTests`), hosted by FerrexApp. The
+  staged `AppTests/Fixtures/{PresentationCorpus,RemoteCorpus}` are the canonical
+  corpora and `AppTests/Generated/` holds the same typed fixture readers the
+  engineering tests use. Those directories, and `Sources/FerrexDesign/Generated`,
+  are reserved for staging: commit nothing there.
+
+The manifest declares the client targets only where Xcode resolves the package
+(macOS), so Linux host checks never compile SwiftUI. Sources, resources and tests
+are discovered recursively: client changes add files and never edit
+`Package.swift` or `scripts/`. The generated project has a second shared scheme,
+`FerrexApp`, whose test action runs `FerrexClientTests`.
+
+The bundle identifier `org.ferrex.client.placeholder` (one constant in
+`scripts/project.py`) is a placeholder pending the owner's choice; changing it
+after a first install orphans that install's Keychain items and data. There is
+no signing team, version injection, URL type or background mode yet.
+
+Simulator Keychain access is a precondition for the session and sign-in slice:
+client builds run with `CODE_SIGNING_ALLOWED=NO`, so the Keychain fails with
+-34018 until ios-close-native-acceptance's simulator ad-hoc signing and keychain
+entitlement land and FerrexApp's simulator build adopts the same mechanism.
+Until then client tests must not touch the Keychain, the network or
+`NativeAuthorityOwner.start`, and app launch stays inert because the app hosts
+the tests.
+
+Product checks run on the Apple worker (`ferrex-dev check --runner apple`):
+
+```sh
+# Fast loop: this Mac's simulator slice only, FerrexClientTests into ClientTests.xcresult.
+python3 mobile/ios/scripts/build.py client-test --simulator UUID --out "$FERREX_APPLE_OUTPUT"
+# The same plus the unsigned generic-device FerrexApp build, in one job.
+python3 mobile/ios/scripts/build.py client-test --device-build --simulator UUID --out "$FERREX_APPLE_OUTPUT"
+# Only the unsigned generic-device FerrexApp build.
+python3 mobile/ios/scripts/build.py client --out "$FERREX_APPLE_OUTPUT"
+```
+
+`client-test` fails unless every `AppTests` case passes exactly once with no
+skip, judged by the engineering acceptance rule on the client's own transcript
+(`ClientTests.log`), inventory and result bundle (`ClientTests.json`). Test
+classes subclass `XCTestCase` directly and test methods are named `test...`.
+Neither mode builds the engineering scheme or counts toward native acceptance.
+The SwiftPM `FerrexClientTests` test target only declares the module; no check
+runs it through SwiftPM.
 
 ## Ownership and concurrency
 
