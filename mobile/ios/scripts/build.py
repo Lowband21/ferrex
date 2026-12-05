@@ -139,6 +139,18 @@ def apple(out, target, stage):
         "-output", stage / "Artifacts/FerrexNative.xcframework")
 
 
+def boot_simulator(udid):
+    devices = json.loads(output("xcrun", "simctl", "list", "devices", "--json"))["devices"]
+    device = next((device for group in devices.values() for device in group if device["udid"] == udid), None)
+    if device is None or not device.get("isAvailable"):
+        raise SystemExit("The requested simulator is not available")
+    if device["state"] != "Booted":
+        run("xcrun", "simctl", "boot", udid, timeout=60)
+    # A Booted listing can precede initial data migration by several minutes.
+    # Wait for readiness explicitly; this is setup, never XCTest pass evidence.
+    run("xcrun", "simctl", "bootstatus", udid, "-b", timeout=900)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("host-bindings", "host-tests", "apple", "apple-test"))
@@ -184,7 +196,9 @@ def main():
         run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", out / "DerivedData/device",
             "CODE_SIGNING_ALLOWED=NO", "build")
         if args.mode == "apple-test":
+            boot_simulator(args.simulator)
             run(*common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
+                "-destination-timeout", "600",
                 "-derivedDataPath", out / "DerivedData/simulator", "-resultBundlePath", out / "SimulatorTests.xcresult",
                 "CODE_SIGNING_ALLOWED=NO", "test")
     manifest = {"schema": 1, "commit": revision, "mode": args.mode, "tools": tools,
