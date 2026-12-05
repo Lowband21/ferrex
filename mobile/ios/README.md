@@ -68,6 +68,10 @@ physical testing additionally requires owner-authorized signing and installation
 The current Linux queue cannot run that mode. Never bypass its isolation with
 an SSH host build. Absence of a configured Apple worker is a missing prerequisite,
 not a passing native check.
+`apple-test --simulator-only` is the development loop: it builds only this
+Mac's simulator slice and skips the device slice and device build. Its
+provenance says `simulator_only: true`; it is never acceptance or release
+evidence, and `native_acceptance.py` does not use it.
 
 ### Rust output cache
 
@@ -244,6 +248,8 @@ skip, judged by the engineering acceptance rule on the client's own transcript
 (`ClientTests.log`), inventory and result bundle (`ClientTests.json`). Test
 classes subclass `XCTestCase` directly and test methods are named `test...`.
 Neither mode builds the engineering scheme or counts toward native acceptance.
+`client-test` accepts `--simulator-only` (without `--device-build`) so one
+development command line can cover both suites; it changes nothing there.
 The SwiftPM `FerrexClientTests` test target only declares the module; no check
 runs it through SwiftPM.
 

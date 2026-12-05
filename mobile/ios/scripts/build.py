@@ -5,6 +5,7 @@ signing; hosted simulator tests run ad-hoc signed (see simulator_signing.py).
 host-bindings: real host Rust library, two independent binding generations,
 C header compilation and a source/hash manifest (works on Linux).
 apple: the same checks plus device/simulator XCFramework and staged Swift package.
+apple-test --simulator-only: development loop, this Mac's simulator slice only.
 Rust outputs are reused through apple_cache.py's content-keyed cache.
 client / client-test: the product client (FerrexApp scheme) only; see client().
 release: an unsigned Release FerrexApp archive with the queue's version; see release().
@@ -413,6 +414,9 @@ def main():
     parser.add_argument("--simulator", help="Explicit simulator UUID for apple-test; never a physical device")
     parser.add_argument("--device-build", action="store_true",
                         help="client-test: also build FerrexApp unsigned for a generic iOS device")
+    parser.add_argument("--simulator-only", action="store_true",
+                        help="apple-test development loop: only this Mac's simulator slice, no device slice or "
+                             "device build (client-test already works this way). Never acceptance or release evidence")
     parser.add_argument("--rust-cache", choices=("use", "refresh", "off"),
                         help="Apple modes: reuse and store Rust outputs (use, the default), rebuild and replace them "
                              "(refresh, always for release) or neither (off); see apple_cache.py")
@@ -427,6 +431,8 @@ def main():
         parser.error(args.mode + " requires --simulator UUID")
     if args.device_build and args.mode != "client-test":
         parser.error("--device-build applies only to client-test")
+    if args.simulator_only and (args.mode not in ("apple-test", "client-test") or args.device_build):
+        parser.error("--simulator-only applies to apple-test and client-test, without --device-build")
     if args.mode == "release" and args.rust_cache == "use":
         parser.error("release always compiles its Rust from source; use --rust-cache refresh or off")
     policy = args.rust_cache or ("refresh" if args.mode == "release" else "use")
@@ -488,13 +494,17 @@ def main():
         tools.update(xcode=output("xcodebuild", "-version"), swift=output("swift", "--version"),
                      iphoneos=output("xcrun", "--sdk", "iphoneos", "--show-sdk-version"),
                      iphonesimulator=output("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"))
-        apple(out, target, stage, cache=cache)
+        # Debug builds only the active architecture (project.py), so the
+        # simulator-only loop needs just this Mac's simulator slice.
+        triples = (simulator_triple(),) if args.simulator_only else TARGETS
+        apple(out, target, stage, triples, cache)
         project = stage / "FerrexEngineering.xcodeproj"
         common = ("xcodebuild", "-project", project, "-scheme", "FerrexEngineering", "-configuration", "Debug",
                   "-clonedSourcePackagesDirPath", out / "SourcePackages")
-        run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", out / "DerivedData/device",
-            "CODE_SIGNING_ALLOWED=NO", "build")
-        verify_clock_privacy(out, "device")
+        if not args.simulator_only:
+            run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", out / "DerivedData/device",
+                "CODE_SIGNING_ALLOWED=NO", "build")
+            verify_clock_privacy(out, "device")
         if args.mode == "apple-test":
             try:
                 boot_simulator(args.simulator)
@@ -510,13 +520,13 @@ def main():
                 run("xcrun", "simctl", "shutdown", args.simulator, timeout=60)
     manifest = {"schema": 1, "commit": revision, "mode": args.mode, "tools": tools,
                 "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": library_sha256,
-                "deployment_target": "17.0", "rust_targets": list(TARGETS) if args.mode in ("apple", "apple-test") else [],
-                "rust_cache": cache.report() if cache else None,
+                "deployment_target": "17.0", "rust_targets": list(triples) if args.mode in ("apple", "apple-test") else [],
+                "simulator_only": args.simulator_only, "rust_cache": cache.report() if cache else None,
                 "files": hashes(out), "simulator_tests_run": args.mode == "apple-test", "physical_tests_run": False, "host_swift_tests_run": args.mode == "host-tests", "signed": False,
                 "simulator_ad_hoc_signed": args.mode == "apple-test"}
     (out / "provenance.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     print(json.dumps({"artifact_directory": str(out), "provenance": str(out / "provenance.json"),
-                      "bindings_reproduced": cached_bindings is None,
+                      "bindings_reproduced": cached_bindings is None, "simulator_only": args.simulator_only,
                       "simulator_tests_run": args.mode == "apple-test", "physical_tests_run": False}))
 
 
