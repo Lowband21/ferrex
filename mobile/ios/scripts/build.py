@@ -300,7 +300,9 @@ def client(args, out, target, library, stage, tools, revision):
                 "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": digest(library),
                 "deployment_target": "17.0", "rust_targets": list(triples), "device_build": device,
                 "client_tests": tests, "files": hashes(out), "simulator_tests_run": simulator,
-                "physical_tests_run": False, "host_swift_tests_run": False, "signed": False}
+                "physical_tests_run": False, "host_swift_tests_run": False, "signed": False,
+                # "signed" means certificate signing; the simulator test host is signed ad hoc.
+                "simulator_ad_hoc_signed": simulator}
     (out / "provenance.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     print(json.dumps({"artifact_directory": str(out), "provenance": str(out / "provenance.json"), "scheme": CLIENT_APP,
                       "device_build": device, "simulator_tests_run": simulator, "physical_tests_run": False}))
@@ -459,7 +461,8 @@ def main():
     manifest = {"schema": 1, "commit": revision, "mode": args.mode, "tools": tools,
                 "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": digest(library),
                 "deployment_target": "17.0", "rust_targets": list(TARGETS) if args.mode in ("apple", "apple-test") else [],
-                "files": hashes(out), "simulator_tests_run": args.mode == "apple-test", "physical_tests_run": False, "host_swift_tests_run": args.mode == "host-tests", "signed": False}
+                "files": hashes(out), "simulator_tests_run": args.mode == "apple-test", "physical_tests_run": False, "host_swift_tests_run": args.mode == "host-tests", "signed": False,
+                "simulator_ad_hoc_signed": args.mode == "apple-test"}
     (out / "provenance.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     print(json.dumps({"artifact_directory": str(out), "provenance": str(out / "provenance.json"),
                       "bindings_reproduced": True, "simulator_tests_run": args.mode == "apple-test", "physical_tests_run": False}))

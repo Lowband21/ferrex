@@ -116,7 +116,8 @@ certificate, team or provisioning profile) with a simulator-only entitlement
 giving each its own Keychain access group, `FERREXTEST.<bundle ID>`
 (`scripts/simulator_signing.py`, `scripts/project.py`). Without it every Keychain
 call fails with -34018. Device and release builds stay unsigned and never carry
-that entitlement. Tests that touch the Keychain use their own service names and
+that entitlement. `provenance.json` records this as `simulator_ad_hoc_signed`;
+its `signed` stays false, since nothing is signed with a certificate. Tests that touch the Keychain use their own service names and
 delete them; never the app's own `app.ferrex.client` items. Client tests still
 must not touch the network or `NativeAuthorityOwner.start`, and app launch stays
 inert because the app hosts the tests.
