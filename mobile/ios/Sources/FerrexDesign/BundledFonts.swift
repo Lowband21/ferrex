@@ -7,8 +7,14 @@ import Foundation
 /// their file names in `Resources/FontManifest.json`. SwiftPM copies them flat
 /// into the bundle, so names must be unique. A listed font that is missing or
 /// does not register is an error, never a silent fallback to the system font.
+///
+/// `Resources/Fonts/Inter.ttf` and `Inter-OFL.txt` are symbolic links to the
+/// repository's single copy in `design/assets/fonts` (byte-identical to the
+/// Android app's `inter_variable.ttf`); staging copies the files they name.
+/// Views never call `register()` themselves: `FerrexTypeface` registers on
+/// first use.
 public enum FerrexBundledFonts {
-    public enum Failure: Error, Equatable {
+    public enum Failure: Error, Equatable, Sendable {
         case manifestMissing
         case manifestInvalid
         case fontMissing(String)
