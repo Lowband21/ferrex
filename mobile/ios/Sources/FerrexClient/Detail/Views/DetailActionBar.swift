@@ -7,26 +7,26 @@ import FerrexPresentationCore
 /// the revision it was rendered at.
 struct DetailActionBar: View {
     let shown: DetailShownActions
-    let activate: (DetailAction, UInt64) -> Void
+    let activate: (DetailAction, DetailShownActions) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
                 if let primary = shown.layout.primary {
-                    DetailPrimaryButton(action: primary) { activate(primary, shown.revision) }
+                    DetailPrimaryButton(action: primary) { activate(primary, shown) }
                 }
                 Spacer(minLength: 8)
                 if let save = shown.layout.save {
-                    DetailIconButton(action: save, symbol: "bookmark") { activate(save, shown.revision) }
+                    DetailIconButton(action: save, symbol: "bookmark") { activate(save, shown) }
                 }
                 if let watch = shown.layout.watchToggle {
                     DetailIconButton(action: watch,
                                      symbol: watch.kind == .markUnwatched ? "checkmark.circle.fill" : "checkmark.circle") {
-                        activate(watch, shown.revision)
+                        activate(watch, shown)
                     }
                 }
                 if !shown.layout.overflow.isEmpty {
-                    DetailOverflowMenu(actions: shown.layout.overflow) { activate($0, shown.revision) }
+                    DetailOverflowMenu(actions: shown.layout.overflow) { activate($0, shown) }
                 }
             }
             if let reason = shown.layout.primary?.disabledReason {

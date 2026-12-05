@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// What the root shows before and after sign-in; the shell is its content.
 ///
@@ -69,6 +70,11 @@ struct SessionGateView<Content: View>: View {
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.route)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: shownStatus)
+        // A whole surface was swapped: VoiceOver moves to the new screen.
+        .onChange(of: model.route) { _, _ in UIAccessibility.post(notification: .screenChanged, argument: nil) }
+        .onChange(of: shownStatus) { _, status in
+            if let status { UIAccessibility.post(notification: .announcement, argument: status) }
+        }
         .environment(model)
         .task {
             model.attach(hooks)

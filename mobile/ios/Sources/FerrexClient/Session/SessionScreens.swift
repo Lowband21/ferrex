@@ -85,6 +85,12 @@ struct SessionConnectView: View {
                                enabled: !model.isBusy) { model.acceptSuggestion() }
                 }
             }
+            if let back = model.returnAction {
+                SessionActionList(actions: [back], enabled: !model.isBusy) { action in
+                    SessionActionRunner.run(action, model: model, openURL: openURL)
+                }
+                .padding(.top, SessionPalette.gap)
+            }
             HStack {
                 Spacer()
                 SessionPrimaryAction(title: model.lookingUp ? "Looking up…" : "Connect", symbol: "arrow.right",
@@ -98,15 +104,18 @@ struct SessionConnectView: View {
                 .padding(.top, SessionPalette.gapXLarge)
             }
         }
-        .onChange(of: model.connectionProblem) { _, problem in
-            if let problem { UIAccessibility.post(notification: .announcement, argument: problem.message) }
-        }
         .onAppear { if model.serverDraft.isEmpty { focused = true } }
     }
 
     private func connect() {
         focused = false
-        Task { await model.connect() }
+        Task {
+            await model.connect()
+            // Announced after every attempt, also when the same problem comes back.
+            if let problem = model.connectionProblem {
+                UIAccessibility.post(notification: .announcement, argument: problem.message)
+            }
+        }
     }
 }
 
@@ -159,7 +168,7 @@ struct SessionSignInView: View {
                         .onSubmit { signIn() }
                 }
             }
-            .disabled(model.isSigningIn)
+            .disabled(model.isSigningIn || model.isSigningOut)
             .padding(.top, SessionPalette.gapLarge)
             if let problem = model.signInProblem {
                 SessionProblemLine(message: problem.message)
@@ -168,7 +177,7 @@ struct SessionSignInView: View {
             HStack {
                 Spacer()
                 SessionPrimaryAction(title: "Sign in", symbol: "arrow.right", busy: model.isSigningIn,
-                                     enabled: canSubmit) { signIn() }
+                                     enabled: canSubmit && !model.isSigningOut) { signIn() }
             }
             .padding(.top, SessionPalette.gapLarge)
             VStack(spacing: 0) {
@@ -178,10 +187,9 @@ struct SessionSignInView: View {
                     }
                 }
                 if model.offersLocalChangeServer {
-                    Rectangle().fill(SessionPalette.line).frame(height: 1)
-                    SessionRow(symbol: "server.rack", title: "Change server", detail: nil, tint: SessionPalette.accent,
-                               enabled: !model.isBusy) { model.changeServer() }
-                        .accessibilityHint("Connect to a different server.")
+                    SessionActionList(actions: model.localSignInActions, enabled: !model.isBusy) { action in
+                        SessionActionRunner.run(action, model: model, openURL: openURL)
+                    }
                 }
             }
             .padding(.top, SessionPalette.gapXLarge)
@@ -241,13 +249,10 @@ struct SessionRecoveryView: View {
 enum SessionActionRunner {
     static func run(_ action: SessionRecoveryAction, model: SessionModel, openURL: OpenURLAction) {
         switch action {
-        case .lifecycle(let lifecycle):
-            let kind = lifecycle.kind
-            Task { await model.perform(kind) }
-        case .reconnect:
-            Task { await model.reconnect() }
         case .openSettings:
             if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+        default:
+            Task { await model.run(action) }
         }
     }
 

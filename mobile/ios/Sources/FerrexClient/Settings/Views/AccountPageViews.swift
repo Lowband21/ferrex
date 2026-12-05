@@ -8,16 +8,53 @@ struct AccountPageNoticeRows: View {
     let signInAgain: @MainActor () -> Void
 
     var body: some View {
-        if let notice {
-            SettingsNote(notice.message, color: notice.isError ? SettingsPalette.error : SettingsPalette.success)
-                .settingsRow()
-        }
-        if mustSignIn {
-            Button { signInAgain() } label: {
-                SettingsRowLabel(title: "Sign in again", detail: "Sign in with your password to continue",
-                                 symbol: "person.badge.key")
+        Group {
+            if let notice {
+                SettingsNote(notice.message, color: notice.isError ? SettingsPalette.error : SettingsPalette.success)
+                    .settingsRow()
+                    .id(AccountPageNoticeAnchor.id)
             }
-            .settingsRow()
+            if mustSignIn {
+                Button { signInAgain() } label: {
+                    SettingsRowLabel(title: "Sign in again", detail: "Sign in with your password to continue",
+                                     symbol: "person.badge.key")
+                }
+                .settingsRow()
+            }
+        }
+        // The result of an action taken near the bottom of the page is
+        // announced (and the page scrolls to it, `accountPageFollowsNotice`).
+        .onChange(of: notice) { _, notice in
+            if let notice { AccessibilityNotification.Announcement(notice.message).post() }
+        }
+    }
+}
+
+/// The notice row's scroll identity.
+enum AccountPageNoticeAnchor {
+    static let id = "account-page-notice"
+}
+
+extension View {
+    /// Scrolls a page's list to its notice whenever a new one appears, as
+    /// Android scrolls its account workspace to the notice band.
+    func accountPageFollowsNotice(_ notice: AccountPageNotice?) -> some View {
+        modifier(AccountPageNoticeFollower(notice: notice))
+    }
+}
+
+private struct AccountPageNoticeFollower: ViewModifier {
+    let notice: AccountPageNotice?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            content.onChange(of: notice) { _, notice in
+                guard notice != nil else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                    proxy.scrollTo(AccountPageNoticeAnchor.id, anchor: .top)
+                }
+            }
         }
     }
 }
@@ -85,6 +122,7 @@ struct AccountProfileView: View {
             }
         }
         .settingsList()
+        .accountPageFollowsNotice(page.notice)
         .task { await page.loadIfNeeded() }
         .refreshable { await page.reload() }
         .settingsPage(SettingsRoute.profile.settingsTitle)
@@ -138,6 +176,7 @@ struct AccountDevicesView: View {
             }
         }
         .settingsList()
+        .accountPageFollowsNotice(page.notice)
         .task { await page.loadIfNeeded() }
         .refreshable { await page.reload() }
         .settingsPage(SettingsRoute.devices.settingsTitle)
@@ -266,6 +305,7 @@ struct AccountSignInsView: View {
             }
         }
         .settingsList()
+        .accountPageFollowsNotice(page.notice)
         .task { await page.loadIfNeeded() }
         .refreshable { await page.reload() }
         .settingsPage(SettingsRoute.sessions.settingsTitle)
@@ -340,6 +380,7 @@ struct AdministrationListView: View {
             }
         }
         .settingsList()
+        .accountPageFollowsNotice(page.notice)
         .task { await page.loadIfNeeded() }
         .refreshable { await page.reload() }
         .settingsPage(page.page.settingsTitle)

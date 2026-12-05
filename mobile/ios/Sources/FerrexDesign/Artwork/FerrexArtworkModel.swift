@@ -49,6 +49,14 @@ public enum FerrexArtworkPhase: Equatable, Sendable {
     private static func offlinePrefix(_ stale: Bool) -> String {
         stale ? "Offline image. " : ""
     }
+
+    /// Whether the slot shows pixels or a placeholder with copy (not a plain fill).
+    var showsSomething: Bool {
+        switch self {
+        case .loading, .missing(reason: nil): false
+        case .loaded, .pending, .failed, .missing: true
+        }
+    }
 }
 
 /// A placeholder's icon and copy; both nil while loading (a plain fill).
@@ -65,6 +73,8 @@ public final class FerrexArtworkModel {
     public private(set) var request: FerrexArtworkRequest?
     public private(set) var phase: FerrexArtworkPhase
     @ObservationIgnored private var generation: UInt64 = 0
+    /// The scope of the source `phase` came from.
+    @ObservationIgnored private var scope: AnyHashable?
 
     public init(request: FerrexArtworkRequest? = nil) {
         self.request = request
@@ -72,10 +82,10 @@ public final class FerrexArtworkModel {
     }
 
     /// Shows `request`, resolving it from `source`. A current, non-stale image
-    /// for the same request is kept; a result that arrives after another
-    /// `load` (or after cancellation) is dropped.
+    /// for the same request from a source with the same scope is kept; a
+    /// result that arrives after another `load` (or after cancellation) is dropped.
     public func load(_ request: FerrexArtworkRequest?, from source: any FerrexImageSource) async {
-        if request != nil, request == self.request, case .loaded(_, stale: false) = phase {
+        if request != nil, request == self.request, scope == source.scope, case .loaded(_, stale: false) = phase {
             return
         }
         await resolve(request, from: source)
@@ -90,12 +100,18 @@ public final class FerrexArtworkModel {
     private func resolve(_ request: FerrexArtworkRequest?, from source: any FerrexImageSource) async {
         generation &+= 1
         let current = generation
+        let sourceScope = source.scope
+        // What is shown stays while the source answers again (a stale offline
+        // copy, a placeholder); a different request or another account's
+        // source clears it at once.
+        let keepsShown = request == self.request && sourceScope == scope && phase.showsSomething
         self.request = request
+        scope = sourceScope
         guard let request else {
             phase = .missing(reason: nil)
             return
         }
-        phase = .loading
+        if !keepsShown { phase = .loading }
         let resolution = await source.resolve(request)
         guard current == generation, !Task.isCancelled else { return }
         phase = FerrexArtworkPhase(resolution)

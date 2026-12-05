@@ -44,7 +44,7 @@ final class SessionRecoveryTests: XCTestCase {
         let expected: [(NativeSessionFailure, [SessionRecoveryAction])] = [
             (.networkUnavailable, []), (.backgrounded, []), (.secureStorageUnavailable, []),
             (.localNetworkDenied, [.openSettings]), (.proxyChanged, [.reconnect]),
-            (.connection(.noDirectRoute), [.reconnect]),
+            (.connection(.noDirectRoute), [.reconnect, .changeServer]),
             (.unavailable(server: F.server, cause: .unreachable, cachedContent: false, retryAtUS: nil), [.reconnect]),
             (.accessRejected(server: F.server, refusal: .forbidden), [.reconnect]),
             (.clockMismatch(server: F.server), [.reconnect]),

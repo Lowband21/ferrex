@@ -79,6 +79,10 @@ public struct AccountSettingsDependencies {
     /// Android. The TV approval flow (TVA family) is its own slice; it also
     /// needs the PIN proof over FFI (U10).
     public var openTVAuthorization: (@MainActor () -> Void)?
+    /// The player reads the orientation preference. Until a player does (the
+    /// player slice, which also brings the lock control), the choice is not
+    /// offered: a control that changes nothing is never shown as finished.
+    public var playerOrientationEnabled: Bool
 
     public init(preferences: any FerrexPreferenceStore = UserDefaultsPreferenceStore(),
                 session: (any AccountSettingsSession)? = nil,
@@ -91,7 +95,8 @@ public struct AccountSettingsDependencies {
                 diagnostics: any DiagnosticsSource = UnavailableDiagnosticsSource(),
                 build: AppBuildInfo = .main,
                 notices: [ThirdPartyNotice] = ThirdPartyNotice.bundled(),
-                openTVAuthorization: (@MainActor () -> Void)? = nil) {
+                openTVAuthorization: (@MainActor () -> Void)? = nil,
+                playerOrientationEnabled: Bool = false) {
         self.preferences = preferences
         self.session = session
         self.account = account
@@ -104,6 +109,7 @@ public struct AccountSettingsDependencies {
         self.build = build
         self.notices = notices
         self.openTVAuthorization = openTVAuthorization
+        self.playerOrientationEnabled = playerOrientationEnabled
     }
 }
 
@@ -119,6 +125,8 @@ public struct AccountSettingsDependencies {
 public final class AccountSettingsModel {
     public var path: [SettingsRoute] = []
     public private(set) var overview: AccountOverviewState = .idle
+    /// The last refresh failed while a loaded overview stays on screen.
+    public private(set) var overviewRefreshFailed = false
     public private(set) var subtitles = SubtitlePreferenceState()
     public private(set) var diagnosticsPanel = DiagnosticsPanelState()
     public private(set) var diagnosticsRecorded: DiagnosticsRecordedSummary?
@@ -137,10 +145,13 @@ public final class AccountSettingsModel {
     public let diagnostics: any DiagnosticsSource
     public let build: AppBuildInfo
     public let notices: [ThirdPartyNotice]
+    public let playerOrientationEnabled: Bool
     private let openTVAuthorization: (@MainActor () -> Void)?
 
     @ObservationIgnored private var bound = false
     @ObservationIgnored private var boundScope: AccountPreferenceScope?
+    /// Bumped by every subtitle load and save; only the newest writes the state.
+    @ObservationIgnored private var subtitleRequest: UInt64 = 0
 
     public init(dependencies: AccountSettingsDependencies = AccountSettingsDependencies()) {
         preferences = dependencies.preferences
@@ -154,6 +165,7 @@ public final class AccountSettingsModel {
         diagnostics = dependencies.diagnostics
         build = dependencies.build
         notices = dependencies.notices
+        playerOrientationEnabled = dependencies.playerOrientationEnabled
         openTVAuthorization = dependencies.openTVAuthorization
     }
 
@@ -237,6 +249,7 @@ public final class AccountSettingsModel {
             boundScope = scope
             path = []
             overview = .idle
+            overviewRefreshFailed = false
             subtitles = SubtitlePreferenceState()
             confirmation = nil
         }
@@ -253,6 +266,7 @@ public final class AccountSettingsModel {
             let loaded = try await account.overview()
             guard scope == accountScope else { return }
             overview = .loaded(loaded)
+            overviewRefreshFailed = false
         } catch AccountServiceError.unavailable {
             guard scope == accountScope else { return }
             overview = .unavailable
@@ -260,7 +274,13 @@ public final class AccountSettingsModel {
             return
         } catch {
             guard scope == accountScope else { return }
-            overview = .failed
+            // A failed refresh (offline pull) keeps what loaded, Administration
+            // included, and says so; only a first load fails outright.
+            if case .loaded = overview {
+                overviewRefreshFailed = true
+            } else {
+                overview = .failed
+            }
         }
     }
 
@@ -271,23 +291,25 @@ public final class AccountSettingsModel {
             subtitles = SubtitlePreferenceState()
             return
         }
+        subtitleRequest &+= 1
+        let request = subtitleRequest
         subtitles.pending = true
         subtitles.message = nil
-        defer { if scope == accountScope { subtitles.pending = false } }
+        defer { if scope == accountScope, request == subtitleRequest { subtitles.pending = false } }
         do {
             let mode = try await account.subtitleMode()
-            guard scope == accountScope else { return }
+            guard scope == accountScope, request == subtitleRequest else { return }
             subtitles.unavailable = false
             subtitles.mode = mode
             if mode == nil { subtitles.message = "Subtitle preferences require an updated server." }
         } catch AccountServiceError.unavailable {
-            guard scope == accountScope else { return }
+            guard scope == accountScope, request == subtitleRequest else { return }
             subtitles.unavailable = true
             subtitles.mode = nil
         } catch is CancellationError {
             return
         } catch {
-            guard scope == accountScope else { return }
+            guard scope == accountScope, request == subtitleRequest else { return }
             subtitles.message = "Could not load subtitle preferences."
         }
     }
@@ -295,12 +317,14 @@ public final class AccountSettingsModel {
     /// Saves `mode`; only a confirmed answer changes the selection.
     public func selectSubtitleMode(_ mode: AccountSubtitleMode) async {
         guard let scope = accountScope, !subtitles.pending, subtitles.mode != nil else { return }
+        subtitleRequest &+= 1
+        let request = subtitleRequest
         subtitles.pending = true
         subtitles.message = nil
-        defer { if scope == accountScope { subtitles.pending = false } }
+        defer { if scope == accountScope, request == subtitleRequest { subtitles.pending = false } }
         do {
             let saved = try await account.setSubtitleMode(mode)
-            guard scope == accountScope else { return }
+            guard scope == accountScope, request == subtitleRequest else { return }
             if saved == mode {
                 subtitles.mode = saved
             } else {
@@ -309,7 +333,7 @@ public final class AccountSettingsModel {
         } catch is CancellationError {
             return
         } catch {
-            guard scope == accountScope else { return }
+            guard scope == accountScope, request == subtitleRequest else { return }
             subtitles.mode = nil
             subtitles.message = "Could not save subtitle preferences. Refresh to check."
         }
@@ -355,6 +379,13 @@ public final class AccountSettingsModel {
             confirmation = SettingsConfirmation(action: .connection(kind), title: "Reset connection?",
                                                 message: "You will need to enter the server address and sign in again.",
                                                 confirmLabel: action.label.en)
+        case .clearCache:
+            // On iOS the cache holds this iPhone's only record of where each title
+            // stopped (no server progress yet), so clearing it is not harmless.
+            confirmation = SettingsConfirmation(
+                action: .connection(kind), title: "Clear cache?",
+                message: action.detail.en + " Where you stopped watching on this iPhone is removed too.",
+                confirmLabel: action.label.en)
         case .quit:
             return
         default:
@@ -440,7 +471,7 @@ public final class AccountSettingsModel {
     }
 
     public func confirmClearDiagnostics() async {
-        guard diagnostics.isAvailable, !diagnosticsPanel.isBusy else { return }
+        guard diagnostics.isAvailable, !diagnosticsPanel.isBusy, diagnosticsPanel.clearConfirmationVisible else { return }
         diagnosticsPanel = diagnosticsPanel.reduced(.clearStarted)
         do {
             try await diagnostics.clearDiagnostics()

@@ -74,6 +74,49 @@ final class DesignArtworkTests: XCTestCase {
         XCTAssertEqual(model.phase, .failed(reason: "Offline", stale: false))
     }
 
+    /// A source scoped to another account resolves the same request again
+    /// and clears the old pixels at once; the same scope keeps the image.
+    @MainActor
+    func testArtworkResolvesAgainWhenTheSourceScopeChanges() async throws {
+        let image = FerrexDecodedImage(cgImage: try makeImage())
+        let request = FerrexArtworkRequest(key: "poster:7", kind: .poster)
+        let model = FerrexArtworkModel(request: request)
+        await model.load(request, from: ScopedSource(scope: "alice", resolution: .ready(image, stale: false)))
+        XCTAssertEqual(model.phase, .loaded(image, stale: false))
+        await model.load(request, from: ScopedSource(scope: "alice", resolution: .missing(reason: "unused")))
+        XCTAssertEqual(model.phase, .loaded(image, stale: false), "the same scope keeps the current image")
+
+        let gated = GatedSource()
+        let swap = Task { await model.load(request, from: gated) }
+        try await waitUntil { gated.requestedKeys == ["poster:7"] }
+        XCTAssertEqual(model.phase, .loading, "another source's scope must not keep the previous account's pixels")
+        XCTAssertTrue(gated.complete("poster:7", with: .missing(reason: nil)))
+        await swap.value
+        XCTAssertEqual(model.phase, .missing(reason: nil))
+    }
+
+    /// Resolving the same request again keeps what the slot shows (a stale
+    /// offline copy, a placeholder) until the new answer arrives.
+    @MainActor
+    func testResolvingAgainKeepsTheShownArtworkUntilTheAnswer() async throws {
+        let image = FerrexDecodedImage(cgImage: try makeImage())
+        let request = FerrexArtworkRequest(key: "a", kind: .poster)
+        let model = FerrexArtworkModel(request: request)
+        let source = GatedSource()
+        let first = Task { await model.load(request, from: source) }
+        try await waitUntil { source.requestedKeys == ["a"] }
+        XCTAssertTrue(source.complete("a", with: .ready(image, stale: true)))
+        await first.value
+        XCTAssertEqual(model.phase, .loaded(image, stale: true))
+
+        let again = Task { await model.load(request, from: source) }
+        try await waitUntil { source.requestedKeys == ["a", "a"] }
+        XCTAssertEqual(model.phase, .loaded(image, stale: true), "the stale copy stays while the source answers")
+        XCTAssertTrue(source.complete("a", with: .failed(reason: "Offline", stale: true)))
+        await again.value
+        XCTAssertEqual(model.phase, .failed(reason: "Offline", stale: true))
+    }
+
     /// Placeholders carry Android's copy: the item's fallback for missing art,
     /// "Image pending", the failure reason, an offline prefix for stale state;
     /// loading is a plain fill and a loaded image needs none.
@@ -141,6 +184,21 @@ private final class FixedSource: FerrexImageSource, @unchecked Sendable {
         lock.withLock { count += 1 }
         return resolution
     }
+}
+
+/// A source with an explicit account scope.
+private struct ScopedSource: FerrexImageSource {
+    let name: String
+    let resolution: FerrexImageResolution
+
+    init(scope: String, resolution: FerrexImageResolution) {
+        name = scope
+        self.resolution = resolution
+    }
+
+    var scope: AnyHashable { AnyHashable(name) }
+
+    func resolve(_ request: FerrexArtworkRequest) async -> FerrexImageResolution { resolution }
 }
 
 /// Holds each request until the test completes it.

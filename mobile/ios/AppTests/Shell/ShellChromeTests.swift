@@ -5,6 +5,7 @@ import FerrexPresentationCore
 
 /// More actions that record which view they were asked for and which ran.
 @MainActor
+@Observable
 final class ShellFakeMenu: ShellMenuSource {
     private(set) var views: [NavView] = []
     var actions: [ShellMenuAction] = []
@@ -17,13 +18,15 @@ final class ShellFakeMenu: ShellMenuSource {
 }
 
 @MainActor
+@Observable
 final class ShellFakeConnection: ShellConnectionSource {
     var indicator: ShellConnectionIndicator?
 }
 
 final class ShellChromeTests: XCTestCase {
     /// The whole shell draws in every chrome state (Home with its indicator and
-    /// menu, a detail page without the shell header, a collection with Back, an
+    /// menu, a detail page with the shell's Back while no detail services are
+    /// injected and without it once the page draws its own, a collection with Back, an
     /// open playback layer with the Now Playing bar) and asks the menu slot about
     /// the frame on top whenever the header is drawn; VoiceOver's escape gesture
     /// follows the edge swipe's policy, doing nothing at Home.
@@ -47,10 +50,11 @@ final class ShellChromeTests: XCTestCase {
 
         shell.select(.libraries)
         XCTAssertTrue(shell.open(.detail(item: ShellFixtures.movieA)))
-        let asked = menu.views.count
         draw(shell)
-        XCTAssertFalse(ShellHeader.isDrawn(over: shell.view), "A detail page draws its own Back")
-        XCTAssertEqual(menu.views.count, asked)
+        XCTAssertFalse(ShellHeader.isDrawn(over: shell.view, detailDrawsChrome: true), "A detail page draws its own Back")
+        XCTAssertTrue(ShellHeader.isDrawn(over: shell.view, detailDrawsChrome: false),
+                      "Without detail services the page is unavailable and the shell keeps its Back")
+        XCTAssertEqual(menu.views.last, shell.view)
         shell.back(.explicit)
 
         XCTAssertTrue(shell.open(.collectionMembers(collection: "6e617669-0000-4000-8000-00000000c001"), under: .collections,

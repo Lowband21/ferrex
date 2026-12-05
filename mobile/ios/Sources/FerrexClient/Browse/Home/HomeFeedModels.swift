@@ -288,7 +288,7 @@ public struct HomePresentation: Hashable, Sendable {
 
 /// Where a Play request came from.
 public enum BrowsePlaySource: String, Hashable, Sendable {
-    case homeContinueWatching, homeShelf
+    case homeContinueWatching, homeShelf, libraryGrid
 }
 
 /// A Play request from a Browse card for the player owner (report slice 10).

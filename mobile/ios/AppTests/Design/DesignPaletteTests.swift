@@ -29,9 +29,25 @@ final class DesignPaletteTests: XCTestCase {
     func testDerivedRolesApplyAndroidAlphas() {
         XCTAssertEqual(FerrexColorRole.outline.argb, FerrexARGB(0x80B3_C0C2))
         XCTAssertEqual(FerrexColorRole.scrim.argb, FerrexARGB(0xCC0A_1117))
-        XCTAssertEqual(FerrexColorRole.disabledContent.argb, FerrexARGB(0x6BF8_FAFC))
-        XCTAssertEqual(FerrexColorRole.disabledContainer.argb, FerrexARGB(0x0DF8_FAFC))
+        XCTAssertEqual(FerrexColorRole.disabledContent.argb, FerrexARGB(0x6BF2_F2EB))
+        XCTAssertEqual(FerrexColorRole.disabledContainer.argb, FerrexARGB(0x0DF2_F2EB))
         XCTAssertEqual(FerrexColorRole.drawerScrim.argb.alpha, 120)
+    }
+
+    /// The scheme roles hold the values Android's production theme produces:
+    /// its preview-token lookups fall back to the browse identity outside the
+    /// debug preview host (IMG-06).
+    func testSchemeRolesMatchAndroidProductionValues() {
+        let expected: [(FerrexSchemeRole, UInt32)] = [
+            (.primary, 0xFF85_C6C8), (.onPrimary, 0xFF0A_1117),
+            (.background, 0xFF0A_1117), (.onBackground, 0xFFF2_F2EB),
+            (.surface, 0xFF10_2129), (.onSurface, 0xFFF2_F2EB), (.onSurfaceVariant, 0xFFB3_C0C2),
+            (.secondary, 0xFFB3_C0C2), (.outline, 0x80B3_C0C2), (.scrim, 0xCC0A_1117),
+        ]
+        for (role, argb) in expected {
+            XCTAssertEqual(role.argb, FerrexARGB(argb), "\(role)")
+        }
+        XCTAssertEqual(FerrexStatusTone.primary.colors.content, FerrexARGB(0xFFF2_F2EB))
     }
 
     /// Every role's SwiftUI color carries its ARGB channels in sRGB.

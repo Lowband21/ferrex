@@ -1,3 +1,4 @@
+import Observation
 import FerrexPresentationCore
 
 // The detail slice's dependencies, as protocols. Integration supplies them
@@ -61,9 +62,9 @@ protocol DetailPlaybackRequesting: AnyObject {
 /// The navigation a detail page asks for. Every call names the caller token
 /// it was taken on; Rust drops late or stale ones (I2).
 ///
-/// Seam: the shell. `open`/`back` map onto `PhoneShellModel.open`/`back`;
-/// `navigateSeries` needs `NavEvent.seriesNavigate`, which the shell model
-/// does not expose yet, and `seriesSelection` reads
+/// The shell implements it (`ShellDetailNavigator` in the composition):
+/// `open`/`back` map onto `PhoneShellModel.open`/`back`, `navigateSeries` onto
+/// `PhoneShellModel.seriesNavigate`, and `seriesSelection` reads
 /// `seriesSelection(frame: view.top)`.
 @MainActor
 protocol DetailNavigating: AnyObject {
@@ -71,9 +72,30 @@ protocol DetailNavigating: AnyObject {
     var caller: CallerToken { get }
     /// The selected season and episode stored on the top frame, if any.
     var seriesSelection: SeriesSelection? { get }
+    /// Where Back goes, for "Back to <title>" (Android's caller label); nil says "Back".
+    var backTitle: String? { get }
     func open(_ surface: Surface, caller: CallerToken)
+    /// Opens `surface` with the title the next frame's Back names.
+    func open(_ surface: Surface, caller: CallerToken, title: String?)
     func navigateSeries(_ series: ItemKey, selection: SeriesSelection, action: SeriesNavigation, caller: CallerToken)
     func back()
+}
+
+extension DetailNavigating {
+    var backTitle: String? { nil }
+
+    func open(_ surface: Surface, caller: CallerToken, title: String?) {
+        open(surface, caller: caller)
+    }
+}
+
+/// Says that a visible page's record or watch state changed elsewhere
+/// (playback ended, a library sync finished, a write from another surface),
+/// so the page reads again. The data layer's sources bump `revision`;
+/// conformers are `@Observable`.
+@MainActor
+protocol DetailChangeSignal: AnyObject, Observable {
+    var revision: UInt64 { get }
 }
 
 /// Connection, cache and diagnostics recovery a detail page offers.
@@ -115,11 +137,13 @@ final class DetailServices {
     let recovery: (any DetailRecoveryHandling)?
     let saving: (any DetailSaving)?
     let clock: any PresentationClock
+    /// Record and watch changes made elsewhere; nil when nothing reports them.
+    let changes: (any DetailChangeSignal)?
 
     init(records: any DetailRecordSource, watch: any DetailWatchSource, playback: any DetailPlaybackRequesting,
          navigator: any DetailNavigating, readiness: any DetailReadinessProviding,
          recovery: (any DetailRecoveryHandling)? = nil, saving: (any DetailSaving)? = nil,
-         clock: any PresentationClock) {
+         clock: any PresentationClock, changes: (any DetailChangeSignal)? = nil) {
         self.records = records
         self.watch = watch
         self.playback = playback
@@ -128,5 +152,6 @@ final class DetailServices {
         self.recovery = recovery
         self.saving = saving
         self.clock = clock
+        self.changes = changes
     }
 }

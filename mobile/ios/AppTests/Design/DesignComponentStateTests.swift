@@ -14,6 +14,8 @@ final class DesignComponentStateTests: XCTestCase {
                        ["Watched", "Missing artwork", "Unavailable"])
         XCTAssertEqual(FerrexMediaCardState(progress: -0.2).progress, 0)
         XCTAssertNil(FerrexMediaCardState().progress)
+        XCTAssertNil(FerrexMediaCardState(progress: .nan).progress, "0/0 progress is no progress, never NaN")
+        XCTAssertNil(FerrexMediaCardState(progress: .infinity).progress)
         XCTAssertEqual(FerrexMediaCardState().accessibilityLabel(title: "Arrival", subtitle: "Arrival", metadata: nil), "Arrival")
     }
 

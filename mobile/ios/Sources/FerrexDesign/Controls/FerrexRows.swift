@@ -158,7 +158,7 @@ public struct FerrexFilterPill: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    static func foreground(isSelected: Bool, isEnabled: Bool) -> FerrexColorRole {
+    nonisolated static func foreground(isSelected: Bool, isEnabled: Bool) -> FerrexColorRole {
         guard isEnabled else { return .disabledMuted }
         return isSelected ? .accent : .muted
     }

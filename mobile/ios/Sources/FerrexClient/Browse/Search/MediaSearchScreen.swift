@@ -106,17 +106,15 @@ struct MediaSearchResults: View {
     let store: BrowseStore
     let model: MediaSearchModel
     let navigator: any BrowseNavigator
-    private let restoreTarget: String?
     @State private var scrolledEntry: String?
+    /// The results identity whose retained viewport was applied; until rows
+    /// for it arrive (after a relaunch or a new query), scrolling is not recorded.
+    @State private var restoredIdentity: String?
 
     init(store: BrowseStore, model: MediaSearchModel, navigator: any BrowseNavigator) {
         self.store = store
         self.model = model
         self.navigator = navigator
-        let state = model.state
-        let target = store.viewports.viewport(for: state.viewportKey)?.target(in: state.entries.map(\.key))
-        restoreTarget = target
-        _scrolledEntry = State(initialValue: target)
     }
 
     var body: some View {
@@ -148,11 +146,24 @@ struct MediaSearchResults: View {
             }
             .scrollPosition(id: $scrolledEntry, anchor: .top)
             .scrollDismissesKeyboard(.immediately)
-            .onChange(of: scrolledEntry) { _, key in record(key) }
-            .onAppear {
-                if let restoreTarget { proxy.scrollTo(restoreTarget, anchor: .top) }
+            .onChange(of: scrolledEntry) { _, key in
+                if restoredIdentity == model.state.viewportKey { record(key) }
             }
+            .onAppear { restore(proxy) }
+            .onChange(of: state.entries.map(\.key)) { _, _ in restore(proxy) }
         }
+    }
+
+    /// Applies the retained viewport once the current results have rows.
+    private func restore(_ proxy: ScrollViewProxy) {
+        let state = model.state
+        guard restoredIdentity != state.viewportKey, !state.entries.isEmpty else { return }
+        restoredIdentity = state.viewportKey
+        guard let target = store.viewports.viewport(for: state.viewportKey)?.target(in: state.entries.map(\.key)) else {
+            return
+        }
+        scrolledEntry = target
+        proxy.scrollTo(target, anchor: .top)
     }
 
     @ViewBuilder
@@ -175,7 +186,8 @@ struct MediaSearchResults: View {
                                  message: "No available media matched “\(query)”. Try a title, episode number, or person name.")
             case .failure(let failure):
                 BrowseStatusBand(title: failure.kind.title, message: failure.message, tone: .error,
-                                 action: retryAction(state, label: "Retry"))
+                                 action: retryAction(state, label: "Retry search"))
+                MediaSearchRecoveryRow(store: store, model: model, attempted: [])
             case .results:
                 if state.entries.isEmpty {
                     BrowseStatusBand(title: "No \(state.tab.label.lowercased()) in these results.")
@@ -202,6 +214,7 @@ struct MediaSearchResults: View {
             if page.staleCache {
                 BrowseStatusBand(title: "Cache needs retry",
                                  message: "Cache misses stay visible and can be repaired with Retry sync.", tone: .stale)
+                MediaSearchRecoveryRow(store: store, model: model, attempted: [])
             }
         }
     }
@@ -266,8 +279,9 @@ struct MediaSearchResults: View {
             .accessibilityHint("Opens details")
             .accessibilityAddTraits(.isButton)
         case .cacheMiss(let miss):
-            BrowseStatusBand(title: miss.title, message: miss.message, tone: .stale,
-                             action: miss.retryable ? retryAction(state, label: "Retry sync") : nil)
+            BrowseStatusBand(title: miss.title, message: miss.message, tone: .stale)
+            MediaSearchRecoveryRow(store: store, model: model, attempted: miss.attemptedLibraries,
+                                   retriesSync: miss.retryable)
         }
     }
 
@@ -321,5 +335,58 @@ struct MediaSearchResults: View {
             attributed[start..<end].inlinePresentationIntent = .stronglyEmphasized
         }
         return attributed
+    }
+}
+
+/// Search recovery (SRCH-04, Android's `SearchActionRow`): Retry sync (the
+/// library sync, then the search again), Clear search, and the host's library
+/// recovery actions (cache clearing, server and connection changes,
+/// diagnostics) when it offers them. Icons with labels, no boxes.
+struct MediaSearchRecoveryRow: View {
+    let store: BrowseStore
+    let model: MediaSearchModel
+    /// The cached library roots a cache miss tried.
+    let attempted: [BrowseID]
+    var retriesSync = true
+
+    var body: some View {
+        let library = store.library.selectedLibrary
+        let host = store.recovery?.actions(for: library) ?? []
+        VStack(alignment: .leading, spacing: 4) {
+            if !attempted.isEmpty {
+                Text("Attempted \(attempted.count) cached library root\(attempted.count == 1 ? "" : "s").")
+                    .font(.caption)
+                    .foregroundStyle(BrowsePalette.muted)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) {
+                    if retriesSync {
+                        action("Retry sync", "arrow.triangle.2.circlepath") {
+                            Task {
+                                await store.library.retrySync()
+                                await model.searchAgain()
+                            }
+                        }
+                    }
+                    action("Clear search", "xmark.circle") { model.clear() }
+                    ForEach(host, id: \.self) { recovery in
+                        action(recovery.label, recovery.symbol) {
+                            Task { await store.recovery?.perform(recovery, library: library) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func action(_ label: String, _ symbol: String, _ perform: @escaping @MainActor () -> Void) -> some View {
+        Button(action: perform) {
+            Label(label, systemImage: symbol)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(BrowsePalette.accent)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

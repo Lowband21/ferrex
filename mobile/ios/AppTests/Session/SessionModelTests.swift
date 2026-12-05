@@ -285,17 +285,23 @@ final class SessionModelTests: XCTestCase {
         XCTAssertEqual(model.route, .recovery(.accessRejected(server: F.server, refusal: .forbidden)))
     }
 
-    /// Sign out removes the content at once, even while the owner passes
-    /// through states that would otherwise carry it, and follows to sign-in.
+    /// Sign out removes the content at once and shows sign-in while the server
+    /// confirms the revocation, even while the owner passes through states that
+    /// would otherwise carry it or show Loading.
     @MainActor
     func testSignOutEndsContentAtOnce() async {
         let runtime = FakeSessionRuntime(state: .ready(F.identity()))
         let model = SessionModel(runtime: runtime)
         let seen = SessionRouteRecorder()
-        runtime.whileRunning = { seen.routes.append(model.route) }
+        runtime.whileRunning = {
+            seen.routes.append(model.route)
+            seen.flags.append(model.isSigningOut && model.signInNotice == "Signing out…")
+        }
         runtime.logoutStates = [.idle(server: F.server)]
         await model.signOut()
-        XCTAssertEqual(seen.routes, [.loading])
+        XCTAssertEqual(seen.routes, [.signIn(server: F.server)])
+        XCTAssertEqual(seen.flags, [true])
+        XCTAssertFalse(model.isSigningOut)
         XCTAssertEqual(runtime.calls, [.logout])
         runtime.publish(.signedOut(server: F.server, reason: .signedOut))
         XCTAssertEqual(model.route, .signIn(server: F.server))
@@ -330,7 +336,10 @@ final class SessionModelTests: XCTestCase {
     /// once; the rest go to the lifecycle unchanged.
     @MainActor
     func testRecoveryActionsReachTheRuntime() async {
-        let runtime = FakeSessionRuntime(state: .ready(F.identity()))
+        let identity = F.identity()
+        let view = F.view(.ready(authority: identity.authority, access: identity.access),
+                          actions: [F.action(.resetConnection, label: "Reset connection")])
+        let runtime = FakeSessionRuntime(state: .ready(identity), view: view)
         let model = SessionModel(runtime: runtime)
         await model.perform(.retry)
         await model.perform(.clearCache)

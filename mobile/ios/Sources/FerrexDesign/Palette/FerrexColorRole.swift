@@ -61,9 +61,9 @@ public enum FerrexColorRole: String, CaseIterable, Sendable {
     case headerDivider
     /// Selected header cell wash: accent at 12 %.
     case selectionWash
-    /// Disabled content: primary text at `alpha.status.disabled_content`.
+    /// Disabled content: Material `onSurface` (browse text) at `alpha.status.disabled_content`.
     case disabledContent
-    /// Disabled container: primary text at `alpha.status.disabled_container`.
+    /// Disabled container: Material `onSurface` (browse text) at `alpha.status.disabled_container`.
     case disabledContainer
     /// Disabled icon and label in bars and rows: muted at 40 %.
     case disabledMuted
@@ -115,8 +115,8 @@ public enum FerrexColorRole: String, CaseIterable, Sendable {
         case .scrim: FerrexColorRole.canvas.argb.withOpacity(0.8)
         case .headerDivider: FerrexColorRole.muted.argb.withOpacity(0.24).composited(over: FerrexColorRole.canvas.argb)
         case .selectionWash: FerrexColorRole.accent.argb.withOpacity(0.12)
-        case .disabledContent: FerrexColorRole.textPrimary.argb.withOpacity(FerrexTokens.alphaStatusDisabledContent)
-        case .disabledContainer: FerrexColorRole.textPrimary.argb.withOpacity(FerrexTokens.alphaStatusDisabledContainer)
+        case .disabledContent: FerrexColorRole.text.argb.withOpacity(FerrexTokens.alphaStatusDisabledContent)
+        case .disabledContainer: FerrexColorRole.text.argb.withOpacity(FerrexTokens.alphaStatusDisabledContainer)
         case .disabledMuted: FerrexColorRole.muted.argb.withOpacity(0.4)
         case .mediaLine: FerrexUntokenedColors.mediaLine
         case .progressTrack: FerrexUntokenedColors.progressTrack
@@ -132,6 +132,11 @@ public enum FerrexColorRole: String, CaseIterable, Sendable {
 
 /// The Material color scheme Android's `FerrexTheme` installs, as roles. Only
 /// the roles the phone app reads are listed; each names its source role.
+///
+/// Android reads background, surface and their content roles through
+/// `FerrexDesignPreviewTokens.color(name, fallback)`, which returns the
+/// fallback outside the debug preview host, so production uses the browse
+/// identity (Canvas, Drawer, Text, Muted), never the slate preview tokens.
 public enum FerrexSchemeRole: CaseIterable, Sendable {
     case primary, onPrimary, primaryContainer, onPrimaryContainer
     case secondary, onSecondary
@@ -147,12 +152,12 @@ public enum FerrexSchemeRole: CaseIterable, Sendable {
         case .onPrimaryContainer: .text
         case .secondary: .muted
         case .onSecondary: .canvas
-        case .background: .background
-        case .onBackground: .textPrimary
-        case .surface: .surface
-        case .onSurface: .textPrimary
+        case .background: .canvas
+        case .onBackground: .text
+        case .surface: .drawer
+        case .onSurface: .text
         case .surfaceVariant: .detailsAction
-        case .onSurfaceVariant: .textSecondary
+        case .onSurfaceVariant: .muted
         case .error: .error
         case .onError: .slateBlack
         case .errorContainer: .errorDim

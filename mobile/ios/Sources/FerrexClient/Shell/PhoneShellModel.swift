@@ -55,6 +55,8 @@ public final class PhoneShellModel {
     public var menu: (any ShellMenuSource)? = nil
     /// The Home header's connection indicator; nil hides it.
     public var connection: (any ShellConnectionSource)? = nil
+    /// A root surface's own page stack, popped by system Back first; nil for none.
+    @ObservationIgnored public var rootStack: (any ShellRootStack)? = nil
 
     private let handle: NavigationHandle
     private let clock: any PresentationClock
@@ -155,7 +157,13 @@ public final class PhoneShellModel {
         if !sameAccount { setEnvelope(nil) }
         apply(.bind(authority: next.authority))
         apply(.permitted(libraries: next.permittedLibraries))
-        guard !sameAccount else { return }
+        guard !sameAccount else {
+            // A stored stack the user walked away from (Rust abandoned the candidate)
+            // left no envelope; the same account keeps a usable one (Android publishes
+            // its pending envelope here).
+            if view.restore == .idle, envelopeStorage == nil { publishAbandoned(for: next) }
+            return
+        }
         // Another account or server: what it stored is offered once.
         let stored = storedState(for: next)
         pendingEnvelope = stored.envelope
@@ -182,12 +190,18 @@ public final class PhoneShellModel {
     /// The stored stack and envelope for `next`, when restore is on and both
     /// belong to this login. Anything else stored for the account (another
     /// login's state, unreadable bytes) is removed and never offered.
+    /// A stack whose envelope is missing or unreadable is still offered, with a
+    /// fresh envelope once admitted (Android restores the stack the same way).
     private func storedState(for next: ShellAccountScope) -> (navigation: Data, envelope: ShellEnvelope?) {
         guard reader != nil, next.storesState, let store else { return (Data(), nil) }
         let owner = next.storeScope
-        guard let bytes = store.read(.envelope, scope: owner),
-              let envelope = shellEnvelopeDecode(bytes: bytes), envelope.identity == next.identity,
-              let navigation = store.read(.navigation, scope: owner) else {
+        guard let navigation = store.read(.navigation, scope: owner) else {
+            clear(owner)
+            return (Data(), nil)
+        }
+        let envelope = store.read(.envelope, scope: owner).flatMap { shellEnvelopeDecode(bytes: $0) }
+        if let envelope, envelope.identity != next.identity {
+            // Another login's state: its stack is that login's too.
             clear(owner)
             return (Data(), nil)
         }
@@ -386,6 +400,7 @@ public final class PhoneShellModel {
     @discardableResult
     private func run(_ item: ShellQueuedEvent) -> NavStep {
         let before = authority
+        let wasResolving = view.restore == .resolving
         if case .bind(let next) = item.event { authority = next }
         let known = seen.keys
         let step = handle.step(event: item.event, now: item.now ?? clock.now())
@@ -401,7 +416,23 @@ public final class PhoneShellModel {
         }
         if effects != step.effects { effects = step.effects }
         execute(step.effects, after: item.event, known: known, before: before)
+        if wasResolving, view.restore == .idle, envelopeStorage == nil, !item.event.isEffectResult,
+           let scope, scope.authority == authority {
+            // The user navigated away from a stored stack still being read (Rust
+            // abandoned it): the shell continues with the envelope that waited,
+            // and the read's answer is no longer wanted.
+            cancelRead()
+            publishAbandoned(for: scope)
+        }
         return step
+    }
+
+    /// Publishes the envelope a stored stack waited with (or a fresh one) once
+    /// Rust is idle without having admitted it.
+    private func publishAbandoned(for scope: ShellAccountScope) {
+        let waited = pendingEnvelope.flatMap { $0.identity == scope.identity ? $0 : nil }
+        pendingEnvelope = nil
+        publish(waited ?? ShellEnvelopeDraft.fresh(scope.identity))
     }
 
     private func execute(_ effects: [NavEffect], after event: NavEvent, known: Set<FrameId>, before: Authority?) {
@@ -447,24 +478,32 @@ public final class PhoneShellModel {
                                           envelope: candidate ? pendingEnvelope : envelopeStorage)
         readTask = Task { [weak self, reader] in
             let read = await reader.read(request)
-            guard let self, !Task.isCancelled, self.scope == scope else { return }
+            // Rust re-reads only when the authority changes and drops answers for a
+            // stale op itself (I2); a scope change that keeps the authority (fewer
+            // libraries) must still deliver the answer, or Rust waits forever.
+            guard let self, !Task.isCancelled, self.scope?.authority == scope.authority else { return }
             self.readTask = nil
-            self.answer(op: op, read: read, candidate: candidate, scope: scope)
+            self.answer(op: op, read: read, candidate: candidate)
         }
     }
 
     /// One `Effect` step answers the read (Rust drops it unless still awaited, I2);
     /// an admitted stack brings its envelope.
-    private func answer(op: OpId, read: ShellRestoreRead?, candidate: Bool, scope: ShellAccountScope) {
+    private func answer(op: OpId, read: ShellRestoreRead?, candidate: Bool) {
         let result: NavResult = if let read {
             .resolved(missingItems: read.missingItems, missingCollections: read.missingCollections)
         } else {
             .failed
         }
         apply(.effect(op: op, result: result))
-        guard candidate, self.scope == scope else { return }
+        guard candidate, let scope else { return }
         switch view.restore {
         case .idle:
+            // A stack the user already left published its envelope then and left
+            // nothing waiting: Rust dropped this answer, and the shell's envelope
+            // since then stays. A placeholder published while the reads failed is
+            // replaced by the stored envelope now admitted.
+            guard pendingEnvelope != nil || envelopeStorage == nil else { break }
             let admitted = read?.envelope.flatMap { $0.identity == scope.identity ? $0 : nil }
             pendingEnvelope = nil
             publish(admitted ?? ShellEnvelopeDraft.fresh(scope.identity))

@@ -36,6 +36,17 @@ public final class SessionModel {
     public private(set) var signInProblem: SessionSignInProblem?
     /// A connection-code link is being looked up.
     public private(set) var lookingUp = false
+    /// The last server the session named (kept through connection failures,
+    /// which name none); nil once no server is chosen.
+    public private(set) var rememberedServer: ServerKey?
+    /// After a Change server whose connect failed (the owner already left the
+    /// previous session): the previous server's address, to connect back to it.
+    public private(set) var returnServer: String?
+    /// The last connect failure was for an address the user entered.
+    private(set) var typedFailure = false
+    /// The user signed out of this server; sign-in keeps saying so through the
+    /// reconnect that follows, until a session is verified or the server changes.
+    private(set) var endedBySignOut = false
     /// The connection field's text; it survives the screen being replaced.
     public var serverDraft = ""
     /// The sign-in username; the password is never kept here.
@@ -73,6 +84,7 @@ public final class SessionModel {
         state = runtime.state
         view = runtime.view
         content = SessionRouting.carriedContent(nil, into: runtime.state)
+        rememberedServer = runtime.state.server
         deviceNameDraft = runtime.deviceSignIn?.proposedDeviceName ?? ""
         runtime.onChange = { [weak self] in self?.runtimeChanged() }
         runtime.onHostRequest = { [weak self] request in self?.hostRequested(request) }
@@ -85,7 +97,8 @@ public final class SessionModel {
     // MARK: - What the gate shows
 
     public var route: SessionRoute {
-        SessionRouting.route(state: state, content: content, choosingServer: serverChoice != nil, activity: activity)
+        SessionRouting.route(state: state, content: content, choosingServer: serverChoice != nil, activity: activity,
+                             remembered: rememberedServer, typedFailure: typedFailure)
     }
 
     /// The verified session's authority while its content is shown.
@@ -100,7 +113,9 @@ public final class SessionModel {
     }
 
     /// The server the screens name as current.
-    public var currentServer: ServerKey? { state.server ?? content?.server ?? serverChoice?.current }
+    public var currentServer: ServerKey? {
+        state.server ?? content?.server ?? serverChoice?.current ?? rememberedServer
+    }
 
     /// What the recovery screen shows for `failure`.
     public func recovery(for failure: NativeSessionFailure) -> SessionRecovery {
@@ -110,8 +125,10 @@ public final class SessionModel {
     /// Why sign-in is shown again, in the lifecycle's copy when it has some;
     /// nothing for a first sign-in.
     public var signInNotice: String? {
+        if isSigningOut { return "Signing out…" }
         switch state {
-        case .signedOut(_, .noSession), .authenticating: return nil
+        case .signedOut(_, .noSession): return endedBySignOut ? "You signed out of this server." : nil
+        case .authenticating: return nil
         case .signedOut(_, .signedOut): return lifecycleDetail ?? "You signed out of this server."
         case .signedOut(_, .changedServer): return lifecycleDetail ?? "Sign in to continue on this server."
         case .expired: return lifecycleDetail ?? "Your sign-in expired. Sign in again to continue."
@@ -137,6 +154,20 @@ public final class SessionModel {
     /// Change server is available without a lifecycle action to take it.
     public var offersLocalChangeServer: Bool { view == nil }
 
+    /// Reset connection is available without a lifecycle action to take it
+    /// (after a sign-out ended the lifecycle; Android keeps offering it there).
+    public var offersLocalReset: Bool { view == nil && state.server != nil && !isSigningOut }
+
+    /// What sign-in offers when no lifecycle lists actions: Change server, and
+    /// Reset connection while a server is known.
+    public var localSignInActions: [SessionRecoveryAction] {
+        guard offersLocalChangeServer else { return [] }
+        return offersLocalReset ? [.changeServer, .resetConnection] : [.changeServer]
+    }
+
+    /// The connection screen's way back after a failed Change server.
+    public var returnAction: SessionRecoveryAction? { returnServer.map { SessionRecoveryAction.returnToServer($0) } }
+
     /// A user command is in flight; screens disable their other actions.
     public var isBusy: Bool { activity != .idle }
 
@@ -146,6 +177,12 @@ public final class SessionModel {
     /// A sign-in is in flight.
     public var isSigningIn: Bool {
         if case .signingIn = activity { return true }
+        return false
+    }
+
+    /// A sign-out is waiting for the server.
+    public var isSigningOut: Bool {
+        if case .signingOut = activity { return true }
         return false
     }
 
@@ -199,6 +236,7 @@ public final class SessionModel {
     public func connect() async {
         guard activity == .idle else { return }
         connectionProblem = nil
+        typedFailure = false
         let input: SessionConnectionInput
         switch SessionConnectionInput.validate(serverDraft) {
         case .success(let value): input = value
@@ -241,12 +279,29 @@ public final class SessionModel {
             }
             endpoint = profile.savedEndpoint
         }
+        let leaving = serverChoice
         do {
             try await runtime.connect(input: endpoint)
             serverChoice = nil
+            returnServer = nil
         } catch {
             connectionProblem = SessionConnectionProblem(connectError: error)
+            typedFailure = true
+            if let leaving {
+                // The owner retired the previous session before it dialled, so
+                // Cancel can no longer keep it: the choice is spent, and the
+                // previous server is offered by its address when it has one.
+                serverChoice = nil
+                returnServer = SessionServerLabel.enterable(leaving.current) ?? returnServer
+            }
         }
+    }
+
+    /// Connects back to the server a failed Change server left.
+    public func returnToPreviousServer() async {
+        guard let returnServer, activity == .idle else { return }
+        serverDraft = returnServer
+        await connect()
     }
 
     /// Replaces `serverDraft` with the HTTPS form an insecure-address problem suggested.
@@ -259,6 +314,7 @@ public final class SessionModel {
     /// Clears the connection screen's problem once its text changes.
     public func serverDraftEdited() {
         if connectionProblem != nil { connectionProblem = nil }
+        typedFailure = false
     }
 
     /// Device-bound password sign-in as `usernameDraft`. The caller clears its
@@ -290,8 +346,14 @@ public final class SessionModel {
     /// owner to sign-in. When the server could not confirm the revocation the
     /// local session is already gone, so reconnecting shows sign-in again.
     public func signOut() async {
+        let server = state.server ?? content?.server
         endContent()
         signInProblem = nil
+        endedBySignOut = true
+        // Sign-in shows at once while the server confirms the revocation, which
+        // can take as long as the request timeout when offline.
+        if let server, activity == .idle { activity = .signingOut(server: server) }
+        defer { if isSigningOut { activity = .idle } }
         do {
             try await runtime.logout()
         } catch {
@@ -308,7 +370,23 @@ public final class SessionModel {
         if offered {
             runtime.perform(.changeServer)
         } else {
-            openServerChoice(current: state.server ?? content?.server)
+            openServerChoice(current: state.server ?? content?.server ?? rememberedServer)
+        }
+    }
+
+    /// Reset connection: the lifecycle's own when it lists it; after a
+    /// sign-out ended the lifecycle, reconnects first so Rust can take it.
+    public func resetConnection() async {
+        if enabled(.resetConnection) {
+            endContent()
+            runtime.perform(.resetConnection)
+            return
+        }
+        guard view == nil, state.server != nil, activity == .idle else { return }
+        try? await runtime.reconnect()
+        if enabled(.resetConnection) {
+            endContent()
+            runtime.perform(.resetConnection)
         }
     }
 
@@ -335,11 +413,26 @@ public final class SessionModel {
         case .changeServer:
             changeServer()
         case .resetConnection:
-            endContent()
-            runtime.perform(.resetConnection)
+            await resetConnection()
         default:
             runtime.perform(kind)
         }
+    }
+
+    /// Takes a local action from a session screen.
+    public func run(_ action: SessionRecoveryAction) async {
+        switch action {
+        case .lifecycle(let lifecycle): await perform(lifecycle.kind)
+        case .reconnect: await reconnect()
+        case .changeServer: changeServer()
+        case .resetConnection: await resetConnection()
+        case .returnToServer: await returnToPreviousServer()
+        case .openSettings: break
+        }
+    }
+
+    private func enabled(_ kind: ConnectionActionKind) -> Bool {
+        view?.actions.contains { $0.kind == kind && $0.availability == .enabled } ?? false
     }
 
     /// Connects to the remembered server again; failures are published.
@@ -364,6 +457,18 @@ public final class SessionModel {
 
     private func runtimeChanged() {
         let next = runtime.state
+        if let server = next.server, let previous = rememberedServer, server != previous {
+            // Another server: nothing typed or refused on the previous one carries over.
+            signInProblem = nil
+            usernameDraft = ""
+            endedBySignOut = false
+        }
+        if let server = next.server {
+            if rememberedServer != server { rememberedServer = server }
+        } else if case .noServer = next {
+            rememberedServer = nil
+            returnServer = nil
+        }
         if state != next {
             state = next
             onStateChange?(next)
@@ -373,12 +478,33 @@ public final class SessionModel {
         let carried: NativeSessionIdentity?
         if case .ready(let identity) = next {
             carriesContent = true
+            endedBySignOut = false
+            typedFailure = false
+            returnServer = nil
             carried = identity
         } else {
             carried = carriesContent ? SessionRouting.carriedContent(content, into: next) : nil
         }
         if content != carried { content = carried }
         if case .noServer = next, serverChoice != nil { serverChoice = nil }
+        if case .failed(.connection(let reason)) = next, activity == .idle, rememberedServer == nil,
+           connectionProblem == nil {
+            // A failure the owner published with no server to recover: the
+            // connection screen says why.
+            connectionProblem = .connection(reason)
+        }
+        if case .idle = next, content != nil { endContentIfIdleLasts() }
+    }
+
+    /// The owner rests in `.idle` when its driver is gone (an authority loss,
+    /// a stop, a sign-out made elsewhere); only the synchronous hop inside a
+    /// redial passes through it on the way to `.connecting`. Content goes when
+    /// `.idle` outlasts the current main-actor turn.
+    private func endContentIfIdleLasts() {
+        Task { @MainActor [weak self] in
+            guard let self, case .idle = self.state, self.content != nil else { return }
+            self.endContent()
+        }
     }
 
     private func hostRequested(_ request: NativeHostRequest) {

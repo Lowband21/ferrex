@@ -1,15 +1,17 @@
 import Foundation
+import Observation
 import FerrexPresentationCore
 
 // Typed slots other slices plug into the shell's chrome. The shell never imports
 // their internals: the integration step sets `PhoneShellModel.playback`, `.menu`
 // and `.connection` to its implementations, and each stays nil (its chrome
-// hidden, never faked) until then.
+// hidden, never faked) until then. Conformers are `@Observable`: the chrome
+// reads their properties in view bodies, so a change redraws it.
 
 /// The player's half of the shell (PLAY-24, LINK-02). The player slice
 /// implements it; Rust owns the playback layer (`playStarted`, `playbackEnded`).
 @MainActor
-public protocol ShellPlaybackSlot: AnyObject {
+public protocol ShellPlaybackSlot: AnyObject, Observable {
     /// What the Now Playing bar shows while something plays or is paused; nil hides the bar.
     var nowPlaying: ShellNowPlaying? { get }
     /// Navigation stopped playback layer `op` (Back from the player, an Open over
@@ -38,7 +40,7 @@ public struct ShellNowPlaying: Hashable, Sendable {
 /// The header's More actions (SHELL-06): Manage Home, Save collection, Library
 /// status and recovery, Diagnostics. Each slice offers its own for the frame on top.
 @MainActor
-public protocol ShellMenuSource: AnyObject {
+public protocol ShellMenuSource: AnyObject, Observable {
     /// The actions for `view`; an empty list hides the menu.
     func menuActions(for view: NavView) -> [ShellMenuAction]
 }
@@ -62,9 +64,18 @@ public struct ShellMenuAction: Identifiable {
     }
 }
 
+/// A root surface that runs its own page stack inside its frame (Account's
+/// settings pages, Android's account workspace). System Back (VoiceOver's
+/// escape gesture) pops that stack before Rust's Back applies.
+@MainActor
+public protocol ShellRootStack: AnyObject {
+    /// Pops one page of `destination`'s own stack; false when none is open.
+    func popPage(of destination: NavDestination) -> Bool
+}
+
 /// The Home header's connection indicator (SHELL-06), which opens Account.
 @MainActor
-public protocol ShellConnectionSource: AnyObject {
+public protocol ShellConnectionSource: AnyObject, Observable {
     var indicator: ShellConnectionIndicator? { get }
 }
 

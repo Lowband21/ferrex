@@ -24,7 +24,8 @@ public enum ShellStoreSlot: String, CaseIterable, Sendable {
 
 /// Where the shell keeps its restore state. Non-secret UI state, written at
 /// every navigation change, so never the Keychain. Reads and writes are small
-/// (at most 64 KiB each) and synchronous on the main actor, in step order.
+/// (Rust bounds the envelope at 64 KiB; the file store accepts up to 128 KiB so
+/// a stored stack is never cut) and synchronous on the main actor, in step order.
 @MainActor
 public protocol ShellStateStore: AnyObject {
     /// The bytes stored for `slot` in `scope`, or nil when nothing readable is stored.
@@ -47,6 +48,8 @@ public final class FileShellStateStore: ShellStateStore {
     /// The last write or removal that failed; restore is a convenience, so a
     /// failure only leaves the previous state (or none) in place.
     public private(set) var lastFailure: (any Error)?
+    /// Folders already created and excluded from backup in this process.
+    private var prepared: Set<String> = []
 
     public init(directory: URL) {
         self.directory = directory
@@ -70,13 +73,18 @@ public final class FileShellStateStore: ShellStateStore {
         let file = url(slot, scope)
         do {
             if let bytes, !bytes.isEmpty, bytes.count <= Self.maximumBytes {
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                excludeFromBackup()
+                let folder = file.deletingLastPathComponent()
+                if !prepared.contains(folder.path(percentEncoded: false)) {
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    excludeFromBackup()
+                    prepared.insert(folder.path(percentEncoded: false))
+                }
                 try bytes.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             } else if FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) {
                 // An oversize value cannot be stored; an older one must not be restored instead.
                 try FileManager.default.removeItem(at: file)
             }
+            if bytes == nil { prepared.remove(file.deletingLastPathComponent().path(percentEncoded: false)) }
             lastFailure = nil
         } catch {
             lastFailure = error

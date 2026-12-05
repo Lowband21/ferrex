@@ -73,9 +73,31 @@ public enum FerrexImageResolution: Equatable, Sendable {
 /// `.ferrexTheme(imageSource:)`. It must never use `URLSession.shared` or
 /// `AsyncImage`, and must never return another account's images.
 public protocol FerrexImageSource: Sendable {
+    /// Whose images this source returns: a source scoped to a server and
+    /// account answers a different value for each, so artwork resolves again
+    /// (and never keeps another account's pixels) when the source changes.
+    /// Defaults to the source's type.
+    var scope: AnyHashable { get }
     /// Resolves one request. Called when artwork appears and again when its
-    /// request changes; cancellation means the artwork left the screen.
+    /// request or the source's `scope` changes; cancellation means the artwork
+    /// left the screen.
     func resolve(_ request: FerrexArtworkRequest) async -> FerrexImageResolution
+}
+
+extension FerrexImageSource {
+    public var scope: AnyHashable { AnyHashable(ObjectIdentifier(Self.self)) }
+}
+
+/// What an artwork slot's loading task is keyed on: the request and the
+/// source's scope, so either changing resolves again.
+struct FerrexArtworkTaskKey: Hashable {
+    let request: FerrexArtworkRequest?
+    let scope: AnyHashable
+
+    init(_ request: FerrexArtworkRequest?, _ source: any FerrexImageSource) {
+        self.request = request
+        scope = source.scope
+    }
 }
 
 /// The explicit seam until the client data layer lands: every request

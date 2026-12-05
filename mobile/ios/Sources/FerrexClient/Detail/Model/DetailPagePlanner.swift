@@ -102,11 +102,17 @@ enum DetailPagePlanner {
         let all = keyed(episodes)
         let playable = all.filter { $0.episode.playable }
 
-        // Series Play (D7, D10): the server's next-up wins, else Rust's pick
-        // over the playable episodes in canonical order.
-        let server = seriesWatch?.nextUp.flatMap { up in
-            DetailKey.canonical(up.episode).map {
-                EpisodeRow(seasonNumber: up.seasonNumber, episodeNumber: up.episodeNumber, media: $0,
+        // Series Play (D7, D10): the server's next-up wins when the page has a
+        // playable file for it (by key, else by season and episode number, as
+        // Android resolves it against the playable rows), else Rust's pick over
+        // the playable episodes in canonical order.
+        let server: EpisodeRow? = seriesWatch?.nextUp.flatMap { up in
+            let match = DetailKey.canonical(up.episode).flatMap { key in playable.first(where: { $0.key == key }) }
+                ?? playable.first(where: {
+                    $0.episode.seasonNumber == up.seasonNumber && $0.episode.episodeNumber == up.episodeNumber
+                })
+            return match.map {
+                EpisodeRow(seasonNumber: up.seasonNumber, episodeNumber: up.episodeNumber, media: $0.key,
                            watch: up.resumes ? .inProgress : .unwatched)
             }
         }
@@ -177,9 +183,17 @@ enum DetailPagePlanner {
             relatedRail(.similar, "Similar", series.similar),
         ]
 
+        // D12 as on a season page: until the watch read answers, Play says it is
+        // checking progress rather than offering the first episode from the start.
+        let progress: EpisodeProgress
+        switch snapshot.availability {
+        case .ready: progress = .ready
+        case .loading: progress = .loading
+        case .unavailable(let message): progress = .unavailable(message: message)
+        }
         let facts = pageFacts(.series, .episodes(next: nextFact, nextIsFirst: nextKey != nil && nextKey == first?.key,
                                              hasFirst: first != nil, serverResume: resumeNext,
-                                             completed: seriesWatch?.counts.completed ?? false, progress: .ready),
+                                             completed: seriesWatch?.counts.completed ?? false, progress: progress),
                           watch: aggregateWatch(series, counts: seriesWatch?.counts, snapshot), rails: rails, input)
         let content = DetailContent(
             kind: .series, title: series.title, subtitle: series.tagline, overview: series.overview,
@@ -507,7 +521,9 @@ enum DetailPagePlanner {
         let state = key.flatMap { snapshot.series?.episodes[$0] }
         let watched = progress?.completed ?? (state == .completed)
         let ratio = progress.flatMap(watchedShare) ?? (state == .completed ? 1 : nil)
-        let inProgress = !watched && (ratio ?? 0) > 0
+        // The server's in-progress state counts too (watched on another device),
+        // as Android falls back to the server status.
+        let inProgress = !watched && ((ratio ?? 0) > 0 || state == .inProgress)
         let fact = itemFact(progress, watched: watched ? true : nil, snapshot.availability)
         var play: DetailPlayable?
         var label: String?

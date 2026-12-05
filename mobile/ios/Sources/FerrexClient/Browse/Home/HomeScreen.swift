@@ -9,17 +9,16 @@ struct HomeScreen: View {
     let store: BrowseStore
     let model: HomeFeedModel
     let navigator: any BrowseNavigator
-    private let restoreTarget: String?
     @State private var scrolledRow: String?
+    /// The retained viewport was applied to the rows of this binding: until
+    /// then the first rows to arrive (after a relaunch) are where it applies,
+    /// and scrolling is not recorded over it.
+    @State private var restored = false
 
     init(store: BrowseStore, model: HomeFeedModel, navigator: any BrowseNavigator) {
         self.store = store
         self.model = model
         self.navigator = navigator
-        let target = store.viewports.viewport(for: HomeScreen.viewportKey)?
-            .target(in: model.presentation.rows.map(\.key))
-        restoreTarget = target
-        _scrolledRow = State(initialValue: target)
     }
 
     static let viewportKey = "home"
@@ -46,9 +45,12 @@ struct HomeScreen: View {
                 .padding(.vertical, 12)
             }
             .scrollPosition(id: $scrolledRow, anchor: .top)
-            .onChange(of: scrolledRow) { _, key in record(key) }
-            .onAppear {
-                if let restoreTarget { proxy.scrollTo(restoreTarget, anchor: .top) }
+            .onChange(of: scrolledRow) { _, key in if restored { record(key) } }
+            .onAppear { restore(proxy) }
+            .onChange(of: presentation.rows.map(\.key)) { _, _ in restore(proxy) }
+            .onChange(of: store.bindingRevision) { _, _ in
+                restored = false
+                restore(proxy)
             }
             .refreshable { await model.refresh() }
         }
@@ -67,6 +69,17 @@ struct HomeScreen: View {
         guard let key, let index = keys.firstIndex(of: key) else { return }
         store.viewports.record(BrowseViewport(item: key, index: index), for: HomeScreen.viewportKey)
     }
+
+    /// Applies the retained viewport once rows exist.
+    private func restore(_ proxy: ScrollViewProxy) {
+        guard !restored else { return }
+        let keys = model.presentation.rows.map(\.key)
+        guard !keys.isEmpty else { return }
+        restored = true
+        guard let target = store.viewports.viewport(for: HomeScreen.viewportKey)?.target(in: keys) else { return }
+        scrolledRow = target
+        proxy.scrollTo(target, anchor: .top)
+    }
 }
 
 /// One Home row by kind and state.
@@ -80,8 +93,10 @@ struct HomeRowView: View {
         VStack(alignment: .leading, spacing: 8) {
             HomeRowHeading(row: row, seeAll: seeAll)
             if row.cards.isEmpty {
+                // The server's reason (`unavailable_reason`, its subtitle) for every
+                // row kind, as Android's HomeStageStatusBand shows it.
                 BrowseStatusBand(
-                    title: emptyTitle, message: row.kind == .continueWatching ? row.subtitle : "",
+                    title: emptyTitle, message: row.subtitle,
                     tone: row.state == .unavailable ? .error : .neutral,
                     action: retryAction)
                     .padding(.horizontal, 16)
@@ -113,7 +128,7 @@ struct HomeRowView: View {
     }
 
     private var seeAll: (@MainActor () -> Void)? {
-        guard row.kind == .collection, row.collection != nil else { return nil }
+        guard row.kind == .collection, row.collection != nil, row.state != .unavailable else { return nil }
         let key = row.key
         let title = row.title
         let model = self.model
@@ -238,6 +253,8 @@ struct HomeContinueCard: View {
     let images: any BrowseImageSource
     let open: (@MainActor () -> Void)?
     let play: (@MainActor () -> Void)?
+    /// Grows with Dynamic Type (to twice its size) so titles keep their lines.
+    @ScaledMetric(relativeTo: .subheadline) private var width: CGFloat = 248
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -288,7 +305,7 @@ struct HomeContinueCard: View {
                 .accessibilityLabel("\(label) \(card.title)")
             }
         }
-        .frame(width: 248)
+        .frame(width: min(width, 496))
     }
 }
 
@@ -297,6 +314,7 @@ struct HomePosterCard: View {
     let card: HomeCard
     let images: any BrowseImageSource
     let open: (@MainActor () -> Void)?
+    @ScaledMetric(relativeTo: .subheadline) private var width: CGFloat = 124
 
     var body: some View {
         Button { open?() } label: {
@@ -313,7 +331,7 @@ struct HomePosterCard: View {
                     .foregroundStyle(BrowsePalette.muted)
                     .lineLimit(1)
             }
-            .frame(width: 124)
+            .frame(width: min(width, 248))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

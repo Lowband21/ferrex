@@ -91,6 +91,19 @@ struct LibraryContent: View {
     let store: BrowseStore
     let navigator: any BrowseNavigator
 
+    /// Play from a library card through the injected player owner, resolved
+    /// against the order on screen; nil without a player (cards say so).
+    private var playAction: (@MainActor (BrowseCard) -> Void)? {
+        guard let launcher = store.playback else { return nil }
+        let model = store.library
+        let navigator = self.navigator
+        return { card in
+            let caller = navigator.caller
+            guard let route = model.route(forCard: card.key) else { return }
+            Task { await launcher.play(BrowsePlayRequest(route: route, hint: .play, source: .libraryGrid), caller: caller) }
+        }
+    }
+
     var body: some View {
         let model = store.library
         switch model.phase {
@@ -136,7 +149,7 @@ struct LibraryContent: View {
                         .padding(.top, 8)
                         .accessibilityLabel(model.accessibleSummary)
                     LibraryGrid(cards: page.cards, layout: model.layout, images: store.images,
-                                viewportKey: key, viewports: store.viewports) { (card: BrowseCard) in
+                                viewportKey: key, viewports: store.viewports, onPlay: playAction) { (card: BrowseCard) in
                         let caller = navigator.caller
                         guard let route = model.route(forCard: card.key) else { return }
                         navigator.openDetail(route, title: card.title, caller: caller,
@@ -175,17 +188,20 @@ struct LibraryGrid: View {
     let images: any BrowseImageSource
     let viewportKey: String
     let viewports: BrowseViewportRetention
+    let onPlay: (@MainActor (BrowseCard) -> Void)?
     let onOpen: @MainActor (BrowseCard) -> Void
     private let restoreTarget: String?
     @State private var scrolledID: String?
 
     init(cards: [BrowseCard], layout: BrowseLayout, images: any BrowseImageSource, viewportKey: String,
-         viewports: BrowseViewportRetention, onOpen: @escaping @MainActor (BrowseCard) -> Void) {
+         viewports: BrowseViewportRetention, onPlay: (@MainActor (BrowseCard) -> Void)? = nil,
+         onOpen: @escaping @MainActor (BrowseCard) -> Void) {
         self.cards = cards
         self.layout = layout
         self.images = images
         self.viewportKey = viewportKey
         self.viewports = viewports
+        self.onPlay = onPlay
         self.onOpen = onOpen
         let target = viewports.viewport(for: viewportKey)?.target(in: cards.map(\.key))
         restoreTarget = target
@@ -223,8 +239,14 @@ struct LibraryGrid: View {
     private func cell(_ card: BrowseCard) -> some View {
         switch layout {
         case .posters: BrowsePosterCard(card: card, images: images, open: openAction(card))
-        case .wide: BrowseWideCard(card: card, images: images, open: openAction(card))
+        case .wide: BrowseWideCard(card: card, images: images, open: openAction(card), play: playAction(card))
         }
+    }
+
+    /// The card's Play, when a player owner is injected and the card opens details.
+    private func playAction(_ card: BrowseCard) -> (@MainActor () -> Void)? {
+        guard card.route != nil, let onPlay else { return nil }
+        return { onPlay(card) }
     }
 
     /// The card's open action, or nil when it has no detail route.

@@ -88,6 +88,10 @@ struct DetailActionLayout: Hashable, Sendable {
 struct DetailShownActions: Hashable, Sendable {
     var revision: UInt64
     var layout: DetailActionLayout
+    /// What each play subject named when these actions were rendered. The
+    /// episode behind a Play is host-side, so it can change while Rust's
+    /// revision does not; a tap plays what it showed.
+    var targets = DetailPlayTargets()
 
     static let none = DetailShownActions(revision: 0, layout: .empty)
 }

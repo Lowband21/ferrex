@@ -54,8 +54,11 @@ final class AccountSettingsModelTests: XCTestCase {
 
         if view.actions.contains(where: { $0.kind == .clearCache && $0.availability == .enabled }) {
             model.request(.clearCache)
-            XCTAssertNil(model.confirmation)
-            XCTAssertEqual(session.performed, [.signOut, .clearCache], "Clear cache runs at once, as on Android")
+            let clear = try XCTUnwrap(model.confirmation, "Clear cache removes this iPhone's resume positions: it asks first")
+            XCTAssertEqual(clear.title, "Clear cache?")
+            XCTAssertEqual(session.performed, [.signOut])
+            model.confirm(clear)
+            XCTAssertEqual(session.performed, [.signOut, .clearCache])
         }
         XCTAssertFalse(view.actions.contains { $0.kind == .retry })
         model.request(.retry)

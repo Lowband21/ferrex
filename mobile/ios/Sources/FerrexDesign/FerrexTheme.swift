@@ -6,7 +6,10 @@ import SwiftUI
 ///
 /// Its one dependency is the artwork source (`FerrexImageSource`), which the
 /// client data layer supplies; until then `FerrexNoImageSource` is the seam.
-/// Pass a `FerrexToastCenter` to show toasts over everything.
+/// Pass a `FerrexToastCenter` to show toasts over the root content. SwiftUI
+/// presents sheets and full-screen covers above the root, where a root toast
+/// would be hidden, so a sheet whose flow posts toasts also applies
+/// `ferrexToastHost(_:)` to its own content.
 public struct FerrexThemeRoot<Content: View>: View {
     private let imageSource: any FerrexImageSource
     private let toasts: FerrexToastCenter?
@@ -20,11 +23,8 @@ public struct FerrexThemeRoot<Content: View>: View {
     }
 
     public var body: some View {
-        if let toasts {
-            content.ferrexToastHost(toasts).ferrexTheme(imageSource: imageSource)
-        } else {
-            content.ferrexTheme(imageSource: imageSource)
-        }
+        // One branch, so a toast centre that appears later keeps the content's identity and state.
+        content.ferrexToastHost(toasts).ferrexTheme(imageSource: imageSource)
     }
 }
 

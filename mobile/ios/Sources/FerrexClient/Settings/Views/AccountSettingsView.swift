@@ -35,6 +35,14 @@ struct AccountHubView: View {
             AccountHubHeader(title: model.title, server: model.serverLabel, status: model.statusText)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
+            if model.overviewRefreshFailed {
+                Button { Task { await model.loadOverview() } } label: {
+                    SettingsRowLabel(title: "Could not refresh your account",
+                                     detail: "Showing what loaded before. Tap to try again.",
+                                     symbol: "arrow.clockwise", tint: SettingsPalette.error)
+                }
+                .settingsRow()
+            }
             Section {
                 if model.isSignedIn {
                     hubLink(.profile)

@@ -27,7 +27,7 @@ public struct FerrexArtworkView: View {
     public var body: some View {
         FerrexArtworkPhaseView(phase: model.phase, kind: kind, fallbackLabel: fallbackLabel,
                                cornerRadius: cornerRadius, accessibilityLabel: spokenLabel)
-            .task(id: request) {
+            .task(id: FerrexArtworkTaskKey(request, source)) {
                 await model.load(request, from: source)
             }
     }

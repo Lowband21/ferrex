@@ -83,8 +83,10 @@ public struct FerrexField<Input: View, Trailing: View>: View {
                     .ferrexFont(.bodyLarge)
                     .foregroundStyle(.ferrex(isEnabled ? .text : .disabledMuted))
                     .tint(.ferrex(.accent))
-                    .accessibilityLabel(label)
-                    .accessibilityHint(message?.text ?? "")
+                    // An error is part of what the field is, so VoiceOver reads it
+                    // with the label even with hints off; a hint stays a hint.
+                    .accessibilityLabel(errorText.map { "\(label), error: \($0)" } ?? label)
+                    .accessibilityHint(message?.isError == true ? "" : message?.text ?? "")
                 trailing
             }
             .frame(minHeight: FerrexMetrics.minimumTouchTarget)
@@ -101,6 +103,14 @@ public struct FerrexField<Input: View, Trailing: View>: View {
                     .accessibilityHidden(true)
             }
         }
+        .onChange(of: errorText) { _, error in
+            if let error { AccessibilityNotification.Announcement(error).post() }
+        }
+    }
+
+    private var errorText: String? {
+        guard let message, message.isError else { return nil }
+        return message.text
     }
 }
 

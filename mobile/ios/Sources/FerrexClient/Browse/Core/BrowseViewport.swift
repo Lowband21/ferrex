@@ -54,6 +54,10 @@ public final class BrowseViewportRetention {
     private var entries: [String: BrowseViewport] = [:]
     /// Keys, least recently recorded first.
     private var recency: [String] = []
+    /// When each key was last recorded, in `mark` ticks.
+    private var stamps: [String: UInt64] = [:]
+    /// Advances with every record; the store snapshots it at each merge.
+    public private(set) var mark: UInt64 = 0
 
     public init() {}
 
@@ -72,9 +76,18 @@ public final class BrowseViewportRetention {
         entries[key] = BrowseViewport(item: item, index: viewport.index, offset: viewport.offset)
         recency.removeAll { $0 == key }
         recency.append(key)
+        mark &+= 1
+        stamps[key] = mark
         while recency.count > Self.capacity {
-            entries.removeValue(forKey: recency.removeFirst())
+            let dropped = recency.removeFirst()
+            entries.removeValue(forKey: dropped)
+            stamps.removeValue(forKey: dropped)
         }
+    }
+
+    /// Keys recorded after `tick`.
+    public func keys(recordedAfter tick: UInt64) -> Set<String> {
+        Set(stamps.compactMap { $0.value > tick ? $0.key : nil })
     }
 
     /// Carries `source`'s item identity to `destination` when that surface has
@@ -103,5 +116,6 @@ public final class BrowseViewportRetention {
     func removeAll() {
         entries.removeAll()
         recency.removeAll()
+        stamps.removeAll()
     }
 }

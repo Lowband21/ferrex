@@ -1,20 +1,41 @@
 import SwiftUI
 import FerrexPresentationCore
 
-/// Owns one page visit's model and keeps it projected as readiness changes.
+/// Owns one page visit's model and keeps it projected as readiness changes,
+/// reading again when its sources report a change made elsewhere.
 struct DetailPageHost: View {
+    let item: ItemKey
     let environment: DetailEnvironment
-    @State private var model: DetailPageModel
+    /// Builds the model once per visit: the shell re-creates this view often,
+    /// and each model holds two Rust handles.
+    @State private var holder = DetailModelHolder()
 
     init(item: ItemKey, environment: DetailEnvironment) {
+        self.item = item
         self.environment = environment
-        _model = State(initialValue: DetailPageModel(item: item, services: environment.services))
     }
 
     var body: some View {
+        let model = holder.model(item: item, services: environment.services)
         DetailScreen(model: model, images: environment.images)
             .task { await model.load() }
             .onChange(of: environment.services.readiness.readiness) { model.refresh() }
+            .onChange(of: environment.services.changes?.revision) { _, _ in
+                Task { await model.load() }
+            }
+    }
+}
+
+/// One visit's model, built on first use.
+@MainActor
+final class DetailModelHolder {
+    private var built: DetailPageModel?
+
+    func model(item: ItemKey, services: DetailServices) -> DetailPageModel {
+        if let built { return built }
+        let model = DetailPageModel(item: item, services: services)
+        built = model
+        return model
     }
 }
 
@@ -56,8 +77,9 @@ struct DetailScreen: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.leading, 8)
-        .accessibilityLabel("Back")
+        // Clear of the shell's 16-point leading edge-swipe strip.
+        .padding(.leading, 16)
+        .accessibilityLabel(model.backLabel)
     }
 
     private func page(_ content: DetailContent) -> some View {
@@ -81,8 +103,8 @@ struct DetailScreen: View {
 
     @ViewBuilder
     private func sections(_ content: DetailContent) -> some View {
-        DetailActionBar(shown: model.actions) { action, revision in
-            Task { await model.activate(action, shownAt: revision) }
+        DetailActionBar(shown: model.actions) { action, shown in
+            Task { await model.activate(action, in: shown) }
         }
         if let summary = model.watchSummary {
             DetailWatchSummaryView(summary: summary)
@@ -101,7 +123,7 @@ struct DetailScreen: View {
         }
         if let selector = content.seasons {
             DetailSeasonPicker(selector: selector, actions: model.seasonActions, select: { model.selectSeason($0) }) {
-                action, revision in Task { await model.activateSeason(action, shownAt: revision) }
+                action, shown in Task { await model.activateSeason(action, in: shown) }
             }
         }
         ForEach(shownRails(content)) { rail in
@@ -111,25 +133,29 @@ struct DetailScreen: View {
                         DetailSectionTitle(text: rail.title)
                     }
                     DetailEpisodeList(rail: rail, images: images, canLaunch: model.canLaunch,
+                                      launchBlocked: model.launchBlocked,
                                       open: { model.open($0, in: rail) }, play: { model.play($0) })
                 }
             } else {
                 DetailRailView(rail: rail, images: images, canLaunch: model.canLaunch,
+                               launchBlocked: model.launchBlocked,
                                open: { model.open($0, in: rail) }, play: { model.play($0) })
             }
         }
+        let shown = model.actions
         DetailDisclosure(facts: content.facts, quietRails: quietRails(), recovery: model.recovery) { action in
-            Task { await model.activate(action, shownAt: model.actions.revision) }
+            Task { await model.activate(action, in: shown) }
         }
     }
 
     @ViewBuilder
     private func notices(_ content: DetailContent) -> some View {
-        ForEach(model.actions.layout.retries, id: \.kind) { action in
+        let shown = model.actions
+        ForEach(shown.layout.retries, id: \.kind) { action in
             DetailNoticeRow(title: action.kind == .retryWatchWrite ? "Watch change not confirmed" : "Watch state unavailable",
                             message: nil, actionLabel: action.label.en, enabled: action.isEnabled,
                             reason: action.disabledReason) {
-                Task { await model.activate(action, shownAt: model.actions.revision) }
+                Task { await model.activate(action, in: shown) }
             }
         }
         ForEach(content.notices) { notice in
@@ -154,10 +180,11 @@ struct DetailScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         notices(content)
+        let shown = model.actions
         HStack(spacing: 20) {
             ForEach(model.recovery, id: \.kind) { action in
                 Button(action.label.en) {
-                    Task { await model.activate(action, shownAt: model.actions.revision) }
+                    Task { await model.activate(action, in: shown) }
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(DetailPalette.accent)
@@ -204,10 +231,17 @@ struct DetailHeroView: View {
 struct DetailIdentity: View {
     let content: DetailContent
     let images: (any DetailImageSource)?
-    @ScaledMetric(relativeTo: .body) private var posterWidth: CGFloat = 92
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// Fixed artwork width, as Android's; text grows, the poster does not.
+    let posterWidth: CGFloat = 92
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
+        // At accessibility text sizes the artwork goes above the identity
+        // (Android `stackDetailIdentity`), so the title keeps the full width.
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+        layout {
             if let poster = content.hero.poster {
                 let width = content.hero.posterIsStill ? posterWidth * 1.6 : posterWidth
                 DetailArtwork(ref: poster, label: "\(content.title) \(content.hero.posterIsStill ? "still" : "poster")",

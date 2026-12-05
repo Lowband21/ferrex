@@ -113,6 +113,9 @@ final class SettingsDiagnosticsTests: XCTestCase {
         XCTAssertFalse(model.diagnosticsPanel.clearConfirmationVisible)
         recorder.clearFails = true
         await model.confirmClearDiagnostics()
+        XCTAssertEqual(recorder.clears, 1, "A clear without its confirmation does nothing")
+        model.requestClearDiagnostics()
+        await model.confirmClearDiagnostics()
         XCTAssertEqual(model.diagnosticsPanel.clearStatus, .failed("Diagnostics clear failed. Retry or go back."))
     }
 }

@@ -2,14 +2,14 @@ import SwiftUI
 import FerrexDesign
 import FerrexPresentationCore
 
-/// Scaffold colors from the shipped tokens, until the design system's palette lands.
+/// The shell's colors, by FerrexDesign role.
 enum ShellPalette {
-    static let canvas = Color(ferrexARGB: FerrexTokens.colorBrowseCanvas)
-    static let bar = Color(ferrexARGB: FerrexTokens.colorBrowseDrawer)
-    static let text = Color(ferrexARGB: FerrexTokens.colorBrowseText)
-    static let muted = Color(ferrexARGB: FerrexTokens.colorBrowseMuted)
-    static let line = Color(ferrexARGB: FerrexTokens.colorSlateLine)
-    static let accent = Color(ferrexARGB: FerrexTokens.colorAccent)
+    static let canvas = FerrexColorRole.canvas.color
+    static let bar = FerrexColorRole.drawer.color
+    static let text = FerrexColorRole.text.color
+    static let muted = FerrexColorRole.muted.color
+    static let line = FerrexColorRole.slateLine.color
+    static let accent = FerrexColorRole.accent.color
 }
 
 /// The phone shell: a header over the current destination's frame stack, with
@@ -86,6 +86,23 @@ struct DestinationBar: View {
             Rectangle().fill(ShellPalette.line).frame(height: 1)
         }
         .animation(reduceMotion ? nil : Animation.easeOut(duration: 0.15), value: selected)
+        // One container VoiceOver announces as the tab bar, so each item reads
+        // with its position ("tab, 2 of 6") as a system tab bar's do.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Destinations")
+        .modifier(ShellTabBarTrait())
+    }
+}
+
+/// The tab-bar trait for the destination bar.
+private struct ShellTabBarTrait: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.accessibilityAddTraits(.isTabBar)
+        } else {
+            content
+        }
     }
 }
 

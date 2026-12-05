@@ -40,7 +40,7 @@ public struct SessionRecovery: Equatable {
         switch failure {
         case .connection(let reason):
             return SessionRecovery(title: "Can't connect", detail: SessionConnectionProblem.message(for: reason),
-                                   actions: [.reconnect])
+                                   actions: [.reconnect, .changeServer])
         case .networkUnavailable:
             return SessionRecovery(title: "You're offline",
                                    detail: "Ferrex reconnects when this iPhone is back online.", actions: [])
@@ -80,12 +80,23 @@ public enum SessionRecoveryAction: Equatable {
     case reconnect
     /// Open this app's page in Settings.
     case openSettings
+    /// Choose another server while no lifecycle offers Change server (a
+    /// native connection failure, or after a sign-out ended the lifecycle).
+    case changeServer
+    /// Forget the server and its sign-in while no lifecycle offers Reset
+    /// connection (after a sign-out): reconnects first, then takes Rust's own.
+    case resetConnection
+    /// After a failed Change server: connect to the server used before (its address).
+    case returnToServer(String)
 
     public var label: String {
         switch self {
         case .lifecycle(let action): return action.label.en
         case .reconnect: return "Reconnect"
         case .openSettings: return "Open Settings"
+        case .changeServer: return "Change server"
+        case .resetConnection: return "Reset connection"
+        case .returnToServer(let address): return "Return to \(SessionServerLabel.text(for: address))"
         }
     }
 
@@ -95,6 +106,9 @@ public enum SessionRecoveryAction: Equatable {
         case .lifecycle(let action): return action.detail.en
         case .reconnect: return "Connects to this server again."
         case .openSettings: return "Opens Ferrex in Settings."
+        case .changeServer: return "Connect to a different server."
+        case .resetConnection: return "Forgets this server and its sign-in on this iPhone."
+        case .returnToServer: return "Connects to the server you used before."
         }
     }
 
@@ -109,13 +123,19 @@ public enum SessionRecoveryAction: Equatable {
         case .lifecycle(let action): return Self.symbol(for: action.kind)
         case .reconnect: return "arrow.clockwise"
         case .openSettings: return "gearshape"
+        case .changeServer: return Self.symbol(for: .changeServer)
+        case .resetConnection: return Self.symbol(for: .resetConnection)
+        case .returnToServer: return "arrow.uturn.backward"
         }
     }
 
     /// Ends the session or forgets the server: confirmed before it runs.
     public var isDestructive: Bool {
-        guard case .lifecycle(let action) = self else { return false }
-        return action.kind == .signOut || action.kind == .resetConnection
+        switch self {
+        case .lifecycle(let action): return action.kind == .signOut || action.kind == .resetConnection
+        case .resetConnection: return true
+        case .reconnect, .openSettings, .changeServer, .returnToServer: return false
+        }
     }
 
     static func symbol(for kind: ConnectionActionKind) -> String {

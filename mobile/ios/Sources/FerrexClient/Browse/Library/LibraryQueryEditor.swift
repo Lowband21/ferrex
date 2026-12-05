@@ -232,14 +232,18 @@ struct BrowseEditorField: View {
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(message == nil ? BrowsePalette.line : BrowsePalette.error).frame(height: 1)
                 }
-                .accessibilityLabel("\(field.group.title), \(prompt)")
-                .accessibilityValue(message ?? "")
+                // The typed text stays the field's value; an error joins its label.
+                .accessibilityLabel("\(field.group.title), \(prompt)" + (message.map { ", error: \($0)" } ?? ""))
             if let message {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(BrowsePalette.error)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
             }
+        }
+        .onChange(of: message) { _, message in
+            if let message { AccessibilityNotification.Announcement(message).post() }
         }
     }
 }

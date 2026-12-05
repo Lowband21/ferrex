@@ -27,16 +27,30 @@ enum SessionActivity: Equatable, Sendable {
     case idle
     case connecting
     case signingIn(server: ServerKey)
+    /// Sign out is waiting for the server's revocation; sign-in shows at once,
+    /// as Android's lifecycle moves to SignedOut as soon as Sign out is taken.
+    case signingOut(server: ServerKey)
 }
 
 /// Pure routing rules, so every transition is testable without views.
 enum SessionRouting {
+    /// - Parameters:
+    ///   - remembered: the last server the session named. A connection failure
+    ///     the owner published by itself (a reconnect on launch, resume or a
+    ///     network change) for a remembered server is a recovery with Reconnect,
+    ///     not an empty connection screen.
+    ///   - typedFailure: the failure belongs to an address the user just
+    ///     entered; the connection screen shows it with the typed text.
     static func route(state: NativeSessionState, content: NativeSessionIdentity?, choosingServer: Bool,
-                      activity: SessionActivity) -> SessionRoute {
+                      activity: SessionActivity, remembered: ServerKey? = nil,
+                      typedFailure: Bool = false) -> SessionRoute {
         if choosingServer || activity == .connecting { return .connect(cancellable: choosingServer) }
         if case .signingIn(let server) = activity { return .signIn(server: server) }
+        if case .signingOut(let server) = activity { return .signIn(server: server) }
         if content != nil { return .content }
         switch state {
+        case .failed(.connection(let reason)) where remembered != nil && !typedFailure:
+            return .recovery(.connection(reason))
         case .noServer, .failed(.connection(_)): return .connect(cancellable: false)
         case .idle, .connecting: return .loading
         case .signedOut(let server, _), .authenticating(let server), .expired(let server): return .signIn(server: server)

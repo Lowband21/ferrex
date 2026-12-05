@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import FerrexPresentationCore
 @testable import FerrexClient
 
@@ -49,6 +50,7 @@ actor ShellRecordingReader: ShellRestoreReader {
 
 /// A player slot that records what navigation asks of it.
 @MainActor
+@Observable
 final class ShellFakePlayback: ShellPlaybackSlot {
     var nowPlaying: ShellNowPlaying?
     private(set) var stopped: [OpId] = []

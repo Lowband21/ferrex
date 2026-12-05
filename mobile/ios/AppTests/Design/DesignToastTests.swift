@@ -42,6 +42,21 @@ final class DesignToastTests: XCTestCase {
         XCTAssertEqual(cancelled.current?.id, kept)
     }
 
+    /// Two notices with the same copy and different actions stay two toasts,
+    /// and each runs its own action (Android shows one snackbar per notice).
+    @MainActor
+    func testToastsWithActionsAreNeverMerged() {
+        let center = FerrexToastCenter(sleep: { _ in })
+        var opened: [String] = []
+        let first = center.show("Collection saved", action: FerrexStatusAction("Open") { opened.append("first") })
+        let second = center.show("Collection saved", action: FerrexStatusAction("Open") { opened.append("second") })
+        XCTAssertNotEqual(first, second)
+        center.performAction(first)
+        XCTAssertEqual(center.current?.id, second)
+        center.performAction(second)
+        XCTAssertEqual(opened, ["first", "second"])
+    }
+
     /// Acting on a toast runs its action once and dismisses it; a queued
     /// toast can be withdrawn before it shows.
     @MainActor

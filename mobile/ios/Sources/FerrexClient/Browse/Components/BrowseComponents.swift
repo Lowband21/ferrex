@@ -220,18 +220,39 @@ struct BrowsePosterCard: View {
     }
 }
 
-/// A wide card: a poster beside the facts already in the cache.
+/// A wide card: a poster beside the facts already in the cache, with Play
+/// when a player owner is injected (Android's wide card `onPlay`), otherwise
+/// a line saying playback is chosen on the details page.
 struct BrowseWideCard: View {
     let card: BrowseCard
     let images: any BrowseImageSource
     let open: (@MainActor () -> Void)?
+    var play: (@MainActor () -> Void)? = nil
+    @ScaledMetric(relativeTo: .headline) private var artWidth: CGFloat = 84
 
     var body: some View {
+        HStack(alignment: .top, spacing: 4) {
+            openButton
+            if let play {
+                Button(action: play) {
+                    Image(systemName: "play.circle")
+                        .font(.title2)
+                        .foregroundStyle(BrowsePalette.play)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Play \(card.title)")
+            }
+        }
+    }
+
+    private var openButton: some View {
         Button { open?() } label: {
             HStack(alignment: .top, spacing: 12) {
                 BrowseArtwork(key: card.poster, images: images)
                     .aspectRatio(2.0 / 3.0, contentMode: .fit)
-                    .frame(width: 84)
+                    .frame(width: min(artWidth, 168))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(card.title)
                         .font(.headline)
@@ -251,6 +272,11 @@ struct BrowseWideCard: View {
                         Text(badge)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(BrowsePalette.accent)
+                    }
+                    if play == nil, open != nil {
+                        Text("Open Details to choose playback")
+                            .font(.caption)
+                            .foregroundStyle(BrowsePalette.muted)
                     }
                 }
                 .multilineTextAlignment(.leading)

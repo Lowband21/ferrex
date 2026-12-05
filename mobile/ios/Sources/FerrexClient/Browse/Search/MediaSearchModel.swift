@@ -15,11 +15,18 @@ public final class MediaSearchModel {
     /// debounced search task is keyed by it.
     public private(set) var pendingRevision: UInt64 = 0
 
+    /// The libraries the bound account may see (canonical lowercase UUIDs);
+    /// rows and cache misses outside them reject the page, as Android's
+    /// `PhoneSearchController.rows()` does. Nil checks nothing (no scope known).
+    @ObservationIgnored public var permittedLibraries: Set<String>?
+
     @ObservationIgnored private var authority: Authority?
+    @ObservationIgnored private var owner: BrowseOwner?
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var normalBeforeDiscovery: MediaSearchState?
     @ObservationIgnored private var consumedCursors: Set<String> = []
-    @ObservationIgnored private var appendInFlight = false
+    /// The source read in flight, cancelled when its answer can no longer be used.
+    @ObservationIgnored private var readTask: Task<MediaSearchOutcome, Never>?
     private let service: any SearchService
     private let debounce: @MainActor () async -> Bool
 
@@ -39,14 +46,28 @@ public final class MediaSearchModel {
     /// epoch of the same one keeps it and reads again.
     func bind(_ authority: Authority?) {
         guard authority != self.authority else { return }
-        let previous = self.authority
         self.authority = authority
-        guard authority != nil else {
-            invalidate()
+        guard let authority else {
+            // Not ready right now: the read in flight is cancelled; the query,
+            // tab and results stay until the session is ready again.
+            cancelReads()
+            generation &+= 1
+            state.generation = generation
+            state.appending = false
             return
         }
-        let sameAccount = previous?.account == authority?.account && previous?.server == authority?.server
+        let next = BrowseOwner(authority)
+        let sameAccount = owner == next
+        owner = next
         reset(query: sameAccount ? state.query : "", tab: sameAccount ? state.tab : .movies)
+    }
+
+    /// The account signed out: its query and results go.
+    func forget() {
+        authority = nil
+        owner = nil
+        permittedLibraries = nil
+        reset(query: "", tab: .movies)
     }
 
     /// Adopts the shell envelope's search draft; call it after `bind`.
@@ -54,19 +75,21 @@ public final class MediaSearchModel {
         reset(query: query, tab: MediaSearchTab(envelopeName: tabName) ?? state.tab)
     }
 
-    private func invalidate() {
-        generation &+= 1
-        normalBeforeDiscovery = nil
-        consumedCursors = []
-        var next = MediaSearchState()
-        next.generation = generation
-        next.query = state.query
-        next.tab = state.tab
-        state = next
-        pendingRevision &+= 1
+    private func cancelReads() {
+        readTask?.cancel()
+        readTask = nil
+    }
+
+    /// Runs one source read the model can cancel.
+    private func read(_ work: Task<MediaSearchOutcome, Never>) async -> MediaSearchOutcome {
+        readTask = work
+        let result = await work.value
+        if readTask == work { readTask = nil }
+        return result
     }
 
     private func reset(query: String, tab: MediaSearchTab) {
+        cancelReads()
         generation &+= 1
         consumedCursors = []
         normalBeforeDiscovery = nil
@@ -131,6 +154,13 @@ public final class MediaSearchModel {
         }
     }
 
+    /// Runs the current search again (after Retry sync repaired cache misses),
+    /// whether or not the page offers Retry.
+    public func searchAgain() async {
+        guard authority != nil, state.mode == .search, trimmedQuery.count >= 2 else { return }
+        await startSearch()
+    }
+
     public func loadMore() async {
         guard state.canLoadMore else { return }
         await append()
@@ -159,6 +189,8 @@ public final class MediaSearchModel {
     /// when they answer the same query and tab; otherwise Search starts over.
     public func cancelDiscovery() {
         guard state.mode == .discovery, state.discoveryStatus == .running else { return }
+        // The server run stops too, not only its answer.
+        cancelReads()
         generation &+= 1
         let current = state
         if let previous = normalBeforeDiscovery, previous.phase == .ready, previous.outcome != nil,
@@ -209,13 +241,15 @@ public final class MediaSearchModel {
         next.canCancelDiscovery = false
         next.canRerunDiscovery = false
         state = next
-        let result = await service.search(MediaSearchRequest(text: query, tab: next.tab, cursor: nil))
+        let service = self.service
+        let request = MediaSearchRequest(text: query, tab: next.tab, cursor: nil)
+        let result = await read(Task { await service.search(request) })
         guard accepts(next.identity, token, authority) else { return }
         acceptFirst(result, mode: .search)
     }
 
     private func append() async {
-        guard let authority, let cursor = state.nextCursor, state.mode == .search, !state.appending, !appendInFlight,
+        guard let authority, let cursor = state.nextCursor, state.mode == .search, !state.appending,
               case .results(let previous) = state.outcome else { return }
         let identity = state.identity
         let token = generation
@@ -225,9 +259,9 @@ public final class MediaSearchModel {
         state.appendError = nil
         state.canRetry = false
         state.canLoadMore = false
-        appendInFlight = true
-        let result = await service.search(MediaSearchRequest(text: query, tab: tab, cursor: cursor))
-        appendInFlight = false
+        let service = self.service
+        let request = MediaSearchRequest(text: query, tab: tab, cursor: cursor)
+        let result = await read(Task { await service.search(request) })
         guard accepts(identity, token, authority) else { return }
         let accepted = validated(result, query: query, mode: .search)
         var combined: MediaSearchPage?
@@ -287,7 +321,8 @@ public final class MediaSearchModel {
         next.canCancelDiscovery = true
         next.canRerunDiscovery = false
         state = next
-        let result = await service.discover(query)
+        let service = self.service
+        let result = await read(Task { await service.discover(query) })
         guard accepts(next.identity, token, authority) else { return }
         acceptFirst(result, mode: .discovery)
     }
@@ -331,17 +366,30 @@ public final class MediaSearchModel {
         return result
     }
 
-    /// Keyed rows, or nil when two rows are the same occurrence. Discover
-    /// shows the rows of the selected tab's kind.
+    /// Keyed rows, or nil when the page is not usable: two rows are the same
+    /// occurrence, a row would open something other than what it shows, or a
+    /// row or cache miss names a library the account may not see (Android
+    /// `PhoneSearchController.rows()`). Discover shows the selected tab's kind.
     private func entries(for page: MediaSearchPage, tab: MediaSearchTab, mode: MediaSearchMode) -> [MediaSearchEntry]? {
         var keys = Set<String>()
         var all: [MediaSearchEntry] = []
         for row in page.rows {
             let key = row.key
-            guard keys.insert(key).inserted else { return nil }
+            guard keys.insert(key).inserted, admits(row) else { return nil }
             all.append(MediaSearchEntry(key: key, row: row))
         }
         return mode == .discovery ? all.filter { $0.row.kind == tab.kind } : all
+    }
+
+    private func admits(_ row: MediaSearchRow) -> Bool {
+        switch row {
+        case .resolved(let result):
+            guard result.route.media == result.media, result.route.kind == result.kind else { return false }
+            return permittedLibraries.map { $0.contains(result.route.library.value) } ?? true
+        case .cacheMiss(let miss):
+            guard let permitted = permittedLibraries else { return true }
+            return miss.attemptedLibraries.allSatisfy { permitted.contains($0.value) }
+        }
     }
 
     private func failure(_ message: String) -> MediaSearchFailure {

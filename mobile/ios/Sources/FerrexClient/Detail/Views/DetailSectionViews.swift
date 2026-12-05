@@ -81,7 +81,7 @@ struct DetailSeasonPicker: View {
     let selector: DetailSeasonSelector
     let actions: DetailShownActions
     let select: (MediaKey) -> Void
-    let activate: (DetailAction, UInt64) -> Void
+    let activate: (DetailAction, DetailShownActions) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -90,7 +90,11 @@ struct DetailSeasonPicker: View {
                 DetailSectionTitle(text: selector.selectedLabel)
                 Spacer(minLength: 8)
                 if let primary = actions.layout.primary {
-                    DetailPrimaryButton(action: primary) { activate(primary, actions.revision) }
+                    DetailPrimaryButton(action: primary) { activate(primary, actions) }
+                }
+                // The season's other starts (Start over), as Android lists every play action.
+                if !actions.layout.overflow.isEmpty {
+                    DetailOverflowMenu(actions: actions.layout.overflow) { activate($0, actions) }
                 }
             }
             if selector.seasons.count > 1 {
@@ -102,6 +106,11 @@ struct DetailSeasonPicker: View {
                                     Text(chip.label)
                                         .font(.subheadline.weight(chip.selected ? .semibold : .regular))
                                         .foregroundStyle(chip.selected ? DetailPalette.text : DetailPalette.muted)
+                                    if let badge = chip.badge {
+                                        Text(badge)
+                                            .font(.caption2)
+                                            .foregroundStyle(DetailPalette.muted)
+                                    }
                                     Rectangle()
                                         .fill(DetailPalette.accent)
                                         .frame(height: 2)
@@ -129,16 +138,23 @@ struct DetailEpisodeList: View {
     let rail: DetailRail
     let images: (any DetailImageSource)?
     let canLaunch: Bool
+    /// Why Play cannot start, in Rust's launch-gate copy.
+    var launchBlocked: String? = nil
     let open: (DetailRailItem) -> Void
     let play: (DetailRailItem) -> Void
-    @ScaledMetric(relativeTo: .body) private var stillWidth: CGFloat = 124
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// Fixed, as Android's: at accessibility sizes the still goes above the text instead.
+    let stillWidth: CGFloat = 124
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let rowLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        LazyVStack(alignment: .leading, spacing: 4) {
             ForEach(rail.items) { item in
                 HStack(alignment: .center, spacing: 12) {
                     Button { open(item) } label: {
-                        HStack(alignment: .top, spacing: 12) {
+                        rowLayout {
                             DetailArtwork(ref: item.art, label: nil, placeholder: "tv", images: images)
                                 .frame(width: stillWidth, height: stillWidth * 9 / 16)
                                 .overlay(alignment: .bottom) { DetailProgressLine(progress: item.progress) }
@@ -167,6 +183,7 @@ struct DetailEpisodeList: View {
                     .buttonStyle(.plain)
                     .disabled(rail.activation != .openDetail)
                     .accessibilityElement(children: .combine)
+                    .accessibilityValue(DetailProgressLine.spoken(item.progress))
                     .accessibilityAddTraits(item.selected ? .isSelected : [])
                     if item.play != nil {
                         Button { play(item) } label: {
@@ -179,9 +196,11 @@ struct DetailEpisodeList: View {
                         .buttonStyle(.plain)
                         .disabled(!canLaunch)
                         .accessibilityLabel(item.playLabel ?? "Play \(item.title)")
+                        .accessibilityHint(canLaunch ? "" : launchBlocked ?? "")
                     }
                 }
                 .padding(.vertical, 6)
+                .id(item.id)
             }
         }
     }
@@ -193,21 +212,40 @@ struct DetailRailView: View {
     let rail: DetailRail
     let images: (any DetailImageSource)?
     let canLaunch: Bool
+    /// Why Play cannot start, in Rust's launch-gate copy.
+    var launchBlocked: String? = nil
     let open: (DetailRailItem) -> Void
     let play: (DetailRailItem) -> Void
     @ScaledMetric(relativeTo: .body) private var profileSize: CGFloat = 64
     @ScaledMetric(relativeTo: .body) private var cardWidth: CGFloat = 148
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             DetailSectionTitle(text: rail.title)
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(rail.items) { item in
-                        card(item)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(rail.items) { item in
+                            card(item)
+                                .id(item.id)
+                        }
                     }
                 }
+                // The selected episode is scrolled into view (Rust's
+                // SeriesSelection.episode: "highlighted and scrolled into view").
+                .onAppear { reveal(selectedID, proxy, animated: false) }
+                .onChange(of: selectedID) { _, id in reveal(id, proxy, animated: true) }
             }
+        }
+    }
+
+    private var selectedID: String? { rail.items.first(where: \.selected)?.id }
+
+    private func reveal(_ id: String?, _ proxy: ScrollViewProxy, animated: Bool) {
+        guard let id else { return }
+        withAnimation(animated && !reduceMotion ? .easeOut(duration: 0.2) : nil) {
+            proxy.scrollTo(id, anchor: .center)
         }
     }
 
@@ -281,6 +319,7 @@ struct DetailRailView: View {
                 .buttonStyle(.plain)
                 .disabled(rail.activation != .openDetail)
                 .accessibilityElement(children: .combine)
+                .accessibilityValue(DetailProgressLine.spoken(item.progress))
                 .accessibilityAddTraits(item.selected ? .isSelected : [])
                 if item.play != nil {
                     Button { play(item) } label: {
@@ -294,6 +333,7 @@ struct DetailRailView: View {
                     .buttonStyle(.plain)
                     .disabled(!canLaunch)
                     .accessibilityLabel(item.playLabel ?? "Play \(item.title)")
+                    .accessibilityHint(canLaunch ? "" : launchBlocked ?? "")
                 }
             }
         }
@@ -303,6 +343,12 @@ struct DetailRailView: View {
 /// A thin watched-share line along the bottom of artwork.
 struct DetailProgressLine: View {
     let progress: Double?
+
+    /// The watched share as VoiceOver reads it on the card ("42% watched"); empty for none.
+    static func spoken(_ progress: Double?) -> String {
+        guard let progress, progress.isFinite, progress > 0 else { return "" }
+        return "\(Int((min(progress, 1) * 100).rounded()))% watched"
+    }
 
     var body: some View {
         if let progress, progress > 0 {

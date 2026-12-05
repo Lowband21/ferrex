@@ -13,7 +13,7 @@ struct AppConnectionSettingsView: View {
     var body: some View {
         List {
             if model.isSignedIn { subtitlesSection }
-            playbackSection
+            if model.playerOrientationEnabled { playbackSection }
             deviceSection
             connectionSection
             librarySection
@@ -75,6 +75,7 @@ struct AppConnectionSettingsView: View {
     private var playbackSection: some View {
         Section {
             SettingsNote("Player orientation. The player's lock control changes it too.").settingsRow()
+            // Shown only once the player reads this preference (`playerOrientationEnabled`).
             ForEach(PlayerOrientationChoice.allCases, id: \.self) { choice in
                 SettingsChoiceRow(title: choice.title, symbol: choice.symbol,
                                   selected: model.playerOrientation.choice == choice) {
@@ -99,7 +100,7 @@ struct AppConnectionSettingsView: View {
             Button {
                 if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
             } label: {
-                SettingsRowLabel(title: "Ferrex in iOS Settings", detail: "Local Network access and notifications",
+                SettingsRowLabel(title: "Ferrex in iOS Settings", detail: "Local Network access",
                                  symbol: "arrow.up.forward.app")
             }
             .settingsRow()

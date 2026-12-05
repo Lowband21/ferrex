@@ -14,6 +14,7 @@ public struct FerrexPosterCard: View {
     private let fallbackLabel: String
     private let reservesTitleLines: Bool
     private let action: (@MainActor () -> Void)?
+    private let onSelect: (@MainActor () -> Void)?
     @State private var artworkModel: FerrexArtworkModel
     @Environment(\.ferrexImageSource) private var source
 
@@ -21,11 +22,13 @@ public struct FerrexPosterCard: View {
     ///   - artwork: the poster to load, or nil for an item without one.
     ///   - reservesTitleLines: keep the layout's full title and copy lines even
     ///     when shorter, so peer cards in a row align (Android `alignTitleRows`).
-    ///   - action: opens the item; nil makes the card static.
+    ///   - action: opens the item; nil makes the card static. A trailing closure is this.
+    ///   - onSelect: the secondary action (Android's long press, "Select <title>"):
+    ///     a long press, a context menu entry and a named VoiceOver action.
     public init(title: String, subtitle: String? = nil, metadata: String? = nil, artwork: FerrexArtworkRequest?,
                 layout: FerrexMediaCardLayout = .rail, state: FerrexMediaCardState = FerrexMediaCardState(),
                 fallbackLabel: String = "Image unavailable", reservesTitleLines: Bool = false,
-                action: (@MainActor () -> Void)? = nil) {
+                action: (@MainActor () -> Void)? = nil, onSelect: (@MainActor () -> Void)? = nil) {
         self.title = title
         self.subtitle = subtitle
         self.metadata = metadata
@@ -35,24 +38,28 @@ public struct FerrexPosterCard: View {
         self.fallbackLabel = fallbackLabel
         self.reservesTitleLines = reservesTitleLines
         self.action = action
+        self.onSelect = onSelect
         _artworkModel = State(initialValue: FerrexArtworkModel(request: artwork))
     }
 
     public var body: some View {
         let label = state.accessibilityLabel(title: title, subtitle: subtitle, metadata: metadata,
                                              artworkLabels: artworkModel.phase.statusLabels)
-        if let action {
-            // A button already merges its label into one element; the label
-            // replaces the merged text with the card's full description.
-            Button(action: action) { content }
-                .buttonStyle(FerrexPressableButtonStyle())
-                .disabled(!state.isEnabled)
-                .accessibilityLabel(label)
-        } else {
-            content
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(label)
+        Group {
+            if let action {
+                // A button already merges its label into one element; the label
+                // replaces the merged text with the card's full description.
+                Button(action: action) { content }
+                    .buttonStyle(FerrexPressableButtonStyle())
+                    .disabled(!state.isEnabled)
+                    .accessibilityLabel(label)
+            } else {
+                content
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(label)
+            }
         }
+        .modifier(FerrexCardSelection(title: title, onSelect: onSelect))
     }
 
     private var copies: [String] {
@@ -64,7 +71,7 @@ public struct FerrexPosterCard: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 3) {
             FerrexArtworkPhaseView(phase: artworkModel.phase, kind: artwork?.kind ?? .poster, fallbackLabel: fallbackLabel)
-                .task(id: artwork) { await artworkModel.load(artwork, from: source) }
+                .task(id: FerrexArtworkTaskKey(artwork, source)) { await artworkModel.load(artwork, from: source) }
             if let progress = state.progress {
                 FerrexProgressStrip(fraction: progress)
             }
@@ -83,6 +90,30 @@ public struct FerrexPosterCard: View {
         }
         .frame(minHeight: FerrexMetrics.minimumTouchTarget, alignment: .top)
         .contentShape(Rectangle())
+    }
+}
+
+/// A card's secondary action (Android's `onLongClick`, "Select <title>"):
+/// a context menu entry, which a long press opens, and a named VoiceOver action.
+struct FerrexCardSelection: ViewModifier {
+    let title: String
+    let onSelect: (@MainActor () -> Void)?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let onSelect {
+            content
+                .contextMenu {
+                    Button {
+                        onSelect()
+                    } label: {
+                        Label("Select", systemImage: "checkmark.circle")
+                    }
+                }
+                .accessibilityAction(named: Text("Select \(title)")) { onSelect() }
+        } else {
+            content
+        }
     }
 }
 
@@ -124,7 +155,7 @@ public struct FerrexBackdropCard: View {
         VStack(alignment: .leading, spacing: 7) {
             Button(action: onOpen) {
                 FerrexArtworkPhaseView(phase: artworkModel.phase, kind: artwork?.kind ?? .backdrop, fallbackLabel: fallbackLabel)
-                    .task(id: artwork) { await artworkModel.load(artwork, from: source) }
+                    .task(id: FerrexArtworkTaskKey(artwork, source)) { await artworkModel.load(artwork, from: source) }
                     .overlay(alignment: .bottom) {
                         if let progress = state.progress {
                             FerrexProgressStrip(fraction: progress)

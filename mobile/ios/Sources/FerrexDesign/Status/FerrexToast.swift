@@ -12,7 +12,9 @@ public struct FerrexToast: Identifiable, Equatable, Sendable {
 }
 
 /// The app's toast queue: one toast shows at a time, in arrival order; an
-/// identical toast already showing or waiting is not added again. Expiry
+/// identical toast without an action already showing or waiting is not added
+/// again. A toast with an action is always its own, so each caller's action
+/// runs (Android shows one snackbar per notice). Expiry
 /// sleeps through an injected clock, so tests never wait in real time.
 @MainActor
 @Observable
@@ -33,12 +35,13 @@ public final class FerrexToastCenter {
         pause = sleep
     }
 
-    /// Queues a toast and returns its id (the existing id for a duplicate).
+    /// Queues a toast and returns its id (the existing id for a duplicate
+    /// without an action).
     @discardableResult
     public func show(_ message: String, tone: FerrexStatusTone = .secondary, action: FerrexStatusAction? = nil,
                      duration: Duration = FerrexToastCenter.defaultDuration) -> FerrexToast.ID {
-        if let existing = ([current].compactMap { $0 } + waiting).first(where: {
-            $0.message == message && $0.tone == tone && $0.actionLabel == action?.label
+        if action == nil, let existing = ([current].compactMap { $0 } + waiting).first(where: {
+            $0.message == message && $0.tone == tone && $0.actionLabel == nil
         }) {
             return existing.id
         }
@@ -88,20 +91,21 @@ extension View {
     /// Shows `center`'s toasts over the bottom of this view. Toasts announce
     /// themselves to VoiceOver; while VoiceOver runs, a toast with an action
     /// stays until it is acted on or closed.
-    public func ferrexToastHost(_ center: FerrexToastCenter) -> some View {
+    /// A nil centre shows nothing and keeps the view's identity.
+    public func ferrexToastHost(_ center: FerrexToastCenter?) -> some View {
         modifier(FerrexToastHost(center: center))
     }
 }
 
 struct FerrexToastHost: ViewModifier {
-    let center: FerrexToastCenter
+    let center: FerrexToastCenter?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
 
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .bottom) {
-                if let toast = center.current {
+                if let center, let toast = center.current {
                     FerrexToastView(toast: toast,
                                     onAction: { center.performAction(toast.id) },
                                     onClose: { center.dismiss(toast.id) })
@@ -115,9 +119,9 @@ struct FerrexToastHost: ViewModifier {
                         }
                 }
             }
-            .animation(FerrexMotion.animation(.surface, reduceMotion: reduceMotion), value: center.current?.id)
-            .onChange(of: center.current?.id) { _, _ in
-                if let toast = center.current {
+            .animation(FerrexMotion.animation(.surface, reduceMotion: reduceMotion), value: center?.current?.id)
+            .onChange(of: center?.current?.id) { _, _ in
+                if let toast = center?.current {
                     AccessibilityNotification.Announcement(toast.message).post()
                 }
             }

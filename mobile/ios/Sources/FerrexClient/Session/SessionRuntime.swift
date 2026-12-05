@@ -91,6 +91,11 @@ public enum SessionPendingFeature: CaseIterable, Sendable {
     /// Redacted diagnostics export (`NativeHostRequest.exportDiagnostics`); the
     /// phone does not advertise it until the redacting logger exists.
     case diagnosticsExport
+    /// The server's setup status (AUTH-02: "Server action required", setup
+    /// copy, Check again). The owner's probe reads `api/v1/setup/status` but
+    /// does not expose it, so sign-in against an unconfigured server shows the
+    /// ordinary form; it needs a FerrexFoundation API (no readiness-report item yet).
+    case serverSetupStatus
 
     public var reportItems: [String] {
         switch self {
@@ -98,6 +103,7 @@ public enum SessionPendingFeature: CaseIterable, Sendable {
         case .pinSignIn: return ["U10"]
         case .tvAuthorization: return ["U10", "U22"]
         case .diagnosticsExport: return ["U23"]
+        case .serverSetupStatus: return []
         }
     }
 }

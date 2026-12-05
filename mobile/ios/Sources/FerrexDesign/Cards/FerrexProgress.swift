@@ -9,7 +9,7 @@ public struct FerrexProgressStrip: View {
     /// `label` makes the strip its own VoiceOver element ("Dune progress");
     /// leave it nil inside a card that already speaks its progress.
     public init(fraction: Double, label: String? = nil) {
-        self.fraction = min(max(fraction, 0), 1)
+        self.fraction = fraction.isFinite ? min(max(fraction, 0), 1) : 0
         self.label = label
     }
 

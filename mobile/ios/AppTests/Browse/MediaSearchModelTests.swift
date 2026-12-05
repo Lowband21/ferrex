@@ -236,9 +236,13 @@ final class MediaSearchModelTests: XCTestCase {
         XCTAssertEqual(model.state.query, "heat")
         XCTAssertEqual(model.state.phase, .idle)
         model.bind(nil)
-        XCTAssertEqual(model.state.phase, .unavailable)
+        XCTAssertEqual(model.state.query, "heat", "A not-ready trip (an outage, a reconnect) keeps the query")
+        model.bind(BrowseFixture.authority(epoch: 3))
+        XCTAssertEqual(model.state.query, "heat", "The same account after a not-ready trip keeps it")
         model.bind(BrowseFixture.authority(account: "account-b"))
         XCTAssertEqual(model.state.query, "", "Another account never sees this query")
+        model.forget()
+        XCTAssertEqual(model.state.phase, .unavailable, "A sign-out forgets the search")
     }
 
     @MainActor

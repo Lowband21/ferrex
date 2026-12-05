@@ -10,6 +10,8 @@ import FerrexPresentationCore
 struct ShellFrameStack: View {
     let model: PhoneShellModel
     @State private var drag: CGFloat = 0
+    /// A committed swipe is animating out; nothing below takes taps until it lands.
+    @State private var committing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -43,7 +45,12 @@ struct ShellFrameStack: View {
                 }
             }
             .clipped()
+            .allowsHitTesting(!committing)
         }
+        // A drag the strip never finished (the strip left mid-drag, the frame
+        // changed, the gesture was cancelled) must not leave the frame offset.
+        .onChange(of: armed) { _, _ in if !committing { drag = 0 } }
+        .onChange(of: view.top.id) { _, _ in if !committing { drag = 0 } }
     }
 
     /// The top frame follows the finger; the frame below slides in from a third of the way back.
@@ -66,24 +73,38 @@ struct ShellFrameStack: View {
     private func edgeSwipe(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 10, coordinateSpace: .local)
             .onChanged { value in
-                drag = min(max(0, value.translation.width), width)
+                guard !committing else { return }
+                // A mostly vertical drag is not Back.
+                let horizontal = abs(value.translation.width) >= abs(value.translation.height)
+                drag = horizontal ? min(max(0, value.translation.width), width) : 0
             }
             .onEnded { value in
-                let commit = value.translation.width > width * 0.35 || value.predictedEndTranslation.width > width * 0.6
+                guard !committing else { return }
+                let horizontal = abs(value.translation.width) >= abs(value.translation.height)
+                let commit = horizontal
+                    && (value.translation.width > width * 0.35 || value.predictedEndTranslation.width > width * 0.6)
                 guard commit else {
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { drag = 0 }
                     return
                 }
+                // Back goes only to the frame the swipe started on: Rust's Back carries
+                // no caller token, so a tap that changed the top meanwhile wins.
+                let caller = model.view.caller
+                let playback = model.view.playback
                 guard !reduceMotion else {
                     drag = 0
                     model.back(.system)
                     return
                 }
+                committing = true
                 withAnimation(.easeOut(duration: 0.18)) {
                     drag = width
                 } completion: {
+                    committing = false
                     drag = 0
-                    model.back(.system)
+                    if model.view.caller == caller, model.view.playback == playback {
+                        model.back(.system)
+                    }
                 }
             }
     }
@@ -97,8 +118,12 @@ struct ShellFrameLayer {
 }
 
 extension PhoneShellModel {
-    /// VoiceOver's escape gesture: system Back, when the swipe would do anything.
+    /// VoiceOver's escape gesture: a root surface's own page first (Account's
+    /// settings stack), then system Back when the swipe would do anything.
     func escapeBack() -> Bool {
+        if view.playback == nil, view.top.surface == .root, rootStack?.popPage(of: view.destination) == true {
+            return true
+        }
         guard ShellBackAffordance.edgeSwipe(backAction(.system)) != nil else { return false }
         back(.system)
         return true

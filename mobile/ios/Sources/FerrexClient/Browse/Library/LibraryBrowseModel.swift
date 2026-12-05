@@ -89,6 +89,7 @@ public final class LibraryBrowseModel {
     /// Library ids with retained state, least recently used first.
     @ObservationIgnored private var recency: [BrowseID] = []
     @ObservationIgnored private var authority: Authority?
+    @ObservationIgnored private var owner: BrowseOwner?
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var loaded = false
     private let catalog: any LibraryCatalog
@@ -163,26 +164,50 @@ public final class LibraryBrowseModel {
     /// epoch of the same one keeps each library's retained selection.
     func bind(_ authority: Authority?) {
         guard authority != self.authority else { return }
-        let previous = self.authority
         if let library = controls.library { selections[library.id] = controls.selection }
         self.authority = authority
         generation &+= 1
         loaded = false
+        guard let authority else {
+            // Not ready right now: answers in flight drop; what is on screen,
+            // and everything retained, stays until the session is ready again.
+            if controls.loading { controls.loading = false }
+            controls.requestedQuery = nil
+            return
+        }
         page = nil
         controls = LibraryBrowseControlsState()
-        if authority == nil || previous?.account != authority?.account || previous?.server != authority?.server {
-            libraries = []
-            selections = [:]
-            kinds = [:]
-            recency = []
-            layouts = [:]
-            selectedLibraryIDs = [:]
-            tab = .movies
-            defaultLayout = .posters
-            status = LibraryCacheStatus(freshness: .empty)
-            listError = nil
+        let next = BrowseOwner(authority)
+        if owner != next {
+            owner = next
+            forgetRetained()
         }
-        phase = authority == nil ? .unbound : (libraries.isEmpty ? .loading : .ready)
+        phase = libraries.isEmpty ? .loading : .ready
+    }
+
+    /// The account signed out: nothing of it stays.
+    func forget() {
+        authority = nil
+        owner = nil
+        generation &+= 1
+        loaded = false
+        page = nil
+        controls = LibraryBrowseControlsState()
+        forgetRetained()
+        phase = .unbound
+    }
+
+    private func forgetRetained() {
+        libraries = []
+        selections = [:]
+        kinds = [:]
+        recency = []
+        layouts = [:]
+        selectedLibraryIDs = [:]
+        tab = .movies
+        defaultLayout = .posters
+        status = LibraryCacheStatus(freshness: .empty)
+        listError = nil
     }
 
     /// Reads the libraries once per binding.
@@ -208,6 +233,9 @@ public final class LibraryBrowseModel {
         listError = snapshot.error
         if libraries.isEmpty, let error = snapshot.error {
             phase = .failed(error)
+            // Nothing is listed: no removed library's name, count or controls stay.
+            controls = LibraryBrowseControlsState()
+            page = nil
             return
         }
         phase = .ready
@@ -378,7 +406,7 @@ public final class LibraryBrowseModel {
     }
 
     private func request(_ query: LibraryBrowseQuery) async {
-        guard let authority, let library = controls.library else { return }
+        guard let authority, let library = controls.library, libraries.contains(library) else { return }
         generation &+= 1
         let token = generation
         controls.requestedQuery = query

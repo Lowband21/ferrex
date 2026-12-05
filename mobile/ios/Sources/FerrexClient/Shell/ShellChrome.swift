@@ -6,20 +6,28 @@ import FerrexPresentationCore
 /// (the explicit Back), the frame's title, the Home connection indicator and the
 /// More actions other slices offer. Icons only; each one is labelled for VoiceOver.
 ///
-/// A detail page has no shell header: as on Android (`PhoneDetailScreen`), it is
-/// full-bleed and draws its own Back, which sends `back(.explicit)`.
+/// A detail page has no shell header when its slice draws one: as on Android
+/// (`PhoneDetailScreen`), it is full-bleed and draws its own Back, which sends
+/// `back(.explicit)`. Without detail services the page is the unavailable
+/// state, which draws nothing, so the header and its Back stay. The Account
+/// root runs its own navigation stack with its own title, so it has none either.
 struct ShellHeader: View {
     let model: PhoneShellModel
+    @Environment(\.ferrexDetail) private var detail
 
     var body: some View {
-        if Self.isDrawn(over: model.view) {
+        if Self.isDrawn(over: model.view, detailDrawsChrome: detail != nil) {
             header
         }
     }
 
-    static func isDrawn(over view: NavView) -> Bool {
-        if case .detail = view.top.surface { return false }
-        return true
+    static func isDrawn(over view: NavView, detailDrawsChrome: Bool = true) -> Bool {
+        if view.playback != nil { return true }
+        switch view.top.surface {
+        case .detail: return !detailDrawsChrome
+        case .root: return view.destination != .account
+        case .collectionMembers, .search, .settings, .editor: return true
+        }
     }
 
     private var header: some View {

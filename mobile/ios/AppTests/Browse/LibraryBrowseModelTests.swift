@@ -266,6 +266,15 @@ final class LibraryBrowseModelTests: XCTestCase {
         XCTAssertEqual(store.library.controls.applied.genres, ["crime"], "A new epoch of the same account keeps selections")
         XCTAssertNotNil(store.viewports.viewport(for: key))
 
+        // An outage or reconnect (not ready, then the same account again) keeps everything.
+        store.bind(nil)
+        XCTAssertFalse(store.library.libraries.isEmpty)
+        XCTAssertNotNil(store.viewports.viewport(for: key))
+        store.bind(BrowseFixture.authority(epoch: 3))
+        await store.library.loadIfNeeded()
+        XCTAssertEqual(store.library.controls.applied.genres, ["crime"], "A not-ready trip keeps selections")
+        XCTAssertNotNil(store.viewports.viewport(for: key), "A not-ready trip keeps viewports")
+
         store.bind(BrowseFixture.authority(account: "account-b"))
         XCTAssertEqual(store.library.phase, .loading)
         XCTAssertEqual(store.library.libraries, [])
@@ -273,8 +282,9 @@ final class LibraryBrowseModelTests: XCTestCase {
         await store.library.loadIfNeeded()
         XCTAssertEqual(store.library.controls.applied, LibraryBrowseQuery())
 
-        store.bind(nil)
+        store.signOut()
         XCTAssertEqual(store.library.phase, .unbound)
+        XCTAssertEqual(store.library.libraries, [])
     }
 
     @MainActor

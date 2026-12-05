@@ -20,8 +20,13 @@ public final class BrowseStore {
     public let home: HomeFeedModel?
     /// Search, when a service is injected; without one Search shows the unavailable state.
     public let search: MediaSearchModel?
-    /// The bound authority; nil while signed out.
+    /// The bound authority; nil while signed out or while the session is not ready.
     public private(set) var authority: Authority?
+    /// The account and server Browse's state belongs to; kept through a
+    /// not-ready trip (an outage, a reconnect), cleared by `signOut()`.
+    @ObservationIgnored private var owner: BrowseOwner?
+    /// The viewport recency mark at the last `envelope(updating:)`.
+    @ObservationIgnored private var mergedThrough: UInt64 = 0
     /// Bumps whenever the binding changes; destination views key their reads by it.
     public private(set) var bindingRevision: UInt64 = 0
     public let viewports: BrowseViewportRetention
@@ -43,18 +48,35 @@ public final class BrowseStore {
     }
 
     /// Binds every destination to `authority` (`NativeSessionIdentity.authority`
-    /// while ready, nil otherwise). Another account or server starts over and
-    /// forgets retained viewports; a new epoch of the same one keeps them.
+    /// while ready, nil otherwise). Nil (an outage, a reconnect, a re-login in
+    /// flight) only drops answers in flight: libraries, selections, viewports,
+    /// the query and Home stay, as the shell keeps its binding then. Another
+    /// account or server starts over; the same one under a new epoch reads
+    /// again with its selections. A sign-out forgets everything (`signOut()`).
     public func bind(_ authority: Authority?) {
         guard authority != self.authority else { return }
-        let previous = self.authority
         self.authority = authority
-        if authority == nil || previous?.account != authority?.account || previous?.server != authority?.server {
-            viewports.removeAll()
+        if let authority {
+            let next = BrowseOwner(authority)
+            if owner != next {
+                viewports.removeAll()
+                owner = next
+            }
         }
         library.bind(authority)
         home?.bind(authority)
         search?.bind(authority)
+        bindingRevision &+= 1
+    }
+
+    /// The account signed out (or the session ended): nothing of it stays.
+    public func signOut() {
+        authority = nil
+        owner = nil
+        viewports.removeAll()
+        library.forget()
+        home?.forget()
+        search?.forget()
         bindingRevision &+= 1
     }
 
@@ -89,10 +111,35 @@ public final class BrowseStore {
             browseLayout: library.defaultLayout.shellLayout,
             collectionLayout: envelope.collectionLayout,
             libraries: library.shellLibraryViews(),
-            viewports: envelope.viewports.filter { !BrowseViewportRetention.owns($0.key) } + viewports.shellViewports,
+            viewports: mergedViewports(envelope.viewports),
             layoutVisits: envelope.layoutVisits,
             searchQuery: search?.state.query ?? envelope.searchQuery,
             searchResultTab: search?.state.tab.envelopeName ?? envelope.searchResultTab))
+    }
+
+    /// One recency order shared with the other slices' viewports (the
+    /// envelope keeps the newest 32 by position): Browse entries already in
+    /// the envelope keep their place unless recorded since the last snapshot;
+    /// new and refreshed ones go last. So Browse's own 32 never push out a
+    /// newer anchor another slice recorded.
+    private func mergedViewports(_ current: [ShellViewport]) -> [ShellViewport] {
+        let ours = viewports.shellViewports
+        let refreshed = viewports.keys(recordedAfter: mergedThrough)
+        mergedThrough = viewports.mark
+        var merged: [ShellViewport] = []
+        for viewport in current {
+            guard BrowseViewportRetention.owns(viewport.key) else {
+                merged.append(viewport)
+                continue
+            }
+            if !refreshed.contains(viewport.key), let kept = ours.first(where: { $0.key == viewport.key }) {
+                merged.append(kept)
+            }
+        }
+        // A Browse entry the envelope already dropped (the 32 bound) stays out
+        // unless it was recorded again since.
+        let placed = Set(merged.map(\.key))
+        return merged + ours.filter { !placed.contains($0.key) && refreshed.contains($0.key) }
     }
 
     /// Adopts Browse's fields of an envelope the shell decoded for the bound
@@ -100,10 +147,23 @@ public final class BrowseStore {
     /// reads finish). The destinations read again with the adopted state.
     public func adopt(_ envelope: ShellEnvelope) {
         viewports.adopt(envelope.viewports.filter { BrowseViewportRetention.owns($0.key) })
+        mergedThrough = viewports.mark
         library.adopt(tab: envelope.tab, movieLibraryID: envelope.movieLibraryId,
                       seriesLibraryID: envelope.seriesLibraryId, layout: envelope.browseLayout,
                       views: envelope.libraries)
         search?.adopt(query: envelope.searchQuery, tabName: envelope.searchResultTab)
         bindingRevision &+= 1
+    }
+}
+
+/// The account and server Browse's state belongs to: the part of an
+/// `Authority` that a new session epoch or corpus revision keeps.
+struct BrowseOwner: Hashable, Sendable {
+    let server: ServerKey
+    let account: AccountKey
+
+    init(_ authority: Authority) {
+        server = authority.server
+        account = authority.account
     }
 }

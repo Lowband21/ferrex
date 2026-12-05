@@ -45,7 +45,8 @@ public struct FerrexMediaCardState: Equatable, Sendable {
 
     public init(progress: Double? = nil, progressLabel: String? = nil, watchState: FerrexWatchState? = nil,
                 isEnabled: Bool = true) {
-        self.progress = progress.map { min(max($0, 0), 1) }
+        // A 0/0 position over a zero duration is NaN, which clamping keeps; it means no progress.
+        self.progress = progress.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
         self.progressLabel = progressLabel
         self.watchState = watchState
         self.isEnabled = isEnabled

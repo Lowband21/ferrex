@@ -52,9 +52,11 @@ public final class AccountProfilePage {
         do {
             let loaded = try await source.profile()
             guard isCurrent() else { return }
+            // A draft the user typed (kept after a failed save) survives a refresh.
+            if profile == nil || displayName == profile?.displayName { displayName = loaded.displayName }
             profile = loaded
-            displayName = loaded.displayName
             state = .loaded
+            clearErrorNotice()
         } catch is CancellationError {
             if state == .loading { state = .idle }
         } catch {
@@ -117,6 +119,10 @@ public final class AccountProfilePage {
     }
 
     private var trimmedName: String { displayName.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func clearErrorNotice() {
+        if notice?.isError == true { notice = nil }
+    }
 }
 
 // MARK: Devices
@@ -242,6 +248,7 @@ public final class AccountDevicesPage {
             guard isCurrent() else { return }
             rows = AccountDevicePresenter.rows(devices, currentDeviceSessionID: currentDeviceSessionID)
             state = .loaded
+            if notice?.isError == true { notice = nil }
         } catch is CancellationError {
             if state == .loading { state = .idle }
         } catch {
@@ -249,6 +256,16 @@ public final class AccountDevicesPage {
             state = .failed
             notice = AccountPageNotice("Could not load your devices. Pull to refresh.", isError: true)
         }
+    }
+
+    /// The device list read back after a write whose answer did not arrive
+    /// (Android decides from the read, never from the write's reply); nil when
+    /// the read failed too.
+    private func readBack() async -> [AccountDevice]? {
+        guard let devices = try? await source.devices(), isCurrent() else { return nil }
+        rows = AccountDevicePresenter.rows(devices, currentDeviceSessionID: currentDeviceSessionID)
+        state = .loaded
+        return devices
     }
 
     public func requestRemoval(of row: AccountDeviceRow, trustOnly: Bool) {
@@ -276,9 +293,29 @@ public final class AccountDevicesPage {
             notice = AccountPageNotice(confirmed.trustOnly ? "Trust forgotten." : "Device access removed.")
         } catch is CancellationError {
             return
-        } catch {
+        } catch AccountPageError.refused {
             guard isCurrent() else { return }
             notice = AccountPageNotice("The device was not changed. Pull to refresh and try again.", isError: true)
+            return
+        } catch {
+            guard isCurrent() else { return }
+            // The change may have happened: decide from what the server now lists.
+            guard let devices = await readBack() else {
+                notice = AccountPageNotice("The result could not be confirmed. Refresh before trying again.", isError: true)
+                return
+            }
+            let after = devices.first { $0.id == confirmed.row.id }
+            let done = confirmed.trustOnly ? after.map { !$0.remembered || $0.revoked } ?? true : after?.revoked ?? true
+            guard done else {
+                notice = AccountPageNotice("The result could not be confirmed. Refresh before trying again.", isError: true)
+                return
+            }
+            if confirmed.row.isCurrent {
+                mustSignIn = true
+                notice = AccountPageNotice("Your session on this iPhone ended. Sign in with your password to continue.")
+            } else {
+                notice = AccountPageNotice(confirmed.trustOnly ? "Trust forgotten." : "Device access removed.")
+            }
             return
         }
         busy = false
@@ -297,9 +334,15 @@ public final class AccountDevicesPage {
             notice = AccountPageNotice("Device name saved.")
         } catch is CancellationError {
             return
-        } catch {
+        } catch AccountPageError.refused {
             guard isCurrent() else { return }
             notice = AccountPageNotice("The device name was not saved.", isError: true)
+            return
+        } catch {
+            guard isCurrent() else { return }
+            let saved = await readBack()?.first { $0.id == row.id }?.name == trimmed
+            notice = saved ? AccountPageNotice("Device name saved.")
+                : AccountPageNotice("The device name could not be confirmed. Refresh before trying again.", isError: true)
             return
         }
         busy = false
@@ -343,6 +386,7 @@ public final class AccountSignInsPage {
             guard isCurrent() else { return }
             signIns = loaded
             state = .loaded
+            if notice?.isError == true { notice = nil }
         } catch is CancellationError {
             if state == .loading { state = .idle }
         } catch {
@@ -368,9 +412,22 @@ public final class AccountSignInsPage {
             notice = AccountPageNotice("Session signed out.")
         } catch is CancellationError {
             return
-        } catch {
+        } catch AccountPageError.refused {
             guard isCurrent() else { return }
             notice = AccountPageNotice("The session was not signed out. Pull to refresh and try again.", isError: true)
+            return
+        } catch {
+            guard isCurrent() else { return }
+            // Decide from the list read back: a session no longer listed was signed out.
+            guard let loaded = try? await source.signIns(), isCurrent() else {
+                notice = AccountPageNotice("The result could not be confirmed. Refresh before trying again.", isError: true)
+                return
+            }
+            signIns = loaded
+            state = .loaded
+            notice = loaded.contains(where: { $0.id == signIn.id })
+                ? AccountPageNotice("The result could not be confirmed. Refresh before trying again.", isError: true)
+                : AccountPageNotice("Session signed out.")
             return
         }
         busy = false
@@ -433,6 +490,7 @@ public final class AdministrationListPage {
                 break
             }
             state = .loaded
+            if notice?.isError == true { notice = nil }
         } catch is CancellationError {
             if state == .loading { state = .idle }
         } catch {

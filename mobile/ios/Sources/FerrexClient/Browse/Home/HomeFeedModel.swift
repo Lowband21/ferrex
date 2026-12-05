@@ -14,6 +14,7 @@ public final class HomeFeedModel {
     @ObservationIgnored private var error: String?
     @ObservationIgnored private var stale = true
     @ObservationIgnored private var authority: Authority?
+    @ObservationIgnored private var owner: BrowseOwner?
     @ObservationIgnored private var generation: UInt64 = 0
     private let feed: any HomeFeed
 
@@ -23,14 +24,29 @@ public final class HomeFeedModel {
 
     func bind(_ authority: Authority?) {
         guard authority != self.authority else { return }
-        let previous = self.authority
         self.authority = authority
         generation &+= 1
         stale = true
-        if authority == nil || previous?.account != authority?.account || previous?.server != authority?.server {
+        // Not ready right now: the read in flight drops, the rows on screen stay.
+        guard let authority else { return }
+        let next = BrowseOwner(authority)
+        if owner != next {
+            owner = next
             snapshot = nil
         }
-        status = authority == nil ? .unbound : .loading
+        status = .loading
+        error = nil
+        publish()
+    }
+
+    /// The account signed out: its Home goes.
+    func forget() {
+        authority = nil
+        owner = nil
+        generation &+= 1
+        stale = true
+        snapshot = nil
+        status = .unbound
         error = nil
         publish()
     }
@@ -78,18 +94,23 @@ public final class HomeFeedModel {
         presentedCard(row: row, card: card)?.open
     }
 
-    /// The tapped card's Play request, resolved against the rows on screen.
+    /// The tapped card's Play request, resolved against the rows on screen;
+    /// only while Home itself is ready and the row is (Android `capturePlay`).
     public func playRequest(row: String, card: String) -> BrowsePlayRequest? {
-        guard let presented = presentation.rows.first(where: { $0.key == row }),
+        guard status == .ready, let presented = presentation.rows.first(where: { $0.key == row }),
+              presented.state == .ready,
               let tapped = presented.cards.first(where: { $0.key == card }),
               let play = tapped.play, let route = play.target.route else { return nil }
         return BrowsePlayRequest(route: route, hint: play.hint,
                                  source: presented.kind == .continueWatching ? .homeContinueWatching : .homeShelf)
     }
 
-    /// The collection a row's See all opens, from the server's row only.
+    /// The collection a row's See all opens, from the server's row only; none
+    /// for an unavailable row or while Home is not ready (Android `openRow`).
     public func collection(row: String) -> BrowseID? {
-        presentation.rows.first(where: { $0.key == row })?.collection
+        guard status == .ready, let presented = presentation.rows.first(where: { $0.key == row }),
+              presented.state != .unavailable else { return nil }
+        return presented.collection
     }
 
     private func presentedCard(row: String, card: String) -> HomeCard? {

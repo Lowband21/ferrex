@@ -37,6 +37,8 @@ final class DetailPageModel {
     private(set) var watchSummary: DetailWatchSummary?
     /// The launch gate is open, so card Play buttons can start (D8).
     private(set) var canLaunch = true
+    /// Why card Play buttons cannot start, in Rust's launch-gate copy.
+    private(set) var launchBlocked: String?
 
     private let services: DetailServices
     private let page: DetailPageController
@@ -49,6 +51,10 @@ final class DetailPageModel {
     @ObservationIgnored private var plan: DetailPlan?
     @ObservationIgnored private var selection: SeriesSelection?
     @ObservationIgnored private var generation = 0
+    /// Watch writes, apart from record loads: a settled write always applies
+    /// unless a newer write superseded it.
+    @ObservationIgnored private var writeSequence = 0
+    @ObservationIgnored private var writeInFlight = false
 
     init(item: ItemKey, services: DetailServices) {
         self.item = item
@@ -95,7 +101,14 @@ final class DetailPageModel {
         let snapshot = await services.watch.snapshot(for: record)
         guard current == generation else { return }
         watch = snapshot
+        // A write still running holds further writes (D11) until it settles.
+        if writeInFlight { watch.pending = true }
         refresh()
+    }
+
+    /// Where the page's Back goes, for its label.
+    var backLabel: String {
+        services.navigator.backTitle.map { "Back to \($0)" } ?? "Back"
     }
 
     /// Projects the page again from what is known now, readiness included.
@@ -109,7 +122,7 @@ final class DetailPageModel {
         page.show(plan.facts)
         let view = page.view
         actions = DetailShownActions(revision: page.revision, layout: DetailActionLayout(
-            actions: (view?.actions ?? []).map { Self.labeled($0, plan.targets) }))
+            actions: (view?.actions ?? []).map { Self.labeled($0, plan.targets) }), targets: plan.targets)
         recovery = view?.recovery ?? []
         status = Self.statusNote(view, plan.facts)
         watchSummary = view?.itemNote.map { Self.summary($0, plan.targets.item) } ?? plan.content.aggregateWatch
@@ -118,30 +131,47 @@ final class DetailPageModel {
             season.show(selector.facts)
             let plays = (season.view?.actions ?? []).filter { Self.isPlay($0.effect) }
             seasonActions = DetailShownActions(revision: season.revision, layout: DetailActionLayout(
-                actions: plays.map { Self.labeled($0, selector.playable) }))
+                actions: plays.map { Self.labeled($0, selector.playable) }),
+                targets: DetailPlayTargets(item: selector.playable))
         } else {
             seasonActions = .none
         }
-        canLaunch = launchGate(readiness: readiness) == .open
+        let gate = launchGate(readiness: readiness)
+        canLaunch = gate == .open
+        if case .blocked(_, let copy) = gate { launchBlocked = copy.en } else { launchBlocked = nil }
         content = plan.content
     }
 
     // MARK: Taps
 
-    /// A tap on one of the page's actions, rendered at `revision`.
-    func activate(_ action: DetailAction, shownAt revision: UInt64) async {
-        let targets = plan?.targets ?? DetailPlayTargets()
-        for effect in page.activate(action.kind, shownAt: revision) {
-            await perform(effect, targets: targets)
+    /// A tap on one of the page's actions as they were rendered (`shown`):
+    /// Rust drops it unless `shown.revision` is current, and Play plays the
+    /// episode `shown` named.
+    func activate(_ action: DetailAction, in shown: DetailShownActions) async {
+        for effect in page.activate(action.kind, shownAt: shown.revision) {
+            await perform(effect, targets: shown.targets)
         }
     }
 
-    /// A tap on the season picker's Play, rendered at `revision`.
-    func activateSeason(_ action: DetailAction, shownAt revision: UInt64) async {
-        let targets = DetailPlayTargets(item: plan?.content.seasons?.playable)
-        for effect in season.activate(action.kind, shownAt: revision) {
-            await perform(effect, targets: targets)
+    /// A tap on one of the page's actions, rendered at `revision` with the targets shown now.
+    func activate(_ action: DetailAction, shownAt revision: UInt64) async {
+        var shown = actions
+        shown.revision = revision
+        await activate(action, in: shown)
+    }
+
+    /// A tap on the season picker's Play as rendered (`shown`).
+    func activateSeason(_ action: DetailAction, in shown: DetailShownActions) async {
+        for effect in season.activate(action.kind, shownAt: shown.revision) {
+            await perform(effect, targets: shown.targets)
         }
+    }
+
+    /// A tap on the season picker's Play, rendered at `revision` with the targets shown now.
+    func activateSeason(_ action: DetailAction, shownAt revision: UInt64) async {
+        var shown = seasonActions
+        shown.revision = revision
+        await activateSeason(action, in: shown)
     }
 
     /// Retry on a notice: Rust's Retry cache (Retry details) action.
@@ -176,12 +206,12 @@ final class DetailPageModel {
                 selection = selected
                 services.navigator.navigateSeries(series, selection: selected, action: .open, caller: token)
             }
-            services.navigator.open(.detail(item: link.item), caller: token)
+            services.navigator.open(.detail(item: link.item), caller: token, title: content?.title)
         case .sibling(let link):
             if let series = link.series, let selected = link.selection {
                 services.navigator.navigateSeries(series, selection: selected, action: .sibling, caller: token)
             } else {
-                services.navigator.open(.detail(item: link.item), caller: token)
+                services.navigator.open(.detail(item: link.item), caller: token, title: content?.title)
             }
         }
     }
@@ -221,17 +251,23 @@ final class DetailPageModel {
 
     private func performWatch(_ command: WatchCommand) async {
         guard let record else { return }
-        let current = generation
         if command == .reload {
-            await reloadWatch(current)
+            await reloadWatch(generation)
             return
         }
         guard let target = plan?.watchTarget else { return }
+        writeSequence += 1
+        let write = writeSequence
+        writeInFlight = true
         // Rust shows "Updating…" and holds further writes while this runs (D11).
         watch.pending = true
         refresh()
         let snapshot = await services.watch.perform(command, on: target, for: record)
-        guard current == generation else { return }
+        // A page belongs to one item, so the settled state applies whatever
+        // record loads ran meanwhile (a Retry during the write); only a newer
+        // write supersedes it.
+        guard write == writeSequence else { return }
+        writeInFlight = false
         watch = snapshot
         refresh()
     }

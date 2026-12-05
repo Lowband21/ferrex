@@ -30,7 +30,8 @@ struct DetailArtwork: View {
                         .foregroundStyle(DetailPalette.muted.opacity(0.6))
                 }
             }
-            .task(id: ref) {
+            // Rotation or a text-size change asks again at the new size.
+            .task(id: DetailArtworkKey(ref: ref, width: size.width.rounded(), height: size.height.rounded())) {
                 await load(size: size)
             }
         }
@@ -47,6 +48,13 @@ struct DetailArtwork: View {
         guard !Task.isCancelled else { return }
         image = loaded
     }
+}
+
+/// What one artwork slot's loading is keyed on.
+private struct DetailArtworkKey: Hashable {
+    let ref: DetailImageRef?
+    let width: CGFloat
+    let height: CGFloat
 }
 
 private struct DetailArtworkAccessibility: ViewModifier {
