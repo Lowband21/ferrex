@@ -3,12 +3,15 @@
 package com.ferrex.android.core.playback
 
 import android.app.Application
+import android.media.AudioTrack
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
 import java.io.IOException
 import java.lang.reflect.Proxy
 import org.junit.Assert.*
@@ -78,6 +81,28 @@ class AudioDecoderRecoveryTest {
         assertFalse(recovery.retry(state.player, decoderError()) { true }) // Old callback, another actual player error.
         assertTrue(state.calls.isEmpty())
         assertFalse(AudioDecoderRecovery({ fail("Unsupported decoder") }) { false }.retry(state.player, state.error) { true })
+    }
+
+    private fun outputError(sinkMime: String): ExoPlaybackException {
+        val input = Format.Builder().setSampleMimeType("audio/vnd.dts").setChannelCount(6).setSampleRate(48000).build()
+        val sinkFormat = input.buildUpon().setSampleMimeType(sinkMime).build()
+        val cause = AudioSink.InitializationException(AudioTrack.STATE_UNINITIALIZED, 48000, 252, 0, sinkFormat, false,
+            UnsupportedOperationException("Cannot create AudioTrack"))
+        return ExoPlaybackException.createForRenderer(cause, "MediaCodecAudioRenderer", 1, input, C.FORMAT_HANDLED, false,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED)
+    }
+
+    @Test fun passthroughOutputThatCannotOpenFallsBackToSoftwareButPcmOutputDoesNot() {
+        // A route (e.g. USB speakers) advertised DTS passthrough and then refused the encoded AudioTrack.
+        val state = PlayerState(outputError(sinkMime = "audio/vnd.dts"))
+        val selected = mutableListOf<String>()
+        assertTrue(AudioDecoderRecovery(selected::add) { true }.retry(state.player, state.error) { true })
+        assertEquals(listOf("audio/vnd.dts"), selected)
+        assertEquals(listOf("stop", "seek:2:12345", "prepare", "play:false"), state.calls)
+        // Decoded PCM that cannot open its output would fail the same way in software.
+        val pcm = PlayerState(outputError(sinkMime = MimeTypes.AUDIO_RAW))
+        assertFalse(AudioDecoderRecovery({ fail("PCM output failure must not retry") }) { true }.retry(pcm.player, pcm.error) { true })
+        assertTrue(pcm.calls.isEmpty())
     }
 
     @Test fun authorizationLostDuringStopPreventsReload() {

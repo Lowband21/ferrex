@@ -8,6 +8,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
 
 /** One local decoder retry per prepared item, never a new controller or server operation. */
 internal class AudioDecoderRecovery(
@@ -23,7 +24,7 @@ internal class AudioDecoderRecovery(
         val format = failure.rendererFormat ?: return false
         val mime = format.sampleMimeType ?: return false
         if (attempted || failure.type != ExoPlaybackException.TYPE_RENDERER || !MimeTypes.isAudio(mime) ||
-            failure.errorCode !in setOf(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, PlaybackException.ERROR_CODE_DECODING_FAILED) ||
+            (failure.errorCode !in DECODER_FAILURES && !passthroughOutputFailed(failure)) ||
             failure.rendererName != "MediaCodecAudioRenderer" || format.cryptoType != C.CRYPTO_TYPE_NONE ||
             !softwareSupports(mime) || player.playerError !== error || player.currentMediaItem == null || !authorized()) return false
 
@@ -42,5 +43,20 @@ internal class AudioDecoderRecovery(
         player.prepare()
         player.playWhenReady = playWhenReady
         return true
+    }
+
+    private companion object {
+        val DECODER_FAILURES = setOf(PlaybackException.ERROR_CODE_DECODER_INIT_FAILED, PlaybackException.ERROR_CODE_DECODING_FAILED)
+
+        /**
+         * The route advertised an encoded format (e.g. DTS over a USB sink) and then could not open an
+         * AudioTrack for it. Decoding to PCM in software avoids that output; a PCM sink failure does not
+         * qualify, since software decoding would hit the same output.
+         */
+        fun passthroughOutputFailed(failure: ExoPlaybackException): Boolean {
+            if (failure.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED) return false
+            val sinkMime = (failure.cause as? AudioSink.InitializationException)?.format?.sampleMimeType
+            return sinkMime != null && sinkMime != MimeTypes.AUDIO_RAW
+        }
     }
 }
