@@ -12,18 +12,28 @@ enum ShellPalette {
     static let accent = Color(ferrexARGB: FerrexTokens.colorAccent)
 }
 
-/// The phone shell: the top frame's slice view over an icon destination bar.
+/// The phone shell: a header over the current destination's frame stack, with
+/// the Now Playing bar and the icon destination bar below. VoiceOver's escape
+/// gesture is system Back, like the leading-edge swipe.
 struct PhoneShellView: View {
     let model: PhoneShellModel
 
     var body: some View {
-        ShellContent(route: ShellRoute(model.view))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+        VStack(spacing: 0) {
+            ShellHeader(model: model)
+            ShellRestoreNotice(model: model)
+            ShellFrameStack(model: model)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                ShellNowPlayingBar(model: model)
                 DestinationBar(selected: model.view.destination) { model.select($0) }
             }
-            .background { ShellPalette.canvas.ignoresSafeArea() }
-            .foregroundStyle(ShellPalette.text)
+        }
+        .background { ShellPalette.canvas.ignoresSafeArea() }
+        .foregroundStyle(ShellPalette.text)
+        .accessibilityAction(.escape) { _ = model.escapeBack() }
     }
 }
 

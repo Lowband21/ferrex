@@ -14,17 +14,23 @@ enum ShellRoute: Equatable {
     case unavailable(NavDestination)
 
     init(_ view: NavView) {
-        switch view.top.surface {
+        self.init(frame: view.top)
+    }
+
+    /// The route of one frame, under the destination it shows (a view's
+    /// destination is its top frame's); the edge swipe draws the frame below.
+    init(frame: NavFrame) {
+        switch frame.surface {
         case .root:
-            switch view.destination {
-            case .home, .libraries, .search: self = .browse(view.destination)
+            switch frame.destination {
+            case .home, .libraries, .search: self = .browse(frame.destination)
             case .account: self = .account
-            case .collections, .channels: self = .unavailable(view.destination)
+            case .collections, .channels: self = .unavailable(frame.destination)
             }
         case .detail(let item):
             self = .detail(item)
         case .collectionMembers, .search, .settings, .editor:
-            self = .unavailable(view.destination)
+            self = .unavailable(frame.destination)
         }
     }
 }

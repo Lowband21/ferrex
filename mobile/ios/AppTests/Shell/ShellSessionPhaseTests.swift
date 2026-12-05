@@ -37,7 +37,7 @@ final class ShellSessionPhaseTests: XCTestCase {
                                        permittedLibraryIds: [ShellFixtures.libraryA, "not-a-library",
                                                              ShellFixtures.libraryA.uppercased(), ShellFixtures.libraryB],
                                        verifiedAt: verifiedAt, expiresAt: "2026-12-06T00:00:00Z"),
-                deviceID: UUID())
+                deviceID: UUID(), deviceSessionID: UUID())
         }
         let phase = ShellSessionPhase(.ready(session(verifiedAt: "2026-12-05T00:00:00Z")), loginGeneration: .known("login-1"))
         guard case .ready(let scope) = phase else { return XCTFail("A ready session is a ready phase") }
