@@ -19,9 +19,10 @@ use serde::Deserialize;
 use serde::Serialize;
 use std::io::ErrorKind;
 
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, warn};
 use uuid::Uuid;
 
+use super::media_body::media_stream_body;
 use crate::{
     handlers::watch_target::progress_write_error, infra::app_state::AppState,
 };
@@ -496,52 +497,6 @@ pub(super) fn asset_bytes_response(
             .body(axum::body::Body::from(bytes)),
     }
     .expect("valid static media headers")
-}
-
-const MEDIA_STREAM_CHUNK_BYTES: usize = 256 * 1024;
-
-struct MediaRangeLog {
-    media_id: Uuid,
-    start: u64,
-    planned_bytes: u64,
-    bytes_sent: u64,
-    started: std::time::Instant,
-}
-impl Drop for MediaRangeLog {
-    fn drop(&mut self) {
-        info!(media_id=%self.media_id, range_start=self.start,
-            planned_bytes=self.planned_bytes, bytes_sent=self.bytes_sent,
-            duration_ms=self.started.elapsed().as_secs_f64()*1000.0,
-            complete=self.bytes_sent==self.planned_bytes, "Media range closed");
-    }
-}
-fn media_stream_body<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
-    reader: R,
-    shutdown: tokio_util::sync::CancellationToken,
-    media_id: Uuid,
-    start: u64,
-    planned_bytes: u64,
-) -> axum::body::Body {
-    use futures_util::StreamExt;
-    let mut audit = MediaRangeLog {
-        media_id,
-        start,
-        planned_bytes,
-        bytes_sent: 0,
-        started: std::time::Instant::now(),
-    };
-    info!(%media_id, range_start=start, planned_bytes, chunk_bytes=MEDIA_STREAM_CHUNK_BYTES, "Media range opened");
-    let body = crate::infra::lifecycle::stream_body_with_capacity(
-        reader,
-        shutdown,
-        MEDIA_STREAM_CHUNK_BYTES,
-    );
-    axum::body::Body::from_stream(body.into_data_stream().map(move |chunk| {
-        if let Ok(bytes) = &chunk {
-            audit.bytes_sent += bytes.len() as u64;
-        }
-        chunk
-    }))
 }
 
 #[derive(Serialize)]
