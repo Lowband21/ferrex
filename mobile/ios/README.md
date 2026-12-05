@@ -69,6 +69,32 @@ The current Linux queue cannot run that mode. Never bypass its isolation with
 an SSH host build. Absence of a configured Apple worker is a missing prerequisite,
 not a passing native check.
 
+### Rust output cache
+
+The worker checks every job out into a new directory, so Cargo considers every
+path crate changed and used to recompile the whole Rust closure, with fat LTO,
+for every slice of every job (about 105 s a slice), even for Swift-only diffs.
+Apple modes now keep the Rust outputs they link (each triple's static library
+with its native link line, and the generated bindings) in a content-keyed cache
+(`scripts/apple_cache.py`). The key covers exactly what those outputs are built
+from: every file of each path package in the `ferrex-apple-ffi` and
+`ferrex-uniffi-bindgen` closure (`cargo tree`, normal and build edges; `tests/`,
+`benches/` and `examples/` only count for packages with a build script), the
+closure's Cargo.lock entries and features, the workspace `Cargo.toml`, toolchain
+files, rustc/cargo/Xcode/SDK versions, the Cargo command and the build
+environment. Swift edits and Cargo.lock changes outside the closure reuse it.
+
+- An entry is stored only when Cargo's dep-info shows the build read no
+  checkout file outside the key, and is SHA-256 checked on every use.
+- `release` always compiles from source (and replaces entries). `--rust-cache off`
+  disables the cache, `--rust-cache refresh` rebuilds and replaces entries.
+- Location: `$FERREX_APPLE_CACHE_DIR`, else `ferrex-apple-cache` beside
+  `$CARGO_TARGET_DIR` (never inside the checkout). At most 2 GiB, least recently
+  used first; nothing is stored when that would leave less than the guest's
+  30 GiB reserve free.
+- Each lookup prints an `apple_rust_cache` line (hit or miss, key, timings, the
+  commit that built a reused entry); `provenance.json` keeps them as `rust_cache`.
+
 The generated `FerrexEngineering.xcodeproj` links the local package, provides a
 shared app/test scheme, and includes every native test source. The app's probe
 calls the Rust selection controller and connection-profile parser offline.

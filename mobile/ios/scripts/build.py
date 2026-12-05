@@ -5,6 +5,7 @@ signing; hosted simulator tests run ad-hoc signed (see simulator_signing.py).
 host-bindings: real host Rust library, two independent binding generations,
 C header compilation and a source/hash manifest (works on Linux).
 apple: the same checks plus device/simulator XCFramework and staged Swift package.
+Rust outputs are reused through apple_cache.py's content-keyed cache.
 client / client-test: the product client (FerrexApp scheme) only; see client().
 release: an unsigned Release FerrexApp archive with the queue's version; see release().
 Outputs must be a fresh directory outside the checkout; tracked sources never change.
@@ -21,7 +22,9 @@ import re
 import shlex
 import shutil
 import subprocess
+import time
 
+from apple_cache import RustCache
 from local_engine import stage_fixture_archive
 from project import CLIENT_BUNDLE_ID, generate as generate_project
 from release_archive import package as package_release, release_version
@@ -33,6 +36,7 @@ IOS = ROOT / "mobile/ios"
 MODULES = ("FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi")
 REMOTE_MODULE = "FerrexRemoteCoreFfi"
 TARGETS = ("aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios")
+LIBRARY = "libferrex_apple_ffi.a"
 CLIENT_MODES = ("client", "client-test", "release")
 # The product app target and shared scheme scripts/project.py generates.
 CLIENT_APP = "FerrexApp"
@@ -77,16 +81,34 @@ def modules(out):
     return MODULES + ((REMOTE_MODULE,) if (out / "bindings-a" / (REMOTE_MODULE + ".swift")).exists() else ())
 
 
-def bindings(out, target):
-    run("cargo", "build", "--locked", "-p", "ferrex-apple-ffi", "-p", "ferrex-uniffi-bindgen")
+def bindings(out, target, cache=None):
+    """Generated Swift and headers; returns the host library, its hash and the cache entry used, if any.
+
+    A hit reuses sources that an identical input key generated (twice, byte for
+    byte) in an earlier run; the host library is then not built at all.
+    """
+    build = ("cargo", "build", "--locked", "-p", "ferrex-apple-ffi", "-p", "ferrex-uniffi-bindgen")
+    flags = ("--language", "swift", "--no-format", "--metadata-no-deps")
     library = target / "debug" / ("libferrex_apple_ffi.dylib" if platform.system() == "Darwin" else "libferrex_apple_ffi.so")
-    for name in ("bindings-a", "bindings-b"):
-        run(target / "debug/uniffi-bindgen", "generate", "--library", library,
-            "--language", "swift", "--config", IOS / "bindings.toml", "--out-dir", out / name,
-            "--no-format", "--metadata-no-deps")
-    first, second = hashes(out / "bindings-a"), hashes(out / "bindings-b")
-    if first != second:
-        raise SystemExit("Swift binding generation is not reproducible")
+    key = cache and cache.key("bindings", os.environ, build=build, generate=flags, config=digest(IOS / "bindings.toml"))
+    entry = cache and cache.load("bindings", key)
+    if entry:
+        shutil.copytree(entry.files, out / "bindings-a")
+        library_sha256 = entry.meta["host_library_sha256"]
+    else:
+        started = time.monotonic()
+        run(*build)
+        for name in ("bindings-a", "bindings-b"):
+            run(target / "debug/uniffi-bindgen", "generate", "--library", library, "--config", IOS / "bindings.toml",
+                "--out-dir", out / name, *flags)
+        if hashes(out / "bindings-a") != hashes(out / "bindings-b"):
+            raise SystemExit("Swift binding generation is not reproducible")
+        library_sha256 = digest(library)
+        if cache:
+            generated = {p.relative_to(out / "bindings-a").as_posix(): p for p in (out / "bindings-a").rglob("*") if p.is_file()}
+            cache.save("bindings", key, generated, {"host_library_sha256": library_sha256},
+                       [library.with_suffix(".d"), target / "debug/uniffi-bindgen.d"], time.monotonic() - started)
+    first = hashes(out / "bindings-a")
     expected = {m + ".swift" for m in modules(out)} | {m + "FFI.h" for m in modules(out)}
     if set(first) != expected:
         raise SystemExit(f"Unexpected binding inventory: {sorted(first)}")
@@ -97,7 +119,7 @@ def bindings(out, target):
     (headers / "FerrexNative.h").write_text("".join(f'#include "{m}FFI.h"\n' for m in modules(out)))
     (headers / "module.modulemap").write_text('module FerrexNative {\n  header "FerrexNative.h"\n  export *\n}\n')
     run("clang", "-fsyntax-only", "-x", "c", "-Werror", "-Wno-unused-command-line-argument", headers / "FerrexNative.h")
-    return library
+    return library, library_sha256, entry
 
 
 def package(out):
@@ -154,23 +176,40 @@ def stage_client(out, stage):
     print(f"Generated client fixture readers for {count} real Swift types", flush=True)
 
 
-def apple(out, target, stage, triples=TARGETS):
+def rust_slice(target, triple, env, cache):
+    """One triple's static library and native link line: a verified cache entry, or Cargo (then stored)."""
+    command = ["cargo", "rustc", "--locked", "-p", "ferrex-apple-ffi", "--lib", "--crate-type", "staticlib",
+               "--profile", "apple-ffi", "--target", triple, "--", "--print", "native-static-libs"]
+    key = cache and cache.key("slice", env, command=command)
+    entry = cache and cache.load("slice", key, triple=triple)
+    if entry:
+        return entry.files / LIBRARY, entry.meta["native_static_libs"]
+    started = time.monotonic()
+    built = subprocess.run(command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(built.stdout, flush=True)
+    built.check_returncode()
+    lines = re.findall(r"native-static-libs: (.+)", built.stdout)
+    if not lines:
+        raise SystemExit("Rust did not report its required Apple native link dependencies")
+    library = target / triple / "apple-ffi" / LIBRARY
+    if cache:
+        # Before any Swift compiles, so a Swift failure still leaves the slice reusable.
+        cache.save("slice", key, {LIBRARY: library}, {"native_static_libs": lines[-1]},
+                   [library.with_suffix(".d")], time.monotonic() - started, triple=triple)
+    return library, lines[-1]
+
+
+def apple(out, target, stage, triples=TARGETS, cache=None):
     if platform.system() != "Darwin":
         raise SystemExit("Apple SDK linking requires an isolated macOS queue runner")
     if "release: 1.92.0" not in output("rustc", "-vV"):
         raise SystemExit("Apple runner requires pinned Rust 1.92.0")
     env = dict(os.environ, IPHONEOS_DEPLOYMENT_TARGET="17.0")
     native_links = set()
+    slices = {}
     for triple in triples:
-        command = ["cargo", "rustc", "--locked", "-p", "ferrex-apple-ffi", "--lib", "--crate-type", "staticlib",
-                   "--profile", "apple-ffi", "--target", triple, "--", "--print", "native-static-libs"]
-        built = subprocess.run(command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        print(built.stdout, flush=True)
-        built.check_returncode()
-        lines = re.findall(r"native-static-libs: (.+)", built.stdout)
-        if not lines:
-            raise SystemExit("Rust did not report its required Apple native link dependencies")
-        flags = iter(shlex.split(lines[-1]))
+        slices[triple], line = rust_slice(target, triple, env, cache)
+        flags = iter(shlex.split(line))
         for flag in flags:
             if flag == "-framework":
                 name = next(flags)
@@ -185,13 +224,12 @@ def apple(out, target, stage, triples=TARGETS):
     modulemap.write_text(modulemap.read_text().replace("  export *", "\n".join(sorted(native_links)) + "\n  export *"))
     libraries = []
     if TARGETS[0] in triples:
-        libraries += ["-library", target / TARGETS[0] / "apple-ffi/libferrex_apple_ffi.a", "-headers", out / "Headers"]
+        libraries += ["-library", slices[TARGETS[0]], "-headers", out / "Headers"]
     simulators = [t for t in triples if t != TARGETS[0]]
     if simulators:
-        simulator = out / "simulator/libferrex_apple_ffi.a"
+        simulator = out / "simulator" / LIBRARY
         simulator.parent.mkdir()
-        run("xcrun", "lipo", "-create", *(target / t / "apple-ffi/libferrex_apple_ffi.a" for t in simulators),
-            "-output", simulator)
+        run("xcrun", "lipo", "-create", *(slices[t] for t in simulators), "-output", simulator)
         libraries += ["-library", simulator, "-headers", out / "Headers"]
     (stage / "Artifacts").mkdir()
     run("xcodebuild", "-create-xcframework", *libraries, "-output", stage / "Artifacts/FerrexNative.xcframework")
@@ -263,7 +301,7 @@ def client_tests_report(out, stage):
     return summary
 
 
-def client(args, out, target, library, stage, tools, revision):
+def client(args, out, target, library_sha256, stage, tools, revision, cache=None):
     """Product client only: never the FerrexEngineering scheme or its native inventory.
 
     client: unsigned generic-device build of FerrexApp (device Rust slice only).
@@ -277,7 +315,7 @@ def client(args, out, target, library, stage, tools, revision):
     tools.update(xcode=output("xcodebuild", "-version"), swift=output("swift", "--version"),
                  iphoneos=output("xcrun", "--sdk", "iphoneos", "--show-sdk-version"),
                  iphonesimulator=output("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"))
-    apple(out, target, stage, triples)
+    apple(out, target, stage, triples, cache)
     common = ("xcodebuild", "-project", stage / "FerrexEngineering.xcodeproj", "-scheme", CLIENT_APP,
               "-configuration", "Debug", "-clonedSourcePackagesDirPath", out / "SourcePackages")
     if device:
@@ -297,8 +335,9 @@ def client(args, out, target, library, stage, tools, revision):
             run("xcrun", "simctl", "shutdown", args.simulator, timeout=60)
         tests = client_tests_report(out, stage)
     manifest = {"schema": 1, "commit": revision, "mode": args.mode, "scheme": CLIENT_APP, "tools": tools,
-                "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": digest(library),
+                "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": library_sha256,
                 "deployment_target": "17.0", "rust_targets": list(triples), "device_build": device,
+                "rust_cache": cache.report() if cache else None,
                 "client_tests": tests, "files": hashes(out), "simulator_tests_run": simulator,
                 "physical_tests_run": False, "host_swift_tests_run": False, "signed": False,
                 # "signed" means certificate signing; the simulator test host is signed ad hoc.
@@ -308,18 +347,19 @@ def client(args, out, target, library, stage, tools, revision):
                       "device_build": device, "simulator_tests_run": simulator, "physical_tests_run": False}))
 
 
-def release(args, out, target, library, stage, tools, revision):
+def release(args, out, target, library_sha256, stage, tools, revision, cache=None):
     """Release-configuration, unsigned FerrexApp archive for a generic iOS device.
 
     The landing queue's version and code become CFBundleShortVersionString and
     CFBundleVersion (as Android's versionName/versionCode). Only the device Rust
-    slice is built. Nothing is signed: release_archive.py checks the archived app
+    slice is built, always from source: release never reads the Rust cache.
+    Nothing is signed: release_archive.py checks the archived app
     (versions, arm64 iOS slices, the embedded VLCKit framework, dSYM UUIDs) and
     writes the bounded return set to release/ for signing outside the build.
     """
     tools.update(xcode=output("xcodebuild", "-version"), swift=output("swift", "--version"),
                  iphoneos=output("xcrun", "--sdk", "iphoneos", "--show-sdk-version"))
-    apple(out, target, stage, (TARGETS[0],))
+    apple(out, target, stage, (TARGETS[0],), cache)
     archive = out / (CLIENT_APP + ".xcarchive")
     run("xcodebuild", "-project", stage / "FerrexEngineering.xcodeproj", "-scheme", CLIENT_APP,
         "-configuration", "Release", "-destination", "generic/platform=iOS",
@@ -333,8 +373,9 @@ def release(args, out, target, library, stage, tools, revision):
                               entitlements=IOS / "App" / CLIENT_APP / (CLIENT_APP + ".entitlements"),
                               package_manifest=(IOS / "Package.swift").read_text(), tools=tools)
     manifest = {"schema": 1, "commit": revision, "mode": args.mode, "scheme": CLIENT_APP, "configuration": "Release",
-                "tools": tools, "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": digest(library),
+                "tools": tools, "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": library_sha256,
                 "deployment_target": "17.0", "rust_targets": [TARGETS[0]], "version": args.version,
+                "rust_cache": cache.report() if cache else None,
                 "version_code": args.version_code, "bundle_id": CLIENT_BUNDLE_ID,
                 "release": {name: summary["artifacts"][name] for name in sorted(summary["artifacts"])},
                 "release_manifest_sha256": digest(out / "release/release-manifest.json"),
@@ -372,6 +413,9 @@ def main():
     parser.add_argument("--simulator", help="Explicit simulator UUID for apple-test; never a physical device")
     parser.add_argument("--device-build", action="store_true",
                         help="client-test: also build FerrexApp unsigned for a generic iOS device")
+    parser.add_argument("--rust-cache", choices=("use", "refresh", "off"),
+                        help="Apple modes: reuse and store Rust outputs (use, the default), rebuild and replace them "
+                             "(refresh, always for release) or neither (off); see apple_cache.py")
     parser.add_argument("--version", help="release: the landing queue's product version X.Y.Z")
     parser.add_argument("--version-code", help="release: the landing queue's version code (its rank)")
     parser.add_argument("--media-fixtures", help="Isolated synthetic fixture archive URL")
@@ -383,6 +427,9 @@ def main():
         parser.error(args.mode + " requires --simulator UUID")
     if args.device_build and args.mode != "client-test":
         parser.error("--device-build applies only to client-test")
+    if args.mode == "release" and args.rust_cache == "use":
+        parser.error("release always compiles its Rust from source; use --rust-cache refresh or off")
+    policy = args.rust_cache or ("refresh" if args.mode == "release" else "use")
     if args.mode in CLIENT_MODES and args.media_fixtures:
         parser.error("media fixtures belong to the engineering apple-test")
     if args.mode == "release":
@@ -400,24 +447,27 @@ def main():
         raise SystemExit("--out must be a fresh directory outside the checkout")
     target = Path(os.environ["CARGO_TARGET_DIR"]).resolve()
     out.mkdir(parents=True)
+    cache = None
     if args.mode in ("apple", "apple-test") + CLIENT_MODES:
         atexit.register(cleanup_build_caches, out)
+        if platform.system() == "Darwin":
+            cache = RustCache.open(ROOT, target, policy, TARGETS)
         # The pinned binary package alone expands to roughly 3 GiB. Leave room
         # for both app products, compilation, XCTest and the completion receipt.
         free = shutil.disk_usage(out).free
         print(json.dumps({"apple_build_free_bytes": free, "minimum_free_bytes": 8 * 2**30}), flush=True)
         if free < 8 * 2**30:
             raise SystemExit("Apple build needs 8 GiB free; reclaim this task's completed-job intermediates first")
-    library = bindings(out, target)
+    library, library_sha256, cached_bindings = bindings(out, target, cache)
     stage = package(out)
     if args.media_fixtures:
         stage_fixture_archive(args.media_fixtures, args.media_fixtures_sha256, stage, out)
     generate_project(stage, remote=REMOTE_MODULE in modules(out))
     tools = {"rustc": output("rustc", "-vV"), "cargo": output("cargo", "--version")}
     if args.mode == "release":
-        return release(args, out, target, library, stage, tools, revision)
+        return release(args, out, target, library_sha256, stage, tools, revision, cache)
     if args.mode in CLIENT_MODES:
-        return client(args, out, target, library, stage, tools, revision)
+        return client(args, out, target, library_sha256, stage, tools, revision, cache)
     if args.mode == "host-tests":
         # Linux Swift execution is a supplemental ABI/fixture check, not Apple acceptance.
         manifest = stage / "Package.swift"
@@ -438,7 +488,7 @@ def main():
         tools.update(xcode=output("xcodebuild", "-version"), swift=output("swift", "--version"),
                      iphoneos=output("xcrun", "--sdk", "iphoneos", "--show-sdk-version"),
                      iphonesimulator=output("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"))
-        apple(out, target, stage)
+        apple(out, target, stage, cache=cache)
         project = stage / "FerrexEngineering.xcodeproj"
         common = ("xcodebuild", "-project", project, "-scheme", "FerrexEngineering", "-configuration", "Debug",
                   "-clonedSourcePackagesDirPath", out / "SourcePackages")
@@ -459,13 +509,15 @@ def main():
                 # clean guest shutdown. A shutdown failure must not become a pass.
                 run("xcrun", "simctl", "shutdown", args.simulator, timeout=60)
     manifest = {"schema": 1, "commit": revision, "mode": args.mode, "tools": tools,
-                "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": digest(library),
+                "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": library_sha256,
                 "deployment_target": "17.0", "rust_targets": list(TARGETS) if args.mode in ("apple", "apple-test") else [],
+                "rust_cache": cache.report() if cache else None,
                 "files": hashes(out), "simulator_tests_run": args.mode == "apple-test", "physical_tests_run": False, "host_swift_tests_run": args.mode == "host-tests", "signed": False,
                 "simulator_ad_hoc_signed": args.mode == "apple-test"}
     (out / "provenance.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     print(json.dumps({"artifact_directory": str(out), "provenance": str(out / "provenance.json"),
-                      "bindings_reproduced": True, "simulator_tests_run": args.mode == "apple-test", "physical_tests_run": False}))
+                      "bindings_reproduced": cached_bindings is None,
+                      "simulator_tests_run": args.mode == "apple-test", "physical_tests_run": False}))
 
 
 if __name__ == "__main__":
