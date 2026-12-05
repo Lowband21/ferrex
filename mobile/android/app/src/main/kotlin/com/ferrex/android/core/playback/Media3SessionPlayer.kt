@@ -97,6 +97,8 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         private set
     private var listener: Player.Listener? = null
     private val readiness = PlaybackBufferReadiness()
+    private val loadControl: PlaybackReadinessLoadControl
+    private val stalls = PlaybackStallLog()
     init {
         selector.apply {
             setParameters(
@@ -121,6 +123,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         val nativeLoadControl = PlaybackReadinessLoadControl(
             bufferBytes, readiness, startBufferMs, rebufferMs, minBufferMs,
         )
+        loadControl = nativeLoadControl
         media3 = ExoPlayer.Builder(context, renderers)
             .apply { if (!tv) { setSeekBackIncrementMs(15_000); setSeekForwardIncrementMs(30_000) } }
             .setAudioAttributes(androidx.media3.common.AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
@@ -141,6 +144,16 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                         if (!isRendererReady) readiness.clear()
                     }
                     override fun onDroppedVideoFrames(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, dropped: Int, elapsedMs: Long) { droppedFrames += dropped }
+                    // Media3 reports a seek's discontinuity before its BUFFERING state, so the stall can name
+                    // it, and has already masked the buffered position to the post-seek buffer front.
+                    override fun onPositionDiscontinuity(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                        oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                        if (reason == Player.DISCONTINUITY_REASON_SEEK)
+                            stalls.seek(eventTime.realtimeMs, oldPosition.positionMs, newPosition.positionMs, media3.bufferedPosition)
+                    }
+                    override fun onPlaybackStateChanged(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, state: Int) {
+                        stalls.stateChanged(eventTime.realtimeMs, state, stallProbe(eventTime.realtimeMs))
+                    }
                 })
             }
     }
@@ -157,6 +170,8 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         renderingObserved = false
         firstVideoFrame = false; audioAdvancing = false; hasVideo = false
         videoReadiness = VideoReadiness(); droppedFrames = 0
+        // Before the reset, so a stall this retry cuts short still reports what it received.
+        SystemClock.elapsedRealtime().let { stalls.prepared(it, stallProbe(it)) }
         telemetry.reset()
         readiness.clear()
         retireConnection()
@@ -202,6 +217,8 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         if (playback.startPositionMs > 0) media3.setMediaSource(source, playback.startPositionMs)
         else media3.setMediaSource(source)
         media3.prepare()
+        // A player that was BUFFERING stays BUFFERING through setMediaSource without a state event.
+        SystemClock.elapsedRealtime().let { stalls.stateChanged(it, media3.playbackState, stallProbe(it)) }
     }
     override fun listen(events: SessionPlayer.Events) {
         check(listener == null)
@@ -277,6 +294,11 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             lastByteAtMs = sample.lastByteAtMs, throughputBps = sample.rateBps, bitrateBps = bitrate,
             retryCount = sample.retryCount, loadFailure = sample.failure)
     }
+    private fun stallProbe(nowMs: Long): PlaybackStallLog.Probe {
+        val network = telemetry.sample(nowMs)
+        return PlaybackStallLog.Probe(positionMs, media3.bufferedPosition, media3.totalBufferedDuration.coerceAtLeast(0),
+            loadControl.allocator.totalBytesAllocated, loadControl.targetBytes, media3.isLoading, network.bytes, network.rateBps)
+    }
     /** Every exit from a software audio retry releases the host's matching recovery fence. */
     private fun endAudioRecovery() {
         if (recoveringAudio) { recoveringAudio = false; callbacks?.audioDecoderRetryCompleted() }
@@ -313,6 +335,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         if (released) return
         released = true
         handler.removeCallbacks(watchdog)
+        SystemClock.elapsedRealtime().let { stalls.released(it, stallProbe(it)) }
         callbacks = null
         retireConnection()
         listener?.let(media3::removeListener)
@@ -354,7 +377,7 @@ internal class PlaybackBufferReadiness {
 /** Inherit Media3's lifecycle and Java default-method implementations as one load control. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class PlaybackReadinessLoadControl(
-    private val targetBytes: Int,
+    val targetBytes: Int,
     private val readiness: PlaybackBufferReadiness,
     private val startBufferMs: Int = 2_500,
     private val rebufferMs: Int = 8_000,
