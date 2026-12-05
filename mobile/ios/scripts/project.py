@@ -7,6 +7,7 @@ scanned so peer-owned modules require no concurrent project-file edits.
 import hashlib
 import json
 from pathlib import Path
+import re
 import xml.etree.ElementTree as ET
 
 
@@ -26,6 +27,17 @@ def generate(stage, *, remote=False):
                    defaultConfigurationIsVisible=0, defaultConfigurationName="Release")
 
     package = add("package", "XCLocalSwiftPackageReference", relativePath=".")
+    # XCTest imports FlatBuffers directly. Resolve the same immutable dependency
+    # as SwiftPM instead of relying on FerrexFoundation's transitive visibility.
+    flatbuffers_pin = re.search(
+        r'\.package\(url: "(https://github.com/google/flatbuffers.git)", revision: "([0-9a-f]{40})"\)',
+        (stage / "Package.swift").read_text(),
+    )
+    if flatbuffers_pin is None:
+        raise ValueError("Expected an immutable FlatBuffers package dependency")
+    flatbuffers = add("flatbuffers", "XCRemoteSwiftPackageReference",
+                     repositoryURL=flatbuffers_pin[1],
+                     requirement={"kind": "revision", "revision": flatbuffers_pin[2]})
     group_files = []
 
     def file(path, kind):
@@ -47,12 +59,13 @@ def generate(stage, *, remote=False):
     for name, source, resource, modules, kind, ext in (
         ("FerrexEngineering", app_sources, [], ["FerrexFoundation"], "application", "app"),
         ("FerrexFoundationTests", test_sources, resources,
-         ["FerrexFoundation", "FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi"],
+         ["FerrexFoundation", "FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi", "FlatBuffers"],
          "bundle.unit-test", "xctest"),
     ):
         if remote and ext == "xctest":
             modules = modules + ["FerrexRemoteCoreFfi"]
-        dependencies = [add(name + m, "XCSwiftPackageProductDependency", package=package, productName=m) for m in modules]
+        dependencies = [add(name + m, "XCSwiftPackageProductDependency",
+                            package=flatbuffers if m == "FlatBuffers" else package, productName=m) for m in modules]
         frameworks = [add(name + "link" + m, "PBXBuildFile", productRef=ref) for m, ref in zip(modules, dependencies)]
         product = add(name + "product", "PBXFileReference", explicitFileType="wrapper.application" if ext == "app" else "wrapper.cfbundle",
                       includeInIndex=0, path=name + "." + ext, sourceTree="BUILT_PRODUCTS_DIR")
@@ -80,7 +93,7 @@ def generate(stage, *, remote=False):
         "CLANG_ENABLE_MODULES": "YES", "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
     }), compatibilityVersion="Xcode 14.0", developmentRegion="en", hasScannedForEncodings=0,
         knownRegions=["en", "Base"], mainGroup=group, productRefGroup=products_group,
-        projectDirPath="", projectRoot="", targets=targets, packageReferences=[package],
+        projectDirPath="", projectRoot="", targets=targets, packageReferences=[package, flatbuffers],
         attributes={"BuildIndependentTargetsInParallel": "YES"})
     proxy = add("test proxy", "PBXContainerItemProxy", containerPortal=project, proxyType=1,
                 remoteGlobalIDString=targets[0], remoteInfo="FerrexEngineering")

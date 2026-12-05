@@ -45,6 +45,7 @@ let package = Package(
         .testTarget(name: "FerrexFoundationTests", dependencies: [
             // REMOTE_DEPENDENCY
             "FerrexFoundation", "FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi",
+            .product(name: "FlatBuffers", package: "flatbuffers"),
         ], path: "Tests", resources: [.copy("PresentationFixtures/Corpus"), .copy("ClientContracts/RemoteCorpus")]),
     ] + localEngineTargets
 )
