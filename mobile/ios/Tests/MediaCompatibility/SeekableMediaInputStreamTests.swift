@@ -27,6 +27,7 @@ final class SeekableMediaInputStreamTests: XCTestCase {
         XCTAssertEqual(Array(buffer.prefix(6)), Array(245...250))
         XCTAssertEqual(stream.read(&buffer, maxLength: 16), 0)
         XCTAssertEqual(stream.streamStatus, .atEnd)
+        XCTAssertEqual(stream.read(&buffer, maxLength: 16), 0, "EOF remains EOF until a seek; it is not a decoder error")
         XCTAssertTrue(stream.setProperty(NSNumber(value: 3), forKey: .fileCurrentOffsetKey))
         XCTAssertEqual(stream.read(&buffer, maxLength: 16), 16)
         XCTAssertEqual(buffer, Array(3..<19))

@@ -65,8 +65,11 @@ final class SeekableMediaReader: @unchecked Sendable {
         source.invalidate()
     }
     func read(_ buffer: UnsafeMutablePointer<UInt8>, maxLength len: Int) -> Int {
-        let start: UInt64? = lock.withLock { status == .open ? position : nil }
-        guard let start, len >= 0 else { return -1 }
+        let state = lock.withLock { (status, position) }
+        guard len >= 0 else { return -1 }
+        if state.0 == .atEnd { return 0 }
+        guard state.0 == .open else { return -1 }
+        let start = state.1
         if len == 0 { return 0 }
         do {
             let bytes = try source.read(offset: start, count: min(len, 1024 * 1024))

@@ -129,13 +129,17 @@ private final class MediaRangeRequest: NSObject, URLSessionDataDelegate, @unchec
         configuration.connectionProxyDictionary = [:]
         configuration.timeoutIntervalForResource = request.timeoutInterval
         let active = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
-        let start = lock.withLock { () -> Bool in
-            if finished { return false }
+        let task = lock.withLock { () -> URLSessionDataTask? in
+            if finished { return nil }
+            // Publish the session only after its task exists. Invalidation can
+            // then cancel/resume that task safely, never create a task on an
+            // already-invalidated Foundation session.
+            let task = active.dataTask(with: request)
             session = active
-            return true
+            return task
         }
-        guard start else { active.invalidateAndCancel(); throw LocalMediaError.revoked }
-        active.dataTask(with: request).resume()
+        guard let task else { active.invalidateAndCancel(); throw LocalMediaError.revoked }
+        task.resume()
         if done.wait(timeout: .now() + request.timeoutInterval) == .timedOut { cancel() }
         active.invalidateAndCancel()
         return try lock.withLock {
