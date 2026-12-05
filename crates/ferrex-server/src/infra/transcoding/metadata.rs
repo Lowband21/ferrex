@@ -346,6 +346,18 @@ mod tests {
                 "ac3",
                 "-c:a:2",
                 "eac3",
+                "-metadata:s:a:0",
+                "language=eng",
+                "-metadata:s:a:0",
+                "title=English converted FLAC",
+                "-metadata:s:a:1",
+                "language=spa",
+                "-metadata:s:a:1",
+                "title=Spanish copied AC3",
+                "-metadata:s:a:2",
+                "language=deu",
+                "-metadata:s:a:2",
+                "title=German copied EAC3",
             ])
             .arg(&source)
             .output()
@@ -384,6 +396,13 @@ mod tests {
         };
         let plan =
             renditions::negotiate(&description, &capabilities, &[]).unwrap();
+        let source_digest = {
+            use sha2::{Digest, Sha256};
+            format!(
+                "{:x}",
+                Sha256::digest(tokio::fs::read(&source).await.unwrap())
+            )
+        };
         let sessions = Sessions::default();
         let cancellation = CancellationToken::new();
         let session = sessions
@@ -452,6 +471,89 @@ mod tests {
             started.elapsed(),
             master
         );
+        if let Some(path) = std::env::var_os("FERREX_MEDIA_FIXTURES_OUT") {
+            export_native_fixture(
+                &session,
+                &source_digest,
+                std::path::Path::new(&path),
+            )
+            .await
+            .unwrap();
+        }
         cancellation.cancel();
+    }
+
+    /// Reusable native acceptance input from the real Session path, never a
+    /// separately authored approximation of its playlists or media segments.
+    /// The caller packages this synthetic output with its queue source receipt.
+    async fn export_native_fixture(
+        session: &super::super::session::Session,
+        source_digest: &str,
+        root: &std::path::Path,
+    ) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        use std::collections::BTreeMap;
+        ensure!(root.is_absolute(), "fixture output must be absolute");
+        // Refuse replacing any existing artifact directory.
+        tokio::fs::create_dir(root).await?;
+        let prefix = "server-hls-";
+        let mut files = BTreeMap::new();
+        let mut playlists =
+            vec!["index.m3u8".to_owned(), "video.m3u8".to_owned()];
+        playlists.extend(
+            session
+                .audio
+                .iter()
+                .map(|audio| format!("audio-{:06}-index.m3u8", audio.index)),
+        );
+        for name in playlists {
+            let text = session
+                .measured_playlist(&name, |asset| format!("{prefix}{asset}"))
+                .await?;
+            files.insert(format!("{prefix}{name}"), text.into_bytes());
+        }
+        let mut outputs = vec![(String::new(), &session.segments)];
+        outputs.extend(session.audio.iter().map(|audio| {
+            (format!("audio-{:06}-", audio.index), &audio.segments)
+        }));
+        for (rendition, segments) in outputs {
+            let init = format!("{rendition}init-000000.mp4");
+            files
+                .insert(format!("{prefix}{init}"), session.asset(&init).await?);
+            for index in 0..segments.len() {
+                let name = format!("{rendition}segment-{index:06}.m4s");
+                files.insert(
+                    format!("{prefix}{name}"),
+                    session.asset(&name).await?,
+                );
+            }
+        }
+        let cases: Vec<_> = files.iter().map(|(name, bytes)| serde_json::json!({
+            "file": name, "sha256": format!("{:x}", Sha256::digest(bytes)), "bytes": bytes.len(),
+            "kind": "server_packaged_hls"
+        })).collect();
+        let version = tokio::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .await?;
+        ensure!(version.status.success(), "FFmpeg version query failed");
+        let manifest = serde_json::json!({
+            "generator": "ferrex-server-session-native-fixture",
+            "recipe": "infra::transcoding::metadata::tests::real_remux_and_audio_conversion_master_matches_packaged_codecs",
+            "entry": "server-hls-index.m3u8", "cases": cases,
+            "source_description": session.description, "plan": session.plan,
+            "source_sha256": source_digest,
+            "ffmpeg": String::from_utf8_lossy(&version.stdout),
+            "physical_acceptance": "not_run"
+        });
+        for (name, bytes) in files {
+            tokio::fs::write(root.join(name), bytes).await?;
+        }
+        tokio::fs::write(
+            root.join("server-hls.json"),
+            serde_json::to_vec_pretty(&manifest)?,
+        )
+        .await?;
+        Ok(())
     }
 }
