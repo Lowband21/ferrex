@@ -17,6 +17,9 @@ public final class NativeMediaSession {
         public let playing: Bool
         public let observedAtContinuousUS: UInt64
     }
+    /// Runs synchronously before any item clear, including native notifications.
+    public var beforeRevoke: (@MainActor () -> Void)?
+    private var revoking = false
     private let player: AVPlayer
     private let command: @MainActor (Command) -> Void
     private let observation: @MainActor (Observation) -> Void
@@ -39,20 +42,16 @@ public final class NativeMediaSession {
         stop()
         try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try AVAudioSession.sharedInstance().setActive(true)
-        observe(AVAudioSession.interruptionNotification) { host, notification in
-            let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+        observe(AVAudioSession.interruptionNotification, payloadKey: AVAudioSessionInterruptionTypeKey) { host, raw in
             if raw == AVAudioSession.InterruptionType.began.rawValue {
-                host.player.pause()
-                host.emitObservation()
+                host.revoke()
             }
             // Interruption end never auto-plays; shared controller/user decides.
         }
-        observe(AVAudioSession.routeChangeNotification) { host, notification in
-            let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-            if raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
-                host.player.pause()
-            }
-            host.emitObservation()
+        observe(AVAudioSession.routeChangeNotification) { host, _ in
+            // Every output topology change requires fresh owner admission.
+            // Never let a newly attached route inherit an old media capability.
+            host.revoke()
         }
         observe(AVAudioSession.mediaServicesWereResetNotification) { host, _ in host.revoke() }
         observe(UIApplication.willResignActiveNotification) { host, _ in host.revoke() }
@@ -70,10 +69,13 @@ public final class NativeMediaSession {
             }
         }
     }
-    private func observe(_ name: Notification.Name,
-                         action: @escaping @MainActor (NativeMediaSession, Notification) -> Void) {
+    private func observe(_ name: Notification.Name, payloadKey: String? = nil,
+                         action: @escaping @MainActor (NativeMediaSession, UInt?) -> Void) {
         observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
-            MainActor.assumeIsolated { if let self { action(self, notification) } }
+            // Notification/userInfo is not Sendable. Extract only the primitive
+            // payload on the callback executor before entering the main actor.
+            let payload = payloadKey.flatMap { notification.userInfo?[$0] as? UInt }
+            MainActor.assumeIsolated { if let self { action(self, payload) } }
         })
     }
     private func register(_ remote: MPRemoteCommand, command value: Command) {
@@ -117,6 +119,10 @@ public final class NativeMediaSession {
         emitObservation()
     }
     public func revoke() {
+        guard !revoking else { return }
+        revoking = true
+        defer { revoking = false }
+        beforeRevoke?()
         deadline = nil
         leaseID = UUID()
         remoteGate.revoke()
@@ -129,6 +135,7 @@ public final class NativeMediaSession {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
     private func emitObservation() {
+        guard deadline != nil else { return }
         guard hasAuthority else { revoke(); return }
         let seconds = player.currentTime().seconds
         guard seconds.isFinite, seconds >= 0, seconds < Double(UInt64.max) / 1_000_000 else { return }
