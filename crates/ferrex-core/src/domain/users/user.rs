@@ -329,6 +329,7 @@ pub struct AuthToken {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::types::playback_defaults::SubtitleMode;
 
     #[test]
     fn auth_token_scope_defaults_to_full() {
@@ -341,6 +342,34 @@ mod tests {
         let token: AuthToken =
             serde_json::from_str(raw).expect("token deserializes");
         assert_eq!(token.scope, SessionScope::Full);
+    }
+
+    #[test]
+    fn legacy_profiles_keep_other_preferences_and_upgrade_subtitle_intent() {
+        let mut profile =
+            serde_json::to_value(UserPreferences::default()).unwrap();
+        profile["language"] = "de".into();
+        profile["auto_login_enabled"] = true.into();
+        let old: UserPreferences =
+            serde_json::from_value(profile.clone()).unwrap();
+        assert_eq!(
+            old.subtitle_preferences.effective_mode(),
+            SubtitleMode::Auto
+        );
+        assert!(old.auto_login_enabled);
+        assert_eq!(old.language, "de");
+        profile["subtitle_preferences"]["enabled_by_default"] = true.into();
+        let old: UserPreferences =
+            serde_json::from_value(profile.clone()).unwrap();
+        assert_eq!(old.subtitle_preferences.effective_mode(), SubtitleMode::On);
+        profile["subtitle_preferences"]["mode"] = "off".into();
+        let explicit: UserPreferences =
+            serde_json::from_value(profile).unwrap();
+        assert_eq!(
+            explicit.subtitle_preferences.effective_mode(),
+            SubtitleMode::Off
+        );
+        assert!(serde_json::from_str::<SubtitleMode>("\"invalid\"").is_err());
     }
 }
 

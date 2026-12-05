@@ -7,7 +7,9 @@ use ferrex_core::{
         routes::v1,
         types::{lab::HardFilters, semantic_discovery::*},
     },
-    application::discovery_plan_edit::accept_preview,
+    application::discovery_plan_edit::{
+        DiscoveryPlanEditRules, accept_preview,
+    },
     database::repositories::semantic_discovery::SemanticDiscoveryRepository,
     query::{discovery_logic::*, expression::compile_builder},
 };

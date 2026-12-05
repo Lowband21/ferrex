@@ -114,8 +114,14 @@ fn position_valid(p: &ConfirmedPosition) -> bool {
         && number(p.position_ms)
         && p.duration_ms.is_none_or(number)
 }
-impl PlaybackContext {
-    pub fn validate(&self) -> Result<()> {
+/// Admission rule for a playback context. It stays in core with the reducer;
+/// `PlaybackContext` itself is a wire type in ferrex-api-types.
+pub trait PlaybackContextRules {
+    fn validate(&self) -> Result<()>;
+}
+
+impl PlaybackContextRules for PlaybackContext {
+    fn validate(&self) -> Result<()> {
         require(match self {
             Self::Ordinary { binding: b } => {
                 b.version == 1
@@ -218,8 +224,48 @@ fn compatible_expected(
         && snapshot.reaches_expected_cursor(expected.snapshot_sequence)
         && compatible_context(&expected.context, &snapshot.context)
 }
-impl ReceiverSnapshot {
-    pub fn validate(&self) -> Result<()> {
+
+/// Receiver-snapshot admission. The rules stay in core with the reducer;
+/// `ReceiverSnapshot` itself is a wire type in ferrex-api-types.
+pub trait ReceiverSnapshotRules {
+    fn validate(&self) -> Result<()>;
+    /// Sequence is monotonic across generations for an incarnation. A replay
+    /// with the same sequence must be byte-equivalent after typed decoding.
+    fn admit_after(&self, previous: &Self) -> Result<bool>;
+}
+
+/// Snapshot ordering shared by the reducer and the companion repositories.
+pub(crate) trait ReceiverSnapshotOrder {
+    /// Native ordering is shared by HTTP snapshots and live observations. Their
+    /// publication counters have different scopes and must never be compared.
+    fn admit_native_after(&self, previous: &Self) -> Result<()>;
+    /// Ordering for a domain-authorized context transition; it grants no context
+    /// authority by itself. Native stamps, epochs and position watermarks remain
+    /// mandatory independently of the transport cursor.
+    fn admit_native_order_after(&self, previous: &Self) -> Result<()>;
+    fn uses_native_order_with(&self, previous: &Self) -> bool;
+    fn observed_after(&self, previous: &Self) -> bool;
+    fn observed_at_least_as_recent_as(&self, previous: &Self) -> bool;
+    /// A separately proven executor drain can confirm an already Paused frame
+    /// without inventing another native event. Callers must match the permit,
+    /// exact fence/context, drain witness and identified checkpoint themselves.
+    fn observed_for_quiescence_after(&self, previous: &Self) -> bool;
+    /// ExpectedPlayback carries a legacy/canonical cursor, not the receiver's
+    /// native stamp. Callers still establish exact expected fence/context and
+    /// validate the modern native observation against current server facts.
+    fn reaches_expected_cursor(&self, cursor: u64) -> bool;
+    fn advances_expected_cursor(&self, cursor: u64) -> bool;
+    /// Every persistence path applies this stamp guard, including correlated
+    /// operation completions whose domain admission can cross context changes.
+    fn admit_native_revision_after(&self, previous: &Self) -> Result<()>;
+    /// Correlated completion may settle its own immutable receipt behind a
+    /// newer passive native observation. Keep exact operation fencing and check
+    /// that the newer observation genuinely admits after the historical one.
+    fn superseded_native_observation_by(&self, newer: &Self) -> Result<bool>;
+}
+
+impl ReceiverSnapshotRules for ReceiverSnapshot {
+    fn validate(&self) -> Result<()> {
         if self.version != VERSION {
             return Err(ConnectedError::UnsupportedProtocol);
         }
@@ -273,9 +319,8 @@ impl ReceiverSnapshot {
         }
         Ok(())
     }
-    /// Sequence is monotonic across generations for an incarnation. A replay
-    /// with the same sequence must be byte-equivalent after typed decoding.
-    pub fn admit_after(&self, previous: &Self) -> Result<bool> {
+
+    fn admit_after(&self, previous: &Self) -> Result<bool> {
         self.validate()?;
         if self.uses_native_order_with(previous) {
             self.admit_native_after(previous)?;
@@ -298,10 +343,10 @@ impl ReceiverSnapshot {
         self.admit_native_after(previous)?;
         Ok(true)
     }
+}
 
-    /// Native ordering is shared by HTTP snapshots and live observations. Their
-    /// publication counters have different scopes and must never be compared.
-    pub(crate) fn admit_native_after(&self, previous: &Self) -> Result<()> {
+impl ReceiverSnapshotOrder for ReceiverSnapshot {
+    fn admit_native_after(&self, previous: &Self) -> Result<()> {
         self.admit_native_order_after(previous)?;
         if self.fence == previous.fence
             && !compatible_context(&previous.context, &self.context)
@@ -311,13 +356,7 @@ impl ReceiverSnapshot {
         Ok(())
     }
 
-    /// Ordering for a domain-authorized context transition; it grants no context
-    /// authority by itself. Native stamps, epochs and position watermarks remain
-    /// mandatory independently of the transport cursor.
-    pub(crate) fn admit_native_order_after(
-        &self,
-        previous: &Self,
-    ) -> Result<()> {
+    fn admit_native_order_after(&self, previous: &Self) -> Result<()> {
         self.validate()?;
         if self.fence.incarnation != previous.fence.incarnation
             || self.fence.control_epoch < previous.fence.control_epoch
@@ -344,12 +383,12 @@ impl ReceiverSnapshot {
         Ok(())
     }
 
-    pub(crate) fn uses_native_order_with(&self, previous: &Self) -> bool {
+    fn uses_native_order_with(&self, previous: &Self) -> bool {
         self.native_observation_revision.is_some()
             && previous.native_observation_revision.is_some()
     }
 
-    pub(crate) fn observed_after(&self, previous: &Self) -> bool {
+    fn observed_after(&self, previous: &Self) -> bool {
         if self.uses_native_order_with(previous) {
             self.admit_native_order_after(previous).is_ok()
                 && (self.fence != previous.fence
@@ -360,10 +399,7 @@ impl ReceiverSnapshot {
         }
     }
 
-    pub(crate) fn observed_at_least_as_recent_as(
-        &self,
-        previous: &Self,
-    ) -> bool {
+    fn observed_at_least_as_recent_as(&self, previous: &Self) -> bool {
         if self.uses_native_order_with(previous) {
             self.admit_native_order_after(previous).is_ok()
         } else {
@@ -371,13 +407,7 @@ impl ReceiverSnapshot {
         }
     }
 
-    /// A separately proven executor drain can confirm an already Paused frame
-    /// without inventing another native event. Callers must match the permit,
-    /// exact fence/context, drain witness and identified checkpoint themselves.
-    pub(crate) fn observed_for_quiescence_after(
-        &self,
-        previous: &Self,
-    ) -> bool {
+    fn observed_for_quiescence_after(&self, previous: &Self) -> bool {
         if self.uses_native_order_with(previous) {
             self.observed_at_least_as_recent_as(previous)
         } else {
@@ -385,29 +415,21 @@ impl ReceiverSnapshot {
         }
     }
 
-    /// ExpectedPlayback carries a legacy/canonical cursor, not the receiver's
-    /// native stamp. Callers still establish exact expected fence/context and
-    /// validate the modern native observation against current server facts.
-    pub(crate) fn reaches_expected_cursor(&self, cursor: u64) -> bool {
+    fn reaches_expected_cursor(&self, cursor: u64) -> bool {
         cursor > 0
             && number(cursor)
             && (self.native_observation_revision.is_some()
                 || self.sequence >= cursor)
     }
 
-    pub(crate) fn advances_expected_cursor(&self, cursor: u64) -> bool {
+    fn advances_expected_cursor(&self, cursor: u64) -> bool {
         cursor > 0
             && number(cursor)
             && (self.native_observation_revision.is_some()
                 || self.sequence > cursor)
     }
 
-    /// Every persistence path applies this stamp guard, including correlated
-    /// operation completions whose domain admission can cross context changes.
-    pub(crate) fn admit_native_revision_after(
-        &self,
-        previous: &Self,
-    ) -> Result<()> {
+    fn admit_native_revision_after(&self, previous: &Self) -> Result<()> {
         if self.fence.incarnation != previous.fence.incarnation
             || self.fence.local_generation < previous.fence.local_generation
         {
@@ -423,7 +445,7 @@ impl ReceiverSnapshot {
                     == previous.fence.local_generation =>
             {
                 if new < old
-                    || (new == old && !self.same_native_facts(previous))
+                    || (new == old && !same_native_facts(self, previous))
                 {
                     return Err(ConnectedError::ContextChanged);
                 }
@@ -433,13 +455,7 @@ impl ReceiverSnapshot {
         Ok(())
     }
 
-    /// Correlated completion may settle its own immutable receipt behind a
-    /// newer passive native observation. Keep exact operation fencing and check
-    /// that the newer observation genuinely admits after the historical one.
-    pub(crate) fn superseded_native_observation_by(
-        &self,
-        newer: &Self,
-    ) -> Result<bool> {
+    fn superseded_native_observation_by(&self, newer: &Self) -> Result<bool> {
         if self.fence == newer.fence
             && matches!((self.native_observation_revision, newer.native_observation_revision), (Some(old), Some(new)) if old < new)
         {
@@ -448,17 +464,20 @@ impl ReceiverSnapshot {
         }
         Ok(false)
     }
+}
 
-    fn same_native_facts(&self, other: &Self) -> bool {
-        self.context == other.context
-            && self.state == other.state
-            && self.position == other.position
-            && self.volume == other.volume
-            && self.audio_tracks == other.audio_tracks
-            && self.subtitle_tracks == other.subtitle_tracks
-            && self.selected_audio == other.selected_audio
-            && self.selected_subtitle == other.selected_subtitle
-    }
+fn same_native_facts(
+    this: &ReceiverSnapshot,
+    other: &ReceiverSnapshot,
+) -> bool {
+    this.context == other.context
+        && this.state == other.state
+        && this.position == other.position
+        && this.volume == other.volume
+        && this.audio_tracks == other.audio_tracks
+        && this.subtitle_tracks == other.subtitle_tracks
+        && this.selected_audio == other.selected_audio
+        && this.selected_subtitle == other.selected_subtitle
 }
 
 /// This validator is not a grant/corpus check. The repository must hold and

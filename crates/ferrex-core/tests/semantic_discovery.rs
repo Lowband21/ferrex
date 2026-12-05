@@ -11,8 +11,11 @@ use ferrex_core::{
         lab::{HardFilters, ProposalStatus},
         semantic_discovery::*,
     },
-    application::intelligence_runtime::{
-        IntelligenceRunManager, IntelligenceRunManagerConfig,
+    application::{
+        discovery_refinement::DiscoveryRuleRequest,
+        intelligence_runtime::{
+            IntelligenceRunManager, IntelligenceRunManagerConfig,
+        },
     },
     database::{
         repositories::{

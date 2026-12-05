@@ -5,12 +5,14 @@
 //! on trusted devices.
 
 pub mod crypto;
-pub mod device;
 pub mod domain;
 #[cfg(feature = "database")]
 pub mod infrastructure;
-pub mod policy;
 pub mod rate_limit;
+
+/// Device platforms and the device-trust and PIN policies live in
+/// `ferrex-api-types`.
+pub use ferrex_api_types::domain::users::auth::{device, policy};
 
 pub use crypto::{AuthCrypto, AuthCryptoError};
 pub use device::*;

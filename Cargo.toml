@@ -24,6 +24,7 @@ members = [
   "crates/ferrex-player-settings",
   "crates/ferrex-player-user-admin",
   "crates/ferrex-model",
+  "crates/ferrex-api-types",
   "crates/ferrex-presentation",
   "crates/ferrex-presentation-ffi",
   "crates/ferrex-uniffi-bindgen",
@@ -83,6 +84,10 @@ version = "0.1.2-alpha"
 
 [workspace.dependencies.ferrex-contracts]
 path = "crates/ferrex-contracts"
+version = "0.1.2-alpha"
+
+[workspace.dependencies.ferrex-api-types]
+path = "crates/ferrex-api-types"
 version = "0.1.2-alpha"
 
 [workspace.dependencies.ferrex-player-api]

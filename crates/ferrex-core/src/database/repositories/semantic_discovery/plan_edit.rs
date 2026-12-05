@@ -1,6 +1,8 @@
 //! Discovery-only content receipts and atomic exact-plan reservations.
 use super::*;
-use crate::application::discovery_plan_edit::{self as edits, PlanEditResult};
+use crate::application::discovery_plan_edit::{
+    self as edits, DiscoveryPlanEditRules, PlanEditResult,
+};
 use DiscoveryPlanEditErrorCode as Code;
 
 impl SemanticDiscoveryRepository {

@@ -1,4 +1,5 @@
 //! Pure checkpoint-backed selection. No live metadata lookup or provider access.
+pub use crate::api::types::lab::default_policy;
 use crate::{
     api::types::lab::*,
     error::{MediaError, Result},
@@ -20,27 +21,10 @@ pub fn ensure_owner(owner: Uuid, actual: Uuid) -> Result<()> {
     Ok(())
 }
 /// Versioned, recursive key ordering; arrays retain their semantic order.
+/// The hash itself lives in ferrex-api-types; this keeps core's error type.
 pub fn canonical_hash<T: Serialize>(value: &T) -> Result<String> {
-    fn sorted(v: Value) -> Value {
-        match v {
-            Value::Object(map) => {
-                let mut pairs: Vec<_> = map.into_iter().collect();
-                pairs.sort_by(|a, b| a.0.cmp(&b.0));
-                Value::Object(
-                    pairs.into_iter().map(|(k, v)| (k, sorted(v))).collect(),
-                )
-            }
-            Value::Array(rows) => {
-                Value::Array(rows.into_iter().map(sorted).collect())
-            }
-            v => v,
-        }
-    }
-    let bytes = serde_json::to_vec(&sorted(serde_json::to_value(value)?))?;
-    let mut hash = Sha256::new();
-    hash.update(b"ferrex-lab-v1\0");
-    hash.update(bytes);
-    Ok(format!("v1:{:x}", hash.finalize()))
+    ferrex_api_types::canonical::canonical_hash(value)
+        .map_err(|error| MediaError::Serialization(error.0))
 }
 /// `io::Write` sink that feeds serialized bytes straight into a digest.
 struct DigestWriter(Sha256);
@@ -145,9 +129,6 @@ pub fn validate_snapshot(snapshot: &Snapshot) -> Result<()> {
         return Err(invalid("snapshot content/hash mismatch"));
     }
     Ok(())
-}
-pub fn default_policy() -> Value {
-    json!({"max_entries":50,"repeat":"stop"})
 }
 pub fn validate_recipe(recipe: &Recipe) -> Result<()> {
     if recipe.target_count == 0

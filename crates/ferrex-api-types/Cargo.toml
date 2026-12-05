@@ -1,0 +1,39 @@
+[package]
+name = "ferrex-api-types"
+description = "Serde wire types of the Ferrex HTTP API, shared by the server and its clients"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+rkyv = ["dep:rkyv", "ferrex-model/rkyv"]
+database = ["dep:sqlx"]
+
+[dependencies]
+ferrex-model = { workspace = true, features = ["serde", "chrono"] }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+unicode-normalization.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+rkyv = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_urlencoded.workspace = true

@@ -2,7 +2,8 @@
 use crate::{
     api::types::{lab::HardFilters, semantic_discovery::*},
     application::{
-        discovery_constraints, discovery_refinement,
+        discovery_constraints,
+        discovery_refinement::{self, DiscoveryRuleRequest},
         lab_selection::canonical_hash,
     },
     error::MediaError,
@@ -330,8 +331,16 @@ pub fn accept_preview(
     Ok(DiscoveryPlanEditAccepted { request, preview })
 }
 
-impl DiscoveryPlanEditAccepted {
-    pub fn effective_request(&self) -> PlanEditResult<DiscoveryRequest> {
+/// Rules over an accepted plan edit. They stay in core with the plan-edit
+/// checks they call; `DiscoveryPlanEditAccepted` itself is a wire type in
+/// ferrex-api-types.
+pub trait DiscoveryPlanEditRules {
+    fn effective_request(&self) -> PlanEditResult<DiscoveryRequest>;
+    fn validate(&self) -> PlanEditResult<()>;
+}
+
+impl DiscoveryPlanEditRules for DiscoveryPlanEditAccepted {
+    fn effective_request(&self) -> PlanEditResult<DiscoveryRequest> {
         self.validate()?;
         let mut request = self
             .preview
@@ -341,7 +350,7 @@ impl DiscoveryPlanEditAccepted {
         request.pinned_media_ids = self.preview.retained_media_ids.clone();
         Ok(request)
     }
-    pub fn validate(&self) -> PlanEditResult<()> {
+    fn validate(&self) -> PlanEditResult<()> {
         validate_preview_request(&self.request.preview_request)?;
         if self.preview.schema_version != 1
             || !self.preview.evaluation_required

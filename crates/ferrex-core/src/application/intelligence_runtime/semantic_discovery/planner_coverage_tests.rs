@@ -1,4 +1,5 @@
 use super::*;
+use crate::application::discovery_refinement::DiscoveryRuleRequest;
 use crate::{
     api::types::{lab::HardFilters, semantic_discovery::*},
     query::expression::compile_builder,

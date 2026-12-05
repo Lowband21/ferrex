@@ -43,6 +43,7 @@ use crate::application::discovery_constraints::norm;
 pub use crate::application::discovery_constraints::{
     matches_hard_filters, validate_discovery_request,
 };
+use crate::application::discovery_plan_edit::DiscoveryPlanEditRules;
 
 pub struct PreparedDiscoveryRun {
     pub proposal_id: Uuid,

@@ -1,4 +1,4 @@
-use super::*;
+use crate::api::types::semantic_discovery::*;
 use crate::application::{
     discovery_refinement::proposal_revision, lab_selection::canonical_hash,
 };
@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 fn typed_pair() -> (Value, DiscoveryProposal, DiscoveryRule) {
     let mut wire: Value = serde_json::from_str(include_str!(
-        "../../../../tests/semantic_discovery/fixtures/legacy_v2_wire_contract.json"
+        "../../../tests/semantic_discovery/fixtures/legacy_v2_wire_contract.json"
     ))
     .unwrap();
     // This is a new explicit test value. Archived bytes without pipeline are

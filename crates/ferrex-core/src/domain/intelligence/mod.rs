@@ -42,8 +42,7 @@ impl fmt::Display for IntelligenceOutputFinishReason {
     }
 }
 
-mod provider_failure;
-pub use provider_failure::*;
+pub use ferrex_api_types::domain::intelligence::*;
 
 /// Provider-neutral error taxonomy for model discovery and completion calls.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]

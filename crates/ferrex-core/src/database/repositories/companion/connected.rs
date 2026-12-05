@@ -2,7 +2,10 @@
 //! capability before its receiver path and durable command storage are composed.
 use super::*;
 use crate::{
-    api::types::companion::connected::*, domain::companion::connected as rules,
+    api::types::companion::connected::*,
+    domain::companion::connected::{
+        self as rules, ReceiverSnapshotOrder, ReceiverSnapshotRules,
+    },
 };
 
 fn admission(error: rules::ConnectedError) -> CompanionError {

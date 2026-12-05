@@ -1,7 +1,9 @@
 use super::*;
 use crate::{
     api::types::{collections::*, semantic_discovery::*},
-    application::discovery_refinement::{proposal_revision, unique_works},
+    application::discovery_refinement::{
+        DiscoveryRuleRequest, proposal_revision, unique_works,
+    },
     database::repositories::{
         collections::PostgresCollectionRepository,
         semantic_discovery::{

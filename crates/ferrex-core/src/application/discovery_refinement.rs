@@ -11,38 +11,19 @@ fn invalid(message: &str) -> MediaError {
     MediaError::InvalidMedia(message.into())
 }
 
-impl DiscoveryRule {
-    /// Apply only the persisted server record, never re-parse an old proposal.
-    pub fn with_eligibility(mut self, proposal: &DiscoveryProposal) -> Self {
-        if let Some(plan) = &proposal.query_plan {
-            self.original_filters = Some(plan.explicit_filters.clone());
-        }
-        if let Some(eligibility) = &proposal.eligibility {
-            self.filters = eligibility.filters.clone();
-        }
-        self
-    }
+/// Builds the discovery request a persisted rule stands for. It lives here,
+/// not with [`DiscoveryRule`] in ferrex-api-types, because it answers with
+/// core's [`MediaError`].
+pub trait DiscoveryRuleRequest {
+    /// Deterministic persisted intent for discovery and live refresh. The
+    /// runtime binds steering identities to current authorized reference
+    /// evidence before any model sees it. No model generates or modifies the
+    /// hard constraints.
+    fn to_request(&self, request_id: Uuid) -> Result<DiscoveryRequest>;
+}
 
-    pub fn from_request(request: &DiscoveryRequest) -> Self {
-        Self {
-            version: 1,
-            original_filters: Some(request.filters.clone()),
-            pipeline: request.pipeline.clone(),
-            prompt: request.prompt.clone(),
-            library_ids: request.library_ids.clone(),
-            filters: request.filters.clone(),
-            reference_media_ids: request.reference_media_ids.clone(),
-            target_count: request.target_count,
-            use_watch_history: request.use_watch_history,
-            language: request.language.clone(),
-            steering: Vec::new(),
-        }
-    }
-
-    /// Deterministic persisted intent for discovery and live refresh. The runtime
-    /// binds steering identities to current authorized reference evidence before
-    /// any model sees it. No model generates or modifies the hard constraints.
-    pub fn to_request(&self, request_id: Uuid) -> Result<DiscoveryRequest> {
+impl DiscoveryRuleRequest for DiscoveryRule {
+    fn to_request(&self, request_id: Uuid) -> Result<DiscoveryRequest> {
         if self.version != 1 || self.steering.len() > 8 {
             return Err(invalid("Unsupported or overlong discovery rule"));
         }
@@ -357,3 +338,6 @@ pub fn order_reviewed_choices(
     }
     choices.extend(remaining);
 }
+
+#[cfg(test)]
+mod rationale_tests;

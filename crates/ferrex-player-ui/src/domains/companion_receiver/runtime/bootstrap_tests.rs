@@ -2,6 +2,7 @@
 //! worker and an actual predecessor process exit. No snapshot is pre-seeded.
 use super::super::enrollment::tests::{api, presence, read};
 use super::*;
+use ferrex_core::domain::companion::connected::ReceiverSnapshotRules;
 use ferrex_player_api::adapters::api_client_adapter::ApiClientAdapter;
 use ferrex_player_playback::contract::{BackendRequest, PlaybackTarget};
 use futures::StreamExt;

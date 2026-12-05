@@ -74,8 +74,8 @@
 // ratcheted here while field-level missing-doc cleanup continues incrementally.
 #![allow(missing_docs)]
 
-/// Versioned routes and API data transfer objects.
-pub mod api;
+/// Versioned routes and API data transfer objects, from `ferrex-api-types`.
+pub use ferrex_api_types::api;
 
 /// Domain module grouping core business logic.
 pub mod domain;

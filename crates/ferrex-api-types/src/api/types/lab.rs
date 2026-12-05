@@ -1,8 +1,13 @@
 //! Immutable Lab checkpoint and grounded selection contracts.
 use ferrex_model::{LibraryId, MediaID};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
+
+/// Recipe policy used when a create request leaves it out.
+pub fn default_policy() -> Value {
+    json!({"max_entries":50,"repeat":"stop"})
+}
 
 pub const SNAPSHOT_LIMIT: usize = 2_000;
 pub const CANDIDATE_LIMIT: usize = 48;
@@ -157,7 +162,7 @@ pub struct RecipeCreateRequest {
     #[serde(default)]
     pub alternate_count: usize,
     pub exact_movie_count: Option<usize>,
-    #[serde(default = "crate::application::lab_selection::default_policy")]
+    #[serde(default = "default_policy")]
     pub policy: Value,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

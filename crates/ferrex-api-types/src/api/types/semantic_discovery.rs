@@ -151,6 +151,35 @@ pub struct DiscoveryProposal {
     pub model: String,
 }
 
+impl DiscoveryRule {
+    /// Apply only the persisted server record, never re-parse an old proposal.
+    pub fn with_eligibility(mut self, proposal: &DiscoveryProposal) -> Self {
+        if let Some(plan) = &proposal.query_plan {
+            self.original_filters = Some(plan.explicit_filters.clone());
+        }
+        if let Some(eligibility) = &proposal.eligibility {
+            self.filters = eligibility.filters.clone();
+        }
+        self
+    }
+
+    pub fn from_request(request: &DiscoveryRequest) -> Self {
+        Self {
+            version: 1,
+            original_filters: Some(request.filters.clone()),
+            pipeline: request.pipeline.clone(),
+            prompt: request.prompt.clone(),
+            library_ids: request.library_ids.clone(),
+            filters: request.filters.clone(),
+            reference_media_ids: request.reference_media_ids.clone(),
+            target_count: request.target_count,
+            use_watch_history: request.use_watch_history,
+            language: request.language.clone(),
+            steering: Vec::new(),
+        }
+    }
+}
+
 impl DiscoveryProposal {
     /// Continue reuses the matching stored plan and evaluation, including a
     /// partial evaluation.
@@ -163,10 +192,9 @@ impl DiscoveryProposal {
         plan.version == 4
             && evaluation.version == 2
             && !evaluation.revision.is_empty()
-            && crate::application::lab_selection::canonical_hash(plan)
-                .is_ok_and(|revision| {
-                    revision == evaluation.query_plan_revision
-                })
+            && crate::canonical::canonical_hash(plan).is_ok_and(|revision| {
+                revision == evaluation.query_plan_revision
+            })
     }
 }
 
@@ -700,7 +728,3 @@ pub struct DiscoveryPipelineCapabilities {
 pub struct DiscoveryConsideredIdentitiesRequest {
     pub media_ids: Vec<MediaID>,
 }
-
-#[cfg(test)]
-#[path = "semantic_discovery/rationale_tests.rs"]
-mod rationale_tests;

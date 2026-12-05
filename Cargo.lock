@@ -2603,6 +2603,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrex-api-types"
+version = "0.1.2-alpha"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "ferrex-model",
+ "rkyv",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2 0.10.9",
+ "sqlx",
+ "thiserror 2.0.18",
+ "unicode-normalization",
+ "uuid",
+]
+
+[[package]]
 name = "ferrex-apple-ffi"
 version = "0.1.2-alpha"
 dependencies = [
@@ -2696,6 +2714,7 @@ dependencies = [
  "chrono",
  "constant_time_eq 0.4.2",
  "ed25519-dalek 2.2.0",
+ "ferrex-api-types",
  "ferrex-contracts",
  "ferrex-model",
  "ffmpeg-next",
@@ -2735,8 +2754,8 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "tracing",
- "url",
  "unicode-normalization",
+ "url",
  "uuid",
  "zeroize",
 ]
