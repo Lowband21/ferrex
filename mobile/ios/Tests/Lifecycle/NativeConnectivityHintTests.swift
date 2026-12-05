@@ -174,6 +174,9 @@ final class HintConnection: NativeConnectionPort {
     var direct = false
     /// Port 9 on loopback refuses: an item fails without leaving the device.
     var mediaPort: UInt16 = 9
+    /// Dials that retire the old route and then find none, as the direct
+    /// bridge does with no network.
+    var failingDials = 0
     private(set) var connects = 0
     private(set) var invalidations = 0
     private(set) var tickets = 0
@@ -196,6 +199,11 @@ final class HintConnection: NativeConnectionPort {
     }
     func connect(input: String) async throws -> ConnectionProfile {
         connects += 1
+        if failingDials > 0 {
+            failingDials -= 1
+            api.invalidate()
+            throw DirectConnectionHost.Failure.refused(.directUnavailable)
+        }
         _ = try await api.connect(input: input)
         guard let profile = self.profile else { throw DirectConnectionHost.Failure.stale }
         return profile
@@ -210,6 +218,8 @@ final class HintConnection: NativeConnectionPort {
         }
     }
     func request(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> (Data, Int) {
+        // Without a route nothing is answered, as DirectConnectionHost.
+        guard api.profile != nil else { throw DirectConnectionHost.Failure.unavailable }
         if let remaining = unanswered[path], remaining > 0 {
             unanswered[path] = remaining - 1
             api.lifecycle.append(.init(path: path, method: method, query: query, headers: headers, body: body))
@@ -235,7 +245,8 @@ final class HintConnection: NativeConnectionPort {
         }
     }
     func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> NativeExchange {
-        try await api.exchange(path: path, query: query, method: method, headers: headers, body: body)
+        guard api.profile != nil else { throw DirectConnectionHost.Failure.unavailable }
+        return try await api.exchange(path: path, query: query, method: method, headers: headers, body: body)
     }
     private func json(_ value: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: value) }
 }

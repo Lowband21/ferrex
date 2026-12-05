@@ -99,6 +99,9 @@ public final class NativeAuthorityOwner {
     private var parkedResume: Task<Void, Never>?
     private var parkedResumeID: UUID?
     private var redial: Task<Void, Never>?
+    /// A redial after a suspension found no route; the next usable path, the
+    /// return to the foreground or a playback command dials again.
+    private var redialPending = false
     // Session publication: identity, typed-state inputs and product traffic.
     let identity: NativeClientIdentity
     let traffic: NativeSessionTraffic
@@ -361,6 +364,7 @@ public final class NativeAuthorityOwner {
         parkedResumeID = nil
         redial?.cancel()
         redial = nil
+        redialPending = false
     }
 
     /// App state is a hint for what may be released, never a loss of authority.
@@ -371,6 +375,7 @@ public final class NativeAuthorityOwner {
             foreground = true
             stopHeartbeat()
             pausedSinceUS = nil
+            redialIfPending()
             if let driver {
                 if failure == .backgrounded { failure = nil }
                 driver.lifecycle(event)
@@ -426,7 +431,7 @@ public final class NativeAuthorityOwner {
     /// the wake and verifies access again if it is due.
     private func resumedFromSuspension(sleptUS: UInt64) {
         if currentMedia != nil { park() }
-        if connection.profile?.direct == true { redialRoute() }
+        if connection.profile?.direct == true || redialPending { redialRoute() }
         else { driver?.lifecycle(.resumed(sample: HostClock.sample(), sleptUS: sleptUS)) }
     }
 
@@ -519,6 +524,9 @@ public final class NativeAuthorityOwner {
         }
     }
 
+    private func redialIfPending() {
+        if redialPending { redialRoute() }
+    }
     /// Dial the direct bridge again after a suspension: iOS may reclaim a
     /// suspended app's listening sockets, and the bridge's loopback listener is
     /// one. The lifecycle, its session and its grant are kept; native permits
@@ -531,15 +539,18 @@ public final class NativeAuthorityOwner {
             let profile: ConnectionProfile
             do { profile = try await connection.connect(input: selection.input) }
             catch {
-                // Requests fail as unanswered and the lifecycle shows its
-                // outage; the next wake or usable path dials again.
+                // No route yet (the dial retired the old one): requests fail as
+                // unanswered and the lifecycle shows its outage. The next usable
+                // path, return to the foreground or playback command dials again.
                 guard let self, self.operation == expected else { return }
                 self.redial = nil
+                self.redialPending = true
                 self.driver?.lifecycle(.resumed(sample: HostClock.sample(), sleptUS: 0))
                 return
             }
             guard let self, self.operation == expected else { return }
             self.redial = nil
+            self.redialPending = false
             guard profile.identity == selection.server else {
                 self.revoke() // another server answered this address: authority loss
                 return
@@ -577,6 +588,7 @@ public final class NativeAuthorityOwner {
                 failure = nil
                 notify()
             }
+            redialIfPending()
             if let driver { driver.network(change) }
             else if routing != operation, authenticating != operation { recover() }
         case .unavailable, .localNetworkDenied:
@@ -1252,6 +1264,7 @@ public final class NativeAuthorityOwner {
     public func seek(seconds: Double) { command(.seek(seconds: seconds)) }
     private func command(_ command: NativeMediaSession.Command) {
         wake() // a remote command can be the first thing a suspended process does
+        redialIfPending()
         if currentMedia == nil, parked != nil {
             if command == .play { resumeParked() }
             return

@@ -109,6 +109,58 @@ final class NativeBackgroundLifecycleTests: XCTestCase {
         owner.applicationEvent(.resumed(sample: HostClock.sample(), sleptUS: 0))
     }
 
+    func testFailedRedialIsDialedAgainWhenThePathReturns() async throws {
+        let fixture = HintConnection()
+        fixture.direct = true
+        let owner = try await signedIn(fixture)
+        defer { owner.stop() }
+        let driver = try XCTUnwrap(owner.driver)
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        owner.applicationEvent(.backgrounded)
+        fixture.failingDials = 1 // no network yet when the process wakes
+        owner.lastBeat = beat(secondsAgo: 10)
+        owner.wake()
+        try await eventually { fixture.connects == 2 && fixture.profile == nil }
+        try await settle()
+        XCTAssertFalse(owner.canBrowse, "permits survived the retired route")
+        XCTAssertTrue(owner.driver === driver)
+        owner.wake() // a heartbeat alone does not hammer a missing network
+        try await settle()
+        XCTAssertEqual(fixture.connects, 2)
+        owner.networkChanged(.changed) // the path returns
+        try await eventually { fixture.connects == 3 && owner.canBrowse }
+        XCTAssertTrue(owner.driver === driver, "the lifecycle was restarted")
+        XCTAssertEqual(owner.session.state.identity?.authority, identity.authority)
+        owner.applicationEvent(.resumed(sample: HostClock.sample(), sleptUS: 0))
+    }
+
+    func testSuspensionOnADirectRouteOffersTheParkedItemAgainAfterTheRedial() async throws {
+        let origin = try SilentMediaOrigin()
+        let port = try await origin.start()
+        defer { origin.stop() }
+        let fixture = HintConnection()
+        fixture.direct = true
+        fixture.mediaPort = port
+        let owner = try await signedIn(fixture)
+        defer { owner.stop() }
+        try await owner.browse()
+        try await owner.play(XCTUnwrap(owner.items.first))
+        owner.pause()
+        owner.applicationEvent(.backgrounded)
+        owner.lastBeat = beat(secondsAgo: 10)
+        owner.wake()
+        try await eventually { fixture.connects == 2 && owner.canBrowse }
+        XCTAssertEqual(owner.playbackStop, .parked)
+        let info = try XCTUnwrap(MPNowPlayingInfoCenter.default().nowPlayingInfo, "the redial lost the lock-screen item")
+        XCTAssertEqual(info[MPMediaItemPropertyTitle] as? String, "Fixture movie")
+        XCTAssertEqual(info[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+        let tickets = fixture.tickets
+        owner.resume()
+        try await eventually { fixture.tickets == tickets + 1 && owner.player.currentItem != nil }
+        XCTAssertNil(owner.playbackStop)
+        owner.applicationEvent(.resumed(sample: HostClock.sample(), sleptUS: 0))
+    }
+
     func testSuspensionParksAPausedItemThatPlayLoadsAgain() async throws {
         let origin = try SilentMediaOrigin()
         let port = try await origin.start()
