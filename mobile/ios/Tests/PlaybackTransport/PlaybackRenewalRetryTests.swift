@@ -39,6 +39,44 @@ final class PlaybackRenewalRetryTests: XCTestCase {
         XCTAssertEqual(fixture.snapshot().leakedAccountHeaders, 0)
     }
 
+    /// The current grant's hard cutoff does not wait for a renewal: a ticket
+    /// source that never answers (and ignores cancellation) still loses the
+    /// item at the grant's end, and its late answer cannot bring it back.
+    func testCutoffEndsPlaybackWhileARenewalNeverAnswers() async throws {
+        let fixture = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(),
+                                                       renewsInPlace: true, ticketLifetime: 10)
+        defer { fixture.stop() }
+        let stream = try await fixture.start()
+        let request = fixture.ticketRequest(stream: stream)
+        let player = AVPlayer()
+        let transport = CookiePlaybackTransport(player: player)
+        defer { transport.invalidate() }
+        var losses: [PlaybackTransportError] = []
+        transport.onAuthorityLoss = { losses.append($0) }
+        var asked = 0
+        var stuck: CheckedContinuation<PlaybackCookieTicket, Never>?
+        try await transport.replace(url: stream, mediaID: fixture.mediaID) {
+            asked += 1
+            if asked == 1 { return try await PlaybackCookieTicketLoader.load(authorizedRequest: request, streamURL: stream) }
+            return await withCheckedContinuation { stuck = $0 } // the scheduled renewal never hears back
+        }
+        XCTAssertNotNil(player.currentItem)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(14))
+        while stuck == nil || player.currentItem != nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertNotNil(stuck, "the scheduled renewal never asked for a ticket")
+        XCTAssertNil(player.currentItem, "the cutoff waited for a renewal that never answered")
+        XCTAssertEqual(losses, [.expired])
+        let late = try await PlaybackCookieTicketLoader.load(authorizedRequest: request, streamURL: stream)
+        stuck?.resume(returning: late)
+        stuck = nil
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertNil(player.currentItem, "a late renewal brought the item back")
+        XCTAssertEqual(player.rate, 0)
+        XCTAssertEqual(losses, [.expired])
+    }
+
     func testRefusedScheduledRenewalStillFailsClosed() async throws {
         let fixture = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(),
                                                        renewsInPlace: true, ticketLifetime: 10)
