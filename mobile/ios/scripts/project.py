@@ -21,7 +21,11 @@ def generate(stage, *, remote=False):
 
     def configurations(name, settings):
         configs = [add(name + mode, "XCBuildConfiguration", name=mode,
-                       buildSettings={**settings, "SWIFT_OPTIMIZATION_LEVEL": "-Onone" if mode == "Debug" else "-O"})
+                       buildSettings={**settings,
+                                      "SWIFT_OPTIMIZATION_LEVEL": "-Onone" if mode == "Debug" else "-O",
+                                      # Match SwiftPM's Debug destination architecture.
+                                      # The Rust XCFramework still contains every slice.
+                                      "ONLY_ACTIVE_ARCH": "YES" if mode == "Debug" else "NO"})
                    for mode in ("Debug", "Release")]
         return add(name + "configs", "XCConfigurationList", buildConfigurations=configs,
                    defaultConfigurationIsVisible=0, defaultConfigurationName="Release")
