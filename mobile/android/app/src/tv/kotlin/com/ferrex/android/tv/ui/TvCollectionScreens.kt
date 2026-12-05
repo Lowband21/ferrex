@@ -17,9 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.ferrex.presentation.core.SaveNotice
 import com.ferrex.presentation.core.SavePhase
@@ -43,7 +41,7 @@ internal data class TvCollectionAction(val id: String, val label: String, val en
 @Composable
 internal fun TvCollectionSaveNotice(notice: SaveNotice, onSelect: () -> Unit, onDismiss: () -> Unit) {
     LaunchedEffect(notice) { delay(6_000); onDismiss() }
-    Popup(alignment = Alignment.BottomCenter, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
+    TvScaledPopup(alignment = Alignment.BottomCenter, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
         // The popup composes in its own window; focus is requested there, once its button exists.
         val focus = remember(notice) { FocusRequester() }
         LaunchedEffect(notice) { runCatching { focus.requestFocus() } }
@@ -69,7 +67,7 @@ internal fun TvCollectionSaveOverlay(state: CollectionSaveState, controller: Col
     val restorer = rememberTvFocusRestorer("collection-modal:${presentation.layerId}")
     val focused = restorer.state.lastTarget(restorer.screen)?.item.orEmpty()
     SideEffect { onFocusObserved(focused) }
-    Dialog(onDismissRequest = presentation.dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    TvScaledDialog(onDismissRequest = presentation.dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         CompositionLocalProvider(LocalTvFocusAllowed provides true) {
             BoxWithConstraints(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
             Surface(modifier = Modifier.widthIn(max = 620.dp).fillMaxWidth().heightIn(max = maxHeight),

@@ -82,8 +82,9 @@ internal fun TvCollectionMemberGrid(
     ObserveComposedGridFocus(registry, occurrences.size, indexByKey)
     BoxWithConstraints(modifier) {
     val columns = if (wide) {
-        tvWideColumns(maxWidth, maximum = if (directoryPreview) TvCompactGeometry.directoryPreviewColumns else TvCompactGeometry.wideColumns)
-    } else tvPosterColumns(maxWidth, maximum = if (directoryPreview) 5 else TvCompactGeometry.posterColumns)
+        // The directory preview's caps shape its pane; the full grid's caps keep their physical width.
+        if (directoryPreview) tvWideColumns(maxWidth, maximum = TvCompactGeometry.directoryPreviewColumns) else tvWideColumns(maxWidth)
+    } else if (directoryPreview) tvPosterColumns(maxWidth, maximum = 5) else tvPosterColumns(maxWidth)
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns), state = grid,
         modifier = Modifier.fillMaxSize().tvCompactFocusViewport().testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_CARDS)).onPreviewKeyEvent { event ->

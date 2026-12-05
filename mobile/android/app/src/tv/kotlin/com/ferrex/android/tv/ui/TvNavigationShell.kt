@@ -27,7 +27,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import com.ferrex.android.tv.ui.foundation.*
 import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.qa.browseViewportDiagnostics
@@ -163,7 +162,7 @@ internal fun TvNavigationShell(
         }
         if (more) {
             val dismiss = { restoreMoreFocus = true; more = false }
-            Dialog(onDismissRequest = dismiss) {
+            TvScaledDialog(onDismissRequest = dismiss) {
                 BackHandler(onBack = dismiss)
                 Surface(color = ModernBrowseTheme.Drawer, contentColor = ModernBrowseTheme.Text) {
                     TvActionPanel(listOf(

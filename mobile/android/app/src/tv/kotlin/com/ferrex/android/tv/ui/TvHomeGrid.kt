@@ -66,7 +66,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.ImageLoader
 import com.ferrex.android.core.browse.HomeLibraryTab
@@ -550,7 +549,7 @@ private fun TvGridControlPanelOverlay(
         }
     }
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    TvScaledDialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         CompositionLocalProvider(LocalTvFocusAllowed provides true) {
         Surface(color=androidx.compose.ui.graphics.Color(0xFF102129)) {
         Box(
@@ -683,7 +682,7 @@ internal fun TvBrowseMediaGrid(
         val density = LocalDensity.current
         val gap = TvCompactGeometry.gridGap
         val cellWidth = ((availableWidth - gap * (columns - 1)) / columns).coerceAtLeast(1.dp)
-        val caption = tvDenseCaptionHeight(density)
+        val caption = tvDenseCaptionHeight(density, LocalTvUiScale.current)
         val compactReading = with(density) { 69.sp.toDp() } + 54.dp
         val richReading = compactReading + with(density) { 62.sp.toDp() } + 16.dp
         val geometry = with(density) {

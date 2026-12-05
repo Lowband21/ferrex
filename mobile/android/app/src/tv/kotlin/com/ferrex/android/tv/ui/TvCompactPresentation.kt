@@ -78,11 +78,19 @@ internal enum class TvCompactTextRole(val size: Int, val lineHeight: Int, val we
 }
 
 @Composable
-internal fun tvCompactTextStyle(role: TvCompactTextRole): TextStyle = MaterialTheme.typography.bodySmall.copy(
-    fontSize = role.size.sp,
-    lineHeight = role.lineHeight.sp,
-    fontWeight = role.weight,
-)
+internal fun tvCompactTextStyle(role: TvCompactTextRole): TextStyle {
+    val size = role.flooredSp(LocalTvUiScale.current)
+    return MaterialTheme.typography.bodySmall.copy(
+        fontSize = size.sp,
+        lineHeight = role.flooredLineSp(LocalTvUiScale.current).sp,
+        fontWeight = role.weight,
+    )
+}
+
+/** The authored size, raised when the app draws smaller ([tvUiScale] < 1) so the drawn text keeps the role's floor. */
+internal fun TvCompactTextRole.flooredSp(uiScale: Float): Float = maxOf(size.toFloat(), floorSp / uiScale)
+
+internal fun TvCompactTextRole.flooredLineSp(uiScale: Float): Float = flooredSp(uiScale) * lineHeight / size
 
 /** A role's style at the Home row scale: the size shrinks with the rows choice down to the role's floor. */
 @Composable
@@ -95,7 +103,10 @@ internal fun Int.tvPx(): Dp = with(LocalDensity.current) { this@tvPx.toDp() }
 
 /** Keep the authored density when a complete year/runtime fits at the actual native text size. */
 @Composable
-internal fun tvPosterColumns(availableWidth: Dp, maximum: Int = TvCompactGeometry.posterColumns): Int {
+internal fun tvPosterColumns(
+    availableWidth: Dp,
+    maximum: Int = tvScaledColumnCap(TvCompactGeometry.posterColumns, LocalTvUiScale.current),
+): Int {
     val measurer = rememberTextMeasurer()
     val metadata = measurer.measure("2000 • 180 min", tvCompactTextStyle(TvCompactTextRole.Metadata), softWrap = false)
     val minimumWidth = maxOf(76.dp, with(LocalDensity.current) { metadata.size.width.toDp() })
@@ -105,7 +116,10 @@ internal fun tvPosterColumns(availableWidth: Dp, maximum: Int = TvCompactGeometr
 }
 
 @Composable
-internal fun tvWideColumns(availableWidth: Dp, maximum: Int = TvCompactGeometry.wideColumns): Int {
+internal fun tvWideColumns(
+    availableWidth: Dp,
+    maximum: Int = tvScaledColumnCap(TvCompactGeometry.wideColumns, LocalTvUiScale.current),
+): Int {
     val sample = rememberTextMeasurer().measure(
         "Wide artwork", tvCompactTextStyle(TvCompactTextRole.WideTitle), softWrap = false,
     )

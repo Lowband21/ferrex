@@ -393,9 +393,12 @@ private fun DenseTvPosterCardContent(
 private val TvDenseCaptionGap = 6.dp
 private val TvDenseCaptionLineGap = 3.dp
 
-/** The grid caption under a poster: one title line and one details line, the same on every card. */
-internal fun tvDenseCaptionHeight(density: Density): Dp = TvDenseCaptionGap + TvDenseCaptionLineGap +
-    with(density) { (TvCompactTextRole.CardTitle.lineHeight + TvCompactTextRole.Metadata.lineHeight).sp.toDp() }
+/**
+ * The grid caption under a poster: one title line and one details line, the same on every card. The
+ * lines are the drawn ones, which keep their floors when the app draws smaller ([tvUiScale] < 1).
+ */
+internal fun tvDenseCaptionHeight(density: Density, uiScale: Float = 1f): Dp = TvDenseCaptionGap + TvDenseCaptionLineGap +
+    with(density) { (TvCompactTextRole.CardTitle.flooredLineSp(uiScale) + TvCompactTextRole.Metadata.flooredLineSp(uiScale)).sp.toDp() }
 
 /** A fixed number of lines, so every card in a rail, and so the rail itself, has one height. */
 @Composable

@@ -42,7 +42,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.core.browse.CachedBrowseProjection
 import com.ferrex.android.core.browse.BrowseViewportDemand
@@ -1284,6 +1283,9 @@ internal fun TvHomeScreen(
             focus, libraryGridState, currentCollectionGrid, currentDetailScroll, appliedBrowseQuery.identityKey,
             if (modalVisible) modalFocus else "", observer)
     }
+    // The signed-in app follows the rows choice (live while the preview adjusts it); Home stays at the
+    // display density inside homeStage. The player is not scaled yet.
+    TvUiScaled(homeRowsAdjust?.shown ?: homeRows) {
     com.ferrex.android.tv.ui.channels.TvArtworkReadHost(artworkController, imageResolutions, imageLoader, artworkDemand) {
     SelectedBackgroundHost(enabled = childScreen == null || childScreen is TvHomeChild.Grid || childScreen == TvHomeChild.Collections ||
         homeRowsAdjust != null) {
@@ -1296,7 +1298,7 @@ internal fun TvHomeScreen(
     }
     CompositionLocalProvider(LocalTvFocusAllowed provides !modalVisible) {
     val rootDestination = when (childScreen) { TvHomeChild.Collections -> "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; is TvHomeChild.Grid -> "browse"; else -> "home" }
-    TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> "Collections"; "browse" -> "Browse"; "search" -> "Search"; "channels" -> channelPresentation?.board?.board?.title ?: "Channels"; "account" -> if (homeRowsAdjust != null) "Rows on Home" else "Account & Server"; else -> "Home" },
+    TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> "Collections"; "browse" -> "Browse"; "search" -> "Search"; "channels" -> channelPresentation?.board?.board?.title ?: "Channels"; "account" -> if (homeRowsAdjust != null) "Display size" else "Account & Server"; else -> "Home" },
         enabled = childScreen !is TvHomeChild.Detail, modalVisible = modalVisible,
         headerFocus = headerFocus, onDestination = ::selectRoot, onBack = if(nav.collectionFrame() != null) ({ handleBack(BackSource.EXPLICIT) }) else null,
         onRefresh = if(childScreen == TvHomeChild.Collections && inspection == null) ({ collectionSaveController?.loadDirectory() }) else null,
@@ -1306,7 +1308,7 @@ internal fun TvHomeScreen(
     // Home and its rows preview: the same stage, each with its own place and focus.
     val homeStage: @Composable (Int, TvFocusRestorer, androidx.compose.foundation.ScrollState,
         MutableMap<String, androidx.compose.foundation.lazy.LazyListState>, (() -> Boolean)?) -> Unit =
-        { rows, focus, scroll, rails, focusHeader -> TvHomeContent(
+        { rows, focus, scroll, rails, focusHeader -> TvUnscaled { TvHomeContent(
                 state = state,
                 repositoryState = repositoryState,
                 homeFeature = homeFeature,
@@ -1361,7 +1363,7 @@ internal fun TvHomeScreen(
                 onOpenDiagnostics = onOpenDiagnostics,
                 contentPadding = rootPadding,
                 rows = rows,
-        ) }
+        ) } }
     when (val screen = childScreen) {
         TvHomeChild.Account -> TvHomeRowsHost(homeRows, homeRowsAdjust, onAdjust = { homeRowsAdjust = it }, onKeep = { kept ->
             homeRows = kept
@@ -1513,7 +1515,7 @@ internal fun TvHomeScreen(
     com.ferrex.android.ui.watch.BulkWatchDialog(watchRepository?.bulkWatch, {com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)})
     if (collectionActionId != null) {
         val dismissAction = { collectionActionId = null; collectionActionBusy = false; collectionActionError = null; collectionActionRetry = null }
-        Dialog(onDismissRequest = dismissAction) {
+        TvScaledDialog(onDismissRequest = dismissAction) {
             Surface(color = ModernBrowseTheme.Drawer, contentColor = ModernBrowseTheme.Text) {
                 TvActionPanel(buildList {
                     if (!collectionActionBusy) add(TvActionPanelAction("retry", "Retry", TvActionRole.Retry) { collectionActionRetry?.invoke() })
@@ -1531,6 +1533,7 @@ internal fun TvHomeScreen(
         saveNotice?.let { notice ->
             TvCollectionSaveNotice(notice, onSelect = { saveNotice = null; controller.reopen(notice.op) }, onDismiss = { saveNotice = null })
         }
+    }
     }
     }
     }

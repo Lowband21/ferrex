@@ -53,7 +53,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.ferrex.android.core.browse.BrowseDraftInputIntent
@@ -247,7 +246,7 @@ private fun TvBrowseQueryDialogContent(
         val target = focus.move(navigationKeys, delta) ?: return
         if (focus.actual == target) focusRestorer.record(surfaceKey, target)
     }
-    Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    TvScaledDialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val keyboard = LocalSoftwareKeyboardController.current
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect { dialogWindow?.setDimAmount(.5f) }

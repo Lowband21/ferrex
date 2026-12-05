@@ -1,12 +1,12 @@
 package com.ferrex.android.tv.navigation
 
+import com.ferrex.android.tv.ui.TvScaledDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ferrex.android.ui.auth.tv.TvAuthorizationSurface
 import com.ferrex.android.navigation.TvAuthorizationCoordinator
@@ -256,7 +256,7 @@ internal fun TvFerrexNavGraph(
     if (diagnosticsOpen) {
         key(diagnosticsAuthority) {
             // A separate full-screen window owns focus/input while the exact caller stays alive.
-            Dialog(
+            TvScaledDialog(
                 onDismissRequest = { diagnosticsOpen = false },
                 properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
             ) {

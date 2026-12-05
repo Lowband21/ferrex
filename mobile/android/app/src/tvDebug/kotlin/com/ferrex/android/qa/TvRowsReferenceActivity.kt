@@ -30,6 +30,8 @@ import com.ferrex.android.core.tvfocus.TvHomeFocusPolicy
 import com.ferrex.android.core.watch.ContinueWatchingCard
 import com.ferrex.android.core.watch.ContinueWatchingProgressState
 import com.ferrex.android.tv.ui.TvHomeContent
+import com.ferrex.android.tv.ui.TvUiScaled
+import com.ferrex.android.tv.ui.TvUnscaled
 import com.ferrex.android.tv.ui.TvHomeRowChoices
 import com.ferrex.android.tv.ui.TvHomeRowsAdjust
 import com.ferrex.android.tv.ui.TvHomeRowsHost
@@ -168,14 +170,16 @@ private fun ProductionHomeRows(
     }
     val title = when {
         destination != "account" -> "Home"
-        rowsAdjust != null -> "Rows on Home"
+        rowsAdjust != null -> "Display size"
         else -> "Account & Server"
     }
+    // As TvHomeScreen: the app follows the rows choice, live while the preview adjusts it; Home does not.
+    TvUiScaled(rowsAdjust?.shown ?: homeRows) {
     TvNavigationShell(destination, title, enabled = true, modalVisible = false, headerFocus = header,
         onDestination = { if (it == "home" || it == "account") destination = it }, onDiagnostics = {},
         modernTypography = true, homeFocusRestorer = focusRestorer) { padding ->
         val home: @Composable (Int, TvFocusRestorer, ScrollState, MutableMap<String, LazyListState>, (() -> Boolean)?) -> Unit =
-            { shown, focus, scroll, rails, focusHeader -> TvHomeContent(
+            { shown, focus, scroll, rails, focusHeader -> TvUnscaled { TvHomeContent(
             state = state, repositoryState = null, homeFeature = homeFeature, homeActions = actions,
             movieLibraryInfos = emptyList(), seriesLibraryInfos = emptyList(),
             movieLibraries = emptyList(), seriesLibraries = emptyList(),
@@ -191,7 +195,7 @@ private fun ProductionHomeRows(
             onSignOut = {}, onChangeServer = {}, onResetConnection = {}, onOpenDiagnostics = {},
             onFocusHeader = focusHeader, scrollState = scroll, railStates = rails, contentPadding = padding,
             rows = shown, homeHeaderKeys = tvHomeHeaderKeys(channelsEnabled = false),
-        ) }
+        ) } }
         if (destination == "account") {
             // TvHomeScreen handles Back in production; here it returns to Home the same way.
             androidx.activity.compose.BackHandler(enabled = rowsAdjust == null) { destination = "home" }
@@ -207,6 +211,7 @@ private fun ProductionHomeRows(
         } else {
             home(homeRows, focusRestorer, homeScroll, homeRails) { runCatching { header.requestFocus() }.isSuccess }
         }
+    }
     }
 }
 

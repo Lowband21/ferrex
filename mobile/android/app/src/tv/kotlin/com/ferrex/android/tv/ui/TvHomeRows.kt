@@ -135,7 +135,9 @@ internal fun TvHomeRowsPreview(
     val requester = remember { FocusRequester() }
     BackHandler { send(TvHomeRowsInput.Cancel) }
     LaunchedEffect(requester) { runCatching { requester.requestFocus() } }
-    Box(modifier.fillMaxSize()) {
+    // The preview and its control stay at the display density while the rest of the app rescales with
+    // each step, so the control holds still under the user.
+    TvUnscaled { Box(modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalTvFocusAllowed provides false) { home(adjust.shown) }
         Row(
             // Home's top inset is 12dp; the end inset is about the row headers' own.
@@ -153,7 +155,7 @@ internal fun TvHomeRowsPreview(
                     input?.let(::send)
                     true
                 }
-                .semantics { contentDescription = "Rows on Home: ${tvHomeRowsLabel(adjust.shown)}. OK keeps, Back cancels." }
+                .semantics { contentDescription = "Display size: ${tvHomeRowsLabel(adjust.shown)}. OK keeps, Back cancels." }
                 .focusable(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -164,7 +166,7 @@ internal fun TvHomeRowsPreview(
             TvCompactText(tvHomeRowsLabel(adjust.shown), TvCompactTextRole.Section, maxLines = 1)
             Chevron(-90f, adjust.canShowMore)
         }
-    }
+    } }
 }
 
 @Composable

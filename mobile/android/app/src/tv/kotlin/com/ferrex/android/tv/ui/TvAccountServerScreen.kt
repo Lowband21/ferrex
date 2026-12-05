@@ -287,7 +287,7 @@ internal fun TvAccountServerScreen(
                     supportingText = if (requiresPinSetup) "Connection: $connectionLabel · Password sign-in is active. PIN sign-in is not set up for this TV." else "Connection: $connectionLabel",
                     actions = listOfNotNull(
                         onAdjustHomeRows?.let {
-                            TvActionPanelAction("home-rows", "Rows on Home · $homeRows", TvActionRole.SettingsExit, onSelect = it)
+                            TvActionPanelAction("home-rows", "Display size · ${tvHomeRowsLabel(homeRows)}", TvActionRole.SettingsExit, onSelect = it)
                         },
                         TvActionPanelAction("diagnostics", "Diagnostics", TvActionRole.SettingsExit, onSelect = onDiagnostics),
                         TvActionPanelAction("server", "Change server", TvActionRole.SettingsExit, onSelect = onChangeServer),

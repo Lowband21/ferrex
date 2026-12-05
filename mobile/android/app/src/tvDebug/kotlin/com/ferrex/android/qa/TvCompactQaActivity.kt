@@ -103,6 +103,7 @@ class TvCompactQaActivity : ComponentActivity() {
         // Production's caption strings (LibraryBrowseModels): "1990 • 92 min", and every third card in
         // the series form "1990 • 24 episode(s)", the longest details line a Browse card shows.
         val productionDetails=intent.getBooleanExtra("production_details",false)
+        val uiRows=intent.getIntExtra("rows",TvUiScaleReferenceRows).coerceIn(TvHomeRowChoices)
         val emptyLibrary=intent.getBooleanExtra("empty_library",false)
         val hydrationDelay=intent.getIntExtra("hydration_delay_ms",2500)
         val entryDataDelay=intent.getIntExtra("entry_data_delay_ms",0)
@@ -234,7 +235,8 @@ class TvCompactQaActivity : ComponentActivity() {
         setContent { FerrexTheme(tv=true) { ModernBrowseTypography {
             val normalDensity=LocalDensity.current
             val density=if(large) Density(normalDensity.density,1.3f) else normalDensity
-            CompositionLocalProvider(LocalDensity provides density) {
+            // The app at the rows choice (`--ei rows N`), as TvHomeScreen draws it.
+            CompositionLocalProvider(LocalDensity provides density) { TvUiScaled(uiRows) {
                 var qaSelection by remember { mutableStateOf(LibraryBrowseSelection()) }
                 var qaEditorVisit by remember { mutableStateOf<String?>(null) }
                 var qaRestoreOpener by remember { mutableStateOf(false) }
@@ -455,7 +457,7 @@ class TvCompactQaActivity : ComponentActivity() {
                     }
                 }
             }
-                }
+                }}
         } } }
     }
     companion object {
