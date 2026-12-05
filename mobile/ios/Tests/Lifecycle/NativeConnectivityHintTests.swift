@@ -160,20 +160,32 @@ final class NativeConnectivityHintTests: XCTestCase {
 }
 
 /// `SessionAPIFixture`'s account API plus the engineering browse, a playback
-/// ticket and a refused loopback media address, with counted route dials and
-/// retirements and paths that go unanswered on request.
+/// ticket and a loopback media address (refused unless `mediaPort` names a
+/// listener), with counted route dials, retirements and tickets, paths that go
+/// unanswered on request, and an optional direct-route profile.
 @MainActor
-private final class HintConnection: NativeConnectionPort {
+final class HintConnection: NativeConnectionPort {
     let api = SessionAPIFixture()
     let store = MemorySecretStore()
     /// Paths that fail as unanswered (no route, no response) this many times.
     var unanswered: [String: Int] = [:]
+    /// Report the route as the direct bridge (a loopback listener the system
+    /// may reclaim while the app is suspended).
+    var direct = false
+    /// Port 9 on loopback refuses: an item fails without leaving the device.
+    var mediaPort: UInt16 = 9
     private(set) var connects = 0
     private(set) var invalidations = 0
+    private(set) var tickets = 0
     private let movie = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
     private let library = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 
-    var profile: ConnectionProfile? { api.profile }
+    var profile: ConnectionProfile? {
+        guard let profile = api.profile else { return nil }
+        guard direct else { return profile }
+        return ConnectionProfile(savedEndpoint: profile.savedEndpoint, identity: profile.identity,
+                                 serverId: profile.serverId, direct: true)
+    }
     var beforeInvalidate: (@MainActor () -> Void)? {
         get { api.beforeInvalidate }
         set { api.beforeInvalidate = newValue }
@@ -184,13 +196,14 @@ private final class HintConnection: NativeConnectionPort {
     }
     func connect(input: String) async throws -> ConnectionProfile {
         connects += 1
-        return try await api.connect(input: input)
+        _ = try await api.connect(input: input)
+        guard let profile = self.profile else { throw DirectConnectionHost.Failure.stale }
+        return profile
     }
     func mediaEndpoint(mediaID: UUID, lifetime: NativeResourceLifetime) throws -> NativeMediaEndpoint {
         try lifetime.requireCurrent()
         guard profile != nil else { throw DirectConnectionHost.Failure.unavailable }
-        // Port 9 on loopback refuses: the item fails without leaving the device.
-        let url = URL(string: "http://127.0.0.1:9/__ferrex_connect/fixture/api/v1/stream/\(mediaID.uuidString.lowercased())")!
+        let url = URL(string: "http://127.0.0.1:\(mediaPort)/__ferrex_connect/fixture/api/v1/stream/\(mediaID.uuidString.lowercased())")!
         return NativeMediaEndpoint(mediaID: mediaID, lifetime: lifetime) { [weak self] in
             guard self?.profile != nil else { throw DirectConnectionHost.Failure.stale }
             return url
@@ -213,6 +226,7 @@ private final class HintConnection: NativeConnectionPort {
                 "items": [["media_id": ["Movie": movie], "library_id": library, "reference": ["Movie": [
                     "id": movie, "library_id": library, "title": "Fixture movie", "file": ["id": movie]]]]]]]), 200)
         case "api/v1/stream/\(movie)/ticket" where signedIn:
+            tickets += 1
             return (try json(["status": "success", "data": [
                 "access_token": "fp1.\(movie).\(UUID().uuidString.lowercased()).\(String(repeating: "a", count: 43))",
                 "expires_in": 300, "transport": "cookie_v1", "cookie_name": "ferrex_playback_v1"]]), 200)

@@ -6,10 +6,14 @@ import XCTest
 
 @MainActor
 final class NativeAuthorityIntegrationTests: XCTestCase {
-    func testMediaRevokeCancelsPendingAcquisitionBeforeClearingPlayer() async throws {
+    /// An interruption pauses and never revokes (the reversed policy); a lapse
+    /// of the media lease still fences in the original order: the pending
+    /// acquisition is cancelled before the player clears and the route retires.
+    func testInterruptionPausesWithoutRevokingAndALapseStillFencesInOrder() async throws {
         let player = AVPlayer()
         let transport = CookiePlaybackTransport(player: player)
-        let media = NativeMediaSession(player: player, command: { _ in }, observation: { _ in })
+        var commands: [NativeMediaSession.Command] = []
+        let media = NativeMediaSession(player: player, command: { commands.append($0) }, observation: { _ in })
         let host = DirectConnectionHost()
         var order: [String] = []
         let boundary = NativeAuthorityBoundary(invalidateTransport: {
@@ -24,6 +28,7 @@ final class NativeAuthorityIntegrationTests: XCTestCase {
         defer { media.stop() }
         _ = try await host.connect(input: "https://example.invalid")
         let lifetime = boundary.bind(until: .max, now: { HostClock.sample().continuousUS })
+        media.authorize(title: "Fixture", validUntilContinuousUS: HostClock.sample().continuousUS + 60_000_000)
         let endpoint = try host.mediaEndpoint(mediaID: UUID(), lifetime: lifetime)
         let gate = NativeTicketGate(media: endpoint.mediaID)
         defer { gate.finish() }
@@ -34,6 +39,11 @@ final class NativeAuthorityIntegrationTests: XCTestCase {
         order.removeAll()
         NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil,
             userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        XCTAssertEqual(order, [], "an interruption revoked")
+        XCTAssertEqual(commands, [.pause])
+        XCTAssertTrue(lifetime.isCurrent)
+        XCTAssertNoThrow(try endpoint.resolve())
+        media.revoke() // the media lease lapsed
         XCTAssertEqual(order, ["transport", "route"])
         XCTAssertNil(player.currentItem)
         XCTAssertThrowsError(try endpoint.resolve())

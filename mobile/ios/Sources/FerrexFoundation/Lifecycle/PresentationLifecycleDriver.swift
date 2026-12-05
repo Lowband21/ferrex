@@ -6,6 +6,11 @@ import FerrexPresentationFfi
 
 /// Feeds native time/events into the existing shared controller. It neither
 /// mints Authority nor implements a parallel connection/access state machine.
+///
+/// It runs in every app state, as Android's does: while the process runs in
+/// the background (playing media), its timer keeps verifying access; while
+/// the process is suspended nothing fires, and the next step's
+/// suspend-inclusive clock tells the lifecycle what lapsed meanwhile.
 @MainActor
 public final class PresentationLifecycleDriver {
     private let handle = ConnectionLifecycleHandle()
@@ -13,8 +18,9 @@ public final class PresentationLifecycleDriver {
     private let invalidateNative: @MainActor () -> Void
     private var timer: Timer?
     private var timerID = UUID()
-    private var foreground = false
+    private var running = true
 
+    /// `invalidateNative` runs when the driver stops.
     public init(invalidateNative: @escaping @MainActor () -> Void,
                 receive: @escaping @MainActor (ConnectionLifecycleStep) -> Void) {
         self.invalidateNative = invalidateNative
@@ -29,24 +35,19 @@ public final class PresentationLifecycleDriver {
         let step = handle.step(event: event, now: Now(monoUs: clock.continuousUS, unixMs: clock.unixMS))
         arm(step.wakeAtUs)
         receive(step)
-        // An already-running effect can complete after resign-active. Its shared
-        // result is retained, but native transport/media/cache stay unavailable.
-        if !foreground { invalidateNative() }
     }
 
+    /// The app's foreground and wake signals. Backgrounding and locking
+    /// withdraw nothing and keep the timer: it fires whenever the process runs.
     public func lifecycle(_ event: ApplicationLifecycle.Event) {
         switch event {
         case .resumed(let sample, let sleptUS):
-            foreground = true
+            guard running else { return }
             let step = handle.step(event: .resumed(sleptUs: sleptUS),
                                    now: Now(monoUs: sample.continuousUS, unixMs: sample.unixMS))
             arm(step.wakeAtUs)
             receive(step)
-        case .backgrounded, .protectedDataUnavailable:
-            foreground = false
-            arm(nil)
-            invalidateNative()
-        case .protectedDataAvailable:
+        case .backgrounded, .protectedDataUnavailable, .protectedDataAvailable:
             // Availability permits retrying Keychain reads; it does not validate
             // stored credentials or permit network/media activity by itself.
             break
@@ -57,26 +58,26 @@ public final class PresentationLifecycleDriver {
     /// resets the lifecycle's backoff and recovers an outage at once; a lost
     /// one shows up as an outage only when a request actually goes unanswered.
     public func network(_ change: NetworkPathObserver.Change) {
-        if foreground, case .changed = change { send(.networkAvailable) }
+        if running, case .changed = change { send(.networkAvailable) }
     }
 
     private func arm(_ deadline: UInt64?) {
         timer?.invalidate()
         timer = nil
         timerID = UUID()
-        guard foreground, let deadline else { return }
+        guard running, let deadline else { return }
         let id = timerID
         let now = HostClock.sample().continuousUS
         let delay = deadline > now ? Double(deadline - now) / 1_000_000 : 0
         timer = Timer.scheduledTimer(withTimeInterval: max(delay, 0.001), repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.foreground, self.timerID == id else { return }
+                guard let self, self.running, self.timerID == id else { return }
                 self.send(.tick)
             }
         }
     }
     public func stop() {
-        foreground = false
+        running = false
         arm(nil)
         invalidateNative()
     }

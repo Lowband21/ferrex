@@ -75,6 +75,11 @@ public final class CookiePlaybackTransport {
         // The loopback capability is local to this process/device. Sending it to
         // an AirPlay receiver is not an authorized transport handoff.
         player.allowsExternalPlayback = false
+        #if os(iOS)
+        // Keep the audio going when the app leaves the foreground with a video
+        // layer attached (background audio), as Android's playback service does.
+        player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+        #endif
     }
 
     #if os(iOS)

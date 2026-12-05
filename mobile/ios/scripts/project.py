@@ -94,13 +94,16 @@ def generate(stage, *, remote=False):
     client_test_resources = [build_file("AppTests/Fixtures/PresentationCorpus", "folder"),
                              build_file("AppTests/Fixtures/RemoteCorpus", "folder")]
     client_settings = {
+        # Background audio (UIBackgroundModes) lives in a partial plist: the
+        # generated-plist build settings cannot express it.
+        "FerrexEngineering": {"INFOPLIST_FILE": "EngineeringApp/Info.plist"},
         CLIENT_APP: {
             "PRODUCT_BUNDLE_IDENTIFIER": CLIENT_BUNDLE_ID, "TARGETED_DEVICE_FAMILY": "1",
             # Development defaults, as Android's (versionName 0.1.0, versionCode 1). build.py
             # release passes the landing queue's version and code; Info.plist expands both.
             "MARKETING_VERSION": "0.1.0", "CURRENT_PROJECT_VERSION": "1",
-            # Generated keys merge into the committed partial plist (URL types and
-            # background modes land there later); it owns the launch screen.
+            # Generated keys merge into the committed partial plist, which owns
+            # the launch screen and background audio (URL types land there later).
             "INFOPLIST_FILE": f"App/{CLIENT_APP}/Info.plist", "INFOPLIST_KEY_UILaunchScreen_Generation": "NO",
             "INFOPLIST_KEY_CFBundleDisplayName": "Ferrex",
             "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": "YES",

@@ -21,9 +21,9 @@ public final class NativeSession {
 
 /// The fence every product request and socket carries: the native operation
 /// that owns the lifecycle driver, plus the authority Rust keeps controllers
-/// bound to. A token refresh, re-verification or library scan keeps it; a new
-/// login, sign-out, another server, background, a path change or an access
-/// change replaces it.
+/// bound to. A token refresh, re-verification, library scan, background,
+/// lock, path change or route redial keeps it; a new login, sign-out, another
+/// server or an access change replaces it.
 struct NativeSessionGeneration: Equatable, Sendable {
     let operation: UUID
     let server: String

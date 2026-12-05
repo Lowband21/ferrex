@@ -10,6 +10,14 @@ import FerrexPresentationFfi
 /// authority and resume policy; native generations fence only resources, async
 /// work and observations. Product screens read `session` and talk to the
 /// server through `send(_:)` and `openWebSocket(_:)` (NativeSession.swift).
+///
+/// App state is never a loss of authority, as on the Android phone: resign
+/// active, the background, a lock, an interruption, a route change or a network
+/// change withdraws nothing. Playing media keeps playing in the background
+/// (UIBackgroundModes audio); a paused item stays offered for
+/// `pausedGraceUS` in the background; a process suspension parks a loaded
+/// item and dials a direct route again on wake. Sign-out, another account or
+/// server, and refused or lapsed access still tear down in the fenced order.
 @MainActor
 public final class NativeAuthorityOwner {
     public struct Item: Identifiable, Sendable {
@@ -32,6 +40,12 @@ public final class NativeAuthorityOwner {
     /// Why the chosen item stopped while the session stayed ready; nil while
     /// an item plays, before any item, and once the session ends.
     public private(set) var playbackStop: NativePlaybackStop?
+    /// Android's paused grace (`FerrexPlaybackService.PAUSED_GRACE_MS`): a
+    /// paused item stays offered this long while the app is in the background,
+    /// then it is released for good (`NativePlaybackStop.pausedTooLong`).
+    public static let pausedGraceUS: UInt64 = 600_000_000
+    /// A background heartbeat gap longer than this means the process was suspended.
+    static let suspensionGapUS: UInt64 = 5_000_000
     public private(set) var deviceID: UUID?
     public var canBrowse: Bool { lifetime?.isCurrent == true && cachePermit != nil }
 
@@ -63,8 +77,28 @@ public final class NativeAuthorityOwner {
     private var deadlineTimer: Timer?
     private var proxyTimer: Timer?
     private var proxyConfiguration: NSDictionary?
+    /// Not in the background (active or inactive). Only automatic reconnects
+    /// and the paused grace depend on it; no work or permit does.
     var foreground = false
     private var stopping = false
+    /// Background bookkeeping: when a loaded or parked item started being
+    /// paused in the background, and the heartbeat that notices a suspension.
+    var pausedSinceUS: UInt64?
+    var pausedGrace: UInt64 = NativeAuthorityOwner.pausedGraceUS
+    var lastBeat: HostClockSample?
+    private var heartbeat: Timer?
+    /// A released item still offered for Play (`NativePlaybackStop.parked`).
+    private struct Parked {
+        let item: Item
+        let server: String
+        let account: String
+        let positionUS: UInt64?
+        let durationUS: UInt64?
+    }
+    private var parked: Parked?
+    private var parkedResume: Task<Void, Never>?
+    private var parkedResumeID: UUID?
+    private var redial: Task<Void, Never>?
     // Session publication: identity, typed-state inputs and product traffic.
     let identity: NativeClientIdentity
     let traffic: NativeSessionTraffic
@@ -97,21 +131,8 @@ public final class NativeAuthorityOwner {
         command: { [weak self] command in self?.command(command) },
         observation: { [weak self] value in self?.observed(value) })
     private lazy var lifecycle = ApplicationLifecycle(
-        revoke: { [weak self] in self?.suspend() },
-        sink: { [weak self] event in
-            guard let self else { return }
-            switch event {
-            case .resumed:
-                self.foreground = true
-                self.reloadAndRecover()
-            case .protectedDataAvailable:
-                if UIApplication.shared.applicationState == .active {
-                    self.foreground = true
-                    self.reloadAndRecover()
-                }
-            case .backgrounded, .protectedDataUnavailable: break
-            }
-        })
+        revoke: { [weak self] in self?.revoke() }, // only when the owner stops
+        sink: { [weak self] event in self?.applicationEvent(event) })
     private lazy var network = NetworkPathObserver { [weak self] change in self?.networkChanged(change) }
 
     public convenience init(store: any SecretStore = KeychainSecretStore(service: "app.ferrex.engineering"),
@@ -139,9 +160,12 @@ public final class NativeAuthorityOwner {
         self.transport = CookiePlaybackTransport(player: player)
         connection.beforeInvalidate = { [weak self] in self?.revoke(retireConnection: false) }
         transport.onAuthorityLoss = { [weak self] error in
-            self?.mediaStopped(error == .streamFailed ? .streamFailed : .grantLapsed)
+            guard let self else { return }
+            if error == .streamFailed { self.mediaStopped(.streamFailed) } else { self.park() }
         }
-        media.beforeRevoke = { [weak self] in self?.revoke() }
+        // The media session's own lease timer: the same withdrawal as the owner's.
+        media.beforeRevoke = { [weak self] in self?.revoke(retireConnection: false) }
+        media.onMediaServicesReset = { [weak self] in self?.park() }
     }
 
     private func restoreSelection() throws {
@@ -163,14 +187,12 @@ public final class NativeAuthorityOwner {
         proxyTimer?.invalidate()
         proxyTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.foreground else { return }
+                guard let self, self.foreground || self.currentMedia != nil else { return }
                 let configuration = PlaybackCookieLease.systemProxyConfiguration()
                 let unchanged = self.proxyConfiguration?.isEqual(configuration) ?? (configuration == nil)
-                if !unchanged {
-                    self.proxyConfiguration = configuration
-                    self.retireWork()
-                    self.fail(.proxyChanged)
-                }
+                guard !unchanged else { return }
+                self.proxyConfiguration = configuration
+                self.proxyChanged(enabled: !PlaybackCookieLease.systemProxyIsDisabled())
             }
         }
         network.start()
@@ -194,6 +216,7 @@ public final class NativeAuthorityOwner {
         network.stop()
         proxyTimer?.invalidate()
         proxyTimer = nil
+        stopHeartbeat()
         retireWork()
         media.stop()
         stopping = false
@@ -280,7 +303,7 @@ public final class NativeAuthorityOwner {
     /// stays Ready on the same grant: reinstate native permits at once rather
     /// than at the next verification, so replayed requests can proceed.
     private func restoreAfterRotation() {
-        if authority == nil, foreground, let deadline = verifiedDeadline,
+        if authority == nil, let deadline = verifiedDeadline,
            case .ready(let shared, let snapshot)? = lifecycleView?.state {
             activate(shared, access: snapshot, deadline: deadline)
         }
@@ -305,7 +328,6 @@ public final class NativeAuthorityOwner {
         access = nil
         currentMedia = nil
         observation = nil
-        playbackStop = nil
         items = []
         deadlineTimer?.invalidate()
         deadlineTimer = nil
@@ -315,6 +337,7 @@ public final class NativeAuthorityOwner {
     private func retireWork() {
         operation = UUID()
         deviceID = nil
+        endPlaybackSession()
         routeTask?.cancel()
         routeTask = nil
         for task in tasks.values { task.cancel() }
@@ -328,10 +351,218 @@ public final class NativeAuthorityOwner {
         verifiedDeadline = nil
         revoke(retireConnection: true)
     }
-    private func suspend() {
-        foreground = false
-        retireWork()
-        fail(.backgrounded)
+    /// Ends what belongs to the playback of a session that is ending.
+    private func endPlaybackSession() {
+        parked = nil
+        playbackStop = nil
+        pausedSinceUS = nil
+        parkedResume?.cancel()
+        parkedResume = nil
+        parkedResumeID = nil
+        redial?.cancel()
+        redial = nil
+    }
+
+    /// App state is a hint for what may be released, never a loss of authority.
+    func applicationEvent(_ event: ApplicationLifecycle.Event) {
+        switch event {
+        case .resumed:
+            wake() // a suspension is noticed while still marked as background
+            foreground = true
+            stopHeartbeat()
+            pausedSinceUS = nil
+            if let driver {
+                if failure == .backgrounded { failure = nil }
+                driver.lifecycle(event)
+                notify()
+            } else {
+                reloadAndRecover()
+            }
+        case .backgrounded:
+            foreground = false
+            startHeartbeat()
+            notePlayback()
+        case .protectedDataAvailable:
+            if driver == nil, foreground, failure == .secureStorageUnavailable { reloadAndRecover() }
+        case .protectedDataUnavailable:
+            break // the lock screen keeps playing; storage failures surface where they happen
+        }
+    }
+
+    private func startHeartbeat() {
+        lastBeat = HostClock.sample()
+        heartbeat?.invalidate()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.wake() }
+        }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        heartbeat = timer
+    }
+    private func stopHeartbeat() {
+        heartbeat?.invalidate()
+        heartbeat = nil
+        lastBeat = nil
+    }
+
+    /// A background wake point: the heartbeat, a remote command or the return
+    /// to the foreground. Timers and sleeps do not advance while the process is
+    /// suspended, so a suspension and the end of the paused grace are both
+    /// judged here, on the suspend-inclusive clock.
+    func wake() {
+        guard !foreground, let last = lastBeat else { return }
+        let now = HostClock.sample()
+        lastBeat = now
+        if now.continuousUS > last.continuousUS + Self.suspensionGapUS {
+            resumedFromSuspension(sleptUS: now.suspendedUS(since: last))
+        }
+        if let since = pausedSinceUS, now.continuousUS >= since + pausedGrace { endPausedGrace() }
+    }
+
+    /// The process was suspended (nothing was playing). A loaded item's grant
+    /// may have lapsed and its route may be gone, so it is parked: released and
+    /// still offered for Play. A direct route's loopback listener may have
+    /// been reclaimed, so it is dialed again. Either way the lifecycle hears of
+    /// the wake and verifies access again if it is due.
+    private func resumedFromSuspension(sleptUS: UInt64) {
+        if currentMedia != nil { park() }
+        if connection.profile?.direct == true { redialRoute() }
+        else { driver?.lifecycle(.resumed(sample: HostClock.sample(), sleptUS: sleptUS)) }
+    }
+
+    /// The paused grace runs while the app is in the background with an item
+    /// loaded or parked and nothing playing.
+    private func notePlayback() {
+        guard !foreground, currentMedia != nil || parked != nil else {
+            pausedSinceUS = nil
+            return
+        }
+        if observation?.playing == true { pausedSinceUS = nil }
+        else if pausedSinceUS == nil { pausedSinceUS = HostClock.sample().continuousUS }
+    }
+
+    private func endPausedGrace() {
+        pausedSinceUS = nil
+        if currentMedia != nil {
+            checkpoint()
+            mediaStopped(.pausedTooLong)
+        } else if parked != nil {
+            parked = nil
+            media.clearPresentation()
+            playbackStop = .pausedTooLong
+            notify("Paused too long in the background; the item was released")
+        }
+    }
+
+    /// Release the loaded item but keep offering it, paused, on the lock screen:
+    /// Play loads it again at its checkpoint. Without a catalog entry for it,
+    /// it is simply released.
+    private func park() {
+        guard let mediaID = currentMedia, let item = items.first(where: { $0.id == mediaID }),
+              let selection = selected, let account = selection.account else {
+            mediaStopped(.grantLapsed)
+            return
+        }
+        let position = observation?.positionUS
+        let duration = observation?.durationUS
+        mediaAttempt = UUID()
+        transport.invalidate()
+        invalidateAdditionalEngine?()
+        media.park(positionUS: position, durationUS: duration)
+        currentMedia = nil
+        observation = nil
+        parked = Parked(item: item, server: selection.server, account: account, positionUS: position, durationUS: duration)
+        playbackStop = .parked
+        notePlayback()
+        notify("Playback parked; Play loads it again")
+    }
+
+    /// Play on a parked item: load it again at its checkpoint once the session
+    /// is usable (a redial after a suspension finishes first).
+    private func resumeParked() {
+        guard let parked, parkedResume == nil else { return }
+        guard selected?.server == parked.server, selected?.account == parked.account else {
+            self.parked = nil
+            media.clearPresentation()
+            return
+        }
+        let expected = operation
+        let id = UUID()
+        parkedResumeID = id
+        parkedResume = Task { @MainActor [weak self] in
+            _ = await self?.redial?.value
+            let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+            while let self, self.operation == expected, !self.canBrowse || self.verifiedDeadline == nil,
+                  ContinuousClock.now < deadline, !Task.isCancelled {
+                await self.traffic.wait(until: deadline)
+            }
+            guard let self else { return }
+            defer {
+                if self.parkedResumeID == id {
+                    self.parkedResume = nil
+                    self.parkedResumeID = nil
+                }
+            }
+            guard !Task.isCancelled, self.operation == expected, self.parked?.item.id == parked.item.id else { return }
+            do { try await self.play(parked.item, resume: true) }
+            catch PlaybackTransportError.staleAuthority {
+                return // superseded by another play, or the session changed
+            } catch {
+                guard self.operation == expected, self.currentMedia == nil,
+                      self.parked?.item.id == parked.item.id else { return }
+                // It could not be loaded again: release it and say so.
+                self.parked = nil
+                self.media.clearPresentation()
+                self.playbackStop = .grantLapsed
+                self.notify("Could not load the item again")
+            }
+        }
+    }
+
+    /// Dial the direct bridge again after a suspension: iOS may reclaim a
+    /// suspended app's listening sockets, and the bridge's loopback listener is
+    /// one. The lifecycle, its session and its grant are kept; native permits
+    /// are bound again to the new route, and a parked item is offered again.
+    private func redialRoute() {
+        guard redial == nil, let selection = selected else { return }
+        let expected = operation
+        let connection = self.connection
+        redial = Task { @MainActor [weak self] in
+            let profile: ConnectionProfile
+            do { profile = try await connection.connect(input: selection.input) }
+            catch {
+                // Requests fail as unanswered and the lifecycle shows its
+                // outage; the next wake or usable path dials again.
+                guard let self, self.operation == expected else { return }
+                self.redial = nil
+                self.driver?.lifecycle(.resumed(sample: HostClock.sample(), sleptUS: 0))
+                return
+            }
+            guard let self, self.operation == expected else { return }
+            self.redial = nil
+            guard profile.identity == selection.server else {
+                self.revoke() // another server answered this address: authority loss
+                return
+            }
+            if self.authority == nil, let deadline = self.verifiedDeadline,
+               case .ready(let shared, let snapshot)? = self.lifecycleView?.state {
+                self.activate(shared, access: snapshot, deadline: deadline)
+            }
+            self.driver?.lifecycle(.resumed(sample: HostClock.sample(), sleptUS: 0))
+            self.notify()
+        }
+    }
+
+    /// The direct route's loopback media address must never reach a system
+    /// proxy, and AVPlayer cannot bypass one per asset; the route's own
+    /// requests never use one (its session disables proxies). So a proxy that
+    /// appears while direct media is loaded stops that media alone (fail
+    /// closed); the session, route and caches stay. An HTTPS route is not
+    /// affected: its media goes to the server over TLS, never to a loopback
+    /// capability.
+    func proxyChanged(enabled: Bool) {
+        guard enabled, connection.profile?.direct == true, currentMedia != nil else { return }
+        mediaStopped(.proxyIsolation)
     }
 
     /// A path update is a hint, as on Android: nothing is torn down. The route
@@ -398,7 +629,7 @@ public final class NativeAuthorityOwner {
     }
     private func require(_ expected: UUID) throws {
         try Task.checkCancellation()
-        guard expected == operation, foreground else { throw PlaybackTransportError.staleAuthority }
+        guard expected == operation else { throw PlaybackTransportError.staleAuthority }
     }
 
     /// Restores only the selected server's account candidate. Identity failures
@@ -496,6 +727,7 @@ public final class NativeAuthorityOwner {
         for task in tasks.values { task.cancel() }
         tasks.removeAll()
         boundAuthority = nil
+        endPlaybackSession()
         revoke(retireConnection: false)
         guard let selection = selected, driver != nil else { throw PlaybackTransportError.staleAuthority }
         let expected = operation
@@ -680,7 +912,7 @@ public final class NativeAuthorityOwner {
             failure = nil
             switch view.state {
             case .ready(let shared, let snapshot):
-                if let deadline = verifiedDeadline, foreground {
+                if let deadline = verifiedDeadline {
                     activate(shared, access: snapshot, deadline: deadline)
                 }
             case .unavailable(_, let shared?, true, _, _, _) where shared == authority:
@@ -747,6 +979,15 @@ public final class NativeAuthorityOwner {
             }
         }
         if currentMedia != nil { media.authorize(title: currentTitle, validUntilContinuousUS: deadline) }
+        else if let parked {
+            if parked.server == shared.server, parked.account == shared.account {
+                // Offered again on the lock screen under the renewed lease.
+                media.authorize(title: parked.item.title, validUntilContinuousUS: deadline)
+                media.park(positionUS: parked.positionUS, durationUS: parked.durationUS)
+            } else {
+                self.parked = nil
+            }
+        }
         let activation = UUID()
         cacheActivation = activation
         launch {
@@ -946,17 +1187,18 @@ public final class NativeAuthorityOwner {
 
     public func play(_ item: Item, resume: Bool = true) async throws {
         guard let lease = lifetime, let permit = cachePermit, let deadline = verifiedDeadline,
-              items.contains(where: { $0.id == item.id }) else { throw PlaybackTransportError.staleAuthority }
+              items.contains(where: { $0.id == item.id }) || parked?.item.id == item.id
+        else { throw PlaybackTransportError.staleAuthority }
         try lease.requireCurrent()
         if connection.profile?.direct == true, !PlaybackCookieLease.systemProxyIsDisabled() {
-            revoke()
+            // Refused before anything loads; the session is untouched.
             throw PlaybackTransportError.proxyIsolationUnavailable
         }
         let attempt = UUID()
         mediaAttempt = attempt
         transport.invalidate()
         invalidateAdditionalEngine?()
-        media.clearPresentation()
+        media.clearPresentation(releasingAudio: false)
         currentMedia = nil
         observation = nil
         playbackStop = nil
@@ -999,19 +1241,32 @@ public final class NativeAuthorityOwner {
         }
         currentMedia = item.id
         currentTitle = item.title
+        parked = nil
         media.authorize(title: item.title, validUntilContinuousUS: deadline)
+        media.activateForPlayback()
         player.play()
+        notePlayback()
     }
     public func pause() { command(.pause) }
     public func resume() { command(.play) }
     public func seek(seconds: Double) { command(.seek(seconds: seconds)) }
     private func command(_ command: NativeMediaSession.Command) {
+        wake() // a remote command can be the first thing a suspended process does
+        if currentMedia == nil, parked != nil {
+            if command == .play { resumeParked() }
+            return
+        }
         // Without a current item there is nothing to command; an access lapse
         // is the deadline timer's to handle, not a stray button's.
         guard currentMedia != nil, lifetime?.isCurrent == true else { return }
-        if connection.profile?.direct == true, !PlaybackCookieLease.systemProxyIsDisabled() { revoke(); return }
+        if connection.profile?.direct == true, !PlaybackCookieLease.systemProxyIsDisabled() {
+            mediaStopped(.proxyIsolation)
+            return
+        }
         switch command {
-        case .play: player.play()
+        case .play:
+            media.activateForPlayback()
+            player.play()
         case .pause: player.pause(); checkpoint()
         case .seek(let seconds):
             guard seconds.isFinite, seconds >= 0 else { return }
@@ -1021,6 +1276,7 @@ public final class NativeAuthorityOwner {
     private func observed(_ value: NativeMediaSession.Observation) {
         guard lifetime?.isCurrent == true, currentMedia != nil else { return }
         observation = value
+        notePlayback()
         onChange?()
         if value.observedAtContinuousUS >= lastCheckpointUS + 5_000_000 { checkpoint() }
     }

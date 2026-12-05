@@ -3,15 +3,47 @@
 import Foundation
 import AVFoundation
 import MediaPlayer
-import UIKit
 
-/// Engineering harness media-session adapter. It observes AVPlayer, never an
-/// expected/server position. Background/PiP playback is deliberately unavailable
-/// until the peer media foundation proves renewal and revocation while playing.
-/// Foreground media, audio interruptions, output loss and Now Playing are wired.
+/// The app's shared audio session, behind a port so that when it is activated
+/// is observable in tests.
+@MainActor
+protocol NativeAudioSessionPort: AnyObject {
+    /// `.playback` for movies, active: audio continues in the background and
+    /// Picture in Picture is possible. It interrupts other apps' audio.
+    func activatePlayback() throws
+    /// Inactive, letting other apps' audio resume.
+    func deactivate()
+}
+
+@MainActor
+final class SystemAudioSession: NativeAudioSessionPort {
+    func activatePlayback() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .moviePlayback)
+        try session.setActive(true)
+    }
+    func deactivate() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+}
+
+/// Media-session adapter for the shared owner. It observes AVPlayer (or the
+/// local decoder's forwarded facts), never an expected/server position, and
+/// follows iOS conventions with the Android phone's behaviour:
+/// - The `.playback` audio session is activated when playback starts
+///   (`activateForPlayback()`), never at launch, which would stop the user's
+///   music while they browse; it is released when the item is cleared.
+/// - An interruption (a call, Siri, an alarm, another app's audio) or the loss
+///   of the output (headphones unplugged, AirPods out) pauses; playback resumes
+///   when the system says it should. A new route, an interruption, resign-active
+///   and the background never revoke anything.
+/// - Lock-screen and remote commands (play, pause, toggle, skip back 15 s and
+///   forward 30 s as Android's notification, scrub) work in any app state
+///   while the owner's verified lease is current.
+/// Artwork, next/previous and track commands belong to the player UI slice.
 @MainActor
 public final class NativeMediaSession {
-    public enum Command: Sendable { case play, pause, seek(seconds: Double) }
+    public enum Command: Equatable, Sendable { case play, pause, seek(seconds: Double) }
     public enum ObservationSource: Sendable { case avPlayer, localDecoder }
     public struct Observation: Sendable {
         public let positionUS: UInt64
@@ -20,10 +52,27 @@ public final class NativeMediaSession {
         public let rate: Double
         public let observedAtContinuousUS: UInt64
     }
-    /// Runs synchronously before any item clear, including native notifications.
+    /// A lock-screen or remote command, reduced to primitives on the system's
+    /// callback executor.
+    enum RemoteCommand: Equatable, Sendable {
+        case play, pause, toggle
+        /// Relative to the last observed position.
+        case skip(seconds: Double)
+        case seek(seconds: Double)
+    }
+    /// Lock-screen skip intervals, as Android's playback notification.
+    static let skipBackwardSeconds: Double = 15
+    static let skipForwardSeconds: Double = 30
+    /// Runs synchronously before the item is cleared because the owner's lease
+    /// lapsed here (its deadline passed without a renewal).
     public var beforeRevoke: (@MainActor () -> Void)?
+    /// The system reset its media services: every player item and the audio
+    /// session's configuration are gone. The owner releases the item; the
+    /// session's authority is untouched.
+    var onMediaServicesReset: (@MainActor () -> Void)?
     private var revoking = false
-    private var audioActivated = false
+    private var audioActive = false
+    private let audio: any NativeAudioSessionPort
     private let player: AVPlayer
     private let command: @MainActor (Command) -> Void
     private let observation: @MainActor (Observation) -> Void
@@ -37,39 +86,66 @@ public final class NativeMediaSession {
     private var commands: [(MPRemoteCommand, Any)] = []
     private var title = ""
     private let remoteGate = MediaCommandGate()
+    /// The last published facts: what a toggle or a skip acts on, and whether
+    /// an interruption stopped media that was playing.
+    private var lastPlaying = false
+    private var lastPositionUS: UInt64?
+    private var lastDurationUS: UInt64?
+    private var resumeAfterInterruption = false
+    /// The owner released the item but still offers it, paused, until it
+    /// resumes or clears it. Play is the only command that means anything.
+    private(set) var parked = false
 
-    public init(player: AVPlayer,
-                command: @escaping @MainActor (Command) -> Void,
-                observation: @escaping @MainActor (Observation) -> Void) {
-        self.player = player; self.command = command; self.observation = observation
+    public convenience init(player: AVPlayer,
+                            command: @escaping @MainActor (Command) -> Void,
+                            observation: @escaping @MainActor (Observation) -> Void) {
+        self.init(player: player, audio: SystemAudioSession(), command: command, observation: observation)
+    }
+    init(player: AVPlayer, audio: any NativeAudioSessionPort,
+         command: @escaping @MainActor (Command) -> Void,
+         observation: @escaping @MainActor (Observation) -> Void) {
+        self.player = player; self.audio = audio; self.command = command; self.observation = observation
     }
     public func start() throws { try start(observeSystemEvents: true) }
 
     /// Controlled lifecycle tests still observe real AVPlayer time. Only the
-    /// system-event source is replaced; production owner initialization enables it.
+    /// system-event source is replaced; production owner initialization enables
+    /// it. Starting never touches the audio session.
     func start(observeSystemEvents: Bool) throws {
         stop()
         if observeSystemEvents {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-            try AVAudioSession.sharedInstance().setActive(true)
-            audioActivated = true
-            observe(AVAudioSession.interruptionNotification, payloadKey: AVAudioSessionInterruptionTypeKey) { host, raw in
-                if raw == AVAudioSession.InterruptionType.began.rawValue {
-                    host.revoke()
-                }
-                // Interruption end never auto-plays; shared controller/user decides.
+            observe(AVAudioSession.interruptionNotification,
+                    keys: [AVAudioSessionInterruptionTypeKey, AVAudioSessionInterruptionOptionKey]) { host, payload in
+                guard let raw = payload[AVAudioSessionInterruptionTypeKey],
+                      let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                let options = AVAudioSession.InterruptionOptions(rawValue: payload[AVAudioSessionInterruptionOptionKey] ?? 0)
+                host.interruption(began: type == .began, shouldResume: options.contains(.shouldResume))
             }
-            observe(AVAudioSession.routeChangeNotification) { host, _ in
-                // Every output topology change requires fresh owner admission.
-                // Never let a newly attached route inherit an old media capability.
-                host.revoke()
+            observe(AVAudioSession.routeChangeNotification, keys: [AVAudioSessionRouteChangeReasonKey]) { host, payload in
+                guard let raw = payload[AVAudioSessionRouteChangeReasonKey],
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+                host.routeChanged(reason)
             }
-            observe(AVAudioSession.mediaServicesWereResetNotification) { host, _ in host.revoke() }
-            observe(UIApplication.willResignActiveNotification) { host, _ in host.revoke() }
+            observe(AVAudioSession.mediaServicesWereResetNotification) { host, _ in host.mediaServicesReset() }
             let center = MPRemoteCommandCenter.shared()
-            register(center.playCommand, command: .play)
-            register(center.pauseCommand, command: .pause)
-            registerSeek(center.changePlaybackPositionCommand)
+            register(center.playCommand) { _ in RemoteCommand.play }
+            register(center.pauseCommand) { _ in RemoteCommand.pause }
+            register(center.togglePlayPauseCommand) { _ in RemoteCommand.toggle }
+            center.skipBackwardCommand.preferredIntervals = [NSNumber(value: Self.skipBackwardSeconds)]
+            register(center.skipBackwardCommand) { event in
+                guard let skip = event as? MPSkipIntervalCommandEvent else { return nil }
+                return RemoteCommand.skip(seconds: -skip.interval)
+            }
+            center.skipForwardCommand.preferredIntervals = [NSNumber(value: Self.skipForwardSeconds)]
+            register(center.skipForwardCommand) { event in
+                guard let skip = event as? MPSkipIntervalCommandEvent else { return nil }
+                return RemoteCommand.skip(seconds: skip.interval)
+            }
+            register(center.changePlaybackPositionCommand) { event in
+                guard let seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime,
+                      seconds.isFinite, seconds >= 0 else { return nil }
+                return RemoteCommand.seek(seconds: seconds)
+            }
         }
         let attempt = generation
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] _ in
@@ -79,46 +155,103 @@ public final class NativeMediaSession {
             }
         }
     }
-    private func observe(_ name: Notification.Name, payloadKey: String? = nil,
-                         action: @escaping @MainActor (NativeMediaSession, UInt?) -> Void) {
+    private func observe(_ name: Notification.Name, keys: [String] = [],
+                         action: @escaping @MainActor (NativeMediaSession, [String: UInt]) -> Void) {
         observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
-            // Notification/userInfo is not Sendable. Extract only the primitive
-            // payload on the callback executor before entering the main actor.
-            let payload = payloadKey.flatMap { notification.userInfo?[$0] as? UInt }
+            // Notification/userInfo is not Sendable. Extract only primitive
+            // payload values on the callback executor before entering the main actor.
+            var payload: [String: UInt] = [:]
+            for key in keys {
+                if let value = notification.userInfo?[key] as? UInt { payload[key] = value }
+            }
             MainActor.assumeIsolated { if let self { action(self, payload) } }
         })
     }
-    private func register(_ remote: MPRemoteCommand, command value: Command) {
-        remote.isEnabled = false
-        let gate = remoteGate
-        let token = remote.addTarget { [weak self] _ in
-            guard let permit = gate.permit() else { return .commandFailed }
-            // System handlers need not run on main. Accept an intent, then
-            // recheck its exact lifetime before invoking the shared command port.
-            Task { @MainActor [weak self] in
-                guard let self, gate.isCurrent(permit), self.hasAuthority else { return }
-                self.command(value)
-            }
-            return .success
-        }
-        commands.append((remote, token))
-    }
-    private func registerSeek(_ remote: MPChangePlaybackPositionCommand) {
+    private func register(_ remote: MPRemoteCommand,
+                          _ resolve: @escaping @Sendable (MPRemoteCommandEvent) -> RemoteCommand?) {
         remote.isEnabled = false
         let gate = remoteGate
         let token = remote.addTarget { [weak self] event in
-            guard let seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime,
-                  seconds.isFinite, seconds >= 0, let permit = gate.permit() else { return .commandFailed }
-            // Extract the primitive on the callback executor; the native event
-            // itself is never transferred to the main actor.
+            // System handlers need not run on main. Extract only primitives from
+            // the event here, accept an intent, then recheck its exact lifetime
+            // on the main actor before invoking the shared command port.
+            guard let value = resolve(event), let permit = gate.permit() else { return .commandFailed }
             Task { @MainActor [weak self] in
-                guard let self, gate.isCurrent(permit), self.hasAuthority else { return }
-                self.command(.seek(seconds: seconds))
+                guard let self, gate.isCurrent(permit) else { return }
+                self.perform(value)
             }
             return .success
         }
         commands.append((remote, token))
     }
+
+    /// A remote command accepted under the current lease.
+    func perform(_ remote: RemoteCommand) {
+        guard hasAuthority else { return }
+        switch remote {
+        case .play: command(.play)
+        case .pause: if !parked { command(.pause) }
+        case .toggle: command(lastPlaying && !parked ? .pause : .play)
+        case .skip(let seconds):
+            guard !parked, let position = lastPositionUS else { return }
+            var target = max(0, Double(position) / 1_000_000 + seconds)
+            if let duration = lastDurationUS { target = min(target, Double(duration) / 1_000_000) }
+            command(.seek(seconds: target))
+        case .seek(let seconds):
+            if !parked { command(.seek(seconds: seconds)) }
+        }
+    }
+
+    /// The system interrupted the audio session (a call, Siri, an alarm,
+    /// another app's audio), or ended that interruption.
+    func interruption(began: Bool, shouldResume: Bool) {
+        if began {
+            // The system has deactivated the session and paused the audio. The
+            // owner pauses too (and checkpoints); remember whether it played.
+            audioActive = false
+            resumeAfterInterruption = deadline != nil && !parked && (lastPlaying || player.rate > 0)
+            if deadline != nil, !parked { command(.pause) }
+        } else {
+            let resume = resumeAfterInterruption && shouldResume && hasAuthority && !parked
+            resumeAfterInterruption = false
+            if resume { command(.play) }
+        }
+    }
+
+    /// Output loss pauses rather than continuing aloud on the speaker. Any
+    /// other route change keeps playing on the new route.
+    func routeChanged(_ reason: AVAudioSession.RouteChangeReason) {
+        guard reason == .oldDeviceUnavailable, deadline != nil, !parked else { return }
+        resumeAfterInterruption = false
+        command(.pause)
+    }
+
+    /// Every player item and the audio session's configuration are gone. The
+    /// owner releases the item (not the session); the next playback configures
+    /// and activates the audio session again.
+    func mediaServicesReset() {
+        audioActive = false
+        resumeAfterInterruption = false
+        onMediaServicesReset?()
+    }
+
+    /// Call right before the player starts. Starting playback is the only
+    /// thing that activates the audio session. A refusal (an ongoing call)
+    /// leaves the outcome to the system: AVPlayer activates the session itself
+    /// when it can, and an interruption reports what happened.
+    func activateForPlayback() {
+        guard !audioActive else { return }
+        do {
+            try audio.activatePlayback()
+            audioActive = true
+        } catch {}
+    }
+    private func releaseAudio() {
+        guard audioActive else { return }
+        audioActive = false
+        audio.deactivate()
+    }
+
     /// Media authority is the owner's verified lease alone. The app's state is
     /// not part of it: the owner decides what the app's lifecycle releases.
     private var hasAuthority: Bool {
@@ -147,6 +280,21 @@ public final class NativeMediaSession {
         }
         emitObservation()
     }
+
+    /// The owner released the item with the session intact and still offers
+    /// it: keep it on the lock screen, paused at `positionUS`, with commands
+    /// enabled while the lease is current, so Play can bring it back.
+    func park(positionUS: UInt64?, durationUS: UInt64?) {
+        parked = true
+        resumeAfterInterruption = false
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        lastPlaying = false
+        lastPositionUS = positionUS
+        lastDurationUS = durationUS
+        publishNowPlaying(positionUS: positionUS ?? 0, durationUS: durationUS, rate: 0)
+    }
+
     public func revoke() {
         guard !revoking else { return }
         revoking = true
@@ -155,10 +303,17 @@ public final class NativeMediaSession {
         clearPresentation()
     }
     /// Owner-only media replacement after all transports have been invalidated.
-    /// Account authority may remain current while one chosen item replaces another.
-    func clearPresentation() {
+    /// Account authority may remain current while one chosen item replaces
+    /// another; such a replacement keeps the audio session (`releasingAudio`
+    /// false), so other apps' audio does not resume in between.
+    func clearPresentation(releasingAudio: Bool = true) {
         deadline = nil
         leaseID = UUID()
+        parked = false
+        resumeAfterInterruption = false
+        lastPlaying = false
+        lastPositionUS = nil
+        lastDurationUS = nil
         remoteGate.revoke()
         timer?.invalidate()
         timer = nil
@@ -167,9 +322,10 @@ public final class NativeMediaSession {
         player.replaceCurrentItem(with: nil)
         for (command, _) in commands { command.isEnabled = false }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        if releasingAudio { releaseAudio() }
     }
     private func emitObservation() {
-        guard observationSource == .avPlayer, deadline != nil else { return }
+        guard observationSource == .avPlayer, deadline != nil, !parked else { return }
         guard hasAuthority else { revoke(); return }
         let seconds = player.currentTime().seconds
         guard seconds.isFinite, seconds >= 0, seconds < Double(UInt64.max) / 1_000_000 else { return }
@@ -183,18 +339,26 @@ public final class NativeMediaSession {
     /// Forward only facts from the currently selected decoder. The owner checks
     /// its media generation before calling; AVPlayer's idle clock is suppressed.
     func observeLocalDecoder(_ value: Observation) {
-        guard observationSource == .localDecoder, deadline != nil else { return }
+        guard observationSource == .localDecoder, deadline != nil, !parked else { return }
         guard hasAuthority else { revoke(); return }
         publish(value)
     }
     private func publish(_ value: Observation) {
+        lastPlaying = value.playing
+        lastPositionUS = value.positionUS
+        lastDurationUS = value.durationUS
         observation(value)
+        publishNowPlaying(positionUS: value.positionUS, durationUS: value.durationUS, rate: value.playing ? value.rate : 0)
+    }
+    private func publishNowPlaying(positionUS: UInt64, durationUS: UInt64?, rate: Double) {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(value.positionUS) / 1_000_000,
-            MPNowPlayingInfoPropertyPlaybackRate: value.playing ? value.rate : 0.0
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(positionUS) / 1_000_000,
+            MPNowPlayingInfoPropertyPlaybackRate: rate,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
         ]
-        if let duration = value.durationUS { info[MPMediaItemPropertyPlaybackDuration] = Double(duration) / 1_000_000 }
+        if let duration = durationUS { info[MPMediaItemPropertyPlaybackDuration] = Double(duration) / 1_000_000 }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
     public func stop() {
@@ -205,10 +369,7 @@ public final class NativeMediaSession {
         observers.cancel()
         for (command, token) in commands { command.removeTarget(token) }
         commands.removeAll()
-        if audioActivated {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            audioActivated = false
-        }
+        releaseAudio()
     }
 }
 

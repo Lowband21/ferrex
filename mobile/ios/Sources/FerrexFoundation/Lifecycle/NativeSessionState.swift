@@ -89,9 +89,11 @@ public enum NativeSessionFailure: Error, Equatable, Sendable {
     case networkUnavailable
     /// Local Network access is denied in Settings.
     case localNetworkDenied
-    /// The system proxy changed; reconnect to verify the route again.
+    /// Not produced any more: a proxy change stops only direct-route media
+    /// (`NativePlaybackStop.proxyIsolation`). Kept so switches stay exhaustive.
     case proxyChanged
-    /// The app left the foreground. Recovers on return.
+    /// Not produced since background playback: leaving the foreground
+    /// withdraws nothing. Kept so existing switches stay exhaustive.
     case backgrounded
     /// The Keychain or the session's durable records could not be read or written
     /// (for example before first unlock). Identity was not replaced.

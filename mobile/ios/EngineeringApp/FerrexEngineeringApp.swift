@@ -182,8 +182,9 @@ struct FerrexEngineeringApp: App {
                         if let value = model.owner.observation {
                             Text("Observed: \(Double(value.positionUS) / 1_000_000, specifier: "%.2f") s · \(value.playing ? "playing" : "paused")")
                         }
+                        if let stop = model.owner.playbackStop { Text("Stopped: \(String(describing: stop))").font(.footnote) }
                         if let note = model.owner.engineeringNote { Text(note).font(.footnote) }
-                        Text("Foreground playback only. Resume checkpoints use observed player time and are isolated by account and server.")
+                        Text("Playback continues in the background and on the lock screen; a paused item is released after ten minutes there. Resume checkpoints use observed player time and are isolated by account and server.")
                             .font(.footnote)
                     }
                     if let error = model.error { Text(error).foregroundStyle(.red) }
