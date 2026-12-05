@@ -288,7 +288,7 @@ final class LibraryRepositoryTests: XCTestCase {
     }
 
     /// Partitions keep accounts apart: another account reads nothing of the
-    /// first's cache and syncs from nothing; the first's is still its own.
+    /// first's cache and syncs from nothing, and admitting it drops the first's.
     @MainActor
     func testCacheScopesSeparateAccountsOnTheSameServer() async throws {
         let fixture = LibrarySyncFixture()
@@ -306,7 +306,7 @@ final class LibraryRepositoryTests: XCTestCase {
 
         fixture.repository.bind(fixture.scope)
         _ = await fixture.repository.syncMovieLibrary(fixture.scope, fixture.moviesInfo)
-        XCTAssertEqual(try fixture.cachedVersions(movieSync: 2), [1: 1])
+        XCTAssertEqual(try fixture.cachedVersions(movieSync: 2), [:], "Only the signed-in account's payloads are kept")
     }
 
     /// A new access grant is a new partition: the old grant's payloads are dropped.
@@ -345,11 +345,15 @@ final class LibraryRepositoryTests: XCTestCase {
 @MainActor
 final class LibrarySyncFixture {
     let server = FakeLibraryServer()
-    let store = LibraryCacheStore()
+    let store: LibraryCacheStore
     let movies = LibraryFixtures.id(1)
     let shows = LibraryFixtures.id(2)
     lazy var repository = LibraryRepository(transport: server.transport(), store: store)
     lazy var scope = LibraryFixtures.scope(permitted: [movies, shows])
+
+    init(store: LibraryCacheStore = LibraryCacheStore()) {
+        self.store = store
+    }
 
     var moviesInfo: LibraryInfo { LibraryInfo(id: movies, name: "Movies", kind: .movies) }
     var showsInfo: LibraryInfo { LibraryInfo(id: shows, name: "Shows", kind: .series) }

@@ -18,7 +18,12 @@ import FerrexPresentationCore
 ///   served until the same scope is ready again (Android's
 ///   `ContentAccessAuthority` permits nothing then). The payloads stay cached.
 /// - Sign-out, an expired login, Reset connection, another account or another
-///   server purge the previous account's cached payloads.
+///   server purge the previous account's cached payloads. A signed-out or
+///   expired state purges its server's payloads even when this process never
+///   saw that account ready (the cache outlives the process).
+/// - Payloads are kept on disk in the bounded `LibraryCacheStore` under Caches:
+///   after a relaunch the ready account reads its cached library back, shown
+///   as stale when the server cannot answer, and syncs only what changed.
 ///
 /// Nothing happens before the first ready state, so building it is inert.
 @MainActor
@@ -43,12 +48,12 @@ final class LiveClientData: ClientDataSession {
         repository = LibraryRepository(transport: transport, store: store)
     }
 
-    /// The live data over `session`'s request seam.
+    /// The live data over `session`'s request seam, cached on disk.
     static func over(_ session: SessionModel) -> LiveClientData {
         LiveClientData(transport: NativeLibrarySyncTransport(send: { [weak session] request in
             guard let session else { throw NativeRequestError.notReady }
             return try await session.send(request)
-        }))
+        }), store: LibraryCacheStore(directory: LibraryCacheStore.defaultDirectory))
     }
 
     /// The sources this data supplies; build them once. Home, Search, artwork
@@ -64,8 +69,10 @@ final class LiveClientData: ClientDataSession {
         switch state {
         case .ready(let identity):
             bind(LibraryScope(identity))
-        case .noServer, .signedOut, .expired:
-            signOut()
+        case .signedOut(let server, _), .expired(let server):
+            signOut(purging: server)
+        case .noServer:
+            signOut(purging: nil)
         case .failed(let failure) where failure.withdrawsContent:
             withdraw()
         case .idle, .connecting, .authenticating, .failed:
@@ -160,15 +167,19 @@ final class LiveClientData: ClientDataSession {
         repository.unbind()
     }
 
-    private func signOut() {
+    /// Nothing stays bound; the bound account's payloads are purged, and with
+    /// `server`, every account's on that server.
+    private func signOut(purging server: ServerKey?) {
         startup?.cancel()
         startup = nil
         listing = nil
         interrupted = false
         withdrawn = nil
-        guard let previous = scope else { return }
-        scope = nil
-        repository.purge(server: previous.partition.server, account: previous.partition.account)
+        if let previous = scope {
+            scope = nil
+            repository.purge(server: previous.partition.server, account: previous.partition.account)
+        }
+        if let server { repository.purge(server: server, account: nil) }
     }
 }
 

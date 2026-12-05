@@ -261,8 +261,10 @@ final class LibraryRepository {
         guard scope == bound, scope.permits(library.id) else { return LibraryRepositoryState() }
         await admitted()
         let partition = scope.partition
-        let cachedVersions = await store.movieVersions(partition, library.id)
+        // The cache is read first, so a payload it drops (missing or no longer
+        // verifying) is not claimed as cached and this sync fetches it again.
         let initial = await store.movies(partition, library.id)
+        let cachedVersions = await store.movieVersions(partition, library.id)
         publish(published(scope, library, known, movie: initial.accessor, series: nil, .syncing))
 
         let plan: MovieBatchSyncPlan
@@ -293,13 +295,14 @@ final class LibraryRepository {
                     try await store.storeMovieBatch(partition, library.id, batchId: batchId,
                                                     serverVersion: plan.serverVersions[batchId], bytes: bytes)
                 } catch let error as LibraryCacheError {
-                    guard case .invalid(let invalid) = error else { return state }
+                    guard let refusal = Self.refusal(error) else { return state }
                     // What is cached stays readable: an answer the verifier
                     // refuses (a newer server's media variant fails the whole
                     // batch; Android skips the item) fails only this sync.
                     let cached = await store.movies(partition, library.id).accessor
                     return publish(published(scope, library, known, movie: cached, series: nil,
-                                             .errorRetryable(message: invalid.message, classification: .invalidResponse)))
+                                             .errorRetryable(message: refusal.message,
+                                                             classification: refusal.classification)))
                 }
             }
         }
@@ -311,8 +314,8 @@ final class LibraryRepository {
         guard scope == bound, scope.permits(library.id) else { return LibraryRepositoryState() }
         await admitted()
         let partition = scope.partition
-        let cachedVersions = await store.seriesVersions(partition, library.id)
         let initial = await store.series(partition, library.id)
+        let cachedVersions = await store.seriesVersions(partition, library.id)
         publish(published(scope, library, known, movie: nil, series: initial.accessor, .syncing))
 
         let plan: SeriesBundleSyncPlan
@@ -361,11 +364,10 @@ final class LibraryRepository {
                     fetched.formUnion(kept)
                     remaining = remaining.filter { !kept.contains($0) }
                 } catch let error as LibraryCacheError {
-                    guard case .invalid(let invalid) = error else { return state }
-                    let failure = LibrarySyncFailure.parse(invalid.message)
+                    guard let refusal = Self.refusal(error) else { return state }
                     return publish(await seriesIncompleteState(scope, library, known, expected: expected,
-                                                               remaining: remaining, message: failure.message,
-                                                               failure.classification, failed: chunk.count))
+                                                               remaining: remaining, message: refusal.message,
+                                                               refusal.classification, failed: chunk.count))
                 }
             }
             stored += 1
@@ -495,6 +497,18 @@ final class LibraryRepository {
         return published(scope, library, known, movie: nil, series: accessor, .seriesCacheIncomplete(progress))
     }
 
+    /// What a refused cache write means to a sync; nil when the scope changed
+    /// (nothing is published then).
+    private static func refusal(_ error: LibraryCacheError)
+        -> (message: String, classification: LibraryRetryClassification)? {
+        switch error {
+        case .notAdmitted: return nil
+        case .invalid: return (message: error.message, classification: .invalidResponse)
+        case .overBudget: return (message: error.message, classification: .notRetryable)
+        case .storage: return (message: error.message, classification: .retryable)
+        }
+    }
+
     private func errorState(_ scope: LibraryScope, _ library: LibraryInfo, _ known: [LibraryInfo],
                             _ failure: LibrarySyncFailure) -> LibraryRepositoryState {
         published(scope, library, known, movie: nil, series: nil,
@@ -550,17 +564,20 @@ final class LibraryRepository {
         switch try await transport.fetchLibraries() {
         case .success(let bytes):
             guard scope == bound else { return .failed(.parse("Content access changed during library retrieval")) }
+            let libraries: [LibraryInfo]
             do {
-                let libraries = try LibraryWire.libraries(bytes).filter { scope.permits($0.id) }
-                try await store.writeLibraryList(scope.partition, bytes)
-                return .online(libraries)
-            } catch let error as LibraryWireError {
-                return .failed(.parse(error.message))
-            } catch let error as LibraryCacheError {
-                return .failed(.parse(error.message))
+                libraries = try LibraryWire.libraries(bytes).filter { scope.permits($0.id) }
             } catch {
-                return .failed(.parse("Invalid library list"))
+                return .failed(.parse((error as? LibraryWireError)?.message ?? "Invalid library list"))
             }
+            do {
+                try await store.writeLibraryList(scope.partition, bytes)
+            } catch LibraryCacheError.notAdmitted {
+                return .failed(.parse(LibraryCacheError.notAdmitted.message))
+            } catch {
+                // Shown, just not cached: a full or unwritable cache costs only offline use.
+            }
+            return .online(libraries)
         case .failure(let failure):
             return await loadCachedLibraries(scope, failure)
         }

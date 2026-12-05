@@ -214,6 +214,19 @@ from a session that ended.
   previous account's payloads. A refusal of content access, or an outage the
   last grant no longer covers, withdraws what was read until the same scope is
   ready again.
+- **Cache.** `LibraryCacheStore` keeps payloads under
+  `Caches/Ferrex/LibraryCache/v1/<server>/<account>/<grant>/` (SHA-256
+  digests), one folder per library with a manifest and the answers as sent; a
+  series chunk is kept once for all its bundles. Only the signed-in
+  account's partition is kept: admitting it removes every other, and a
+  signed-out or expired state purges its server's folder even when the account
+  was never ready in this process. After a relaunch the ready account reads its
+  cached library back (stale when the server cannot answer) and syncs only what
+  changed. It holds at most 512 MiB, evicting the least recently used library
+  whole, and its reusable snapshots reference at most 64 MiB. An unreadable
+  manifest, a missing file or a payload that no longer verifies is dropped (a
+  few small ones are quarantined) and fetched again by the next sync, which
+  reads the cache before sending its versions.
 
 Product checks run on the Apple worker (`ferrex-dev check --runner apple`):
 

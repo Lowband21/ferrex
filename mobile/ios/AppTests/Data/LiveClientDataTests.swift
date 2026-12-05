@@ -280,7 +280,7 @@ private final class SnapshotBox {
 /// Heat and a series library holding The Wire.
 @MainActor
 final class LiveDataFixture {
-    let sync = LibrarySyncFixture()
+    let sync: LibrarySyncFixture
     let music = LibraryFixtures.id(5)
     lazy var data = LiveClientData(transport: sync.server.transport(), store: sync.store)
     lazy var catalog = LiveLibraryCatalog(data: data)
@@ -304,7 +304,8 @@ final class LiveDataFixture {
                        .init(id: LibraryFixtures.id(32), season: specials, seasonNumber: 0, number: 1)])
     }
 
-    init() {
+    init(store: LibraryCacheStore = LibraryCacheStore()) {
+        sync = LibrarySyncFixture(store: store)
         server.libraries = [.init(id: sync.movies, name: "Movies", type: 0), .init(id: sync.shows, name: "Shows", type: 1)]
         server.movies[sync.movies] = [1: (1, [heat])]
         server.series[sync.shows] = [show.id: (1, show)]
