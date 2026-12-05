@@ -256,8 +256,11 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
         })
     }
 
+    /// Changing H.264 frames, 10 per second. 16 s by default; the owner's
+    /// resume cases need 120 s (30 s played and 60 s left to resume).
     @MainActor
-    static func movie() async throws -> Data {
+    static func movie(durationSeconds: Int = 16) async throws -> Data {
+        guard (1...300).contains(durationSeconds) else { throw Failure.encoding }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: file) }
         let writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
@@ -274,8 +277,8 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
         writer.add(input)
         guard writer.startWriting() else { throw Failure.encoding }
         writer.startSession(atSourceTime: .zero)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
-        for frame in 0..<160 {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(max(30, durationSeconds)))
+        for frame in 0..<(durationSeconds * 10) {
             while !input.isReadyForMoreMediaData {
                 guard writer.status == .writing, ContinuousClock.now < deadline else { throw Failure.encoding }
                 try await Task.sleep(for: .milliseconds(5))

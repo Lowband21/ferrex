@@ -161,8 +161,9 @@ final class NativeConnectivityHintTests: XCTestCase {
 
 /// `SessionAPIFixture`'s account API plus the engineering browse, a playback
 /// ticket and a loopback media address (refused unless `mediaPort` names a
-/// listener), with counted route dials, retirements and tickets, paths that go
-/// unanswered on request, and an optional direct-route profile.
+/// listener, or real with `playback`), with counted route dials, retirements
+/// and tickets, paths that go unanswered on request, and an optional
+/// direct-route profile.
 @MainActor
 final class HintConnection: NativeConnectionPort {
     let api = SessionAPIFixture()
@@ -174,13 +175,16 @@ final class HintConnection: NativeConnectionPort {
     var direct = false
     /// Port 9 on loopback refuses: an item fails without leaving the device.
     var mediaPort: UInt16 = 9
+    /// A real authenticated media origin and its stream: the catalog movie is
+    /// its media, the ticket path asks it for tickets and media goes to it.
+    var playback: (origin: AuthenticatedPlaybackFixture, stream: URL)?
     /// Dials that retire the old route and then find none, as the direct
     /// bridge does with no network.
     var failingDials = 0
     private(set) var connects = 0
     private(set) var invalidations = 0
     private(set) var tickets = 0
-    private let movie = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+    private var movie: String { playback?.origin.mediaID.uuidString.lowercased() ?? "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" }
     private let library = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 
     var profile: ConnectionProfile? {
@@ -211,7 +215,8 @@ final class HintConnection: NativeConnectionPort {
     func mediaEndpoint(mediaID: UUID, lifetime: NativeResourceLifetime) throws -> NativeMediaEndpoint {
         try lifetime.requireCurrent()
         guard profile != nil else { throw DirectConnectionHost.Failure.unavailable }
-        let url = URL(string: "http://127.0.0.1:\(mediaPort)/__ferrex_connect/fixture/api/v1/stream/\(mediaID.uuidString.lowercased())")!
+        let url = playback?.stream
+            ?? URL(string: "http://127.0.0.1:\(mediaPort)/__ferrex_connect/fixture/api/v1/stream/\(mediaID.uuidString.lowercased())")!
         return NativeMediaEndpoint(mediaID: mediaID, lifetime: lifetime) { [weak self] in
             guard self?.profile != nil else { throw DirectConnectionHost.Failure.stale }
             return url
@@ -237,6 +242,16 @@ final class HintConnection: NativeConnectionPort {
                     "id": movie, "library_id": library, "title": "Fixture movie", "file": ["id": movie]]]]]]]), 200)
         case "api/v1/stream/\(movie)/ticket" where signedIn:
             tickets += 1
+            if let playback {
+                // The origin's own ticket answer over HTTP, with its credential.
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.httpCookieStorage = nil
+                configuration.urlCache = nil
+                let session = URLSession(configuration: configuration)
+                defer { session.finishTasksAndInvalidate() }
+                let (data, response) = try await session.data(for: playback.origin.ticketRequest(stream: playback.stream))
+                return (data, (response as? HTTPURLResponse)?.statusCode ?? 502)
+            }
             return (try json(["status": "success", "data": [
                 "access_token": "fp1.\(movie).\(UUID().uuidString.lowercased()).\(String(repeating: "a", count: 43))",
                 "expires_in": 300, "transport": "cookie_v1", "cookie_name": "ferrex_playback_v1"]]), 200)

@@ -1214,7 +1214,7 @@ public final class NativeAuthorityOwner {
         currentMedia = nil
         observation = nil
         playbackStop = nil
-        await checkpointTask?.value
+        await checkpointsWritten()
         try lease.requireCurrent()
         guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
         let endpoint = try connection.mediaEndpoint(mediaID: item.id, lifetime: lease)
@@ -1302,7 +1302,11 @@ public final class NativeAuthorityOwner {
         let durationMS = duration.isFinite && duration > 0 && duration < Double(UInt64.max / 1000) ? UInt64(duration * 1000) : nil
         let saved = Checkpoint(positionMS: UInt64(position * 1000), durationMS: durationMS)
         lastCheckpointUS = HostClock.sample().continuousUS
+        let earlier = checkpointTask
         checkpointTask = Task { @MainActor [weak self] in
+            // Writes land in the order they were observed: an earlier one still
+            // in flight must never overwrite this later position.
+            await earlier?.value
             guard let self else { return }
             do {
                 try Task.checkCancellation()
@@ -1312,6 +1316,10 @@ public final class NativeAuthorityOwner {
                 if lease.isCurrent, !Task.isCancelled { self.notify("Could not save playback position") }
             }
         }
+    }
+    /// Returns once every checkpoint taken so far has been written or dropped.
+    func checkpointsWritten() async {
+        await checkpointTask?.value
     }
 }
 #endif
