@@ -4,8 +4,10 @@ package com.ferrex.android.core.playback
 
 import android.content.Context
 import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -15,8 +17,12 @@ import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import androidx.media3.extractor.text.SubtitleParser
 
 /** Shared Media3 output readiness and platform-first audio with an audio-only software fallback. */
 internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
@@ -95,7 +101,45 @@ internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactor
         for (index in first until out.size) out[index] = softwareGated(out[index]) { softwareMime }
         out += software
     }
+
+    override fun buildTextRenderers(
+        context: Context,
+        output: TextOutput,
+        outputLooper: Looper,
+        extensionRendererMode: Int,
+        out: ArrayList<Renderer>,
+    ) {
+        out += subtitleRenderer(output, outputLooper)
+    }
 }
+
+/**
+ * Media3 parses subtitles while it extracts them. For PGS that PNG-encodes every display set of
+ * every PGS track on the loader thread (Cue.toSerializableBundle), only for the playback thread
+ * to decode the PNG again. PGS samples therefore stay raw and [subtitleRenderer] decodes just the
+ * selected track, on its own decoder thread. The cost: Media3 updates raw subtitles only while the
+ * renderer is started, so after a seek or a track change while paused, PGS shows on resume.
+ * Text keeps extraction-time parsing: only that path merges overlapping SSA/SRT/WebVTT events
+ * carried in separate samples. DVB keeps it too: legacy decoding resets its page state on seeks.
+ */
+internal object ExtractionSubtitleParsers : SubtitleParser.Factory {
+    private val parsers = DefaultSubtitleParserFactory()
+
+    override fun supportsFormat(format: Format): Boolean =
+        format.sampleMimeType != MimeTypes.APPLICATION_PGS && parsers.supportsFormat(format)
+    override fun getCueReplacementBehavior(format: Format): Int = parsers.getCueReplacementBehavior(format)
+    override fun create(format: Format): SubtitleParser = parsers.create(format)
+}
+
+/**
+ * [ExtractionSubtitleParsers] leaves PGS subtitle samples raw, and raw samples need legacy
+ * decoding. Without it Media3 still reports them as handled and selects them, and then the
+ * renderer throws IllegalStateException on the playback thread. Pre-parsed cues are unaffected.
+ * Media3 1.5 deprecates the switch but keeps it as the documented opt-out; revisit on upgrade.
+ */
+@Suppress("DEPRECATION")
+internal fun subtitleRenderer(output: TextOutput, looper: Looper): Renderer =
+    TextRenderer(output, looper).apply { experimentalSetLegacyDecodingEnabled(true) }
 
 /**
  * A device can claim support and then fail. On the one authorized retry, remapping the same

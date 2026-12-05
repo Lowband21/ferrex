@@ -172,7 +172,8 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         }
         val item = MediaItem.Builder().setMediaId(playback.route.logicalMediaId).setUri(sourceUri)
             .apply { if (transcoded) setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8) }.build()
-        val source = DefaultMediaSourceFactory(dataSource)
+        // Reaches the progressive extractors and HLS alike; PGS subtitles stay raw for the renderer.
+        val source = DefaultMediaSourceFactory(dataSource).setSubtitleParserFactory(ExtractionSubtitleParsers)
             .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy(telemetry)).createMediaSource(item)
         handler.removeCallbacks(watchdog); handler.post(watchdog)
         // A new file cannot inherit a native group override from its predecessor. Retrying the

@@ -1,12 +1,17 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.ferrex.android.core.playback
 
+import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.BaseRenderer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererCapabilities
+import androidx.media3.exoplayer.RendererConfiguration
+import androidx.media3.exoplayer.source.EmptySampleStream
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.text.TextOutput
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -47,5 +52,25 @@ class FerrexRenderersFactoryTest {
         // ExoPlayer releases renderers through this call; it must reach the audio sink's owner.
         gated.release()
         assertTrue(platform.released)
+    }
+
+    @Test fun pgsSubtitlesStayRawUntilTheSelectedTrackIsDecoded() {
+        val pgs = Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_PGS).build()
+        val srt = Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_SUBRIP).build()
+        val dvb = Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_DVBSUBS).build()
+        assertFalse(ExtractionSubtitleParsers.supportsFormat(pgs))
+        // Text keeps extraction-time parsing, the only path that merges overlapping cues, and DVB
+        // keeps it because legacy decoding would reset its page state on every seek.
+        assertTrue(ExtractionSubtitleParsers.supportsFormat(srt))
+        assertTrue(ExtractionSubtitleParsers.supportsFormat(dvb))
+
+        // Media3 reports raw PGS as handled either way; without legacy decoding, enabling the
+        // selected track throws IllegalStateException on the playback thread.
+        val renderer = subtitleRenderer(TextOutput { }, Looper.getMainLooper())
+        assertEquals(C.FORMAT_HANDLED, RendererCapabilities.getFormatSupport(renderer.capabilities.supportsFormat(pgs)))
+        renderer.enable(RendererConfiguration.DEFAULT, arrayOf(pgs), EmptySampleStream(), 0, false, false, 0, 0,
+            MediaSource.MediaPeriodId(Any()))
+        renderer.disable()
+        renderer.release()
     }
 }
