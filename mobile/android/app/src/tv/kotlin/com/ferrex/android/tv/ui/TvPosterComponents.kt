@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
@@ -371,10 +372,9 @@ private fun DenseTvPosterCardContent(
     scope: ServerCacheScope,
     artworkWidth: Dp?,
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    // Art narrower than its column sits at the column's start, and the caption starts at the same edge
+    // and keeps the column's full width, which the column count sized for a complete details line.
+    Column(Modifier.fillMaxWidth()) {
         Box(Modifier.then(if (artworkWidth == null) Modifier else Modifier.widthIn(max = artworkWidth))
             .fillMaxWidth().clip(TvCompactGeometry.artShape)
             .then(if (focused) Modifier.border(1.5.dp, ModernBrowseTheme.Teal, TvCompactGeometry.artShape) else Modifier)) {
@@ -383,9 +383,19 @@ private fun DenseTvPosterCardContent(
                 imageResolutions = imageResolutions, imageLoader = imageLoader, scope = scope,
             )
         }
-        TvPosterCaption(entry, titleLines = 2)
+        Spacer(Modifier.height(TvDenseCaptionGap))
+        TvCompactText(entry.title, TvCompactTextRole.CardTitle, Modifier.fillMaxWidth(), maxLines = 1)
+        Spacer(Modifier.height(TvDenseCaptionLineGap))
+        TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, Modifier.fillMaxWidth(), maxLines = 1)
     }
 }
+
+private val TvDenseCaptionGap = 6.dp
+private val TvDenseCaptionLineGap = 3.dp
+
+/** The grid caption under a poster: one title line and one details line, the same on every card. */
+internal fun tvDenseCaptionHeight(density: Density): Dp = TvDenseCaptionGap + TvDenseCaptionLineGap +
+    with(density) { (TvCompactTextRole.CardTitle.lineHeight + TvCompactTextRole.Metadata.lineHeight).sp.toDp() }
 
 /** A fixed number of lines, so every card in a rail, and so the rail itself, has one height. */
 @Composable

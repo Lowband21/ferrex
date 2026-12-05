@@ -683,16 +683,13 @@ internal fun TvBrowseMediaGrid(
         val density = LocalDensity.current
         val gap = TvCompactGeometry.gridGap
         val cellWidth = ((availableWidth - gap * (columns - 1)) / columns).coerceAtLeast(1.dp)
-        val caption = with(density) { 47.sp.toDp() } + 13.dp
+        val caption = tvDenseCaptionHeight(density)
         val compactReading = with(density) { 69.sp.toDp() } + 54.dp
         val richReading = compactReading + with(density) { 62.sp.toDp() } + 16.dp
-        // A poster row count is accepted while the art keeps 95% of its column width (it centres in
-        // the cell). At 1080p and 213 dpi that gives three rows, not two, with posters no smaller.
-        val preferred = if (wide) cellWidth * (9f / 16f) + richReading
-            else cellWidth * 1.5f * 0.95f + caption
-        val minimum = if (wide) compactReading + 48.dp else caption + 82.dp
         val geometry = with(density) {
-            tvGridRowWindow(maxHeight.roundToPx(), gap.roundToPx(), preferred.roundToPx(), minimum.roundToPx())
+            if (wide) tvGridRowWindow(maxHeight.roundToPx(), gap.roundToPx(),
+                (cellWidth * (9f / 16f) + richReading).roundToPx(), (compactReading + 48.dp).roundToPx())
+            else tvPosterGridRowWindow(maxHeight.roundToPx(), gap.roundToPx(), cellWidth.roundToPx(), caption.roundToPx())
         }
         val cardHeight = with(density) { geometry.rowHeight.toDp() }
         val compactWide = cardHeight < richReading + 64.dp

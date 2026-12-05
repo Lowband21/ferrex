@@ -100,6 +100,9 @@ class TvCompactQaActivity : ComponentActivity() {
         val cold=intent.getBooleanExtra("cold_metadata",false)
         val large=intent.getBooleanExtra("large_text",false)
         val longText=intent.getBooleanExtra("long_text",false)
+        // Production's caption strings (LibraryBrowseModels): "1990 • 92 min", and every third card in
+        // the series form "1990 • 24 episode(s)", the longest details line a Browse card shows.
+        val productionDetails=intent.getBooleanExtra("production_details",false)
         val emptyLibrary=intent.getBooleanExtra("empty_library",false)
         val hydrationDelay=intent.getIntExtra("hydration_delay_ms",2500)
         val entryDataDelay=intent.getIntExtra("entry_data_delay_ms",0)
@@ -120,7 +123,14 @@ class TvCompactQaActivity : ComponentActivity() {
         val sourceCards=rows.mapIndexed { index,row ->
             val id=UUID.nameUUIDFromBytes(row.getValue("id").jsonPrimitive.content.toByteArray()).toString()
             LibraryMediaCard("movie:preview:$id",row.getValue("title").jsonPrimitive.content + if(longText) " — An unusually long authored title to verify wrapping and retained actions" else "",
-                "${row.getValue("year").jsonPrimitive.content} · ${row.getValue("runtime_minutes").jsonPrimitive.content}m",
+                row.getValue("year").jsonPrimitive.content.let { year ->
+                    val runtime=row.getValue("runtime_minutes").jsonPrimitive.content
+                    when {
+                        !productionDetails -> "$year · ${runtime}m"
+                        index % 3 == 2 -> "$year • ${8 + index * 3} episode(s)"
+                        else -> "$year • $runtime min"
+                    }
+                },
                 "Authored cinema preview",MediaRouteArgs(BrowseMediaType.Movie,id,"preview-library",BrowseSourceSurface.LibraryGrid),
                 image(row,"poster"),null,row.getValue("year").jsonPrimitive.content,
                 backdropKey=image(row,"backdrop"))

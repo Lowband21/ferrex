@@ -26,6 +26,26 @@ internal fun tvGridRowWindow(capacity: Int, gap: Int, preferred: Int, minimum: I
     return TvGridRowWindow(rows, rowHeight, rows * rowHeight + (rows - 1) * gap)
 }
 
+/**
+ * Browse poster rows are chosen first: the most rows whose art (the row less its caption, at 2:3)
+ * keeps [minimumArtShare] of the column width. The art never grows past its column. A 1080p TV
+ * (960x540dp) gets three rows of posters about Home's three-row size.
+ */
+internal fun tvPosterGridRowWindow(
+    capacity: Int, gap: Int, columnWidth: Int, caption: Int, minimumArtShare: Float = TvPosterGridArtShare,
+): TvGridRowWindow {
+    val height = capacity.coerceAtLeast(1)
+    fun rowHeight(rows: Int) = (height - (rows - 1) * gap) / rows
+    val rows = (TvPosterGridMaxRows downTo 2).firstOrNull { rows ->
+        (rowHeight(rows) - caption) * 2f / 3f >= minimumArtShare * columnWidth
+    } ?: 1
+    val rowHeight = rowHeight(rows).coerceAtLeast(1)
+    return TvGridRowWindow(rows, rowHeight, rows * rowHeight + (rows - 1) * gap)
+}
+
+internal const val TvPosterGridArtShare = 0.8f
+private const val TvPosterGridMaxRows = 8
+
 /** Edges include the inter-shelf spacing. The last edge is the content end. */
 internal fun tvShelfEdges(
     keys: List<String>, sizes: Map<String, Int>, gap: Int, leading: Int, trailing: Int,
