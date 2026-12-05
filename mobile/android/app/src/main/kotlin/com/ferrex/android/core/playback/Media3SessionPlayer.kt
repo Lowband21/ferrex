@@ -6,7 +6,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -156,7 +155,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         readiness.clear()
         retireConnection()
         val client = freshConnection().also { connection = it }
-        val dataSource = OkHttpDataSource.Factory(client)
+        val dataSource = PlaybackStreamDataSource.Factory(client)
             .setUserAgent("Ferrex-Android/0.1").setTransferListener(telemetry)
         val stream = android.net.Uri.parse(playback.streamUrl)
         val transcoded = stream.getQueryParameter("transcode_session") != null
@@ -192,9 +191,11 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         preparedMediaId = playback.route.targetMediaId
         selector.prepare(playback.playbackDefaults, startTrackPreferences)
         media3.playWhenReady = playback.playWhenReady
-        media3.setMediaSource(source)
+        // Give the start with the source instead of seeking after prepare. Zero keeps the
+        // window's default start position, as before.
+        if (playback.startPositionMs > 0) media3.setMediaSource(source, playback.startPositionMs)
+        else media3.setMediaSource(source)
         media3.prepare()
-        if (playback.startPositionMs > 0) media3.seekTo(playback.startPositionMs)
     }
     override fun listen(events: SessionPlayer.Events) {
         check(listener == null)
