@@ -5,6 +5,7 @@ host-bindings: real host Rust library, two independent binding generations,
 C header compilation and a source/hash manifest (works on Linux).
 apple: the same checks plus device/simulator XCFramework and staged Swift package.
 client / client-test: the product client (FerrexApp scheme) only; see client().
+release: an unsigned Release FerrexApp archive with the queue's version; see release().
 Outputs must be a fresh directory outside the checkout; tracked sources never change.
 """
 import argparse
@@ -21,7 +22,8 @@ import shutil
 import subprocess
 
 from local_engine import stage_fixture_archive
-from project import generate as generate_project
+from project import CLIENT_BUNDLE_ID, generate as generate_project
+from release_archive import package as package_release, release_version
 from fixture_decoders import generate as generate_fixture_decoders
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -29,7 +31,7 @@ IOS = ROOT / "mobile/ios"
 MODULES = ("FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi")
 REMOTE_MODULE = "FerrexRemoteCoreFfi"
 TARGETS = ("aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios")
-CLIENT_MODES = ("client", "client-test")
+CLIENT_MODES = ("client", "client-test", "release")
 # The product app target and shared scheme scripts/project.py generates.
 CLIENT_APP = "FerrexApp"
 
@@ -301,9 +303,48 @@ def client(args, out, target, library, stage, tools, revision):
                       "device_build": device, "simulator_tests_run": simulator, "physical_tests_run": False}))
 
 
-def verify_clock_privacy(out, platform_name, product="FerrexEngineering"):
+def release(args, out, target, library, stage, tools, revision):
+    """Release-configuration, unsigned FerrexApp archive for a generic iOS device.
+
+    The landing queue's version and code become CFBundleShortVersionString and
+    CFBundleVersion (as Android's versionName/versionCode). Only the device Rust
+    slice is built. Nothing is signed: release_archive.py checks the archived app
+    (versions, arm64 iOS slices, the embedded VLCKit framework, dSYM UUIDs) and
+    writes the bounded return set to release/ for signing outside the build.
+    """
+    tools.update(xcode=output("xcodebuild", "-version"), swift=output("swift", "--version"),
+                 iphoneos=output("xcrun", "--sdk", "iphoneos", "--show-sdk-version"))
+    apple(out, target, stage, (TARGETS[0],))
+    archive = out / (CLIENT_APP + ".xcarchive")
+    run("xcodebuild", "-project", stage / "FerrexEngineering.xcodeproj", "-scheme", CLIENT_APP,
+        "-configuration", "Release", "-destination", "generic/platform=iOS",
+        "-clonedSourcePackagesDirPath", out / "SourcePackages", "-derivedDataPath", out / "DerivedData/device",
+        "-archivePath", archive, "CODE_SIGNING_ALLOWED=NO", "DEBUG_INFORMATION_FORMAT=dwarf-with-dsym",
+        "MARKETING_VERSION=" + args.version, "CURRENT_PROJECT_VERSION=" + str(args.version_code), "archive")
+    app = archive / "Products/Applications" / (CLIENT_APP + ".app")
+    verify_clock_privacy(out, "release", product=CLIENT_APP, app=app)
+    summary = package_release(archive, out / "release", commit=revision, version=args.version,
+                              code=args.version_code, bundle_id=CLIENT_BUNDLE_ID, product=CLIENT_APP,
+                              entitlements=IOS / "App" / CLIENT_APP / (CLIENT_APP + ".entitlements"),
+                              package_manifest=(IOS / "Package.swift").read_text(), tools=tools)
+    manifest = {"schema": 1, "commit": revision, "mode": args.mode, "scheme": CLIENT_APP, "configuration": "Release",
+                "tools": tools, "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": digest(library),
+                "deployment_target": "17.0", "rust_targets": [TARGETS[0]], "version": args.version,
+                "version_code": args.version_code, "bundle_id": CLIENT_BUNDLE_ID,
+                "release": {name: summary["artifacts"][name] for name in sorted(summary["artifacts"])},
+                "release_manifest_sha256": digest(out / "release/release-manifest.json"),
+                "files": hashes(out), "simulator_tests_run": False, "physical_tests_run": False,
+                "host_swift_tests_run": False, "signed": False}
+    (out / "provenance.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    print(json.dumps({"artifact_directory": str(out), "provenance": str(out / "provenance.json"),
+                      "release_directory": str(out / "release"), "version": args.version,
+                      "version_code": args.version_code, "return_bytes": summary["return_bytes"],
+                      "executable_uuid": summary["app"]["executable"]["uuid"], "signed": False}))
+
+
+def verify_clock_privacy(out, platform_name, product="FerrexEngineering", app=None):
     """Inspect actual Xcode output, including the SwiftPM resource bundle."""
-    app = out / "DerivedData" / platform_name / "Build/Products" / (
+    app = app or out / "DerivedData" / platform_name / "Build/Products" / (
         "Debug-iphoneos" if platform_name == "device" else "Debug-iphonesimulator"
     ) / (product + ".app")
     expected = plistlib.loads((IOS / "Sources/FerrexFoundation/Resources/PrivacyInfo.xcprivacy").read_bytes())
@@ -326,6 +367,8 @@ def main():
     parser.add_argument("--simulator", help="Explicit simulator UUID for apple-test; never a physical device")
     parser.add_argument("--device-build", action="store_true",
                         help="client-test: also build FerrexApp unsigned for a generic iOS device")
+    parser.add_argument("--version", help="release: the landing queue's product version X.Y.Z")
+    parser.add_argument("--version-code", help="release: the landing queue's version code (its rank)")
     parser.add_argument("--media-fixtures", help="Isolated synthetic fixture archive URL")
     parser.add_argument("--media-fixtures-sha256", help="Required SHA-256 for the fixture archive")
     args = parser.parse_args()
@@ -337,6 +380,13 @@ def main():
         parser.error("--device-build applies only to client-test")
     if args.mode in CLIENT_MODES and args.media_fixtures:
         parser.error("media fixtures belong to the engineering apple-test")
+    if args.mode == "release":
+        try:
+            args.version, args.version_code = release_version(args.version, args.version_code)
+        except ValueError as error:
+            parser.error(str(error))
+    elif args.version or args.version_code:
+        parser.error("--version and --version-code apply only to release")
     revision = os.environ.get("FERREX_DEV_COMMIT")
     if not revision or output("git", "rev-parse", "HEAD") != revision:
         raise SystemExit("Run through ferrex-dev check against its exact exported revision")
@@ -359,6 +409,8 @@ def main():
         stage_fixture_archive(args.media_fixtures, args.media_fixtures_sha256, stage, out)
     generate_project(stage, remote=REMOTE_MODULE in modules(out))
     tools = {"rustc": output("rustc", "-vV"), "cargo": output("cargo", "--version")}
+    if args.mode == "release":
+        return release(args, out, target, library, stage, tools, revision)
     if args.mode in CLIENT_MODES:
         return client(args, out, target, library, stage, tools, revision)
     if args.mode == "host-tests":

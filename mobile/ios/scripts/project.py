@@ -96,6 +96,9 @@ def generate(stage, *, remote=False):
     client_settings = {
         CLIENT_APP: {
             "PRODUCT_BUNDLE_IDENTIFIER": CLIENT_BUNDLE_ID, "TARGETED_DEVICE_FAMILY": "1",
+            # Development defaults, as Android's (versionName 0.1.0, versionCode 1). build.py
+            # release passes the landing queue's version and code; Info.plist expands both.
+            "MARKETING_VERSION": "0.1.0", "CURRENT_PROJECT_VERSION": "1",
             # Generated keys merge into the committed partial plist (URL types and
             # background modes land there later); it owns the launch screen.
             "INFOPLIST_FILE": f"App/{CLIENT_APP}/Info.plist", "INFOPLIST_KEY_UILaunchScreen_Generation": "NO",

@@ -104,7 +104,8 @@ are discovered recursively: client changes add files and never edit
 The bundle identifier `org.ferrex.client.placeholder` (one constant in
 `scripts/project.py`) is a placeholder pending the owner's choice; changing it
 after a first install orphans that install's Keychain items and data. There is
-no signing team, version injection, URL type or background mode yet.
+no signing team, URL type or background mode yet. Development builds carry
+version 0.1.0 (1), as Android's do; `release` mode injects the queue's version.
 
 Simulator Keychain access is a precondition for the session and sign-in slice:
 client builds run with `CODE_SIGNING_ALLOWED=NO`, so the Keychain fails with
@@ -132,6 +133,58 @@ classes subclass `XCTestCase` directly and test methods are named `test...`.
 Neither mode builds the engineering scheme or counts toward native acceptance.
 The SwiftPM `FerrexClientTests` test target only declares the module; no check
 runs it through SwiftPM.
+
+### Release archive
+
+`release` builds what a signed iPhone release is made from, without signing it:
+
+```sh
+python3 mobile/ios/scripts/build.py release --version X.Y.Z --version-code N --out "$FERREX_APPLE_OUTPUT"
+```
+
+- **Version.** `--version` is the landing queue's product version of the commit
+  and becomes `CFBundleShortVersionString`; `--version-code` is that version's
+  code (its rank among all versions, the number Android uses as `versionCode`)
+  and becomes `CFBundleVersion`. Both come from `ferrex-dev`, as they do for the
+  APKs; never pick them by hand. A pre-release version is refused, because
+  `CFBundleShortVersionString` holds at most three integers.
+- **Build.** The device Rust slice only, then `xcodebuild archive` of the
+  `FerrexApp` scheme in the Release configuration for `generic/platform=iOS`,
+  with `CODE_SIGNING_ALLOWED=NO` and `dwarf-with-dsym`. The result is
+  `FerrexApp.xcarchive`.
+- **Verification** (`scripts/release_archive.py`, reading Mach-O load commands
+  directly):
+  - the app and archive carry the injected version and code, the bundle ID,
+    iOS 17.0 and iPhone only;
+  - every Mach-O has one arm64 iOS-device slice (toolchain dylibs may add
+    arm64e, nothing else) and needs no newer iOS than 17.0;
+  - nothing is signed with a certificate and there is no provisioning profile;
+  - every non-system dylib reference resolves inside the app;
+  - `VLCKit.framework` (LGPL, dynamic) is embedded exactly once, at
+    `Frameworks/`, and the app loads it through `@rpath`;
+  - the executable's dSYM matches by UUID;
+  - the clock privacy manifest is in the app.
+- **Return set** in `release/`, at most 2 GiB in total:
+  - `FerrexApp-unsigned.ipa`: `Payload/FerrexApp.app`;
+  - `FerrexApp-dSYMs.zip`: every archived dSYM;
+  - `FerrexApp.entitlements`: the committed entitlements a signer starts from;
+  - `release-manifest.json` (`ferrex-ios-release/1`): versions, commit, bundle
+    ID (flagged while it is the placeholder), Mach-O UUIDs and links, the
+    embedded frameworks, the inside-out signing order, the VLCKit pin and
+    licence, and the SHA-256 of every app file and every artifact.
+
+  Both zips have fixed entry times, normalized modes and sorted names, and the
+  manifest has no timestamps or absolute paths, so the same build output always
+  packs to the same bytes.
+
+Signing, the IPA that is installed, the `ios-phone` channel entry and any
+install happen outside this build, after the owner has supplied an Apple team,
+the final bundle ID and signing material. `test_release_archive.py` covers the
+verification and packaging on synthetic archives and runs on Linux:
+
+```sh
+ferrex-dev check -- python3 -m unittest discover -s mobile/ios/scripts -p 'test_*.py'
+```
 
 ## Ownership and concurrency
 
