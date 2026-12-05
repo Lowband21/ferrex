@@ -211,6 +211,12 @@ def main():
     out.mkdir(parents=True)
     if args.mode in ("apple", "apple-test"):
         atexit.register(cleanup_build_caches, out)
+        # The pinned binary package alone expands to roughly 3 GiB. Leave room
+        # for both app products, compilation, XCTest and the completion receipt.
+        free = shutil.disk_usage(out).free
+        print(json.dumps({"apple_build_free_bytes": free, "minimum_free_bytes": 8 * 2**30}), flush=True)
+        if free < 8 * 2**30:
+            raise SystemExit("Apple build needs 8 GiB free; reclaim this task's completed-job intermediates first")
     library = bindings(out, target)
     stage = package(out)
     if args.media_fixtures:
