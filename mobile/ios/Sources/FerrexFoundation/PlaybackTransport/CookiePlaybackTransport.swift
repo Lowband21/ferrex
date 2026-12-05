@@ -43,6 +43,12 @@ extension PlaybackCookieLease {
 /// invalidate BEFORE logout, account/server switch, interruption, background
 /// authority loss or connectivity/proxy changes. Reconnect uses replace with
 /// the new bridge URL; never reuse an old loopback capability.
+///
+/// Renewal keeps the playing item. The server renews a live grant in place:
+/// the ticket carries the same credential with a new window, so the asset's
+/// cookie stays valid and only the local cutoff and next renewal move. Only a
+/// new grant (the old one lapsed or was revoked, or the login rotated) needs a
+/// new asset, and then the item is replaced at the observed position.
 @MainActor
 public final class CookiePlaybackTransport {
     public typealias TicketSource = @MainActor () async throws -> PlaybackCookieTicket
@@ -55,6 +61,8 @@ public final class CookiePlaybackTransport {
     private var source: TicketSource?
     private var endpoint: URL?
     private var mediaID: UUID?
+    /// The lease whose cookie the current item's asset sends, and that item.
+    private var leased: (lease: PlaybackCookieLease, item: AVPlayerItem)?
     private var ticketTask: Task<PlaybackCookieTicket, Error>?
     private var renewal: Task<Void, Never>?
     private var cutoff: Task<Void, Never>?
@@ -92,8 +100,10 @@ public final class CookiePlaybackTransport {
         try await renew()
     }
 
-    /// Also call after the identity owner rotates a login token. A bound server
-    /// credential fails closed on parent rotation; it is not a refresh token.
+    /// Fetch a fresh ticket now. A renewed grant keeps the current item; a new
+    /// grant replaces it. Also call after the identity owner rotates a login
+    /// token: a bound server credential fails closed on parent rotation, so the
+    /// new login's ticket is a new grant. It is not a refresh token.
     public func renew() async throws {
         guard let source, let endpoint, let mediaID else { throw PlaybackTransportError.staleAuthority }
         generation &+= 1
@@ -117,6 +127,17 @@ public final class CookiePlaybackTransport {
             ticketTask = nil
             let lease = try PlaybackCookieLease(ticket: ticket, mediaID: mediaID, url: endpoint,
                                                 requestStartedAt: wallStarted, elapsed: started.duration(to: clock.now))
+            if let leased, !replacingItem, player.currentItem === leased.item, leased.item.status != .failed,
+               lease.renews(leased.lease) {
+                // Renewed in place: the asset already sends this credential.
+                // Nothing touches the item, its position, rate or tracks. An
+                // overlapping replacement still in progress is completed by
+                // the replacement path instead, which also clears its flag.
+                self.leased = (lease, leased.item)
+                observeFailure(of: leased.item, generation: expected)
+                armDeadlines(deadline: started.advanced(by: .seconds(ticket.expiresIn)), item: leased.item, generation: expected)
+                return
+            }
             let asset = try lease.makeAsset()
             let previous = player.currentItem
             let position = player.currentTime()
@@ -129,16 +150,8 @@ public final class CookiePlaybackTransport {
             previous?.asset.cancelLoading()
             itemStatus?.invalidate()
             player.replaceCurrentItem(with: item)
-            itemStatus = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
-                // Transfer only a Boolean and the operation fence between KVO's
-                // callback executor and the main actor, never a raw AV error.
-                guard observed.status == .failed else { return }
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == expected else { return }
-                    self.invalidate()
-                    self.onAuthorityLoss?(.renewalFailed)
-                }
-            }
+            leased = (lease, item)
+            observeFailure(of: item, generation: expected)
             armDeadlines(deadline: started.advanced(by: .seconds(ticket.expiresIn)), item: item, generation: expected)
             if previous != nil && position.isNumeric && position.seconds >= 0 {
                 let sought = await player.seek(to: position, toleranceBefore: .zero, toleranceAfter: .zero)
@@ -154,6 +167,20 @@ public final class CookiePlaybackTransport {
             // Do not propagate URLSession/AVPlayer errors that can contain secret
             // URLs, cookies or Authorization values into the host's logging path.
             throw PlaybackTransportError.renewalFailed
+        }
+    }
+
+    private func observeFailure(of item: AVPlayerItem, generation expected: UInt64) {
+        itemStatus?.invalidate()
+        itemStatus = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
+            // Transfer only a Boolean and the operation fence between KVO's
+            // callback executor and the main actor, never a raw AV error.
+            guard observed.status == .failed else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == expected else { return }
+                self.invalidate()
+                self.onAuthorityLoss?(.renewalFailed)
+            }
         }
     }
 
@@ -200,6 +227,7 @@ public final class CookiePlaybackTransport {
         source = nil
         endpoint = nil
         mediaID = nil
+        leased = nil
         player.pause()
         player.currentItem?.cancelPendingSeeks()
         player.currentItem?.asset.cancelLoading()

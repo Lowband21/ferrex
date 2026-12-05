@@ -36,8 +36,13 @@ public struct PlaybackCookieTicket: Decodable, Sendable, CustomStringConvertible
 /// proxy prefix or direct bridge capability. Never log the endpoint or cookie.
 public struct PlaybackCookieLease: CustomStringConvertible, CustomDebugStringConvertible {
     let url: URL
+    /// A session-only cookie: it carries no client-side expiry, because the
+    /// server may renew the same grant in place for an asset that already
+    /// holds it. The grant's window is `expiresAt`/`lifetime`, enforced by the
+    /// server on every request and by the transport's local cutoff.
     let cookie: HTTPCookie
     public let mediaID: UUID
+    /// End of the grant's current window, from this ticket.
     public let expiresAt: Date
     public let lifetime: Duration
     let direct: Bool
@@ -84,7 +89,7 @@ public struct PlaybackCookieLease: CustomStringConvertible, CustomDebugStringCon
         var properties: [HTTPCookiePropertyKey: Any] = [
             .name: ticket.cookieName, .value: ticket.accessToken, .originURL: url,
             .path: components.path, .version: "1", .port: String(components.port ?? 443),
-            .expires: expiry, .discard: "TRUE"
+            .discard: "TRUE"
         ]
         if !direct { properties[.secure] = "TRUE" }
         guard let cookie = HTTPCookie(properties: properties),
@@ -98,6 +103,15 @@ public struct PlaybackCookieLease: CustomStringConvertible, CustomDebugStringCon
         self.expiresAt = expiry
         self.lifetime = lifetime
         self.direct = direct
+    }
+
+    /// Whether this lease is `current`'s grant renewed in place: the same
+    /// credential for the same media and exact endpoint, so an asset that
+    /// already sends `current`'s cookie stays authorized under this window.
+    /// That holds only while that cookie has no client-side expiry of its own.
+    func renews(_ current: PlaybackCookieLease) -> Bool {
+        mediaID == current.mediaID && url == current.url && current.cookie.expiresDate == nil
+            && cookie.name == current.cookie.name && cookie.value == current.cookie.value
     }
 
     static func containsEnabledProxy(_ settings: [String: Any]) -> Bool {

@@ -6,6 +6,7 @@ import Network
 /// A per-test HTTP origin. Credentials exist only in memory, and media requests
 /// must carry the current playback cookie rather than the account credential.
 /// This exercises the native HTTP/AVFoundation adapter, not production login.
+/// Like the server, it refuses media once the current grant's window has ended.
 final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     enum Failure: Error { case setup, encoding, protocolViolation }
     struct Snapshot {
@@ -14,8 +15,19 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
         let rangeRequests: Int
         let distinctGrants: Int
         let leakedAccountHeaders: Int
+        /// Authorized media requests that arrived after the first ticket's
+        /// original window had ended.
+        let mediaRequestsAfterFirstWindow: Int
     }
     let mediaID = UUID()
+    /// Mirror the server's in-place renewal: a ticket asked for while the
+    /// grant is live returns the same credential with a new window. Otherwise
+    /// every ticket is a new grant (as after a lapse or a login rotation).
+    private let renewsInPlace: Bool
+    private let ticketLifetime: Int
+    /// When set, each media response body is sent in pieces of this many bytes,
+    /// one piece every 100 ms, so the player's loading outlasts a short window.
+    private let pacedPieceBytes: Int?
     private let parentID = UUID()
     private let capability = UUID().uuidString.lowercased()
     private let login = UUID().uuidString
@@ -26,6 +38,9 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     private var ready = false
     private var failed = false
     private var grant: String?
+    private var grantExpiry: ContinuousClock.Instant?
+    private var firstWindowEnd: ContinuousClock.Instant?
+    private var mediaRequestsAfterFirstWindow = 0
     private var tickets = 0
     private var mediaRequests = 0
     private var rangeRequests = 0
@@ -33,8 +48,11 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     private var leakedAccountHeaders = 0
     private var connections: [UUID: NWConnection] = [:]
 
-    init(bytes: Data) throws {
+    init(bytes: Data, renewsInPlace: Bool = false, ticketLifetime: Int = 300, pacedPieceBytes: Int? = nil) throws {
         self.bytes = bytes
+        self.renewsInPlace = renewsInPlace
+        self.ticketLifetime = ticketLifetime
+        self.pacedPieceBytes = pacedPieceBytes
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -97,8 +115,15 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     func snapshot() -> Snapshot {
         lock.withLock {
             Snapshot(tickets: tickets, mediaRequests: mediaRequests, rangeRequests: rangeRequests,
-                     distinctGrants: grantsUsed.count, leakedAccountHeaders: leakedAccountHeaders)
+                     distinctGrants: grantsUsed.count, leakedAccountHeaders: leakedAccountHeaders,
+                     mediaRequestsAfterFirstWindow: mediaRequestsAfterFirstWindow)
         }
+    }
+
+    /// End the current grant now, as a lapse, revocation or login rotation
+    /// would: its cookie is refused and the next ticket is a new grant.
+    func endGrant() {
+        lock.withLock { grantExpiry = ContinuousClock.now }
     }
 
     func currentMediaRequest(stream: URL) throws -> URLRequest {
@@ -154,12 +179,20 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
                 guard headers["authorization"] == "Bearer \(login)", headers["cookie"] == nil else {
                     return (401, [:], Data())
                 }
-                let secret = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").prefix(43)
-                let token = "fp1.\(mediaID.uuidString.lowercased()).\(parentID.uuidString.lowercased()).\(secret)"
+                let now = ContinuousClock.now
+                let token: String
+                if renewsInPlace, let live = grant, let expiry = grantExpiry, now < expiry {
+                    token = live
+                } else {
+                    let secret = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").prefix(43)
+                    token = "fp1.\(mediaID.uuidString.lowercased()).\(parentID.uuidString.lowercased()).\(secret)"
+                }
                 grant = token
+                grantExpiry = now.advanced(by: .seconds(ticketLifetime))
+                if firstWindowEnd == nil { firstWindowEnd = grantExpiry }
                 tickets += 1
                 let body = try! JSONSerialization.data(withJSONObject: ["status": "success", "data": [
-                    "access_token": token, "expires_in": 300, "transport": "cookie_v1", "cookie_name": "ferrex_playback_v1"
+                    "access_token": token, "expires_in": ticketLifetime, "transport": "cookie_v1", "cookie_name": "ferrex_playback_v1"
                 ]])
                 return (200, ["Content-Type": "application/json"], body)
             }
@@ -170,9 +203,11 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
                 guard pair.count == 2, pair[0] == "ferrex_playback_v1" else { return nil }
                 return String(pair[1]).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
             }
-            guard let grant, cookie == [grant] else { return (401, [:], Data()) }
+            let now = ContinuousClock.now
+            guard let grant, cookie == [grant], let expiry = grantExpiry, now < expiry else { return (401, [:], Data()) }
             mediaRequests += 1
             grantsUsed.insert(grant)
+            if let firstWindowEnd, now > firstWindowEnd { mediaRequestsAfterFirstWindow += 1 }
             var result = ["Content-Type": "video/mp4", "Accept-Ranges": "bytes"]
             if let range = headers["range"] {
                 guard range.hasPrefix("bytes="), !range.contains(",") else { return (416, [:], Data()) }
@@ -201,7 +236,24 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
         responseHeaders["Cache-Control"] = "no-store"
         let head = "HTTP/1.1 \(response.0) Response\r\n" + responseHeaders.sorted(by: { $0.key < $1.key }).map { "\($0.key): \($0.value)\r\n" }.joined() + "\r\n"
         var payload = Data(head.utf8); payload.append(response.2)
-        connection.send(content: payload, completion: .contentProcessed { [weak self] _ in self?.close(connection, id: id) })
+        let media = response.1["Content-Type"] == "video/mp4"
+        send(payload, on: connection, id: id, paced: media ? pacedPieceBytes : nil)
+    }
+
+    private func send(_ payload: Data, on connection: NWConnection, id: UUID, paced piece: Int?) {
+        guard let piece, payload.count > piece else {
+            connection.send(content: payload, completion: .contentProcessed { [weak self] _ in self?.close(connection, id: id) })
+            return
+        }
+        let rest = payload.dropFirst(piece)
+        connection.send(content: payload.prefix(piece), completion: .contentProcessed { [weak self] error in
+            guard let self else { connection.cancel(); return }
+            // The player cancelled this request (for example, to seek elsewhere).
+            guard error == nil else { self.close(connection, id: id); return }
+            self.queue.asyncAfter(deadline: .now() + .milliseconds(100)) {
+                self.send(Data(rest), on: connection, id: id, paced: piece)
+            }
+        })
     }
 
     @MainActor

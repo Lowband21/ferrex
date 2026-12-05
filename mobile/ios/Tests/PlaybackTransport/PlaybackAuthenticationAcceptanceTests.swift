@@ -47,8 +47,9 @@ final class PlaybackAuthenticationAcceptanceTests: XCTestCase {
         let sought = await player.seek(to: CMTime(seconds: 8, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         XCTAssertTrue(sought)
         try await observe(player, output: output, after: 8)
-        // Explicit renewal exercises supported asset replacement, not mutation
-        // of the original asset's cookie options. Position comes from AVPlayer.
+        // Every ticket from this origin is a new grant (as after a lapse or a
+        // login rotation), so renewal replaces the asset rather than mutating
+        // the original asset's cookie options. Position comes from AVPlayer.
         let before = player.currentTime().seconds
         let oldMediaRequest = try fixture.currentMediaRequest(stream: stream)
         phase = "renewal"
@@ -71,6 +72,95 @@ final class PlaybackAuthenticationAcceptanceTests: XCTestCase {
         transport.invalidate()
         XCTAssertNil(player.currentItem)
         XCTAssertEqual(player.rate, 0)
+        phase = "complete"
+    }
+
+    func testRenewalOfALiveGrantKeepsTheItemAndANewGrantReplacesIt() async throws {
+        let fixture = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(), renewsInPlace: true)
+        defer { fixture.stop() }
+        let stream = try await fixture.start()
+        let request = fixture.ticketRequest(stream: stream)
+        let player = AVPlayer()
+        let transport = CookiePlaybackTransport(player: player)
+        defer { transport.invalidate() }
+        var losses = 0
+        transport.onAuthorityLoss = { _ in losses += 1 }
+        try await transport.replace(url: stream, mediaID: fixture.mediaID) {
+            try await PlaybackCookieTicketLoader.load(authorizedRequest: request, streamURL: stream)
+        }
+        let item = try XCTUnwrap(player.currentItem)
+        try await transport.renew()
+        XCTAssertTrue(player.currentItem === item, "A renewed grant must keep the item")
+        XCTAssertFalse(transport.replacingItem)
+        // A new grant (lapse, revocation or login rotation) needs a new asset.
+        fixture.endGrant()
+        try await transport.renew()
+        let replacement = try XCTUnwrap(player.currentItem)
+        XCTAssertFalse(replacement === item, "A new grant must replace the item")
+        let evidence = fixture.snapshot()
+        XCTAssertEqual(evidence.tickets, 3)
+        XCTAssertEqual(evidence.leakedAccountHeaders, 0)
+        XCTAssertEqual(losses, 0)
+        transport.invalidate()
+        XCTAssertNil(player.currentItem)
+    }
+
+    /// The server renews the grant in place, so the item keeps the cookie its
+    /// asset was created with: it keeps decoding and opens new authorized media
+    /// requests after that cookie's first window, with no replacement and no
+    /// second grant. The origin refuses media outside the current window.
+    func testInPlaceRenewalKeepsTheSameItemLoadingPastTheFirstWindow() async throws {
+        let movie = try await AuthenticatedPlaybackFixture.movie()
+        // Eight-second windows; media paced to about 24 s per full read, so the
+        // same item is still loading when the first window ends.
+        let fixture = try AuthenticatedPlaybackFixture(bytes: movie, renewsInPlace: true, ticketLifetime: 8,
+                                                       pacedPieceBytes: max(1, movie.count / 240))
+        defer { fixture.stop() }
+        var phase = "setup"
+        defer {
+            let evidence = fixture.snapshot()
+            // Counts and stage only; never print request URLs, headers or grants.
+            print("In-place renewal: phase=\(phase), tickets=\(evidence.tickets), media=\(evidence.mediaRequests), afterFirstWindow=\(evidence.mediaRequestsAfterFirstWindow), grants=\(evidence.distinctGrants)")
+        }
+        let stream = try await fixture.start()
+        let request = fixture.ticketRequest(stream: stream)
+        let player = AVPlayer()
+        let transport = CookiePlaybackTransport(player: player)
+        defer { transport.invalidate() }
+        var losses = 0
+        transport.onAuthorityLoss = { _ in losses += 1 }
+        let started = ContinuousClock.now
+        phase = "initial-acquisition"
+        try await transport.replace(url: stream, mediaID: fixture.mediaID) {
+            try await PlaybackCookieTicketLoader.load(authorizedRequest: request, streamURL: stream)
+        }
+        let item = try XCTUnwrap(player.currentItem)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        item.add(output)
+        player.play()
+        // Do not wait for decoded output here: the player may buffer most of the
+        // paced file before it starts, and the point is to seek while it loads.
+        phase = "first-window"
+        var kept = true
+        while ContinuousClock.now < started.advanced(by: .seconds(9)) {
+            kept = kept && player.currentItem === item && !transport.replacingItem
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(kept, "Renewal must never replace the item")
+        XCTAssertGreaterThanOrEqual(fixture.snapshot().tickets, 2, "Automatic renewal must run within the window")
+        // Seeking ahead of what has loaded makes this item open a new request,
+        // after the first window, with the cookie its asset was created with.
+        phase = "seek-after-first-window"
+        let sought = await player.seek(to: CMTime(seconds: 14, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        XCTAssertTrue(sought)
+        phase = "decode-after-first-window"
+        try await observe(player, output: output, after: 14)
+        let evidence = fixture.snapshot()
+        XCTAssertTrue(player.currentItem === item)
+        XCTAssertGreaterThan(evidence.mediaRequestsAfterFirstWindow, 0, "The same item must load media after its first window")
+        XCTAssertEqual(evidence.distinctGrants, 1)
+        XCTAssertEqual(evidence.leakedAccountHeaders, 0)
+        XCTAssertEqual(losses, 0)
         phase = "complete"
     }
 

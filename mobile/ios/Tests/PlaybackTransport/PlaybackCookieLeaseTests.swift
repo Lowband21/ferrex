@@ -45,6 +45,25 @@ final class PlaybackCookieLeaseTests: XCTestCase {
         XCTAssertThrowsError(try PlaybackCookieLease(ticket: ticket(seconds: 10), mediaID: media, url: url, requestStartedAt: Date(), elapsed: .seconds(10)))
     }
 
+    func testRenewedGrantKeepsTheSessionOnlyCookieForTheSameScope() throws {
+        let url = URL(string: "https://media.example.test/api/v1/stream/\(media.uuidString.lowercased())")!
+        let first = try PlaybackCookieLease(ticket: ticket(), mediaID: media, url: url, requestStartedAt: Date(), elapsed: .zero)
+        // No client-side expiry: the grant window is the lease's, not the cookie's.
+        XCTAssertTrue(first.cookie.isSessionOnly)
+        XCTAssertNil(first.cookie.expiresDate)
+        let renewed = try PlaybackCookieLease(ticket: ticket(seconds: 120), mediaID: media, url: url,
+                                              requestStartedAt: Date().addingTimeInterval(250), elapsed: .seconds(1))
+        XCTAssertTrue(renewed.renews(first))
+        XCTAssertGreaterThan(renewed.expiresAt, first.expiresAt)
+        let other = "fp1.\(media.uuidString.lowercased()).\(parent).\(String(repeating: "y", count: 43))"
+        XCTAssertFalse(try PlaybackCookieLease(ticket: ticket(token: other), mediaID: media, url: url,
+                                               requestStartedAt: Date(), elapsed: .zero).renews(first))
+        // A reconnected bridge or another origin needs a new asset even for the same value.
+        let moved = URL(string: "https://other.example.test/api/v1/stream/\(media.uuidString.lowercased())")!
+        XCTAssertFalse(try PlaybackCookieLease(ticket: ticket(), mediaID: media, url: moved,
+                                               requestStartedAt: Date(), elapsed: .zero).renews(first))
+    }
+
     func testLoopbackKeepsExactCapabilityPathAndPort() throws {
         let url = URL(string: "http://127.0.0.1:41234/__ferrex_connect/opaque/api/v1/stream/\(media.uuidString.lowercased())")!
         let lease = try PlaybackCookieLease(ticket: ticket(), mediaID: media, url: url, requestStartedAt: Date(), elapsed: .zero)
