@@ -15,6 +15,7 @@ pub mod intelligence;
 pub mod library;
 pub mod media;
 pub mod media_cards;
+pub mod media_progress;
 pub mod media_repo_sync;
 pub mod playback_defaults;
 pub mod responses;
@@ -65,7 +66,9 @@ pub use media_repo_sync::{
     SeriesBundleSyncRequest, SeriesBundleSyncResponse,
     SeriesBundleVersionManifestEntry,
 };
-pub use responses::{ApiResponse, MediaStats, MetadataRequest};
+pub use responses::{
+    ApiErrorBody, ApiErrorDetail, ApiResponse, MediaStats, MetadataRequest,
+};
 pub use scan::{
     ActiveScansResponse, LatestProgressResponse, ScanActiveRunsResponse,
     ScanCommandAcceptedResponse, ScanCommandRequest, ScanLifecycleStatus,

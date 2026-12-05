@@ -3,10 +3,15 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde_json::json;
 use std::fmt;
 
 use ferrex_core::{
+    api::types::{
+        ApiErrorBody,
+        catalog_indices::{
+            CATALOG_INDEX_PREPARING, CATALOG_INDEX_RETRY_AFTER_SECONDS,
+        },
+    },
     domain::intelligence::{
         IntelligenceProviderError, ProviderFailureCategory,
     },
@@ -82,9 +87,6 @@ impl std::error::Error for AppError {}
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        use ferrex_core::api::types::catalog_indices::{
-            CATALOG_INDEX_PREPARING, CATALOG_INDEX_RETRY_AFTER_SECONDS,
-        };
         if self.status == StatusCode::CONFLICT
             && self.message == CATALOG_INDEX_PREPARING
         {
@@ -94,21 +96,11 @@ impl IntoResponse for AppError {
                     axum::http::header::RETRY_AFTER,
                     CATALOG_INDEX_RETRY_AFTER_SECONDS.to_string(),
                 )],
-                Json(json!({"error": {
-                    "message": CATALOG_INDEX_PREPARING,
-                    "code": CATALOG_INDEX_PREPARING,
-                    "status": 409,
-                    "retry_after_seconds": CATALOG_INDEX_RETRY_AFTER_SECONDS,
-                }})),
+                Json(ApiErrorBody::catalog_index_preparing()),
             )
                 .into_response();
         }
-        let body = Json(json!({
-            "error": {
-                "message": self.message,
-                "status": self.status.as_u16(),
-            }
-        }));
+        let body = Json(ApiErrorBody::new(self.status.as_u16(), self.message));
 
         (self.status, body).into_response()
     }
@@ -226,10 +218,94 @@ impl From<sqlx::Error> for AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::{
+        HeaderMap,
+        header::{CONTENT_TYPE, RETRY_AFTER},
+    };
     use ferrex_core::domain::intelligence::{
         ProviderFailure, ProviderFailurePhase, ProviderFailureProvider,
         ProviderFailureStage, ProviderFailureType, ProviderMessageCategory,
     };
+
+    async fn rendered(error: AppError) -> (StatusCode, HeaderMap, String) {
+        let response = error.into_response();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("error body");
+        (
+            status,
+            headers,
+            String::from_utf8(bytes.to_vec()).expect("utf-8"),
+        )
+    }
+
+    /// Clients decode these exact bytes. The keys are in the order the
+    /// server's serde_json writes them (sorted: the server build does not
+    /// enable `preserve_order`).
+    #[tokio::test]
+    async fn error_bodies_keep_their_wire_bytes() {
+        for (error, status, body) in [
+            (
+                AppError::not_found("Media not found"),
+                StatusCode::NOT_FOUND,
+                r#"{"error":{"message":"Media not found","status":404}}"#,
+            ),
+            (
+                AppError::bad_request("quote \" slash \\ é"),
+                StatusCode::BAD_REQUEST,
+                r#"{"error":{"message":"quote \" slash \\ é","status":400}}"#,
+            ),
+            (
+                AppError::from(MediaError::RetryableTransaction(
+                    "serialization_failure",
+                )),
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"error":{"message":"serialization_failure","status":503}}"#,
+            ),
+            (
+                AppError::conflict("Revision changed"),
+                StatusCode::CONFLICT,
+                r#"{"error":{"message":"Revision changed","status":409}}"#,
+            ),
+            (
+                AppError::new(StatusCode::OK, ""),
+                StatusCode::OK,
+                r#"{"error":{"message":"","status":200}}"#,
+            ),
+        ] {
+            let (actual_status, headers, actual_body) = rendered(error).await;
+            assert_eq!(actual_status, status);
+            assert_eq!(headers[CONTENT_TYPE], "application/json");
+            assert!(headers.get(RETRY_AFTER).is_none());
+            assert_eq!(actual_body, body);
+        }
+    }
+
+    #[tokio::test]
+    async fn preparing_catalog_index_conflict_keeps_its_code_and_retry_bytes() {
+        let (status, headers, body) =
+            rendered(AppError::conflict(CATALOG_INDEX_PREPARING)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(headers[CONTENT_TYPE], "application/json");
+        assert_eq!(headers[RETRY_AFTER], "1");
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"catalog_index_preparing","message":"catalog_index_preparing","retry_after_seconds":1,"status":409}}"#
+        );
+
+        // Only a 409 carries the code; the same text under another status is
+        // an ordinary error.
+        let (status, headers, body) =
+            rendered(AppError::bad_request(CATALOG_INDEX_PREPARING)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(headers.get(RETRY_AFTER).is_none());
+        assert_eq!(
+            body,
+            r#"{"error":{"message":"catalog_index_preparing","status":400}}"#
+        );
+    }
 
     #[test]
     fn media_database_errors_do_not_expose_sqlx_text() {

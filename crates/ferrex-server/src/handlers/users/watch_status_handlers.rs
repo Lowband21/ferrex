@@ -8,7 +8,10 @@ use ferrex_core::types::watch::{
     EpisodeKey, NextEpisode, SeasonWatchStatus, SeriesWatchStatus,
 };
 use ferrex_core::{
-    api::types::{ApiResponse, MarkSystemCollectionsStaleRequest},
+    api::types::{
+        ApiResponse, MarkSystemCollectionsStaleRequest,
+        media_progress::MediaProgressResponse,
+    },
     domain::users::user::User,
     domain::watch::{
         ContinueWatchingItem, UserWatchState, WatchProgressInput,
@@ -16,7 +19,7 @@ use ferrex_core::{
     },
 };
 use ferrex_model::VideoMediaType;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
@@ -35,15 +38,6 @@ pub struct ContinueWatchingQuery {
 
 fn default_limit() -> usize {
     20
-}
-
-#[derive(Debug, Serialize)]
-pub struct ProgressResponse {
-    pub media_id: Uuid,
-    pub position: f32,
-    pub duration: f32,
-    pub percentage: f32,
-    pub is_completed: bool,
 }
 
 /// Backward-compatible JSON payload for watch progress writes.
@@ -442,7 +436,10 @@ pub async fn get_media_progress_handler(
     Extension(_user): Extension<User>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Path(media_id): Path<Uuid>,
-) -> Result<Json<ApiResponse<Option<ProgressResponse>>>, (StatusCode, String)> {
+) -> Result<
+    Json<ApiResponse<Option<MediaProgressResponse>>>,
+    (StatusCode, String),
+> {
     authorize_watch_id(&state, &corpus, media_id).await?;
     let target = resolve_watch_target(&state, media_id, None, None).await?;
     let logical_media_id = target.logical_media_id;
@@ -457,7 +454,7 @@ pub async fn get_media_progress_handler(
     let is_completed = watch_state.completed.contains(&logical_media_id);
 
     let progress = watch_state.in_progress.get(&logical_media_id).map(|item| {
-        ProgressResponse {
+        MediaProgressResponse {
             media_id: logical_media_id,
             position: item.position,
             duration: item.duration,
@@ -469,7 +466,7 @@ pub async fn get_media_progress_handler(
     // If not in progress but is completed, return full progress
     let progress = progress.or({
         if is_completed {
-            Some(ProgressResponse {
+            Some(MediaProgressResponse {
                 media_id: logical_media_id,
                 position: 0.0,
                 duration: 0.0,
