@@ -25,16 +25,20 @@ RESOURCE_TYPES = {".json": "text.json", ".png": "image.png", ".jpg": "image.jpeg
 SIMULATOR_TEST_PREFIX = "FERREXTEST"
 
 
-def simulator_entitlements(stage, target, bundle_id):
+def simulator_entitlements(stage, target, bundle_id, committed=None):
     """Write an app target's simulator-only entitlements and return their path.
 
     A hosted test runs inside its app; without an application identifier and a
     Keychain access group every Keychain call there fails with -34018. The
-    app's committed entitlements, if any, are kept. Device and release builds
-    never use this file.
+    entitlements the target itself names (`committed`, its CODE_SIGN_ENTITLEMENTS)
+    are kept. Device and release builds never use this file.
     """
-    committed = stage / "App" / target / (target + ".entitlements")
-    entitlements = plistlib.loads(committed.read_bytes()) if committed.is_file() else {}
+    entitlements = {}
+    if committed:
+        source = stage / committed
+        if not source.is_file():
+            raise FileNotFoundError(f"{target} names missing entitlements {committed}")
+        entitlements = plistlib.loads(source.read_bytes())
     identifier = SIMULATOR_TEST_PREFIX + "." + bundle_id
     entitlements.update({"application-identifier": identifier, "keychain-access-groups": [identifier]})
     path = "SimulatorTesting-" + target + ".entitlements"
@@ -175,7 +179,7 @@ def generate(stage, *, remote=False):
         if ext == "app":
             # Only simulator builds, which build.py signs ad hoc for hosted tests.
             settings["CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]"] = simulator_entitlements(
-                stage, name, settings["PRODUCT_BUNDLE_IDENTIFIER"])
+                stage, name, settings["PRODUCT_BUNDLE_IDENTIFIER"], settings.get("CODE_SIGN_ENTITLEMENTS"))
         target = add(name, "PBXNativeTarget", name=name, productName=name, productReference=product,
                      productType="com.apple.product-type." + kind,
                      buildConfigurationList=configurations(name, settings),
