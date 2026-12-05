@@ -42,6 +42,7 @@ pub struct Session {
     touched: Mutex<Instant>,
     cache: Mutex<Cache>,
     cancel: CancellationToken,
+    metadata: tokio::sync::OnceCell<super::metadata::Rendition>,
 }
 impl Session {
     pub async fn touch(&self) {
@@ -327,6 +328,7 @@ impl Sessions {
             touched: Mutex::new(Instant::now()),
             cache: Default::default(),
             cancel: shutdown.child_token(),
+            metadata: Default::default(),
         });
         entries.insert(id, active.clone());
         let entries = self.entries.clone();
@@ -421,13 +423,96 @@ pub fn valid_asset(name: &str) -> bool {
     matches!(base, "index.m3u8" | "video.m3u8") || asset_index(base).is_some()
 }
 impl Session {
+    async fn rendition_metadata(
+        &self,
+        track: Option<u32>,
+        segments: &[Segment],
+    ) -> Result<super::metadata::Rendition> {
+        let indexes = super::metadata::sample_indexes(segments.len());
+        ensure!(!indexes.is_empty(), "empty rendition");
+        let mut codecs = None;
+        let mut samples = Vec::new();
+        for &index in &indexes {
+            let init = self.asset(&rendition_asset(track, index, true)).await?;
+            let measured = super::metadata::codecs(&init)?;
+            ensure!(
+                codecs.as_ref().is_none_or(|previous| previous == &measured),
+                "sampled codec configuration changed"
+            );
+            codecs = Some(measured);
+            let bytes =
+                self.asset(&rendition_asset(track, index, false)).await?;
+            samples.push((segments[index].duration, bytes.len() as u64));
+        }
+        let target = segments
+            .iter()
+            .map(|s| s.duration.ceil())
+            .fold(0.0_f64, f64::max);
+        let (peak, average) = super::metadata::bandwidth(
+            &samples,
+            target,
+            indexes.len() == segments.len(),
+        )?;
+        Ok(super::metadata::Rendition {
+            codecs: codecs.context("missing codec configuration")?,
+            peak,
+            average,
+            complete: indexes.len() == segments.len(),
+        })
+    }
+    async fn master_metadata(&self) -> Result<&super::metadata::Rendition> {
+        self.metadata.get_or_try_init(|| async {
+            // Same two workers, cancellation token, per-asset size and per-session
+            // cache bounds as normal playback. No full-movie eager encoding.
+            ensure!(self.audio.len() <= 8, "HLS rendition measurement capacity exceeded; use local playback");
+            tokio::time::timeout(Duration::from_secs(120), async {
+                let mut result = self.rendition_metadata(None, &self.segments).await?;
+                let mut audio_peak = 0;
+                let mut audio_average = 0;
+                for audio in &self.audio {
+                    let measured = self.rendition_metadata(Some(audio.index), &audio.segments).await?;
+                    result.codecs.extend(measured.codecs);
+                    result.complete &= measured.complete;
+                    audio_peak = audio_peak.max(measured.peak);
+                    audio_average = audio_average.max(measured.average);
+                }
+                result.peak = result.peak.checked_add(audio_peak).context("variant bitrate overflow")?;
+                result.average = result.average.checked_add(audio_average).context("variant bitrate overflow")?;
+                Ok::<_, anyhow::Error>(result)
+            }).await.context("HLS rendition measurement timed out")?
+        }).await
+    }
+    /// Calibrate only the master; media timelines remain pure synchronous output.
+    pub async fn measured_playlist(
+        &self,
+        name: &str,
+        url: impl Fn(&str) -> String,
+    ) -> Result<String> {
+        if name == "index.m3u8" {
+            self.master_metadata().await?;
+        }
+        self.playlist(name, url)
+    }
+    /// Existing media-rendition callers do not need to schedule encoding work.
+    /// A master must first be prepared through `measured_playlist`.
     pub fn playlist(
         &self,
         name: &str,
         url: impl Fn(&str) -> String,
     ) -> Result<String> {
         if name == "index.m3u8" {
-            let mut text = "#EXTM3U\n#EXT-X-VERSION:7\n".to_owned();
+            let metadata = self
+                .metadata
+                .get()
+                .context("master metadata not prepared")?;
+            let mut text = format!(
+                "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-SESSION-DATA:DATA-ID=\"org.ferrex.rendition.measurement\",VALUE=\"{}\"\n",
+                if metadata.complete {
+                    "complete"
+                } else {
+                    "sampled-start-middle-tail"
+                }
+            );
             for audio in &self.audio {
                 let language = audio
                     .language
@@ -441,7 +526,7 @@ impl Session {
                     .unwrap_or_default();
                 text.push_str(&format!("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"{} ({})\",DEFAULT={},AUTOSELECT=YES,CHANNELS=\"{}\"{},URI=\"{}\"\n", super::renditions::quoted(&audio.title), audio.index, if audio.default { "YES" } else { "NO" }, audio.channels, language, url(&format!("audio-{:06}-index.m3u8",audio.index))));
             }
-            text.push_str(&format!("#EXT-X-STREAM-INF:BANDWIDTH=128000000,RESOLUTION={}x{}{}\n{}\n", self.plan.output_video.width, self.plan.output_video.height, if self.audio.is_empty() { "" } else { ",AUDIO=\"audio\"" }, url("video.m3u8")));
+            text.push_str(&format!("#EXT-X-STREAM-INF:BANDWIDTH={},AVERAGE-BANDWIDTH={},CODECS=\"{}\",RESOLUTION={}x{}{}\n{}\n", metadata.peak, metadata.average, metadata.codecs.iter().cloned().collect::<Vec<_>>().join(","), self.plan.output_video.width, self.plan.output_video.height, if self.audio.is_empty() { "" } else { ",AUDIO=\"audio\"" }, url("video.m3u8")));
             return Ok(text);
         }
         let (track, base) = audio_prefix(name);

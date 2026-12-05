@@ -240,13 +240,16 @@ pub async fn asset(
         .map_err(|_| (StatusCode::NOT_FOUND, "Session not found"))?;
     let (bytes, content_type) = if name.ends_with(".m3u8") {
         let text = session
-            .playlist(name, |asset| {
+            .measured_playlist(name, |asset| {
                 // Query-relative references preserve configured URL prefixes and the
                 // local direct-QUIC bridge's authority. Playback credentials remain
                 // in bearer headers or scoped native cookies, never in a playlist or log.
                 format!("?transcode_session={}&asset={asset}", session.id)
             })
-            .map_err(|_| (StatusCode::NOT_FOUND, "Playlist not found"))?;
+            .await
+            .map_err(|_| {
+                (StatusCode::BAD_GATEWAY, "Playlist metadata unavailable")
+            })?;
         (text.into_bytes(), "application/vnd.apple.mpegurl")
     } else {
         let bytes = session.asset(name).await.map_err(|error| {

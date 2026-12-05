@@ -1,6 +1,7 @@
 //! Opt-in transcoding primitives. No default playback route invokes this module.
 pub mod capability;
 pub mod color;
+pub mod metadata;
 pub mod probe;
 pub mod renditions;
 pub mod session;
