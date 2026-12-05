@@ -88,7 +88,7 @@ public actor SessionVault {
     /// supplied ticket prevents an old callback publishing into a newer login.
     public func publish(_ credentials: Credentials, for supplied: Ticket) throws {
         try require(supplied)
-        guard record == nil else { throw Failure.stale }
+        guard record == nil, refresh == nil else { throw Failure.stale }
         var pending: [PendingOperation] = []
         if let bytes = try store.read(key(supplied.scope)) {
             let old: Record
@@ -114,10 +114,18 @@ public actor SessionVault {
     public func refresh(for supplied: Ticket, rejected: Credentials,
                         using operation: @escaping @Sendable (Credentials) async throws -> Credentials) async throws -> Credentials {
         try require(supplied)
-        let current = try credentials(for: supplied)
-        // A late 401 for an older token joins the rotation already committed;
-        // it must not rotate the replacement token a second time.
-        if rejected != current { return current }
+        let current: Credentials
+        if let published = record?.credentials {
+            // A late 401 joins an already committed rotation. Only a published
+            // credential may be returned without another server validation.
+            if rejected != published { return published }
+            current = published
+        } else {
+            // An expired restored access token may still have a valid refresh
+            // credential. Keep it unpublished until server rotation succeeds.
+            guard let restored = try restoredCandidate(for: supplied), restored == rejected else { throw Failure.signedOut }
+            current = restored
+        }
         if let refresh {
             let result = try await refresh.task.value
             try require(supplied)
@@ -128,7 +136,7 @@ public actor SessionVault {
             do {
                 let next = try await operation(current)
                 try Task.checkCancellation()
-                return try self.finishRefresh(next, ticket: supplied, id: id)
+                return try self.finishRefresh(next, previous: current, ticket: supplied, id: id)
             } catch {
                 self.failRefresh(id: id)
                 throw error
@@ -140,9 +148,19 @@ public actor SessionVault {
         return result
     }
 
-    private func finishRefresh(_ next: Credentials, ticket supplied: Ticket, id: UUID) throws -> Credentials {
+    private func finishRefresh(_ next: Credentials, previous: Credentials, ticket supplied: Ticket, id: UUID) throws -> Credentials {
         try require(supplied)
-        guard refresh?.id == id, var value = record else { throw Failure.stale }
+        guard refresh?.id == id else { throw Failure.stale }
+        var value: Record
+        if let published = record {
+            value = published
+        } else {
+            guard let bytes = try store.read(key(supplied.scope)), bytes.count <= 256 * 1_024 else { throw Failure.corrupt }
+            do { value = try JSONDecoder().decode(Record.self, from: bytes) }
+            catch { throw Failure.corrupt }
+            guard value.version == 1, value.scope == supplied.scope else { throw Failure.corrupt }
+        }
+        guard value.credentials == previous else { throw Failure.stale }
         value.credentials = next
         // A failed persistence leaves the old complete bundle in memory; never
         // expose half a rotation or claim it survived process termination.

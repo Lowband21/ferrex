@@ -74,7 +74,7 @@ final class SessionVaultTests: XCTestCase {
         let gate = RefreshGate()
         let rotated = new
         let first = Task { try await vault.refresh(for: ticket, rejected: rejected) { _ in await gate.wait(); return rotated } }
-        await gate.entered()
+        try await gate.entered()
         let joined = Task { try await vault.refresh(for: ticket, rejected: rejected) { _ in XCTFail("second refresh ran"); return rotated } }
         // Switching is synchronous inside the vault even if transport ignores cancellation.
         _ = await vault.begin(bob)
@@ -93,7 +93,7 @@ final class SessionVaultTests: XCTestCase {
         let gate = RefreshGate()
         let rotated = new
         let first = Task { try await vault.refresh(for: ticket, rejected: rejected) { _ in await gate.wait(); return rotated } }
-        await gate.entered()
+        try await gate.entered()
         let second = Task { try await vault.refresh(for: ticket, rejected: rejected) { _ in XCTFail("second rotation"); return rotated } }
         // Give the second waiter a scheduling window while transport is held.
         try await Task.sleep(nanoseconds: 50_000_000)
@@ -104,6 +104,83 @@ final class SessionVaultTests: XCTestCase {
         XCTAssertEqual(b, rotated)
         let published = try await vault.credentials(for: ticket)
         XCTAssertEqual(published, rotated)
+    }
+
+    func testRestoredCandidateRefreshPublishesOnlyAfterValidatedDurableRotation() async throws {
+        let store = MemorySecretStore()
+        let original = SessionVault(store: store)
+        let previous = await original.begin(alice)
+        try await original.publish(old, for: previous)
+        let mutation = SessionVault.PendingOperation(id: UUID(), payload: Data("pending".utf8))
+        try await original.enqueue(mutation, for: previous)
+        let vault = SessionVault(store: store)
+        let ticket = await vault.begin(alice)
+        let rejected = old
+        let rotated = new
+        let gate = RefreshGate()
+        defer { Task { await gate.release() } }
+        let pending = Task { try await vault.refresh(for: ticket, rejected: rejected) { _ in await gate.wait(); return rotated } }
+        try await gate.entered()
+        do { _ = try await vault.credentials(for: ticket); XCTFail("unvalidated restored token was exposed") } catch {}
+        do { try await vault.publish(rejected, for: ticket); XCTFail("old validation overtook pending rotation") } catch {}
+        await gate.release()
+        let result = try await pending.value
+        XCTAssertEqual(result, rotated)
+        let published = try await vault.credentials(for: ticket)
+        let retained = try await vault.pending(for: ticket)
+        XCTAssertEqual(published, rotated)
+        XCTAssertEqual(retained, [mutation])
+        let durable = try await SessionVault(store: store).beginAndRestore(alice)
+        XCTAssertEqual(durable, rotated)
+    }
+
+    func testRestoredRefreshFailureCannotExposeCandidateOrUndurableReplacement() async throws {
+        let store = MemorySecretStore()
+        let original = SessionVault(store: store)
+        let previous = await original.begin(alice)
+        try await original.publish(old, for: previous)
+        let vault = SessionVault(store: store)
+        let ticket = await vault.begin(alice)
+        do {
+            _ = try await vault.refresh(for: ticket, rejected: old) { _ in throw SessionVault.Failure.signedOut }
+            XCTFail("refused server refresh succeeded")
+        } catch {}
+        do { _ = try await vault.credentials(for: ticket); XCTFail("refused candidate was published") } catch {}
+        let rotated = new
+        do {
+            _ = try await vault.refresh(for: ticket, rejected: old) { _ in
+                store.fail(.unavailable(-25308))
+                return rotated
+            }
+            XCTFail("failed storage published rotation")
+        } catch {}
+        store.fail(nil)
+        do { _ = try await vault.credentials(for: ticket); XCTFail("undurable replacement was published") } catch {}
+        let durable = try await vault.restoredCandidate(for: ticket)
+        XCTAssertEqual(durable, old)
+    }
+
+    func testLateRestoredRefreshCannotPublishIntoNewAccount() async throws {
+        let store = MemorySecretStore()
+        let original = SessionVault(store: store)
+        let previous = await original.begin(alice)
+        try await original.publish(old, for: previous)
+        let vault = SessionVault(store: store)
+        let ticket = await vault.begin(alice)
+        let rejected = old
+        let rotated = new
+        let gate = RefreshGate()
+        defer { Task { await gate.release() } }
+        let pending = Task { try await vault.refresh(for: ticket, rejected: rejected) { _ in await gate.wait(); return rotated } }
+        try await gate.entered()
+        let replacement = await vault.begin(bob)
+        try await vault.publish(rotated, for: replacement)
+        await gate.release()
+        do { _ = try await pending.value; XCTFail("old restored rotation crossed account switch") } catch {}
+        let current = try await vault.credentials(for: replacement)
+        XCTAssertEqual(current, rotated)
+        let aliceCandidate = try await SessionVault(store: store).beginAndRestore(alice)
+        XCTAssertEqual(aliceCandidate, old)
     }
 
     func testLateUnauthorizedDoesNotRotateReplacementAgain() async throws {
@@ -138,15 +215,17 @@ private extension SessionVault {
 
 private actor RefreshGate {
     private var continuation: CheckedContinuation<Void, Never>?
-    private var enteredWaiter: CheckedContinuation<Void, Never>?
     private(set) var calls = 0
     func wait() async {
         calls += 1
-        await withCheckedContinuation { continuation = $0; enteredWaiter?.resume(); enteredWaiter = nil }
+        await withCheckedContinuation { continuation = $0 }
     }
-    func entered() async {
-        if calls > 0 { return }
-        await withCheckedContinuation { enteredWaiter = $0 }
+    func entered() async throws {
+        for _ in 0..<250 {
+            if calls > 0 { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw SessionVault.Failure.stale
     }
     func release() { continuation?.resume(); continuation = nil }
 }
