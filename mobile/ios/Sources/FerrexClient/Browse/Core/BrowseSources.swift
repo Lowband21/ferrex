@@ -1,4 +1,5 @@
 import UIKit
+import FerrexPresentationCore
 
 // The data Browse renders comes only through these protocols. The client data
 // layer (library sync, prepared indices, image pipeline: report slice 8) waits
@@ -17,6 +18,30 @@ public protocol LibraryCatalog: AnyObject, Sendable {
     func query(_ query: LibraryBrowseQuery, in library: BrowseLibrary) async -> LibraryQueryResponse
     /// Retry the library sync (Retry in the status and recovery surfaces).
     func retrySync(_ library: BrowseLibrary?) async
+}
+
+/// The server's Home for the bound account (HOME-01, -02, -04, -11).
+@MainActor
+public protocol HomeFeed: AnyObject, Sendable {
+    func home() async -> HomeFeedOutcome
+}
+
+/// Text search and Discover for the bound account (SRCH-01, -02, -04, -05).
+@MainActor
+public protocol SearchService: AnyObject, Sendable {
+    /// One page of results. The answer echoes the query it answers.
+    func search(_ request: MediaSearchRequest) async -> MediaSearchOutcome
+    /// One terminal Discover run for `text`; called only on an explicit Discover.
+    func discover(_ text: String) async -> MediaSearchOutcome
+    /// Whether the server offers Discover; without it, Search offers none.
+    var supportsDiscovery: Bool { get }
+}
+
+/// The player owner (report slice 10): Play from a Browse card. With none
+/// injected, cards offer no Play, as Android's cards without `onPlay`.
+@MainActor
+public protocol BrowsePlaybackLauncher: AnyObject, Sendable {
+    func play(_ request: BrowsePlayRequest, caller: CallerToken) async
 }
 
 /// Artwork for cards and rows. The real pipeline (bounded caches, the

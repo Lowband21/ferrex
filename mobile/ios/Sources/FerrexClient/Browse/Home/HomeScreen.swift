@@ -1,0 +1,328 @@
+import SwiftUI
+import FerrexPresentationCore
+
+/// The Home destination (Android `HomeDestinationContent`): status bands when
+/// Home is not ready, then the server's rows. Continue Watching shows wide
+/// cards with progress; other rows are poster rails with See all when the
+/// server names a collection.
+struct HomeScreen: View {
+    let store: BrowseStore
+    let model: HomeFeedModel
+    let navigator: any BrowseNavigator
+    private let restoreTarget: String?
+    @State private var scrolledRow: String?
+
+    init(store: BrowseStore, model: HomeFeedModel, navigator: any BrowseNavigator) {
+        self.store = store
+        self.model = model
+        self.navigator = navigator
+        let target = store.viewports.viewport(for: HomeScreen.viewportKey)?
+            .target(in: model.presentation.rows.map(\.key))
+        restoreTarget = target
+        _scrolledRow = State(initialValue: target)
+    }
+
+    static let viewportKey = "home"
+
+    var body: some View {
+        let presentation = model.presentation
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 20) {
+                    if presentation.status != .ready || presentation.rows.isEmpty || !presentation.message.isEmpty {
+                        BrowseStatusBand(
+                            title: presentation.title, message: presentation.message,
+                            tone: presentation.status == .error ? .error : .neutral,
+                            loading: presentation.status == .loading || presentation.status == .unbound,
+                            action: retryAction(presentation.status))
+                        .padding(.horizontal, 16)
+                    }
+                    ForEach(presentation.rows) { row in
+                        HomeRowView(row: row, store: store, model: model, navigator: navigator)
+                            .id(row.key)
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.vertical, 12)
+            }
+            .scrollPosition(id: $scrolledRow, anchor: .top)
+            .onChange(of: scrolledRow) { _, key in record(key) }
+            .onAppear {
+                if let restoreTarget { proxy.scrollTo(restoreTarget, anchor: .top) }
+            }
+            .refreshable { await model.refresh() }
+        }
+        .background(BrowsePalette.canvas)
+        .task(id: store.bindingRevision) { await model.loadIfNeeded() }
+    }
+
+    private func retryAction(_ status: HomeStatus) -> BrowseBandAction? {
+        guard status != .unbound, status != .loading else { return nil }
+        let model = self.model
+        return BrowseBandAction(label: "Retry Home", symbol: "arrow.clockwise") { Task { await model.refresh() } }
+    }
+
+    private func record(_ key: String?) {
+        let keys = model.presentation.rows.map(\.key)
+        guard let key, let index = keys.firstIndex(of: key) else { return }
+        store.viewports.record(BrowseViewport(item: key, index: index), for: HomeScreen.viewportKey)
+    }
+}
+
+/// One Home row by kind and state.
+struct HomeRowView: View {
+    let row: HomeRowPresentation
+    let store: BrowseStore
+    let model: HomeFeedModel
+    let navigator: any BrowseNavigator
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HomeRowHeading(row: row, seeAll: seeAll)
+            if row.cards.isEmpty {
+                BrowseStatusBand(
+                    title: emptyTitle, message: row.kind == .continueWatching ? row.subtitle : "",
+                    tone: row.state == .unavailable ? .error : .neutral,
+                    action: retryAction)
+                    .padding(.horizontal, 16)
+            } else {
+                HomeRail(row: row, viewports: store.viewports) { (card: HomeCard) in
+                    if row.kind == .continueWatching {
+                        HomeContinueCard(card: card, images: store.images, open: openAction(card), play: playAction(card))
+                    } else {
+                        HomePosterCard(card: card, images: store.images, open: openAction(card))
+                    }
+                }
+            }
+        }
+    }
+
+    private var retryAction: BrowseBandAction? {
+        guard row.state == .unavailable else { return nil }
+        let model = self.model
+        return BrowseBandAction(label: "Retry Home", symbol: "arrow.clockwise") { Task { await model.refresh() } }
+    }
+
+    private var emptyTitle: String {
+        switch (row.kind, row.state) {
+        case (.continueWatching, .unavailable): "Continue watching unavailable"
+        case (.continueWatching, _): "Nothing in progress"
+        case (_, .unavailable): "This row is unavailable"
+        default: "Nothing in this row"
+        }
+    }
+
+    private var seeAll: (@MainActor () -> Void)? {
+        guard row.kind == .collection, row.collection != nil else { return nil }
+        let key = row.key
+        let title = row.title
+        let model = self.model
+        let store = self.store
+        let navigator = self.navigator
+        return {
+            let caller = navigator.caller
+            guard let collection = model.collection(row: key) else { return }
+            navigator.openCollection(collection, title: title, caller: caller, leaving: store.anchor(for: .home))
+        }
+    }
+
+    /// Opens the card's details, resolved against the rows on screen at tap time.
+    private func openAction(_ card: HomeCard) -> (@MainActor () -> Void)? {
+        guard card.open != nil else { return nil }
+        let key = row.key
+        let model = self.model
+        let store = self.store
+        let navigator = self.navigator
+        return {
+            let caller = navigator.caller
+            guard let route = model.route(row: key, card: card.key) else { return }
+            navigator.openDetail(route, title: card.title, caller: caller, leaving: store.anchor(for: .home))
+        }
+    }
+
+    /// Plays the card through the injected player owner; nil without one.
+    private func playAction(_ card: HomeCard) -> (@MainActor () -> Void)? {
+        guard let launcher = store.playback, card.play != nil else { return nil }
+        let key = row.key
+        let model = self.model
+        let navigator = self.navigator
+        return {
+            let caller = navigator.caller
+            guard let request = model.playRequest(row: key, card: card.key) else { return }
+            Task { await launcher.play(request, caller: caller) }
+        }
+    }
+}
+
+/// A row's title, explanation and See all.
+struct HomeRowHeading: View {
+    let row: HomeRowPresentation
+    let seeAll: (@MainActor () -> Void)?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.title)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(BrowsePalette.text)
+                    .accessibilityAddTraits(.isHeader)
+                if !row.subtitle.isEmpty && !row.cards.isEmpty {
+                    Text(row.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(BrowsePalette.muted)
+                        .lineLimit(2)
+                }
+            }
+            Spacer(minLength: 8)
+            if let seeAll {
+                Button(action: seeAll) {
+                    Image(systemName: "chevron.right")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(BrowsePalette.accent)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("See all")
+                .accessibilityHint("Opens \(row.title)")
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+}
+
+/// A horizontal rail whose scroll position is retained per row.
+struct HomeRail<Cell: View>: View {
+    let row: HomeRowPresentation
+    let viewports: BrowseViewportRetention
+    @ViewBuilder let cell: (HomeCard) -> Cell
+    private let restoreTarget: String?
+    @State private var scrolledCard: String?
+
+    init(row: HomeRowPresentation, viewports: BrowseViewportRetention, @ViewBuilder cell: @escaping (HomeCard) -> Cell) {
+        self.row = row
+        self.viewports = viewports
+        self.cell = cell
+        let target = viewports.viewport(for: row.viewportKey)?.target(in: row.cards.map(\.key))
+        restoreTarget = target
+        _scrolledCard = State(initialValue: target)
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(row.cards) { card in
+                        cell(card).id(card.key)
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal, 16)
+            }
+            .scrollPosition(id: $scrolledCard, anchor: .leading)
+            .onChange(of: scrolledCard) { _, key in
+                guard let key, let index = row.cards.firstIndex(where: { $0.key == key }) else { return }
+                viewports.record(BrowseViewport(item: key, index: index), for: row.viewportKey)
+            }
+            .onAppear {
+                if let restoreTarget { proxy.scrollTo(restoreTarget, anchor: .leading) }
+            }
+        }
+    }
+}
+
+/// A Continue Watching card: backdrop, title, detail, progress, and Play when
+/// a player owner is injected.
+struct HomeContinueCard: View {
+    let card: HomeCard
+    let images: any BrowseImageSource
+    let open: (@MainActor () -> Void)?
+    let play: (@MainActor () -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { open?() } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    BrowseArtwork(key: card.backdrop ?? card.poster, images: images, symbol: "play.rectangle")
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                        .overlay(alignment: .bottom) {
+                            if let progress = card.progress {
+                                GeometryReader { geometry in
+                                    Rectangle()
+                                        .fill(BrowsePalette.accent)
+                                        .frame(width: geometry.size.width * progress, height: 3)
+                                }
+                                .frame(height: 3)
+                                .background(BrowsePalette.canvas.opacity(0.6))
+                            }
+                        }
+                    Text(card.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(BrowsePalette.text)
+                        .lineLimit(1)
+                    Text(card.resumeLabel ?? card.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(BrowsePalette.muted)
+                        .lineLimit(2, reservesSpace: true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(open == nil)
+            .opacity(open == nil ? 0.55 : 1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(card.title)
+            .accessibilityValue([card.subtitle, card.progressLabel, card.resumeLabel ?? ""]
+                .filter { !$0.isEmpty }.joined(separator: ", "))
+            .accessibilityHint(open == nil ? "Details are unavailable until the library cache is ready" : "Opens details")
+            .accessibilityAddTraits(.isButton)
+            if let play, let label = card.playLabel {
+                Button(action: play) {
+                    Label(label, systemImage: "play.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(BrowsePalette.play)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(label) \(card.title)")
+            }
+        }
+        .frame(width: 248)
+    }
+}
+
+/// A poster card in a Home rail.
+struct HomePosterCard: View {
+    let card: HomeCard
+    let images: any BrowseImageSource
+    let open: (@MainActor () -> Void)?
+
+    var body: some View {
+        Button { open?() } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                BrowseArtwork(key: card.poster, images: images)
+                    .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                Text(card.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(BrowsePalette.text)
+                    .lineLimit(2, reservesSpace: true)
+                    .multilineTextAlignment(.leading)
+                Text(card.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(BrowsePalette.muted)
+                    .lineLimit(1)
+            }
+            .frame(width: 124)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(open == nil)
+        .opacity(open == nil ? 0.55 : 1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(card.title)
+        .accessibilityValue(card.subtitle)
+        .accessibilityHint(open == nil ? "Details are unavailable until the library cache is ready" : "Opens details")
+        .accessibilityAddTraits(.isButton)
+    }
+}

@@ -1,0 +1,299 @@
+import Foundation
+
+/// A media identity from the server's Home projection, with the library the
+/// client's cache resolved for it. The Home projection itself carries no
+/// library (Android `HomeItem`); until the source resolves one, details stay
+/// unavailable rather than guessed.
+public struct BrowseMediaRef: Hashable, Sendable {
+    public let kind: BrowseMediaKind
+    public let media: BrowseID
+    public let series: BrowseID?
+    public let library: BrowseID?
+
+    public init(kind: BrowseMediaKind, media: BrowseID, series: BrowseID? = nil, library: BrowseID?) {
+        self.kind = kind
+        self.media = media
+        self.series = series
+        self.library = library
+    }
+
+    /// The detail route, once the library is known.
+    public var route: BrowseDetailRoute? {
+        library.map { BrowseDetailRoute(kind: kind, media: media, series: series, library: $0) }
+    }
+}
+
+/// A Home row's kind (server `HomeRowKind`).
+public enum HomeRowKind: String, Hashable, Sendable {
+    case continueWatching, collection, channels
+}
+
+/// A Home row's state (server `HomeRowState`).
+public enum HomeRowState: String, Hashable, Sendable {
+    case ready, empty, hidden, unavailable
+}
+
+public enum HomeWatchState: String, Hashable, Sendable {
+    case unwatched, inProgress, completed
+}
+
+/// The server's watch facts for a Home item; Browse never recomputes them.
+public struct HomeWatch: Hashable, Sendable {
+    public let state: HomeWatchState
+    /// Share watched, 0...1.
+    public let progress: Double?
+    public let positionSeconds: Double?
+    public let durationSeconds: Double?
+
+    public init(state: HomeWatchState, progress: Double? = nil, positionSeconds: Double? = nil,
+                durationSeconds: Double? = nil) {
+        self.state = state
+        self.progress = progress
+        self.positionSeconds = positionSeconds
+        self.durationSeconds = durationSeconds
+    }
+}
+
+/// The server's play hint for a Home item.
+public enum HomePlaybackHint: String, Hashable, Sendable {
+    case play, resume, nextEpisode
+
+    var label: String {
+        switch self {
+        case .play: "Play"
+        case .resume: "Resume"
+        case .nextEpisode: "Play next episode"
+        }
+    }
+}
+
+/// What Play on a Home card starts: the server's target and hint.
+public struct HomePlayback: Hashable, Sendable {
+    public let target: BrowseMediaRef
+    public let hint: HomePlaybackHint
+
+    public init(target: BrowseMediaRef, hint: HomePlaybackHint) {
+        self.target = target
+        self.hint = hint
+    }
+}
+
+/// One item of a server Home row (display projection only).
+public struct HomeFeedItem: Hashable, Sendable {
+    /// The occurrence's key within its row.
+    public let id: String
+    public let media: BrowseMediaRef
+    public let title: String
+    public let subtitle: String?
+    public let poster: BrowseImageKey?
+    public let backdrop: BrowseImageKey?
+    public let watch: HomeWatch?
+    public let playback: HomePlayback?
+
+    public init(id: String, media: BrowseMediaRef, title: String, subtitle: String? = nil,
+                poster: BrowseImageKey? = nil, backdrop: BrowseImageKey? = nil,
+                watch: HomeWatch? = nil, playback: HomePlayback? = nil) {
+        self.id = id
+        self.media = media
+        self.title = title
+        self.subtitle = subtitle
+        self.poster = poster
+        self.backdrop = backdrop
+        self.watch = watch
+        self.playback = playback
+    }
+}
+
+/// One server Home row. Membership comes only from the server.
+public struct HomeFeedRow: Hashable, Sendable {
+    public let key: String
+    public let kind: HomeRowKind
+    public let title: String
+    public let position: Int
+    public let pinned: Bool
+    public let hidden: Bool
+    public let state: HomeRowState
+    public let items: [HomeFeedItem]
+    public let reason: String?
+    public let unavailableReason: String?
+    /// The collection See all opens, for rows that have one.
+    public let collection: BrowseID?
+
+    public init(key: String, kind: HomeRowKind, title: String, position: Int, pinned: Bool = false,
+                hidden: Bool = false, state: HomeRowState, items: [HomeFeedItem] = [], reason: String? = nil,
+                unavailableReason: String? = nil, collection: BrowseID? = nil) {
+        self.key = key
+        self.kind = kind
+        self.title = title
+        self.position = position
+        self.pinned = pinned
+        self.hidden = hidden
+        self.state = state
+        self.items = items
+        self.reason = reason
+        self.unavailableReason = unavailableReason
+        self.collection = collection
+    }
+}
+
+/// The server's Home for the bound account.
+public struct HomeSnapshot: Hashable, Sendable {
+    public let rows: [HomeFeedRow]
+    /// A notice from the source (a Home change needing recovery, storage
+    /// blocked); shown above the rows.
+    public let notice: String?
+
+    public init(rows: [HomeFeedRow], notice: String? = nil) {
+        self.rows = rows
+        self.notice = notice
+    }
+}
+
+/// How a Home read ended.
+public enum HomeFeedOutcome: Hashable, Sendable {
+    case ready(HomeSnapshot)
+    /// The server offers no supported Home service.
+    case unsupported
+    case failure(String)
+}
+
+/// Home's status (Android `HomeStatus`).
+public enum HomeStatus: Hashable, Sendable {
+    case unbound, loading, ready, unsupported, error
+}
+
+/// One card of a projected Home row.
+public struct HomeCard: Hashable, Sendable, Identifiable {
+    public let key: String
+    public let title: String
+    public let subtitle: String
+    public let poster: BrowseImageKey?
+    public let backdrop: BrowseImageKey?
+    /// The detail route; nil while details are unavailable.
+    public let open: BrowseDetailRoute?
+    /// What Play starts, with the server's hint.
+    public let play: HomePlayback?
+    public let playLabel: String?
+    public let resumeLabel: String?
+    /// Share watched, 0...1, when the server reports a usable one.
+    public let progress: Double?
+    public let progressLabel: String
+    public let watch: HomeWatchState?
+
+    public var id: String { key }
+}
+
+/// A projected Home row.
+public struct HomeRowPresentation: Hashable, Sendable, Identifiable {
+    public let key: String
+    public let title: String
+    /// The row's explanation (reason, preview size, empty or unavailable copy).
+    public let subtitle: String
+    public let kind: HomeRowKind
+    public let state: HomeRowState
+    public let cards: [HomeCard]
+    public let collection: BrowseID?
+
+    public var id: String { key }
+
+    /// The row's retained horizontal viewport.
+    var viewportKey: String { kind == .continueWatching ? "home:continue-watching" : "home-row:\(key)" }
+}
+
+/// Home as the screen shows it (Android `HomeFeatureState.project`): the
+/// server's rows, filtered, ordered and explained, never locally invented.
+public struct HomePresentation: Hashable, Sendable {
+    public let status: HomeStatus
+    public let title: String
+    public let message: String
+    public let rows: [HomeRowPresentation]
+
+    static let unbound = HomePresentation.project(status: .unbound, snapshot: nil, error: nil)
+
+    static func project(status raw: HomeStatus, snapshot: HomeSnapshot?, error: String?) -> HomePresentation {
+        // Refreshing a retained Home never inserts a loading band that shifts its rows.
+        let status: HomeStatus = raw == .loading && snapshot != nil ? .ready : raw
+        let visible = (snapshot?.rows ?? []).filter { row in
+            // Channels rows wait on the Channels slice (U11).
+            !(row.hidden || row.state == .hidden || row.kind == .channels)
+        }
+        let rows = visible.sorted { left, right in
+            if left.pinned != right.pinned { return left.pinned }
+            if left.position != right.position { return left.position < right.position }
+            return left.key < right.key
+        }.map { HomePresentation.projectRow($0) }
+        let title: String = switch status {
+        case .unbound, .loading: "Loading Home"
+        case .unsupported: "Home service unavailable"
+        case .error: "Home could not be loaded"
+        case .ready: rows.isEmpty ? "No visible Home rows" : "Home"
+        }
+        let message: String
+        if let notice = snapshot?.notice {
+            message = notice
+        } else if status == .error, let error {
+            message = error
+        } else if status == .unsupported {
+            message = "This server does not provide a supported Home service."
+        } else if status == .ready && rows.isEmpty {
+            message = "Your saved Home preferences have no visible rows."
+        } else if status == .unbound || status == .loading {
+            message = "Loading your server Home rows."
+        } else if status == .ready {
+            message = ""
+        } else {
+            message = "Retry Home or check the server connection."
+        }
+        return HomePresentation(status: status, title: title, message: message, rows: rows)
+    }
+
+    private static func projectRow(_ row: HomeFeedRow) -> HomeRowPresentation {
+        let cards = row.state == .ready ? row.items.map { projectItem($0, in: row) } : []
+        let subtitle: String = switch row.state {
+        case .unavailable: row.unavailableReason ?? "This Home row is unavailable"
+        case .empty: "No items in this row"
+        case .ready, .hidden:
+            [row.reason, row.kind == .collection ? "Preview · \(cards.count) items" : nil]
+                .compactMap { $0 }.joined(separator: " · ")
+        }
+        return HomeRowPresentation(key: row.key, title: row.title, subtitle: subtitle, kind: row.kind,
+                                   state: row.state, cards: cards, collection: row.collection)
+    }
+
+    private static func projectItem(_ item: HomeFeedItem, in row: HomeFeedRow) -> HomeCard {
+        // Continue Watching opens the server's action target; other rows open the item itself.
+        let target = row.kind == .continueWatching ? (item.playback?.target ?? item.media) : item.media
+        let open = target.route
+        let unavailable = open == nil ? "Details unavailable until the authorized library cache is ready" : nil
+        let subtitle = [item.subtitle, unavailable].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let progress = item.watch?.progress.flatMap { $0.isFinite && (0...1).contains($0) ? $0 : nil }
+        let resumeLabel: String? = {
+            guard item.playback?.hint == .resume, let seconds = item.watch?.positionSeconds,
+                  seconds.isFinite, seconds >= 0, seconds < Double(Int64.max) else { return nil }
+            return "Resume · " + HomePresentation.clock(Int64(seconds))
+        }()
+        return HomeCard(key: item.id, title: item.title, subtitle: subtitle, poster: item.poster, backdrop: item.backdrop,
+                        open: open, play: item.playback?.target.route == nil ? nil : item.playback,
+                        playLabel: item.playback?.hint.label, resumeLabel: resumeLabel, progress: progress,
+                        progressLabel: progress.map { "\(Int($0 * 100))% watched" } ?? "", watch: item.watch?.state)
+    }
+
+    /// "1:02:03", or "4:05" under an hour.
+    static func clock(_ seconds: Int64) -> String {
+        let hours = seconds / 3600, minutes = seconds / 60 % 60, rest = seconds % 60
+        func two(_ value: Int64) -> String { value < 10 ? "0\(value)" : "\(value)" }
+        return hours > 0 ? "\(hours):\(two(minutes)):\(two(rest))" : "\(minutes):\(two(rest))"
+    }
+}
+
+/// Where a Play request came from.
+public enum BrowsePlaySource: String, Hashable, Sendable {
+    case homeContinueWatching, homeShelf
+}
+
+/// A Play request from a Browse card for the player owner (report slice 10).
+public struct BrowsePlayRequest: Hashable, Sendable {
+    public let route: BrowseDetailRoute
+    public let hint: HomePlaybackHint
+    public let source: BrowsePlaySource
+}

@@ -20,8 +20,20 @@ struct BrowseRoot: View {
         if let store, let shell {
             let navigator = PhoneShellBrowseNavigator(shell: shell)
             switch destination {
+            case .home:
+                if let home = store.home {
+                    HomeScreen(store: store, model: home, navigator: navigator)
+                } else {
+                    UnavailableSurface(destination)
+                }
             case .libraries:
                 LibraryScreen(store: store, navigator: navigator)
+            case .search:
+                if let search = store.search {
+                    MediaSearchScreen(store: store, model: search, navigator: navigator)
+                } else {
+                    UnavailableSurface(destination)
+                }
             default:
                 UnavailableSurface(destination)
             }
