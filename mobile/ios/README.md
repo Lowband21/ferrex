@@ -89,6 +89,9 @@ engineering harness and never changes its scheme, tests or acceptance inventory.
   registered with `FerrexBundledFonts.register()`.
 - `Sources/FerrexClient/{Shell,Session,Settings,Detail,Browse}/`: one directory
   per client slice. iOS-only, Swift 6, iOS 17, no third-party dependencies.
+- `Sources/FerrexClient/Composition/`: the one place the slices are wired
+  together (`ClientAppModel`) and the open foundation seams are decided
+  (`ClientComposition`), plus the development composition (`Development/`).
 - `AppTests/`: XCTest cases (`FerrexClientTests`), hosted by FerrexApp. The
   staged `AppTests/Fixtures/{PresentationCorpus,RemoteCorpus}` are the canonical
   corpora and `AppTests/Generated/` holds the same typed fixture readers the
@@ -104,7 +107,7 @@ are discovered recursively: client changes add files and never edit
 The bundle identifier `org.ferrex.client.placeholder` (one constant in
 `scripts/project.py`) is a placeholder pending the owner's choice; changing it
 after a first install orphans that install's Keychain items and data. There is
-no signing team, URL type or background mode yet. Development builds carry
+no signing team or URL type yet. Development builds carry
 version 0.1.0 (1), as Android's do; `release` mode injects the queue's version.
 
 Simulator Keychain access is a precondition for the session and sign-in slice:
@@ -114,6 +117,35 @@ entitlement land and FerrexApp's simulator build adopts the same mechanism.
 Until then client tests must not touch the Keychain, the network or
 `NativeAuthorityOwner.start`, and app launch stays inert because the app hosts
 the tests.
+
+### Composition
+
+`FerrexClientRoot` presents `ClientAppModel.launched`, built once from
+`ClientComposition.forLaunch()`:
+
+- **inert** while FerrexApp hosts tests (decided first, from the test runner's
+  launch environment): an inert session runtime, no shell store, no data.
+- **live** for a user launch: `LiveSessionRuntime.product()` over
+  `NativeAuthorityOwner` (U2, U3), shell state in Application Support. Library,
+  Home, Search, detail records and watch state, artwork, account data and the
+  shell's restore reads stay nil until the U4 DTO decision and the client data
+  layer provide them, so those screens show the explicit unavailable state.
+  Diagnostics export waits on U23; playback on the player slice, so detail
+  pages report no playback substrate and Rust's launch gate keeps Play off.
+- **development**, only in a debug build launched with
+  `-FerrexDevelopmentComposition` (for example
+  `xcrun simctl launch booted org.ferrex.client.placeholder -FerrexDevelopmentComposition`):
+  an in-memory session (`DevelopmentSessionRuntime`; any username signs in, the
+  password `wrong` is refused) over a small invented library, with shell restore
+  in its own folder. It dials nothing (its server is
+  `https://development.ferrex.invalid`) and keeps no session across launches.
+
+`ClientAppModel` follows every session state through the gate's hooks: Browse
+binds to the ready authority and forgets everything on sign-out, the shell binds
+and unbinds (clearing the account's stored state), Browse adopts each admitted
+shell envelope once and is written back into it when the scene leaves the
+foreground. Settings acts through `SessionModel`; detail pages navigate through
+the shell. `AppTests/Integration` drives this model end to end.
 
 Product checks run on the Apple worker (`ferrex-dev check --runner apple`):
 

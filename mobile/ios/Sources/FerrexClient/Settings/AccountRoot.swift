@@ -3,9 +3,9 @@ import SwiftUI
 /// The Account destination root: the account hub, App & connection,
 /// diagnostics and about, including the VLCKit LGPL notices.
 ///
-/// Integration injects one `AccountSettingsModel` with `.environment(model)`,
-/// built from `AccountSettingsDependencies` (the session through
-/// `NativeAccountSettingsSession`, since typed session state, U2, has landed).
+/// The composition (`ClientAppModel`) injects one `AccountSettingsModel` with
+/// `.environment(model)`, built from `AccountSettingsDependencies` (the session
+/// through `SessionAccountSettingsSession`, so its actions are the session model's).
 /// Without one, this shows the device-local settings and says sign-in is not
 /// connected; it never starts a session, so launch stays inert in the test host.
 ///

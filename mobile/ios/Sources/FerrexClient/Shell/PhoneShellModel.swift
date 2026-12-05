@@ -57,6 +57,11 @@ public final class PhoneShellModel {
     public var connection: (any ShellConnectionSource)? = nil
     /// A root surface's own page stack, popped by system Back first; nil for none.
     @ObservationIgnored public var rootStack: (any ShellRootStack)? = nil
+    /// Called once each time an envelope is admitted (a bound account's fresh
+    /// one, or a stored one once its stack's reads finish): slices adopt their
+    /// fields from it here, never by observing `envelope`, whose own changes
+    /// (`changeEnvelope`) would otherwise feed back into them.
+    @ObservationIgnored public var onAdmit: (@MainActor (ShellEnvelope) -> Void)? = nil
 
     private let handle: NavigationHandle
     private let clock: any PresentationClock
@@ -506,7 +511,7 @@ public final class PhoneShellModel {
             guard pendingEnvelope != nil || envelopeStorage == nil else { break }
             let admitted = read?.envelope.flatMap { $0.identity == scope.identity ? $0 : nil }
             pendingEnvelope = nil
-            publish(admitted ?? ShellEnvelopeDraft.fresh(scope.identity))
+            publish(admitted ?? ShellEnvelopeDraft.fresh(scope.identity), admits: true)
         case .failed:
             // Home stays usable; the stored stack and its envelope wait for Retry.
             if envelopeStorage == nil { publish(ShellEnvelopeDraft.fresh(scope.identity)) }
@@ -530,7 +535,10 @@ public final class PhoneShellModel {
 
     // MARK: Storage
 
-    private func publish(_ value: ShellEnvelope, scrollFrame: Bool = false) {
+    /// `admits` marks a stored envelope admitted over a placeholder (after
+    /// Retry): slices adopt it as they adopt a first one.
+    private func publish(_ value: ShellEnvelope, scrollFrame: Bool = false, admits: Bool = false) {
+        let admitting = envelopeStorage == nil || admits
         envelopeStorage = scrollFrame ? value : shellEnvelopeBounded(envelope: value)
         if scrollFrame {
             envelopeUnsaved = true
@@ -538,6 +546,7 @@ public final class PhoneShellModel {
             envelopeRevision += 1
             saveEnvelope()
         }
+        if admitting, let admitted = envelopeStorage { onAdmit?(admitted) }
     }
 
     private func setEnvelope(_ value: ShellEnvelope?) {

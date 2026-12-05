@@ -7,12 +7,9 @@ import FerrexPresentationCore
 /// ends, so anything that must see every state (the shell unbinding on
 /// sign-out) or act on every cache clear is wired here, from above the gate:
 ///
-/// ```swift
-/// SessionGate { ... }
-///     .environment(\.sessionGateHooks, SessionGateHooks(
-///         stateChanged: { [shell] state in shell.follow(ShellSessionPhase(state)) },
-///         clearCaches: { server, account in ... }))
-/// ```
+/// `ClientAppModel` builds them (`hooks`) and `FerrexClientRoot` puts them in
+/// the gate's environment; the app model also attaches them itself when it
+/// starts, so the shell follows the state before the first frame.
 public struct SessionGateHooks: Sendable {
     /// Called with the session state when the gate starts, then after every change.
     public var stateChanged: (@MainActor @Sendable (NativeSessionState) -> Void)?

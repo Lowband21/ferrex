@@ -12,10 +12,10 @@ protocol DetailImageSource: AnyObject, Sendable {
     func image(for ref: DetailImageRef, size: CGSize, scale: CGFloat) async -> UIImage?
 }
 
-/// What integration supplies for detail pages:
+/// What the composition (`ClientAppModel`) supplies for detail pages:
 /// `.environment(\.ferrexDetail, DetailEnvironment(services: ..., images: ...))`
 /// above the shell. Without it, `DetailPage` shows the explicit unavailable
-/// state; the product app supplies none until the data layer exists (U4,
+/// state; the live composition supplies none until the data layer exists (U4,
 /// slice 8), so nothing fake is ever presented.
 @MainActor
 final class DetailEnvironment {

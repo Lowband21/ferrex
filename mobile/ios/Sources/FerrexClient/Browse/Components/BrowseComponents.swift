@@ -2,19 +2,18 @@ import SwiftUI
 import UIKit
 import FerrexDesign
 
-/// Browse's colors from the shipped tokens. Local and minimal on purpose: the
-/// design slice's palette replaces it at integration.
+/// Browse's colors, by FerrexDesign role (`FerrexColorRole`).
 enum BrowsePalette {
-    static let canvas = Color(ferrexARGB: FerrexTokens.colorBrowseCanvas)
-    static let drawer = Color(ferrexARGB: FerrexTokens.colorBrowseDrawer)
-    static let text = Color(ferrexARGB: FerrexTokens.colorBrowseText)
-    static let muted = Color(ferrexARGB: FerrexTokens.colorBrowseMuted)
-    static let line = Color(ferrexARGB: FerrexTokens.colorSlateLine)
-    static let accent = Color(ferrexARGB: FerrexTokens.colorAccent)
-    static let error = Color(ferrexARGB: FerrexTokens.colorStatusError)
-    static let warning = Color(ferrexARGB: FerrexTokens.colorStatusWarning)
-    static let posterFallback = Color(ferrexARGB: FerrexTokens.colorPosterFallback)
-    static let play = Color(ferrexARGB: FerrexTokens.colorBrowsePlayAction)
+    static let canvas = FerrexColorRole.canvas.color
+    static let drawer = FerrexColorRole.drawer.color
+    static let text = FerrexColorRole.text.color
+    static let muted = FerrexColorRole.muted.color
+    static let line = FerrexColorRole.slateLine.color
+    static let accent = FerrexColorRole.accent.color
+    static let error = FerrexColorRole.error.color
+    static let warning = FerrexColorRole.warning.color
+    static let posterFallback = FerrexColorRole.posterFallback.color
+    static let play = FerrexColorRole.playAction.color
 }
 
 /// A one-pixel rule.

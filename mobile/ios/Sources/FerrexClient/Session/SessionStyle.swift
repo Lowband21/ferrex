@@ -2,15 +2,14 @@ import SwiftUI
 import FerrexDesign
 import FerrexPresentationCore
 
-/// The session screens' colors and spacing, from the shipped tokens. Local to
-/// this slice until the design system's palette replaces it.
+/// The session screens' colors (by FerrexDesign role) and spacing (shipped tokens).
 enum SessionPalette {
-    static let canvas = Color(ferrexARGB: FerrexTokens.colorBrowseCanvas)
-    static let text = Color(ferrexARGB: FerrexTokens.colorBrowseText)
-    static let muted = Color(ferrexARGB: FerrexTokens.colorBrowseMuted)
-    static let line = Color(ferrexARGB: FerrexTokens.colorSlateLine)
-    static let accent = Color(ferrexARGB: FerrexTokens.colorAccent)
-    static let error = Color(ferrexARGB: FerrexTokens.colorStatusError)
+    static let canvas = FerrexColorRole.canvas.color
+    static let text = FerrexColorRole.text.color
+    static let muted = FerrexColorRole.muted.color
+    static let line = FerrexColorRole.slateLine.color
+    static let accent = FerrexColorRole.accent.color
+    static let error = FerrexColorRole.error.color
 
     static let screenHorizontal = CGFloat(FerrexTokens.spaceScreenPhoneHorizontal)
     static let screenVertical = CGFloat(FerrexTokens.spaceScreenPhoneVertical)

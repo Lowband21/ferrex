@@ -1,20 +1,19 @@
 import SwiftUI
 import FerrexDesign
 
-/// The detail slice's colors, from the shipped tokens. Kept local and minimal
-/// until the design system's palette lands; integration replaces it.
+/// The detail slice's colors, by FerrexDesign role (`FerrexColorRole`).
 enum DetailPalette {
-    static let canvas = Color(ferrexARGB: FerrexTokens.colorBrowseCanvas)
-    static let raised = Color(ferrexARGB: FerrexTokens.colorBrowseDrawer)
-    static let text = Color(ferrexARGB: FerrexTokens.colorBrowseText)
-    static let muted = Color(ferrexARGB: FerrexTokens.colorBrowseMuted)
-    static let line = Color(ferrexARGB: FerrexTokens.colorSlateLine)
-    static let accent = Color(ferrexARGB: FerrexTokens.colorAccent)
-    static let play = Color(ferrexARGB: FerrexTokens.colorBrowsePlayAction)
-    static let success = Color(ferrexARGB: FerrexTokens.colorStatusSuccess)
-    static let warning = Color(ferrexARGB: FerrexTokens.colorStatusWarning)
-    static let danger = Color(ferrexARGB: FerrexTokens.colorStatusError)
-    static let artFallback = Color(ferrexARGB: FerrexTokens.colorPosterFallback)
+    static let canvas = FerrexColorRole.canvas.color
+    static let raised = FerrexColorRole.drawer.color
+    static let text = FerrexColorRole.text.color
+    static let muted = FerrexColorRole.muted.color
+    static let line = FerrexColorRole.slateLine.color
+    static let accent = FerrexColorRole.accent.color
+    static let play = FerrexColorRole.playAction.color
+    static let success = FerrexColorRole.success.color
+    static let warning = FerrexColorRole.warning.color
+    static let danger = FerrexColorRole.error.color
+    static let artFallback = FerrexColorRole.posterFallback.color
 
     static func tone(_ tone: DetailTone) -> Color {
         switch tone {

@@ -157,7 +157,7 @@ struct ShellConnectionButton: View {
         switch indicator.health {
         case .online: ShellPalette.accent
         case .checking: ShellPalette.muted
-        case .offline: Color(ferrexARGB: FerrexTokens.colorStatusError)
+        case .offline: FerrexColorRole.error.color
         }
     }
 }

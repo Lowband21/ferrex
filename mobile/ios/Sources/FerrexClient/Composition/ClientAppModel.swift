@@ -1,0 +1,130 @@
+import Foundation
+import FerrexFoundation
+import FerrexPresentationCore
+
+/// The composed app: one session, one navigation shell and the slices'
+/// models, wired together once from a `ClientComposition`.
+/// `FerrexClientRoot` presents it; integration tests drive it directly.
+///
+/// - The session gate's hooks (`hooks`) hear every session state: the shell
+///   follows it (bind on ready, unbind and clear on sign-out), Browse binds to
+///   the ready authority and forgets everything on sign-out.
+/// - An admitted shell envelope is adopted by Browse once (`onAdmit`); Browse's
+///   state is written back into the envelope whenever the scene leaves the
+///   foreground (`saveState()`).
+/// - Settings acts through `SessionModel`, so its Sign out is the session's.
+/// - Detail navigates through the shell; its launch gate reads the session.
+@MainActor
+public final class ClientAppModel {
+    public let session: SessionModel
+    public let shell: PhoneShellModel
+    public let account: AccountSettingsModel
+    /// Home, Libraries and Search; nil while no catalog is supplied (U4, slice 8).
+    public let browse: BrowseStore?
+    /// Detail pages' services; nil while no record source is supplied (U4, slice 8).
+    let detail: DetailEnvironment?
+    let kind: ClientComposition.Kind
+    /// What the session gate reports up to the app: every state and cache clear.
+    private(set) var hooks = SessionGateHooks()
+    private let connection: SessionConnectionIndicator
+    private let rootStack: AccountRootStack
+    private var started = false
+
+    /// The model this process presents, built once and started before the
+    /// first frame renders (so a returning user never sees the connection
+    /// screen flash before Loading).
+    public static let launched: ClientAppModel = {
+        let app = ClientAppModel(composition: .forLaunch())
+        app.start()
+        return app
+    }()
+
+    /// Which composition built it (`live`, `inert` or `development`).
+    public var compositionName: String { kind.rawValue }
+
+    init(composition: ClientComposition) {
+        kind = composition.kind
+        let data = composition.data
+        let session = SessionModel(runtime: composition.makeRuntime())
+        let shell = PhoneShellModel(clock: composition.clock, store: composition.shellStore,
+                                    restoreReader: composition.restoreReader)
+        let account = AccountSettingsModel(dependencies: AccountSettingsDependencies(
+            preferences: composition.preferences, session: SessionAccountSettingsSession(session: session),
+            account: data.account))
+        let openDiagnostics: @MainActor () -> Void = { [weak shell, weak account] in
+            shell?.select(.account)
+            account?.path = [.appAndConnection, .diagnostics]
+        }
+        self.session = session
+        self.shell = shell
+        self.account = account
+        if let catalog = data.catalog {
+            browse = BrowseStore(catalog: catalog, home: data.home, search: data.search,
+                                 images: data.browseImages ?? UnavailableBrowseImages(), playback: nil,
+                                 recovery: ClientBrowseRecovery(session: session, openDiagnostics: openDiagnostics))
+        } else {
+            browse = nil
+        }
+        if let records = data.detailRecords, let watch = data.detailWatch {
+            detail = DetailEnvironment(services: DetailServices(
+                records: records, watch: watch, playback: UnavailableDetailPlayer(),
+                navigator: ShellDetailNavigator(shell: shell), readiness: SessionDetailReadiness(session: session),
+                recovery: ClientDetailRecovery(session: session, openDiagnostics: openDiagnostics), saving: nil,
+                clock: composition.clock, changes: data.detailChanges), images: data.detailImages)
+        } else {
+            detail = nil
+        }
+        connection = SessionConnectionIndicator(session: session)
+        rootStack = AccountRootStack(account: account)
+        shell.connection = connection
+        shell.rootStack = rootStack
+        shell.onAdmit = { [weak self] envelope in self?.browse?.adopt(envelope) }
+        if let server = data.suggestedServer, session.serverDraft.isEmpty { session.serverDraft = server }
+        hooks = SessionGateHooks(
+            stateChanged: { [weak self] state in self?.follow(state) },
+            clearCaches: { [weak self] server, account in self?.clearCaches(server: server, account: account) })
+    }
+
+    /// Connects the hooks (the shell follows the state at once) and starts
+    /// the session once. The inert runtime starts nothing.
+    public func start() {
+        guard !started else { return }
+        started = true
+        session.attach(hooks)
+        session.start()
+    }
+
+    /// Follows one session state: Browse first, so an envelope the shell
+    /// admits while binding finds Browse bound to the same account.
+    func follow(_ state: NativeSessionState) {
+        let phase = ShellSessionPhase(state)
+        switch phase {
+        case .ready(let scope):
+            browse?.bind(scope.authority)
+            browse?.search?.permittedLibraries = Set(scope.permittedLibraries)
+        case .pending:
+            // The shell keeps its binding through a reconnect or an outage, and
+            // so does Browse: what is on screen stays.
+            break
+        case .signedOut:
+            browse?.signOut()
+        }
+        shell.follow(phase)
+    }
+
+    /// The scene is leaving the foreground: Browse's part of the envelope
+    /// (library selections, layouts, viewports, the search draft) is written
+    /// into the shell's, then the shell saves.
+    public func saveState() {
+        if let browse, let current = shell.envelope {
+            let updated = browse.envelope(updating: current)
+            shell.changeEnvelope { $0 = ShellEnvelopeDraft(updated) }
+        }
+        shell.saveState()
+    }
+
+    /// The owner cleared its resume cache for this scope. The app keeps no
+    /// image or media cache of its own yet (the image pipeline is slice 8), so
+    /// there is nothing more to clear.
+    private func clearCaches(server: ServerKey, account: AccountKey?) {}
+}

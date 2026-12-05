@@ -2,16 +2,15 @@ import SwiftUI
 import UIKit
 import FerrexDesign
 
-/// Settings colors from the shipped tokens; the design system's palette can
-/// replace these at integration.
+/// Settings colors, by FerrexDesign role (`FerrexColorRole`).
 enum SettingsPalette {
-    static let canvas = Color(ferrexARGB: FerrexTokens.colorBrowseCanvas)
-    static let text = Color(ferrexARGB: FerrexTokens.colorBrowseText)
-    static let muted = Color(ferrexARGB: FerrexTokens.colorBrowseMuted)
-    static let line = Color(ferrexARGB: FerrexTokens.colorSlateLine)
-    static let accent = Color(ferrexARGB: FerrexTokens.colorAccent)
-    static let error = Color(ferrexARGB: FerrexTokens.colorStatusError)
-    static let success = Color(ferrexARGB: FerrexTokens.colorStatusSuccess)
+    static let canvas = FerrexColorRole.canvas.color
+    static let text = FerrexColorRole.text.color
+    static let muted = FerrexColorRole.muted.color
+    static let line = FerrexColorRole.slateLine.color
+    static let accent = FerrexColorRole.accent.color
+    static let error = FerrexColorRole.error.color
+    static let success = FerrexColorRole.success.color
 }
 
 /// A settings row: an icon, a title and an optional line of detail.

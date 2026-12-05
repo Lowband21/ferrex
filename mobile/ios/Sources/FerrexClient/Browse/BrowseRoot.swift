@@ -3,12 +3,13 @@ import FerrexPresentationCore
 
 /// The Home, Libraries (Browse) and Search roots.
 ///
-/// Browse reads a `BrowseStore` from the environment: integration creates it
-/// over the client data layer's `LibraryCatalog`, `BrowseImageSource` and
-/// friends, binds it to the session's authority (`NativeSession`'s typed state,
-/// U2, landed) and injects it with `.environment(store)`. Until that data layer
-/// exists (slice 8, after U4's DTO decision), no store is injected and each root
-/// shows the explicit unavailable state, never fixture content. Selections hand
+/// Browse reads a `BrowseStore` from the environment: the composition
+/// (`ClientAppModel`) creates it over the composition's `LibraryCatalog`,
+/// `BrowseImageSource` and friends, binds it to the session's ready authority
+/// and injects it. The live composition has no catalog until the client data
+/// layer exists (slice 8, after U4's DTO decision), so no store is injected and
+/// each root shows the explicit unavailable state; only the development
+/// composition, launched explicitly, shows its fixture library. Selections hand
 /// off to detail pages through `PhoneShellModel` (read from the environment)
 /// as typed `BrowseDetailRoute`s.
 struct BrowseRoot: View {
