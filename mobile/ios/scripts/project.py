@@ -76,6 +76,9 @@ def generate(stage, *, remote=False):
         products.append(product)
         settings = {"PRODUCT_BUNDLE_IDENTIFIER": "org.ferrex.engineering" + (".tests" if ext == "xctest" else ""),
                     "PRODUCT_NAME": "$(TARGET_NAME)", "GENERATE_INFOPLIST_FILE": "YES", "TARGETED_DEVICE_FAMILY": "1,2"}
+        settings["LD_RUNPATH_SEARCH_PATHS"] = ["$(inherited)", "@executable_path/Frameworks"]
+        if ext == "xctest":
+            settings["LD_RUNPATH_SEARCH_PATHS"].append("@loader_path/Frameworks")
         if ext == "app":
             settings.update(INFOPLIST_KEY_UILaunchScreen_Generation="YES",
                             INFOPLIST_KEY_NSLocalNetworkUsageDescription="Connect directly to your Ferrex server and set up a TV on your local network.")
