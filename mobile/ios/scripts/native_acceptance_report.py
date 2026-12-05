@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 
 
 def summarize(log, tests):
@@ -47,6 +48,16 @@ def summarize(log, tests):
                         and "** TEST SUCCEEDED **" in log and "** TEST FAILED **" not in log}
 
 
+def summary_matches(report, result):
+    """Require the actual result bundle to agree with mandatory-case evidence."""
+    if not isinstance(result, dict):
+        return False
+    expected = {"totalTestCount": report["expected_count"], "passedTests": report["expected_count"],
+                "failedTests": 0, "skippedTests": 0, "expectedFailures": 0}
+    return result.get("result") == "Passed" and all(
+        type(result.get(key)) is int and result[key] == value for key, value in expected.items())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", type=Path, required=True)
@@ -57,7 +68,22 @@ def main():
     report = summarize(args.log.read_text(errors="replace"), root / "Tests")
     report.update(schema=1, commit=os.environ.get("FERREX_DEV_COMMIT"),
                   xcresult=str(args.xcresult), log=str(args.log), physical_device=False)
-    report["complete"] = report["complete"] and args.xcresult.is_dir() and bool(report["commit"])
+    bundle_result = None
+    if args.xcresult.is_dir():
+        inspected = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.xcresult)],
+                                   text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        (args.output.parent / "XCResultInspection.log").write_text(inspected.stderr)
+        if inspected.returncode == 0:
+            (args.output.parent / "XCResultSummary.json").write_text(inspected.stdout)
+            try:
+                bundle_result = json.loads(inspected.stdout)
+            except ValueError:
+                pass
+    report["xcresult_counts"] = {key: bundle_result.get(key) for key in (
+        "totalTestCount", "passedTests", "failedTests", "skippedTests", "expectedFailures", "result")
+    } if isinstance(bundle_result, dict) else None
+    report["complete"] = report["complete"] and bool(report["commit"]) and summary_matches(report, bundle_result)
+
     args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     print(json.dumps(report, sort_keys=True))
     if not report["complete"]:

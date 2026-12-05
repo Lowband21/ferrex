@@ -29,6 +29,18 @@ class NativeReportTests(unittest.TestCase):
             with self.subTest(tail=tail):
                 self.assertFalse(self.summarize("Test Case '-[Tests testDecode]' passed (1.0 seconds).\n" + tail + "** TEST SUCCEEDED **")["complete"])
 
+    def test_result_bundle_must_match_without_expected_failures_or_skips(self):
+        evidence = {"expected_count": 2}
+        result = {"result": "Passed", "totalTestCount": 2, "passedTests": 2,
+                  "failedTests": 0, "skippedTests": 0, "expectedFailures": 0}
+        self.assertTrue(report.summary_matches(evidence, result))
+        for key, value in (("passedTests", 1), ("totalTestCount", 3), ("failedTests", 1),
+                           ("skippedTests", 1), ("expectedFailures", 1), ("result", "Failed")):
+            with self.subTest(key=key):
+                self.assertFalse(report.summary_matches(evidence, {**result, key: value}))
+        self.assertFalse(report.summary_matches(evidence, None))
+        self.assertFalse(report.summary_matches(evidence, {}))
+
     def test_class_identity_and_linux_only_evidence_are_separate(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
