@@ -7,6 +7,7 @@ apple: the same checks plus device/simulator XCFramework and staged Swift packag
 Outputs must be a fresh directory outside the checkout; tracked sources never change.
 """
 import argparse
+import atexit
 import hashlib
 import json
 import os
@@ -43,7 +44,25 @@ def digest(path):
 
 
 def hashes(directory):
-    return {str(p.relative_to(directory)): digest(p) for p in sorted(directory.rglob("*")) if p.is_file() and not {".build", "DerivedData"}.intersection(p.relative_to(directory).parts)}
+    return {str(p.relative_to(directory)): digest(p) for p in sorted(directory.rglob("*")) if p.is_file() and not {".build", "DerivedData", "SourcePackages"}.intersection(p.relative_to(directory).parts)}
+
+
+def cleanup_build_caches(out):
+    """Keep products/evidence, discard only this fresh invocation's intermediates.
+
+    Also runs on ordinary build failures, leaving room for the queue receipt.
+    Never prune shared Rust/SwiftPM caches, another job, apps or xcresult bundles.
+    """
+    paths = [out / "SourcePackages"]
+    for platform_name in ("device", "simulator"):
+        derived = out / "DerivedData" / platform_name
+        paths.extend(derived / name for name in (
+            "Build/Intermediates.noindex", "ModuleCache.noindex",
+            "SDKStatCaches.noindex", "Index.noindex", "SourcePackages",
+        ))
+    for path in paths:
+        if path.exists() and not path.is_symlink() and path.resolve().is_relative_to(out.resolve()):
+            shutil.rmtree(path)
 
 
 def modules(out):
@@ -190,6 +209,8 @@ def main():
         raise SystemExit("--out must be a fresh directory outside the checkout")
     target = Path(os.environ["CARGO_TARGET_DIR"]).resolve()
     out.mkdir(parents=True)
+    if args.mode in ("apple", "apple-test"):
+        atexit.register(cleanup_build_caches, out)
     library = bindings(out, target)
     stage = package(out)
     if args.media_fixtures:
@@ -218,17 +239,23 @@ def main():
                      iphonesimulator=output("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"))
         apple(out, target, stage)
         project = stage / "FerrexEngineering.xcodeproj"
-        common = ("xcodebuild", "-project", project, "-scheme", "FerrexEngineering", "-configuration", "Debug")
+        common = ("xcodebuild", "-project", project, "-scheme", "FerrexEngineering", "-configuration", "Debug",
+                  "-clonedSourcePackagesDirPath", out / "SourcePackages")
         run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", out / "DerivedData/device",
             "CODE_SIGNING_ALLOWED=NO", "build")
         verify_clock_privacy(out, "device")
         if args.mode == "apple-test":
-            boot_simulator(args.simulator)
-            run(*common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
-                "-destination-timeout", "600",
-                "-derivedDataPath", out / "DerivedData/simulator", "-resultBundlePath", out / "SimulatorTests.xcresult",
-                "CODE_SIGNING_ALLOWED=NO", "test")
-            verify_clock_privacy(out, "simulator")
+            try:
+                boot_simulator(args.simulator)
+                run(*common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
+                    "-destination-timeout", "600",
+                    "-derivedDataPath", out / "DerivedData/simulator", "-resultBundlePath", out / "SimulatorTests.xcresult",
+                    "CODE_SIGNING_ALLOWED=NO", "test")
+                verify_clock_privacy(out, "simulator")
+            finally:
+                # Finish the simulator's writes before the controller requests a
+                # clean guest shutdown. A shutdown failure must not become a pass.
+                run("xcrun", "simctl", "shutdown", args.simulator, timeout=60)
     manifest = {"schema": 1, "commit": revision, "mode": args.mode, "tools": tools,
                 "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": digest(library),
                 "deployment_target": "17.0", "rust_targets": list(TARGETS) if args.mode in ("apple", "apple-test") else [],
