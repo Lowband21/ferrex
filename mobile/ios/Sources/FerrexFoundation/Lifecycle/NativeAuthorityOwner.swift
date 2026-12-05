@@ -6,8 +6,10 @@ import FerrexConnectFfi
 import FerrexPresentationCore
 import FerrexPresentationFfi
 
-/// Engineering composition root. Rust owns connection authority and resume
-/// policy; native generations fence only resources, async work and observations.
+/// Composition root for the engineering and product apps. Rust owns connection
+/// authority and resume policy; native generations fence only resources, async
+/// work and observations. Product screens read `session` and talk to the
+/// server through `send(_:)` and `openWebSocket(_:)` (NativeSession.swift).
 @MainActor
 public final class NativeAuthorityOwner {
     public struct Item: Identifiable, Sendable {
@@ -19,7 +21,13 @@ public final class NativeAuthorityOwner {
     /// A local fallback registers its synchronous cancellation/surface teardown.
     public var invalidateAdditionalEngine: (@MainActor () -> Void)?
     public private(set) var items: [Item] = []
-    public private(set) var status = "Choose a server"
+    /// Typed, observable session state and the lifecycle's recovery actions.
+    public let session: NativeSession
+    /// Work only the app can do, for recovery actions it said it can execute.
+    public var onHostRequest: (@MainActor (NativeHostRequest) -> Void)?
+    /// Free-form engineering playback note (browse and checkpoint outcomes).
+    /// Product screens route on `session.state`, never on this text.
+    public private(set) var engineeringNote: String?
     public private(set) var observation: NativeMediaSession.Observation?
     public private(set) var deviceID: UUID?
     public var canBrowse: Bool { lifetime?.isCurrent == true && cachePermit != nil }
@@ -27,21 +35,21 @@ public final class NativeAuthorityOwner {
     private let store: any SecretStore
     private let vault: SessionVault
     private let cache: ScopedContentCache
-    private let connection: any NativeConnectionPort
+    let connection: any NativeConnectionPort
     private let platformEvents: Bool
     private let transport: CookiePlaybackTransport
-    private var driver: PresentationLifecycleDriver?
+    var driver: PresentationLifecycleDriver?
     private var ticket: SessionVault.Ticket?
-    private var candidate: SessionVault.Credentials?
+    var candidate: SessionVault.Credentials?
     private var selected: Selection?
     private var requestedInput: String?
-    private var operation = UUID()
+    var operation = UUID()
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var routeTask: Task<ConnectionProfile, Error>?
     private var authority: Authority?
     private var access: AccessSnapshot?
     private var verifiedDeadline: UInt64?
-    private var lifetime: NativeResourceLifetime?
+    var lifetime: NativeResourceLifetime?
     private var cachePermit: ScopedContentCache.Permit?
     private var currentMedia: UUID?
     private var mediaAttempt = UUID()
@@ -52,8 +60,19 @@ public final class NativeAuthorityOwner {
     private var deadlineTimer: Timer?
     private var proxyTimer: Timer?
     private var proxyConfiguration: NSDictionary?
-    private var foreground = false
+    var foreground = false
     private var stopping = false
+    // Session publication: identity, typed-state inputs and product traffic.
+    let identity: NativeClientIdentity
+    let traffic: NativeSessionTraffic
+    var pendingServerChoice: OpId?
+    private var lifecycleView: ConnectionView?
+    private var boundAuthority: Authority?
+    private var failure: NativeSessionFailure?
+    private var routing: UUID?
+    private var authenticating: UUID?
+    private var connectAttempt: UUID?
+    private var signedOut = false
     private struct Selection: Codable {
         let input: String
         let server: String
@@ -94,9 +113,12 @@ public final class NativeAuthorityOwner {
         guard let self else { return }
         self.retireWork()
         switch change {
-        case .changed: if self.foreground { self.recover() }
-        case .localNetworkDenied: self.notify("Local Network access was denied; enable it before retrying")
-        case .unavailable: self.notify("Network unavailable; playback authority revoked")
+        case .changed:
+            if self.failure == .networkUnavailable || self.failure == .localNetworkDenied { self.failure = nil }
+            self.notify()
+            if self.foreground { self.recover() }
+        case .localNetworkDenied: self.fail(.localNetworkDenied)
+        case .unavailable: self.fail(.networkUnavailable)
         }
     }
 
@@ -105,8 +127,17 @@ public final class NativeAuthorityOwner {
         self.init(store: store, cacheDirectory: cacheDirectory, player: player,
                   connection: DirectConnectionHost(), platformEvents: true)
     }
+    /// The product composition: the app's own Keychain service, selection key,
+    /// device name and recovery capabilities.
+    public convenience init(identity: NativeClientIdentity, cacheDirectory: URL, player: AVPlayer = AVPlayer()) {
+        self.init(store: KeychainSecretStore(service: identity.keychainService), cacheDirectory: cacheDirectory,
+                  player: player, connection: DirectConnectionHost(), platformEvents: true, identity: identity)
+    }
     init(store: any SecretStore, cacheDirectory: URL, player: AVPlayer,
-         connection: any NativeConnectionPort, platformEvents: Bool) {
+         connection: any NativeConnectionPort, platformEvents: Bool, identity: NativeClientIdentity = .engineering) {
+        self.identity = identity
+        self.session = NativeSession()
+        self.traffic = NativeSessionTraffic()
         self.connection = connection
         self.platformEvents = platformEvents
         self.store = store
@@ -120,17 +151,18 @@ public final class NativeAuthorityOwner {
     }
 
     private func restoreSelection() throws {
-        if let bytes = try store.read("engineering-selection-v1") {
+        if let bytes = try store.read(identity.selectionKey) {
             selected = try JSONDecoder().decode(Selection?.self, from: bytes)
         } else { selected = nil }
     }
     private func reloadAndRecover() {
-        do { try restoreSelection(); recover() }
-        catch { revoke(); notify("Secure storage unavailable; retry after unlocking") }
+        if failure == .backgrounded || failure == .secureStorageUnavailable { failure = nil }
+        do { try restoreSelection(); notify(); recover() }
+        catch { revoke(); fail(.secureStorageUnavailable) }
     }
     public func start() throws {
         try media.start(observeSystemEvents: platformEvents)
-        guard platformEvents else { try restoreSelection(); foreground = true; return }
+        guard platformEvents else { try restoreAndPublish(); foreground = true; return }
         // Install protected-data observers before a Keychain read that can fail.
         // A locked startup must still receive the later recovery signal.
         proxyConfiguration = PlaybackCookieLease.systemProxyConfiguration()
@@ -143,13 +175,23 @@ public final class NativeAuthorityOwner {
                 if !unchanged {
                     self.proxyConfiguration = configuration
                     self.retireWork()
-                    self.notify("Proxy configuration changed; reconnect to verify")
+                    self.fail(.proxyChanged)
                 }
             }
         }
         network.start()
         lifecycle.start()
-        try restoreSelection()
+        try restoreAndPublish()
+    }
+    /// A cold launch shows the remembered server (`.idle`) or the storage
+    /// failure at once, before any foreground or network signal arrives.
+    private func restoreAndPublish() throws {
+        do { try restoreSelection() }
+        catch {
+            fail(.secureStorageUnavailable)
+            throw error
+        }
+        notify()
     }
     public func stop() {
         guard !stopping else { return }
@@ -163,8 +205,90 @@ public final class NativeAuthorityOwner {
         stopping = false
     }
     private func notify(_ text: String? = nil) {
-        if let text { status = text }
+        if let text { engineeringNote = text }
+        publishSession()
         onChange?()
+    }
+    private func fail(_ reason: NativeSessionFailure) {
+        failure = reason
+        notify()
+    }
+
+    /// Rust is Ready and this owner bound native permits to that grant.
+    var nativelyVerified: Bool {
+        guard case .ready(let shared, _)? = lifecycleView?.state else { return false }
+        return authority == shared && lifetime?.isCurrent == true
+    }
+
+    /// The fence product requests and sockets carry (see NativeSessionGeneration).
+    var sessionGeneration: NativeSessionGeneration? {
+        boundAuthority.map { NativeSessionGeneration(operation: operation, server: $0.server, account: $0.account, epoch: $0.epoch) }
+    }
+
+    /// One funnel for every transition: recompute the typed state, then fence
+    /// product traffic sent under a session that is no longer current.
+    private func publishSession() {
+        let next = projectedState()
+        if session.state != next { session.state = next }
+        if session.view != lifecycleView { session.view = lifecycleView }
+        traffic.retire(keeping: sessionGeneration)
+    }
+
+    private func projectedState() -> NativeSessionState {
+        if let failure { return .failed(failure) }
+        if let selection = selected, authenticating == operation { return .authenticating(server: selection.server) }
+        if routing == operation { return .connecting(server: nil) }
+        guard driver != nil, let view = lifecycleView else {
+            guard let selection = selected else { return .noServer(nil) }
+            return signedOut ? .signedOut(server: selection.server, reason: .signedOut) : .idle(server: selection.server)
+        }
+        switch view.state {
+        case .noServer(let reason): return .noServer(reason)
+        case .connecting(let server): return .connecting(server: server)
+        case .signedOut(let server, let reason): return .signedOut(server: server, reason: reason)
+        case .ready(let shared, let snapshot):
+            // Ready only once native permits exist; until then it is still connecting.
+            guard authority == shared, lifetime?.isCurrent == true, cachePermit != nil, let deviceID else {
+                return .connecting(server: shared.server)
+            }
+            return .ready(NativeSessionIdentity(authority: shared, access: snapshot, deviceID: deviceID))
+        case .unavailable(let server, _, let cached, let cause, _, let retry):
+            return .failed(.unavailable(server: server, cause: cause, cachedContent: cached, retryAtUS: retry))
+        case .loginExpired(let server): return .expired(server: server)
+        case .accessRejected(let server, let refusal): return .failed(.accessRejected(server: server, refusal: refusal))
+        case .clockMismatch(let server): return .failed(.clockMismatch(server: server))
+        }
+    }
+
+    /// The authority Rust keeps controllers bound to, including while it recovers.
+    private static func bound(_ state: ConnectionState) -> Authority? {
+        switch state {
+        case .ready(let shared, _): return shared
+        case .unavailable(_, let shared, _, _, _, _): return shared
+        default: return nil
+        }
+    }
+
+    /// What a failed connect publishes; nil for superseded or cancelled attempts.
+    private static func connectFailure(_ error: any Error) -> NativeSessionFailure? {
+        switch error {
+        case DirectConnectionHost.Failure.refused(let reason): return .connection(reason)
+        case DirectConnectionHost.Failure.unavailable: return .connection(.unreachable)
+        case is ConnectError: return .connection(DirectConnectionHost.classify(error))
+        case is SecretStoreError, is SessionVault.Failure: return .secureStorageUnavailable
+        default: return nil
+        }
+    }
+
+    /// A refresh withdraws media under the old token, but the shared lifecycle
+    /// stays Ready on the same grant: reinstate native permits at once rather
+    /// than at the next verification, so replayed requests can proceed.
+    private func restoreAfterRotation() {
+        if authority == nil, foreground, let deadline = verifiedDeadline,
+           case .ready(let shared, let snapshot)? = lifecycleView?.state {
+            activate(shared, access: snapshot, deadline: deadline)
+        }
+        notify()
     }
     /// Every authority loss first removes permits, then cancels transports, then
     /// clears both engine surfaces, and only then may retire the secret route.
@@ -200,13 +324,17 @@ public final class NativeAuthorityOwner {
         tasks.removeAll()
         driver?.stop()
         driver = nil
+        lifecycleView = nil
+        boundAuthority = nil
+        pendingServerChoice = nil
+        authenticating = nil
         verifiedDeadline = nil
         revoke(retireConnection: true)
     }
     private func suspend() {
         foreground = false
         retireWork()
-        notify("Paused — foreground verification required")
+        fail(.backgrounded)
     }
     private func recover() {
         guard !stopping, foreground, let input = requestedInput ?? selected?.input else { return }
@@ -214,7 +342,7 @@ public final class NativeAuthorityOwner {
         Task { @MainActor [weak self] in
             guard let self, self.operation == expected else { return }
             do { try await self.connect(input: input) }
-            catch { if !Task.isCancelled { self.notify("Connection recovery failed; retry") } }
+            catch { if !Task.isCancelled { self.notify() } } // connect published any failure
         }
     }
     private func launch(_ work: @escaping @MainActor () async throws -> Void) {
@@ -228,7 +356,7 @@ public final class NativeAuthorityOwner {
             }
             catch {
                 if !Task.isCancelled, self?.operation == expected {
-                    self?.notify("Operation failed; retry or sign in again")
+                    if error is SecretStoreError { self?.fail(.secureStorageUnavailable) } else { self?.notify() }
                 }
             }
             self?.tasks[id] = nil
@@ -245,12 +373,34 @@ public final class NativeAuthorityOwner {
         guard let input = requestedInput ?? selected?.input else { throw PlaybackTransportError.staleAuthority }
         try await connect(input: input)
     }
+    /// Dials `input` (an HTTPS address or connection link) and starts the shared
+    /// lifecycle on it. A route or storage failure is published as
+    /// `.failed(...)` and thrown as that `NativeSessionFailure`; an attempt a
+    /// newer one superseded throws without publishing anything.
     public func connect(input: String) async throws {
-        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DirectConnectionHost.Failure.unavailable }
+        let attempt = UUID()
+        connectAttempt = attempt
+        do { try await connectRoute(input: input) }
+        catch {
+            if routing == operation { routing = nil }
+            guard connectAttempt == attempt, let reason = Self.connectFailure(error) else {
+                notify()
+                throw error
+            }
+            fail(reason)
+            throw reason
+        }
+    }
+    private func connectRoute(input: String) async throws {
+        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DirectConnectionHost.Failure.refused(.invalidAddress) }
         requestedInput = input
         retireWork()
+        failure = nil
+        signedOut = false
         let expected = operation
         guard foreground else { throw PlaybackTransportError.staleAuthority }
+        routing = expected
+        notify()
         let previous = selected
         let connection = self.connection
         let pending = Task { @MainActor in try await connection.connect(input: input) }
@@ -266,7 +416,7 @@ public final class NativeAuthorityOwner {
         deviceID = stableID
         let account = previous?.server == profile.identity ? previous?.account : nil
         let selection = Selection(input: profile.savedEndpoint, server: profile.identity, account: account)
-        try store.replace(JSONEncoder().encode(selection), for: "engineering-selection-v1")
+        try store.replace(JSONEncoder().encode(selection), for: self.identity.selectionKey)
         selected = selection
         candidate = nil
         ticket = nil
@@ -278,22 +428,33 @@ public final class NativeAuthorityOwner {
             try require(expected)
             if let candidate { _ = try NativeSessionCredential(candidate.bytes) }
         }
+        routing = nil
         let next = PresentationLifecycleDriver(invalidateNative: { [weak self] in self?.revoke(retireConnection: false) },
                                               receive: { [weak self] step in self?.receive(step) })
         driver = next
         next.lifecycle(.resumed(sample: HostClock.sample(), sleptUS: 0))
-        next.send(.start(seed: UInt64.random(in: .min ... .max), capabilities: ConnectionCapabilities(
-            canQuit: false, canChangeServer: false, canResetConnection: false,
-            canExportDiagnostics: false, canClearCache: false)))
+        next.send(.start(seed: UInt64.random(in: .min ... .max), capabilities: self.identity.capabilities))
     }
 
+    /// Signs in on the connected server as `identity.deviceName`. After a
+    /// sign-out it reconnects first. A refusal throws `NativeSignInFailure`.
     public func login(username: String, password: String) async throws {
+        if driver == nil, let selection = selected {
+            // Sign-out retires the lifecycle; bring the same server back first.
+            try await connect(input: requestedInput ?? selection.input)
+        }
         operation = UUID()
         for task in tasks.values { task.cancel() }
         tasks.removeAll()
+        boundAuthority = nil
         revoke(retireConnection: false)
         guard let selection = selected, driver != nil else { throw PlaybackTransportError.staleAuthority }
         let expected = operation
+        failure = nil
+        signedOut = false
+        authenticating = expected
+        notify()
+        defer { if authenticating == expected { authenticating = nil; notify() } }
         // End the old shared session synchronously as well as its native
         // permits. Its reverify timer must not emit old-account effects while
         // the new login is waiting on the vault or network.
@@ -302,15 +463,25 @@ public final class NativeAuthorityOwner {
         selected?.account = nil
         driver?.send(.credentialsCleared)
         try require(expected)
-        try store.replace(JSONEncoder().encode(selected), for: "engineering-selection-v1")
+        try store.replace(JSONEncoder().encode(selected), for: identity.selectionKey)
         // A fresh login invalidates the previous vault generation before I/O.
         let pending = await vault.begin(.init(server: selection.server, account: "pending-login"))
         try require(expected)
         ticket = pending
-        let bytes = try await request("api/v1/auth/login", method: "POST", headers: ["Accept": "application/x-flatbuffers"],
-                                      body: ["username": username, "password": password, "device_name": "Ferrex iOS Engineering"])
+        let bytes: Data
+        do {
+            bytes = try await request("api/v1/auth/login", method: "POST", headers: ["Accept": "application/x-flatbuffers"],
+                                      body: LoginWire(username: username, password: password, device_name: identity.deviceName))
+        } catch DirectConnectionHost.Failure.http(let status) {
+            try require(expected)
+            throw NativeSignInFailure.refused(status: status)
+        } catch {
+            try require(expected)
+            throw NativeSignInFailure.unreachable
+        }
         try require(expected)
-        let decoded = try NativeSessionCredential(bytes)
+        let decoded: NativeSessionCredential
+        do { decoded = try NativeSessionCredential(bytes) } catch { throw NativeSignInFailure.invalidResponse }
         let next = await vault.begin(.init(server: selection.server, account: decoded.account))
         try require(expected)
         let credentials = SessionVault.Credentials(bytes: bytes)
@@ -319,7 +490,7 @@ public final class NativeAuthorityOwner {
         ticket = next
         candidate = credentials
         selected?.account = decoded.account
-        try store.replace(JSONEncoder().encode(selected), for: "engineering-selection-v1")
+        try store.replace(JSONEncoder().encode(selected), for: identity.selectionKey)
         driver?.send(.signedIn(server: selection.server, account: decoded.account))
     }
 
@@ -336,7 +507,7 @@ public final class NativeAuthorityOwner {
         do { if let previous { try await vault.revoke(previous) } }
         catch { storageFailure = error }
         try require(expected)
-        do { try store.replace(JSONEncoder().encode(selected), for: "engineering-selection-v1") }
+        do { try store.replace(JSONEncoder().encode(selected), for: identity.selectionKey) }
         catch { storageFailure = error }
         // A locked Keychain must not prevent revoking the captured server login.
         // Persistence failures remain visible even when remote revocation succeeds.
@@ -352,10 +523,11 @@ public final class NativeAuthorityOwner {
             connection.invalidate()
         }
         if let storageFailure {
-            notify("Playback revoked; secure storage cleanup requires retry")
+            fail(.secureStorageUnavailable)
             throw storageFailure
         }
-        notify("Signed out")
+        signedOut = true
+        notify()
     }
 
     private func receive(_ step: ConnectionLifecycleStep) {
@@ -370,10 +542,13 @@ public final class NativeAuthorityOwner {
             }
         } catch {
             retireWork()
-            notify("Storage unavailable; authority remains revoked")
+            fail(.secureStorageUnavailable)
             return
         }
         if let view = step.view {
+            lifecycleView = view
+            boundAuthority = Self.bound(view.state)
+            failure = nil
             switch view.state {
             case .ready(let shared, let snapshot):
                 if let deadline = verifiedDeadline, foreground {
@@ -381,7 +556,7 @@ public final class NativeAuthorityOwner {
                 }
             default: revoke(retireConnection: false)
             }
-            notify(view.status.detail)
+            notify()
         }
         for effect in step.effects {
             switch effect {
@@ -399,6 +574,15 @@ public final class NativeAuthorityOwner {
             case .authorityChanged(let value):
                 if value == nil { revoke(retireConnection: false) }
             case .persist, .authorityRestored, .foregrounded: break // Ready above carries the verified snapshot.
+            case .openServerPicker(let op, let current):
+                pendingServerChoice = op
+                onHostRequest?(.chooseServer(current: current))
+            case .openDiagnostics:
+                onHostRequest?(.exportDiagnostics)
+            case .clearCache(let server, let account):
+                launch { try await self.cache.purge(server: server, account: account) }
+                onHostRequest?(.clearCaches(server: server, account: account))
+            case .quitApp: break // iOS apps cannot quit; canQuit is never advertised.
             default:
                 let expected = operation
                 launch { try await self.execute(effect, expected: expected) }
@@ -452,8 +636,8 @@ public final class NativeAuthorityOwner {
             case .validateSession(let id, _, _, let account):
                 op = id
                 let data = try await authorized("api/v1/users/me", reportFailures: false)
-                let user = try object(data)["data"] as? [String: Any]
-                guard user?["id"] as? String == account, let ticket, let candidate else { throw PlaybackTransportError.staleAuthority }
+                let user = try JSONDecoder().decode(NativeEnvelope<CurrentUserWire>.self, from: data).data
+                guard user.id == account, let ticket, let candidate else { throw PlaybackTransportError.staleAuthority }
                 // Restored candidates become durable session records only after validation.
                 do { _ = try await vault.credentials(for: ticket) }
                 catch SessionVault.Failure.signedOut { try await vault.publish(candidate, for: ticket) }
@@ -487,15 +671,24 @@ public final class NativeAuthorityOwner {
                 try require(expected)
                 candidate = next
                 result = .refreshed
-            case .clearSession(let id, _, _):
+            case .clearSession(let id, let server, let scope):
                 op = id
                 revoke(retireConnection: false)
                 let old = ticket
                 ticket = nil; candidate = nil
                 if let old { try await vault.revoke(old) }
                 try require(expected)
-                selected?.account = nil
-                try store.replace(JSONEncoder().encode(selected), for: "engineering-selection-v1")
+                if scope == .connection {
+                    // Reset connection: forget the server, its session and its caches.
+                    selected = nil
+                    requestedInput = nil
+                    try await cache.purge(server: server)
+                    try require(expected)
+                    onHostRequest?(.clearCaches(server: server, account: nil))
+                } else {
+                    selected?.account = nil
+                }
+                try store.replace(JSONEncoder().encode(selected), for: identity.selectionKey)
                 result = .done
             case .persist(let slot, let bytes):
                 guard let selection = selected else { throw PlaybackTransportError.staleAuthority }
@@ -505,6 +698,7 @@ public final class NativeAuthorityOwner {
             }
             try require(expected)
             if let op { driver?.send(.effect(op: op, result: result)) }
+            if case .refresh = effect { restoreAfterRotation() }
         } catch {
             guard expected == operation, !Task.isCancelled else { return }
             if let op {
@@ -523,22 +717,22 @@ public final class NativeAuthorityOwner {
         try require(expected)
         let decoded = try NativeSessionCredential(old.bytes)
         let bytes = try await request("api/v1/auth/refresh", method: "POST", headers: ["Accept": "application/x-flatbuffers"],
-                                      body: ["refresh_token": decoded.refresh])
+                                      body: RefreshWire(refresh_token: decoded.refresh))
         try require(expected)
         guard try NativeSessionCredential(bytes).account == decoded.account else { throw PlaybackTransportError.staleAuthority }
         return .init(bytes: bytes)
     }
-    private func request(_ path: String, query: [URLQueryItem] = [], method: String = "GET", headers: [String: String] = [:], body: [String: Any]? = nil) async throws -> Data {
+    private func request(_ path: String, query: [URLQueryItem] = [], method: String = "GET", headers: [String: String] = [:], body: (any Encodable)? = nil) async throws -> Data {
         var headers = headers
         if headers["Accept"] == nil { headers["Accept"] = "application/json" }
         if body != nil { headers["Content-Type"] = "application/json" }
         let (bytes, code) = try await connection.request(path: path, query: query, method: method, headers: headers,
-            body: try body.map { try JSONSerialization.data(withJSONObject: $0) })
+            body: try body.map { try JSONEncoder().encode($0) })
         guard (200..<300).contains(code) else { throw DirectConnectionHost.Failure.http(code) }
         guard bytes.count <= 32 * 1024 * 1024 else { throw PlaybackTransportError.staleAuthority }
         return bytes
     }
-    private func authorized(_ path: String, query: [URLQueryItem] = [], reportFailures: Bool = true, method: String = "GET", headers: [String: String] = [:], body: [String: Any]? = nil) async throws -> Data {
+    private func authorized(_ path: String, query: [URLQueryItem] = [], reportFailures: Bool = true, method: String = "GET", headers: [String: String] = [:], body: (any Encodable)? = nil) async throws -> Data {
         guard let candidate else { throw PlaybackTransportError.staleAuthority }
         let credential = try NativeSessionCredential(candidate.bytes)
         var headers = headers
@@ -562,48 +756,40 @@ public final class NativeAuthorityOwner {
             throw error
         }
     }
-    private func object(_ bytes: Data) throws -> [String: Any] {
-        guard let value = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw PlaybackTransportError.invalidTicket }
-        return value
-    }
 
     /// Bounded movie browse for the engineering flow, using authenticated shared
     /// API identities and reference hydration. Full parity navigation is deferred.
     public func browse() async throws {
         guard let lifetime, let access else { throw PlaybackTransportError.staleAuthority }
         try lifetime.requireCurrent()
-        let bytes = try await authorized("api/v1/media/query", method: "POST", body: [
-            "filters": ["media_type": "movie", "genres": [], "library_ids": access.permittedLibraryIds],
-            "sort": ["primary": "title", "order": "ascending"], "pagination": ["offset": 0, "limit": 20]])
+        let bytes = try await authorized("api/v1/media/query", method: "POST", body: MediaQueryWire(
+            filters: .init(media_type: "movie", genres: [], library_ids: access.permittedLibraryIds),
+            sort: .init(primary: "title", order: "ascending"), pagination: .init(offset: 0, limit: 20)))
         try lifetime.requireCurrent()
-        guard let rows = try object(bytes)["data"] as? [[String: Any]] else { throw PlaybackTransportError.invalidTicket }
-        let ids = rows.compactMap { $0["id"] as? [String: String] }
+        guard let rows = try? JSONDecoder().decode(NativeEnvelope<[MediaQueryWire.Row]>.self, from: bytes).data else {
+            throw NativeRequestError.undecodable
+        }
+        let ids = rows.compactMap(\.id)
         if ids.isEmpty { items = []; notify("No available movies"); return }
         let requestID = UUID().uuidString.lowercased()
         let requested = Set(ids.compactMap { $0["Movie"] })
-        let hydrated = try await authorized("api/v1/media/references:resolve", method: "POST", body: [
-            "schema_version": 1, "request_id": requestID, "media_ids": ids,
-            "expected": ["account_id": access.accountId, "server_id": access.serverId,
-                         "policy_revision": access.policyRevision, "corpus_revision": access.corpusRevision]])
+        let scope = ReferenceResolveWire.Scope(account_id: access.accountId, server_id: access.serverId,
+                                               policy_revision: access.policyRevision, corpus_revision: access.corpusRevision)
+        let hydrated = try await authorized("api/v1/media/references:resolve", method: "POST", body: ReferenceResolveWire.Request(
+            schema_version: 1, request_id: requestID, media_ids: ids, expected: scope))
         try lifetime.requireCurrent()
-        guard let envelope = try object(hydrated)["data"] as? [String: Any],
-              envelope["schema_version"] as? Int == 1, envelope["request_id"] as? String == requestID,
-              let scope = envelope["authority"] as? [String: Any],
-              scope["account_id"] as? String == access.accountId, scope["server_id"] as? String == access.serverId,
-              scope["policy_revision"] as? Int64 == access.policyRevision,
-              scope["corpus_revision"] as? Int64 == access.corpusRevision,
-              let entries = envelope["items"] as? [[String: Any]], entries.count == ids.count else {
+        guard let envelope = try? JSONDecoder().decode(NativeEnvelope<ReferenceResolveWire>.self, from: hydrated).data,
+              envelope.schema_version == 1, envelope.request_id == requestID, envelope.authority == scope,
+              envelope.items.count == ids.count else {
             revoke(retireConnection: false)
             throw PlaybackTransportError.staleAuthority
         }
-        items = entries.compactMap { row in
-            guard let identity = row["media_id"] as? [String: String], let movieID = identity["Movie"], requested.contains(movieID),
-                  let library = row["library_id"] as? String, access.permittedLibraryIds.contains(library),
-                  let reference = row["reference"] as? [String: Any], let movie = reference["Movie"] as? [String: Any],
-                  movie["id"] as? String == movieID, movie["library_id"] as? String == library,
-                  let title = movie["title"] as? String, let file = movie["file"] as? [String: Any],
-                  let id = file["id"] as? String, let uuid = UUID(uuidString: id) else { return nil }
-            return Item(id: uuid, title: title)
+        items = envelope.items.compactMap { row in
+            guard let movieID = row.mediaID?["Movie"], requested.contains(movieID),
+                  let library = row.libraryID, access.permittedLibraryIds.contains(library),
+                  let movie = row.movie, movie.id == movieID, movie.library_id == library,
+                  let uuid = UUID(uuidString: movie.file.id) else { return nil }
+            return Item(id: uuid, title: movie.title)
         }
         notify("Choose a movie")
     }
@@ -641,8 +827,8 @@ public final class NativeAuthorityOwner {
             try lease.requireCurrent()
             let bytes = try await self.authorized("api/v1/stream/\(item.id.uuidString.lowercased())/ticket", query: [URLQueryItem(name: "transport", value: "cookie_v1")])
             try lease.requireCurrent()
-            guard let object = try self.object(bytes)["data"] else { throw PlaybackTransportError.invalidTicket }
-            return try JSONDecoder().decode(PlaybackCookieTicket.self, from: JSONSerialization.data(withJSONObject: object))
+            do { return try JSONDecoder().decode(NativeEnvelope<PlaybackCookieTicket>.self, from: bytes).data }
+            catch { throw PlaybackTransportError.invalidTicket }
         }
         try lease.requireCurrent()
         guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }

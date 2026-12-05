@@ -38,16 +38,33 @@ public actor ScopedContentCache {
     }
     public func revoke() { active = nil }
 
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+    /// Server, then account, then the exact scope: Reset connection and Clear
+    /// cache can remove one server's or one account's entries without reading them.
+    private func folder(server: String, account: String? = nil) -> URL {
+        let root = directory.appendingPathComponent(Self.digest(Data(server.utf8)), isDirectory: true)
+        guard let account else { return root }
+        return root.appendingPathComponent(Self.digest(Data(account.utf8)), isDirectory: true)
+    }
     private func path(_ name: String, permit: Permit) throws -> URL {
         guard active == permit, now() < permit.untilUS, permit.lifetime?.isCurrent ?? true else {
             throw Failure.unavailable
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let partition = SHA256.hash(data: try encoder.encode(permit.scope))
-            .map { String(format: "%02x", $0) }.joined()
-        let file = SHA256.hash(data: Data(name.utf8)).map { String(format: "%02x", $0) }.joined()
-        return directory.appendingPathComponent(partition, isDirectory: true).appendingPathComponent(file)
+        let partition = Self.digest(try encoder.encode(permit.scope))
+        let file = Self.digest(Data(name.utf8))
+        return folder(server: permit.scope.server, account: permit.scope.account)
+            .appendingPathComponent(partition, isDirectory: true).appendingPathComponent(file)
+    }
+
+    /// Removes every entry for `server`, or only `account`'s on it. A permit
+    /// stays active; its entries simply read as misses afterwards.
+    public func purge(server: String, account: String? = nil) throws {
+        do { try FileManager.default.removeItem(at: folder(server: server, account: account)) }
+        catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError {}
     }
     public func read(_ name: String, permit: Permit) throws -> Data? {
         let url = try path(name, permit: permit)

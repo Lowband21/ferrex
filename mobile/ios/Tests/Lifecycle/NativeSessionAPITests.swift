@@ -1,0 +1,667 @@
+#if os(iOS)
+import AVFoundation
+import FlatBuffers
+import Foundation
+import Network
+import FerrexConnectFfi
+import FerrexPresentationCore
+import XCTest
+@testable import FerrexFoundation
+
+/// The product session API over the production owner and the real Rust
+/// lifecycle, with controlled server answers. Sockets use a real loopback
+/// WebSocket server. No real server, direct bridge or device is involved.
+@MainActor
+final class NativeSessionAPITests: XCTestCase {
+    private let alice = SessionAPIFixture.account("alice")
+    private let bob = SessionAPIFixture.account("bob")
+
+    func testSessionStateProjectsConnectSignInSignOutAndReconnect() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { fixture.completeLogin(); owner.stop() }
+        XCTAssertEqual(owner.session.state, .noServer(nil))
+        try await owner.connect(input: "https://one.example")
+        try await eventually {
+            if case .signedOut(_, .noSession) = owner.session.state { return true }
+            return false
+        }
+        let server = try XCTUnwrap(owner.session.state.server)
+        XCTAssertTrue(owner.session.state.needsSignIn)
+        XCTAssertNotNil(owner.session.view)
+
+        fixture.delayLogin = true
+        let login = Task { try await owner.login(username: "alice", password: "fixture") }
+        try await eventually { fixture.loginGate != nil }
+        XCTAssertEqual(owner.session.state, .authenticating(server: server))
+        fixture.completeLogin()
+        try await login.value
+        try await eventually { owner.session.state.identity != nil }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        XCTAssertEqual(identity.account, alice)
+        XCTAssertEqual(identity.server, server)
+        XCTAssertEqual(identity.access.accountId, alice)
+        XCTAssertEqual(identity.deviceID, owner.deviceID)
+
+        try await owner.logout()
+        XCTAssertEqual(owner.session.state, .signedOut(server: server, reason: .signedOut))
+        XCTAssertNil(owner.session.view)
+        do { _ = try await owner.send(NativeRequest(path: "api/v1/probe")); XCTFail("signed-out session sent a request") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .notReady) }
+
+        // Signing in after sign-out brings the same server back by itself.
+        fixture.delayLogin = false
+        try await owner.login(username: "alice", password: "fixture")
+        try await eventually { owner.session.state.identity?.account == self.alice }
+        XCTAssertEqual(owner.session.state.identity?.deviceID, identity.deviceID)
+        owner.revoke()
+        XCTAssertEqual(owner.session.state, .idle(server: server))
+    }
+
+    func testColdStartPublishesTheRememberedServerOrTheStorageFailure() async throws {
+        let store = MemorySecretStore()
+        let first = try started(SessionAPIFixture(), store: store)
+        try await signIn(first, "alice")
+        let server = try XCTUnwrap(first.session.state.server)
+        first.stop()
+
+        let relaunched = try started(SessionAPIFixture(), store: store)
+        XCTAssertEqual(relaunched.session.state, .idle(server: server), "a cold launch must not show server entry")
+        relaunched.stop()
+
+        store.fail(.unavailable(-25308)) // errSecInteractionNotAllowed before first unlock
+        let locked = NativeAuthorityOwner(store: store,
+            cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+            player: AVPlayer(), connection: SessionAPIFixture(), platformEvents: false)
+        defer { store.fail(nil); locked.stop() }
+        XCTAssertThrowsError(try locked.start())
+        XCTAssertEqual(locked.session.state, .failed(.secureStorageUnavailable))
+    }
+
+    func testConnectFailuresAreTypedAndPublished() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        do { try await owner.connect(input: "http://example.invalid"); XCTFail("plain HTTP admitted") }
+        catch { XCTAssertEqual(error as? NativeSessionFailure, .connection(.insecureAddress)) }
+        XCTAssertEqual(owner.session.state, .failed(.connection(.insecureAddress)))
+        do { try await owner.connect(input: "ftp://example.invalid"); XCTFail("non-HTTP address admitted") }
+        catch { XCTAssertEqual(error as? NativeSessionFailure, .connection(.invalidAddress)) }
+        do { try await owner.connect(input: "   "); XCTFail("blank address admitted") }
+        catch { XCTAssertEqual(error as? NativeSessionFailure, .connection(.invalidAddress)) }
+        XCTAssertEqual(owner.session.state, .failed(.connection(.invalidAddress)))
+        try await owner.connect(input: "https://one.example")
+        try await eventually { owner.session.state.needsSignIn }
+    }
+
+    func testUnauthorizedRequestsShareOneRefreshAndReplayWithTheRotatedToken() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        fixture.rejected = ["access-alice-1"]
+        let sends = (0..<4).map { index in
+            Task { try await owner.send(NativeRequest(path: "api/v1/probe/\(index)")) }
+        }
+        for send in sends {
+            let response = try await send.value
+            XCTAssertEqual(response.status, 200)
+        }
+        XCTAssertEqual(fixture.refreshCount, 1, "concurrent 401s must join one single-flight refresh")
+        let bearers = fixture.product.map { $0.headers["Authorization"] ?? "" }
+        XCTAssertGreaterThanOrEqual(bearers.filter { $0 == "Bearer access-alice-1" }.count, 1)
+        XCTAssertEqual(bearers.filter { $0 == "Bearer access-alice-2" }.count, 4, "each request ends with one replay on the new token")
+        XCTAssertTrue(bearers.allSatisfy { $0 == "Bearer access-alice-1" || $0 == "Bearer access-alice-2" })
+        try await eventually { owner.session.state.identity?.account == self.alice }
+        let next = try await owner.send(NativeRequest(path: "api/v1/probe"))
+        XCTAssertEqual(next.status, 200)
+        XCTAssertEqual(fixture.product.last?.headers["Authorization"], "Bearer access-alice-2")
+    }
+
+    func testRefusedRefreshExpiresSessionAndFencesTheWaitingRequest() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        let server = try XCTUnwrap(owner.session.state.server)
+        fixture.rejected = ["access-alice-1"]
+        fixture.refreshStatus = 401
+        do { _ = try await owner.send(NativeRequest(path: "api/v1/probe")); XCTFail("expired login answered") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .stale) }
+        try await eventually { owner.session.state == .expired(server: server) }
+        XCTAssertTrue(owner.session.state.needsSignIn)
+        XCTAssertEqual(fixture.refreshCount, 1)
+    }
+
+    func testAccountSwitchFencesALateAnswerFromTheOldSession() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { fixture.complete(); owner.stop() }
+        try await signIn(owner, "alice")
+        let pending = Task { try await owner.send(NativeRequest(path: fixture.gatePath)) }
+        try await eventually { fixture.gate != nil }
+        try await owner.login(username: "bob", password: "fixture")
+        try await eventually { owner.session.state.identity?.account == self.bob }
+        fixture.complete() // the old server answer arrives after the switch
+        do { _ = try await pending.value; XCTFail("old session's answer was delivered") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .stale) }
+        XCTAssertEqual(fixture.product.first?.headers["Authorization"], "Bearer access-alice-1")
+        let current = try await owner.send(NativeRequest(path: "api/v1/probe"))
+        XCTAssertEqual(try current.decodeEnvelope(SessionAPIFixture.Probe.self).account, bob)
+    }
+
+    func testCallerCancellationEndsTheRequestAndReportsNothing() async throws {
+        let fixture = SessionAPIFixture()
+        fixture.gateHonorsCancellation = true
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        let probes = fixture.count("api/v1/setup/status")
+        let pending = Task { try await owner.send(NativeRequest(path: fixture.gatePath)) }
+        try await eventually { fixture.gate != nil }
+        pending.cancel()
+        do { _ = try await pending.value; XCTFail("cancelled request answered") }
+        catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        try await settle()
+        XCTAssertEqual(fixture.count("api/v1/setup/status"), probes, "a cancellation is not reachability evidence")
+        XCTAssertEqual(owner.session.state.identity?.account, alice)
+    }
+
+    func testTransportFailureReportsReachabilityOnlyWhenAsked() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        let probes = fixture.count("api/v1/setup/status")
+        do { _ = try await owner.send(NativeRequest(path: "api/v1/offline", evidence: [])); XCTFail("no answer was returned") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .unreachable) }
+        try await settle()
+        XCTAssertEqual(fixture.count("api/v1/setup/status"), probes)
+        do { _ = try await owner.send(NativeRequest(path: "api/v1/offline")); XCTFail("no answer was returned") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .unreachable) }
+        try await eventually { fixture.count("api/v1/setup/status") > probes }
+    }
+
+    func testAccessRefusalEvidenceVerifiesAccessAgain() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        let verifications = fixture.count("api/v1/users/me/content-access")
+        let plain = try await owner.send(NativeRequest(path: "api/v1/forbidden"))
+        XCTAssertEqual(plain.status, 403)
+        try await settle()
+        XCTAssertEqual(fixture.count("api/v1/users/me/content-access"), verifications)
+        let content = try await owner.send(NativeRequest(path: "api/v1/forbidden", evidence: [.reachability, .accessRefusal]))
+        XCTAssertEqual(content.status, 403)
+        try await eventually { fixture.count("api/v1/users/me/content-access") > verifications }
+    }
+
+    func testResponsesCarryStatusHeadersAndTypedBodies() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        let missing = try await owner.send(NativeRequest(path: "api/v1/missing"))
+        XCTAssertEqual(missing.status, 404)
+        XCTAssertFalse(missing.isSuccess)
+        XCTAssertThrowsError(try missing.requireSuccess()) { XCTAssertEqual($0 as? NativeRequestError, .http(status: 404)) }
+
+        let ok = try await owner.send(.json(.post, path: "api/v1/catalog", body: ["query": "dune"],
+                                            query: [.init("limit", "5")], accept: .flatBuffers))
+        XCTAssertEqual(ok.header("X-Ferrex-Probe"), "1")
+        XCTAssertEqual(try ok.decodeEnvelope(SessionAPIFixture.Probe.self), .init(account: alice, path: "api/v1/catalog"))
+        XCTAssertThrowsError(try ok.decodeJSON([String].self)) { XCTAssertEqual($0 as? NativeRequestError, .undecodable) }
+        let sent = try XCTUnwrap(fixture.product.last)
+        XCTAssertEqual(sent.method, "POST")
+        XCTAssertEqual(sent.query, [URLQueryItem(name: "limit", value: "5")])
+        XCTAssertEqual(sent.headers["Accept"], "application/x-flatbuffers")
+        XCTAssertEqual(sent.headers["Content-Type"], "application/json")
+        XCTAssertEqual(sent.headers["Authorization"], "Bearer access-alice-1")
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(sent.body)), ["query": "dune"])
+
+        _ = try await owner.send(NativeRequest(.put, path: "api/v1/blob", body: .flatBuffers(Data([1, 2, 3]))))
+        XCTAssertEqual(fixture.product.last?.headers["Content-Type"], "application/x-flatbuffers")
+        XCTAssertEqual(fixture.product.last?.body, Data([1, 2, 3]))
+    }
+
+    func testSeamRefusesOwnedHeadersBadPathsAndUnverifiedSessions() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await owner.connect(input: "https://one.example")
+        try await eventually { owner.session.state.needsSignIn }
+        do { _ = try await owner.send(NativeRequest(path: "api/v1/probe")); XCTFail("unverified session sent a request") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .notReady) }
+        XCTAssertThrowsError(try owner.openWebSocket(NativeWebSocketRequest(path: "api/v1/remote"))) {
+            XCTAssertEqual($0 as? NativeRequestError, .notReady)
+        }
+        try await owner.login(username: "alice", password: "fixture")
+        try await eventually { owner.session.state.identity != nil }
+        let refusals: [(NativeRequest, NativeRequestError)] = [
+            (NativeRequest(path: "api/v1/probe", headers: ["Authorization": "Bearer stolen"]), .forbiddenHeader("Authorization")),
+            (NativeRequest(path: "api/v1/probe", headers: ["cookie": "a=b"]), .forbiddenHeader("cookie")),
+            (NativeRequest(path: "api/v1/probe", headers: ["X-Note": "a\r\nHost: evil"]), .invalidHeader),
+            (NativeRequest(path: "api/v1/../../escape"), .invalidPath),
+            (NativeRequest(path: "https://evil.example/api"), .invalidPath),
+            (NativeRequest(path: "api/v1/%2e%2e/x"), .invalidPath),
+            (NativeRequest(path: ""), .invalidPath),
+        ]
+        for (request, expected) in refusals {
+            do { _ = try await owner.send(request); XCTFail("refused request was sent") }
+            catch { XCTAssertEqual(error as? NativeRequestError, expected) }
+        }
+        XCTAssertThrowsError(try owner.openWebSocket(NativeWebSocketRequest(path: "api/v1/remote", headers: ["Origin": "https://evil"]))) {
+            XCTAssertEqual($0 as? NativeRequestError, .forbiddenHeader("Origin"))
+        }
+        XCTAssertTrue(fixture.product.isEmpty)
+    }
+
+    func testWebSocketCarriesTheBearerWithoutOriginAndIsRetiredWithItsSession() async throws {
+        let server = try LoopbackWebSocketServer()
+        defer { server.stop() }
+        let fixture = SessionAPIFixture()
+        fixture.socketRoute = try await server.start()
+        let owner = try started(fixture)
+        defer { owner.stop(); fixture.stop() }
+        try await signIn(owner, "alice")
+        let socket = try owner.openWebSocket(NativeWebSocketRequest(path: "api/v1/remote"))
+        XCTAssertEqual(String(describing: socket), "NativeWebSocket([REDACTED])")
+        try await socket.send(.text("hello"))
+        let echoed = try await socket.receive()
+        XCTAssertEqual(echoed, .text("hello"))
+        try await socket.send(.binary(Data([7, 8])))
+        let binary = try await socket.receive()
+        XCTAssertEqual(binary, .binary(Data([7, 8])))
+        let upgrade = try XCTUnwrap(server.upgrades.first)
+        XCTAssertEqual(upgrade["authorization"], "Bearer access-alice-1")
+        XCTAssertNil(upgrade["origin"], "the direct bridge refuses requests with an Origin")
+
+        let waiting = Task { try await socket.receive() }
+        try await settle()
+        try await owner.login(username: "bob", password: "fixture")
+        do { _ = try await waiting.value; XCTFail("a retired socket delivered a message") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .stale) }
+        XCTAssertFalse(socket.isOpen)
+        do { try await socket.send(.text("late")); XCTFail("a retired socket sent") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .stale) }
+
+        try await eventually { owner.session.state.identity?.account == self.bob }
+        let next = try owner.openWebSocket(NativeWebSocketRequest(path: "api/v1/remote"))
+        try await next.ping()
+        next.close()
+        do { _ = try await next.receive(); XCTFail("a closed socket delivered a message") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .closed) }
+        XCTAssertEqual(server.upgrades.last?["authorization"], "Bearer access-bob-1")
+    }
+
+    func testWebSocketURLFollowsTheRouteSchemeAndRefusesEscapes() throws {
+        let https = try DirectConnectionHost.webSocketURL(route: URL(string: "https://media.example/base")!,
+                                                          path: "api/v1/remote", query: [URLQueryItem(name: "v", value: "1")])
+        XCTAssertEqual(https.absoluteString, "wss://media.example/base/api/v1/remote?v=1")
+        let direct = try DirectConnectionHost.webSocketURL(route: URL(string: "http://127.0.0.1:4100/__ferrex_connect/cap")!,
+                                                           path: "/api/v1/remote", query: [])
+        XCTAssertEqual(direct.absoluteString, "ws://127.0.0.1:4100/__ferrex_connect/cap/api/v1/remote")
+        XCTAssertThrowsError(try DirectConnectionHost.webSocketURL(route: URL(string: "https://media.example")!,
+                                                                   path: "api/../../x", query: []))
+    }
+
+    func testAppIdentitySuppliesDeviceNameSelectionKeyAndCapabilities() async throws {
+        let identity = NativeClientIdentity(keychainService: "org.ferrex.tests", selectionKey: "product-selection-v1",
+            deviceName: "  Living Room iPhone \n",
+            capabilities: ConnectionCapabilities(canQuit: true, canChangeServer: true, canResetConnection: true,
+                                                 canExportDiagnostics: false, canClearCache: true))
+        XCTAssertFalse(identity.capabilities.canQuit)
+        XCTAssertEqual(identity.deviceName, "Living Room iPhone")
+        XCTAssertEqual(NativeClientIdentity(keychainService: "s", selectionKey: "k", deviceName: " ",
+                                            capabilities: identity.capabilities).deviceName, "iPhone")
+        let fixture = SessionAPIFixture()
+        let store = MemorySecretStore()
+        let owner = try started(fixture, store: store, identity: identity)
+        defer { owner.stop() }
+        let requests = HostRequests()
+        owner.onHostRequest = { requests.values.append($0) }
+        try await signIn(owner, "alice")
+        let server = try XCTUnwrap(owner.session.state.server)
+        XCTAssertEqual(fixture.deviceNames.last, "Living Room iPhone")
+        XCTAssertNotNil(try store.read("product-selection-v1"))
+        XCTAssertNil(try store.read(NativeClientIdentity.engineering.selectionKey))
+        let kinds = owner.session.view?.actions.map(\.kind) ?? []
+        XCTAssertTrue(kinds.contains(.changeServer))
+        XCTAssertTrue(kinds.contains(.clearCache))
+        XCTAssertTrue(kinds.contains(.resetConnection))
+        XCTAssertFalse(kinds.contains(.quit))
+
+        owner.perform(.changeServer)
+        XCTAssertEqual(requests.values, [.chooseServer(current: server)])
+        XCTAssertNotEqual(availability(.changeServer, in: owner), .enabled)
+        owner.cancelServerChoice()
+        try await eventually { self.availability(.changeServer, in: owner) == .enabled }
+        XCTAssertEqual(owner.session.state.identity?.account, alice)
+
+        owner.perform(.clearCache)
+        XCTAssertEqual(requests.values.last, .clearCaches(server: server, account: alice))
+    }
+
+    func testResetConnectionForgetsTheServerSessionAndCaches() async throws {
+        let fixture = SessionAPIFixture()
+        let store = MemorySecretStore()
+        let identity = NativeClientIdentity(keychainService: "org.ferrex.tests", selectionKey: "product-selection-v1",
+                                            deviceName: "Phone", capabilities: NativeClientIdentity.phoneCapabilities)
+        let owner = try started(fixture, store: store, identity: identity)
+        defer { owner.stop() }
+        let requests = HostRequests()
+        owner.onHostRequest = { requests.values.append($0) }
+        try await signIn(owner, "alice")
+        let server = try XCTUnwrap(owner.session.state.server)
+        owner.perform(.resetConnection)
+        try await eventually { owner.session.state == .noServer(.resetConnection) }
+        try await eventually { requests.values.contains(.clearCaches(server: server, account: nil)) }
+        try await eventually { (try? store.read("product-selection-v1")) == Data("null".utf8) }
+        do { try await owner.reconnect(); XCTFail("a reset connection reconnected") } catch {}
+        XCTAssertEqual(owner.session.state, .noServer(.resetConnection))
+    }
+
+    // MARK: - Helpers
+
+    private func started(_ fixture: SessionAPIFixture, store: MemorySecretStore = MemorySecretStore(),
+                         identity: NativeClientIdentity = .engineering) throws -> NativeAuthorityOwner {
+        let owner = NativeAuthorityOwner(store: store,
+            cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+            player: AVPlayer(), connection: fixture, platformEvents: false, identity: identity)
+        try owner.start()
+        return owner
+    }
+    private func signIn(_ owner: NativeAuthorityOwner, _ user: String) async throws {
+        try await owner.connect(input: "https://one.example")
+        try await owner.login(username: user, password: "fixture")
+        let account = SessionAPIFixture.account(user)
+        try await eventually { owner.session.state.identity?.account == account }
+    }
+    private func availability(_ kind: ConnectionActionKind, in owner: NativeAuthorityOwner) -> Availability? {
+        owner.session.view?.actions.first { $0.kind == kind }?.availability
+    }
+    private func eventually(_ predicate: @MainActor () -> Bool) async throws {
+        for _ in 0..<250 {
+            if predicate() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Controlled session transition did not complete")
+        throw NativeRequestError.stale
+    }
+    /// Lets queued lifecycle effects run before asserting that nothing happened.
+    private func settle() async throws {
+        for _ in 0..<10 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(150))
+    }
+}
+
+@MainActor
+private final class HostRequests {
+    var values: [NativeHostRequest] = []
+}
+
+/// Controlled account API. Tokens are `access-<user>-<generation>`; a refresh
+/// issues the next generation and retires the previous one.
+@MainActor
+private final class SessionAPIFixture: NativeConnectionPort {
+    struct Sent {
+        let path: String
+        let method: String
+        let query: [URLQueryItem]
+        let headers: [String: String]
+        let body: Data?
+    }
+    struct Probe: Decodable, Equatable {
+        let account: String
+        let path: String
+    }
+    let gatePath = "api/v1/slow"
+    private let route = DirectConnectionHost()
+    private lazy var sockets = URLSession(configuration: .ephemeral)
+    var profile: ConnectionProfile? { route.profile }
+    var beforeInvalidate: (@MainActor () -> Void)? {
+        get { route.beforeInvalidate }
+        set { route.beforeInvalidate = newValue }
+    }
+    var lifecycle: [Sent] = []
+    var product: [Sent] = []
+    var deviceNames: [String] = []
+    var rejected: Set<String> = []
+    var refreshStatus: Int?
+    var refreshCount = 0
+    var delayLogin = false
+    var gateHonorsCancellation = false
+    var socketRoute: URL?
+    var loginGate: CheckedContinuation<Void, Never>?
+    var gate: CheckedContinuation<Void, any Error>?
+    private var issued: [String: Int] = [:]
+
+    nonisolated static func account(_ user: String) -> String {
+        user == "bob" ? "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    }
+    func completeLogin() { loginGate?.resume(); loginGate = nil }
+    func complete() { gate?.resume(); gate = nil }
+    func stop() { sockets.invalidateAndCancel() }
+    func count(_ path: String) -> Int { lifecycle.filter { $0.path == path }.count }
+
+    func invalidate() { route.invalidate() }
+    func connect(input: String) async throws -> ConnectionProfile { try await route.connect(input: input) }
+    func mediaEndpoint(mediaID: UUID, lifetime: NativeResourceLifetime) throws -> NativeMediaEndpoint {
+        try route.mediaEndpoint(mediaID: mediaID, lifetime: lifetime)
+    }
+
+    func request(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> (Data, Int) {
+        lifecycle.append(Sent(path: path, method: method, query: query, headers: headers, body: body))
+        switch path {
+        case "api/v1/setup/status":
+            return (try json(["status": "success", "data": [String: String]()]), 200)
+        case "api/v1/auth/login":
+            let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: XCTUnwrap(body)) as? [String: String])
+            let name = try XCTUnwrap(object["username"])
+            deviceNames.append(object["device_name"] ?? "")
+            if delayLogin { await withCheckedContinuation { loginGate = $0 } }
+            issued[name] = 1
+            return (credential(name, generation: 1), 200)
+        case "api/v1/auth/refresh":
+            refreshCount += 1
+            if let refreshStatus { return (Data(), refreshStatus) }
+            let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: XCTUnwrap(body)) as? [String: String])
+            let token = try XCTUnwrap(object["refresh_token"])
+            let name = String(token.dropFirst("refresh-".count))
+            let next = (issued[name] ?? 0) + 1
+            issued[name] = next
+            return (credential(name, generation: next), 200)
+        case "api/v1/auth/logout":
+            return (Data(), 204)
+        default: break
+        }
+        guard let name = bearerUser(headers) else { return (Data(), 401) }
+        switch path {
+        case "api/v1/users/me":
+            return (try json(["status": "success", "data": ["id": Self.account(name)]]), 200)
+        case "api/v1/users/me/content-access":
+            let formatter = ISO8601DateFormatter()
+            let now = Date()
+            return (try json(["status": "success", "data": [
+                "account_id": Self.account(name), "server_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                "policy_revision": 1, "corpus_revision": 1,
+                "permitted_library_ids": ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
+                "verified_at": formatter.string(from: now.addingTimeInterval(-1)),
+                "expires_at": formatter.string(from: now.addingTimeInterval(120))],
+                "lease": ["version": 2, "request_nonce": headers["x-ferrex-verification-nonce"] ?? "",
+                          "server_now": formatter.string(from: now)]]), 200)
+        default:
+            return (Data(), 404)
+        }
+    }
+
+    func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> NativeExchange {
+        product.append(Sent(path: path, method: method, query: query, headers: headers, body: body))
+        if path == gatePath {
+            if gateHonorsCancellation {
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { gate = $0 }
+                } onCancel: {
+                    Task { @MainActor [weak self] in
+                        self?.gate?.resume(throwing: CancellationError())
+                        self?.gate = nil
+                    }
+                }
+            } else {
+                try await withCheckedThrowingContinuation { gate = $0 }
+            }
+        }
+        if path == "api/v1/offline" { throw DirectConnectionHost.Failure.unavailable }
+        guard let bearer = headers["Authorization"], !rejected.contains(String(bearer.dropFirst("Bearer ".count))),
+              let name = bearerUser(headers) else {
+            return NativeExchange(body: Data(), status: 401, headers: [:])
+        }
+        switch path {
+        case "api/v1/forbidden":
+            return NativeExchange(body: Data(), status: 403, headers: [:])
+        case "api/v1/missing":
+            return NativeExchange(body: try json(["status": "error", "error": "missing"]), status: 404,
+                                  headers: ["content-type": "application/json"])
+        default:
+            return NativeExchange(body: try json(["status": "success", "data": ["account": Self.account(name), "path": path]]),
+                                  status: 200, headers: ["x-ferrex-probe": "1", "content-type": "application/json"])
+        }
+    }
+
+    func openWebSocket(path: String, query: [URLQueryItem], headers: [String: String], maximumMessageBytes: Int) throws -> URLSessionWebSocketTask {
+        guard profile != nil, let socketRoute else { throw DirectConnectionHost.Failure.unavailable }
+        return try DirectConnectionHost.webSocketTask(in: sockets, route: socketRoute, path: path, query: query,
+                                                      headers: headers, maximumMessageBytes: maximumMessageBytes)
+    }
+
+    /// The user a current-generation bearer belongs to.
+    private func bearerUser(_ headers: [String: String]) -> String? {
+        guard let bearer = headers["Authorization"], bearer.hasPrefix("Bearer access-") else { return nil }
+        let parts = bearer.dropFirst("Bearer access-".count).split(separator: "-")
+        guard parts.count == 2, let generation = Int(parts[1]), issued[String(parts[0])] == generation else { return nil }
+        return String(parts[0])
+    }
+    private func json(_ value: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: value) }
+    private func credential(_ user: String, generation: Int) -> Data {
+        var builder = FlatBufferBuilder(initialSize: 256)
+        let access = builder.create(string: "access-\(user)-\(generation)")
+        let refresh = builder.create(string: "refresh-\(user)")
+        let uuid = UUID(uuidString: Self.account(user))!.uuid
+        let id = ferrex_ids_Uuid(b0: uuid.0, b1: uuid.1, b2: uuid.2, b3: uuid.3, b4: uuid.4, b5: uuid.5, b6: uuid.6, b7: uuid.7,
+                                b8: uuid.8, b9: uuid.9, b10: uuid.10, b11: uuid.11, b12: uuid.12, b13: uuid.13, b14: uuid.14, b15: uuid.15)
+        let root = ferrex_auth_AuthToken.createAuthToken(&builder, accessTokenOffset: access, refreshTokenOffset: refresh,
+                                                       expiresIn: 300, sessionId: id, userId: id, scope: .full)
+        builder.finish(offset: root)
+        return Data(builder.sizedByteArray)
+    }
+}
+
+/// A real loopback WebSocket server that records each upgrade request and
+/// echoes text and binary messages.
+private final class LoopbackWebSocketServer: @unchecked Sendable {
+    enum Failure: Error { case setup }
+    private final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var upgrades: [[String: String]] = []
+        private var connections: [NWConnection] = []
+        private var ready = false
+        private var failed = false
+        func record(_ headers: [String: String]) { lock.withLock { upgrades.append(headers) } }
+        func add(_ connection: NWConnection) { lock.withLock { connections.append(connection) } }
+        func state(ready: Bool? = nil, failed: Bool? = nil) {
+            lock.withLock {
+                if let ready { self.ready = ready }
+                if let failed { self.failed = failed }
+            }
+        }
+        var snapshot: (ready: Bool, failed: Bool) { lock.withLock { (ready, failed) } }
+        var recorded: [[String: String]] { lock.withLock { upgrades } }
+        func drain() -> [NWConnection] {
+            lock.withLock {
+                let active = connections
+                connections.removeAll()
+                return active
+            }
+        }
+    }
+    private let listener: NWListener
+    private let queue: DispatchQueue
+    private let recorder: Recorder
+
+    init() throws {
+        let recorder = Recorder()
+        let queue = DispatchQueue(label: "org.ferrex.tests.websocket")
+        self.recorder = recorder
+        self.queue = queue
+        let options = NWProtocolWebSocket.Options()
+        options.autoReplyPing = true
+        options.setClientRequestHandler(queue) { _, additionalHeaders in
+            var fields: [String: String] = [:]
+            for header in additionalHeaders { fields[header.name.lowercased()] = header.value }
+            recorder.record(fields)
+            return NWProtocolWebSocket.Response(status: .accept, subprotocol: nil)
+        }
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
+        listener = try NWListener(using: parameters)
+    }
+
+    /// The headers of each upgrade request, names lowercased, in arrival order.
+    var upgrades: [[String: String]] { recorder.recorded }
+
+    func start() async throws -> URL {
+        let recorder = self.recorder
+        let queue = self.queue
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: recorder.state(ready: true)
+            case .failed: recorder.state(failed: true)
+            default: break
+            }
+        }
+        listener.newConnectionHandler = { connection in
+            recorder.add(connection)
+            connection.start(queue: queue)
+            Self.echo(connection)
+        }
+        listener.start(queue: queue)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while ContinuousClock.now < deadline {
+            let state = recorder.snapshot
+            if state.failed { throw Failure.setup }
+            if state.ready, let port = listener.port {
+                return URL(string: "http://127.0.0.1:\(port.rawValue)/__ferrex_connect/fixture")!
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw Failure.setup
+    }
+
+    func stop() {
+        listener.cancel()
+        recorder.drain().forEach { $0.cancel() }
+    }
+
+    private static func echo(_ connection: NWConnection) {
+        connection.receiveMessage { data, context, _, error in
+            guard error == nil, let context,
+                  let metadata = context.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            else { return }
+            switch metadata.opcode {
+            case .text, .binary:
+                let reply = NWProtocolWebSocket.Metadata(opcode: metadata.opcode)
+                let replyContext = NWConnection.ContentContext(identifier: "echo", metadata: [reply])
+                connection.send(content: data ?? Data(), contentContext: replyContext, isComplete: true,
+                                completion: .contentProcessed { _ in })
+                echo(connection)
+            case .close:
+                connection.cancel()
+            default:
+                echo(connection)
+            }
+        }
+    }
+}
+#endif

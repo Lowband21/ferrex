@@ -7,7 +7,11 @@ import FerrexConnectFfi
 /// All server/cache keys come from Rust's profile.identity, never route URLs.
 @MainActor
 public final class DirectConnectionHost {
-    public enum Failure: Error { case stale, unavailable, invalidPath, http(Int) }
+    public enum Failure: Error {
+        case stale, unavailable, invalidPath, http(Int)
+        /// `connect` could not reach a usable route; never carries the route.
+        case refused(NativeConnectionFailure)
+    }
     public var beforeInvalidate: (@MainActor () -> Void)?
     private var invalidating = false
     public private(set) var profile: ConnectionProfile?
@@ -15,6 +19,9 @@ public final class DirectConnectionHost {
     private var bridge: DirectConnection?
     private var route: URL?
     private var session: URLSession?
+    /// Long-lived sockets get their own session: the request session's
+    /// 120-second resource timeout would end them.
+    private var socketSession: URLSession?
     private var setup: PhoneTvSetup?
     private let redirects = RejectRedirects()
 
@@ -34,6 +41,8 @@ public final class DirectConnectionHost {
         bridge = nil
         session?.invalidateAndCancel()
         session = nil
+        socketSession?.invalidateAndCancel()
+        socketSession = nil
         route = nil
         profile = nil
     }
@@ -42,10 +51,15 @@ public final class DirectConnectionHost {
         invalidate()
         let attempt = generation
         let candidate: ConnectionProfile
-        if isDirectoryConnectionLink(input: input) {
-            candidate = try await resolveConnectionLink(input: input)
-        } else {
-            candidate = try connectionProfile(input: input)
+        do {
+            if isDirectoryConnectionLink(input: input) {
+                candidate = try await resolveConnectionLink(input: input)
+            } else {
+                candidate = try connectionProfile(input: input)
+            }
+        } catch {
+            if error is CancellationError { throw CancellationError() }
+            throw Failure.refused(Self.classify(error))
         }
         try Task.checkCancellation()
         guard generation == attempt else { throw Failure.stale }
@@ -69,7 +83,7 @@ public final class DirectConnectionHost {
                   url.user == nil, url.password == nil, url.fragment == nil,
                   url.scheme == "https" || (candidate.direct && url.scheme == "http" && url.host == "127.0.0.1"
                     && url.port != nil && url.path.hasPrefix("/__ferrex_connect/"))
-            else { throw Failure.unavailable }
+            else { throw Failure.refused(candidate.direct ? .directUnavailable : .insecureAddress) }
             let configuration = URLSessionConfiguration.ephemeral
             configuration.connectionProxyDictionary = [
                 "HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
@@ -84,6 +98,11 @@ public final class DirectConnectionHost {
             configuration.timeoutIntervalForRequest = 30
             configuration.timeoutIntervalForResource = 120
             session = URLSession(configuration: configuration, delegate: redirects, delegateQueue: nil)
+            let sockets = configuration.copy() as! URLSessionConfiguration
+            sockets.waitsForConnectivity = false
+            sockets.timeoutIntervalForRequest = 300
+            sockets.timeoutIntervalForResource = 7 * 24 * 60 * 60
+            socketSession = URLSession(configuration: sockets, delegate: redirects, delegateQueue: nil)
             route = url
             profile = candidate
             return candidate
@@ -91,7 +110,20 @@ public final class DirectConnectionHost {
             if generation == attempt { invalidate() }
             // URL errors can embed the secret route; expose only typed failure.
             if error is CancellationError { throw CancellationError() }
-            throw Failure.unavailable
+            if case Failure.refused = error { throw error }
+            throw Failure.refused(error is ConnectError ? Self.classify(error) : .unreachable)
+        }
+    }
+
+    /// Typed and redacted: a profile's detail text is dropped with the error.
+    static func classify(_ error: any Error) -> NativeConnectionFailure {
+        guard let error = error as? ConnectError else { return .unreachable }
+        switch error {
+        case .InvalidProfile: return .invalidAddress
+        case .CodeUnavailable: return .codeUnavailable
+        case .NoDirectRoute: return .noDirectRoute
+        case .IdentityMismatch: return .identityMismatch
+        case .RuntimeUnavailable, .Unavailable, .Closed: return .directUnavailable
         }
     }
 
@@ -114,9 +146,13 @@ public final class DirectConnectionHost {
 
     /// API requests share the same route generation as native media.
     public func request(path: String, query: [URLQueryItem] = [], method: String = "GET", headers: [String: String] = [:], body: Data? = nil) async throws -> (Data, Int) {
-        guard let session, let route else { throw Failure.unavailable }
-        // Only path components; callers cannot replace the capability authority
-        // or escape its prefix with an absolute URL, query or encoded separator.
+        let answer = try await exchange(path: path, query: query, method: method, headers: headers, body: body)
+        return (answer.body, answer.status)
+    }
+
+    /// Only path components; callers cannot replace the capability authority
+    /// or escape its prefix with an absolute URL, query or encoded separator.
+    static func resolve(route: URL, path: String, query: [URLQueryItem]) throws -> URL {
         let components = path.split(separator: "/", omittingEmptySubsequences: true)
         guard !components.isEmpty,
               components.allSatisfy({ $0 != "." && $0 != ".." && !$0.contains("%") && !$0.contains("?") && !$0.contains("#") && !$0.contains("\\") }) else {
@@ -130,6 +166,14 @@ public final class DirectConnectionHost {
             guard let queried = parts.url else { throw Failure.invalidPath }
             url = queried
         }
+        return url
+    }
+
+    /// The same request with the answer's headers (names lowercased). The
+    /// response URL is never returned: it is the secret route.
+    func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> NativeExchange {
+        guard let session, let route else { throw Failure.unavailable }
+        let url = try Self.resolve(route: route, path: path, query: query)
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.httpBody = body
@@ -139,17 +183,56 @@ public final class DirectConnectionHost {
             let (data, response) = try await session.data(for: request)
             guard attempt == generation else { throw Failure.stale }
             guard let response = response as? HTTPURLResponse else { throw Failure.unavailable }
-            return (data, response.statusCode)
+            var fields: [String: String] = [:]
+            for (name, value) in response.allHeaderFields {
+                if let name = name as? String { fields[name.lowercased()] = "\(value)" }
+            }
+            return NativeExchange(body: data, status: response.statusCode, headers: fields)
         } catch {
             if error is CancellationError { throw CancellationError() }
             if attempt != generation { throw Failure.stale }
+            if (error as? URLError)?.code == .cancelled, Task.isCancelled { throw CancellationError() }
+            if let failure = error as? Failure { throw failure }
             throw Failure.unavailable
         }
     }
 
+    /// A WebSocket on the current route: https becomes wss and the direct
+    /// bridge's loopback http becomes ws. The task's URL never leaves Foundation.
+    func openWebSocket(path: String, query: [URLQueryItem], headers: [String: String], maximumMessageBytes: Int) throws -> URLSessionWebSocketTask {
+        guard let socketSession, let route else { throw Failure.unavailable }
+        return try Self.webSocketTask(in: socketSession, route: route, path: path, query: query,
+                                      headers: headers, maximumMessageBytes: maximumMessageBytes)
+    }
+
+    static func webSocketURL(route: URL, path: String, query: [URLQueryItem]) throws -> URL {
+        let resolved = try resolve(route: route, path: path, query: query)
+        guard var parts = URLComponents(url: resolved, resolvingAgainstBaseURL: false) else { throw Failure.invalidPath }
+        switch parts.scheme {
+        case "https": parts.scheme = "wss"
+        case "http": parts.scheme = "ws"
+        default: throw Failure.unavailable
+        }
+        guard let url = parts.url else { throw Failure.invalidPath }
+        return url
+    }
+
+    static func webSocketTask(in session: URLSession, route: URL, path: String, query: [URLQueryItem],
+                              headers: [String: String], maximumMessageBytes: Int) throws -> URLSessionWebSocketTask {
+        var request = URLRequest(url: try webSocketURL(route: route, path: path, query: query))
+        // The bridge refuses browser requests, so no Origin is ever added here.
+        request.allHTTPHeaderFields = headers
+        let task = session.webSocketTask(with: request)
+        task.maximumMessageSize = maximumMessageBytes
+        task.resume()
+        return task
+    }
+
     /// Existing Rust TV setup owns parsing, expiry and direct local transport.
     /// Cancellation/authority loss tears down the retained setup capability.
-    public func sendToTV(invite: String) async throws -> TvSetupUpdate? {
+    /// `progress` receives `.connecting` while the phone reaches the TV; the
+    /// first other update (or nil when interrupted) is returned.
+    public func sendToTV(invite: String, progress: (@MainActor (TvSetupUpdate) -> Void)? = nil) async throws -> TvSetupUpdate? {
         guard let profile else { throw Failure.unavailable }
         let attempt = generation
         let created = try await sendTvSetup(invite: invite, link: profile.savedEndpoint)
@@ -164,7 +247,7 @@ public final class DirectConnectionHost {
             while let update = try await created.nextUpdate() {
                 try Task.checkCancellation()
                 guard attempt == generation else { throw Failure.stale }
-                if case .connecting = update { continue }
+                if case .connecting = update { progress?(update); continue }
                 return update
             }
             return nil
@@ -186,6 +269,13 @@ public final class NativeMediaEndpoint: CustomStringConvertible, CustomDebugStri
     }
     nonisolated public var description: String { "NativeMediaEndpoint([REDACTED])" }
     nonisolated public var debugDescription: String { description }
+}
+
+/// One HTTP answer: body, status and lowercased header names.
+struct NativeExchange: Sendable {
+    let body: Data
+    let status: Int
+    let headers: [String: String]
 }
 
 private final class RejectRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
