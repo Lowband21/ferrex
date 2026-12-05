@@ -76,8 +76,6 @@ extension ThirdPartyNotice {
         summary: "Plays local formats, subtitles and tracks that AVPlayer does not. Ferrex includes the unmodified "
             + "upstream VideoLAN VLCKit 4.0 prerelease (VLCKit-4.0-20261203-1741) as a dynamic framework.",
         notice: """
-            Copyright © VLC authors and VideoLAN.
-
             VLCKit is free software; you can redistribute it and/or modify it under the terms of the GNU Lesser \
             General Public License as published by the Free Software Foundation; either version 2.1 of the License, \
             or (at your option) any later version.
@@ -86,8 +84,9 @@ extension ThirdPartyNotice {
             implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General \
             Public License for more details.
 
-            The corresponding source code is available from VideoLAN. The included framework was built from the \
-            upstream package at revision b6c74182c7b73b497b0072ac6730a290508881ec.
+            The corresponding source code is available from VideoLAN. Ferrex adopted the upstream package at \
+            revision b6c74182c7b73b497b0072ac6730a290508881ec, whose build recipe declares libVLC 18011914a. \
+            Copyright notices are in the upstream COPYING file and source.
             """,
         links: [
             Reference(title: "Source code", url: URL(string: "https://code.videolan.org/videolan/VLCKit")!),

@@ -10,7 +10,8 @@ import SwiftUI
 /// connected; it never starts a session, so launch stays inert in the test host.
 ///
 /// Open seams: server-backed account and administration data wait on the
-/// account family's DTO decision (U4, `AccountServiceSource`); diagnostics
+/// account family's DTO decision (U4: `AccountServiceSource` and the page
+/// sources in `AccountPageSources.swift`); diagnostics
 /// export waits on the redacting logger (U23, `DiagnosticsSource`); TV
 /// approval is its own slice (`openTVAuthorization`).
 struct AccountRoot: View {

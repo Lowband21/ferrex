@@ -1,0 +1,463 @@
+import Foundation
+import Observation
+
+/// One line of page feedback (Android's notice band).
+public struct AccountPageNotice: Equatable, Sendable {
+    public let message: String
+    public let isError: Bool
+
+    public init(_ message: String, isError: Bool = false) {
+        self.message = message
+        self.isError = isError
+    }
+}
+
+public enum AccountPageLoad: Equatable, Sendable {
+    case idle, loading, loaded, failed
+}
+
+// MARK: Profile
+
+/// Android's "profile" route: display name and password. Passwords live only
+/// in this page's memory and are cleared after every save attempt.
+@MainActor
+@Observable
+public final class AccountProfilePage {
+    public private(set) var profile: AccountProfile?
+    public private(set) var state: AccountPageLoad = .idle
+    public private(set) var busy = false
+    public var displayName = ""
+    public var currentPassword = ""
+    public var newPassword = ""
+    public var confirmPassword = ""
+    public private(set) var notice: AccountPageNotice?
+    /// The password changed, or may have: this session has to sign in again.
+    public private(set) var mustSignIn = false
+
+    private let source: any AccountProfileSource
+    private let isCurrent: @MainActor () -> Bool
+
+    public init(source: any AccountProfileSource, isCurrent: @escaping @MainActor () -> Bool = { true }) {
+        self.source = source
+        self.isCurrent = isCurrent
+    }
+
+    public func loadIfNeeded() async {
+        if state == .idle { await reload() }
+    }
+
+    public func reload() async {
+        guard !busy else { return }
+        state = .loading
+        do {
+            let loaded = try await source.profile()
+            guard isCurrent() else { return }
+            profile = loaded
+            displayName = loaded.displayName
+            state = .loaded
+        } catch is CancellationError {
+            if state == .loading { state = .idle }
+        } catch {
+            guard isCurrent() else { return }
+            state = .failed
+            notice = AccountPageNotice("Could not load your profile. Pull to refresh.", isError: true)
+        }
+    }
+
+    /// Both new-password fields are filled and differ.
+    public var passwordsDiffer: Bool {
+        !newPassword.isEmpty && !confirmPassword.isEmpty && newPassword != confirmPassword
+    }
+
+    /// Something changed, and a new password is confirmed and has the current one.
+    public var canSave: Bool {
+        guard let profile, !busy, !mustSignIn else { return false }
+        let renamed = trimmedName != profile.displayName
+        guard renamed || !newPassword.isEmpty else { return false }
+        return newPassword.isEmpty || (newPassword == confirmPassword && !currentPassword.isEmpty)
+    }
+
+    public func save() async {
+        guard canSave else { return }
+        let change = newPassword.isEmpty ? nil : AccountPasswordChange(current: currentPassword, new: newPassword)
+        busy = true
+        notice = nil
+        defer {
+            busy = false
+            currentPassword = ""
+            newPassword = ""
+            confirmPassword = ""
+        }
+        do {
+            let result = try await source.save(displayName: trimmedName, password: change)
+            guard isCurrent() else { return }
+            switch result {
+            case .saved(let saved):
+                profile = saved
+                displayName = saved.displayName
+                notice = AccountPageNotice("Profile saved.")
+            case .passwordChanged:
+                mustSignIn = true
+                notice = AccountPageNotice("Password changed. Sign in again.")
+            }
+        } catch is CancellationError {
+            return
+        } catch AccountPageError.uncertain where change != nil {
+            guard isCurrent() else { return }
+            mustSignIn = true
+            notice = AccountPageNotice("The password result is uncertain. Sign in to check it.", isError: true)
+        } catch AccountPageError.refused {
+            guard isCurrent() else { return }
+            notice = AccountPageNotice("The server refused the change. Check your current password and try again.",
+                                       isError: true)
+        } catch {
+            guard isCurrent() else { return }
+            notice = AccountPageNotice("Could not save your profile. Your draft is kept.", isError: true)
+        }
+    }
+
+    private var trimmedName: String { displayName.trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+// MARK: Devices
+
+/// One device as the Devices page shows it (Android `AdminDeviceRow` and
+/// `AccountDevicePresentation`).
+public struct AccountDeviceRow: Identifiable, Equatable, Sendable {
+    public let device: AccountDevice
+    /// The id's last 12 hex digits ("…" first), or the whole id if another
+    /// device shares them.
+    public let identifier: String
+    public let isCurrent: Bool
+    /// The current device session is known, so "this device" is certain.
+    public let currentKnown: Bool
+
+    public var id: String { device.id }
+
+    public var title: String {
+        let name = device.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Unnamed device" : name
+    }
+
+    public var detail: String { "\(AccountDevicePresenter.platformName(device.platform)) · Device \(identifier)" }
+
+    /// When it was last active or seen, if the server said.
+    public var activity: Date? { device.lastActivity ?? device.lastSeen }
+
+    public var activityLabel: String {
+        device.lastActivity != nil ? "Last active" : device.lastSeen != nil ? "Last seen" : "Activity unavailable"
+    }
+
+    public var status: String { (device.revoked ? "Revoked" : "Active") + (device.pinConfigured ? " · PIN set" : "") }
+}
+
+/// A device removal waiting for confirmation.
+public struct AccountDeviceRemoval: Equatable, Sendable {
+    public let row: AccountDeviceRow
+    /// Forget remembered trust only, rather than remove access.
+    public let trustOnly: Bool
+
+    public var title: String { trustOnly ? "Forget trusted device?" : "Remove device access?" }
+
+    /// Android `accountDeviceRemovalBody`.
+    public var message: String {
+        let target = [row.title, row.isCurrent ? "This device" : nil, row.detail].compactMap { $0 }.joined(separator: "\n")
+        let action = trustOnly
+            ? "Forget this account’s remembered trust on the device and end its sessions there."
+            : "Remove this account’s access to the device and end its sessions there."
+        let effect = row.isCurrent ? "\nYour current session will end. Sign in with your password to continue."
+            : row.currentKnown ? "" : "\nIf you are using this device, you will be signed out."
+        return target + "\n\n" + action + effect
+    }
+}
+
+enum AccountDevicePresenter {
+    static func rows(_ devices: [AccountDevice], currentDeviceSessionID: UUID?) -> [AccountDeviceRow] {
+        let current = currentDeviceSessionID?.uuidString.lowercased()
+        let hexes = devices.map { hex($0.id) }
+        return devices.enumerated().map { index, device in
+            let digits = hexes[index]
+            let suffix = String(digits.suffix(12))
+            let unique = !hexes.enumerated().contains { other, otherDigits in
+                other != index && devices[other].id != device.id && otherDigits.hasSuffix(suffix)
+            }
+            let identifier = digits.count > 12 && unique ? "…" + suffix : device.id
+            return AccountDeviceRow(device: device, identifier: identifier,
+                                    isCurrent: current != nil && device.id.lowercased() == current,
+                                    currentKnown: current != nil)
+        }
+    }
+
+    static func platformName(_ platform: String?) -> String {
+        switch (platform ?? "").lowercased() {
+        case "android": "Android"
+        case "ios": "iOS"
+        case "tvos": "tvOS"
+        case "macos": "macOS"
+        case "linux": "Linux"
+        case "windows": "Windows"
+        case "web": "Web"
+        default: "Platform unavailable"
+        }
+    }
+
+    private static func hex(_ id: String) -> String { id.replacingOccurrences(of: "-", with: "") }
+}
+
+/// Android's "devices" route: list, rename, remove access, forget trust.
+@MainActor
+@Observable
+public final class AccountDevicesPage {
+    public private(set) var rows: [AccountDeviceRow] = []
+    public private(set) var state: AccountPageLoad = .idle
+    public private(set) var busy = false
+    public private(set) var notice: AccountPageNotice?
+    public private(set) var mustSignIn = false
+    public var removal: AccountDeviceRemoval?
+
+    private let source: any AccountDevicesSource
+    private let currentDeviceSessionID: UUID?
+    private let isCurrent: @MainActor () -> Bool
+
+    public init(source: any AccountDevicesSource, currentDeviceSessionID: UUID?,
+                isCurrent: @escaping @MainActor () -> Bool = { true }) {
+        self.source = source
+        self.currentDeviceSessionID = currentDeviceSessionID
+        self.isCurrent = isCurrent
+    }
+
+    public var isConfirmingRemoval: Bool {
+        get { removal != nil }
+        set { if !newValue { removal = nil } }
+    }
+
+    public func loadIfNeeded() async {
+        if state == .idle { await reload() }
+    }
+
+    public func reload() async {
+        state = .loading
+        do {
+            let devices = try await source.devices()
+            guard isCurrent() else { return }
+            rows = AccountDevicePresenter.rows(devices, currentDeviceSessionID: currentDeviceSessionID)
+            state = .loaded
+        } catch is CancellationError {
+            if state == .loading { state = .idle }
+        } catch {
+            guard isCurrent() else { return }
+            state = .failed
+            notice = AccountPageNotice("Could not load your devices. Pull to refresh.", isError: true)
+        }
+    }
+
+    public func requestRemoval(of row: AccountDeviceRow, trustOnly: Bool) {
+        guard !busy, !mustSignIn, !row.device.revoked, !trustOnly || row.device.remembered else { return }
+        removal = AccountDeviceRemoval(row: row, trustOnly: trustOnly)
+    }
+
+    public func confirm(_ confirmed: AccountDeviceRemoval) async {
+        if removal == confirmed { removal = nil }
+        guard !busy, !mustSignIn else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            if confirmed.trustOnly {
+                try await source.forgetTrust(device: confirmed.row.id)
+            } else {
+                try await source.removeAccess(device: confirmed.row.id)
+            }
+            guard isCurrent() else { return }
+            if confirmed.row.isCurrent {
+                mustSignIn = true
+                notice = AccountPageNotice("Your session on this iPhone ended. Sign in with your password to continue.")
+                return
+            }
+            notice = AccountPageNotice(confirmed.trustOnly ? "Trust forgotten." : "Device access removed.")
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isCurrent() else { return }
+            notice = AccountPageNotice("The device was not changed. Pull to refresh and try again.", isError: true)
+            return
+        }
+        busy = false
+        await reload()
+    }
+
+    /// Renames a device: trimmed, at most 128 characters, and only when it changes.
+    public func rename(_ row: AccountDeviceRow, to name: String) async {
+        let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(128))
+        guard !busy, !trimmed.isEmpty, trimmed != row.device.name else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await source.rename(device: row.id, to: trimmed)
+            guard isCurrent() else { return }
+            notice = AccountPageNotice("Device name saved.")
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isCurrent() else { return }
+            notice = AccountPageNotice("The device name was not saved.", isError: true)
+            return
+        }
+        busy = false
+        await reload()
+    }
+}
+
+// MARK: Sessions
+
+/// Android's "sessions" route: active sign-ins and signing one out.
+@MainActor
+@Observable
+public final class AccountSignInsPage {
+    public private(set) var signIns: [AccountSignIn] = []
+    public private(set) var state: AccountPageLoad = .idle
+    public private(set) var busy = false
+    public private(set) var notice: AccountPageNotice?
+    public var pendingSignOut: AccountSignIn?
+
+    private let source: any AccountSignInsSource
+    private let isCurrent: @MainActor () -> Bool
+
+    public init(source: any AccountSignInsSource, isCurrent: @escaping @MainActor () -> Bool = { true }) {
+        self.source = source
+        self.isCurrent = isCurrent
+    }
+
+    public var isConfirmingSignOut: Bool {
+        get { pendingSignOut != nil }
+        set { if !newValue { pendingSignOut = nil } }
+    }
+
+    public func loadIfNeeded() async {
+        if state == .idle { await reload() }
+    }
+
+    public func reload() async {
+        state = .loading
+        do {
+            let loaded = try await source.signIns()
+            guard isCurrent() else { return }
+            signIns = loaded
+            state = .loaded
+        } catch is CancellationError {
+            if state == .loading { state = .idle }
+        } catch {
+            guard isCurrent() else { return }
+            state = .failed
+            notice = AccountPageNotice("Could not load your sessions. Pull to refresh.", isError: true)
+        }
+    }
+
+    public func requestSignOut(_ signIn: AccountSignIn) {
+        guard !busy else { return }
+        pendingSignOut = signIn
+    }
+
+    public func confirmSignOut(_ signIn: AccountSignIn) async {
+        if pendingSignOut == signIn { pendingSignOut = nil }
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await source.signOut(signIn: signIn.id)
+            guard isCurrent() else { return }
+            notice = AccountPageNotice("Session signed out.")
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isCurrent() else { return }
+            notice = AccountPageNotice("The session was not signed out. Pull to refresh and try again.", isError: true)
+            return
+        }
+        busy = false
+        await reload()
+    }
+}
+
+// MARK: Administration
+
+/// The read-only administration lists: users, roles and libraries.
+@MainActor
+@Observable
+public final class AdministrationListPage {
+    public let page: AdministrationPage
+    public private(set) var users: [AdministrationUser] = []
+    public private(set) var roles: [AdministrationRole] = []
+    public private(set) var libraries: [AdministrationLibrary] = []
+    public private(set) var state: AccountPageLoad = .idle
+    public private(set) var notice: AccountPageNotice?
+    public var query = ""
+
+    private let source: any AdministrationSource
+    private let isCurrent: @MainActor () -> Bool
+
+    public init(page: AdministrationPage, source: any AdministrationSource,
+                isCurrent: @escaping @MainActor () -> Bool = { true }) {
+        self.page = page
+        self.source = source
+        self.isCurrent = isCurrent
+    }
+
+    /// Android's user search: username and display name, ignoring case.
+    public var filteredUsers: [AdministrationUser] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return users }
+        return users.filter { "\($0.username) \($0.displayName)".localizedCaseInsensitiveContains(needle) }
+    }
+
+    public func loadIfNeeded() async {
+        if state == .idle { await reload() }
+    }
+
+    public func reload() async {
+        state = .loading
+        do {
+            switch page {
+            case .users:
+                let loaded = try await source.users()
+                guard isCurrent() else { return }
+                users = loaded
+            case .roles:
+                let loaded = try await source.roles()
+                guard isCurrent() else { return }
+                roles = loaded
+            case .libraries:
+                let loaded = try await source.libraries()
+                guard isCurrent() else { return }
+                libraries = loaded
+            case .security:
+                break
+            }
+            state = .loaded
+        } catch is CancellationError {
+            if state == .loading { state = .idle }
+        } catch {
+            guard isCurrent() else { return }
+            state = .failed
+            notice = AccountPageNotice("Could not load \(page.settingsTitle.lowercased()). Pull to refresh.", isError: true)
+        }
+    }
+
+    /// Android `permissionLabel`: "users:manage_roles" reads "Users manage roles".
+    public static func permissionLabel(_ name: String) -> String {
+        let spaced = name.replacingOccurrences(of: ":", with: " ").replacingOccurrences(of: "_", with: " ")
+        return spaced.prefix(1).uppercased() + spaced.dropFirst()
+    }
+
+    static func userDetail(_ user: AdministrationUser) -> String {
+        let roles = user.roles.isEmpty ? "No roles" : user.roles.joined(separator: ", ")
+        return "@\(user.username) · \(roles)" + (user.isActive ? "" : " · Inactive")
+    }
+
+    static func userTitle(_ user: AdministrationUser) -> String {
+        user.displayName.trimmingCharacters(in: .whitespaces).isEmpty ? user.username : user.displayName
+    }
+
+    static func libraryDetail(_ library: AdministrationLibrary) -> String {
+        "\(library.kind) · \(library.enabled ? "Enabled" : "Disabled")"
+    }
+}

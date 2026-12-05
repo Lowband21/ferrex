@@ -151,12 +151,36 @@ struct SettingsRouteView: View {
             } else {
                 SettingsUnavailableView(title: route.settingsTitle, symbol: route.settingsSymbol)
             }
-        case .profile, .devices, .sessions, .administration:
-            // Seam U4: server-backed account and administration pages wait on
-            // the account family's DTO decision.
-            SettingsUnavailableView(title: route.settingsTitle, symbol: route.settingsSymbol,
-                                    detail: route.settingsDetail)
+        case .profile:
+            if let source = model.profileSource {
+                AccountProfileView(model: model, source: source)
+            } else {
+                unavailable
+            }
+        case .devices:
+            if let source = model.devicesSource {
+                AccountDevicesView(model: model, source: source)
+            } else {
+                unavailable
+            }
+        case .sessions:
+            if let source = model.signInsSource {
+                AccountSignInsView(model: model, source: source)
+            } else {
+                unavailable
+            }
+        case .administration(let page):
+            if page != .security, let source = model.administrationSource {
+                AdministrationListView(model: model, page: page, source: source)
+            } else {
+                unavailable
+            }
         }
+    }
+
+    /// Seam U4: a server-backed page without a source in this build.
+    private var unavailable: some View {
+        SettingsUnavailableView(title: route.settingsTitle, symbol: route.settingsSymbol, detail: route.settingsDetail)
     }
 }
 

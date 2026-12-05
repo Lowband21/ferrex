@@ -66,6 +66,12 @@ public struct AccountSettingsDependencies {
     public var session: (any AccountSettingsSession)?
     public var account: any AccountServiceSource
     public var library: (any SettingsLibrarySource)?
+    /// Server-backed pages; each page says it is not available while its
+    /// source is nil (seam U4).
+    public var profile: (any AccountProfileSource)?
+    public var devices: (any AccountDevicesSource)?
+    public var signIns: (any AccountSignInsSource)?
+    public var administration: (any AdministrationSource)?
     public var diagnostics: any DiagnosticsSource
     public var build: AppBuildInfo
     public var notices: [ThirdPartyNotice]
@@ -78,6 +84,10 @@ public struct AccountSettingsDependencies {
                 session: (any AccountSettingsSession)? = nil,
                 account: any AccountServiceSource = UnavailableAccountService(),
                 library: (any SettingsLibrarySource)? = nil,
+                profile: (any AccountProfileSource)? = nil,
+                devices: (any AccountDevicesSource)? = nil,
+                signIns: (any AccountSignInsSource)? = nil,
+                administration: (any AdministrationSource)? = nil,
                 diagnostics: any DiagnosticsSource = UnavailableDiagnosticsSource(),
                 build: AppBuildInfo = .main,
                 notices: [ThirdPartyNotice] = ThirdPartyNotice.bundled(),
@@ -86,6 +96,10 @@ public struct AccountSettingsDependencies {
         self.session = session
         self.account = account
         self.library = library
+        self.profile = profile
+        self.devices = devices
+        self.signIns = signIns
+        self.administration = administration
         self.diagnostics = diagnostics
         self.build = build
         self.notices = notices
@@ -116,6 +130,10 @@ public final class AccountSettingsModel {
     public let session: (any AccountSettingsSession)?
     public let account: any AccountServiceSource
     public let library: (any SettingsLibrarySource)?
+    public let profileSource: (any AccountProfileSource)?
+    public let devicesSource: (any AccountDevicesSource)?
+    public let signInsSource: (any AccountSignInsSource)?
+    public let administrationSource: (any AdministrationSource)?
     public let diagnostics: any DiagnosticsSource
     public let build: AppBuildInfo
     public let notices: [ThirdPartyNotice]
@@ -129,6 +147,10 @@ public final class AccountSettingsModel {
         session = dependencies.session
         account = dependencies.account
         library = dependencies.library
+        profileSource = dependencies.profile
+        devicesSource = dependencies.devices
+        signInsSource = dependencies.signIns
+        administrationSource = dependencies.administration
         diagnostics = dependencies.diagnostics
         build = dependencies.build
         notices = dependencies.notices
@@ -178,6 +200,27 @@ public final class AccountSettingsModel {
     }
 
     public var canOpenTVAuthorization: Bool { openTVAuthorization != nil && isSignedIn }
+
+    /// The server's device-session id for this iPhone (U3), which marks
+    /// "This device" on the Devices page.
+    public var deviceSessionID: UUID? { session?.state.identity?.deviceSessionID }
+
+    /// True while the account that is signed in now is still signed in; pages
+    /// drop answers that arrive after it changed.
+    public func accountFence() -> @MainActor () -> Bool {
+        let scope = accountScope
+        return { [weak self] in
+            guard let self, let scope else { return false }
+            return self.accountScope == scope
+        }
+    }
+
+    /// After a password change or removing this iPhone: the lifecycle's own
+    /// Sign out, when it lists one.
+    public func signInAgain() {
+        guard enabledAction(.signOut) != nil else { return }
+        session?.perform(.signOut)
+    }
 
     public func openTVAuthorizationFlow() {
         guard isSignedIn else { return }
