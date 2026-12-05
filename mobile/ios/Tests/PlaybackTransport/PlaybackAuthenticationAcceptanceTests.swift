@@ -164,6 +164,52 @@ final class PlaybackAuthenticationAcceptanceTests: XCTestCase {
         phase = "complete"
     }
 
+    /// A new grant replaces the item and seeks it to where the old one was. A
+    /// pause made during that seek is the user's latest intent and must win
+    /// over the playing rate the replacement captured from the old item.
+    func testPauseDuringAReplacementKeepsThePlayerPaused() async throws {
+        let movie = try await AuthenticatedPlaybackFixture.movie()
+        // Paced media keeps the replacement's seek in progress long enough to
+        // pause during it; every ticket is a new grant, so renewal replaces.
+        let fixture = try AuthenticatedPlaybackFixture(bytes: movie, pacedPieceBytes: max(1, movie.count / 80))
+        defer { fixture.stop() }
+        let stream = try await fixture.start()
+        let request = fixture.ticketRequest(stream: stream)
+        let player = AVPlayer()
+        let transport = CookiePlaybackTransport(player: player)
+        defer { transport.invalidate() }
+        try await transport.replace(url: stream, mediaID: fixture.mediaID) {
+            try await PlaybackCookieTicketLoader.load(authorizedRequest: request, streamURL: stream)
+        }
+        let first = try XCTUnwrap(player.currentItem)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        first.add(output)
+        player.play()
+        try await observe(player, output: output, after: 1)
+        XCTAssertGreaterThan(player.rate, 0)
+        let renewal = Task { @MainActor in try await transport.renew() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while !(transport.replacingItem && player.currentItem !== first), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        XCTAssertTrue(transport.replacingItem, "the pause must come while the replacement is seeking")
+        transport.pause()
+        try await renewal.value
+        XCTAssertFalse(player.currentItem === first)
+        XCTAssertEqual(player.rate, 0, "the old item's rate overrode the pause")
+        let paused = player.currentTime().seconds
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(player.rate, 0)
+        XCTAssertEqual(player.currentTime().seconds, paused, accuracy: 0.05)
+        // A later play is a new intent and plays the replacement.
+        let next = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        player.currentItem?.add(next)
+        player.play()
+        try await observe(player, output: next, after: paused)
+        XCTAssertEqual(fixture.snapshot().tickets, 2)
+        XCTAssertEqual(fixture.snapshot().leakedAccountHeaders, 0)
+    }
+
     private func observe(_ player: AVPlayer, output: AVPlayerItemVideoOutput, after seconds: Double) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(45))

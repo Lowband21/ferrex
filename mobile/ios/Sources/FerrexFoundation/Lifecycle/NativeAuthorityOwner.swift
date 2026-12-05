@@ -1280,7 +1280,7 @@ public final class NativeAuthorityOwner {
         case .play:
             media.activateForPlayback()
             player.play()
-        case .pause: player.pause(); checkpoint()
+        case .pause: transport.pause(); checkpoint()
         case .seek(let seconds):
             guard seconds.isFinite, seconds >= 0 else { return }
             player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000))

@@ -59,6 +59,9 @@ public final class CookiePlaybackTransport {
     /// The transient zero clock during renewal is not a playback checkpoint.
     private(set) var replacingItem = false
     private var generation: UInt64 = 0
+    /// Changes on every pause: a replacement resumes its captured playing rate
+    /// only if no pause came while it was installing the new item.
+    private var pauseIntent = UUID()
     private var itemStatus: NSKeyValueObservation?
     private var source: TicketSource?
     private var endpoint: URL?
@@ -153,6 +156,7 @@ public final class CookiePlaybackTransport {
             let previous = player.currentItem
             let position = player.currentTime()
             let rate = player.rate
+            let resumable = pauseIntent
             let item = AVPlayerItem(asset: asset)
             replacingItem = true
             defer { if generation == expected { replacingItem = false } }
@@ -169,7 +173,8 @@ public final class CookiePlaybackTransport {
                 guard generation == expected, player.currentItem === item else { throw PlaybackTransportError.staleAuthority }
                 guard sought else { throw PlaybackTransportError.renewalFailed }
             }
-            if rate > 0 { player.playImmediately(atRate: rate) }
+            // A pause while the new item was seeking wins over the old item's rate.
+            if rate > 0, pauseIntent == resumable { player.playImmediately(atRate: rate) }
         } catch {
             if retryable, error is PlaybackTicketUnavailable, generation == expected {
                 // Nothing was installed and the current grant's cutoff stays armed.
@@ -253,6 +258,13 @@ public final class CookiePlaybackTransport {
     /// 2, 4, 8, then every 15 seconds.
     static func renewalRetryDelay(after attempt: Int) -> Duration {
         .seconds(min(15, 2 << min(attempt, 3)))
+    }
+
+    /// Pause the current item. Use this, not `player.pause()`, for a user or
+    /// system pause: a replacement in progress then stays paused too.
+    public func pause() {
+        pauseIntent = UUID()
+        player.pause()
     }
 
     public func invalidate() {
