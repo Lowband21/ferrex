@@ -213,6 +213,40 @@ pub fn negotiate(
     })
 }
 
+/// The optional local decoder receives the original source, including selected
+/// tracks and HDR metadata. It is never a disguised server conversion path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum PlaybackEngine {
+    Primary,
+    LocalFallback,
+}
+
+pub fn with_local_fallback(
+    source: &Source,
+    preferred: Result<Plan, Refusal>,
+    local: Option<&Capabilities>,
+    enabled: bool,
+) -> Result<(PlaybackEngine, Plan), Refusal> {
+    // Keep AVPlayer-compatible direct/remux/audio-only plans. Prefer local
+    // decoding over lossy server video conversion or dropped source features.
+    if preferred
+        .as_ref()
+        .is_ok_and(|plan| plan.video == Operation::Copy)
+    {
+        return preferred.map(|plan| (PlaybackEngine::Primary, plan));
+    }
+    if let Some(local) = local {
+        if let Ok(plan) = negotiate(source, local, enabled, &[]) {
+            if plan.direct {
+                return Ok((PlaybackEngine::LocalFallback, plan));
+            }
+        }
+    }
+    preferred.map(|plan| (PlaybackEngine::Primary, plan))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,6 +284,66 @@ mod tests {
                 hls_fmp4: true,
             },
         )
+    }
+    #[test]
+    fn local_fallback_preserves_hdr_and_selected_styled_subtitles() {
+        let (mut source, mut primary) = inputs();
+        source.video.hdr = true;
+        source.subtitle_codec = Some("ass".into());
+        primary.containers.clear();
+        let mut local = primary.clone();
+        local.containers = vec!["mkv".into()];
+        local.video[0].hdr = true;
+        local.subtitles = vec!["ass".into()];
+        let (engine, plan) = with_local_fallback(
+            &source,
+            negotiate(&source, &primary, true, &[]),
+            Some(&local),
+            true,
+        )
+        .unwrap();
+        assert_eq!(engine, PlaybackEngine::LocalFallback);
+        assert!(plan.direct);
+        assert_eq!(plan.output_video, source.video);
+        assert_eq!(plan.video, Operation::Copy);
+        assert_eq!(
+            with_local_fallback(
+                &source,
+                negotiate(&source, &primary, false, &[]),
+                Some(&local),
+                false
+            ),
+            Err(Refusal::Disabled)
+        );
+        local.subtitles.clear();
+        assert_eq!(
+            with_local_fallback(
+                &source,
+                negotiate(&source, &primary, true, &[]),
+                Some(&local),
+                true
+            ),
+            Err(Refusal::SubtitleConversion)
+        );
+    }
+    #[test]
+    fn local_decoder_does_not_replace_a_compatible_primary_remux() {
+        let (source, local) = inputs();
+        let mut primary = local.clone();
+        primary.containers.clear();
+        let (engine, plan) = with_local_fallback(
+            &source,
+            negotiate(&source, &primary, true, &[]),
+            Some(&local),
+            true,
+        )
+        .unwrap();
+        assert_eq!(engine, PlaybackEngine::Primary);
+        assert!(!plan.direct);
+        assert_eq!(
+            (plan.video, plan.audio),
+            (Operation::Copy, Operation::Copy)
+        );
     }
     #[test]
     fn opt_in_is_required_even_for_compatible_media() {

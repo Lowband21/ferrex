@@ -12,13 +12,19 @@ use axum::{
     http::StatusCode,
 };
 use ferrex_core::{api::ApiResponse, domain::content_access::AuthorizedCorpus};
-use ferrex_model::playback_plan::{Capabilities, Plan, Refusal};
+use ferrex_model::playback_plan::{
+    Capabilities, Plan, PlaybackEngine, Refusal,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize)]
 pub struct Request {
     pub capabilities: Capabilities,
+    /// The local engine must apply the returned original-source track indexes.
+    /// Omitted by existing clients, preserving their primary-only negotiation.
+    #[serde(default)]
+    pub local_capabilities: Option<Capabilities>,
     #[serde(default)]
     pub tracks: Selection,
 }
@@ -26,6 +32,7 @@ pub struct Request {
 pub struct Response {
     pub version: u32,
     pub source: Description,
+    pub engine: Option<PlaybackEngine>,
     pub plan: Result<Plan, Refusal>,
 }
 
@@ -86,9 +93,20 @@ pub async fn plan(
         let encoders = state.transcoding_sessions.capabilities(config).await;
         plan = negotiate(&source, &capabilities, encoders);
     }
+    // Explicit selections are applied locally against returned source indexes;
+    // original subtitle styling and HDR metadata stay in the original object.
+    let choice = ferrex_model::playback_plan::with_local_fallback(
+        &source.selected,
+        plan,
+        request.local_capabilities.as_ref(),
+        true,
+    );
+    let engine = choice.as_ref().ok().map(|(engine, _)| *engine);
+    let plan = choice.map(|(_, plan)| plan);
     Ok(Json(ApiResponse::success(Response {
         version: 1,
         source,
+        engine,
         plan,
     })))
 }
@@ -97,6 +115,7 @@ pub async fn plan(
 pub struct Started {
     pub version: u32,
     pub session_id: Option<Uuid>,
+    pub engine: PlaybackEngine,
     pub plan: Plan,
     pub source: Description,
 }
@@ -168,6 +187,7 @@ pub async fn start_session(
     Ok(Json(ApiResponse::success(Started {
         version: 1,
         session_id,
+        engine: result.engine.unwrap_or(PlaybackEngine::Primary),
         plan,
         source: result.source,
     })))
