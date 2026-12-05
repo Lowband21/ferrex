@@ -1,0 +1,176 @@
+import SwiftUI
+import UIKit
+import FerrexPresentationCore
+
+/// Android's "App & connection" page: account-backed subtitles, this
+/// device's settings and version, the connection's recovery actions,
+/// downloaded library data and Diagnostics.
+struct AppConnectionSettingsView: View {
+    let model: AccountSettingsModel
+    @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        List {
+            if model.isSignedIn { subtitlesSection }
+            playbackSection
+            deviceSection
+            connectionSection
+            librarySection
+            Section {
+                NavigationLink(value: SettingsRoute.diagnostics) {
+                    SettingsRowLabel(title: SettingsRoute.diagnostics.settingsTitle,
+                                     detail: SettingsRoute.diagnostics.settingsDetail,
+                                     symbol: SettingsRoute.diagnostics.settingsSymbol)
+                }
+                .settingsRow()
+            }
+        }
+        .settingsList()
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: model.subtitles)
+        .task(id: model.accountScope) { await model.loadSubtitleMode() }
+        .refreshable { await model.loadSubtitleMode() }
+        .settingsPage(SettingsRoute.appAndConnection.settingsTitle)
+    }
+
+    // MARK: Subtitles
+
+    private var subtitlesSection: some View {
+        Section {
+            if model.subtitles.unavailable {
+                SettingsNote("Subtitle preferences are not available in this build.").settingsRow()
+            } else {
+                SettingsNote("Auto keeps subtitles off when audio in the library language is available, "
+                             + "and turns on matching subtitles when it isn't.")
+                    .settingsRow()
+                ForEach(AccountSubtitleMode.allCases, id: \.self) { mode in
+                    SettingsChoiceRow(title: mode.title, selected: model.subtitles.mode == mode,
+                                      enabled: !model.subtitles.pending && model.subtitles.mode != nil) {
+                        Task { await model.selectSubtitleMode(mode) }
+                    }
+                    .settingsRow()
+                }
+                if model.subtitles.pending {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel("Updating subtitle preference")
+                        .settingsRow()
+                }
+                if let message = model.subtitles.message {
+                    SettingsNote(message, color: SettingsPalette.error).settingsRow()
+                    Button { Task { await model.loadSubtitleMode() } } label: {
+                        SettingsRowLabel(title: "Refresh subtitle preference", symbol: "arrow.clockwise")
+                    }
+                    .disabled(model.subtitles.pending)
+                    .settingsRow()
+                }
+            }
+        } header: {
+            SettingsSectionHeader("Subtitles")
+        }
+    }
+
+    // MARK: Playback on this device
+
+    private var playbackSection: some View {
+        Section {
+            SettingsNote("Player orientation. The player's lock control changes it too.").settingsRow()
+            ForEach(PlayerOrientationChoice.allCases, id: \.self) { choice in
+                SettingsChoiceRow(title: choice.title, symbol: choice.symbol,
+                                  selected: model.playerOrientation.choice == choice) {
+                    model.choosePlayerOrientation(choice)
+                }
+                .settingsRow()
+            }
+        } header: {
+            SettingsSectionHeader("Playback on this iPhone")
+        }
+    }
+
+    // MARK: This device
+
+    private var deviceSection: some View {
+        Section {
+            NavigationLink(value: SettingsRoute.about) {
+                SettingsRowLabel(title: model.build.displayName, detail: model.build.versionText, symbol: "info.circle")
+            }
+            .settingsRow()
+            SettingsNote("Text size and motion follow your iOS display and accessibility settings.").settingsRow()
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            } label: {
+                SettingsRowLabel(title: "Ferrex in iOS Settings", detail: "Local Network access and notifications",
+                                 symbol: "arrow.up.forward.app")
+            }
+            .settingsRow()
+        } header: {
+            SettingsSectionHeader("On this iPhone")
+        }
+    }
+
+    // MARK: Connection
+
+    private var connectionSection: some View {
+        Section {
+            if model.session == nil {
+                SettingsNote(DiagnosticsSummaryPresenter.notConnected + ".").settingsRow()
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.serverLabel ?? "No server chosen")
+                        .font(.body)
+                        .foregroundStyle(SettingsPalette.text)
+                    Text(model.connectionStatus ?? (model.isSignedIn ? "Connected" : "Not connected"))
+                        .font(.footnote)
+                        .foregroundStyle(SettingsPalette.muted)
+                }
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .combine)
+                .settingsRow()
+                ForEach(model.connectionActions, id: \.kind) { action in
+                    SettingsActionRow(action: action, symbol: action.kind.settingsSymbol,
+                                      destructive: action.kind == .resetConnection) {
+                        model.request(action.kind)
+                    }
+                }
+            }
+        } header: {
+            SettingsSectionHeader("Connection")
+        }
+    }
+
+    // MARK: Library data
+
+    @ViewBuilder
+    private var librarySection: some View {
+        if model.isSignedIn || model.library != nil {
+            Section {
+                if let status = model.libraryStatus {
+                    SettingsNote(status.summary).settingsRow()
+                    if status.showsProgress {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityLabel("Downloading library information")
+                            .settingsRow()
+                    }
+                    Button { model.refreshLibrary() } label: {
+                        SettingsRowLabel(title: "Refresh library", detail: "Download current library information",
+                                         symbol: "arrow.clockwise")
+                    }
+                    .settingsRow()
+                    if model.library?.canClearSelected == true {
+                        Button { model.requestClearLibraryData() } label: {
+                            SettingsRowLabel(title: "Clear downloaded library data",
+                                             detail: "Remove this library’s downloaded information from this iPhone",
+                                             symbol: "trash")
+                        }
+                        .settingsRow()
+                    }
+                } else {
+                    SettingsNote("Downloaded library information is not available in this build.").settingsRow()
+                }
+            } header: {
+                SettingsSectionHeader("Library data")
+            }
+        }
+    }
+}

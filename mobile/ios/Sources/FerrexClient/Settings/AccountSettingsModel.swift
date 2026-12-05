@@ -1,0 +1,431 @@
+import Foundation
+import Observation
+import FerrexFoundation
+import FerrexPresentationCore
+
+/// A page above the Account hub. Like Android's account workspace, the pages
+/// are one stack owned by the model: every page returns to the page that
+/// opened it, and another account starts again at the hub.
+public enum SettingsRoute: Hashable, Sendable {
+    case profile
+    case devices
+    case sessions
+    case appAndConnection
+    case diagnostics
+    case about
+    /// A `ThirdPartyNotice` by id.
+    case notice(String)
+    case administration(AdministrationPage)
+}
+
+/// Administration entries, shown only to accounts allowed to use them.
+public enum AdministrationPage: String, Hashable, Sendable, CaseIterable {
+    case users, roles, security, libraries
+}
+
+public enum AccountOverviewState: Equatable, Sendable {
+    case idle
+    case loading
+    case loaded(AccountOverview)
+    /// This build has no account service (seam U4).
+    case unavailable
+    case failed
+}
+
+/// Android `SubtitlePreferenceControls`' state.
+public struct SubtitlePreferenceState: Equatable, Sendable {
+    public var mode: AccountSubtitleMode?
+    public var pending = false
+    public var message: String?
+    /// This build has no account service (seam U4).
+    public var unavailable = false
+
+    public init() {}
+}
+
+/// A destructive action waiting for the user's confirmation.
+public struct SettingsConfirmation: Equatable, Sendable {
+    public enum Action: Equatable, Sendable {
+        case connection(ConnectionActionKind)
+        case clearLibraryData
+    }
+
+    public let action: Action
+    public let title: String
+    public let message: String
+    public let confirmLabel: String
+}
+
+/// What the Account destination is built from. Integration supplies the live
+/// session; everything else defaults to this build's implementation or to an
+/// explicit seam.
+@MainActor
+public struct AccountSettingsDependencies {
+    public var preferences: any FerrexPreferenceStore
+    /// The signed-in session; nil until the Session slice is wired in.
+    public var session: (any AccountSettingsSession)?
+    public var account: any AccountServiceSource
+    public var library: (any SettingsLibrarySource)?
+    public var diagnostics: any DiagnosticsSource
+    public var build: AppBuildInfo
+    public var notices: [ThirdPartyNotice]
+    /// Opens phone-side TV approval; the entry is hidden while nil, as on
+    /// Android. The TV approval flow (TVA family) is its own slice; it also
+    /// needs the PIN proof over FFI (U10).
+    public var openTVAuthorization: (@MainActor () -> Void)?
+
+    public init(preferences: any FerrexPreferenceStore = UserDefaultsPreferenceStore(),
+                session: (any AccountSettingsSession)? = nil,
+                account: any AccountServiceSource = UnavailableAccountService(),
+                library: (any SettingsLibrarySource)? = nil,
+                diagnostics: any DiagnosticsSource = UnavailableDiagnosticsSource(),
+                build: AppBuildInfo = .main,
+                notices: [ThirdPartyNotice] = ThirdPartyNotice.bundled(),
+                openTVAuthorization: (@MainActor () -> Void)? = nil) {
+        self.preferences = preferences
+        self.session = session
+        self.account = account
+        self.library = library
+        self.diagnostics = diagnostics
+        self.build = build
+        self.notices = notices
+        self.openTVAuthorization = openTVAuthorization
+    }
+}
+
+/// The Account destination's state: the page stack, account-backed values,
+/// device preferences, recovery actions and diagnostics.
+///
+/// Integration creates one and injects it with `.environment(model)`;
+/// `AccountRoot` reads it from the environment, so the page stack survives
+/// switching destinations. Without one, `AccountRoot` shows this build's
+/// device-local settings and says sign-in is not connected.
+@MainActor
+@Observable
+public final class AccountSettingsModel {
+    public var path: [SettingsRoute] = []
+    public private(set) var overview: AccountOverviewState = .idle
+    public private(set) var subtitles = SubtitlePreferenceState()
+    public private(set) var diagnosticsPanel = DiagnosticsPanelState()
+    public private(set) var diagnosticsRecorded: DiagnosticsRecordedSummary?
+    /// A prepared diagnostics bundle for the share sheet; cleared when it closes.
+    public var diagnosticsExport: DiagnosticsExport?
+    public var confirmation: SettingsConfirmation?
+
+    public let preferences: any FerrexPreferenceStore
+    public let session: (any AccountSettingsSession)?
+    public let account: any AccountServiceSource
+    public let library: (any SettingsLibrarySource)?
+    public let diagnostics: any DiagnosticsSource
+    public let build: AppBuildInfo
+    public let notices: [ThirdPartyNotice]
+    private let openTVAuthorization: (@MainActor () -> Void)?
+
+    @ObservationIgnored private var bound = false
+    @ObservationIgnored private var boundScope: AccountPreferenceScope?
+
+    public init(dependencies: AccountSettingsDependencies = AccountSettingsDependencies()) {
+        preferences = dependencies.preferences
+        session = dependencies.session
+        account = dependencies.account
+        library = dependencies.library
+        diagnostics = dependencies.diagnostics
+        build = dependencies.build
+        notices = dependencies.notices
+        openTVAuthorization = dependencies.openTVAuthorization
+    }
+
+    // MARK: Account
+
+    /// The verified account's preference scope; nil unless the session is ready.
+    public var accountScope: AccountPreferenceScope? {
+        session?.state.identity.map { AccountPreferenceScope($0) }
+    }
+
+    public var isSignedIn: Bool { accountScope != nil }
+
+    /// The hub's title: the account's display name once known.
+    public var title: String {
+        guard case .loaded(let overview) = overview else { return "Account" }
+        if let name = overview.displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        return overview.username
+    }
+
+    public var serverLabel: String? { SettingsServerLabel.text(for: session?.state.server) }
+
+    /// One line on the session for the hub; nil while signed in.
+    public var statusText: String? {
+        guard let session else { return DiagnosticsSummaryPresenter.notConnected + "." }
+        if session.state.identity != nil { return nil }
+        return session.connection?.status.short ?? DiagnosticsSummaryPresenter.sessionText(session.state)
+    }
+
+    /// The administration entries this account may use (Android
+    /// `PhoneAccountWorkspace`'s gating).
+    public var administrationPages: [AdministrationPage] {
+        guard isSignedIn, case .loaded(let overview) = overview else { return [] }
+        let permissions = overview.permissions
+        var pages: [AdministrationPage] = []
+        if permissions.managesUsers || permissions.isAdministrator {
+            pages.append(.users)
+            if permissions.allows("users:manage_roles") { pages.append(.roles) }
+            if permissions.isAdministrator { pages.append(.security) }
+        }
+        if permissions.managesLibraries { pages.append(.libraries) }
+        return pages
+    }
+
+    public var canOpenTVAuthorization: Bool { openTVAuthorization != nil && isSignedIn }
+
+    public func openTVAuthorizationFlow() {
+        guard isSignedIn else { return }
+        openTVAuthorization?()
+    }
+
+    /// Keeps the workspace with one account: when the account changes (or
+    /// signs out), the stack returns to the hub and nothing of the previous
+    /// account's stays. Then refreshes the overview.
+    public func bindCurrentAccount() async {
+        let scope = accountScope
+        if !bound || scope != boundScope {
+            bound = true
+            boundScope = scope
+            path = []
+            overview = .idle
+            subtitles = SubtitlePreferenceState()
+            confirmation = nil
+        }
+        await loadOverview()
+    }
+
+    public func loadOverview() async {
+        guard let scope = accountScope else {
+            overview = .idle
+            return
+        }
+        if case .loaded = overview {} else { overview = .loading }
+        do {
+            let loaded = try await account.overview()
+            guard scope == accountScope else { return }
+            overview = .loaded(loaded)
+        } catch AccountServiceError.unavailable {
+            guard scope == accountScope else { return }
+            overview = .unavailable
+        } catch is CancellationError {
+            return
+        } catch {
+            guard scope == accountScope else { return }
+            overview = .failed
+        }
+    }
+
+    // MARK: Subtitles (account-backed)
+
+    public func loadSubtitleMode() async {
+        guard let scope = accountScope else {
+            subtitles = SubtitlePreferenceState()
+            return
+        }
+        subtitles.pending = true
+        subtitles.message = nil
+        defer { if scope == accountScope { subtitles.pending = false } }
+        do {
+            let mode = try await account.subtitleMode()
+            guard scope == accountScope else { return }
+            subtitles.unavailable = false
+            subtitles.mode = mode
+            if mode == nil { subtitles.message = "Subtitle preferences require an updated server." }
+        } catch AccountServiceError.unavailable {
+            guard scope == accountScope else { return }
+            subtitles.unavailable = true
+            subtitles.mode = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            guard scope == accountScope else { return }
+            subtitles.message = "Could not load subtitle preferences."
+        }
+    }
+
+    /// Saves `mode`; only a confirmed answer changes the selection.
+    public func selectSubtitleMode(_ mode: AccountSubtitleMode) async {
+        guard let scope = accountScope, !subtitles.pending, subtitles.mode != nil else { return }
+        subtitles.pending = true
+        subtitles.message = nil
+        defer { if scope == accountScope { subtitles.pending = false } }
+        do {
+            let saved = try await account.setSubtitleMode(mode)
+            guard scope == accountScope else { return }
+            if saved == mode {
+                subtitles.mode = saved
+            } else {
+                subtitles.message = "The preference was not confirmed. Refresh to check."
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard scope == accountScope else { return }
+            subtitles.mode = nil
+            subtitles.message = "Could not save subtitle preferences. Refresh to check."
+        }
+    }
+
+    // MARK: Player orientation (this device)
+
+    public var playerOrientation: PlayerOrientationPreference {
+        preferences.value(SettingsPreferenceKeys.playerOrientation)
+    }
+
+    public func choosePlayerOrientation(_ choice: PlayerOrientationChoice) {
+        preferences.set(playerOrientation.choosing(choice), for: SettingsPreferenceKeys.playerOrientation)
+    }
+
+    // MARK: Connection (the shared lifecycle's recovery actions)
+
+    /// The lifecycle's actions in its order, except Sign out (on the hub) and
+    /// Quit (iOS apps cannot quit; the app never enables it).
+    public var connectionActions: [ConnectionAction] {
+        (session?.connection?.actions ?? []).filter { $0.kind != .signOut && $0.kind != .quit }
+    }
+
+    public var signOutAction: ConnectionAction? {
+        session?.connection?.actions.first { $0.kind == .signOut }
+    }
+
+    public var connectionStatus: String? { session?.connection?.status.short }
+
+    /// Takes a listed, enabled action. Signing out, changing server and
+    /// resetting the connection ask first, as Android's account pages do.
+    public func request(_ kind: ConnectionActionKind) {
+        guard let action = enabledAction(kind) else { return }
+        switch kind {
+        case .signOut:
+            confirmation = SettingsConfirmation(action: .connection(kind), title: "Sign out?",
+                                                message: action.detail.en, confirmLabel: action.label.en)
+        case .changeServer:
+            confirmation = SettingsConfirmation(action: .connection(kind), title: "Change server?",
+                                                message: "You will leave this account and choose a server.",
+                                                confirmLabel: action.label.en)
+        case .resetConnection:
+            confirmation = SettingsConfirmation(action: .connection(kind), title: "Reset connection?",
+                                                message: "You will need to enter the server address and sign in again.",
+                                                confirmLabel: action.label.en)
+        case .quit:
+            return
+        default:
+            session?.perform(kind)
+        }
+    }
+
+    /// Runs a confirmed action, if it still applies.
+    public func confirm(_ confirmed: SettingsConfirmation) {
+        if confirmation == confirmed { confirmation = nil }
+        switch confirmed.action {
+        case .connection(let kind):
+            guard enabledAction(kind) != nil else { return }
+            session?.perform(kind)
+        case .clearLibraryData:
+            guard library?.canClearSelected == true else { return }
+            library?.clearSelected()
+        }
+    }
+
+    public func cancelConfirmation() {
+        confirmation = nil
+    }
+
+    /// Whether a confirmation is showing; setting false cancels it.
+    public var isConfirming: Bool {
+        get { confirmation != nil }
+        set { if !newValue { cancelConfirmation() } }
+    }
+
+    private func enabledAction(_ kind: ConnectionActionKind) -> ConnectionAction? {
+        session?.connection?.actions.first { $0.kind == kind && $0.availability == .enabled }
+    }
+
+    // MARK: Library data
+
+    public var libraryStatus: SettingsLibraryStatus? { library?.status }
+
+    public func refreshLibrary() {
+        library?.refresh()
+    }
+
+    public func requestClearLibraryData() {
+        guard library?.canClearSelected == true else { return }
+        confirmation = SettingsConfirmation(
+            action: .clearLibraryData, title: "Clear downloaded library data?",
+            message: "Saved collections and server media stay on the server. Use Refresh library to download the information again.",
+            confirmLabel: "Clear")
+    }
+
+    // MARK: Diagnostics
+
+    public func refreshDiagnostics() async {
+        diagnosticsRecorded = await diagnostics.recordedSummary()
+    }
+
+    public func exportDiagnostics() async {
+        guard diagnostics.isAvailable, !diagnosticsPanel.isBusy else { return }
+        diagnosticsPanel = diagnosticsPanel.reduced(.exportStarted)
+        do {
+            let file = try await diagnostics.exportBundle()
+            diagnosticsPanel = diagnosticsPanel.reduced(.exportSucceeded(fileName: file.lastPathComponent))
+            diagnosticsExport = DiagnosticsExport(url: file)
+        } catch {
+            diagnosticsPanel = diagnosticsPanel.reduced(.exportFailed(""))
+        }
+        await refreshDiagnostics()
+    }
+
+    public func requestClearDiagnostics() {
+        guard diagnostics.isAvailable, !diagnosticsPanel.isBusy else { return }
+        diagnosticsPanel = diagnosticsPanel.reduced(.clearRequested)
+    }
+
+    public func cancelClearDiagnostics() {
+        diagnosticsPanel = diagnosticsPanel.reduced(.clearCancelled)
+    }
+
+    /// Whether the clear-diagnostics confirmation is showing; setting false cancels it.
+    public var isConfirmingDiagnosticsClear: Bool {
+        get { diagnosticsPanel.clearConfirmationVisible }
+        set { if !newValue { cancelClearDiagnostics() } }
+    }
+
+    public func confirmClearDiagnostics() async {
+        guard diagnostics.isAvailable, !diagnosticsPanel.isBusy else { return }
+        diagnosticsPanel = diagnosticsPanel.reduced(.clearStarted)
+        do {
+            try await diagnostics.clearDiagnostics()
+            diagnosticsPanel = diagnosticsPanel.reduced(.clearSucceeded)
+        } catch {
+            diagnosticsPanel = diagnosticsPanel.reduced(.clearFailed(""))
+        }
+        await refreshDiagnostics()
+    }
+
+    public func diagnosticsRows(device: SettingsDeviceSummary) -> [DiagnosticsSummaryRow] {
+        DiagnosticsSummaryPresenter.rows(build: build, device: device, state: session?.state,
+                                         connection: session?.connection, recorded: diagnosticsRecorded)
+    }
+
+    // MARK: Pages
+
+    public func open(_ route: SettingsRoute) {
+        path.append(route)
+    }
+
+    public func back() {
+        if !path.isEmpty { path.removeLast() }
+    }
+
+    /// Ferrex's own notice or one of the bundled notices.
+    public func notice(id: String) -> ThirdPartyNotice? {
+        if id == ThirdPartyNotice.ferrex.id { return .ferrex }
+        return notices.first(where: { $0.id == id })
+    }
+}
