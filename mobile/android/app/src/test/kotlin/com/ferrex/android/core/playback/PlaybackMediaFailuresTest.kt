@@ -108,10 +108,15 @@ class PlaybackMediaFailuresTest {
     }
 
     @Test fun memoryClassCapsLeaveHeapHeadroomWithoutTimeOverSizePriority() {
-        assertEquals(160 * 1024 * 1024, playbackBufferBytes(true, 512))
-        assertEquals(128 * 1024 * 1024, playbackBufferBytes(true, 384))
-        assertEquals(96 * 1024 * 1024, playbackBufferBytes(false, 512))
-        assertEquals(64 * 1024 * 1024, playbackBufferBytes(false, 256))
-        assertEquals(32 * 1024 * 1024, playbackBufferBytes(true, 64))
+        val twoGb = 1_900L * 1024 * 1024
+        val threeGb = 3_016_424L * 1024 // MemTotal measured on 3 GB SHIELDs (2.88 GiB)
+        assertEquals(160 * 1024 * 1024, playbackBufferBytes(true, 512, twoGb))
+        assertEquals(128 * 1024 * 1024, playbackBufferBytes(true, 384, twoGb))
+        assertEquals(96 * 1024 * 1024, playbackBufferBytes(false, 512, threeGb))
+        assertEquals(64 * 1024 * 1024, playbackBufferBytes(false, 256, twoGb))
+        assertEquals(32 * 1024 * 1024, playbackBufferBytes(true, 64, twoGb))
+        // 3 GB TVs get the deeper cushion, still within half the heap.
+        assertEquals(256 * 1024 * 1024, playbackBufferBytes(true, 512, threeGb))
+        assertEquals(192 * 1024 * 1024, playbackBufferBytes(true, 384, threeGb))
     }
 }

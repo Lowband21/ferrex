@@ -107,13 +107,19 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             )
         }
         val tv = context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
-        val memory = context.getSystemService(android.app.ActivityManager::class.java).let { if (tv) it.largeMemoryClass else it.memoryClass }
-        val bufferBytes = playbackBufferBytes(tv, memory)
-        PlaybackDiagnosticLog.info("Media3Playback", "buffer targetBytes=$bufferBytes memoryClassMb=$memory tv=$tv")
+        val activityManager = context.getSystemService(android.app.ActivityManager::class.java)
+        // Only the TV manifest asks for a large heap; a phone build on a TV keeps the normal one.
+        val largeHeap = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_LARGE_HEAP != 0
+        val memory = activityManager.let { if (tv && largeHeap) it.largeMemoryClass else it.memoryClass }
+        val ramBytes = android.app.ActivityManager.MemoryInfo().also(activityManager::getMemoryInfo).totalMem
+        val bufferBytes = playbackBufferBytes(tv, memory, ramBytes)
+        // TVs hold 50 s of lower-bitrate media; the byte target still binds first for 4K.
+        val minBufferMs = if (tv) 50_000 else 30_000
+        PlaybackDiagnosticLog.info("Media3Playback", "buffer targetBytes=$bufferBytes minBufferMs=$minBufferMs memoryClassMb=$memory ramMb=${ramBytes shr 20} tv=$tv")
         val startBufferMs = 2_500
         val rebufferMs = 8_000
         val nativeLoadControl = PlaybackReadinessLoadControl(
-            bufferBytes, readiness, startBufferMs, rebufferMs,
+            bufferBytes, readiness, startBufferMs, rebufferMs, minBufferMs,
         )
         media3 = ExoPlayer.Builder(context, renderers)
             .apply { if (!tv) { setSeekBackIncrementMs(15_000); setSeekForwardIncrementMs(30_000) } }
@@ -352,9 +358,10 @@ internal class PlaybackReadinessLoadControl(
     private val readiness: PlaybackBufferReadiness,
     private val startBufferMs: Int = 2_500,
     private val rebufferMs: Int = 8_000,
+    minBufferMs: Int = 30_000,
     private val nowMs: () -> Long = SystemClock::elapsedRealtime,
     allocator: DefaultAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
-) : DefaultLoadControl(allocator, 30_000, 120_000, startBufferMs, rebufferMs,
+) : DefaultLoadControl(allocator, minBufferMs, 120_000, startBufferMs, rebufferMs,
     targetBytes, false, 0, false) {
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
         val ready = super.shouldStartPlayback(parameters)

@@ -42,6 +42,14 @@ class PlaybackBufferReadinessTest {
         }
     }
 
+    @Test fun tvMinimumBufferPassesMedia3AssertionsAndKeepsLoadingPastThirtySeconds() {
+        val tv = PlaybackReadinessLoadControl(targetBytes, PlaybackBufferReadiness(), minBufferMs = 50_000)
+            .also { it.onPrepared(PlayerId.UNSET) }
+        val params = LoadControl.Parameters(PlayerId.UNSET, Timeline.EMPTY, MediaPeriodId(Any()),
+            0, 40_000_000, 1f, true, false, C.TIME_UNSET)
+        assertTrue(tv.shouldContinueLoading(params))
+    }
+
     private fun record(bufferUs: Long, rebuffer: Boolean = false, speed: Float = 1f,
         liveOffsetUs: Long = C.TIME_UNSET, now: Long = 0): Boolean {
         val params = LoadControl.Parameters(PlayerId.UNSET, Timeline.EMPTY, MediaPeriodId(Any()),

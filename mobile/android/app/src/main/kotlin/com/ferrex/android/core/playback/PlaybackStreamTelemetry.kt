@@ -54,8 +54,14 @@ internal class PlaybackLoadErrorPolicy(private val telemetry: PlaybackStreamTele
     }
 }
 
-/** Leave heap headroom for Media3, artwork and the OS. Byte limits always take precedence over time. */
-internal fun playbackBufferBytes(tv: Boolean, memoryClassMb: Int): Int {
-    val targetMb = if (tv) (memoryClassMb / 3).coerceIn(128, 160) else (memoryClassMb / 4).coerceIn(64, 96)
+/** Leave heap headroom for Media3, artwork and the OS. Byte limits always take precedence over time.
+ * A 3 GB TV gets a deeper cushion against delivery dips. MemTotal excludes kernel and carveout
+ * memory (a 3 GB SHIELD reports 2.88 GiB), so the cut sits between the 2 GB and 3 GB classes. */
+internal fun playbackBufferBytes(tv: Boolean, memoryClassMb: Int, deviceRamBytes: Long): Int {
+    val targetMb = when {
+        tv && deviceRamBytes >= 2_560L * 1024 * 1024 -> 256
+        tv -> (memoryClassMb / 3).coerceIn(128, 160)
+        else -> (memoryClassMb / 4).coerceIn(64, 96)
+    }
     return minOf(targetMb, (memoryClassMb / 2).coerceAtLeast(16)) * 1024 * 1024
 }
