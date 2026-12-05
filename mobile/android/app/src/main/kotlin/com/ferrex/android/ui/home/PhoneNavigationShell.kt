@@ -43,8 +43,9 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
 import kotlinx.coroutines.launch
 import com.ferrex.android.ui.qa.browseViewportDiagnostics
 
-// Both bars are 2/3 of their earlier 56dp and 64dp, so more of the screen is media.
-private val PhoneShellHeaderHeight = 37.dp
+// Both bars are about 2/3 of their earlier 56dp and 64dp, so more of the screen is media. The global
+// bar keeps 40dp cells: at 37dp its icons felt cramped.
+private val PhoneShellHeaderHeight = 40.dp
 private val PhoneBrowseHeaderHeight = 43.dp
 private val PhoneHeaderDivider = ModernBrowseTheme.Muted.copy(alpha = .24f).compositeOver(ModernBrowseTheme.Canvas)
 private val BrowseLibraryNameSize = 16.sp
