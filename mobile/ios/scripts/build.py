@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 
+from local_engine import stage_fixture_archive
 from project import generate as generate_project
 from fixture_decoders import generate as generate_fixture_decoders
 
@@ -97,7 +98,6 @@ def package(out):
     count = generate_fixture_decoders(out / "bindings-a", stage / "Tests/PresentationFixtures/GeneratedFixtureDecoders.swift")
     print(f"Generated fixture readers for {count} real Swift types", flush=True)
     shutil.copytree(IOS / "EngineeringApp", stage / "EngineeringApp")
-    generate_project(stage, remote=remote)
     return stage
 
 
@@ -175,7 +175,11 @@ def main():
     parser.add_argument("mode", choices=("host-bindings", "host-tests", "apple", "apple-test"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--simulator", help="Explicit simulator UUID for apple-test; never a physical device")
+    parser.add_argument("--media-fixtures", help="Isolated synthetic fixture archive URL")
+    parser.add_argument("--media-fixtures-sha256", help="Required SHA-256 for the fixture archive")
     args = parser.parse_args()
+    if bool(args.media_fixtures) != bool(args.media_fixtures_sha256):
+        parser.error("media fixtures require both URL and SHA-256")
     if args.mode == "apple-test" and not re.fullmatch(r"[A-Fa-f0-9-]{36}", args.simulator or ""):
         parser.error("apple-test requires --simulator UUID")
     revision = os.environ.get("FERREX_DEV_COMMIT")
@@ -188,6 +192,9 @@ def main():
     out.mkdir(parents=True)
     library = bindings(out, target)
     stage = package(out)
+    if args.media_fixtures:
+        stage_fixture_archive(args.media_fixtures, args.media_fixtures_sha256, stage, out)
+    generate_project(stage, remote=REMOTE_MODULE in modules(out))
     tools = {"rustc": output("rustc", "-vV"), "cargo": output("cargo", "--version")}
     if args.mode == "host-tests":
         # Linux Swift execution is a supplemental ABI/fixture check, not Apple acceptance.

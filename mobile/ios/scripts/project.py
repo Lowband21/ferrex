@@ -58,6 +58,8 @@ def generate(stage, *, remote=False):
                     for p in sorted((stage / "Tests").rglob("*.swift"))]
     resources = [build_file("Tests/PresentationFixtures/Corpus", "folder"),
                  build_file("Tests/ClientContracts/RemoteCorpus", "folder")]
+    if (stage / "Tests/MediaCompatibility/GeneratedCorpus").is_dir():
+        resources.append(build_file("Tests/MediaCompatibility/GeneratedCorpus", "folder"))
     products = []
     targets = []
     for name, source, resource, modules, kind, ext in (
