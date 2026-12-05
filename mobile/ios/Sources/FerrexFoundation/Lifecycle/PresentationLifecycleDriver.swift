@@ -53,8 +53,10 @@ public final class PresentationLifecycleDriver {
         }
     }
 
+    /// A path update is a hint: nothing native is withdrawn. A usable path
+    /// resets the lifecycle's backoff and recovers an outage at once; a lost
+    /// one shows up as an outage only when a request actually goes unanswered.
     public func network(_ change: NetworkPathObserver.Change) {
-        invalidateNative()
         if foreground, case .changed = change { send(.networkAvailable) }
     }
 

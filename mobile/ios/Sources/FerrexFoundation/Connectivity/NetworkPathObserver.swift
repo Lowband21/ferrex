@@ -3,7 +3,9 @@
 import Foundation
 import Network
 
-/// A path is a retry hint, never proof of server reachability/content access.
+/// A path is a retry hint, never proof of server reachability/content access,
+/// and never a reason to tear a session down: the route keeps its address and
+/// its requests wait for connectivity, as Android treats a network change.
 /// Local-network denial is reported only when the OS supplies that reason; a
 /// general path monitor cannot query the user's Local Network permission.
 @MainActor

@@ -40,9 +40,11 @@ extension PlaybackCookieLease {
 
 /// Native media effect adapter, not the account/session state machine. The
 /// identity owner supplies a current authenticated ticket source and must call
-/// invalidate BEFORE logout, account/server switch, interruption, background
-/// authority loss or connectivity/proxy changes. Reconnect uses replace with
-/// the new bridge URL; never reuse an old loopback capability.
+/// invalidate BEFORE logout, account/server switch, loss of content access or
+/// a route replacement. A network path change is not one: the route keeps its
+/// address, and a renewal that goes unanswered is retried until the cutoff.
+/// Reconnect uses replace with the new bridge URL; never reuse an old loopback
+/// capability.
 ///
 /// Renewal keeps the playing item. The server renews a live grant in place:
 /// the ticket carries the same credential with a new window, so the asset's
@@ -104,7 +106,11 @@ public final class CookiePlaybackTransport {
     /// grant replaces it. Also call after the identity owner rotates a login
     /// token: a bound server credential fails closed on parent rotation, so the
     /// new login's ticket is a new grant. It is not a refresh token.
-    public func renew() async throws {
+    public func renew() async throws { try await renew(retryable: false) }
+
+    /// `retryable`: a `PlaybackTicketUnavailable` from the ticket source is
+    /// rethrown without ending playback, for the scheduled renewal to retry.
+    private func renew(retryable: Bool) async throws {
         guard let source, let endpoint, let mediaID else { throw PlaybackTransportError.staleAuthority }
         generation &+= 1
         let expected = generation
@@ -160,6 +166,10 @@ public final class CookiePlaybackTransport {
             }
             if rate > 0 { player.playImmediately(atRate: rate) }
         } catch {
+            if retryable, error is PlaybackTicketUnavailable, generation == expected {
+                // Nothing was installed and the current grant's cutoff stays armed.
+                throw error
+            }
             if generation == expected {
                 invalidate()
                 onAuthorityLoss?(.renewalFailed)
@@ -179,7 +189,7 @@ public final class CookiePlaybackTransport {
             Task { @MainActor [weak self] in
                 guard let self, self.generation == expected else { return }
                 self.invalidate()
-                self.onAuthorityLoss?(.renewalFailed)
+                self.onAuthorityLoss?(.streamFailed)
             }
         }
     }
@@ -209,8 +219,35 @@ public final class CookiePlaybackTransport {
             do { try await ContinuousClock().sleep(until: renewAt) } catch { return }
             guard let self, self.generation == expected else { return }
             self.renewal = nil // Do not cancel the task that is performing renewal.
-            do { try await self.renew() } catch { /* renew already fails closed */ }
+            await self.renewBeforeCutoff()
         }
+    }
+
+    /// Scheduled renewal. A ticket the server could not be asked for (a Wi-Fi
+    /// to cellular handover, a route being redialed) is asked for again with
+    /// backoff until it arrives or the current grant's cutoff ends playback.
+    /// Any other failure has already failed closed in `renew`.
+    private func renewBeforeCutoff() async {
+        var attempt = 0
+        while true {
+            do {
+                try await renew(retryable: true)
+                return
+            } catch is PlaybackTicketUnavailable {
+                let current = generation
+                do { try await ContinuousClock().sleep(for: Self.renewalRetryDelay(after: attempt)) } catch { return }
+                // Invalidation, replacement, another renewal or the cutoff took over.
+                guard generation == current else { return }
+                attempt += 1
+            } catch {
+                return
+            }
+        }
+    }
+
+    /// 2, 4, 8, then every 15 seconds.
+    static func renewalRetryDelay(after attempt: Int) -> Duration {
+        .seconds(min(15, 2 << min(attempt, 3)))
     }
 
     public func invalidate() {

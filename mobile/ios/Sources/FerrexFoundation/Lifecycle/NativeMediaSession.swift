@@ -119,8 +119,10 @@ public final class NativeMediaSession {
         }
         commands.append((remote, token))
     }
+    /// Media authority is the owner's verified lease alone. The app's state is
+    /// not part of it: the owner decides what the app's lifecycle releases.
     private var hasAuthority: Bool {
-        guard UIApplication.shared.applicationState == .active, let deadline else { return false }
+        guard let deadline else { return false }
         return HostClock.sample().continuousUS < deadline
     }
 

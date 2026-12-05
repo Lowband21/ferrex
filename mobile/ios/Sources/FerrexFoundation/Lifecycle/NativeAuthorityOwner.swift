@@ -29,6 +29,9 @@ public final class NativeAuthorityOwner {
     /// Product screens route on `session.state`, never on this text.
     public private(set) var engineeringNote: String?
     public private(set) var observation: NativeMediaSession.Observation?
+    /// Why the chosen item stopped while the session stayed ready; nil while
+    /// an item plays, before any item, and once the session ends.
+    public private(set) var playbackStop: NativePlaybackStop?
     public private(set) var deviceID: UUID?
     public var canBrowse: Bool { lifetime?.isCurrent == true && cachePermit != nil }
 
@@ -37,7 +40,7 @@ public final class NativeAuthorityOwner {
     private let cache: ScopedContentCache
     let connection: any NativeConnectionPort
     private let platformEvents: Bool
-    private let transport: CookiePlaybackTransport
+    let transport: CookiePlaybackTransport
     var driver: PresentationLifecycleDriver?
     private var ticket: SessionVault.Ticket?
     var candidate: SessionVault.Credentials?
@@ -109,18 +112,7 @@ public final class NativeAuthorityOwner {
             case .backgrounded, .protectedDataUnavailable: break
             }
         })
-    private lazy var network = NetworkPathObserver { [weak self] change in
-        guard let self else { return }
-        self.retireWork()
-        switch change {
-        case .changed:
-            if self.failure == .networkUnavailable || self.failure == .localNetworkDenied { self.failure = nil }
-            self.notify()
-            if self.foreground { self.recover() }
-        case .localNetworkDenied: self.fail(.localNetworkDenied)
-        case .unavailable: self.fail(.networkUnavailable)
-        }
-    }
+    private lazy var network = NetworkPathObserver { [weak self] change in self?.networkChanged(change) }
 
     public convenience init(store: any SecretStore = KeychainSecretStore(service: "app.ferrex.engineering"),
                             cacheDirectory: URL, player: AVPlayer = AVPlayer()) {
@@ -146,7 +138,9 @@ public final class NativeAuthorityOwner {
         self.player = player
         self.transport = CookiePlaybackTransport(player: player)
         connection.beforeInvalidate = { [weak self] in self?.revoke(retireConnection: false) }
-        transport.onAuthorityLoss = { [weak self] _ in self?.revoke() }
+        transport.onAuthorityLoss = { [weak self] error in
+            self?.mediaStopped(error == .streamFailed ? .streamFailed : .grantLapsed)
+        }
         media.beforeRevoke = { [weak self] in self?.revoke() }
     }
 
@@ -311,6 +305,7 @@ public final class NativeAuthorityOwner {
         access = nil
         currentMedia = nil
         observation = nil
+        playbackStop = nil
         items = []
         deadlineTimer?.invalidate()
         deadlineTimer = nil
@@ -337,6 +332,43 @@ public final class NativeAuthorityOwner {
         foreground = false
         retireWork()
         fail(.backgrounded)
+    }
+
+    /// A path update is a hint, as on Android: nothing is torn down. The route
+    /// keeps its address and its requests wait for connectivity; an unanswered
+    /// one is reported to the lifecycle, which shows its own outage and retries.
+    /// A usable path recovers that outage at once, or, with no lifecycle
+    /// running, reconnects a foreground owner.
+    func networkChanged(_ change: NetworkPathObserver.Change) {
+        switch change {
+        case .changed:
+            if failure == .networkUnavailable || failure == .localNetworkDenied {
+                failure = nil
+                notify()
+            }
+            if let driver { driver.network(change) }
+            else if routing != operation, authenticating != operation { recover() }
+        case .unavailable, .localNetworkDenied:
+            // Over a running lifecycle, or while dialing, this is only a hint.
+            guard driver == nil, routing != operation else { return }
+            fail(change == .unavailable ? .networkUnavailable : .localNetworkDenied)
+        }
+    }
+
+    /// The chosen item stopped with the session's authority intact (its grant
+    /// lapsed or could not be renewed, or the stream failed): release the item
+    /// alone and keep the session, route and caches. Its last checkpoint stays,
+    /// so playing it again resumes there.
+    func mediaStopped(_ reason: NativePlaybackStop) {
+        mediaAttempt = UUID()
+        transport.invalidate()
+        invalidateAdditionalEngine?()
+        media.clearPresentation()
+        let hadMedia = currentMedia != nil
+        currentMedia = nil
+        observation = nil
+        if hadMedia { playbackStop = reason }
+        notify(hadMedia ? "Playback stopped; the session is still ready" : nil)
     }
     private func recover() {
         guard !stopping, foreground, let input = requestedInput ?? selected?.input else { return }
@@ -651,6 +683,13 @@ public final class NativeAuthorityOwner {
                 if let deadline = verifiedDeadline, foreground {
                     activate(shared, access: snapshot, deadline: deadline)
                 }
+            case .unavailable(_, let shared?, true, _, _, _) where shared == authority:
+                // An outage while the last grant is current: Rust keeps
+                // controllers bound to it and retries by itself. Native permits
+                // stay bound to that grant's lease (the deadline timer still
+                // ends them), so playback and cached content continue while
+                // new network actions wait for Ready.
+                break
             default: revoke(retireConnection: false)
             }
             notify()
@@ -799,9 +838,15 @@ public final class NativeAuthorityOwner {
         } catch {
             guard expected == operation, !Task.isCancelled else { return }
             if let op {
+                // No answer is `.network`, which the lifecycle backs off and
+                // retries by itself; `.invalid` would be an outage it waits out
+                // for the user (and, on verification, a refusal).
                 let failure: ConnectionFailure
-                if case DirectConnectionHost.Failure.http(let status) = error { failure = .http(status: UInt16(clamping: status)) }
-                else { failure = .invalid }
+                switch error {
+                case DirectConnectionHost.Failure.http(let status): failure = .http(status: UInt16(clamping: status))
+                case DirectConnectionHost.Failure.unavailable, DirectConnectionHost.Failure.stale: failure = .network
+                default: failure = .invalid
+                }
                 driver?.send(.effect(op: op, result: .failed(failure: failure)))
             } else {
                 // A failed durable controller write must not leave access visible.
@@ -843,12 +888,20 @@ public final class NativeAuthorityOwner {
             return bytes
         } catch {
             if reportFailures, expected == operation, self.candidate == candidate, let shared {
-                revoke(retireConnection: false)
-                if case DirectConnectionHost.Failure.http(let code) = error {
-                    if code == 401 { driver?.send(.unauthorized(epoch: shared.epoch)) }
-                    else if code == 403 { driver?.send(.accessStale(epoch: shared.epoch)) }
-                    else { driver?.send(.unreachable(epoch: shared.epoch)) }
-                } else { driver?.send(.unreachable(epoch: shared.epoch)) }
+                switch error {
+                case DirectConnectionHost.Failure.http(401):
+                    revoke(retireConnection: false)
+                    driver?.send(.unauthorized(epoch: shared.epoch))
+                case DirectConnectionHost.Failure.http(403):
+                    revoke(retireConnection: false)
+                    driver?.send(.accessStale(epoch: shared.epoch))
+                case DirectConnectionHost.Failure.http(let code) where code < 500:
+                    break // The server answered; nothing about the session changed.
+                default:
+                    // No answer or a server error: the lifecycle checks the
+                    // server. Native permits stay bound to the verified lease.
+                    driver?.send(.unreachable(epoch: shared.epoch))
+                }
             }
             throw error
         }
@@ -906,6 +959,7 @@ public final class NativeAuthorityOwner {
         media.clearPresentation()
         currentMedia = nil
         observation = nil
+        playbackStop = nil
         await checkpointTask?.value
         try lease.requireCurrent()
         guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
@@ -922,7 +976,15 @@ public final class NativeAuthorityOwner {
         try await transport.replace(endpoint: endpoint) { [weak self] in
             guard let self else { throw PlaybackTransportError.staleAuthority }
             try lease.requireCurrent()
-            let bytes = try await self.authorized("api/v1/stream/\(item.id.uuidString.lowercased())/ticket", query: [URLQueryItem(name: "transport", value: "cookie_v1")])
+            let bytes: Data
+            do {
+                bytes = try await self.authorized("api/v1/stream/\(item.id.uuidString.lowercased())/ticket",
+                                                  query: [URLQueryItem(name: "transport", value: "cookie_v1")])
+            } catch DirectConnectionHost.Failure.unavailable {
+                throw PlaybackTicketUnavailable() // a scheduled renewal asks again
+            } catch DirectConnectionHost.Failure.http(let code) where code >= 500 {
+                throw PlaybackTicketUnavailable()
+            }
             try lease.requireCurrent()
             do { return try JSONDecoder().decode(NativeEnvelope<PlaybackCookieTicket>.self, from: bytes).data }
             catch { throw PlaybackTransportError.invalidTicket }
@@ -944,7 +1006,9 @@ public final class NativeAuthorityOwner {
     public func resume() { command(.play) }
     public func seek(seconds: Double) { command(.seek(seconds: seconds)) }
     private func command(_ command: NativeMediaSession.Command) {
-        guard lifetime?.isCurrent == true, currentMedia != nil else { revoke(retireConnection: false); return }
+        // Without a current item there is nothing to command; an access lapse
+        // is the deadline timer's to handle, not a stray button's.
+        guard currentMedia != nil, lifetime?.isCurrent == true else { return }
         if connection.profile?.direct == true, !PlaybackCookieLease.systemProxyIsDisabled() { revoke(); return }
         switch command {
         case .play: player.play()

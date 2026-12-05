@@ -10,7 +10,16 @@ public enum PlaybackTransportError: Error, Sendable {
     case proxyIsolationUnavailable
     case staleAuthority
     case renewalFailed
+    /// The player could not continue the stream (unsupported, unreadable or
+    /// lost). The session's authority is untouched.
+    case streamFailed
 }
+
+/// A ticket source throws this when the server could not be asked: no answer,
+/// a route being redialed, or a server error. A scheduled renewal asks again,
+/// backing off, while the current grant's cutoff stays armed; a refusal, an
+/// invalid ticket or a revoked lifetime still ends playback at once.
+struct PlaybackTicketUnavailable: Error, Sendable {}
 
 /// Decode the `data` field of GET /api/v1/stream/{media}/ticket?transport=cookie_v1.
 /// The request itself must use the active authenticated session. This value is

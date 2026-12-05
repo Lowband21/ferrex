@@ -1,0 +1,228 @@
+#if os(iOS)
+import AVFoundation
+import Foundation
+import FerrexConnectFfi
+import FerrexPresentationCore
+import XCTest
+@testable import FerrexFoundation
+
+/// A network path update, an unanswered request or a failed stream is not a
+/// loss of authority: the production owner and the real Rust lifecycle keep
+/// the session, its route and native permits, report outages to the lifecycle
+/// and recover by themselves. Controlled answers; the only socket is a refused
+/// loopback media address. No real server, bridge or device.
+@MainActor
+final class NativeConnectivityHintTests: XCTestCase {
+    func testPathChangesKeepTheReadySessionRouteAndPermits() async throws {
+        let fixture = HintConnection()
+        let owner = try await signedIn(fixture)
+        defer { owner.stop() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        let lease = try XCTUnwrap(owner.lifetime)
+        let sent = fixture.api.lifecycle.count
+        let invalidations = fixture.invalidations
+        owner.networkChanged(.unavailable)
+        XCTAssertEqual(owner.session.state.identity, identity, "an unusable path replaced a live session's state")
+        owner.networkChanged(.changed)
+        owner.networkChanged(.localNetworkDenied)
+        owner.networkChanged(.changed)
+        try await settle()
+        XCTAssertEqual(owner.session.state.identity?.authority, identity.authority)
+        XCTAssertTrue(owner.lifetime === lease, "native permits were withdrawn")
+        XCTAssertTrue(owner.canBrowse)
+        XCTAssertNotNil(fixture.profile, "the route was retired")
+        XCTAssertEqual(fixture.connects, 1)
+        XCTAssertEqual(fixture.invalidations, invalidations)
+        let resent = fixture.api.lifecycle.dropFirst(sent).map(\.path)
+        XCTAssertFalse(resent.contains(NativeDeviceLogin.path), "a path change signed in again")
+        XCTAssertFalse(resent.contains("api/v1/users/me"), "a path change validated the session again")
+        let response = try await owner.send(NativeRequest(path: "api/v1/probe"))
+        XCTAssertEqual(response.status, 200)
+    }
+
+    func testUnusablePathIsTypedWithoutALifecycleAndItsReturnReconnects() async throws {
+        let fixture = HintConnection()
+        let fresh = try started(fixture)
+        fresh.networkChanged(.unavailable)
+        XCTAssertEqual(fresh.session.state, .failed(.networkUnavailable))
+        fresh.networkChanged(.localNetworkDenied)
+        XCTAssertEqual(fresh.session.state, .failed(.localNetworkDenied))
+        fresh.networkChanged(.changed)
+        XCTAssertEqual(fresh.session.state, .noServer(nil), "nothing to reconnect to")
+        fresh.stop()
+
+        let owner = try await signedIn(fixture)
+        defer { owner.stop() }
+        owner.revoke() // no lifecycle runs; the server and its session are remembered
+        let server = try XCTUnwrap(owner.session.state.server)
+        XCTAssertEqual(owner.session.state, .idle(server: server))
+        owner.networkChanged(.unavailable)
+        XCTAssertEqual(owner.session.state, .failed(.networkUnavailable))
+        XCTAssertTrue(NativeSessionFailure.networkUnavailable.recoversAutomatically)
+        owner.networkChanged(.changed)
+        try await eventually { owner.session.state.identity?.account == SessionAPIFixture.account("alice") }
+        XCTAssertEqual(fixture.connects, 2)
+    }
+
+    func testUnansweredVerificationIsAnOutageTheLifecycleRetriesWithoutTeardown() async throws {
+        let fixture = HintConnection()
+        let owner = try await signedIn(fixture)
+        defer { owner.stop() }
+        let authority = try XCTUnwrap(owner.session.state.identity?.authority)
+        let lease = try XCTUnwrap(owner.lifetime)
+        fixture.unanswered["api/v1/users/me/content-access"] = 1
+        owner.driver?.send(.accessStale(epoch: authority.epoch)) // verify again at once
+        try await eventually {
+            if case .failed(.unavailable(_, .unreachable, true, _)) = owner.session.state { return true }
+            return false
+        }
+        XCTAssertTrue(owner.lifetime === lease, "an outage on a current grant withdrew native permits")
+        XCTAssertTrue(owner.canBrowse)
+        // Rust backs off and checks again by itself; nothing reconnects.
+        try await eventually { owner.session.state.identity?.authority == authority }
+        XCTAssertTrue(owner.lifetime === lease)
+        XCTAssertEqual(fixture.connects, 1)
+        XCTAssertNotNil(fixture.profile)
+    }
+
+    func testUnansweredBrowseReportsReachabilityAndKeepsNativePermits() async throws {
+        let fixture = HintConnection()
+        let owner = try await signedIn(fixture)
+        defer { owner.stop() }
+        let lease = try XCTUnwrap(owner.lifetime)
+        let probes = fixture.api.count("api/v1/setup/status")
+        fixture.unanswered["api/v1/media/query"] = 1
+        do { try await owner.browse(); XCTFail("an unanswered browse succeeded") } catch {}
+        XCTAssertTrue(owner.lifetime === lease, "no answer is not evidence against the session")
+        XCTAssertTrue(owner.canBrowse)
+        try await eventually { fixture.api.count("api/v1/setup/status") > probes } // the lifecycle checked the server
+        try await owner.browse()
+        XCTAssertEqual(owner.items.map(\.title), ["Fixture movie"])
+    }
+
+    func testStreamFailureReleasesTheItemAloneAndKeepsTheSession() async throws {
+        let fixture = HintConnection()
+        let owner = try await signedIn(fixture)
+        defer { owner.stop() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        let lease = try XCTUnwrap(owner.lifetime)
+        try await owner.browse()
+        let item = try XCTUnwrap(owner.items.first)
+        try await owner.play(item)
+        XCTAssertNil(owner.playbackStop)
+        // The refused loopback address fails the item on its own; report it
+        // explicitly too, exactly as the transport's item observer does.
+        owner.transport.onAuthorityLoss?(.streamFailed)
+        try await eventually { owner.playbackStop == .streamFailed }
+        XCTAssertNil(owner.player.currentItem)
+        XCTAssertNil(owner.observation)
+        XCTAssertEqual(owner.session.state.identity, identity)
+        XCTAssertTrue(owner.lifetime === lease)
+        XCTAssertTrue(owner.canBrowse)
+        XCTAssertNotNil(fixture.profile)
+        XCTAssertEqual(owner.items.map(\.id), [item.id], "the catalog stayed available")
+        // Authority loss still ends everything, and clears the stop reason.
+        try await owner.logout()
+        XCTAssertNil(owner.playbackStop)
+        XCTAssertFalse(owner.canBrowse)
+        XCTAssertNil(fixture.profile)
+    }
+
+    // MARK: - Helpers
+
+    private func started(_ fixture: HintConnection) throws -> NativeAuthorityOwner {
+        let owner = NativeAuthorityOwner(store: fixture.store,
+            cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+            player: AVPlayer(), connection: fixture, platformEvents: false)
+        try owner.start()
+        return owner
+    }
+    private func signedIn(_ fixture: HintConnection) async throws -> NativeAuthorityOwner {
+        let owner = try started(fixture)
+        try await owner.connect(input: "https://one.example")
+        try await owner.login(username: "alice", password: "fixture")
+        try await eventually { owner.session.state.identity != nil && owner.canBrowse }
+        return owner
+    }
+    private func eventually(_ predicate: @MainActor () -> Bool) async throws {
+        for _ in 0..<250 {
+            if predicate() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Controlled connectivity transition did not complete")
+        throw NativeRequestError.stale
+    }
+    /// Lets queued lifecycle effects run before asserting that nothing happened.
+    private func settle() async throws {
+        for _ in 0..<10 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(150))
+    }
+}
+
+/// `SessionAPIFixture`'s account API plus the engineering browse, a playback
+/// ticket and a refused loopback media address, with counted route dials and
+/// retirements and paths that go unanswered on request.
+@MainActor
+private final class HintConnection: NativeConnectionPort {
+    let api = SessionAPIFixture()
+    let store = MemorySecretStore()
+    /// Paths that fail as unanswered (no route, no response) this many times.
+    var unanswered: [String: Int] = [:]
+    private(set) var connects = 0
+    private(set) var invalidations = 0
+    private let movie = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+    private let library = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+
+    var profile: ConnectionProfile? { api.profile }
+    var beforeInvalidate: (@MainActor () -> Void)? {
+        get { api.beforeInvalidate }
+        set { api.beforeInvalidate = newValue }
+    }
+    func invalidate() {
+        invalidations += 1
+        api.invalidate()
+    }
+    func connect(input: String) async throws -> ConnectionProfile {
+        connects += 1
+        return try await api.connect(input: input)
+    }
+    func mediaEndpoint(mediaID: UUID, lifetime: NativeResourceLifetime) throws -> NativeMediaEndpoint {
+        try lifetime.requireCurrent()
+        guard profile != nil else { throw DirectConnectionHost.Failure.unavailable }
+        // Port 9 on loopback refuses: the item fails without leaving the device.
+        let url = URL(string: "http://127.0.0.1:9/__ferrex_connect/fixture/api/v1/stream/\(mediaID.uuidString.lowercased())")!
+        return NativeMediaEndpoint(mediaID: mediaID, lifetime: lifetime) { [weak self] in
+            guard self?.profile != nil else { throw DirectConnectionHost.Failure.stale }
+            return url
+        }
+    }
+    func request(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> (Data, Int) {
+        if let remaining = unanswered[path], remaining > 0 {
+            unanswered[path] = remaining - 1
+            api.lifecycle.append(.init(path: path, method: method, query: query, headers: headers, body: body))
+            throw DirectConnectionHost.Failure.unavailable
+        }
+        let signedIn = headers["Authorization"]?.hasPrefix("Bearer access-") == true
+        switch path {
+        case "api/v1/media/query" where signedIn:
+            return (try json(["status": "success", "data": [["id": ["Movie": movie]]]]), 200)
+        case "api/v1/media/references:resolve" where signedIn:
+            let request = try XCTUnwrap(try JSONSerialization.jsonObject(with: XCTUnwrap(body)) as? [String: Any])
+            return (try json(["status": "success", "data": ["schema_version": 1,
+                "request_id": request["request_id"] ?? "", "authority": request["expected"] ?? [String: Any](),
+                "items": [["media_id": ["Movie": movie], "library_id": library, "reference": ["Movie": [
+                    "id": movie, "library_id": library, "title": "Fixture movie", "file": ["id": movie]]]]]]]), 200)
+        case "api/v1/stream/\(movie)/ticket" where signedIn:
+            return (try json(["status": "success", "data": [
+                "access_token": "fp1.\(movie).\(UUID().uuidString.lowercased()).\(String(repeating: "a", count: 43))",
+                "expires_in": 300, "transport": "cookie_v1", "cookie_name": "ferrex_playback_v1"]]), 200)
+        default:
+            return try await api.request(path: path, query: query, method: method, headers: headers, body: body)
+        }
+    }
+    func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> NativeExchange {
+        try await api.exchange(path: path, query: query, method: method, headers: headers, body: body)
+    }
+    private func json(_ value: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: value) }
+}
+#endif
