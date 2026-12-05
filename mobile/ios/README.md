@@ -110,13 +110,16 @@ orphans that install's Keychain items and data. There is
 no signing team or URL type yet. Development builds carry
 version 0.1.0 (1), as Android's do; `release` mode injects the queue's version.
 
-Simulator Keychain access is a precondition for the session and sign-in slice:
-client builds run with `CODE_SIGNING_ALLOWED=NO`, so the Keychain fails with
--34018 until ios-close-native-acceptance's simulator ad-hoc signing and keychain
-entitlement land and FerrexApp's simulator build adopts the same mechanism.
-Until then client tests must not touch the Keychain, the network or
-`NativeAuthorityOwner.start`, and app launch stays inert because the app hosts
-the tests.
+Hosted simulator tests can use the real Keychain. Both test hosts (FerrexApp and
+FerrexEngineering) are signed ad hoc for the simulator ("Sign to Run Locally": no
+certificate, team or provisioning profile) with a simulator-only entitlement
+giving each its own Keychain access group, `FERREXTEST.<bundle ID>`
+(`scripts/simulator_signing.py`, `scripts/project.py`). Without it every Keychain
+call fails with -34018. Device and release builds stay unsigned and never carry
+that entitlement. Tests that touch the Keychain use their own service names and
+delete them; never the app's own `app.ferrex.client` items. Client tests still
+must not touch the network or `NativeAuthorityOwner.start`, and app launch stays
+inert because the app hosts the tests.
 
 ### Composition
 

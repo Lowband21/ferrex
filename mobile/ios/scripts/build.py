@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Queue-only Apple dependency assembly. No signing, installation or publishing.
+"""Queue-only Apple dependency assembly. No installation, publishing or certificate
+signing; hosted simulator tests run ad-hoc signed (see simulator_signing.py).
 
 host-bindings: real host Rust library, two independent binding generations,
 C header compilation and a source/hash manifest (works on Linux).
@@ -25,6 +26,7 @@ from local_engine import stage_fixture_archive
 from project import CLIENT_BUNDLE_ID, generate as generate_project
 from release_archive import package as package_release, release_version
 from fixture_decoders import generate as generate_fixture_decoders
+import simulator_signing
 
 ROOT = Path(__file__).resolve().parents[3]
 IOS = ROOT / "mobile/ios"
@@ -288,8 +290,9 @@ def client(args, out, target, library, stage, tools, revision):
             boot_simulator(args.simulator)
             run_logged(out / "ClientTests.log", *common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
                        "-destination-timeout", "600", "-derivedDataPath", out / "DerivedData/simulator",
-                       "-resultBundlePath", out / "ClientTests.xcresult", "CODE_SIGNING_ALLOWED=NO", "test")
+                       "-resultBundlePath", out / "ClientTests.xcresult", *simulator_signing.XCODEBUILD_SETTINGS, "test")
             verify_clock_privacy(out, "simulator", product=CLIENT_APP)
+            simulator_signing.verify(out / "DerivedData/simulator/Build/Products/Debug-iphonesimulator" / (CLIENT_APP + ".app"), out)
         finally:
             run("xcrun", "simctl", "shutdown", args.simulator, timeout=60)
         tests = client_tests_report(out, stage)
@@ -446,8 +449,9 @@ def main():
                 run(*common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
                     "-destination-timeout", "600",
                     "-derivedDataPath", out / "DerivedData/simulator", "-resultBundlePath", out / "SimulatorTests.xcresult",
-                    "CODE_SIGNING_ALLOWED=NO", "test")
+                    *simulator_signing.XCODEBUILD_SETTINGS, "test")
                 verify_clock_privacy(out, "simulator")
+                simulator_signing.verify(out / "DerivedData/simulator/Build/Products/Debug-iphonesimulator/FerrexEngineering.app", out)
             finally:
                 # Finish the simulator's writes before the controller requests a
                 # clean guest shutdown. A shutdown failure must not become a pass.

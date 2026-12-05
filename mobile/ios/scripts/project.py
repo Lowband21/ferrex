@@ -9,6 +9,7 @@ project-file edits.
 import hashlib
 import json
 from pathlib import Path
+import plistlib
 import re
 import xml.etree.ElementTree as ET
 
@@ -19,6 +20,26 @@ CLIENT_APP = "FerrexApp"
 # App resources Xcode must process by type; anything else is copied as is.
 RESOURCE_TYPES = {".json": "text.json", ".png": "image.png", ".jpg": "image.jpeg", ".pdf": "image.pdf",
                   ".strings": "text.plist.strings", ".ttf": "file", ".otf": "file"}
+# Application-identifier prefix of the simulator-only test identity. It is not
+# an Apple team: simulator test hosts are signed ad hoc, with no certificate.
+SIMULATOR_TEST_PREFIX = "FERREXTEST"
+
+
+def simulator_entitlements(stage, target, bundle_id):
+    """Write an app target's simulator-only entitlements and return their path.
+
+    A hosted test runs inside its app; without an application identifier and a
+    Keychain access group every Keychain call there fails with -34018. The
+    app's committed entitlements, if any, are kept. Device and release builds
+    never use this file.
+    """
+    committed = stage / "App" / target / (target + ".entitlements")
+    entitlements = plistlib.loads(committed.read_bytes()) if committed.is_file() else {}
+    identifier = SIMULATOR_TEST_PREFIX + "." + bundle_id
+    entitlements.update({"application-identifier": identifier, "keychain-access-groups": [identifier]})
+    path = "SimulatorTesting-" + target + ".entitlements"
+    (stage / path).write_bytes(plistlib.dumps(entitlements, sort_keys=True))
+    return path
 
 
 def generate(stage, *, remote=False):
@@ -151,6 +172,10 @@ def generate(stage, *, remote=False):
             settings.update(TEST_HOST="$(BUILT_PRODUCTS_DIR)/FerrexEngineering.app/FerrexEngineering",
                             BUNDLE_LOADER="$(TEST_HOST)")
         settings.update(client_settings.get(name, {}))
+        if ext == "app":
+            # Only simulator builds, which build.py signs ad hoc for hosted tests.
+            settings["CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]"] = simulator_entitlements(
+                stage, name, settings["PRODUCT_BUNDLE_IDENTIFIER"])
         target = add(name, "PBXNativeTarget", name=name, productName=name, productReference=product,
                      productType="com.apple.product-type." + kind,
                      buildConfigurationList=configurations(name, settings),
