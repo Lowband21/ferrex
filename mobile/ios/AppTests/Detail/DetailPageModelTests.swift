@@ -1,0 +1,233 @@
+import XCTest
+import FerrexPresentationCore
+import FerrexPresentationFfi
+@testable import FerrexClient
+
+/// A page visit end to end on fakes: load, Rust's rendered actions, taps
+/// through the handle, and the seams each effect reaches.
+final class DetailPageModelTests: XCTestCase {
+    private typealias F = DetailFixtures
+
+    @MainActor
+    func testLoadedMovieRendersRustActionsAndResumeStartsTheTypedRequest() async throws {
+        let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)], watch: F.movieInProgress, offersSave: true)
+        let model = harness.model(F.movieItem)
+        await model.load()
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.content?.title, "The Long Walk")
+        let layout = model.actions.layout
+        XCTAssertEqual(layout.primary?.label.en, "Resume · 12:34")
+        XCTAssertEqual(layout.save?.label.en, "Save to collection")
+        XCTAssertEqual(layout.watchToggle?.label.en, "Mark watched")
+        XCTAssertEqual(layout.overflow.map(\.label.en), ["Start over", "Clear progress"])
+        XCTAssertEqual(model.watchSummary?.message, "Resume from 12:34 (20% watched) or start over.")
+        XCTAssertEqual(model.watchSummary?.progress ?? 0, 754.0 / 3600.0, accuracy: 0.0001)
+        XCTAssertEqual(model.rails.map(\.kind), [.cast, .crew, .recommendations, .similar])
+        XCTAssertEqual(harness.watch.reads, 1)
+
+        let primary = try XCTUnwrap(layout.primary)
+        await model.activate(primary, shownAt: model.actions.revision)
+        let row = ProgressRow(positionMs: 754_000, durationMs: 3_600_000, completed: false, pendingMutation: false)
+        XCTAssertEqual(harness.playback.requests, [
+            DetailPlayRequest(target: .media(media: F.movieKey, progress: .recorded(row: row)), start: .at(seconds: 754),
+                              mpv: false, caller: harness.navigator.caller, title: "The Long Walk"),
+        ])
+
+        let save = try XCTUnwrap(model.actions.layout.save)
+        await model.activate(save, shownAt: model.actions.revision)
+        XCTAssertEqual(harness.saving.opened, [F.movieItem])
+    }
+
+    @MainActor
+    func testATapRenderedFromAnEarlierRevisionDoesNothing() async throws {
+        let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)], watch: F.movieInProgress)
+        let model = harness.model(F.movieItem)
+        await model.load()
+        let rendered = model.actions
+        let resume = try XCTUnwrap(rendered.layout.primary)
+
+        harness.readiness.readiness = Readiness(networkActions: false, networkMessage: nil, substrate: true)
+        model.refresh()
+        XCTAssertGreaterThan(model.actions.revision, rendered.revision)
+        XCTAssertEqual(model.actions.layout.primary?.disabledReason, "Reconnect before starting playback.")
+        XCTAssertFalse(model.canLaunch)
+        await model.activate(resume, shownAt: rendered.revision)
+
+        harness.readiness.readiness = F.online
+        model.refresh()
+        await model.activate(resume, shownAt: rendered.revision)
+        XCTAssertEqual(harness.playback.requests, [], "Only a tap on the current view's enabled action starts")
+    }
+
+    @MainActor
+    func testMarkWatchedShowsUpdatingWhileTheWriteRunsThenTheSettledState() async throws {
+        let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)], watch: F.movieInProgress)
+        var watched = F.movieInProgress
+        watched.progress[F.movieKey]?.completed = true
+        harness.watch.afterWrite = watched
+        let model = harness.model(F.movieItem)
+        await model.load()
+        harness.watch.probe = { model.actions.layout.watchToggle?.label.en }
+
+        let mark = try XCTUnwrap(model.actions.layout.watchToggle)
+        await model.activate(mark, shownAt: model.actions.revision)
+        XCTAssertEqual(harness.watch.performed, [PerformedWatch(command: .markWatched, target: .media(F.movieKey, kind: .movie))])
+        XCTAssertEqual(harness.watch.probed, ["Updating…"], "Rust's pending copy shows while the write runs")
+        XCTAssertEqual(model.actions.layout.watchToggle?.kind, .markUnwatched)
+        XCTAssertEqual(model.actions.layout.primary?.label.en, "Play again")
+        XCTAssertEqual(model.watchSummary?.message, "Completed. Start over or mark unwatched if this state is wrong.")
+    }
+
+    @MainActor
+    func testSeriesStartsNameTheirEpisodeAndASeasonChipNavigatesTheSeries() async throws {
+        let harness = DetailHarness([.loaded(F.seriesRecord(), freshness: .fresh)], watch: F.seriesWatch)
+        let model = harness.model(F.seriesItem)
+        await model.load()
+        XCTAssertEqual(model.actions.layout.primary?.label.en, "Resume S1 E3 · 10:00")
+        XCTAssertEqual(model.actions.layout.overflow.map(\.label.en), ["Start over"])
+        XCTAssertEqual(model.seasonActions.layout.primary?.label.en, "Resume S1 E3 · 10:00")
+        XCTAssertEqual(model.watchSummary?.message, "2 of 5 watched · 1 in progress")
+        XCTAssertEqual(model.rails.prefix(2).map(\.kind), [.seasons, .episodes])
+        XCTAssertEqual(model.rails.prefix(2).map(\.activation), [.openDetail, .openDetail])
+        XCTAssertEqual(model.rails.dropFirst(2).map(\.activation), Array(repeating: .inert, count: 5))
+
+        let primary = try XCTUnwrap(model.actions.layout.primary)
+        await model.activate(primary, shownAt: model.actions.revision)
+        let startOver = try XCTUnwrap(model.actions.layout.overflow.first)
+        await model.activate(startOver, shownAt: model.actions.revision)
+        let resumeRow = ProgressRow(positionMs: 600_000, durationMs: 2_400_000, completed: false, pendingMutation: false)
+        let watchedRow = ProgressRow(positionMs: 0, durationMs: nil, completed: true, pendingMutation: false)
+        XCTAssertEqual(harness.playback.requests.map(\.target), [
+            .media(media: F.episodeKey(1, 3), progress: .recorded(row: resumeRow)),
+            .media(media: F.episodeKey(1, 1), progress: .recorded(row: watchedRow)),
+        ])
+        XCTAssertEqual(harness.playback.requests.map(\.start), [.at(seconds: 600), .fromBeginning])
+
+        model.selectSeason(F.season2Key)
+        XCTAssertEqual(harness.navigator.calls, [
+            .series(F.seriesItem, SeriesSelection(season: F.season2Key, episode: nil), .open, harness.navigator.caller),
+        ])
+        XCTAssertEqual(model.content?.seasons?.selected, F.season2Key)
+        XCTAssertEqual(model.seasonActions.layout.primary?.label.en, "Play S2 E1")
+        XCTAssertEqual(model.rails.first { $0.kind == .episodes }?.items.map(\.id), [F.episodeKey(2, 1), F.episodeKey(2, 2)])
+
+        let seasonPlay = try XCTUnwrap(model.seasonActions.layout.primary)
+        await model.activateSeason(seasonPlay, shownAt: model.seasonActions.revision)
+        XCTAssertEqual(harness.playback.requests.last?.target, .media(media: F.episodeKey(2, 1), progress: .absent))
+        XCTAssertEqual(harness.playback.requests.last?.start, .saved)
+    }
+
+    @MainActor
+    func testEpisodeCardsOpenOverTheCallerAndSiblingsReplaceTheEpisode() async throws {
+        let series = DetailHarness([.loaded(F.seriesRecord(), freshness: .fresh)], watch: F.seriesWatch)
+        let seriesModel = series.model(F.seriesItem)
+        await seriesModel.load()
+        let rail = try XCTUnwrap(seriesModel.rails.first { $0.kind == .episodes })
+        let card = try XCTUnwrap(rail.items.first)
+        seriesModel.open(card, in: rail)
+        let caller = series.navigator.caller
+        let episodeItem = ItemKey(kind: .episode, media: F.episodeKey(1, 1), series: F.seriesKey, library: nil)
+        XCTAssertEqual(series.navigator.calls, [
+            .series(F.seriesItem, SeriesSelection(season: F.season1Key, episode: F.episodeKey(1, 1)), .open, caller),
+            .open(.detail(item: episodeItem), caller),
+        ])
+        seriesModel.play(card)
+        XCTAssertEqual(series.playback.requests.map(\.start), [.saved])
+        XCTAssertEqual(series.playback.requests.map(\.title), ["Chapter 1"])
+
+        let current = F.episode(1, 2)
+        let item = ItemKey(kind: .episode, media: current.id, series: F.seriesKey, library: nil)
+        let episode = DetailHarness([.loaded(.episode(current, series: F.series(), siblings: F.seasonOneEpisodes),
+                                             freshness: .fresh)], watch: F.seriesWatch)
+        let episodeModel = episode.model(item)
+        await episodeModel.load()
+        let siblings = try XCTUnwrap(episodeModel.rails.first { $0.kind == .siblingEpisodes })
+        XCTAssertEqual(siblings.activation, .openDetail)
+        episodeModel.open(try XCTUnwrap(siblings.items.last), in: siblings)
+        episodeModel.openParent(try XCTUnwrap(episodeModel.content?.parents.first))
+        let token = episode.navigator.caller
+        XCTAssertEqual(episode.navigator.calls, [
+            .series(F.seriesItem, SeriesSelection(season: F.season1Key, episode: F.episodeKey(1, 3)), .sibling, token),
+            .series(F.seriesItem, SeriesSelection(season: F.season1Key, episode: current.id), .parent, token),
+        ])
+    }
+
+    @MainActor
+    func testTheCallerTokenFollowsThisPagesFrameOnly() async throws {
+        let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)], watch: F.movieInProgress)
+        let model = harness.model(F.movieItem)
+        await model.load()
+        let opened = harness.navigator.caller
+        let primary = try XCTUnwrap(model.actions.layout.primary)
+        let revisited = CallerToken(frame: opened.frame, visit: opened.visit + 1, epoch: opened.epoch)
+        harness.navigator.caller = revisited
+        await model.activate(primary, shownAt: model.actions.revision)
+        harness.navigator.caller = CallerToken(frame: opened.frame + 5, visit: 1, epoch: opened.epoch)
+        await model.activate(primary, shownAt: model.actions.revision)
+        XCTAssertEqual(harness.playback.requests.map(\.caller), [revisited, opened],
+                       "Another frame on top keeps the page's own token, which Rust drops")
+    }
+
+    @MainActor
+    func testMissingRecordRetriesDetailsThroughRust() async throws {
+        let harness = DetailHarness([.loaded(.missing(title: "Gone", message: "Removed from the library."), freshness: .fresh),
+                                     .loaded(.movie(F.movie), freshness: .fresh)])
+        harness.recovery.supported = [.retryCache, .diagnostics]
+        let model = harness.model(F.movieItem)
+        await model.load()
+        XCTAssertEqual(model.content?.kind, .missing)
+        XCTAssertEqual(model.content?.missingMessage, "Removed from the library.")
+        XCTAssertEqual(model.recovery.map(\.label.en), ["Back", "Retry details"])
+        XCTAssertEqual(harness.watch.reads, 0, "A missing page reads no watch state")
+
+        let retry = try XCTUnwrap(model.recovery.last)
+        await model.activate(retry, shownAt: model.actions.revision)
+        XCTAssertEqual(harness.recovery.performed, [.retryCache])
+        XCTAssertEqual(harness.records.requested, [F.movieItem, F.movieItem])
+        XCTAssertEqual(model.content?.kind, .movie)
+        XCTAssertEqual(harness.watch.reads, 1)
+
+        let back = try XCTUnwrap(model.recovery.first)
+        XCTAssertEqual(back.kind, .recovery(kind: .back))
+        await model.activate(back, shownAt: model.actions.revision)
+        XCTAssertEqual(harness.navigator.calls, [.back])
+    }
+
+    @MainActor
+    func testAFailedFirstLoadFailsThePageAndALaterFailureKeepsTheRecord() async {
+        let harness = DetailHarness([
+            .failed(message: "Server unreachable"),
+            .loaded(.movie(F.movie), freshness: .staleOffline(message: "Showing cached details.")),
+            .failed(message: "Still offline"),
+        ])
+        let model = harness.model(F.movieItem)
+        await model.load()
+        XCTAssertEqual(model.phase, .failed(message: "Server unreachable"))
+        await model.load()
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.content?.notices.map(\.title), ["Offline details"])
+        await model.load()
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.content?.title, "The Long Walk")
+        XCTAssertEqual(model.content?.notices.map(\.title), ["Couldn't update details"])
+        XCTAssertEqual(model.content?.notices.first?.message, "Still offline")
+    }
+
+    @MainActor
+    func testOfflineBlocksCardPlayAndInertSectionsDoNotOpen() async throws {
+        let harness = DetailHarness([.loaded(F.seriesRecord(), freshness: .fresh)], watch: F.seriesWatch)
+        harness.readiness.readiness = Readiness(networkActions: false, networkMessage: nil, substrate: true)
+        let model = harness.model(F.seriesItem)
+        await model.load()
+        XCTAssertFalse(model.canLaunch)
+        XCTAssertEqual(model.actions.layout.primary?.disabledReason, "Reconnect before starting playback.")
+        let episodes = try XCTUnwrap(model.rails.first { $0.kind == .episodes })
+        let card = try XCTUnwrap(episodes.items.first)
+        model.play(card)
+        XCTAssertEqual(harness.playback.requests, [])
+        var inert = episodes
+        inert.activation = .inert
+        model.open(card, in: inert)
+        XCTAssertEqual(harness.navigator.calls, [])
+    }
+}

@@ -1,0 +1,319 @@
+import Observation
+import FerrexPresentationCore
+import FerrexPresentationFfi
+
+/// One detail page visit: reads the record and its watch state, projects them
+/// through `DetailPagePlanner` into Rust's `DetailPageHandle`, and carries out
+/// the effects Rust returns for taps (D10-D13, D17).
+///
+/// It holds no decision of its own: which actions exist, their order,
+/// availability and copy, and whether a tap does anything are the handle's.
+/// Taps carry the revision they were rendered at (`DetailShownActions`).
+@MainActor
+@Observable
+final class DetailPageModel {
+    enum Phase: Hashable, Sendable {
+        case loading
+        case ready
+        /// Nothing could be read, not even from cache.
+        case failed(message: String)
+    }
+
+    let item: ItemKey
+    private(set) var phase: Phase = .loading
+    private(set) var content: DetailContent?
+    /// The page's actions as rendered, with their revision.
+    private(set) var actions = DetailShownActions.none
+    /// Rust's recovery actions; taps carry `actions.revision` (one view).
+    private(set) var recovery: [DetailAction] = []
+    /// The selected season's Play, from its own controller.
+    private(set) var seasonActions = DetailShownActions.none
+    /// Content rails in Rust's section order, each with Rust's activation.
+    private(set) var rails: [DetailRail] = []
+    /// Rust's status note where the phone shows one: season progress that
+    /// could not be read (D12).
+    private(set) var status: String?
+    /// Rust's item note for a movie or episode, else series or season counts.
+    private(set) var watchSummary: DetailWatchSummary?
+    /// The launch gate is open, so card Play buttons can start (D8).
+    private(set) var canLaunch = true
+
+    private let services: DetailServices
+    private let page: DetailPageController
+    private let season: DetailPageController
+    /// The frame this page was opened on.
+    private let caller: CallerToken
+    @ObservationIgnored private var record: DetailRecord?
+    @ObservationIgnored private var freshness = DetailFreshness.fresh
+    @ObservationIgnored private var watch = DetailWatchSnapshot()
+    @ObservationIgnored private var plan: DetailPlan?
+    @ObservationIgnored private var selection: SeriesSelection?
+    @ObservationIgnored private var generation = 0
+
+    init(item: ItemKey, services: DetailServices) {
+        self.item = item
+        self.services = services
+        page = DetailPageController(clock: services.clock)
+        season = DetailPageController(clock: services.clock)
+        caller = services.navigator.caller
+        selection = services.navigator.seriesSelection
+    }
+
+    // MARK: Loading
+
+    /// Reads the record and shows it, then reads its watch state. A failed
+    /// re-read keeps the shown record and marks it stale (DET-06).
+    func load() async {
+        generation += 1
+        let current = generation
+        if record == nil {
+            phase = .loading
+        }
+        let result = await services.records.record(for: item)
+        guard current == generation else { return }
+        switch result {
+        case .failed(let message):
+            if record == nil {
+                phase = .failed(message: message)
+            } else {
+                freshness = .failed(message: message)
+                refresh()
+            }
+            return
+        case .loaded(let loaded, let loadedFreshness):
+            record = loaded
+            freshness = loadedFreshness
+        }
+        refresh()
+        phase = .ready
+        if case .missing? = record { return }
+        await reloadWatch(current)
+    }
+
+    private func reloadWatch(_ current: Int) async {
+        guard let record else { return }
+        let snapshot = await services.watch.snapshot(for: record)
+        guard current == generation else { return }
+        watch = snapshot
+        refresh()
+    }
+
+    /// Projects the page again from what is known now, readiness included.
+    func refresh() {
+        guard let record else { return }
+        let readiness = services.readiness.readiness
+        let plan = DetailPagePlanner.plan(DetailPlanInput(
+            item: item, record: record, freshness: freshness, watch: watch, readiness: readiness,
+            recovery: services.recovery?.supported ?? [], canSave: services.saving != nil, selection: selection))
+        self.plan = plan
+        page.show(plan.facts)
+        let view = page.view
+        actions = DetailShownActions(revision: page.revision, layout: DetailActionLayout(
+            actions: (view?.actions ?? []).map { Self.labeled($0, plan.targets) }))
+        recovery = view?.recovery ?? []
+        status = Self.statusNote(view, plan.facts)
+        watchSummary = view?.itemNote.map { Self.summary($0, plan.targets.item) } ?? plan.content.aggregateWatch
+        rails = Self.ordered(plan.content.rails, view?.sections ?? [])
+        if let selector = plan.content.seasons {
+            season.show(selector.facts)
+            let plays = (season.view?.actions ?? []).filter { Self.isPlay($0.effect) }
+            seasonActions = DetailShownActions(revision: season.revision, layout: DetailActionLayout(
+                actions: plays.map { Self.labeled($0, selector.playable) }))
+        } else {
+            seasonActions = .none
+        }
+        canLaunch = launchGate(readiness: readiness) == .open
+        content = plan.content
+    }
+
+    // MARK: Taps
+
+    /// A tap on one of the page's actions, rendered at `revision`.
+    func activate(_ action: DetailAction, shownAt revision: UInt64) async {
+        let targets = plan?.targets ?? DetailPlayTargets()
+        for effect in page.activate(action.kind, shownAt: revision) {
+            await perform(effect, targets: targets)
+        }
+    }
+
+    /// A tap on the season picker's Play, rendered at `revision`.
+    func activateSeason(_ action: DetailAction, shownAt revision: UInt64) async {
+        let targets = DetailPlayTargets(item: plan?.content.seasons?.playable)
+        for effect in season.activate(action.kind, shownAt: revision) {
+            await perform(effect, targets: targets)
+        }
+    }
+
+    /// Retry on a notice: Rust's Retry cache (Retry details) action.
+    func retryDetails() async {
+        guard let retry = recovery.first(where: { $0.kind == .recovery(kind: .retryCache) }) else {
+            await load()
+            return
+        }
+        await activate(retry, shownAt: actions.revision)
+    }
+
+    /// A season chip on a series page: recorded on the series frame, so Back
+    /// and restore keep it.
+    func selectSeason(_ key: MediaKey) {
+        guard item.kind == .series, selection?.season != key else { return }
+        let next = SeriesSelection(season: key, episode: nil)
+        selection = next
+        services.navigator.navigateSeries(item, selection: next, action: .open, caller: token)
+        refresh()
+    }
+
+    /// A rail card, when Rust's section activation opens details (D13).
+    func open(_ card: DetailRailItem, in rail: DetailRail) {
+        guard rail.activation == .openDetail else { return }
+        switch card.destination {
+        case .inert:
+            return
+        case .season(let key):
+            selectSeason(key)
+        case .episode(let link):
+            if item.kind == .series, let series = link.series, let selected = link.selection {
+                selection = selected
+                services.navigator.navigateSeries(series, selection: selected, action: .open, caller: token)
+            }
+            services.navigator.open(.detail(item: link.item), caller: token)
+        case .sibling(let link):
+            if let series = link.series, let selected = link.selection {
+                services.navigator.navigateSeries(series, selection: selected, action: .sibling, caller: token)
+            } else {
+                services.navigator.open(.detail(item: link.item), caller: token)
+            }
+        }
+    }
+
+    /// A card's own Play: the episode's saved position decides where it starts.
+    func play(_ card: DetailRailItem) {
+        guard canLaunch, let playable = card.play else { return }
+        services.playback.play(DetailPlayRequest(target: playable.target, start: .saved, mpv: false, caller: token,
+                                                 title: playable.title))
+    }
+
+    /// An episode's or season's parent control (DET-08).
+    func openParent(_ link: DetailParentLink) {
+        services.navigator.navigateSeries(link.series, selection: link.selection, action: .parent, caller: token)
+    }
+
+    func back() {
+        services.navigator.back()
+    }
+
+    // MARK: Effects
+
+    private func perform(_ effect: DetailEffect, targets: DetailPlayTargets) async {
+        switch effect {
+        case .play(let subject, let start, let mpv):
+            guard let playable = targets[subject] else { return }
+            services.playback.play(DetailPlayRequest(target: playable.target, start: start, mpv: mpv, caller: token,
+                                                     title: playable.title))
+        case .openSave:
+            services.saving?.openSave(for: item, title: content?.title ?? "")
+        case .watch(let command):
+            await performWatch(command)
+        case .recover(let kind):
+            await recover(kind)
+        }
+    }
+
+    private func performWatch(_ command: WatchCommand) async {
+        guard let record else { return }
+        let current = generation
+        if command == .reload {
+            await reloadWatch(current)
+            return
+        }
+        guard let target = plan?.watchTarget else { return }
+        // Rust shows "Updating…" and holds further writes while this runs (D11).
+        watch.pending = true
+        refresh()
+        let snapshot = await services.watch.perform(command, on: target, for: record)
+        guard current == generation else { return }
+        watch = snapshot
+        refresh()
+    }
+
+    private func recover(_ kind: RecoveryKind) async {
+        switch kind {
+        case .back:
+            services.navigator.back()
+        case .retryCache:
+            if services.recovery?.supported.contains(.retryCache) == true {
+                services.recovery?.perform(.retryCache)
+            }
+            await load()
+        default:
+            services.recovery?.perform(kind)
+        }
+    }
+
+    /// The navigator's token while this page's frame is on top (a season
+    /// selection starts a new visit of the same frame), else the one captured
+    /// when the page opened, which Rust drops as stale (I2).
+    private var token: CallerToken {
+        let live = services.navigator.caller
+        return live.frame == caller.frame ? live : caller
+    }
+
+    // MARK: Projection helpers
+
+    private static func isPlay(_ effect: DetailEffect) -> Bool {
+        if case .play = effect { return true }
+        return false
+    }
+
+    private static func labeled(_ action: DetailAction, _ targets: DetailPlayTargets) -> DetailAction {
+        guard case .play(let subject, _, _) = action.effect else { return action }
+        return labeled(action, targets[subject])
+    }
+
+    /// Starts of an episode name it (`episodePlayLabel`), as Android does;
+    /// Start over, Play from beginning and Play in MPV keep Rust's copy.
+    private static func labeled(_ action: DetailAction, _ playable: DetailPlayable?) -> DetailAction {
+        guard let playable, let place = playable.coordinates else { return action }
+        switch action.kind {
+        case .resume:
+            var position: UInt64?
+            if case .recorded(let row) = playable.progress {
+                position = row.positionMs
+            }
+            return action.relabeled(episodePlayLabel(resume: true, season: place.season, episode: place.episode,
+                                                     positionMs: position))
+        case .play, .playAgain, .playNext:
+            return action.relabeled(episodePlayLabel(resume: false, season: place.season, episode: place.episode,
+                                                     positionMs: nil))
+        default:
+            return action
+        }
+    }
+
+    private static func statusNote(_ view: DetailPageView?, _ facts: DetailFacts) -> String? {
+        guard case .episodes(_, _, _, _, _, let progress) = facts.playback, case .unavailable = progress else { return nil }
+        return view?.status?.en
+    }
+
+    private static func summary(_ note: ItemNote, _ playable: DetailPlayable?) -> DetailWatchSummary {
+        switch note.watch {
+        case .completed: DetailWatchSummary(message: note.copy.en, progress: 1, tone: .success)
+        case .inProgress: DetailWatchSummary(message: note.copy.en, progress: share(playable?.progress), tone: .accent)
+        case .unwatched: DetailWatchSummary(message: note.copy.en, progress: nil, tone: .muted)
+        }
+    }
+
+    private static func share(_ fact: ProgressFact?) -> Double? {
+        guard case .recorded(let row)? = fact, let duration = row.durationMs, duration > 0 else { return nil }
+        return min(Double(row.positionMs) / Double(duration), 1)
+    }
+
+    /// Rails in Rust's section order (D13), each with Rust's activation.
+    private static func ordered(_ rails: [DetailRail], _ sections: [DetailSection]) -> [DetailRail] {
+        sections.compactMap { section in
+            guard var rail = rails.first(where: { $0.kind == section.kind }) else { return nil }
+            rail.activation = section.activation
+            return rail
+        }
+    }
+}

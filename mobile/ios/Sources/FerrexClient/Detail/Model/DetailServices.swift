@@ -1,0 +1,132 @@
+import FerrexPresentationCore
+
+// The detail slice's dependencies, as protocols. Integration supplies them
+// through `DetailEnvironment` (see DetailEnvironment.swift); tests use fakes.
+// Each names the item that closes it.
+
+/// Reads a page's record.
+///
+/// Seam: U4 (the detail family's DTO decision), then the client data layer
+/// (slice 8: library sync and single-item hydration, DET-07) over
+/// `NativeSession.send(_:)`. Until then only fakes and fixtures conform.
+@MainActor
+protocol DetailRecordSource: AnyObject {
+    func record(for item: ItemKey) async -> DetailRecordLoad
+}
+
+/// Which watch record a command targets.
+enum DetailWatchTarget: Hashable, Sendable {
+    /// A movie or an episode.
+    case media(MediaKey, kind: ItemKind)
+    /// A season (bulk scope).
+    case season(MediaKey, series: MediaKey)
+    /// A series (bulk scope).
+    case series(MediaKey)
+}
+
+/// Reads watch state and carries out watch commands.
+///
+/// Seam: U4 (watch DTOs), U18 (durable prepared-operation journal before any
+/// mutating write ships), WATCH-03 (bulk confirmation through
+/// `SelectionHandle`/`bulkWatchConfirmation`). `perform` returns the state
+/// after the write settles; the page shows Rust's "Updating…" meanwhile.
+@MainActor
+protocol DetailWatchSource: AnyObject {
+    func snapshot(for record: DetailRecord) async -> DetailWatchSnapshot
+    func perform(_ command: WatchCommand, on target: DetailWatchTarget, for record: DetailRecord) async -> DetailWatchSnapshot
+}
+
+/// A start the page hands to the player: the play-intent controller's own
+/// inputs (`PlayTarget`, `StartRequest`), never a resolved position. The
+/// player slice turns it into `PlayIntentEvent.activate(request:)` under the
+/// current authority, and reports `NavEvent.playStarted(caller:)` with
+/// `caller` once playback is admitted (D15).
+struct DetailPlayRequest: Hashable, Sendable {
+    var target: PlayTarget
+    var start: StartRequest
+    /// Play in MPV rather than the built-in player (never on iOS today).
+    var mpv: Bool
+    /// The detail frame Play was pressed on.
+    var caller: CallerToken
+    /// What plays, for the player's chrome.
+    var title: String
+}
+
+/// Seam: the player slice (slice 10, `PlayIntentHandle`).
+@MainActor
+protocol DetailPlaybackRequesting: AnyObject {
+    func play(_ request: DetailPlayRequest)
+}
+
+/// The navigation a detail page asks for. Every call names the caller token
+/// it was taken on; Rust drops late or stale ones (I2).
+///
+/// Seam: the shell. `open`/`back` map onto `PhoneShellModel.open`/`back`;
+/// `navigateSeries` needs `NavEvent.seriesNavigate`, which the shell model
+/// does not expose yet, and `seriesSelection` reads
+/// `seriesSelection(frame: view.top)`.
+@MainActor
+protocol DetailNavigating: AnyObject {
+    /// The token for actions on the top frame now.
+    var caller: CallerToken { get }
+    /// The selected season and episode stored on the top frame, if any.
+    var seriesSelection: SeriesSelection? { get }
+    func open(_ surface: Surface, caller: CallerToken)
+    func navigateSeries(_ series: ItemKey, selection: SeriesSelection, action: SeriesNavigation, caller: CallerToken)
+    func back()
+}
+
+/// Connection, cache and diagnostics recovery a detail page offers.
+///
+/// Seam: the Session and Settings slices (cache sync, change server, reset
+/// connection, diagnostics export after U23). `.back` and the page's own
+/// reload are handled here; `supported` lists what the host can carry out.
+@MainActor
+protocol DetailRecoveryHandling: AnyObject {
+    var supported: Set<RecoveryKind> { get }
+    func perform(_ kind: RecoveryKind)
+}
+
+/// Opens collection save for a title.
+///
+/// Seam: the collections slice (`CollectionSaveHandle`).
+@MainActor
+protocol DetailSaving: AnyObject {
+    func openSave(for item: ItemKey, title: String)
+}
+
+/// Launch-gate inputs (D8), read whenever the page is projected. An
+/// `@Observable` provider makes a change re-project the visible page.
+///
+/// Seam: the Session slice, from `NativeSessionState`.
+@MainActor
+protocol DetailReadinessProviding: AnyObject {
+    var readiness: Readiness { get }
+}
+
+/// Everything a detail page needs besides artwork.
+@MainActor
+final class DetailServices {
+    let records: any DetailRecordSource
+    let watch: any DetailWatchSource
+    let playback: any DetailPlaybackRequesting
+    let navigator: any DetailNavigating
+    let readiness: any DetailReadinessProviding
+    let recovery: (any DetailRecoveryHandling)?
+    let saving: (any DetailSaving)?
+    let clock: any PresentationClock
+
+    init(records: any DetailRecordSource, watch: any DetailWatchSource, playback: any DetailPlaybackRequesting,
+         navigator: any DetailNavigating, readiness: any DetailReadinessProviding,
+         recovery: (any DetailRecoveryHandling)? = nil, saving: (any DetailSaving)? = nil,
+         clock: any PresentationClock) {
+        self.records = records
+        self.watch = watch
+        self.playback = playback
+        self.navigator = navigator
+        self.readiness = readiness
+        self.recovery = recovery
+        self.saving = saving
+        self.clock = clock
+    }
+}

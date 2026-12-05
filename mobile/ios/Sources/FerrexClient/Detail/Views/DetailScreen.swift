@@ -1,0 +1,313 @@
+import SwiftUI
+import FerrexPresentationCore
+
+/// Owns one page visit's model and keeps it projected as readiness changes.
+struct DetailPageHost: View {
+    let environment: DetailEnvironment
+    @State private var model: DetailPageModel
+
+    init(item: ItemKey, environment: DetailEnvironment) {
+        self.environment = environment
+        _model = State(initialValue: DetailPageModel(item: item, services: environment.services))
+    }
+
+    var body: some View {
+        DetailScreen(model: model, images: environment.images)
+            .task { await model.load() }
+            .onChange(of: environment.services.readiness.readiness) { model.refresh() }
+    }
+}
+
+/// A movie, series, season or episode page (Android `PhoneCompactDetail`):
+/// artwork, identity, Rust's actions, synopsis, parents, the season picker and
+/// episodes, then rails in Rust's section order and a Details disclosure.
+struct DetailScreen: View {
+    let model: DetailPageModel
+    let images: (any DetailImageSource)?
+
+    var body: some View {
+        Group {
+            switch model.phase {
+            case .loading:
+                DetailStateView(symbol: nil, title: "Loading details", message: nil, retry: nil)
+            case .failed(let message):
+                DetailStateView(symbol: "exclamationmark.triangle", title: "Details unavailable", message: message) {
+                    Task { await model.load() }
+                }
+            case .ready:
+                if let content = model.content {
+                    page(content)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .overlay(alignment: .topLeading) { backButton }
+        .background { DetailPalette.canvas.ignoresSafeArea() }
+        .foregroundStyle(DetailPalette.text)
+    }
+
+    private var backButton: some View {
+        Button { model.back() } label: {
+            Image(systemName: "chevron.left")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(DetailPalette.text)
+                .shadow(color: .black.opacity(0.6), radius: 4)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 8)
+        .accessibilityLabel("Back")
+    }
+
+    private func page(_ content: DetailContent) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                DetailHeroView(hero: content.hero, title: content.title, images: images)
+                VStack(alignment: .leading, spacing: 18) {
+                    DetailIdentity(content: content, images: images)
+                    if content.kind == .missing {
+                        missing(content)
+                    } else {
+                        sections(content)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 32)
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    @ViewBuilder
+    private func sections(_ content: DetailContent) -> some View {
+        DetailActionBar(shown: model.actions) { action, revision in
+            Task { await model.activate(action, shownAt: revision) }
+        }
+        if let summary = model.watchSummary {
+            DetailWatchSummaryView(summary: summary)
+        }
+        if let status = model.status {
+            Text(status)
+                .font(.footnote)
+                .foregroundStyle(DetailPalette.muted)
+        }
+        notices(content)
+        if let overview = content.overview, !overview.isEmpty {
+            DetailSynopsis(text: overview)
+        }
+        if !content.parents.isEmpty {
+            DetailParentLinks(links: content.parents) { model.openParent($0) }
+        }
+        if let selector = content.seasons {
+            DetailSeasonPicker(selector: selector, actions: model.seasonActions, select: { model.selectSeason($0) }) {
+                action, revision in Task { await model.activateSeason(action, shownAt: revision) }
+            }
+        }
+        ForEach(shownRails(content)) { rail in
+            if rail.kind == .episodes {
+                VStack(alignment: .leading, spacing: 6) {
+                    if content.seasons == nil {
+                        DetailSectionTitle(text: rail.title)
+                    }
+                    DetailEpisodeList(rail: rail, images: images, canLaunch: model.canLaunch,
+                                      open: { model.open($0, in: rail) }, play: { model.play($0) })
+                }
+            } else {
+                DetailRailView(rail: rail, images: images, canLaunch: model.canLaunch,
+                               open: { model.open($0, in: rail) }, play: { model.play($0) })
+            }
+        }
+        DetailDisclosure(facts: content.facts, quietRails: quietRails(), recovery: model.recovery) { action in
+            Task { await model.activate(action, shownAt: model.actions.revision) }
+        }
+    }
+
+    @ViewBuilder
+    private func notices(_ content: DetailContent) -> some View {
+        ForEach(model.actions.layout.retries, id: \.kind) { action in
+            DetailNoticeRow(title: action.kind == .retryWatchWrite ? "Watch change not confirmed" : "Watch state unavailable",
+                            message: nil, actionLabel: action.label.en, enabled: action.isEnabled,
+                            reason: action.disabledReason) {
+                Task { await model.activate(action, shownAt: model.actions.revision) }
+            }
+        }
+        ForEach(content.notices) { notice in
+            if notice.retriesDetails {
+                DetailNoticeRow(title: notice.title, message: notice.message, actionLabel: "Retry", enabled: true,
+                                reason: nil) {
+                    Task { await model.retryDetails() }
+                }
+            } else {
+                DetailNoticeRow(title: notice.title, message: notice.message, actionLabel: nil, enabled: true,
+                                reason: nil, tap: nil)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func missing(_ content: DetailContent) -> some View {
+        if let message = content.missingMessage {
+            Text(message)
+                .font(.body)
+                .foregroundStyle(DetailPalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        notices(content)
+        HStack(spacing: 20) {
+            ForEach(model.recovery, id: \.kind) { action in
+                Button(action.label.en) {
+                    Task { await model.activate(action, shownAt: model.actions.revision) }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DetailPalette.accent)
+                .buttonStyle(.plain)
+                .frame(minHeight: 44)
+                .disabled(!action.isEnabled)
+            }
+        }
+    }
+
+    /// Rails with cards; on a series page the season picker replaces the
+    /// seasons rail (as on Android).
+    private func shownRails(_ content: DetailContent) -> [DetailRail] {
+        model.rails.filter { rail in
+            !rail.items.isEmpty && !(rail.kind == .seasons && content.seasons != nil)
+        }
+    }
+
+    /// Rails with nothing to show, listed under Details with their reason.
+    private func quietRails() -> [DetailRail] {
+        model.rails.filter { $0.items.isEmpty }
+    }
+}
+
+/// The backdrop, fading into the canvas.
+struct DetailHeroView: View {
+    let hero: DetailHero
+    let title: String
+    let images: (any DetailImageSource)?
+
+    var body: some View {
+        DetailArtwork(ref: hero.backdrop, label: nil, placeholder: "film", images: images)
+            .frame(maxWidth: .infinity)
+            .aspectRatio(16 / 9, contentMode: .fit)
+            .overlay {
+                LinearGradient(colors: [DetailPalette.canvas.opacity(0.35), .clear, DetailPalette.canvas],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// Poster (or an episode's still) beside the title, subtitle and metadata.
+struct DetailIdentity: View {
+    let content: DetailContent
+    let images: (any DetailImageSource)?
+    @ScaledMetric(relativeTo: .body) private var posterWidth: CGFloat = 92
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            if let poster = content.hero.poster {
+                let width = content.hero.posterIsStill ? posterWidth * 1.6 : posterWidth
+                DetailArtwork(ref: poster, label: "\(content.title) \(content.hero.posterIsStill ? "still" : "poster")",
+                              placeholder: content.hero.posterIsStill ? "tv" : "film", images: images)
+                    .frame(width: width, height: content.hero.posterIsStill ? width * 9 / 16 : width * 3 / 2)
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(content.title)
+                    .font(.title2.weight(.bold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if let subtitle = content.subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(DetailPalette.muted)
+                }
+                if !content.metadata.isEmpty {
+                    metadataLine(content.metadata)
+                        .font(.footnote)
+                }
+                if !content.genres.isEmpty {
+                    Text(content.genres.joined(separator: " · "))
+                        .font(.footnote)
+                        .foregroundStyle(DetailPalette.muted)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// `2024 · 112 min · PG-13 · ★ 7.4`, each fact in its tone.
+    private func metadataLine(_ items: [DetailMetadataItem]) -> Text {
+        let separator: Text = Text(verbatim: "  ·  ").foregroundStyle(DetailPalette.muted)
+        return items.dropFirst().reduce(metadataText(items[0])) { line, item in
+            Text("\(line)\(separator)\(metadataText(item))")
+        }
+    }
+
+    private func metadataText(_ item: DetailMetadataItem) -> Text {
+        Text(verbatim: item.label).foregroundStyle(DetailPalette.tone(item.tone))
+    }
+}
+
+/// Rust's item note (or series counts) with a thin watched-share line.
+struct DetailWatchSummaryView: View {
+    let summary: DetailWatchSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(summary.message)
+                .font(.footnote)
+                .foregroundStyle(DetailPalette.tone(summary.tone))
+                .fixedSize(horizontal: false, vertical: true)
+            if let progress = summary.progress {
+                ProgressView(value: min(max(progress, 0), 1))
+                    .tint(DetailPalette.accent)
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Loading and load-failure states, with Retry when there is something to retry.
+struct DetailStateView: View {
+    let symbol: String?
+    let title: String
+    let message: String?
+    let retry: (() -> Void)?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.largeTitle)
+                    .foregroundStyle(DetailPalette.muted)
+                    .accessibilityHidden(true)
+            } else {
+                ProgressView()
+                    .tint(DetailPalette.muted)
+            }
+            Text(title)
+                .font(.headline)
+            if let message, !message.isEmpty {
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(DetailPalette.muted)
+                    .multilineTextAlignment(.center)
+            }
+            if let retry {
+                Button("Retry", action: retry)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DetailPalette.accent)
+                    .buttonStyle(.plain)
+                    .frame(minHeight: 44)
+            }
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+    }
+}

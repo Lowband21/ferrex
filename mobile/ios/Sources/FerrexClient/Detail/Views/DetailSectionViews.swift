@@ -1,0 +1,389 @@
+import SwiftUI
+import FerrexPresentationCore
+
+/// A section title, read as a header.
+struct DetailSectionTitle: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.title3.weight(.semibold))
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The synopsis, collapsed to a few lines with a More/Less control.
+struct DetailSynopsis: View {
+    let text: String
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Short synopses show whole; there is nothing to expand.
+    private var collapsible: Bool { text.count > 220 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(text)
+                .font(.body)
+                .foregroundStyle(DetailPalette.text.opacity(0.92))
+                .lineLimit(expanded || !collapsible ? nil : 4)
+                .fixedSize(horizontal: false, vertical: true)
+            if collapsible {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { expanded.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(expanded ? "Less" : "More")
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .imageScale(.small)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DetailPalette.accent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(expanded ? "Show less of the synopsis" : "Show the full synopsis")
+            }
+        }
+    }
+}
+
+/// An episode's or season's parent controls (DET-08), with Rust's labels.
+struct DetailParentLinks: View {
+    let links: [DetailParentLink]
+    let open: (DetailParentLink) -> Void
+
+    var body: some View {
+        HStack(spacing: 20) {
+            ForEach(links) { link in
+                Button { open(link) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.left")
+                            .imageScale(.small)
+                        Text(link.label)
+                            .lineLimit(1)
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DetailPalette.accent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(link.label)
+            }
+        }
+    }
+}
+
+/// A series page's seasons as underlined tabs, with the selected season's Play.
+struct DetailSeasonPicker: View {
+    let selector: DetailSeasonSelector
+    let actions: DetailShownActions
+    let select: (MediaKey) -> Void
+    let activate: (DetailAction, UInt64) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                DetailSectionTitle(text: selector.selectedLabel)
+                Spacer(minLength: 8)
+                if let primary = actions.layout.primary {
+                    DetailPrimaryButton(action: primary) { activate(primary, actions.revision) }
+                }
+            }
+            if selector.seasons.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 20) {
+                        ForEach(selector.seasons) { chip in
+                            Button { select(chip.id) } label: {
+                                VStack(spacing: 6) {
+                                    Text(chip.label)
+                                        .font(.subheadline.weight(chip.selected ? .semibold : .regular))
+                                        .foregroundStyle(chip.selected ? DetailPalette.text : DetailPalette.muted)
+                                    Rectangle()
+                                        .fill(DetailPalette.accent)
+                                        .frame(height: 2)
+                                        .opacity(chip.selected ? 1 : 0)
+                                }
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(chip.label)
+                            .accessibilityValue(chip.badge ?? "")
+                            .accessibilityAddTraits(chip.selected ? .isSelected : [])
+                        }
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: selector.selected)
+            }
+        }
+    }
+}
+
+/// A season's episodes as rows: the card opens the episode (when Rust's
+/// section activation allows), the trailing control plays it.
+struct DetailEpisodeList: View {
+    let rail: DetailRail
+    let images: (any DetailImageSource)?
+    let canLaunch: Bool
+    let open: (DetailRailItem) -> Void
+    let play: (DetailRailItem) -> Void
+    @ScaledMetric(relativeTo: .body) private var stillWidth: CGFloat = 124
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(rail.items) { item in
+                HStack(alignment: .center, spacing: 12) {
+                    Button { open(item) } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            DetailArtwork(ref: item.art, label: nil, placeholder: "tv", images: images)
+                                .frame(width: stillWidth, height: stillWidth * 9 / 16)
+                                .overlay(alignment: .bottom) { DetailProgressLine(progress: item.progress) }
+                                .clipShape(RoundedRectangle(cornerRadius: 3))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(item.selected ? DetailPalette.accent : DetailPalette.text)
+                                    .lineLimit(2)
+                                if let subtitle = item.subtitle {
+                                    Text(subtitle)
+                                        .font(.footnote)
+                                        .foregroundStyle(DetailPalette.muted)
+                                        .lineLimit(2)
+                                }
+                                if let badge = item.badge {
+                                    Text(badge)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(DetailPalette.accent)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(rail.activation != .openDetail)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(item.selected ? .isSelected : [])
+                    if item.play != nil {
+                        Button { play(item) } label: {
+                            Image(systemName: "play.circle")
+                                .font(.title2)
+                                .foregroundStyle(canLaunch ? DetailPalette.play : DetailPalette.muted)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canLaunch)
+                        .accessibilityLabel(item.playLabel ?? "Play \(item.title)")
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+    }
+}
+
+/// A horizontal rail: sibling episodes (stills), credits (profiles) or
+/// related titles (text cards, DET-05). Bounded by the planner (DET-04).
+struct DetailRailView: View {
+    let rail: DetailRail
+    let images: (any DetailImageSource)?
+    let canLaunch: Bool
+    let open: (DetailRailItem) -> Void
+    let play: (DetailRailItem) -> Void
+    @ScaledMetric(relativeTo: .body) private var profileSize: CGFloat = 64
+    @ScaledMetric(relativeTo: .body) private var cardWidth: CGFloat = 148
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            DetailSectionTitle(text: rail.title)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(rail.items) { item in
+                        card(item)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func card(_ item: DetailRailItem) -> some View {
+        switch rail.card {
+        case .profile:
+            VStack(spacing: 6) {
+                DetailArtwork(ref: item.art, label: nil, placeholder: "person.fill", images: images)
+                    .frame(width: profileSize, height: profileSize)
+                    .clipShape(Circle())
+                Text(item.title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                if let subtitle = item.subtitle {
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(DetailPalette.muted)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .frame(width: profileSize + 24, alignment: .top)
+            .accessibilityElement(children: .combine)
+        case .text:
+            HStack(alignment: .top, spacing: 8) {
+                Rectangle()
+                    .fill(DetailPalette.line)
+                    .frame(width: 2)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(3)
+                    if let subtitle = item.subtitle {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(DetailPalette.muted)
+                    }
+                }
+            }
+            .frame(width: cardWidth, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        case .poster, .still:
+            VStack(alignment: .leading, spacing: 6) {
+                Button { open(item) } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        DetailArtwork(ref: item.art, label: nil, placeholder: rail.card == .still ? "tv" : "film",
+                                      images: images)
+                            .frame(width: cardWidth, height: rail.card == .still ? cardWidth * 9 / 16 : cardWidth * 3 / 2)
+                            .overlay(alignment: .bottom) { DetailProgressLine(progress: item.progress) }
+                            .overlay {
+                                if item.selected {
+                                    Rectangle().stroke(DetailPalette.accent, lineWidth: 2)
+                                }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 3))
+                        Text(item.title)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(item.selected ? DetailPalette.accent : DetailPalette.text)
+                            .lineLimit(2)
+                        if let badge = item.badge {
+                            Text(badge)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(DetailPalette.accent)
+                        }
+                    }
+                    .frame(width: cardWidth, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(rail.activation != .openDetail)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(item.selected ? .isSelected : [])
+                if item.play != nil {
+                    Button { play(item) } label: {
+                        Label(item.playLabel ?? "Play", systemImage: "play.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(canLaunch ? DetailPalette.play : DetailPalette.muted)
+                            .lineLimit(1)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canLaunch)
+                    .accessibilityLabel(item.playLabel ?? "Play \(item.title)")
+                }
+            }
+        }
+    }
+}
+
+/// A thin watched-share line along the bottom of artwork.
+struct DetailProgressLine: View {
+    let progress: Double?
+
+    var body: some View {
+        if let progress, progress > 0 {
+            GeometryReader { proxy in
+                Rectangle()
+                    .fill(DetailPalette.accent)
+                    .frame(width: proxy.size.width * min(progress, 1), height: 3)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+            }
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Facts, unavailable sections and recovery, collapsed under "Details" so
+/// they stay reachable without dominating the page.
+struct DetailDisclosure: View {
+    let facts: [DetailFactItem]
+    let quietRails: [DetailRail]
+    let recovery: [DetailAction]
+    let activate: (DetailAction) -> Void
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Details")
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .imageScale(.small)
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DetailPalette.muted)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(expanded ? "Hide details" : "Show details")
+            if expanded {
+                ForEach(facts, id: \.self) { fact in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(fact.label)
+                            .foregroundStyle(DetailPalette.muted)
+                        Spacer(minLength: 12)
+                        Text(fact.value)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    .font(.footnote)
+                    .accessibilityElement(children: .combine)
+                }
+                ForEach(quietRails) { rail in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(rail.title)
+                            .foregroundStyle(DetailPalette.muted)
+                        Spacer(minLength: 12)
+                        Text(Self.message(rail.state))
+                            .multilineTextAlignment(.trailing)
+                    }
+                    .font(.footnote)
+                    .accessibilityElement(children: .combine)
+                }
+                ForEach(recovery.filter { $0.kind != .recovery(kind: .back) }, id: \.kind) { action in
+                    Button(action.label.en) { activate(action) }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(action.role == .destructive ? DetailPalette.danger : DetailPalette.accent)
+                        .buttonStyle(.plain)
+                        .frame(minHeight: 44)
+                        .disabled(!action.isEnabled)
+                        .accessibilityHint(action.disabledReason ?? "")
+                }
+            }
+        }
+    }
+
+    private static func message(_ state: DetailRailState) -> String {
+        switch state {
+        case .available: ""
+        case .empty(let message), .unavailable(let message): message
+        }
+    }
+}
