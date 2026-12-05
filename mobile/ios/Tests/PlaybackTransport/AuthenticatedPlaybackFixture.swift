@@ -1,0 +1,256 @@
+#if canImport(AVFoundation) && canImport(Network)
+import AVFoundation
+import Foundation
+import Network
+
+/// A per-test HTTP origin. Credentials exist only in memory, and media requests
+/// must carry the current playback cookie rather than the account credential.
+/// This exercises the native HTTP/AVFoundation adapter, not production login.
+final class AuthenticatedPlaybackFixture: @unchecked Sendable {
+    enum Failure: Error { case setup, encoding, protocolViolation }
+    struct Snapshot {
+        let tickets: Int
+        let mediaRequests: Int
+        let rangeRequests: Int
+        let distinctGrants: Int
+        let leakedAccountHeaders: Int
+    }
+    let mediaID = UUID()
+    private let parentID = UUID()
+    private let capability = UUID().uuidString.lowercased()
+    private let login = UUID().uuidString
+    private let bytes: Data
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "org.ferrex.tests.authenticated-playback")
+    private let lock = NSLock()
+    private var ready = false
+    private var failed = false
+    private var grant: String?
+    private var tickets = 0
+    private var mediaRequests = 0
+    private var rangeRequests = 0
+    private var grantsUsed = Set<String>()
+    private var leakedAccountHeaders = 0
+    private var connections: [UUID: NWConnection] = [:]
+
+    init(bytes: Data) throws {
+        self.bytes = bytes
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+    }
+
+    private var path: String {
+        "/__ferrex_connect/\(capability)/api/v1/stream/\(mediaID.uuidString.lowercased())"
+    }
+
+    func start() async throws -> URL {
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            self.lock.withLock {
+                switch state {
+                case .ready: self.ready = true
+                case .failed: self.failed = true
+                default: break
+                }
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { connection.cancel(); return }
+            let id = UUID()
+            self.lock.withLock { self.connections[id] = connection }
+            connection.start(queue: self.queue)
+            self.receive(connection, id: id, accumulated: Data())
+        }
+        listener.start(queue: queue)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while ContinuousClock.now < deadline {
+            let state = lock.withLock { (ready, failed) }
+            if state.1 { throw Failure.setup }
+            if state.0, let port = listener.port {
+                return URL(string: "http://127.0.0.1:\(port.rawValue)\(path)")!
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw Failure.setup
+    }
+
+    func stop() {
+        listener.cancel()
+        let active = lock.withLock {
+            let active = Array(connections.values)
+            connections.removeAll()
+            return active
+        }
+        active.forEach { $0.cancel() }
+    }
+
+    func ticketRequest(stream: URL, authorized: Bool = true) -> URLRequest {
+        var parts = URLComponents(url: stream, resolvingAgainstBaseURL: false)!
+        parts.path += "/ticket"
+        parts.queryItems = [URLQueryItem(name: "transport", value: "cookie_v1")]
+        var request = URLRequest(url: parts.url!)
+        if authorized { request.setValue("Bearer \(login)", forHTTPHeaderField: "Authorization") }
+        return request
+    }
+
+    func snapshot() -> Snapshot {
+        lock.withLock {
+            Snapshot(tickets: tickets, mediaRequests: mediaRequests, rangeRequests: rangeRequests,
+                     distinctGrants: grantsUsed.count, leakedAccountHeaders: leakedAccountHeaders)
+        }
+    }
+
+    func currentMediaRequest(stream: URL) throws -> URLRequest {
+        guard let token = lock.withLock({ grant }) else { throw Failure.protocolViolation }
+        var request = URLRequest(url: stream)
+        request.setValue("ferrex_playback_v1=\(token)", forHTTPHeaderField: "Cookie")
+        return request
+    }
+
+    static func status(_ request: URLRequest, session: URLSession) async throws -> Int {
+        do {
+            let (_, response) = try await session.data(for: request)
+            guard let response = response as? HTTPURLResponse else { throw Failure.protocolViolation }
+            return response.statusCode
+        } catch { throw Failure.protocolViolation } // Never report a URL-bearing transport error.
+    }
+
+    private func receive(_ connection: NWConnection, id: UUID, accumulated: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self] data, _, complete, error in
+            guard let self else { connection.cancel(); return }
+            var received = accumulated
+            if let data { received.append(data) }
+            if let end = received.range(of: Data("\r\n\r\n".utf8)) {
+                self.reply(connection, id: id, request: Data(received[..<end.lowerBound]))
+            } else if error != nil || complete || received.count > 32 * 1024 {
+                self.close(connection, id: id)
+            } else {
+                self.receive(connection, id: id, accumulated: received)
+            }
+        }
+    }
+
+    private func close(_ connection: NWConnection, id: UUID) {
+        _ = lock.withLock { connections.removeValue(forKey: id) }
+        connection.cancel()
+    }
+
+    private func reply(_ connection: NWConnection, id: UUID, request: Data) {
+        guard let text = String(data: request, encoding: .utf8) else { close(connection, id: id); return }
+        let lines = text.components(separatedBy: "\r\n")
+        let first = lines[0].split(separator: " ")
+        guard first.count == 3 else { close(connection, id: id); return }
+        let method = String(first[0]), target = String(first[1])
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].lowercased()
+            guard headers[key] == nil else { close(connection, id: id); return }
+            headers[key] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        let response: (Int, [String: String], Data) = lock.withLock {
+            if target == path + "/ticket?transport=cookie_v1" && method == "GET" {
+                guard headers["authorization"] == "Bearer \(login)", headers["cookie"] == nil else {
+                    return (401, [:], Data())
+                }
+                let secret = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").prefix(43)
+                let token = "fp1.\(mediaID.uuidString.lowercased()).\(parentID.uuidString.lowercased()).\(secret)"
+                grant = token
+                tickets += 1
+                let body = try! JSONSerialization.data(withJSONObject: ["status": "success", "data": [
+                    "access_token": token, "expires_in": 300, "transport": "cookie_v1", "cookie_name": "ferrex_playback_v1"
+                ]])
+                return (200, ["Content-Type": "application/json"], body)
+            }
+            guard target == path, method == "GET" || method == "HEAD" else { return (404, [:], Data()) }
+            if headers["authorization"] != nil { leakedAccountHeaders += 1; return (401, [:], Data()) }
+            let cookie = headers["cookie", default: ""].split(separator: ";").compactMap { entry -> String? in
+                let pair = entry.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
+                guard pair.count == 2, pair[0] == "ferrex_playback_v1" else { return nil }
+                return String(pair[1]).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            }
+            guard let grant, cookie == [grant] else { return (401, [:], Data()) }
+            mediaRequests += 1
+            grantsUsed.insert(grant)
+            var result = ["Content-Type": "video/mp4", "Accept-Ranges": "bytes"]
+            if let range = headers["range"] {
+                guard range.hasPrefix("bytes="), !range.contains(",") else { return (416, [:], Data()) }
+                let bounds = range.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
+                guard bounds.count == 2 else { return (416, [:], Data()) }
+                let start: Int, end: Int
+                if bounds[0].isEmpty, let suffix = Int(bounds[1]), suffix > 0 {
+                    start = max(0, bytes.count - suffix); end = bytes.count - 1
+                } else if let lower = Int(bounds[0]), lower >= 0, lower < bytes.count {
+                    start = lower
+                    if bounds[1].isEmpty { end = bytes.count - 1 }
+                    else if let upper = Int(bounds[1]), upper >= lower { end = min(upper, bytes.count - 1) }
+                    else { return (416, [:], Data()) }
+                } else { return (416, [:], Data()) }
+                rangeRequests += 1
+                result["Content-Range"] = "bytes \(start)-\(end)/\(bytes.count)"
+                result["Content-Length"] = String(end - start + 1)
+                return (206, result, method == "HEAD" ? Data() : bytes.subdata(in: start..<(end + 1)))
+            }
+            result["Content-Length"] = String(bytes.count)
+            return (200, result, method == "HEAD" ? Data() : bytes)
+        }
+        var responseHeaders = response.1
+        responseHeaders["Content-Length"] = responseHeaders["Content-Length"] ?? String(response.2.count)
+        responseHeaders["Connection"] = "close"
+        responseHeaders["Cache-Control"] = "no-store"
+        let head = "HTTP/1.1 \(response.0) Response\r\n" + responseHeaders.sorted(by: { $0.key < $1.key }).map { "\($0.key): \($0.value)\r\n" }.joined() + "\r\n"
+        var payload = Data(head.utf8); payload.append(response.2)
+        connection.send(content: payload, completion: .contentProcessed { [weak self] _ in self?.close(connection, id: id) })
+    }
+
+    @MainActor
+    static func movie() async throws -> Data {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
+        writer.shouldOptimizeForNetworkUse = true
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 180,
+            AVVideoCompressionPropertiesKey: [AVVideoMaxKeyFrameIntervalKey: 10]
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 320, kCVPixelBufferHeightKey as String: 180
+        ])
+        guard writer.canAdd(input) else { throw Failure.encoding }
+        writer.add(input)
+        guard writer.startWriting() else { throw Failure.encoding }
+        writer.startSession(atSourceTime: .zero)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        for frame in 0..<160 {
+            while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing, ContinuousClock.now < deadline else { throw Failure.encoding }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            var buffer: CVPixelBuffer?
+            guard let pool = adaptor.pixelBufferPool,
+                  CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
+                  let buffer else { throw Failure.encoding }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            let base = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self)
+            let stride = CVPixelBufferGetBytesPerRow(buffer)
+            for y in 0..<180 { for x in 0..<320 {
+                let offset = y * stride + x * 4
+                base[offset] = UInt8((x + frame * 3) % 256)
+                base[offset + 1] = UInt8((y + frame * 5) % 256)
+                base[offset + 2] = UInt8((frame * 7) % 256)
+                base[offset + 3] = 255
+            } }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 10)) else { throw Failure.encoding }
+        }
+        input.markAsFinished()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            writer.finishWriting { continuation.resume() }
+        }
+        guard writer.status == .completed else { throw Failure.encoding }
+        return try Data(contentsOf: file)
+    }
+}
+#endif
