@@ -138,6 +138,25 @@ final class NativeMediaSessionPolicyTests: XCTestCase {
         XCTAssertEqual(commands, [.play])
     }
 
+    func testAnObserverThatRevokesLeavesTheLockScreenEmpty() throws {
+        var media: NativeMediaSession?
+        var observed = 0
+        let session = NativeMediaSession(player: AVPlayer(), audio: RecordingAudioSession(), command: { _ in },
+                                         observation: { _ in
+            observed += 1
+            media?.revoke() // the owner ends the item while it consumes this observation
+        })
+        media = session
+        try session.start(observeSystemEvents: false)
+        defer { session.stop(); media = nil }
+        authorize(session)
+        report(session, playing: true)
+        XCTAssertEqual(observed, 1)
+        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo, "the revoked item was put back on the lock screen")
+        report(session, playing: true)
+        XCTAssertEqual(observed, 1, "a revoked session still delivered observations")
+    }
+
     private func authorize(_ media: NativeMediaSession) {
         media.authorize(title: "Fixture", validUntilContinuousUS: HostClock.sample().continuousUS + 60_000_000,
                         observationSource: .localDecoder)

@@ -347,7 +347,11 @@ public final class NativeMediaSession {
         lastPlaying = value.playing
         lastPositionUS = value.positionUS
         lastDurationUS = value.durationUS
+        let lease = leaseID
         observation(value)
+        // The owner may revoke, park or replace the item while it consumes the
+        // observation; never put the retired item back on the lock screen.
+        guard leaseID == lease, deadline != nil, !parked else { return }
         publishNowPlaying(positionUS: value.positionUS, durationUS: value.durationUS, rate: value.playing ? value.rate : 0)
     }
     private func publishNowPlaying(positionUS: UInt64, durationUS: UInt64?, rate: Double) {
