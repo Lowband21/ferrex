@@ -1,0 +1,285 @@
+import Foundation
+import FlatBuffers
+import FerrexFoundation
+import FerrexPresentationCore
+import FerrexPresentationFfi
+
+/// Detail records from library sync (DET-01 to DET-06), as Android's
+/// `DetailCache.resolve` reads them.
+///
+/// - A movie comes from its library's movie batches; a cache miss syncs that
+///   library once and reads again.
+/// - A series, season or episode comes from its library's series bundles
+///   when that archive was synced (Retry on a series library); otherwise its
+///   series' one bundle is fetched on its own (Android's occurrence
+///   hydration) and kept apart from the sync cache.
+/// - An item without its library, or a season or episode without its series,
+///   cannot be resolved here: the JSON `references:resolve` family is a later lane.
+@MainActor
+final class LiveDetailRecords: DetailRecordSource {
+    private weak var data: LiveClientData?
+
+    init(data: LiveClientData) {
+        self.data = data
+    }
+
+    func record(for item: ItemKey) async -> DetailRecordLoad {
+        guard let data, let scope = data.scope else { return .failed(message: "Sign in to load details.") }
+        guard let media = LibraryIdentity.canonical(item.media) else {
+            return .loaded(Self.missing("This title's identity is not valid."), freshness: .fresh)
+        }
+        guard let library = item.library.flatMap(LibraryIdentity.canonical) else {
+            return .loaded(Self.missing("Details need the title's library. Open it again from its library."),
+                           freshness: .fresh)
+        }
+        guard scope.permits(library) else {
+            return .loaded(Self.missing("This title is outside the libraries this account may browse."), freshness: .fresh)
+        }
+        switch item.kind {
+        case .movie:
+            return await movie(media, library: library, scope: scope, data: data)
+        case .series, .season, .episode:
+            let series = item.kind == .series ? media : item.series.flatMap(LibraryIdentity.canonical)
+            return await seriesItem(item.kind, media, series: series, library: library, scope: scope, data: data)
+        }
+    }
+
+    private func movie(_ media: String, library: String, scope: LibraryScope, data: LiveClientData) async -> DetailRecordLoad {
+        let repository = data.repository
+        var accessor = await repository.movies(scope, library: library)
+        if accessor?.movieById(media) == nil {
+            await data.librariesListed()
+            if let info = repository.state.libraries.first(where: { $0.id == library && $0.kind == .movies }) {
+                await repository.syncMovieLibrary(scope, info)
+                accessor = await repository.movies(scope, library: library)
+            }
+        }
+        guard data.scope == scope else { return .failed(message: "The session changed. Retry.") }
+        guard let movie = accessor?.movieById(media) else {
+            return .loaded(Self.missing("Movie not found in the selected repository cache. Retry cache sync or recover the connection."),
+                           freshness: freshness(of: library, data: data))
+        }
+        return .loaded(.movie(DetailMapping.movie(movie)), freshness: freshness(of: library, data: data))
+    }
+
+    private func seriesItem(_ kind: ItemKind, _ media: String, series: String?, library: String, scope: LibraryScope,
+                            data: LiveClientData) async -> DetailRecordLoad {
+        let repository = data.repository
+        if let cached = await repository.series(scope, library: library),
+           let record = DetailMapping.record(kind, media, in: cached) {
+            return .loaded(record, freshness: freshness(of: library, data: data))
+        }
+        guard let series else { return .loaded(Self.missing(Self.notCached(kind)), freshness: .fresh) }
+        switch await repository.hydratedSeries(scope, library: library, seriesId: series) {
+        case nil:
+            return .failed(message: "The session changed. Retry.")
+        case .some(.failure(let failure)):
+            return .failed(message: failure.message)
+        case .some(.success(let accessor)):
+            guard let record = DetailMapping.record(kind, media, in: accessor) else {
+                return .loaded(Self.missing(Self.notCached(kind)), freshness: .fresh)
+            }
+            guard DetailMapping.library(of: record) == library else {
+                return .failed(message: "Series bundle owner did not match")
+            }
+            return .loaded(record, freshness: .fresh)
+        }
+    }
+
+    /// The selected library's freshness as a detail page shows it.
+    private func freshness(of library: String, data: LiveClientData) -> DetailFreshness {
+        let state = data.repository.state
+        guard state.selectedLibraryId == library else { return .fresh }
+        switch state.freshness {
+        case .syncing: return .syncing
+        case .staleOffline(let message, _): return .staleOffline(message: message)
+        case .errorRetryable(let message, _), .corruptRebuilding(let message, _): return .failed(message: message)
+        case .seriesCacheIncomplete(let progress): return progress.syncInProgress ? .syncing : .fresh
+        case .empty, .fresh: return .fresh
+        }
+    }
+
+    private static func missing(_ message: String) -> DetailRecord {
+        .missing(title: "Details unavailable", message: message)
+    }
+
+    private static func notCached(_ kind: ItemKind) -> String {
+        switch kind {
+        case .season: "Season not found in cached series bundles. Retry episodes or recover the connection."
+        case .episode: "Episode not found in cached series bundles. Retry episodes or recover the connection."
+        default: "Series not found in the selected repository cache. Retry cache sync or recover the connection."
+        }
+    }
+}
+
+/// Generated FlatBuffers references to detail records (Android `DetailModels`
+/// `toDetail`): blank text is absent, zero counts and ratings are unknown.
+/// Required titles are decoded from their bytes (`LibraryWire.text`), never
+/// through the generated force-unwrapped accessor.
+enum DetailMapping {
+    static func record(_ kind: ItemKind, _ media: String, in accessor: SeriesLibraryAccessor) -> DetailRecord? {
+        switch kind {
+        case .movie:
+            return nil
+        case .series:
+            guard let series = accessor.seriesById(media) else { return nil }
+            let bundle = accessor.bundle(for: media)
+            let seasons = (bundle?.seasons ?? []).map(season).sorted {
+                (seasonOrder(number: $0.number), $0.number) < (seasonOrder(number: $1.number), $1.number)
+            }
+            let episodes = ordered((bundle?.episodes ?? []).map(episode))
+            return .series(self.series(series), seasons: seasons,
+                           episodes: episodes.isEmpty
+                               ? .unavailable(message: "Episodes unavailable for this series bundle. Retry episodes to refresh the current per-series cache root.")
+                               : .available(episodes))
+        case .season:
+            guard let season = accessor.seasonById(media) else { return nil }
+            let seriesId = season.seriesId.canonical
+            let episodes = accessor.bundle(for: seriesId)?.episodes(inSeason: Int(season.seasonNumber)) ?? []
+            return .season(self.season(season), series: accessor.seriesById(seriesId).map(series),
+                           episodes: ordered(episodes.map(episode)))
+        case .episode:
+            guard let value = accessor.episodeById(media) else { return nil }
+            let seriesId = value.seriesId.canonical
+            let siblings = accessor.bundle(for: seriesId)?.episodes(inSeason: Int(value.seasonNumber)) ?? []
+            return .episode(episode(value), series: accessor.seriesById(seriesId).map(series),
+                            siblings: ordered(siblings.map(episode)))
+        }
+    }
+
+    /// The library a record belongs to.
+    static func library(of record: DetailRecord) -> String? {
+        switch record {
+        case .movie(let movie): movie.library
+        case .series(let series, _, _): series.library
+        case .season(_, let series, _): series?.library
+        case .episode(let episode, _, _): episode.library
+        case .missing: nil
+        }
+    }
+
+    static func movie(_ value: ferrex_media_MovieReference) -> DetailMovie {
+        let details = value.details
+        return DetailMovie(
+            id: value.id.canonical, library: value.libraryId.canonical,
+            title: LibraryWire.text(value.titleSegmentArray) ?? "",
+            tagline: clean(details?.tagline), overview: clean(details?.overview), releaseDate: clean(details?.releaseDate),
+            runtimeMinutes: positive(details?.runtime), contentRating: clean(details?.contentRating),
+            voteAverage: rating(details?.voteAverage), genres: details.map { genres($0.genres) } ?? [],
+            status: clean(details?.status), tmdbID: tmdb(value.tmdbId), fileName: value.file?.filename,
+            playable: value.file != nil, poster: image(details?.primaryPosterIid, .poster),
+            backdrop: image(details?.primaryBackdropIid, .backdrop), cast: details.map { cast($0.cast) } ?? [],
+            crew: details.map { crew($0.crew) } ?? [], recommendations: details.map { related($0.recommendations) } ?? [],
+            similar: details.map { related($0.similar) } ?? [])
+    }
+
+    static func series(_ value: ferrex_media_SeriesReference) -> DetailSeries {
+        let details = value.details
+        return DetailSeries(
+            id: value.id.canonical, library: value.libraryId.canonical,
+            title: LibraryWire.text(value.titleSegmentArray) ?? "",
+            tagline: clean(details?.tagline), overview: clean(details?.overview),
+            firstAirDate: clean(details?.firstAirDate), lastAirDate: clean(details?.lastAirDate),
+            seasonCount: positive(details?.availableSeasons) ?? positive(details?.numberOfSeasons),
+            episodeCount: positive(details?.availableEpisodes) ?? positive(details?.numberOfEpisodes),
+            contentRating: clean(details?.contentRating), voteAverage: rating(details?.voteAverage),
+            genres: details.map { genres($0.genres) } ?? [], status: clean(details?.status),
+            inProduction: details?.inProduction ?? false, tmdbID: tmdb(value.tmdbId),
+            poster: image(details?.primaryPosterIid, .poster), backdrop: image(details?.primaryBackdropIid, .backdrop),
+            cast: details.map { cast($0.cast) } ?? [], crew: details.map { crew($0.crew) } ?? [],
+            recommendations: details.map { related($0.recommendations) } ?? [],
+            similar: details.map { related($0.similar) } ?? [])
+    }
+
+    static func season(_ value: ferrex_media_SeasonReference) -> DetailSeason {
+        let details = value.details
+        let number = UInt32(value.seasonNumber)
+        return DetailSeason(
+            id: value.id.canonical, number: number, title: clean(details?.name) ?? "Season \(number)",
+            overview: clean(details?.overview), airDate: clean(details?.airDate),
+            episodeCount: positive(details?.episodeCount), runtimeMinutes: positive(details?.runtime),
+            poster: image(details?.primaryPosterIid, .poster))
+    }
+
+    static func episode(_ value: ferrex_media_EpisodeReference) -> DetailEpisode {
+        let details = value.details
+        let season = UInt32(value.seasonNumber)
+        let number = UInt32(value.episodeNumber)
+        return DetailEpisode(
+            id: value.id.canonical, library: value.libraryId.canonical, series: value.seriesId.canonical,
+            season: value.seasonId.canonical, seasonNumber: season, episodeNumber: number,
+            title: clean(details?.name) ?? "S\(season) E\(number)", overview: clean(details?.overview),
+            airDate: clean(details?.airDate), runtimeMinutes: positive(details?.runtime), fileName: value.file?.filename,
+            playable: value.file != nil, still: image(details?.primaryStillIid, .still),
+            guestStars: details.map { cast($0.guestStars) } ?? [], crew: details.map { crew($0.crew) } ?? [])
+    }
+
+    private static func ordered(_ episodes: [DetailEpisode]) -> [DetailEpisode] {
+        episodes.enumerated().sorted {
+            ($0.element.seasonNumber, $0.element.episodeNumber, $0.offset)
+                < ($1.element.seasonNumber, $1.element.episodeNumber, $1.offset)
+        }.map { $0.element }
+    }
+
+    private static func cast(_ credits: FlatbufferVectorOfCast) -> [DetailCredit] {
+        credits.map { credit in
+            DetailCredit(id: identity(person: credit.profile?.personId, credit: credit.creditId, tmdb: credit.id,
+                                      name: credit.name),
+                         name: clean(credit.name) ?? "Unknown cast member", role: clean(credit.character),
+                         department: clean(credit.knownForDepartment), profile: image(credit.profile?.profileIid, .profile))
+        }
+    }
+
+    private static func crew(_ credits: FlatbufferVectorOfCrew) -> [DetailCredit] {
+        credits.map { credit in
+            DetailCredit(id: identity(person: credit.profile?.personId, credit: credit.creditId, tmdb: credit.id,
+                                      name: credit.name),
+                         name: clean(credit.name) ?? "Unknown crew member", role: clean(credit.job) ?? "Crew",
+                         department: clean(credit.department) ?? "Crew", profile: image(credit.profile?.profileIid, .profile))
+        }
+    }
+
+    private static func related(_ refs: FlatbufferVectorOfRelated) -> [DetailRelatedTitle] {
+        refs.map { DetailRelatedTitle(tmdbID: tmdb($0.tmdbId), title: clean($0.title)) }
+    }
+
+    private static func genres(_ genres: FlatbufferVectorOfGenres) -> [String] {
+        genres.compactMap { clean($0.name) }
+    }
+
+    /// Person id, else credit id, else TMDB id, else name (stable within its list).
+    private static func identity(person: ferrex_ids_Uuid?, credit: String?, tmdb: UInt64, name: String?) -> String {
+        if let person { return person.canonical }
+        if let credit = clean(credit) { return credit }
+        if tmdb > 0 { return "tmdb:\(tmdb)" }
+        return clean(name) ?? ""
+    }
+
+    private static func image(_ iid: ferrex_ids_Uuid?, _ role: DetailImageRef.Role) -> DetailImageRef? {
+        iid.map { DetailImageRef(key: $0.canonical, role: role) }
+    }
+
+    private static func clean(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    private static func positive<Value: BinaryInteger>(_ value: Value?) -> Int? {
+        guard let value, value > 0 else { return nil }
+        return Int(exactly: value)
+    }
+
+    private static func rating(_ value: Float32?) -> Double? {
+        guard let value, value > 0, value.isFinite else { return nil }
+        return Double(value)
+    }
+
+    private static func tmdb(_ value: UInt64) -> Int64? {
+        value > 0 ? Int64(exactly: value) : nil
+    }
+}
+
+typealias FlatbufferVectorOfCast = FlatbufferVector<ferrex_details_CastCredit>
+typealias FlatbufferVectorOfCrew = FlatbufferVector<ferrex_details_CrewCredit>
+typealias FlatbufferVectorOfRelated = FlatbufferVector<ferrex_details_RelatedMediaRef>
+typealias FlatbufferVectorOfGenres = FlatbufferVector<ferrex_details_GenreInfo>

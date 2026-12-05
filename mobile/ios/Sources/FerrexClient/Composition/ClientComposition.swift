@@ -9,11 +9,14 @@ import FerrexPresentationCore
 ///
 /// - Session (U2, landed): `LiveSessionRuntime.product()` over
 ///   `NativeAuthorityOwner`, device-bound sign-in (U3, landed).
-/// - Library, Home, Search, detail records and watch state, artwork and the
-///   shell's restore reads: nil in the live composition until the U4 DTO
-///   decision and the client data layer (report slice 8) provide them, so
-///   those screens show the explicit unavailable state.
-/// - Account data (`AccountServiceSource` and the page sources): U4 too.
+/// - Libraries and detail records (report slice 8): `LiveClientData`, library
+///   sync over the session's request seam, bound to the session. Browse lists
+///   the libraries and their cache status; its cards wait on the library index.
+/// - Home, Search, watch state, artwork and the shell's restore reads: nil in
+///   the live composition until the client data layer's later changes provide
+///   them, so those screens show the explicit unavailable state. Detail pages
+///   need watch state too, so they stay unavailable as well.
+/// - Account data (`AccountServiceSource` and the page sources): U4.
 /// - Diagnostics export: U23. Playback: the player slice (substrate off).
 ///
 /// Three compositions exist: `live` (a user launch), `inert` (FerrexApp
@@ -37,7 +40,8 @@ struct ClientComposition {
     let shellStore: (any ShellStateStore)?
     let restoreReader: (any ShellRestoreReader)?
     let preferences: any FerrexPreferenceStore
-    let data: ClientData
+    /// The data the slices read, built once over the app's session.
+    let makeData: @MainActor (SessionModel) -> ClientData
 
     /// The composition this process launches with: inert while FerrexApp
     /// hosts tests (decided before anything else), development only when a
@@ -52,18 +56,21 @@ struct ClientComposition {
     }
 
     /// A user launch: the product session owner, file-backed shell state, and
-    /// every data seam still open (see the type's documentation).
+    /// library data bound to the session (see the type's documentation).
+    /// Nothing is read or synced before the session is ready.
     static func live() -> ClientComposition {
         ClientComposition(kind: .live, makeRuntime: { LiveSessionRuntime.product() }, clock: HostPresentationClock(),
                           shellStore: FileShellStateStore(), restoreReader: nil,
-                          preferences: UserDefaultsPreferenceStore(), data: ClientData())
+                          preferences: UserDefaultsPreferenceStore(),
+                          makeData: { session in LiveClientData.over(session).makeClientData() })
     }
 
     /// FerrexApp hosting tests: an inert runtime and nothing stored.
     static func inert() -> ClientComposition {
         ClientComposition(kind: .inert, makeRuntime: { InertSessionRuntime() }, clock: HostPresentationClock(),
                           shellStore: nil, restoreReader: nil,
-                          preferences: UserDefaultsPreferenceStore(suiteName: "ferrex.preferences.inert"), data: ClientData())
+                          preferences: UserDefaultsPreferenceStore(suiteName: "ferrex.preferences.inert"),
+                          makeData: { _ in ClientData() })
     }
 
     /// The development composition: `DevelopmentSessionRuntime` and the
@@ -82,7 +89,7 @@ struct ClientComposition {
         return ClientComposition(kind: .development, makeRuntime: { DevelopmentSessionRuntime() }, clock: clock,
                                  shellStore: store, restoreReader: DevelopmentRestoreReader(),
                                  preferences: preferences ?? UserDefaultsPreferenceStore(suiteName: "ferrex.preferences.development"),
-                                 data: data)
+                                 makeData: { _ in data })
     }
 }
 
@@ -105,6 +112,18 @@ struct ClientData {
     var account: any AccountServiceSource = UnavailableAccountService()
     /// The connection field's starting text (the development server's address).
     var suggestedServer: String? = nil
+    /// Data bound to the session: it hears every session state and cache clear.
+    var session: (any ClientDataSession)? = nil
+}
+
+/// Data that follows the session: binds to each ready account, keeps what it
+/// has through a not-ready trip, and forgets an account that signed out.
+@MainActor
+protocol ClientDataSession: AnyObject {
+    /// Every session state, before Browse and the shell follow it.
+    func follow(_ state: NativeSessionState)
+    /// The owner cleared its caches for this scope (`account` nil for the whole server).
+    func clearCaches(server: ServerKey, account: AccountKey?)
 }
 
 /// Images for Browse cards while no image source is supplied: every card

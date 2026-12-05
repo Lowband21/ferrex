@@ -7,9 +7,9 @@ import FerrexPresentationCore
 
 /// Reads a page's record.
 ///
-/// Seam: U4 (the detail family's DTO decision), then the client data layer
-/// (slice 8: library sync and single-item hydration, DET-07) over
-/// `NativeSession.send(_:)`. Until then only fakes and fixtures conform.
+/// The client data layer conforms (`LiveDetailRecords`: library sync and
+/// single-bundle hydration over the session's request seam); fakes and
+/// fixtures do in tests and the development composition.
 @MainActor
 protocol DetailRecordSource: AnyObject {
     func record(for item: ItemKey) async -> DetailRecordLoad

@@ -89,6 +89,9 @@ engineering harness and never changes its scheme, tests or acceptance inventory.
   registered with `FerrexBundledFonts.register()`.
 - `Sources/FerrexClient/{Shell,Session,Settings,Detail,Browse}/`: one directory
   per client slice. iOS-only, Swift 6, iOS 17, no third-party dependencies.
+- `Sources/FerrexClient/Data/`: the client data layer (report slice 8). Today
+  library sync: checked FlatBuffers reads of the shared schemas and the
+  session-bound library cache.
 - `Sources/FerrexClient/Composition/`: the one place the slices are wired
   together (`ClientAppModel`) and the open foundation seams are decided
   (`ClientComposition`), plus the development composition (`Development/`).
@@ -130,12 +133,17 @@ inert because the app hosts the tests.
 - **inert** while FerrexApp hosts tests (decided first, from the test runner's
   launch environment): an inert session runtime, no shell store, no data.
 - **live** for a user launch: `LiveSessionRuntime.product()` over
-  `NativeAuthorityOwner` (U2, U3), shell state in Application Support. Library,
-  Home, Search, detail records and watch state, artwork, account data and the
-  shell's restore reads stay nil until the U4 DTO decision and the client data
-  layer provide them, so those screens show the explicit unavailable state.
-  Diagnostics export waits on U23; playback on the player slice, so detail
-  pages report no playback substrate and Rust's launch gate keeps Play off.
+  `NativeAuthorityOwner` (U2, U3), shell state in Application Support, and
+  `LiveClientData` (`Data/`): library sync over the session's request seam,
+  bound to the ready account (see "Client data" below). Browse lists the
+  libraries and their cache status; its cards wait on the library index, so
+  Libraries says Browse results are not ready. Home, Search, watch state,
+  artwork, account data and the shell's restore reads stay nil until later
+  client data changes provide them, so those screens show the explicit
+  unavailable state; detail pages need watch state, so they stay unavailable
+  even though detail records are live. Diagnostics export waits on U23;
+  playback on the player slice, so detail pages report no playback substrate
+  and Rust's launch gate keeps Play off.
 - **development**, only in a debug build launched with
   `-FerrexDevelopmentComposition` (for example
   `xcrun simctl launch booted app.ferrex.client -FerrexDevelopmentComposition`):
@@ -150,6 +158,36 @@ and unbinds (clearing the account's stored state), Browse adopts each admitted
 shell envelope once and is written back into it when the scene leaves the
 foreground. Settings acts through `SessionModel`; detail pages navigate through
 the shell. `AppTests/Integration` drives this model end to end.
+
+### Client data
+
+`LiveClientData` follows the session ahead of Browse and the shell. It ports
+Android's `core/library` (`LibraryRepository`, `LibrarySyncTransport`,
+`LibraryFlatBuffers`) over `SessionModel.send`, so the owner attaches the route
+and bearer, refreshes on a 401, re-verifies access on a 403 and drops answers
+from a session that ended.
+
+- **Wire.** Each endpoint (`LibraryEndpoint`) names its one root table and a
+  byte budget; every answer is verified with `getCheckedRoot` before a field is
+  read, and every cached payload again before it is used. The library kind is
+  read as sent (an unknown kind is never synced), and text is decoded from its
+  bytes, since the verifier does not check UTF-8. The verifier refuses a media
+  union case outside the schema, so such a payload fails as a whole (Android
+  skips the item); the sync fails but what is cached stays readable.
+- **Sync.** The server computes the diff: movie libraries send their cached
+  batch versions and fetch each stale batch; series libraries fetch stale
+  bundles in chunks of 16 and resume from what arrived. Libraries lists the
+  libraries as soon as the list is read; a movie library syncs when Libraries
+  shows it, a series library's archive only on Retry. A detail
+  page whose series archive is not synced reads that series' one bundle on its
+  own, outside the sync cache.
+- **Scope.** The cache admits one partition: the ready account's server,
+  account and access grant. Answers for another scope, or of a sync that a
+  rebind or cache clear stopped, are never kept or shown; sign-out, an expired
+  login, another account or server and the owner's cache clears purge the
+  previous account's payloads. A refusal of content access, or an outage the
+  last grant no longer covers, withdraws what was read until the same scope is
+  ready again.
 
 Product checks run on the Apple worker (`ferrex-dev check --runner apple`):
 

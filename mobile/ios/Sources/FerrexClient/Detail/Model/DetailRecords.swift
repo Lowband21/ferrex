@@ -3,9 +3,9 @@ import FerrexPresentationCore
 
 // What the detail slice knows about a title, as host values.
 //
-// Seam (U4, then the client data layer, slice 8): these records are filled by a
-// `DetailRecordSource`. Until the DTO decision (U4) lands for the detail
-// family, only protocol-typed fakes and fixtures fill them; no wire format is
+// These records are filled by a `DetailRecordSource`: `LiveDetailRecords` maps
+// the library sync's FlatBuffers references (client data layer, slice 8);
+// tests and the development composition use fixtures. No wire format is
 // assumed here. Media identities are UUID strings (`MediaKey`); the planner
 // canonicalizes them before anything crosses into Rust.
 

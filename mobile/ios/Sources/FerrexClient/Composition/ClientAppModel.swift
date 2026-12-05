@@ -19,11 +19,13 @@ public final class ClientAppModel {
     public let session: SessionModel
     public let shell: PhoneShellModel
     public let account: AccountSettingsModel
-    /// Home, Libraries and Search; nil while no catalog is supplied (U4, slice 8).
+    /// Home, Libraries and Search; nil while no catalog is supplied.
     public let browse: BrowseStore?
-    /// Detail pages' services; nil while no record source is supplied (U4, slice 8).
+    /// Detail pages' services; nil while no record or watch source is supplied.
     let detail: DetailEnvironment?
     let kind: ClientComposition.Kind
+    /// The composition's data that follows the session, when it has one.
+    private let data: (any ClientDataSession)?
     /// What the session gate reports up to the app: every state and cache clear.
     private(set) var hooks = SessionGateHooks()
     private let connection: SessionConnectionIndicator
@@ -44,8 +46,9 @@ public final class ClientAppModel {
 
     init(composition: ClientComposition) {
         kind = composition.kind
-        let data = composition.data
         let session = SessionModel(runtime: composition.makeRuntime())
+        let data = composition.makeData(session)
+        self.data = data.session
         let shell = PhoneShellModel(clock: composition.clock, store: composition.shellStore,
                                     restoreReader: composition.restoreReader)
         let account = AccountSettingsModel(dependencies: AccountSettingsDependencies(
@@ -94,9 +97,10 @@ public final class ClientAppModel {
         session.start()
     }
 
-    /// Follows one session state: Browse first, so an envelope the shell
-    /// admits while binding finds Browse bound to the same account.
+    /// Follows one session state: the data first, then Browse, so an envelope
+    /// the shell admits while binding finds both bound to the same account.
     func follow(_ state: NativeSessionState) {
+        data?.follow(state)
         let phase = ShellSessionPhase(state)
         switch phase {
         case .ready(let scope):
@@ -123,8 +127,9 @@ public final class ClientAppModel {
         shell.saveState()
     }
 
-    /// The owner cleared its resume cache for this scope. The app keeps no
-    /// image or media cache of its own yet (the image pipeline is slice 8), so
-    /// there is nothing more to clear.
-    private func clearCaches(server: ServerKey, account: AccountKey?) {}
+    /// The owner cleared its resume cache for this scope; the data clears its
+    /// library cache for the same scope. The app keeps no image cache yet.
+    private func clearCaches(server: ServerKey, account: AccountKey?) {
+        data?.clearCaches(server: server, account: account)
+    }
 }

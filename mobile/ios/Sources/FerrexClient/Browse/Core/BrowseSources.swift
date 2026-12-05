@@ -2,9 +2,10 @@ import UIKit
 import FerrexPresentationCore
 
 // The data Browse renders comes only through these protocols. The client data
-// layer (library sync, prepared indices, image pipeline: report slice 8) waits
-// on U4's DTO decision and implements them over `NativeSession.send`; tests and
-// integration use fixture implementations. Every method runs on the main actor,
+// layer (report slice 8) implements them over the session's request seam:
+// `LiveLibraryCatalog` from library sync today; prepared indices, Home, Search
+// and the image pipeline in later changes. Tests and the development
+// composition use fixture implementations. Every method runs on the main actor,
 // as `NativeSession` does, and is called only while a `BrowseStore` is bound to
 // an authority: answers that arrive after the binding changed are dropped.
 
