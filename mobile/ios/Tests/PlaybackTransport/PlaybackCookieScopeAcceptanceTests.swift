@@ -5,8 +5,9 @@ import XCTest
 @testable import FerrexFoundation
 
 /// What AVFoundation actually sends with an asset's playback cookie, observed
-/// at loopback origins: never to another path, host name or port, and never
-/// across a redirect. `PlaybackCookieLeaseTests` check the cookie's attributes;
+/// at loopback origins: never to another path, host name or port, and never to
+/// another port through a redirect, whether or not AVFoundation follows it (that
+/// case logs which). `PlaybackCookieLeaseTests` check the cookie's attributes;
 /// these check the player's own requests. The direct bridge's capability path
 /// is a loopback HTTP URL like these; physical-device routes are separate.
 @MainActor
@@ -75,8 +76,12 @@ final class PlaybackCookieScopeAcceptanceTests: XCTestCase {
             XCTAssertFalse(playable, "a redirected resource without its cookie must not be playable")
         }
         XCTAssertGreaterThan(origin.snapshot().mediaRequests, 0, "the origin never answered with the redirect")
-        XCTAssertEqual(destination.snapshot().foreignCookies, 0)
-        XCTAssertEqual(destination.snapshot().mediaRequests, 0)
+        let reached = destination.snapshot()
+        XCTAssertEqual(reached.foreignCookies, 0)
+        XCTAssertEqual(reached.mediaRequests, 0)
+        // Either outcome keeps the cookie at its origin; record which one happened.
+        print("PlaybackCookieScope redirect:", reached.requests > 0
+              ? "followed; \(reached.requests) request(s) arrived without the cookie" : "not followed")
     }
 
     private func lease(_ origin: AuthenticatedPlaybackFixture, _ stream: URL) async throws -> PlaybackCookieLease {
