@@ -1,0 +1,215 @@
+#if os(iOS)
+import Foundation
+import UIKit
+import VLCKit
+import FerrexPresentationCore
+import FerrexPresentationFfi
+
+/// Native decoder for source containers AVPlayer cannot preserve. The shared
+/// playback owner still decides play/pause/selection/episode order and authority.
+/// No playlist auto-advance, remote renderer or independent account state exists.
+@MainActor
+public final class LocalPlaybackEngine {
+    public typealias Container = LocalMediaContainer
+    public typealias Track = NativePlaybackTrack
+    public struct Observation: Sendable {
+        public let positionUS: UInt64
+        public let durationUS: UInt64?
+        public let playing: Bool
+        public let decodedVideo: UInt64
+        public let decodedAudio: UInt64
+        public let playedAudioBuffers: UInt64
+        public let readBytes: UInt64
+        public let displayedPictures: UInt64
+        public let lostPictures: UInt64
+        public let ended: Bool
+    }
+    public let view = UIView()
+    public var onObservation: (@MainActor (Observation) -> Void)?
+    public var onFailure: (@MainActor (LocalMediaError) -> Void)?
+    // Transport-only terminal hook: retire ticket timers after natural EOF.
+    // The public observation remains the shared owner's episode signal.
+    var onEnd: (@MainActor () -> Void)?
+    private var player: VLCMediaPlayer?
+    private var stream: SeekableMediaInputStream?
+    private var retiring: VLCMediaPlayer?
+    private var timer: Timer?
+    private var generation = UUID()
+    private var deadline: ContinuousClock.Instant?
+    private var authorization: (@Sendable () -> Bool)?
+    private let clock = ContinuousClock()
+    private var didPlay = false
+
+    public init() { view.backgroundColor = .black }
+
+    /// Preparation never grants playback authority beyond the supplied lease.
+    /// Await the old decoder stopping before allocating the next decoder; rapid
+    /// episode changes cannot accumulate input workers or VideoToolbox sessions.
+    public func prepare(source: any MediaByteSource, container: Container,
+                        validFor lifetime: Duration, authorization: @escaping @Sendable () -> Bool) async throws {
+        let authorityDeadline = clock.now.advanced(by: lifetime)
+        invalidate()
+        let attempt = generation
+        let stopDeadline = clock.now.advanced(by: .seconds(5))
+        while let old = retiring, old.state != .stopped && old.state != .nothingSpecial && old.state != .error {
+            guard clock.now < stopDeadline else { source.invalidate(); throw LocalMediaError.timedOut }
+            do { try await Task.sleep(for: .milliseconds(20)) }
+            catch { source.invalidate(); throw error }
+            guard generation == attempt else { source.invalidate(); throw LocalMediaError.revoked }
+        }
+        retiring = nil
+        guard authorization(), clock.now < authorityDeadline, generation == attempt else { source.invalidate(); throw LocalMediaError.revoked }
+        let input = SeekableMediaInputStream(source: source)
+        guard let media = VLCMedia(stream: input) else { source.invalidate(); throw LocalMediaError.invalidResponse }
+        // Pin the demuxer to a negotiated source container. Do not let arbitrary
+        // byte streams become network playlists with their own resource URLs.
+        media.addOption(":demux=\(container.rawValue)")
+        media.addOption(":start-paused")
+        // Require the modern CoreMedia output. Its native pixel-buffer color/HDR
+        // metadata path must not silently fall back to the legacy OpenGL view.
+        let native = VLCMediaPlayer(options: ["--vout=samplebufferdisplay", "--no-video-title-show", "--no-sub-autodetect-file", "--avcodec-threads=2"])
+        let surface = UIView(frame: view.bounds)
+        surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        surface.backgroundColor = .black
+        view.addSubview(surface)
+        native.drawable = surface
+        native.media = media
+        stream = input
+        player = native
+        deadline = authorityDeadline
+        self.authorization = authorization
+        didPlay = false
+        timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == attempt else { return }
+                self.observe()
+            }
+        }
+        if let timer { RunLoop.main.add(timer, forMode: .common) }
+        // Preroll paused so track discovery cannot play default commentary or
+        // dialogue before the owner applies the shared selection policy.
+        native.play()
+        let readyDeadline = min(authorityDeadline, clock.now.advanced(by: .seconds(20)))
+        do {
+            while native.state != .paused {
+                guard generation == attempt, clock.now < readyDeadline else { throw LocalMediaError.timedOut }
+                guard native.state != .error else { throw LocalMediaError.invalidResponse }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            guard authorization(), clock.now < authorityDeadline, generation == attempt else { throw LocalMediaError.revoked }
+        } catch {
+            if generation == attempt { invalidate() }
+            source.invalidate()
+            throw error
+        }
+    }
+    public func renew(validFor lifetime: Duration) throws {
+        guard authorized, lifetime > .zero else { invalidate(); throw LocalMediaError.revoked }
+        deadline = clock.now.advanced(by: lifetime)
+    }
+    private var authorized: Bool {
+        guard let deadline, authorization?() == true else { return false }
+        return clock.now < deadline
+    }
+    public func play() throws {
+        guard authorized, let player else { invalidate(); throw LocalMediaError.revoked }
+        player.play()
+    }
+    public func pause() { player?.pause() }
+    public func seek(seconds: Double) throws {
+        guard authorized, let player else { invalidate(); throw LocalMediaError.revoked }
+        guard seconds.isFinite, seconds >= 0, seconds < Double(Int64.max) / 1000 else { throw LocalMediaError.invalidRange }
+        guard player.isSeekable else { throw LocalMediaError.notSeekable }
+        player.time = VLCTime(number: NSNumber(value: Int64(seconds * 1000)))
+    }
+    public var audioTracks: [Track] { tracks(player?.audioTracks ?? []) }
+    public var subtitleTracks: [Track] { tracks(player?.textTracks ?? []) }
+    private func tracks(_ tracks: [VLCMediaPlayer.Track]) -> [Track] {
+        tracks.map { Track(id: trackID($0), name: $0.trackName, selected: $0.isSelected,
+                           language: $0.language, channels: $0.audio?.channelsNumber) }
+    }
+    private func trackID(_ track: VLCMediaPlayer.Track) -> String {
+        generation.uuidString + ":" + track.trackId
+    }
+    /// Feed actual native identities and metadata through the shared locale,
+    /// commentary and subtitle policy. Output fit stays unknown until the host
+    /// supplies physical route evidence; codec support is not speaker evidence.
+    public func applyTrackPolicy(_ preferences: TrackSelectionInput) throws -> TrackSelectionDecision {
+        guard authorized else { invalidate(); throw LocalMediaError.revoked }
+        let audio = audioTracks.map { track in
+            let evidence = preferences.audio.first(where: { $0.id == track.id })
+            return SelectionAudioTrack(id: track.id, language: track.language ?? evidence?.language,
+                                       channels: track.channels ?? evidence?.channels,
+                                       isDefault: evidence?.isDefault ?? false, playable: evidence?.playable ?? true,
+                                       role: resolvePlaybackAudioRole(reported: evidence?.role ?? .unknown, title: track.name),
+                                       outputFit: evidence?.outputFit ?? .unknown)
+        }
+        let subtitles = subtitleTracks.map { track in
+            let evidence = preferences.subtitles.first(where: { $0.id == track.id })
+            return SelectionSubtitleTrack(id: track.id, language: track.language ?? evidence?.language,
+                                          isDefault: evidence?.isDefault ?? false, isForced: evidence?.isForced ?? false,
+                                          hearingImpaired: evidence?.hearingImpaired ?? false, playable: evidence?.playable ?? true)
+        }
+        let facts = TrackSelectionInput(
+            preferredLanguage: preferences.preferredLanguage,
+            preferredSubtitleLanguage: preferences.preferredSubtitleLanguage,
+            preferredRegion: preferences.preferredRegion, subtitleMode: preferences.subtitleMode,
+            audio: audio, subtitles: subtitles,
+            currentAudioId: audioTracks.first(where: { $0.selected })?.id,
+            currentSubtitleId: subtitleTracks.first(where: { $0.selected })?.id,
+            manualAudioId: preferences.manualAudioId, manualAudioLanguage: preferences.manualAudioLanguage,
+            manualSubtitleId: preferences.manualSubtitleId, manualSubtitleLanguage: preferences.manualSubtitleLanguage,
+            manualSubtitlesOff: preferences.manualSubtitlesOff)
+        let decision = selectPlaybackTracks(input: facts)
+        if let id = decision.audioId { try selectAudio(id: id) }
+        try selectSubtitle(id: decision.subtitleId)
+        return decision
+    }
+    public func selectAudio(id: String?) throws { try select(id: id, audio: true) }
+    public func selectSubtitle(id: String?) throws { try select(id: id, audio: false) }
+    private func select(id: String?, audio: Bool) throws {
+        guard authorized, let player else { invalidate(); throw LocalMediaError.revoked }
+        if let id {
+            let tracks = audio ? player.audioTracks : player.textTracks
+            guard let track = tracks.first(where: { trackID($0) == id }) else { throw LocalMediaError.unavailableTrack }
+            track.isSelectedExclusively = true
+        } else if audio { player.deselectAllAudioTracks() }
+        else { player.deselectAllTextTracks() }
+    }
+    /// The authority owner calls this BEFORE retiring the bridge/account. It
+    /// synchronously denies reads, clears the visible frame and detaches output.
+    public func invalidate() {
+        generation = UUID()
+        deadline = nil
+        authorization = nil
+        timer?.invalidate(); timer = nil
+        stream?.close(); stream = nil
+        if let player {
+            player.pause()
+            player.drawable = nil
+            player.stop()
+            retiring = player
+        }
+        player = nil
+        view.subviews.forEach { $0.removeFromSuperview() }
+    }
+    private func observe() {
+        guard authorized, let player else { invalidate(); onFailure?(.revoked); return }
+        if player.state == .error { invalidate(); onFailure?(.invalidResponse); return }
+        let stats = player.media?.statistics
+        let milliseconds = player.time.value?.doubleValue ?? 0
+        let duration = player.media?.length.value?.doubleValue
+        let durationUS = duration.flatMap { $0.isFinite && $0 > 0 && $0 < Double(UInt64.max) / 1000 ? UInt64($0 * 1000) : nil }
+        if player.isPlaying { didPlay = true }
+        let ended = didPlay && player.state == .stopped
+        let observedGeneration = generation
+        onObservation?(Observation(positionUS: milliseconds.isFinite && milliseconds >= 0 && milliseconds < Double(UInt64.max) / 1000 ? UInt64(milliseconds * 1000) : 0,
+                                   durationUS: durationUS, playing: player.isPlaying,
+                                   decodedVideo: stats?.decodedVideo ?? 0, decodedAudio: stats?.decodedAudio ?? 0,
+                                   playedAudioBuffers: stats?.playedAudioBuffers ?? 0, readBytes: stats?.readBytes ?? 0,
+                                   displayedPictures: stats?.displayedPictures ?? 0, lostPictures: stats?.lostPictures ?? 0,
+                                   ended: ended))
+        if ended, generation == observedGeneration { invalidate(); onEnd?() }
+    }
+}
+#endif

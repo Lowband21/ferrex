@@ -81,10 +81,27 @@ def main():
     srt = root / "captions.srt"
     srt.write_text("1\n00:00:00,500 --> 00:00:07,000\nFIRST — crosses six-second seek boundary\n\n2\n00:00:11,000 --> 00:00:17,500\nSECOND — survives forward and backward seek\n", encoding="utf-8")
     encode("text-subtitles.mkv", ["-i", str(direct), "-i", str(srt), "-map", "0", "-map", "1", "-c", "copy", "-disposition:s:0", "default"],
-           ["subtitles", "seeking"], "Selected subtitles on non-direct plans remain refused; must not disappear.")
+           ["subtitles", "seeking"], "Native local fallback must preserve both cues across seeks.")
     encode("text-subtitles.mp4", ["-i", str(direct), "-i", str(srt), "-map", "0", "-map", "1", "-c:v", "copy", "-c:a", "copy", "-c:s", "mov_text"], ["direct_subtitles", "seeking"])
-    encode("styled-subtitles.mkv", ["-i", str(direct), "-i", str(srt), "-map", "0", "-map", "1", "-c:v", "copy", "-c:a", "copy", "-c:s", "ass", "-disposition:s:0", "default"],
-           ["ass_subtitles"], "ASS delivery is refused; text flattening is not style preservation.")
+    ass = root / "styled.ass"
+    ass.write_text("""[Script Info]
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 360
+WrapStyle: 0
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Dialogue,Arial,24,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,24,1
+Style: Sign,Arial,34,&H0000FFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,8,20,20,20,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.50,0:00:07.00,Dialogue,,0,0,0,,FIRST — bottom dialogue
+Dialogue: 1,0:00:00.50,0:00:07.00,Sign,,0,0,0,,{\\pos(320,70)\\frz-12}YELLOW ROTATED SIGN
+Dialogue: 0,0:00:11.00,0:00:17.50,Dialogue,,0,0,0,,SECOND — survives backward seek
+Dialogue: 1,0:00:11.00,0:00:17.50,Sign,,0,0,0,,{\\pos(320,80)\\c&H00FFFF00&\\bord4}CYAN POSITIONED SIGN
+""", encoding="utf-8")
+    encode("styled-subtitles.mkv", ["-i", str(direct), "-i", str(ass), "-map", "0", "-map", "1", "-c", "copy", "-disposition:s:0", "default"],
+           ["ass_subtitles", "positioned_signs", "color_outline_rotation"], "Native visual comparison must retain both positioned signs and dialogue styling.")
     for name, transfer, extra in [
         ("hdr10.mp4", "smpte2084", ":master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400"),
         ("hlg.mp4", "arib-std-b67", ""),
@@ -93,7 +110,7 @@ def main():
                "-color_primaries", "bt2020", "-color_trc", transfer, "-colorspace", "bt2020nc",
                "-x265-params", "pools=1:frame-threads=1:keyint=48:min-keyint=48:scenecut=0:colorprim=9:colormatrix=9:transfer=" + ("16" if transfer == "smpte2084" else "18") + extra,
                "-bsf:v", "hevc_metadata=colour_primaries=9:matrix_coefficients=9:transfer_characteristics=" + ("16" if transfer == "smpte2084" else "18")],
-               ["hdr_signaling", "ten_bit", "seeking"], "Synthetic signaling fixture, not a mastered HDR visual reference. Non-direct HDR remains refused.")
+               ["hdr_signaling", "ten_bit", "seeking"], "Synthetic signaling fixture, not a mastered HDR visual reference; physical display validation remains required.")
     manifest = {"schema": 1, "generator": "ferrex-media-compatibility", "ffmpeg": command([args.ffmpeg, "-version"]).splitlines()[0],
                 "ffprobe": command([args.ffprobe, "-version"]).splitlines()[0], "cases": cases,
                 "external_media_required": ["licensed Dolby Vision profiles 5/7/8 with reference display", "HDR10+ dynamic metadata", "PGS and VobSub bitmap subtitles", "styled ASS with positioned signs/fonts", "DTS-HD MA and TrueHD Atmos reference tracks", "high-bitrate 4K and long-duration library samples"]}

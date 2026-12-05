@@ -72,23 +72,59 @@ visual/audio reviewer observations and retained artifacts in the companion task
 directory. The baseline stays incomplete until required physical cases pass
 and any remaining coverage tradeoff is explicitly resolved with the owner.
 
-## Current boundaries
+## Executable native matrix
 
-The version-1 planner does not express codec level, per-codec channel limits,
-HDR subtype/profile or subtitle presentation capabilities. Advertise only
-measured device support; do not advertise all HDR based on one successful clip.
-Explicit server track selection currently forces a segmented plan. Non-direct
-HDR and selected subtitles remain refused. AAC conversion accepts only the
-server's explicit channel-layout/sample-rate combinations. A local fallback is
-required where these limitations would exclude intended library media.
+`LocalPlaybackAcceptanceTests` consumes the generated matrix as a hash-pinned
+archive staged by `build.py apple-test --media-fixtures URL
+--media-fixtures-sha256 SHA256`. Serve only this synthetic archive from an
+isolated fixture service; never expose library files or account credentials.
+`local_engine.py` bounds archive download/extraction and verifies each media
+file against the generator manifest. The Xcode test target receives
+`GeneratedCorpus/matrix` as a resource. A missing corpus is an explicit skip,
+which fails the final foundation acceptance gate.
 
-The experimental HLS master currently has a fixed bandwidth and no CODECS.
-It must not be marked Apple-authoring compliant. Replace these using the actual
-packaged codec configurations and measured rendition bandwidth; a guessed
-profile, level or bitrate is not a fix. Full VOD measurement and demand-driven
-segment generation need a deliberate packaging strategy before acceptance.
+The local-engine test uses actual decoded-video/audio and displayed-frame
+counters, completes each clip, seeks forward/backward, changes available
+tracks, replaces episodes and verifies revocation clears the render surface.
+The AVPlayer test requires decoded pixel buffers, not merely item readiness.
+Retained XCTest attachments contain fixture identity, startup/complete-clip
+elapsed time and decoder counters. These are simulator measurements when run
+on the worker; they do not establish physical audio, HDR, thermal or energy
+quality. Subtitle selection observations do not replace visual cue/style
+inspection in the physical protocol above.
 
-Apple's [HLS authoring specification](https://developer.apple.com/streaming/hls-authoring-specification-for-apple-devices.html)
-requires CODECS and resolution declarations and specifies declared-versus-measured
-bandwidth tolerances. Its supported subtitle delivery formats include WebVTT
-and text-profile IMSC1; those do not establish ASS/PGS preservation.
+## Engine and rendition boundaries
+
+The primary path remains AVPlayer. The local VLCKit adapter receives a bounded,
+seekable byte stream controlled by Ferrex; libVLC receives no credential URL or
+cookie jar. The authority owner must invalidate the transport before retiring
+its route/account. Automatic track selection uses the shared Rust policy and
+media-generation-scoped native IDs; physical output-fit evidence is supplied
+by the host, never inferred from codec support.
+
+Clients may provide `local_capabilities` to the opt-in planning endpoint. A
+compatible primary direct/remux/audio-only plan stays primary. If that path
+refuses a source or would convert video, a compatible local engine receives
+the original source, including HDR and subtitle tracks. The response `engine`
+identifies the choice. A local plan cannot turn into server-only transcoding.
+Explicit original-source track indexes must be mapped to current native track
+identities and confirmed against the engine. Never apply an index from another
+media generation or flatten ASS/bitmap subtitles to plain text.
+
+The demand-generated HLS master derives RFC 6381 CODECS from packaged AVC/HEVC,
+AAC, AC-3 and E-AC-3 initialization data. It measures actual container bytes in
+start/middle/tail segments for each rendition; presentations with at most three
+segments are completely measured. BANDWIDTH combines video with the largest
+playable alternate audio rate, while CODECS includes every advertised audio
+format. The master labels complete versus sampled measurement explicitly.
+Sampling reuses the existing worker/cache limits and has a bounded deadline;
+it adds startup work but does not eagerly encode a whole movie. RFC 8216 permits
+representative-period estimates before all segments have been encoded. Long
+VOD sampling is not a claim that Apple's full-VOD bandwidth tolerance has been
+measured for every title; retain that distinction in acceptance results.
+
+The version-1 capability model still lacks HDR subtype/Dolby Vision profile
+and per-codec channel limits. Physical capability advertisement must reflect
+measured device/route support. Original-source delivery preserves encoded
+metadata, but does not by itself prove that a display or audio route reproduces
+it correctly. Unsupported source/route combinations remain explicit.

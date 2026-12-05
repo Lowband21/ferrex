@@ -22,3 +22,12 @@ and corresponding-source access in distribution. This is an upstream VLC 4
 prerelease, not a claim of stable-release or physical HDR acceptance. Changing
 the archive/checksum requires native decode, track, seek and revocation checks.
 The queue's unsigned engineering build is not a signed release artifact.
+
+The pinned upstream build recipe declares libVLC `18011914a`. Its
+`modules/video_output/apple/VLCSampleBufferDisplay.m` is the modern CoreMedia
+output, including transfer/primaries/matrix and mastering/content-light metadata
+attachments. The local engine requests `samplebufferdisplay` explicitly rather
+than silently falling back to the legacy OpenGL display. Hosted acceptance
+requires a rendering AVSampleBufferDisplayLayer. This source path and simulator
+layer assertion do not establish physical iPhone HDR luminance, Dolby Vision
+profile support, channel routing, thermal behavior or energy use.
