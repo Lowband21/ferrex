@@ -1753,8 +1753,30 @@ async fn ios_device_login_opens_remote_and_remember_unlocks_enrollment(
         remembered["device_session_id"]
     );
     assert_eq!(refreshed["scope"], json!("full"));
-    let (socket, _) =
-        remote(refreshed["access_token"].as_str().unwrap()).await?;
+    let refreshed_token = refreshed["access_token"].as_str().unwrap();
+    let (socket, _) = remote(refreshed_token).await?;
     drop(socket);
+
+    // iOS sign-out revokes the login on the server; signing in again keeps
+    // the device record, its possession key and so its enrolment.
+    server
+        .post(v1::auth::LOGOUT)
+        .add_header("Authorization", bearer(refreshed_token))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    assert!(refused(
+        remote(refreshed_token).await.unwrap_err(),
+        StatusCode::UNAUTHORIZED
+    ));
+    let again = login(false, None).await;
+    again.assert_status_ok();
+    let again = again.json::<Value>()["data"].clone();
+    assert_eq!(again["device_session_id"], plain["device_session_id"]);
+    let again_token = again["access_token"].as_str().unwrap();
+    let (socket, _) = remote(again_token).await?;
+    drop(socket);
+    enrollment(again_token, &again["device_session_id"])
+        .await
+        .assert_status_ok();
     Ok(())
 }

@@ -11,7 +11,7 @@ slice, not a replacement for every Ferrex API.
 | Endpoint | Format and purpose | Authority |
 | --- | --- | --- |
 | `GET /api/v1/setup/status` | Setup status, auth FlatBuffers table where negotiated | Public setup only; never grants content access |
-| `POST /api/v1/auth/device/login` | JSON `ApiResponse<DeviceAuthToken>`; the only native sign-in | Password and the client's stable device identity; see device-bound sessions below |
+| `POST /api/v1/auth/device/login` | JSON `ApiResponse<DeviceAuthToken>`; native password sign-in | Password and the client's stable device identity; see device-bound sessions below |
 | `POST /api/v1/auth/refresh` | Rotating session refresh, JSON (FlatBuffers `AuthToken` where negotiated) | Original refresh credential; keeps the login's device session; lifecycle owns single flight and durable publication |
 | `GET /api/v1/native-capabilities` | JSON `ApiResponse<NativeCapabilities>` | Current authenticated account |
 | `GET /api/v1/users/me/content-access` | JSON snapshot envelope, optional v2 verification lease | Current authenticated account and authorized corpus |
@@ -22,8 +22,9 @@ slice, not a replacement for every Ferrex API.
 | `DELETE /api/v1/stream/{id}/transcode/{session}` | Cancel that owned transcode session | Current authorized owner |
 | `GET /api/v1/remote` | WebSocket JSON, `ClientFrame` / `ServerFrame` | A device-bound session's device identity, not client-supplied account claims; other sessions get 403 |
 
-Native clients sign in only through device login, so every session is bound
-to a server device session (`device_session_id`, which enrolment and PIN
+Native password sign-in is device login (PIN login and TV authorization also
+issue device sessions), so every native session is bound to a server device
+session (`device_session_id`, which enrolment and PIN
 endpoints call `device_id`). The request carries `device_info` with the
 client's stable `device_id` (the remote protocol's `client_device_id`),
 `device_name`, `platform` and `app_version`, and always an explicit
