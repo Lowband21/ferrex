@@ -518,6 +518,12 @@ pub struct PlaybackTicketResponse {
 /// binding stay on the existing auth path. The general auth middleware rejects
 /// playback-scoped sessions for account/admin APIs; only this stream endpoint
 /// accepts them for media delivery.
+///
+/// With `transport=cookie_v1` the credential is a native, media- and
+/// login-bound grant with a five-minute window. Requesting it again with the
+/// same login while it is live returns the same `access_token` with a new
+/// `expires_in`, so a player keeps its cookie; after it lapses, is revoked or
+/// the login rotates, the response carries a new value.
 pub async fn playback_ticket_handler(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
@@ -528,6 +534,7 @@ pub async fn playback_ticket_handler(
     >,
     Path(media_id): Path<Uuid>,
     Query(options): Query<super::playback_cookie::TicketOptions>,
+    headers: HeaderMap,
 ) -> Result<Response, PlaybackHttpError> {
     if !state
         .unit_of_work()
@@ -544,9 +551,21 @@ pub async fn playback_ticket_handler(
 
     let native = options.transport.is_some();
     let (access_token, expires_at) = if native {
+        // The login token keys the grant, so asking again with the same login
+        // renews the grant the player already holds instead of replacing it.
+        let login = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .ok_or_else(PlaybackHttpError::invalid_token)?;
         let credential = state
             .auth_service()
-            .issue_playback_credential(user.id, auth.session_id, media_id)
+            .issue_playback_credential(
+                user.id,
+                auth.session_id,
+                login,
+                media_id,
+            )
             .await
             .map_err(stream_auth_error)?;
         (credential.value, credential.expires_at)

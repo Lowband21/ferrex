@@ -195,6 +195,52 @@ pub trait AuthSessionRepository: Send + Sync {
         session_id: Uuid,
         reason: RevocationReason,
     ) -> Result<()>;
+
+    /// The live (unrevoked, unexpired) native playback grant that this login
+    /// issued for this media, if any; the latest-expiring one wins.
+    async fn find_live_playback_grant(
+        &self,
+        _user_id: Uuid,
+        _parent_session_id: Uuid,
+        _media_id: Uuid,
+    ) -> Result<Option<Uuid>> {
+        anyhow::bail!("native playback grants are not supported")
+    }
+
+    /// Move a live grant's expiry forward to `expires_at` when its stored
+    /// credential hash is `token_hash`. Never shortens, revives an expired
+    /// grant or touches a revoked one; returns the resulting expiry, or `None`
+    /// when no live grant matched.
+    async fn extend_playback_grant(
+        &self,
+        _grant_id: Uuid,
+        _token_hash: &str,
+        _expires_at: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>> {
+        anyhow::bail!("native playback grants are not supported")
+    }
+
+    /// Persist a new playback-scoped grant with its lookup binding.
+    async fn insert_playback_grant(
+        &self,
+        _grant: PlaybackGrantRecord<'_>,
+    ) -> Result<()> {
+        anyhow::bail!("native playback grants are not supported")
+    }
+}
+
+/// A native playback grant: a `SessionScope::Playback` row whose credential is
+/// bound to one media file and the login (`parent_session_id`) that asked for it.
+#[derive(Debug, Clone, Copy)]
+pub struct PlaybackGrantRecord<'a> {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub device_session_id: Option<Uuid>,
+    pub parent_session_id: Uuid,
+    pub media_id: Uuid,
+    pub token_hash: &'a str,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone)]

@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::domain::users::auth::domain::repositories::{
     AuthSessionLookup, AuthSessionRecord, AuthSessionRepository,
+    PlaybackGrantRecord,
 };
 use crate::domain::users::auth::domain::value_objects::{
     RevocationReason, SessionScope,
@@ -405,5 +406,102 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         reason: RevocationReason,
     ) -> Result<()> {
         self.revoke(RevokeTarget::Session(session_id), reason).await
+    }
+
+    async fn find_live_playback_grant(
+        &self,
+        user_id: Uuid,
+        parent_session_id: Uuid,
+        media_id: Uuid,
+    ) -> Result<Option<Uuid>> {
+        let grant = sqlx::query_scalar!(
+            r#"
+            SELECT id
+            FROM auth_sessions
+            WHERE user_id = $1
+              AND scope = 'playback'
+              AND revoked = FALSE
+              AND revoked_at IS NULL
+              AND expires_at > NOW()
+              AND metadata->'ferrex_playback_grant_v1'->>'parent' = $2
+              AND metadata->'ferrex_playback_grant_v1'->>'media' = $3
+            ORDER BY expires_at DESC
+            LIMIT 1
+            "#,
+            user_id,
+            parent_session_id.to_string(),
+            media_id.to_string(),
+        )
+        .fetch_optional(&mut *self.pool.acquire().await?)
+        .await?;
+        Ok(grant)
+    }
+
+    async fn extend_playback_grant(
+        &self,
+        grant_id: Uuid,
+        token_hash: &str,
+        expires_at: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>> {
+        // One statement: the liveness predicates and the update are atomic
+        // with respect to a concurrent revocation or expiry.
+        let extended = sqlx::query_scalar!(
+            r#"
+            UPDATE auth_sessions
+            SET expires_at = GREATEST(expires_at, $3)
+            WHERE id = $1
+              AND session_token_hash = $2
+              AND scope = 'playback'
+              AND revoked = FALSE
+              AND revoked_at IS NULL
+              AND expires_at > NOW()
+            RETURNING expires_at
+            "#,
+            grant_id,
+            token_hash,
+            expires_at,
+        )
+        .fetch_optional(&mut *self.pool.acquire().await?)
+        .await?;
+        Ok(extended)
+    }
+
+    async fn insert_playback_grant(
+        &self,
+        grant: PlaybackGrantRecord<'_>,
+    ) -> Result<()> {
+        sqlx::query!(
+            r#"
+            INSERT INTO auth_sessions (
+                id,
+                user_id,
+                device_session_id,
+                scope,
+                session_token_hash,
+                created_at,
+                expires_at,
+                last_activity,
+                metadata
+            )
+            VALUES (
+                $1, $2, $3, 'playback', $4, $5, $6, $5,
+                jsonb_build_object(
+                    'ferrex_playback_grant_v1',
+                    jsonb_build_object('parent', $7::text, 'media', $8::text)
+                )
+            )
+            "#,
+            grant.id,
+            grant.user_id,
+            grant.device_session_id,
+            grant.token_hash,
+            grant.created_at,
+            grant.expires_at,
+            grant.parent_session_id.to_string(),
+            grant.media_id.to_string(),
+        )
+        .execute(&mut *self.pool.acquire().await?)
+        .await?;
+        Ok(())
     }
 }

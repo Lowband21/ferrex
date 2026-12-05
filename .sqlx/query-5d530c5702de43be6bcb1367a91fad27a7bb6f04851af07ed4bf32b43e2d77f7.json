@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT id\n            FROM auth_sessions\n            WHERE user_id = $1\n              AND scope = 'playback'\n              AND revoked = FALSE\n              AND revoked_at IS NULL\n              AND expires_at > NOW()\n              AND metadata->'ferrex_playback_grant_v1'->>'parent' = $2\n              AND metadata->'ferrex_playback_grant_v1'->>'media' = $3\n            ORDER BY expires_at DESC\n            LIMIT 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5d530c5702de43be6bcb1367a91fad27a7bb6f04851af07ed4bf32b43e2d77f7"
+}

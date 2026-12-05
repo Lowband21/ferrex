@@ -952,6 +952,235 @@ async fn native_cookie_is_media_login_bound_and_revocable(
     Ok(())
 }
 
+async fn password_login(
+    server: &TestServer,
+    username: &str,
+) -> Result<(String, String)> {
+    let login = server
+        .post(v1::auth::LOGIN)
+        .json(&json!({"username": username, "password": "Password#123"}))
+        .await;
+    login.assert_status_ok();
+    let body: serde_json::Value = login.json();
+    Ok((
+        extract_token_field(&body, "access_token").to_owned(),
+        extract_token_field(&body, "refresh_token").to_owned(),
+    ))
+}
+
+fn native_ticket_path(media: Uuid) -> String {
+    format!("{}?transport=cookie_v1", playback_ticket_path(media))
+}
+
+/// A native (`cookie_v1`) ticket: its credential and `expires_in`.
+async fn native_ticket(
+    server: &TestServer,
+    media: Uuid,
+    login: &str,
+) -> Result<(String, i64)> {
+    let response = server
+        .get(&native_ticket_path(media))
+        .add_header("Authorization", bearer(login))
+        .await;
+    response.assert_status_ok();
+    let body: serde_json::Value = response.json();
+    Ok((
+        extract_token_field(&body, "access_token").to_owned(),
+        body["data"]["expires_in"].as_i64().context("expires_in")?,
+    ))
+}
+
+/// Status of a ranged media request authorized only by the playback cookie.
+async fn cookie_range_status(
+    server: &TestServer,
+    media: Uuid,
+    credential: &str,
+) -> StatusCode {
+    server
+        .get(&playback_stream_path(media))
+        .add_header("Cookie", format!("ferrex_playback_v1={credential}"))
+        .add_header("Range", "bytes=2-5")
+        .await
+        .status_code()
+}
+
+/// Renewal through the ticket endpoint keeps the cookie a player already holds
+/// while its grant is live. Lapse, revocation, logout, login rotation, media
+/// binding and the login requirement behave exactly as for a fresh credential.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn native_cookie_renews_in_place_and_never_revives(
+    pool: PgPool,
+) -> Result<()> {
+    let (server, state, tempdir) = build_server(pool.clone()).await?;
+    let username = "native_renewal";
+    let login = seed_user_and_login(&server, &state, username).await?;
+    let library = Uuid::new_v4();
+    seed_library(&pool, library).await;
+    let media = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    for id in [media, other] {
+        let path = tempdir.path().join(format!("{id}.mp4"));
+        tokio::fs::write(&path, b"0123456789").await?;
+        seed_media_file(&pool, library, Uuid::new_v4(), id, &path, true).await;
+    }
+    let grant_of = |credential: String| {
+        let state = state.clone();
+        async move {
+            anyhow::Ok(
+                state
+                    .auth_service()
+                    .validate_session_token(&credential)
+                    .await?
+                    .session_id,
+            )
+        }
+    };
+    let expires_at = |grant: Uuid| {
+        let pool = pool.clone();
+        async move {
+            anyhow::Ok(
+                sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
+                    "SELECT expires_at FROM auth_sessions WHERE id = $1",
+                )
+                .bind(grant)
+                .fetch_one(&pool)
+                .await?,
+            )
+        }
+    };
+
+    let (first, _) = native_ticket(&server, media, &login).await?;
+    assert_eq!(
+        cookie_range_status(&server, media, &first).await,
+        StatusCode::PARTIAL_CONTENT
+    );
+    let grant = grant_of(first.clone()).await?;
+
+    // Near the end of its window, asking again renews the same grant: the
+    // same value, a full new window.
+    sqlx::query(
+        "UPDATE auth_sessions SET created_at = NOW() - interval '299 seconds', \
+         expires_at = NOW() + interval '1 second' WHERE id = $1",
+    )
+    .bind(grant)
+    .execute(&pool)
+    .await?;
+    let (renewed, expires_in) = native_ticket(&server, media, &login).await?;
+    assert_eq!(renewed, first, "a live grant is renewed in place");
+    assert!((290..=300).contains(&expires_in), "{expires_in}");
+    // The same cookie still serves after its pre-renewal expiry.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(
+        cookie_range_status(&server, media, &first).await,
+        StatusCode::PARTIAL_CONTENT
+    );
+
+    // Another media file, or another login of the same account, gets its own
+    // grant and never extends this one.
+    let before = expires_at(grant).await?;
+    let (for_other, _) = native_ticket(&server, other, &login).await?;
+    assert_ne!(for_other, first);
+    assert_eq!(
+        cookie_range_status(&server, other, &first).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let (second_login, second_refresh) =
+        password_login(&server, username).await?;
+    let (second, _) = native_ticket(&server, media, &second_login).await?;
+    assert_ne!(second, first);
+    assert_eq!(expires_at(grant).await?, before);
+    // The credential is not a login and cannot renew itself.
+    server
+        .get(&native_ticket_path(media))
+        .add_header("Authorization", bearer(&first))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    assert_eq!(expires_at(grant).await?, before);
+
+    // Login rotation fails the old login's grant closed; the new login gets a
+    // new grant with a new value.
+    let rotated = server
+        .post(v1::auth::REFRESH)
+        .json(&json!({"refresh_token": second_refresh}))
+        .await;
+    rotated.assert_status_ok();
+    let rotated_body: serde_json::Value = rotated.json();
+    let rotated_login = extract_token_field(&rotated_body, "access_token");
+    assert_eq!(
+        cookie_range_status(&server, media, &second).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let (after_rotation, _) =
+        native_ticket(&server, media, rotated_login).await?;
+    assert_ne!(after_rotation, second);
+    assert_eq!(
+        cookie_range_status(&server, media, &after_rotation).await,
+        StatusCode::PARTIAL_CONTENT
+    );
+
+    // A grant that is not renewed still dies at the end of its window, and
+    // asking again never revives it: the next ticket is a new grant.
+    sqlx::query(
+        "UPDATE auth_sessions SET created_at = NOW() - interval '2 seconds', \
+         expires_at = NOW() - interval '1 second' WHERE id = $1",
+    )
+    .bind(grant)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        cookie_range_status(&server, media, &first).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let (fresh, _) = native_ticket(&server, media, &login).await?;
+    assert_ne!(fresh, first);
+    assert!(expires_at(grant).await? < chrono::Utc::now());
+    assert_eq!(
+        cookie_range_status(&server, media, &first).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        cookie_range_status(&server, media, &fresh).await,
+        StatusCode::PARTIAL_CONTENT
+    );
+
+    // A revoked grant is never extended either.
+    let fresh_grant = grant_of(fresh.clone()).await?;
+    sqlx::query(
+        "UPDATE auth_sessions SET revoked = TRUE, revoked_at = NOW() \
+         WHERE id = $1",
+    )
+    .bind(fresh_grant)
+    .execute(&pool)
+    .await?;
+    let (replacement, _) = native_ticket(&server, media, &login).await?;
+    assert_ne!(replacement, fresh);
+    assert_eq!(
+        cookie_range_status(&server, media, &fresh).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        cookie_range_status(&server, media, &replacement).await,
+        StatusCode::PARTIAL_CONTENT
+    );
+
+    // Logout stops both streaming and renewal.
+    server
+        .post(v1::auth::LOGOUT)
+        .add_header("Authorization", bearer(&login))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    assert_eq!(
+        cookie_range_status(&server, media, &replacement).await,
+        StatusCode::UNAUTHORIZED
+    );
+    server
+        .get(&native_ticket_path(media))
+        .add_header("Authorization", bearer(&login))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
 /// Server/transport proof only. AVFoundation and physical-device acceptance are
 /// separate: reqwest deliberately attaches the cookie on each child request.
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

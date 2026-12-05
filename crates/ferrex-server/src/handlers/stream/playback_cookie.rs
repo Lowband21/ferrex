@@ -93,6 +93,9 @@ mod tests {
 /// A native response cannot keep delivering bytes indefinitely after its short
 /// authority expires. Revalidate revocation and content access at most every five
 /// seconds while streaming; dropping the body drops the reader and pending work.
+/// Each successful check also reads the grant's current expiry, so a response
+/// that is still open when the owner renews the grant in place keeps going,
+/// and one whose grant is not renewed still stops at that expiry.
 pub(super) fn guard_body(
     body: axum::body::Body,
     state: crate::infra::app_state::AppState,
@@ -108,35 +111,35 @@ pub(super) fn guard_body(
             let state = state.clone();
             let token = token.clone();
             async move {
-                let valid = async {
-                    let session = state
-                        .auth_service()
-                        .validate_session_token(&token)
-                        .await
-                        .ok()?;
-                    if session.playback_media_id != Some(media) {
-                        return None;
-                    }
-                    let corpus = state
-                        .unit_of_work()
-                        .content_access
-                        .resolve_corpus(session.user_id)
-                        .await
-                        .ok()?;
-                    state
-                        .unit_of_work()
-                        .content_access
-                        .ensure_file_access(&corpus, media)
-                        .await
-                        .ok()?
-                        .then_some(())
-                };
-                valid.await.is_some()
+                let session = state
+                    .auth_service()
+                    .validate_session_token(&token)
+                    .await
+                    .ok()?;
+                if session.playback_media_id != Some(media) {
+                    return None;
+                }
+                let corpus = state
+                    .unit_of_work()
+                    .content_access
+                    .resolve_corpus(session.user_id)
+                    .await
+                    .ok()?;
+                state
+                    .unit_of_work()
+                    .content_access
+                    .ensure_file_access(&corpus, media)
+                    .await
+                    .ok()?
+                    .then_some(session.expires_at)
             }
         },
     )
 }
 
+/// `authorized` answers the grant's current expiry, or `None` once it is no
+/// longer valid. The deadline always follows the latest answer; a check that
+/// stalls cannot postpone it.
 fn bounded_body<F, Fut>(
     body: axum::body::Body,
     expires_at: chrono::DateTime<chrono::Utc>,
@@ -145,13 +148,17 @@ fn bounded_body<F, Fut>(
 ) -> axum::body::Body
 where
     F: FnMut() -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = bool> + Send,
+    Fut: std::future::Future<Output = Option<chrono::DateTime<chrono::Utc>>>
+        + Send,
 {
     use futures_util::StreamExt;
-    let remaining = (expires_at - chrono::Utc::now())
-        .to_std()
-        .unwrap_or_default();
-    let deadline = tokio::time::Instant::now() + remaining;
+    let deadline_at = |expires_at: chrono::DateTime<chrono::Utc>| {
+        let remaining = (expires_at - chrono::Utc::now())
+            .to_std()
+            .unwrap_or_default();
+        tokio::time::Instant::now() + remaining
+    };
+    let mut deadline = deadline_at(expires_at);
     let stream = async_stream::stream! {
         let mut chunks = body.into_data_stream();
         let mut check = tokio::time::interval(recheck);
@@ -166,9 +173,12 @@ where
                 }
                 _ = check.tick() => {
                     // A stalled database must not postpone expiry or keep sending.
-                    if !matches!(tokio::time::timeout_at(deadline, authorized()).await, Ok(true)) {
-                        yield Err(std::io::Error::other("playback authority unavailable"));
-                        break;
+                    match tokio::time::timeout_at(deadline, authorized()).await {
+                        Ok(Some(current)) => deadline = deadline_at(current),
+                        _ => {
+                            yield Err(std::io::Error::other("playback authority unavailable"));
+                            break;
+                        }
                     }
                 }
                 chunk = chunks.next() => match chunk {
@@ -187,13 +197,23 @@ mod body_tests {
     use axum::body::{Body, Bytes};
     use futures_util::StreamExt;
 
+    fn pending_body() -> Body {
+        Body::from_stream(futures_util::stream::pending::<
+            Result<Bytes, std::io::Error>,
+        >())
+    }
+
+    fn after(ms: i64) -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc::now() + chrono::Duration::milliseconds(ms)
+    }
+
     #[tokio::test]
     async fn expired_body_cannot_emit_buffered_media() {
         let body = bounded_body(
             Body::from("secret media"),
             chrono::Utc::now() - chrono::Duration::seconds(1),
             std::time::Duration::from_secs(5),
-            || async { true },
+            || async { Some(chrono::Utc::now() + chrono::Duration::hours(1)) },
         );
         assert!(body.into_data_stream().next().await.unwrap().is_err());
     }
@@ -201,18 +221,15 @@ mod body_tests {
     #[tokio::test]
     async fn revocation_and_stalled_checks_stop_pending_media() {
         for stall in [false, true] {
-            let body = Body::from_stream(futures_util::stream::pending::<
-                Result<Bytes, std::io::Error>,
-            >());
             let body = bounded_body(
-                body,
-                chrono::Utc::now() + chrono::Duration::milliseconds(30),
+                pending_body(),
+                after(30),
                 std::time::Duration::from_millis(1),
                 move || async move {
                     if stall {
                         std::future::pending::<()>().await;
                     }
-                    false
+                    None
                 },
             );
             let first = tokio::time::timeout(
@@ -223,5 +240,44 @@ mod body_tests {
             .unwrap();
             assert!(first.unwrap().is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn renewal_in_place_keeps_an_open_response_past_its_first_expiry() {
+        // Renewed on every check: the response outlives its first 300 ms.
+        let body = bounded_body(
+            pending_body(),
+            after(300),
+            std::time::Duration::from_millis(20),
+            || async { Some(after(300)) },
+        );
+        let mut stream = body.into_data_stream();
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(1200),
+                stream.next()
+            )
+            .await
+            .is_err(),
+            "a renewed grant must not cut the open response"
+        );
+
+        // Valid but never renewed: it still stops at the original expiry.
+        let fixed = after(300);
+        let started = tokio::time::Instant::now();
+        let body = bounded_body(
+            pending_body(),
+            fixed,
+            std::time::Duration::from_millis(20),
+            move || async move { Some(fixed) },
+        );
+        let first = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            body.into_data_stream().next(),
+        )
+        .await
+        .unwrap();
+        assert!(first.unwrap().is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 }

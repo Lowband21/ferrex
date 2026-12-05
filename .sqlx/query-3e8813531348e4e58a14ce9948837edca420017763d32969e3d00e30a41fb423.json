@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE auth_sessions\n            SET expires_at = GREATEST(expires_at, $3)\n            WHERE id = $1\n              AND session_token_hash = $2\n              AND scope = 'playback'\n              AND revoked = FALSE\n              AND revoked_at IS NULL\n              AND expires_at > NOW()\n            RETURNING expires_at\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3e8813531348e4e58a14ce9948837edca420017763d32969e3d00e30a41fb423"
+}

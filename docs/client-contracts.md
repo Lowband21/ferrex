@@ -16,7 +16,7 @@ slice, not a replacement for every Ferrex API.
 | `GET /api/v1/native-capabilities` | JSON `ApiResponse<NativeCapabilities>` | Current authenticated account |
 | `GET /api/v1/users/me/content-access` | JSON snapshot envelope, optional v2 verification lease | Current authenticated account and authorized corpus |
 | `POST /api/v1/users/me/content-access/verify` | JSON snapshot request; JSON `ApiResponse<bool>` | Current authenticated account |
-| `GET /api/v1/stream/{id}/ticket` | JSON playback credential response | Current session with access to that media |
+| `GET /api/v1/stream/{id}/ticket` | JSON playback credential response; with `transport=cookie_v1`, a renewable native cookie grant | Current session with access to that media |
 | `POST /api/v1/stream/{id}/plan` | JSON playback-plan v1 request/response | Current session and media access; experimental server feature |
 | `POST /api/v1/stream/{id}/transcode` | JSON start request/response | Same authority; capacity and media support may refuse |
 | `DELETE /api/v1/stream/{id}/transcode/{session}` | Cancel that owned transcode session | Current authorized owner |
@@ -26,6 +26,18 @@ The route constants live in `ferrex-core/src/api/routes.rs`; the remote upgrade
 is registered in the server's v1 router. Media planning lives in
 `ferrex-model/src/playback_plan.rs`. Streaming credential transport is defined
 by the playback-ticket contract, independently of the remote WebSocket.
+
+A native `cookie_v1` ticket is sent only as the `ferrex_playback_v1` cookie,
+scoped to the exact stream path, host and port; never as a URL query. It is
+bound to one media file and to the login that requested it, and each grant
+lasts five minutes (`expires_in`). Requesting the ticket again with the same
+login while the grant is live returns the same `access_token` with a new
+`expires_in`, so a player keeps the cookie it already holds and its open
+responses keep streaming. A grant that lapsed or was revoked is never
+extended, and after a login rotation the old grant fails closed: in both
+cases the response carries a new value, which needs a new player asset.
+Revocation and content access are rechecked on every request and at least
+every five seconds while a response streams, and no grant outlives its login.
 
 JSON REST responses commonly use `status`, optional `data`, `error`, and
 `message`. Missing optional values and explicit null mean absence, not zero,
