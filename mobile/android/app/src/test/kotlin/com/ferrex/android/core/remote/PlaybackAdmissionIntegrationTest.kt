@@ -12,6 +12,16 @@ import com.ferrex.android.core.contentaccess.*
 import com.ferrex.android.core.detail.*
 import com.ferrex.android.core.library.*
 import com.ferrex.android.core.playback.*
+import com.ferrex.remote.core.Command
+import com.ferrex.remote.core.CommandBody
+import com.ferrex.remote.core.CommandResult
+import com.ferrex.remote.core.From
+import com.ferrex.remote.core.Item
+import com.ferrex.remote.core.Kind
+import com.ferrex.remote.core.RemoteContext
+import com.ferrex.remote.core.Rendering
+import com.ferrex.remote.core.Role
+import com.ferrex.remote.core.Start
 import com.google.flatbuffers.FlatBufferBuilder
 import ferrex.details.EpisodeDetails
 import ferrex.files.MediaFile
@@ -54,12 +64,12 @@ class PlaybackAdmissionIntegrationTest {
             assertEquals(f.media, playback.route.logicalMediaId)
             assertEquals(37_000L, playback.startPositionMs)
             assertFalse("Prepare must retain follower behavior", playback.playWhenReady)
-            assertEquals(Role.Follower, f.adapter.state.session?.role)
+            assertEquals(Role.FOLLOWER, f.adapter.state.session?.role)
             f.at += 1_000
             f.adapter.sample(null)
             assertEquals(CommandResult.Ok, f.results.single())
-            assertEquals(Role.Follower, f.adapter.state.session?.role)
-            assertEquals(Rendering.Paused, f.adapter.state.session?.rendering)
+            assertEquals(Role.FOLLOWER, f.adapter.state.session?.role)
+            assertEquals(Rendering.PAUSED, f.adapter.state.session?.rendering)
             assertEquals(if (warm) 0 else if (type == BrowseMediaType.Movie) 1 else 2, f.references)
             assertEquals(if (!warm && type == BrowseMediaType.Episode) 1 else 0, f.bundles)
             assertEquals(1, f.tickets)
@@ -77,10 +87,10 @@ class PlaybackAdmissionIntegrationTest {
     }
 
     @Test fun receivedStartAndAtEofUseActualInstalledRouteAndOneAcknowledgedWriter() = runTest(dispatcher) {
-        for (from in listOf(From.Start, From.At(At(37_000_000u)))) {
+        for (from in listOf(From.Start, From.At(37_000_000u))) {
             val f = Fixture(backgroundScope, BrowseMediaType.Episode).also(fixtures::add)
             val queue = f.installQueue()
-            f.adapter.command(f.load(from, Role.Leader, Start.Playing))
+            f.adapter.command(f.load(from, Role.LEADER, Start.PLAYING))
             settle(f) { f.prepared != null }
             queue.refresh()
             assertFalse(f.host.activeRoute!!.startOver)
@@ -96,7 +106,7 @@ class PlaybackAdmissionIntegrationTest {
         for (replacement in listOf("replay", "back", "same_item")) {
             val f = Fixture(backgroundScope, BrowseMediaType.Episode).also(fixtures::add)
             val queue = f.installQueue()
-            f.adapter.command(f.load(From.At(At(37_000_000u)), Role.Leader, Start.Playing))
+            f.adapter.command(f.load(From.At(37_000_000u), Role.LEADER, Start.PLAYING))
             settle(f) { f.prepared != null }; queue.refresh()
             val original = f.host.launchId
             f.gateProgress = true
@@ -120,7 +130,7 @@ class PlaybackAdmissionIntegrationTest {
     @Test fun rejectedTerminalAcknowledgementShowsRecoveryWithoutStartingOrRepeatingTheWrite() = runTest(dispatcher) {
         val f = Fixture(backgroundScope, BrowseMediaType.Episode).also(fixtures::add)
         val queue = f.installQueue()
-        f.adapter.command(f.load(From.Start, Role.Leader, Start.Playing))
+        f.adapter.command(f.load(From.Start, Role.LEADER, Start.PLAYING))
         settle(f) { f.prepared != null }; queue.refresh()
         f.progressStatus = 500
         f.events.ended()
@@ -142,7 +152,7 @@ class PlaybackAdmissionIntegrationTest {
         f.events.ended(); settle(f) { f.progressAcks == 1 }
         assertEquals(0, f.queueStartAttempts)
         assertEquals(0, f.localSelections)
-        assertEquals(Role.Follower, f.adapter.state.session?.role)
+        assertEquals(Role.FOLLOWER, f.adapter.state.session?.role)
         assertEquals(1, f.players)
     }
 
@@ -210,7 +220,7 @@ class PlaybackAdmissionIntegrationTest {
         f.onReference = { ContentAccessAuthority.lapse() }
         f.adapter.command(f.load())
         settle(f) { f.results.isNotEmpty() }
-        assertEquals(CommandResult.Err(Detail(PlaybackAdmissionFailure.AuthorityChanged.message)), f.results.single())
+        assertEquals(CommandResult.Err(PlaybackAdmissionFailure.AuthorityChanged.message), f.results.single())
         assertEquals(0, f.players)
         assertEquals(0, f.tickets)
         assertNull(f.host.activeRoute)
@@ -221,7 +231,7 @@ class PlaybackAdmissionIntegrationTest {
         f.referenceStatus = 503
         f.adapter.command(f.load())
         settle(f) { f.results.isNotEmpty() }
-        assertEquals(CommandResult.Err(Detail(PlaybackAdmissionFailure.MetadataUnavailable.message)), f.results.single())
+        assertEquals(CommandResult.Err(PlaybackAdmissionFailure.MetadataUnavailable.message), f.results.single())
         assertEquals(1, f.references)
         assertEquals(0, f.players)
     }
@@ -239,7 +249,7 @@ class PlaybackAdmissionIntegrationTest {
         val f = Fixture(backgroundScope, BrowseMediaType.Movie, service = false).also(fixtures::add)
         f.adapter.command(f.load())
         settle(f) { f.results.isNotEmpty() }
-        assertEquals(CommandResult.Err(Detail(PlaybackAdmissionFailure.ServiceUnavailable.message)), f.results.single())
+        assertEquals(CommandResult.Err(PlaybackAdmissionFailure.ServiceUnavailable.message), f.results.single())
         assertEquals(1, f.references)
         assertEquals(0, f.tickets)
         assertEquals(0, f.players)
@@ -309,10 +319,11 @@ class PlaybackAdmissionIntegrationTest {
             })
             targets = PlaybackTargetAdmission({ LibraryIndexBinding.current(sessions.value, ContentAccessAuthority.state.value) }, { archive }, resolver)
             dependencies = PlaybackSessionDependencies(sessions, ContentAccessAuthority.state, auth, scope, onProgress = { progressAcks++ }, targets = targets)
-            val boot = Id(uuid(8))
-            val clock = RemoteClock().also { it.observe(boot, 0, 0, 0, 0) }
-            adapter = RemoteAdapter(host, scope, clock, { boot }, { at }, { dependencies.admitVideo(it.id.value) }, {},
-                { _, value -> results += value }, DeviceState("Fixture", true, false, 1_000_000u, null), sampleFacts = {
+            val boot = uuid(8)
+            val connection = RemoteContext("fixture", account, 1u, 1u)
+            val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }
+            adapter = RemoteAdapter(host, scope, { clock }, { connection }, { boot }, { at }, { dependencies.admitVideo(it.id) }, {},
+                { _, value -> results += value }, deviceState("Fixture", true, false, 1_000_000u, null), sampleFacts = {
                     prepared?.let { OrdinaryPlaybackFacts(host.launchId, media, at, at, 0, 37_000_000,
                         false, true, false, true, 1f, 1f, null) }
                 })
@@ -334,9 +345,9 @@ class PlaybackAdmissionIntegrationTest {
                 }
             }
         }
-        fun load(from: From = From.At(At(37_000_000u)), role: Role = Role.Follower, start: Start = Start.Prepare) =
-            CommandPayload(Id(uuid(10)), null, CommandBody.Load(Load(Id(uuid(11)), OwnerRev(1u), Item(Id(media), Kind.Video),
-                from, start, emptyList(), role)))
+        fun load(from: From = From.At(37_000_000u), role: Role = Role.FOLLOWER, start: Start = Start.PREPARE) =
+            Command(uuid(10), null, CommandBody.Load(null, uuid(11), 1u, Item(media, Kind.VIDEO),
+                from, start, emptyList(), role, null, null))
 
         fun installQueue(): PlaybackQueueBinding {
             val queue = PlaybackQueueBinding(host, read = read@ {
@@ -354,7 +365,7 @@ class PlaybackAdmissionIntegrationTest {
                 }
             })
             host.queueBinding = queue
-            dependencies.captureQueueEof = queueEofCapture(host, queue) { adapter.state.session?.role == Role.Follower }
+            dependencies.captureQueueEof = queueEofCapture(host, queue) { adapter.state.session?.role == Role.FOLLOWER }
             host.onOrdinarySourceSelection = { localSelections++; adapter.localSelection() }
             return queue
         }

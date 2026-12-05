@@ -44,6 +44,7 @@ import java.io.File
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.UUID
+import com.ferrex.android.core.remote.shownName
 
 /** One application/service graph. Activities receive these exact owners, never reconstructed ones. */
 internal class AndroidConnectedPlaybackRoot(
@@ -297,8 +298,8 @@ internal class AndroidConnectedPlaybackRoot(
         return playbackTargets.resolve(BrowseMediaType.fromApi(media.kind.name.lowercase()), media.id.value) is PlaybackAdmission.Ready
     }
     /** Carry the admitted target through binding; a Load never re-resolves it from a second cache. */
-    private suspend fun admitRemotePlayback(item: com.ferrex.android.core.remote.Item): PlaybackAdmission<BoundPlaybackTarget> =
-        playback.admitVideo(item.id.value)
+    private suspend fun admitRemotePlayback(item: com.ferrex.remote.core.Item): PlaybackAdmission<BoundPlaybackTarget> =
+        playback.admitVideo(item.id)
 
     private fun preparedOrdinaryRoute(media: com.ferrex.android.core.companion.wire.MediaId): PlaybackRouteContract? {
         return playbackTargets.find(BrowseMediaType.fromApi(media.kind.name.lowercase()), media.id.value)?.route
@@ -369,22 +370,21 @@ internal class AndroidConnectedPlaybackRoot(
     private fun publishPlayerQueue() {
         if (!::remote.isInitialized || !::playerQueue.isInitialized) return
         val route = host.activeRoute ?: return
-        remote.publishQueue(route, playerQueue.upcomingMediaIds().map { id -> com.ferrex.android.core.remote.Item(
-            com.ferrex.android.core.remote.Id(id), com.ferrex.android.core.remote.Kind.Video) })
+        remote.publishQueue(route, playerQueue.upcomingMediaIds().map { id -> com.ferrex.remote.core.Item(id, com.ferrex.remote.core.Kind.VIDEO) })
     }
 
-    fun followedQueue(session: com.ferrex.android.core.remote.Session, positionUs: Long?): PlaybackQueueSnapshot =
+    fun followedQueue(session: com.ferrex.remote.core.Session, positionUs: Long?): PlaybackQueueSnapshot =
         followedPlaybackQueue(session, positionUs, ::remoteMediaDisplay,
-            session.channel?.let { descriptor -> channels.retainedSession(descriptor.channel_id.value)?.let { document ->
-                channels.retainedDefinition(descriptor.channel_id.value) to document
+            session.channel?.let { descriptor -> channels.retainedSession(descriptor.channelId)?.let { document ->
+                channels.retainedDefinition(descriptor.channelId) to document
             } })
 
-    suspend fun refreshFollowedQueue(session: com.ferrex.android.core.remote.Session): PlaybackQueueSnapshot =
+    suspend fun refreshFollowedQueue(session: com.ferrex.remote.core.Session): PlaybackQueueSnapshot =
         refreshFollowedPlaybackQueue(channels, session, ::remoteMediaDisplay)
 
-    fun remoteMediaDisplay(item: com.ferrex.android.core.remote.Item): CompanionDisplay? =
+    fun remoteMediaDisplay(item: com.ferrex.remote.core.Item): CompanionDisplay? =
         listOf(com.ferrex.android.core.companion.wire.MediaId.Kind.Movie,com.ferrex.android.core.companion.wire.MediaId.Kind.Episode)
-            .firstNotNullOfOrNull { kind -> companionMediaDisplay(com.ferrex.android.core.companion.wire.MediaId(kind,WireUuid(item.id.value))) }
+            .firstNotNullOfOrNull { kind -> companionMediaDisplay(com.ferrex.android.core.companion.wire.MediaId(kind,WireUuid(item.id))) }
     private fun companionMediaDisplay(media: com.ferrex.android.core.companion.wire.MediaId): CompanionDisplay? =
         companionMediaDetail(media)?.playbackDisplay()
     private fun companionMediaDetail(media: com.ferrex.android.core.companion.wire.MediaId): DetailLoadResult? {
@@ -646,11 +646,11 @@ internal class AndroidConnectedPlaybackRoot(
                 }
             }
         }, follower = {
-            ::remote.isInitialized && remote.state.value?.session?.role == com.ferrex.android.core.remote.Role.Follower
+            ::remote.isInitialized && remote.state.value?.session?.role == com.ferrex.remote.core.Role.FOLLOWER
         }, requestRefresh = { ensureQueueSeries(force = true) })
         host.queueBinding = playerQueue
         playback.captureQueueEof = queueEofCapture(host, playerQueue) {
-            ::remote.isInitialized && remote.state.value?.session?.role == com.ferrex.android.core.remote.Role.Follower
+            ::remote.isInitialized && remote.state.value?.session?.role == com.ferrex.remote.core.Role.FOLLOWER
         }
         scope.launch {
             merge(host.updates.map { Unit }, host.state.map { Unit }, library.state.map { Unit },
@@ -688,7 +688,7 @@ internal class AndroidConnectedPlaybackRoot(
                     state is com.ferrex.presentation.core.ConnectionState.NoServer
             },channels=channelRuntime)
         host.channelDeviceName = { deviceId -> remote.roster.roster.value?.devices
-            ?.firstOrNull { it.key.client_device_id.value == deviceId }?.displayName }
+            ?.firstOrNull { it.key.clientDeviceId == deviceId }?.shownName }
 
 
         scope.launch { changes.collect {

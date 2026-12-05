@@ -1,8 +1,8 @@
 package com.ferrex.android.core.playback
 
 import com.ferrex.android.core.channels.*
-import com.ferrex.android.core.remote.Item
-import com.ferrex.android.core.remote.Session
+import com.ferrex.remote.core.Item
+import com.ferrex.remote.core.Session
 import com.ferrex.android.core.companion.CompanionDisplay
 import com.ferrex.presentation.core.QueueFacts
 import com.ferrex.presentation.core.QueueItem
@@ -15,18 +15,18 @@ internal fun followedPlaybackQueue(session: Session, positionUs: Long?, display:
     if (session.channel != null && channel != null) {
         val current = when (val document = channel.second) {
             is ChannelSessionDocument.Finite -> document.session.lineup.entries.getOrNull(document.session.cursor)
-                ?.takeIf { it.media_id.id == session.item.id.value }?.occurrence_id
+                ?.takeIf { it.media_id.id == session.item.id }?.occurrence_id
             is ChannelSessionDocument.Personal -> document.session.current_turn?.items?.getOrNull(document.session.item_index)
-                ?.takeIf { it.media_id.id == session.item.id.value }?.occurrence_id
+                ?.takeIf { it.media_id.id == session.item.id }?.occurrence_id
         }
         return channelPlaybackQueue(channel.first, channel.second, current, canSkip = true)
     }
     val items = listOf(session.item) + session.queue
     val rows = items.mapIndexed { index, item ->
         val metadata = display(item)
-        QueueItem("remote:${session.id.value}:$index:${item.id.value}", item.id.value,
+        QueueItem("remote:${session.id}:$index:${item.id}", item.id,
             metadata?.title ?: "Title unavailable", metadata?.subtitle.orEmpty(), null,
-            if (index == 0) session.duration_us?.let { it / 1000uL } else null,
+            if (index == 0) session.durationUs?.let { it / 1000uL } else null,
             if (index == 0) (positionUs ?: 0).coerceAtLeast(0).toULong() / 1000uL else 0uL,
             false, false, true)
     }
@@ -43,9 +43,9 @@ internal fun unknownFollowedChannelQueue(session: Session): PlaybackQueueSnapsho
 internal suspend fun refreshFollowedPlaybackQueue(controller: ChannelController, session: Session,
     display: (Item) -> CompanionDisplay?): PlaybackQueueSnapshot {
     val descriptor = session.channel ?: return followedPlaybackQueue(session, null, display)
-    if (controller.refreshRuntime(descriptor.channel_id.value) is ChannelResult.Failure) return unknownFollowedChannelQueue(session)
-    val document = controller.retainedSession(descriptor.channel_id.value) ?: return unknownFollowedChannelQueue(session)
-    return followedPlaybackQueue(session, null, display, controller.retainedDefinition(descriptor.channel_id.value) to document)
+    if (controller.refreshRuntime(descriptor.channelId) is ChannelResult.Failure) return unknownFollowedChannelQueue(session)
+    val document = controller.retainedSession(descriptor.channelId) ?: return unknownFollowedChannelQueue(session)
+    return followedPlaybackQueue(session, null, display, controller.retainedDefinition(descriptor.channelId) to document)
 }
 
 /** Initial presentation page for a hydrated current occurrence; manual paging stays with the view. */

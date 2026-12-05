@@ -134,7 +134,6 @@ android {
             assets.srcDir(rootProject.file("../../crates/ferrex-design/assets/background"))
         }
         getByName("test") {
-            java.srcDir(rootProject.file("../../scripts/remote"))
             resources.srcDir(rootProject.file("../../fixtures"))
             resources.srcDir(rootProject.file("../../crates/ferrex-server/tests/fixtures"))
             resources.srcDir(rootProject.file("../../design/tokens"))

@@ -33,7 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ferrex.android.core.remote.DeviceKey
+import com.ferrex.remote.core.DeviceKey
 import com.ferrex.android.ui.theme.ModernBrowseTheme as T
 import kotlin.math.roundToInt
 
@@ -258,7 +258,7 @@ internal fun platformLabel(platform: String) = when (platform) {
     Row(Modifier.fillMaxWidth().padding(vertical=4.dp).clip(RoundedCornerShape(12.dp)).background(T.Drawer)
         .clickable(enabled=enabled,role=Role.Button,onClick=onClick)
         .semantics { contentDescription="$action on ${device.name}"; device.status?.let { stateDescription=it } }
-        .testTag("remote-device:${device.key.client_device_id.value}").padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+        .testTag("remote-device:${device.key.clientDeviceId}").padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
         CompanionIcon(device.icon,tint=if(device.renderingHere) T.Teal else T.Muted)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {

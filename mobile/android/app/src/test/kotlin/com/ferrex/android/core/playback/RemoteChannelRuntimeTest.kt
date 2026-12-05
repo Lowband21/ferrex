@@ -6,20 +6,21 @@ import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.remote.RemoteAdapter
 import com.ferrex.android.core.remote.RemoteClock
-import com.ferrex.android.core.remote.Id
-import com.ferrex.android.core.remote.DeviceState
-import com.ferrex.android.core.remote.CommandPayload
-import com.ferrex.android.core.remote.CommandBody
-import com.ferrex.android.core.remote.CommandResult
-import com.ferrex.android.core.remote.LoadChannel
-import com.ferrex.android.core.remote.ChannelSession
-import com.ferrex.android.core.remote.ChannelKind as RemoteChannelKind
-import com.ferrex.android.core.remote.IntentKey
-import com.ferrex.android.core.remote.DeviceKey
-import com.ferrex.android.core.remote.ExitChannel
-import com.ferrex.android.core.remote.assignedCommandId
-import com.ferrex.android.core.remote.OwnerRev
-import com.ferrex.android.core.remote.Start
+import com.ferrex.android.core.remote.deviceState
+import com.ferrex.remote.core.Command
+import com.ferrex.remote.core.CommandBody
+import com.ferrex.remote.core.CommandResult
+import com.ferrex.remote.core.ChannelSession
+import com.ferrex.remote.core.ChannelKind as RemoteChannelKind
+import com.ferrex.remote.core.IntentKey
+import com.ferrex.remote.core.DeviceKey
+import com.ferrex.remote.core.OwnerRev
+import com.ferrex.remote.core.RemoteContext
+import com.ferrex.remote.core.SessionId
+import com.ferrex.remote.core.Start
+import com.ferrex.remote.core.SubtitleMode
+import com.ferrex.remote.core.TrackIntent
+import com.ferrex.remote.core.remoteCommandId
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -39,12 +40,12 @@ class RemoteChannelRuntimeTest {
             f.binding.controller.bind(channelBinding()); runCurrent()
             f.transport.answer = { mutation -> f.transport.acknowledge(mutation, directive = true) }
             val boot = id()
-            val adapter = RemoteAdapter(f.host, backgroundScope, RemoteClock(), { boot }, { testScheduler.currentTime * 1000 },
+            val adapter = RemoteAdapter(f.host,backgroundScope,{null},{connection},{boot}, { testScheduler.currentTime * 1000 },
                 { PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetUnavailable) }, {}, { _, _ -> },
-                DeviceState("fixture", true, false, 1_000_000u, null), channels = f.binding)
-            val intent = com.ferrex.android.core.remote.TrackIntent(com.ferrex.android.core.remote.TrackSubtitleMode.Off, "ja", null)
-            adapter.command(CommandPayload(id(), null, CommandBody.LoadChannel(LoadChannel(id(), OwnerRev(1u),
-                ChannelSession(Id(CH_CHANNEL), RemoteChannelKind.Personal, "Films"), Start.Playing, intent))))
+                deviceState("fixture", true, false, 1_000_000u, null), channels = f.binding)
+            val intent = TrackIntent(SubtitleMode.OFF, "ja", null)
+            adapter.command(Command(id(), null, loadChannel(id(), 1u,
+                ChannelSession(CH_CHANNEL, RemoteChannelKind.PERSONAL, "Films"), Start.PLAYING, intent)))
             runCurrent()
             assertEquals(PlaybackTrackPreferences("ja", null, true, "off"), f.preparedStates.single().trackPreferences)
         } finally { f.close() }
@@ -59,18 +60,18 @@ class RemoteChannelRuntimeTest {
                 else f.transport.acknowledge(mutation)
             }
             val results = mutableListOf<CommandResult>()
-            val boot = Id(java.util.UUID.randomUUID().toString())
-            val adapter = RemoteAdapter(f.host, backgroundScope, RemoteClock(), { boot }, { testScheduler.currentTime * 1000 },
+            val boot = java.util.UUID.randomUUID().toString()
+            val adapter = RemoteAdapter(f.host,backgroundScope,{null},{connection},{boot}, { testScheduler.currentTime * 1000 },
                 { PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetUnavailable) }, {}, { _, result -> results += result },
-                DeviceState("fixture", true, false, 1_000_000u, null), channels = f.binding)
+                deviceState("fixture", true, false, 1_000_000u, null), channels = f.binding)
             f.host.onOrdinarySourceSelection = adapter::localSelection
-            val command = CommandPayload(Id(CH_OPERATION), null, CommandBody.LoadChannel(LoadChannel(
-                Id(java.util.UUID.randomUUID().toString()), OwnerRev(1u), ChannelSession(Id(CH_CHANNEL), RemoteChannelKind.Personal, "Evening films"), Start.Playing)))
+            val command = Command(CH_OPERATION, null, loadChannel(
+                java.util.UUID.randomUUID().toString(), 1u, ChannelSession(CH_CHANNEL, RemoteChannelKind.PERSONAL, "Evening films"), Start.PLAYING))
             adapter.command(command); runCurrent()
             assertEquals(1, f.transport.mutations.count { it.commandKind == "resume" })
             assertNull(f.host.activeRoute)
             advanceTimeBy(21_000); adapter.tick(); runCurrent()
-            assertEquals("Playback request timed out.", (results.single() as CommandResult.Err).value.detail)
+            assertEquals("Playback request timed out.", (results.single() as CommandResult.Err).detail)
             f.ordinaryBinding = { route -> BoundPlaybackSession(null, null, null, null, { true }, {}, {}, { _, _ -> },
                 preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/local", 0, 60)) }) }
             val local = PlaybackRouteContract("local-file", java.util.UUID.randomUUID().toString(), BrowseMediaType.Movie, 0.0, false, "source")
@@ -88,7 +89,10 @@ class RemoteChannelRuntimeTest {
         } finally { f.close() }
     }
 
-    private fun id()=Id(java.util.UUID.randomUUID().toString())
+    private fun id()=java.util.UUID.randomUUID().toString()
+    private val connection=RemoteContext("fixture",id(),1u,1u)
+    private fun loadChannel(session: SessionId,ownerRev: OwnerRev,channel: ChannelSession,start: Start,trackIntent: TrackIntent?=null)=
+        CommandBody.LoadChannel(trackIntent,session,ownerRev,channel,start)
     private fun key()=IntentKey(DeviceKey(id(),id()),id())
     private fun localBinding(route: PlaybackRouteContract)=BoundPlaybackSession(null,null,null,null,{true},{},{},{_,_->},
         preparationSource=PlaybackPreparationSource {ApiResult.Success(PreparedPlayback(route,"https://example.test/local",0,60))})
@@ -105,15 +109,15 @@ class RemoteChannelRuntimeTest {
                     f.transport.acknowledge(mutation,directive=mutation.commandKind=="resume")
                 }
                 val boot=id();val intent=key();val session=id()
-                val channel=ChannelSession(Id(CH_CHANNEL),RemoteChannelKind.Personal,"Evening films")
-                val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
-                val adapter=RemoteAdapter(f.host,backgroundScope,RemoteClock(),{boot},{testScheduler.currentTime*1000},
+                val channel=ChannelSession(CH_CHANNEL,RemoteChannelKind.PERSONAL,"Evening films")
+                val results=mutableListOf<Pair<Command,CommandResult>>()
+                val adapter=RemoteAdapter(f.host,backgroundScope,{null},{connection},{boot},{testScheduler.currentTime*1000},
                     {PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetUnavailable)},{},{c,r->results+=c to r},
-                    DeviceState("fixture",true,false,1_000_000u,null),channels=f.binding)
+                    deviceState("fixture",true,false,1_000_000u,null),channels=f.binding)
                 f.host.onOrdinarySourceSelection=adapter::localSelection
-                val load=CommandPayload(assignedCommandId(boot,intent,"load-channel"),intent,
-                    CommandBody.LoadChannel(LoadChannel(session,OwnerRev(1u),channel,Start.Playing)))
-                val cancel=CommandPayload(assignedCommandId(boot,intent,"cancel-channel"),intent,CommandBody.ExitChannel(ExitChannel(session,channel)))
+                val load=Command(remoteCommandId(boot,intent,"load-channel"),intent,
+                    loadChannel(session,1u,channel,Start.PLAYING))
+                val cancel=Command(remoteCommandId(boot,intent,"cancel-channel"),intent,CommandBody.ExitChannel(session,channel))
                 adapter.command(load);runCurrent();adapter.command(cancel);runCurrent()
                 assertEquals(1,f.transport.mutations.count {it.commandKind=="resume"})
                 assertFalse(results.any {it.first.id==cancel.id}) // the inactive precommit mode proves nothing
@@ -124,7 +128,7 @@ class RemoteChannelRuntimeTest {
                 var replacement:PlaybackRouteContract?=null
                 if(replace) {
                     f.ordinaryBinding=::localBinding
-                    replacement=PlaybackRouteContract("local-file",id().value,BrowseMediaType.Movie,0.0,false,"source")
+                    replacement=PlaybackRouteContract("local-file",id(),BrowseMediaType.Movie,0.0,false,"source")
                     assertTrue(f.host.launch(replacement));runCurrent()
                 }
                 val launch=f.host.launchId;val preparations=f.preparations
@@ -159,30 +163,30 @@ class RemoteChannelRuntimeTest {
                             session=ChannelSessionDocument.Personal(document.copy(ticket=ticket)),directive=ChannelDirective.Personal(ticket))))
                     } else acknowledged
                 }
-                val boot=id();val intent=key();val clock=RemoteClock().also {it.observe(boot,0,0,0,0)}
-                val results=mutableListOf<Pair<CommandPayload,CommandResult>>()
-                val adapter=RemoteAdapter(f.host,backgroundScope,clock,{boot},{testScheduler.currentTime*1000+1},
+                val boot=id();val intent=key();val clock=RemoteClock(connection,boot).also {it.observe(0u,0u,0u,0)}
+                val results=mutableListOf<Pair<Command,CommandResult>>()
+                val adapter=RemoteAdapter(f.host,backgroundScope,{clock},{connection},{boot},{testScheduler.currentTime*1000+1},
                     {PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetUnavailable)},{},{c,r->results+=c to r},
-                    DeviceState("fixture",true,false,1_000_000u,null),sampleFacts={f.host.activeRoute?.let {route ->
+                    deviceState("fixture",true,false,1_000_000u,null),sampleFacts={f.host.activeRoute?.let {route ->
                         OrdinaryPlaybackFacts(f.host.launchId,route.logicalMediaId,2,1,0,700_000,true,false,false,true,1f,1f,null,1_000_000)
                     }},channels=f.binding)
                 f.host.onOrdinarySourceSelection=adapter::localSelection
                 adapter.sample(null)
                 val source=requireNotNull(adapter.state.session);val channel=requireNotNull(source.channel)
-                val exit=CommandPayload(assignedCommandId(boot,intent,"exit-channel"),intent,CommandBody.ExitChannel(ExitChannel(source.id,channel)))
+                val exit=Command(remoteCommandId(boot,intent,"exit-channel"),intent,CommandBody.ExitChannel(source.id,channel))
                 adapter.command(exit);runCurrent()
                 assertEquals(CommandResult.Ok,results.single {it.first.id==exit.id}.second);assertNull(f.host.activeRoute)
                 if(change=="cancel") {
-                    adapter.command(CommandPayload(assignedCommandId(boot,intent,"cancel-channel"),intent,CommandBody.ExitChannel(ExitChannel(source.id,channel))))
+                    adapter.command(Command(remoteCommandId(boot,intent,"cancel-channel"),intent,CommandBody.ExitChannel(source.id,channel)))
                     runCurrent()
                 } else if(change=="play-stop") {
                     f.ordinaryBinding=::localBinding
-                    assertTrue(f.host.launch(PlaybackRouteContract("local-file",id().value,BrowseMediaType.Movie,0.0,false,"source")));runCurrent()
+                    assertTrue(f.host.launch(PlaybackRouteContract("local-file",id(),BrowseMediaType.Movie,0.0,false,"source")));runCurrent()
                     f.host.finish();runCurrent()
                 } else if(change=="back") { f.host.finish();runCurrent() }
                 val prepared=f.preparations
-                val restore=CommandPayload(assignedCommandId(boot,intent,"restore-channel"),intent,
-                    CommandBody.LoadChannel(LoadChannel(source.id,OwnerRev(2u),channel,Start.Paused)))
+                val restore=Command(remoteCommandId(boot,intent,"restore-channel"),intent,
+                    loadChannel(source.id,2u,channel,Start.PAUSED))
                 adapter.command(restore);runCurrent()
                 if(change=="unchanged") {
                     assertEquals("results=$results host=${f.host.activeRoute} input=${f.host.localMutationSequence} native=${f.host.nativeGeneration}",prepared+1,f.preparations);assertNotNull(f.host.activeRoute)

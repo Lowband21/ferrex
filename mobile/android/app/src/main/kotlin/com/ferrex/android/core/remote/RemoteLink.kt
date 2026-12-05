@@ -1,34 +1,46 @@
 package com.ferrex.android.core.remote
+import com.ferrex.remote.core.*
 import kotlinx.coroutines.channels.Channel
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.decodeFromString
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
-/** One FIFO socket, credentials captured once at upgrade. Main-loop owner sends every Ping. */
+/** One FIFO socket, credentials captured once at upgrade. Main-loop owner sends every Ping.
+ *  Rust decodes, fences (Welcome identity, boot, roster revision) and pages every frame on
+ *  OkHttp's reader thread, and encodes on one writer thread: no wire crossing runs on main. */
 internal class RemoteLink(private val http: OkHttpClient,private val nowUs: () -> Long = { android.os.SystemClock.elapsedRealtimeNanos()/1000 }) {
     sealed interface Event {
         data object Open : Event
-        data class Frame(val frame: ServerFrame,val receivedUs: Long) : Event
+        /** A decoded update; a changed roster arrives whole with it. */
+        data class Update(val update: RemoteUpdate,val roster: RosterSnapshot?,val receivedUs: Long) : Event
         data object Lost : Event
     }
     data class Envelope(val socket: WebSocket,val event: Event)
     val events=Channel<Envelope>(64)
     fun current(envelope: Envelope)=socket===envelope.socket
     @Volatile private var socket: WebSocket?=null
+    @Volatile private var core: RemoteClientHandle?=null
     @Volatile private var receivedAtUs=0L
     @Volatile var connected=false
         private set
     val terminal=kotlinx.coroutines.flow.MutableStateFlow(false)
     val terminated get()=terminal.value
+    /** One thread, so frames reach OkHttp's queue in submission order; it exits when idle. */
+    private val writer=ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,LinkedBlockingQueue()) { Thread(it,"ferrex-remote-writer").apply { isDaemon=true } }
+        .apply { allowCoreThreadTimeOut(true) }
     private fun terminate(webSocket: WebSocket) {
         if(socket!==webSocket) return
         terminal.value=true; connected=false; webSocket.cancel()
     }
-    fun connect(origin: String,bearer: String) {
+    /** `device` is the authenticated identity Welcome must name; `context` fences this socket. */
+    fun connect(origin: String,bearer: String,context: RemoteContext,device: DeviceKey) {
         close()
         terminal.value=false
         receivedAtUs=nowUs()
+        val client=RemoteClientHandle(context,device)
+        core=client
         val url=com.ferrex.android.core.api.ServerConfig.transportUrl(origin).toHttpUrl().newBuilder().addPathSegments("api/v1/remote").query(null).fragment(null).build().toString()
         socket=http.newWebSocket(com.ferrex.android.core.api.NoReachabilityEvidence.tag(Request.Builder()).url(url).header("Authorization","Bearer $bearer").build(),object:WebSocketListener() {
             private fun deliver(webSocket: WebSocket,event: Event) {
@@ -37,17 +49,30 @@ internal class RemoteLink(private val http: OkHttpClient,private val nowUs: () -
             }
             override fun onOpen(webSocket: WebSocket,response: Response) { deliver(webSocket,Event.Open) }
             override fun onMessage(webSocket: WebSocket,text: String) {
-                if (text.toByteArray().size>RemoteWire.MAX_MESSAGE_BYTES) { terminate(webSocket); return }
-                val frame=runCatching { RemoteWire.json.decodeFromString<ServerFrame>(text) }.getOrNull()
-                if(frame==null) { terminate(webSocket); return }
+                if(socket!==webSocket) return
+                // Oversized, malformed, pre-Welcome or foreign-identity frames end the socket.
+                val (update,roster)=try {
+                    val update=client.receive(context,text.encodeToByteArray())
+                    update to (update as? RemoteUpdate.RosterChanged)?.let { changed -> roster(client,context,changed) ?: return terminate(webSocket) }
+                } catch(_: Exception) { return terminate(webSocket) } catch(_: LinkageError) { return terminate(webSocket) }
                 if(socket===webSocket) receivedAtUs=nowUs()
-                deliver(webSocket,Event.Frame(frame,nowUs()))
+                update ?: return // A stale roster revision: valid, already superseded.
+                deliver(webSocket,Event.Update(update,roster,nowUs()))
             }
             override fun onMessage(webSocket: WebSocket,bytes: okio.ByteString) { terminate(webSocket) }
             override fun onClosing(webSocket: WebSocket,code: Int,reason: String) { terminate(webSocket) }
             override fun onClosed(webSocket: WebSocket,code: Int,reason: String) { terminate(webSocket); deliver(webSocket,Event.Lost) }
             override fun onFailure(webSocket: WebSocket,t: Throwable,response: Response?) { terminate(webSocket); deliver(webSocket,Event.Lost) }
         })
+    }
+    /** The whole revision, page by page; null when it is no longer this socket's current one. */
+    private fun roster(client: RemoteClientHandle,context: RemoteContext,changed: RemoteUpdate.RosterChanged): RosterSnapshot? {
+        val devices=ArrayList<Device>()
+        do {
+            val page=client.page(context,changed.bootId,changed.revision,devices.size.toULong()) ?: return null
+            devices+=page.devices
+        } while(page.hasMore && page.devices.isNotEmpty())
+        return RosterSnapshot(changed.bootId,changed.revision,devices).takeIf { devices.size.toULong()==changed.total }
     }
     fun opened() { if(!terminated) connected=true }
     /** A queued send is not liveness. Includes upgrade/Welcome and half-open
@@ -56,11 +81,21 @@ internal class RemoteLink(private val http: OkHttpClient,private val nowUs: () -
         val current=socket ?: return
         if(nowUs()-receivedAtUs>=30_000_000L) terminate(current)
     }
+    /** Queues the frame for this socket. Rust refusing to encode it (invalid values, over
+     *  the byte budget) or a saturated socket queue ends the socket. */
     fun send(frame: ClientFrame): Boolean {
         val current=socket ?: return false
-        val text=RemoteWire.json.encodeToString(frame)
-        if(text.toByteArray().size>RemoteWire.MAX_MESSAGE_BYTES || current.queueSize()>2L*RemoteWire.MAX_MESSAGE_BYTES) { terminate(current); return false }
-        return current.send(text).also { if(!it) terminate(current) }
+        if(terminated) return false
+        writer.execute {
+            // A failure here ends this socket; it never reaches the process crash handler.
+            try {
+                if(socket!==current) return@execute
+                val text=encodeRemoteClient(frame).decodeToString()
+                if(current.queueSize()>2L*MESSAGE_LIMIT || !current.send(text)) terminate(current)
+            } catch(_: Exception) { terminate(current) } catch(_: LinkageError) { terminate(current) }
+        }
+        return true
     }
-    fun close() { connected=false; val old=socket; socket=null; terminal.value=false; old?.cancel(); while(events.tryReceive().isSuccess) {} }
+    fun close() { connected=false; val old=socket; socket=null; terminal.value=false; old?.cancel(); core?.invalidate(); core=null; while(events.tryReceive().isSuccess) {} }
+    private companion object { val MESSAGE_LIMIT: Long by lazy { remoteMessageLimit().toLong() } }
 }

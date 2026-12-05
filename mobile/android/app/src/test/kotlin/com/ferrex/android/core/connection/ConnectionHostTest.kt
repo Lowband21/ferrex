@@ -313,7 +313,9 @@ class ConnectionHostTest {
         val fenced = host.http.newBuilder().addNetworkInterceptor { throw RequestFenced("authority changed") }.build()
         assertTrue(runCatching { fenced.newCall(Request.Builder().url(fake.url.trimEnd('/') + "/api/v1/collections").build()).execute() }.isFailure)
         val link = com.ferrex.android.core.remote.RemoteLink(host.http, nowUs = { 0L })
-        link.connect(fake.url, "stored-access")
+        val account = java.util.UUID.randomUUID().toString()
+        link.connect(fake.url, "stored-access", com.ferrex.remote.core.RemoteContext(fake.url, account, 1u, 1u),
+            com.ferrex.remote.core.DeviceKey(account, java.util.UUID.randomUUID().toString()))
         host.pump(300)
         val after = fake.paths().drop(from)
         assertTrue("$after", after.containsAll(listOf("/api/v1/images/blob/token", "/api/v1/remote")))

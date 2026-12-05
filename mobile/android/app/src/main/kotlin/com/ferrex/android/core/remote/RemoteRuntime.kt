@@ -15,8 +15,7 @@ import com.ferrex.android.core.playback.PlaybackSessionHost
 import com.ferrex.android.core.playback.service.PlaybackServiceConnection
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.decodeFromString
+import com.ferrex.remote.core.*
 import okhttp3.OkHttpClient
 import java.util.UUID
 
@@ -27,7 +26,8 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     channels: com.ferrex.android.core.playback.ChannelRemotePlaybackPort? = null) : AutoCloseable {
     private val scope=CoroutineScope(parent.coroutineContext+SupervisorJob(parent.coroutineContext[Job])+Dispatchers.Main.immediate)
     private val link=RemoteLink(http)
-    private val clock=RemoteClock()
+    /** This connection's boot clock (Rust); replaced at every Welcome. */
+    private var clock: RemoteClock?=null
     val roster=RosterStore()
     private val _you=MutableStateFlow<DeviceKey?>(null)
     val you=_you.asStateFlow()
@@ -35,8 +35,13 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private val _state=MutableStateFlow<DeviceState?>(null)
     val state=_state.asStateFlow()
     private var controller: DeviceKey?=null
-    private var boot=Id(UUID(0,0).toString())
-    private val run=Id(UUID.randomUUID().toString())
+    private var boot: Uuid=UUID(0,0).toString()
+    private val run: Uuid=UUID.randomUUID().toString()
+    /** Authority epoch (account/server/login) and socket generation: the Rust fences. */
+    private var epoch=0uL
+    private var connection=0uL
+    private var linkContext: RemoteContext?=null
+    private var linkDevice: DeviceKey?=null
     var qaNativeSampling=false
     var visible=false
     private var lastActive=0L
@@ -46,13 +51,13 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private var identity: Triple<String,String,String>?=null
     private var lastPing=0L
     /** A session the visible bar adopted on its own; it never holds the link open. */
-    private var adopted: Id?=null
+    private var adopted: SessionId?=null
     private fun now()=SystemClock.elapsedRealtime()
     private fun nowUs()=SystemClock.elapsedRealtimeNanos()/1000
     private fun send(frame: ClientFrame): Boolean = welcomed && link.send(frame)
-    val intents: IntentSender=IntentSender(::now,::send) { id,outcome ->
-        controller?.let { adapter.remember(Remembered(IntentKey(it,id),outcome)) }
-        trace("intent_consumed","id" to id.value,"outcome" to if(outcome==IntentOutcome.Done) "Done" else "Failed")
+    val intents: IntentSender=IntentSender(::nowUs,::send,{ linkContext?.let { c -> (linkDevice ?: controller)?.let { c to it } } },{ adapter.state }) { id,outcome,state ->
+        adapter.remembered(state)
+        trace("intent_consumed","id" to id,"outcome" to if(outcome==IntentOutcome.Done) "Done" else "Failed")
     }
     private val audio=context.getSystemService(AudioManager::class.java)
     /** A wireless audio route reports its latency only approximately: alignment there is best effort. */
@@ -64,10 +69,10 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private fun refreshOutputs() {
         wirelessOutput=runCatching { audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in WIRELESS_OUTPUTS } }.getOrDefault(false)
     }
-    private val adapter=RemoteAdapter(host,scope,clock,{boot},::nowUs,admit,
+    private val adapter=RemoteAdapter(host,scope,{clock},{linkContext},{boot},::nowUs,admit,
         output={ value -> _state.value=value; if(welcomed) link.send(ClientFrame.State(value)) },
-        result={ command,value -> if(welcomed) link.send(ClientFrame.Result(ResultPayload(command.id,value))) },
-        initial=DeviceState(friendlyDeviceName(context),false,false,1_000_000u,null),overflow={ lost() },
+        result={ command,value -> if(welcomed) link.send(ClientFrame.Result(command.id,value)) },
+        initial=deviceState(friendlyDeviceName(context),false,false,1_000_000u,null),overflow={ lost() },
         outputUncertaintyUs={ if(wirelessOutput) WIRELESS_OUTPUT_UNCERTAINTY_US else 0 },channels=channels)
     private val connectivity=context.getSystemService(ConnectivityManager::class.java)
     private val network=object:ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) { scope.launch {
@@ -88,10 +93,10 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 when(val event=envelope.event) {
                 RemoteLink.Event.Open -> {
                     connecting=false; link.opened()
-                    link.send(ClientFrame.Hello(HelloPayload(1u,run,listOf(LinkRole.Controller,LinkRole.Output),if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "android-tv" else "android-phone",Caps(true,false),adapter.state)))
+                    link.send(ClientFrame.Hello(Hello(remoteProtocol(),run,listOf(LinkRole.CONTROLLER,LinkRole.OUTPUT),if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "android-tv" else "android-phone",Caps(true,false),adapter.state)))
                 }
                 RemoteLink.Event.Lost -> lost()
-                is RemoteLink.Event.Frame -> onFrame(event.frame,event.receivedUs)
+                is RemoteLink.Event.Update -> onUpdate(event.update,event.roster,event.receivedUs)
             }
                 }
         }
@@ -104,6 +109,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 val definite=definiteIdentityLoss()
                 if(identity!=next && (next!=null || definite)) {
                     link.close(); welcomed=false; connecting=false; if(identity!=null || definite) adapter.identityChanged() else adapter.reset(); roster.replace(null); _you.value=null; controller=null; intents.clear(); identity=next; retryAt=0L
+                    epoch++; linkContext=null; linkDevice=null; clock?.close(); clock=null
                 }
                 val now=now()
                 link.checkLiveness()
@@ -114,12 +120,19 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 if(active) lastActive=now
                 val retained=device!=null && (active || now-lastActive<30_000)
                 if(retained && !connecting && !link.connected && now>=retryAt) {
-                    credentials.accessToken?.let { connecting=true; retryAt=now+1000; link.connect(device!!.serverUrl,it) }
+                    credentials.accessToken?.let { token ->
+                        connecting=true; retryAt=now+1000
+                        // Rust fences this socket: Welcome must name this device, and stale callbacks drop.
+                        val fence=RemoteContext(device!!.serverUrl,device.accountId,epoch,++connection)
+                        val key=DeviceKey(device.accountId,device.clientDeviceId)
+                        linkContext=fence; linkDevice=key
+                        link.connect(device.serverUrl,token,fence,key)
+                    }
                 } else if(!retained && (link.connected || connecting)) { if(welcomed) link.send(ClientFrame.Bye); link.close(); lost() }
                 adapter.availability(device!=null && visible,!visible)
                 // A Follow pings quickly so the clock mapping is tight while it acquires.
                 val pingEvery=if(adapter.following) 250L else if(visible) 5000L else 15_000L
-                if(welcomed && now-lastPing>=pingEvery) { lastPing=now; link.send(ClientFrame.Ping(PingPayload(nowUs().toULong(),clock.rttUs()))) }
+                if(welcomed && now-lastPing>=pingEvery) { lastPing=now; link.send(ClientFrame.Ping(nowUs().toULongUs(),clock?.rttUs())) }
                 intents.tick(roster.roster.value)
                 adapter.tick()
                 }
@@ -131,46 +144,53 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
             delay(if(healthy && (adapter.shared || (com.ferrex.android.BuildConfig.DEBUG && qaNativeSampling))) 10 else 250)
         } }
     }
-    /** The single main-loop entry for already-decoded pushed server facts. */
-    internal fun onFrame(frame: ServerFrame,receivedUs: Long) {
-        when(frame) {
-            is ServerFrame.Welcome -> {
-                adapter.reset(); welcomed=true; controller=frame.value.you; _you.value=frame.value.you; boot=frame.value.boot_id; clock.reset(boot); roster.replace(null); intents.reconnect()
-                trace("welcome","device" to frame.value.you.client_device_id.value,"boot" to boot.value)
-                lastPing=now(); link.send(ClientFrame.Ping(PingPayload(nowUs().toULong(),clock.rttUs())))
+    /** The single main-loop entry for pushed server facts Rust already decoded and fenced. */
+    internal fun onUpdate(update: RemoteUpdate,snapshot: RosterSnapshot?,receivedUs: Long) {
+        when(update) {
+            is RemoteUpdate.Welcome -> {
+                adapter.reset(); welcomed=true; controller=update.you; _you.value=update.you; boot=update.bootId
+                // Every Welcome is fenced by the socket that carried it (connect records it first).
+                // Only an update injected without a socket, as the runtime tests do, lacks one;
+                // it gets a fresh connection generation of its own.
+                val fence=linkContext ?: RemoteContext("",update.you.accountId,epoch,++connection).also { linkContext=it }
+                clock?.close(); clock=RemoteClock(fence,boot)
+                roster.replace(null); intents.reconnect(fence)
+                trace("welcome","device" to update.you.clientDeviceId,"boot" to boot)
+                lastPing=now(); link.send(ClientFrame.Ping(nowUs().toULongUs(),clock?.rttUs()))
             }
-            is ServerFrame.Roster -> {
-                roster.replace(frame.value)
-                intents.tick(frame.value)
+            is RemoteUpdate.RosterChanged -> {
+                val value=snapshot ?: return
+                roster.replace(value)
+                intents.tick(value)
                 if(com.ferrex.android.BuildConfig.DEBUG) {
                     val devices=org.json.JSONArray()
-                    frame.value.devices.forEach { device ->
-                        val value=org.json.JSONObject().put("device",device.key.client_device_id.value)
-                            .put("presence",device.presence.name).put("volume_ppm",device.state.volume_ppm.toLong())
+                    value.devices.forEach { device ->
+                        val entry=org.json.JSONObject().put("device",device.key.clientDeviceId)
+                            .put("presence",device.presence.name).put("volume_ppm",device.state.volumePpm.toLong())
                         device.state.session?.let { session ->
-                            value.put("session",session.id.value).put("item",session.item.id.value)
+                            entry.put("session",session.id).put("item",session.item.id)
                                 .put("role",session.role.name).put("rendering",session.rendering.name)
-                                .put("owner_rev",session.owner_rev.value.toString())
-                                .put("anchor_us",session.timeline.anchor_us.toString())
-                                .put("position_us",session.timeline.position_us.toString())
+                                .put("owner_rev",session.ownerRev.toString())
+                                .put("anchor_us",session.timeline.anchorUs.toString())
+                                .put("position_us",session.timeline.positionUs.toString())
                         }
-                        devices.put(value)
+                        devices.put(entry)
                     }
-                    trace("roster","boot" to frame.value.boot_id.value,"rev" to frame.value.rev.toString(),"devices" to devices)
+                    trace("roster","boot" to value.bootId,"rev" to value.revision.toString(),"devices" to devices)
                 }
             }
-            is ServerFrame.Command -> adapter.command(frame.value)
-            is ServerFrame.Pong -> frame.value.let { clock.observe(boot,it.c0.toLong(),it.s1.toLong(),it.s2.toLong(),receivedUs) }
-            is ServerFrame.IntentStatus -> {
-                intents.status(frame.value.id,frame.value.status)
-                trace("intent_status","id" to frame.value.id.value,"status" to when(frame.value.status) {
+            is RemoteUpdate.Command -> adapter.command(update.command)
+            is RemoteUpdate.Pong -> clock?.observe(update.c0,update.s1,update.s2,receivedUs)
+            is RemoteUpdate.IntentStatus -> {
+                intents.status(update.id,update.status)
+                trace("intent_status","id" to update.id,"status" to when(update.status) {
                     Status.Accepted -> "Accepted"
                     Status.Done -> "Done"
                     is Status.Confirm -> "Confirm"
                     is Status.Failed -> "Failed"
                 })
             }
-            is ServerFrame.Error -> lost()
+            is RemoteUpdate.Error -> lost()
         }
         reconcileFollow()
     }
@@ -180,10 +200,10 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         if(intents.followed!=null) return
         val you=_you.value ?: return
         val current=intents.view.value
-        if((current?.intent as? Intent.Play)?.value?.mode==Mode.Now) when(current.status) {
+        if((current?.intent as? Intent.Play)?.mode==Mode.NOW) when(current.status) {
             // Follow only the hub-assigned natural session. The latest-value roster
             // may already describe a later local start of the exact same item.
-            Status.Done -> { intents.followed=assignedPlaySession(you,current.id); return }
+            Status.Done -> { intents.followed=remotePlaySession(IntentKey(you,current.id)); return }
             is Status.Failed -> Unit
             else -> return
         }
@@ -191,9 +211,9 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         // a session another controller moved off this phone.
         if(!visible || adapter.state.session!=null) return
         val newest=roster.roster.value?.devices.orEmpty()
-            .filter { it.key!=you && it.presence!=Presence.Offline }
-            .mapNotNull { device -> device.state.session?.takeIf { it.role==Role.Leader } }
-            .maxByOrNull { it.owner_rev.value }?.id ?: return
+            .filter { it.key!=you && it.presence!=Presence.OFFLINE }
+            .mapNotNull { device -> device.state.session?.takeIf { it.role==Role.LEADER } }
+            .maxByOrNull { it.ownerRev }?.id ?: return
         adopted=newest; intents.followed=newest
     }
     private inline fun recoverLoop(operation: String, block: () -> Unit): Boolean = try {
@@ -212,36 +232,34 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     }
     fun captureSeriesContinuation(expectedLaunch: Long, route: com.ferrex.android.core.playback.PlaybackRouteContract) = adapter.captureSeriesContinuation(expectedLaunch,route)
     fun publishQueue(route: com.ferrex.android.core.playback.PlaybackRouteContract, items: List<Item>) = adapter.publishQueue(route,items)
-    fun follow(session: Id) { intents.followed=session }
+    fun follow(session: SessionId) { intents.followed=session }
     /** This target belongs to this press only; ordinary Play is always local. */
     fun play(to: DeviceKey,item: Item,from: From=From.Start): Boolean =
-        submit(Intent.Play(PlayIntent(to,item,from,Mode.Now,false)))
-    fun move(session: Id,to: DeviceKey): Boolean {
-        val submitted=submit(Intent.Move(MoveIntent(session,to,false)))
-        return submitted
-    }
-    fun positionUs(session: Session): Long? = clock.server(nowUs())?.let { session.timeline.positionAt(it) }
+        submit(Intent.Play(to,item,from,Mode.NOW,false))
+    fun move(session: SessionId,to: DeviceKey): Boolean = submit(Intent.Move(session,to,false))
+    /** The followed session's position now, through this boot's clock (two crossings, UI rate). */
+    fun positionUs(session: Session): Long? = clock?.estimate(nowUs())?.let { remoteTimelinePosition(session.timeline,it.serverUs).toLongUs() }
     fun seekBy(session: Session,deltaUs: Long) {
-        val server=clock.server(nowUs()) ?: return
-        control(session.id,Action.Seek(Seek(session.item.id,(session.timeline.positionAt(server)+deltaUs).coerceAtLeast(0).toULong())))
+        val position=positionUs(session) ?: return
+        control(session.id,Action.Seek(session.item.id,(position+deltaUs).toULongUs()))
     }
-    fun control(session: Id,action: Action) { submit(Intent.Control(Control(session,action))) }
-    fun volume(device: DeviceKey,ppm: UInt) { submit(Intent.Volume(VolumeIntent(device,ppm))) }
-    fun confirm() { intents.view.value?.let { trace("intent_confirm","id" to it.id.value) };intents.confirm() }
+    fun control(session: SessionId,action: Action) { submit(Intent.Control(session,action)) }
+    fun volume(device: DeviceKey,ppm: UInt) { submit(Intent.Volume(device,ppm)) }
+    fun confirm() { intents.view.value?.let { trace("intent_confirm","id" to it.id) };intents.confirm() }
     fun cancel() { intents.cancel() }
     private fun submit(intent: Intent): Boolean {
         val id=intents.submit(intent) ?: return false
-        trace("intent_submit","id" to id.value,"intent" to RemoteWire.json.encodeToString(intent))
+        trace("intent_submit","id" to id,"intent" to intent.toString())
         return true
     }
     private fun trace(event: String,vararg fields: Pair<String,Any?>) {
         if(!com.ferrex.android.BuildConfig.DEBUG) return
         val value=org.json.JSONObject().put("event",event).put("local_us",nowUs())
-        _you.value?.let { value.put("controller",it.client_device_id.value) }
+        _you.value?.let { value.put("controller",it.clientDeviceId) }
         fields.forEach { (key,item) -> value.put(key,item ?: org.json.JSONObject.NULL) }
         android.util.Log.d("FerrexRemote",value.toString())
     }
-    override fun close() { host.onOrdinarySourceSelection={}; host.onOrdinaryDiscontinuity={}; host.onNativePlaybackEnded={}; link.close(); adapter.cancelUnpromoted(); runCatching { connectivity.unregisterNetworkCallback(network) }; runCatching { audio.unregisterAudioDeviceCallback(outputs) }; scope.cancel() }
+    override fun close() { host.onOrdinarySourceSelection={}; host.onOrdinaryDiscontinuity={}; host.onNativePlaybackEnded={}; link.close(); adapter.cancelUnpromoted(); clock?.close(); clock=null; runCatching { connectivity.unregisterNetworkCallback(network) }; runCatching { audio.unregisterAudioDeviceCallback(outputs) }; scope.cancel() }
 }
 
 /** Connected outputs that take media audio by default and report latency approximately. */

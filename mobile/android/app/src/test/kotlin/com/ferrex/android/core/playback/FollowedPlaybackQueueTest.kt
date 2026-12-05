@@ -4,6 +4,12 @@ package com.ferrex.android.core.playback
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.remote.*
+import com.ferrex.remote.core.ChannelKind
+import com.ferrex.remote.core.ChannelSession
+import com.ferrex.remote.core.Item
+import com.ferrex.remote.core.Kind
+import com.ferrex.remote.core.PlaybackTimeline
+import com.ferrex.remote.core.Rendering
 import com.ferrex.presentation.ffi.queueWindow
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
@@ -11,9 +17,9 @@ import org.junit.Test
 
 class FollowedPlaybackQueueTest {
     private val second = "90000000-0000-0000-0000-000000000002"
-    private fun pushed(personal: Boolean) = Session(Id(CH_SESSION),OwnerRev(1u),Item(Id(CH_MEDIA),Kind.Video),Rendering.Playing,
-        Timeline(Id(CH_OPERATION),0u,0u,1_000_000),channel=ChannelSession(Id(CH_CHANNEL),
-            if(personal) ChannelKind.Personal else ChannelKind.Finite,"Channel"))
+    private fun pushed(personal: Boolean) = session(CH_SESSION,1u,Item(CH_MEDIA,Kind.VIDEO),Rendering.PLAYING,
+        PlaybackTimeline(CH_OPERATION,0u,0u,1_000_000),channel=ChannelSession(CH_CHANNEL,
+            if(personal) ChannelKind.PERSONAL else ChannelKind.FINITE,"Channel"))
 
     @Test fun coldFiniteAndPersonalOpenerRefreshesUnmountedRuntimeAndSameMediaCursor() = runTest {
         for(personal in listOf(false,true)) {
@@ -107,7 +113,7 @@ class FollowedPlaybackQueueTest {
             assertFalse(queue.canPrevious);assertFalse(queue.canNext);assertFalse(queue.canJump)
             assertTrue(queue.entries.single().locked)
         }
-        val series=movie.copy(queue=listOf(Item(Id(second),Kind.Video)))
+        val series=movie.copy(queue=listOf(Item(second,Kind.VIDEO)))
         val snapshot=followedPlaybackQueue(series,null,{null})
         val queue=queueWindow(snapshot.facts,0u,snapshot.items)
         assertEquals(com.ferrex.presentation.core.QueueSource.SERIES,queue.facts.source)

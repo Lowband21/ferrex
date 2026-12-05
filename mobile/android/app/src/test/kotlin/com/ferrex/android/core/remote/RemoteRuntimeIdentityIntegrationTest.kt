@@ -22,8 +22,21 @@ import com.ferrex.android.core.playback.PreparedPlayback as NativePreparation
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.encodeToString
+import com.ferrex.remote.core.Action
+import com.ferrex.remote.core.ClientFrame
+import com.ferrex.remote.core.Command
+import com.ferrex.remote.core.CommandBody
+import com.ferrex.remote.core.DeviceKey
+import com.ferrex.remote.core.From
+import com.ferrex.remote.core.IntentKey
+import com.ferrex.remote.core.IntentOutcome
+import com.ferrex.remote.core.Item
+import com.ferrex.remote.core.Kind
+import com.ferrex.remote.core.RemoteUpdate
+import com.ferrex.remote.core.Rendering
+import com.ferrex.remote.core.Role
+import com.ferrex.remote.core.Start
+import com.ferrex.remote.core.decodeRemoteClient
 import okhttp3.*
 import okhttp3.mockwebserver.*
 import org.junit.*
@@ -78,7 +91,7 @@ class RemoteRuntimeIdentityIntegrationTest {
 
     @Test fun persistentFollowerGainFailureRetiresOnlyBrokenPlaybackAndRecoversRoster() = runTest(dispatcher) {
         Fixture(backgroundScope).use { f ->
-            f.start(this, Role.Follower)
+            f.start(this, Role.FOLLOWER)
             until("initial follower roster") { f.runtime.roster.roster.value?.devices?.size == 1 }
             val identity = f.runtime.you.value
             val before = f.connections.get()
@@ -111,7 +124,7 @@ class RemoteRuntimeIdentityIntegrationTest {
             f.sessions.value = null
             ContentAccessAuthority.publish(f.origin, f.user.id, null, 1)
             assertNull(f.auth.authenticatedDeviceIdentity())
-            until("identity lapse is consumed by Runtime") { f.runtime.state.value?.accepts_remote_start == false }
+            until("identity lapse is consumed by Runtime") { f.runtime.state.value?.acceptsRemoteStart == false }
             assertEquals(launch, f.host.launchId)
             assertEquals(generation, f.host.nativeGeneration)
             assertNotNull(f.host.activeRoute)
@@ -122,8 +135,8 @@ class RemoteRuntimeIdentityIntegrationTest {
             f.publishGrant(2)
             assertEquals(originalIdentity.loginGeneration, f.auth.authenticatedDeviceIdentity()?.loginGeneration)
             until("same-login identity and paused rendering return") {
-                f.runtime.state.value?.accepts_remote_start == true &&
-                    f.runtime.state.value?.session?.rendering == Rendering.Paused && installed.isCurrent()
+                f.runtime.state.value?.acceptsRemoteStart == true &&
+                    f.runtime.state.value?.session?.rendering == Rendering.PAUSED && installed.isCurrent()
             }
             assertEquals(f.sessionId, f.runtime.state.value?.session?.id)
             assertEquals(launch, f.host.launchId)
@@ -135,11 +148,11 @@ class RemoteRuntimeIdentityIntegrationTest {
             val resume = f.control(30, Action.Play)
             until("Resume completes from actual native facts") { f.done(resume) }
             assertTrue(f.native.wanted)
-            assertEquals(Rendering.Playing, f.runtime.state.value?.session?.rendering)
-            val seek = f.control(31, Action.Seek(Seek(f.item.id, 63_000_000u)))
+            assertEquals(Rendering.PLAYING, f.runtime.state.value?.session?.rendering)
+            val seek = f.control(31, Action.Seek(f.item.id, 63_000_000u))
             until("Seek completes from actual native facts") { f.done(seek) }
             assertEquals(63_000L, f.native.positionMs)
-            assertEquals(63_000_000uL, f.runtime.state.value?.session?.timeline?.position_us)
+            assertEquals(63_000_000uL, f.runtime.state.value?.session?.timeline?.positionUs)
             assertEquals(listOf("play:true", "seek:63000"), f.native.controls)
             assertEquals(launch, f.host.launchId)
             assertEquals(generation, f.host.nativeGeneration)
@@ -221,12 +234,12 @@ class RemoteRuntimeIdentityIntegrationTest {
         val origin = server.url("/").toString().trimEnd('/')
         var user = CurrentUser(uuid(1), "Fixture")
         private val library = uuid(2)
-        val item = Item(Id(uuid(3)), Kind.Video)
+        val item = Item(uuid(3), Kind.VIDEO)
         private val file = uuid(4)
-        val sessionId = Id(uuid(5))
+        val sessionId = uuid(5)
         private val device = uuid(6)
-        private val boot = Id(uuid(7))
-        private val you = DeviceKey(Id(user.id), Id(device))
+        private val boot = uuid(7)
+        private val you = DeviceKey(user.id, device)
         val sessions = MutableStateFlow<SignedInSession?>(testSession(origin, user, loginGeneration = "fixture-login"))
         private val context = RuntimeEnvironment.getApplication()
         private val storage = EncryptedAuthStorage { context.getSharedPreferences("runtime-identity-${UUID.randomUUID()}", Context.MODE_PRIVATE) }
@@ -269,15 +282,15 @@ class RemoteRuntimeIdentityIntegrationTest {
                     "/api/v1/remote" -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
                             connections.incrementAndGet()
-                            webSocket.send(RemoteWire.json.encodeToString<ServerFrame>(ServerFrame.Welcome(WelcomePayload(you, boot, 0u))))
-                            webSocket.send(RemoteWire.json.encodeToString<ServerFrame>(ServerFrame.Roster(RosterPayload(boot, 1u,
-                                listOf(Device(DeviceKey(you.account_id, Id(uuid(80))), Presence.Online, Caps(true, false),
-                                    DeviceState("Other fixture device", true, false, 1_000_000u, null)))))))
+                            val key = { id: String -> "{\"account_id\":\"${you.accountId}\",\"client_device_id\":\"$id\"}" }
+                            webSocket.send("{\"Welcome\":{\"you\":${key(you.clientDeviceId)},\"boot_id\":\"$boot\",\"server_us\":0}}")
+                            webSocket.send("{\"Roster\":{\"boot_id\":\"$boot\",\"rev\":1,\"devices\":[{\"key\":${key(uuid(80))},\"presence\":\"Online\"," +
+                                "\"caps\":{\"video\":true,\"audio\":false},\"state\":{\"name\":\"Other fixture device\",\"accepts_remote_start\":true," +
+                                "\"background\":false,\"volume_ppm\":1000000,\"session\":null}}]}}")
                         }
                         override fun onMessage(webSocket: WebSocket, text: String) {
-                            val frame = RemoteWire.json.decodeFromString<ClientFrame>(text)
-                            if (respondToPings && frame is ClientFrame.Ping) webSocket.send(RemoteWire.json.encodeToString<ServerFrame>(
-                                ServerFrame.Pong(PongPayload(frame.value.c0, frame.value.c0, frame.value.c0))))
+                            val frame = decodeRemoteClient(text.encodeToByteArray())
+                            if (respondToPings && frame is ClientFrame.Ping) webSocket.send("{\"Pong\":{\"c0\":${frame.c0},\"s1\":${frame.c0},\"s2\":${frame.c0}}}")
                         }
                     })
                     "/api/v1/stream/$file/ticket" -> MockResponse().setBody("""{"status":"success","data":{"access_token":"fixture-stream","expires_in":60}}""")
@@ -293,18 +306,18 @@ class RemoteRuntimeIdentityIntegrationTest {
                 ContentAccessSnapshot(session.user.id, uuid(10), epoch, epoch, listOf(library),
                     Instant.now().minusSeconds(1).toString(), Instant.now().plusSeconds(300).toString()), epoch)
         }
-        suspend fun start(test: TestScope, role: Role = Role.Leader) {
+        suspend fun start(test: TestScope, role: Role = Role.LEADER) {
             assertEquals(origin to user.id, auth.readStoredSession())
             assertNotNull(auth.authenticatedDeviceIdentity())
             publishGrant(1)
             val authority = requireNotNull(LibraryIndexBinding.current(sessions.value, ContentAccessAuthority.state.value))
-            val detail = DetailLoadResult.Movie(MediaRouteArgs(BrowseMediaType.Movie, item.id.value, library, BrowseSourceSurface.LibraryGrid),
-                MovieDetail(item.id.value, library, "Fixture", null, null, null, null, null, null, emptyList(), null, null, null, file, null, DetailImageSet()))
+            val detail = DetailLoadResult.Movie(MediaRouteArgs(BrowseMediaType.Movie, item.id, library, BrowseSourceSurface.LibraryGrid),
+                MovieDetail(item.id, library, "Fixture", null, null, null, null, null, null, emptyList(), null, null, null, file, null, DetailImageSet()))
             assertNotNull(targets.retain(authority, detail))
             runtime = RemoteRuntime(context, auth, credentials, host, http, scope,
                 admit = { selected ->
                     admissions++
-                    dependencies.admitVideo(selected.id.value).also {
+                    dependencies.admitVideo(selected.id).also {
                         if (it is PlaybackAdmission.Ready) installed = it.value.session
                     }
                 }, definiteIdentityLoss = { definiteLoss })
@@ -313,9 +326,9 @@ class RemoteRuntimeIdentityIntegrationTest {
                 // Await the actual loop and local WebSocket Welcome before installing a
                 // received session; no private Adapter or identity fields are replaced.
                 awaitRuntime { runtime.you.value == you }
-                frame(CommandPayload(Id(uuid(20)), IntentKey(you, Id(uuid(21))), CommandBody.Load(
-                    Load(sessionId, OwnerRev(1u), item, From.At(At(37_000_000u)), if (role == Role.Follower) Start.Prepare else Start.Paused, emptyList(), role))))
-                awaitRuntime { native.preparations == 1 && runtime.state.value?.session?.rendering == Rendering.Paused }
+                frame(Command(uuid(20), IntentKey(you, uuid(21)), CommandBody.Load(
+                    null, sessionId, 1u, item, From.At(37_000_000u), if (role == Role.FOLLOWER) Start.PREPARE else Start.PAUSED, emptyList(), role, null, null)))
+                awaitRuntime { native.preparations == 1 && runtime.state.value?.session?.rendering == Rendering.PAUSED }
             }
             assertEquals(37_000L, native.positionMs)
             assertFalse(native.wanted)
@@ -329,10 +342,10 @@ class RemoteRuntimeIdentityIntegrationTest {
             }
             fail("Runtime did not settle: identity=${auth.authenticatedDeviceIdentity() != null}, state=${runtime.state.value}, prepared=${native.preparations}")
         }
-        private fun frame(command: CommandPayload) = runtime.onFrame(ServerFrame.Command(command), SystemClock.elapsedRealtimeNanos() / 1000)
-        fun control(id: Int, action: Action): CommandPayload = CommandPayload(Id(uuid(id)), IntentKey(you, Id(uuid(id + 100))),
-            CommandBody.Control(Control(sessionId, action))).also(::frame)
-        fun done(command: CommandPayload) = runtime.state.value?.last_intents?.any {
+        private fun frame(command: Command) = runtime.onUpdate(RemoteUpdate.Command(command), null, SystemClock.elapsedRealtimeNanos() / 1000)
+        fun control(id: Int, action: Action): Command = Command(uuid(id), IntentKey(you, uuid(id + 100)),
+            CommandBody.Control(sessionId, action)).also(::frame)
+        fun done(command: Command) = runtime.state.value?.lastIntents?.any {
             it.intent == command.intent && it.outcome == IntentOutcome.Done
         } == true
         override fun close() {

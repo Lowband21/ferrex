@@ -11,6 +11,7 @@ import com.ferrex.android.core.image.artworkBase
 import com.ferrex.android.core.image.directArtworkClient
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.remote.RemoteLink
+import java.util.UUID
 import com.ferrex.android.core.playback.PlaybackStreamUrlFactory
 import com.ferrex.android.core.playback.PlaybackTicket
 import java.net.*
@@ -103,7 +104,9 @@ class DirectNativeTransportTest {
             })
             assertTrue("companion upgrade", opened.await(10, TimeUnit.SECONDS))
             remote = RemoteLink(http) { 1L }
-            remote.connect(identity, "fixture")
+            val account = UUID.randomUUID().toString()
+            remote.connect(identity, "fixture", com.ferrex.remote.core.RemoteContext(identity, account, 1u, 1u),
+                com.ferrex.remote.core.DeviceKey(account, UUID.randomUUID().toString()))
             assertEquals(RemoteLink.Event.Open, withTimeout(10_000) { remote.events.receive() }.event)
 
             auth.clearAccessToken()

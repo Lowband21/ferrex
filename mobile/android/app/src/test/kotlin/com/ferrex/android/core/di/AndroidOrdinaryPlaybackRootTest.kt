@@ -237,14 +237,14 @@ class AndroidOrdinaryPlaybackRootTest {
                     f.events.ended()
                     settle { if(phase=="ack") f.observations.size==1 else f.beginEntered.count==0L }
                     val before=f.host.localMutationSequence
-                    val remote=com.ferrex.android.core.remote.Id(rxId(150).value)
-                    val action=if(seek) com.ferrex.android.core.remote.Action.Seek(com.ferrex.android.core.remote.Seek(session.item.id,25_000_000u))
-                        else com.ferrex.android.core.remote.Action.Pause
-                    adapter.command(com.ferrex.android.core.remote.CommandPayload(remote,null,
-                        com.ferrex.android.core.remote.CommandBody.Control(com.ferrex.android.core.remote.Control(com.ferrex.android.core.remote.Id(rxId(151).value),action))))
+                    val remote=rxId(150).value
+                    val action=if(seek) com.ferrex.remote.core.Action.Seek(session.item.id,25_000_000u)
+                        else com.ferrex.remote.core.Action.Pause
+                    adapter.command(com.ferrex.remote.core.Command(remote,null,
+                        com.ferrex.remote.core.CommandBody.Control(rxId(151).value,action)))
                     assertEquals("rejected wrong-session control",before,f.host.localMutationSequence)
-                    adapter.command(com.ferrex.android.core.remote.CommandPayload(com.ferrex.android.core.remote.Id(rxId(152).value),null,
-                        com.ferrex.android.core.remote.CommandBody.Control(com.ferrex.android.core.remote.Control(session.id,action))))
+                    adapter.command(com.ferrex.remote.core.Command(rxId(152).value,null,
+                        com.ferrex.remote.core.CommandBody.Control(session.id,action)))
                     assertEquals("accepted human input",before+1,f.host.localMutationSequence)
                     if(seek) assertEquals(25_000L,f.seeks.last()) else assertFalse(f.playingRequests.last())
                     f.release.countDown();f.beginRelease.countDown()
@@ -282,12 +282,12 @@ class AndroidOrdinaryPlaybackRootTest {
                         assertEquals(index+1,f.begins.size)
                         if(adapter!=null) {
                             val current=requireNotNull(adapter.state.session)
-                            assertEquals(original!!.id,current.id);assertEquals(original.owner_rev,current.owner_rev)
-                            assertEquals(routes[index].logicalMediaId,current.item.id.value)
-                            assertEquals(routes.drop(index+1).map {it.logicalMediaId},current.queue.map {it.id.value})
+                            assertEquals(original!!.id,current.id);assertEquals(original.ownerRev,current.ownerRev)
+                            assertEquals(routes[index].logicalMediaId,current.item.id)
+                            assertEquals(routes.drop(index+1).map {it.logicalMediaId},current.queue.map {it.id})
                             if(remote==2) {
                                 assertEquals(2,current.outputs.size)
-                                assertTrue(current.outputs.any {it.role==com.ferrex.android.core.remote.Role.Follower})
+                                assertTrue(current.outputs.any {it.role==com.ferrex.remote.core.Role.FOLLOWER})
                             }
                         }
                     }
@@ -591,7 +591,7 @@ class AndroidOrdinaryPlaybackRootTest {
                 val continuation=host.activeRoute?.let {adapter?.captureSeriesContinuation(host.launchId,it)}
                 root.requestQueue(target,current,continuation,installed={next ->
                     queue!!.refresh()
-                    adapter?.publishQueue(next,queue!!.upcomingMediaIds().map {com.ferrex.android.core.remote.Item(com.ferrex.android.core.remote.Id(it),com.ferrex.android.core.remote.Kind.Video)})
+                    adapter?.publishQueue(next,queue!!.upcomingMediaIds().map {com.ferrex.remote.core.Item(it,com.ferrex.remote.core.Kind.VIDEO)})
                 },complete=complete)
             })
             host.queueBinding=queue
@@ -603,23 +603,23 @@ class AndroidOrdinaryPlaybackRootTest {
             adapter.sample(null)
             if(withRoster) {
                 val session=requireNotNull(adapter.state.session)
-                val own=com.ferrex.android.core.remote.DeviceKey(com.ferrex.android.core.remote.Id(endpoint.accountId.value),
-                    com.ferrex.android.core.remote.Id(endpoint.clientDeviceId.value))
-                val follower=own.copy(client_device_id=com.ferrex.android.core.remote.Id(rxId(95).value))
-                fun device(key:com.ferrex.android.core.remote.DeviceKey,role:com.ferrex.android.core.remote.Role)=
-                    com.ferrex.android.core.remote.Device(key,com.ferrex.android.core.remote.Presence.Online,
-                        com.ferrex.android.core.remote.Caps(true,false),adapter.state.copy(session=session.copy(role=role)))
+                val own=com.ferrex.remote.core.DeviceKey(endpoint.accountId.value,endpoint.clientDeviceId.value)
+                val follower=own.copy(clientDeviceId=rxId(95).value)
+                fun device(key:com.ferrex.remote.core.DeviceKey,role:com.ferrex.remote.core.Role)=
+                    com.ferrex.remote.core.Device(key,com.ferrex.remote.core.Presence.ONLINE,
+                        com.ferrex.remote.core.Caps(true,false),adapter.state.copy(session=session.copy(role=role)),null,"desktop",null)
                 org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1))
-                adapter.sample(com.ferrex.android.core.remote.RosterPayload(com.ferrex.android.core.remote.Id(CH_CHANNEL),1u,
-                    listOf(device(own,com.ferrex.android.core.remote.Role.Leader),device(follower,com.ferrex.android.core.remote.Role.Follower))))
+                adapter.sample(com.ferrex.android.core.remote.RosterSnapshot(CH_CHANNEL,1u,
+                    listOf(device(own,com.ferrex.remote.core.Role.LEADER),device(follower,com.ferrex.remote.core.Role.FOLLOWER))))
             }
         }
         fun adapter():com.ferrex.android.core.remote.RemoteAdapter {
-            val boot=com.ferrex.android.core.remote.Id(CH_CHANNEL)
-            val clock=com.ferrex.android.core.remote.RemoteClock().also {it.observe(boot,0,0,0,0)}
-            return com.ferrex.android.core.remote.RemoteAdapter(host,scope,clock,{boot},{1L},
+            val boot=CH_CHANNEL
+            val connection=com.ferrex.remote.core.RemoteContext("fixture",endpoint.accountId.value,1u,1u)
+            val clock=com.ferrex.android.core.remote.RemoteClock(connection,boot).also {it.observe(0u,0u,0u,0)}
+            return com.ferrex.android.core.remote.RemoteAdapter(host,scope,{clock},{connection},{boot},{1L},
                 {PlaybackAdmission.Refused(PlaybackAdmissionFailure.TargetUnavailable)},{},{_,_->},
-                com.ferrex.android.core.remote.DeviceState("fixture",true,false,1_000_000u,null),
+                com.ferrex.android.core.remote.deviceState("fixture",true,false,1_000_000u,null),
                 sampleFacts={host.sampleOrdinaryPlayback()?.copy(rendered=true)}).also {
                     host.onOrdinarySourceSelection=it::localSelection
                     host.onOrdinaryDiscontinuity=it::discontinuity

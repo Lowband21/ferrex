@@ -7,5 +7,6 @@
 -keepclassmembers class * extends com.sun.jna.Structure { *; }
 -keep class * implements com.sun.jna.Callback { *; }
 -keep class * implements com.sun.jna.Library { *; }
-# Generated uniffi bindings (core and ffi packages) register native methods by name.
+# Generated uniffi bindings (presentation core, ffi and remote core) register native methods by name.
 -keep class com.ferrex.presentation.** { *; }
+-keep class com.ferrex.remote.** { *; }
