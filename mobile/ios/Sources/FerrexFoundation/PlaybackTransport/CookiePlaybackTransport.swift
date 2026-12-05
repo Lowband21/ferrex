@@ -137,7 +137,7 @@ public final class CookiePlaybackTransport {
     private func armDeadlines(deadline: ContinuousClock.Instant, item: AVPlayerItem, generation expected: UInt64) {
         cutoff?.cancel()
         let remaining = clock.now.duration(to: deadline)
-        let renewAt = deadline.advanced(by: -min(.seconds(30), remaining / 2))
+        let renewAt = deadline.advanced(by: .zero - min(.seconds(30), remaining / 2))
         let player = self.player
         cutoff = Task { @MainActor [weak self] in
             do { try await ContinuousClock().sleep(until: deadline) } catch { return }
