@@ -3,9 +3,10 @@ import FerrexPresentationCore
 
 /// The current destination's stack, as Rust keeps it: the frame on top, keyed by
 /// its frame identity so a returning frame is the same view, with the
-/// interactive leading-edge swipe as system Back (SHELL-03). While the swipe
-/// would pop, the frame below follows the finger under the top one, as iOS's own
-/// back swipe does; it is otherwise not built. Reduce Motion drops the slide.
+/// interactive leading-edge swipe as system Back (SHELL-03) over the layers the
+/// shell owns (`ShellBackAffordance.armsEdgeStrip`). While the swipe would pop,
+/// the frame below follows the finger under the top one, as iOS's own back swipe
+/// does; it is otherwise not built. Reduce Motion drops the slide.
 struct ShellFrameStack: View {
     let model: PhoneShellModel
     @State private var drag: CGFloat = 0
@@ -13,11 +14,12 @@ struct ShellFrameStack: View {
 
     var body: some View {
         let view = model.view
-        let swipe = ShellBackAffordance.edgeSwipe(model.backAction(.system))
+        let system = model.backAction(.system)
+        let armed = ShellBackAffordance.armsEdgeStrip(system)
         GeometryReader { geometry in
             let width: CGFloat = max(geometry.size.width, 1)
             ZStack(alignment: .topLeading) {
-                ForEach(layers(view, swipe: swipe), id: \.frame.id) { layer in
+                ForEach(layers(view, system: system), id: \.frame.id) { layer in
                     ShellContent(route: layer.route)
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .offset(x: offset(layer, width: width))
@@ -30,9 +32,9 @@ struct ShellFrameStack: View {
                         .accessibilityHidden(!layer.isTop)
                         .zIndex(layer.isTop ? 1 : 0)
                 }
-                if swipe != nil {
+                if armed {
                     Color.clear
-                        .frame(width: 20)
+                        .frame(width: 16)
                         .frame(maxHeight: .infinity)
                         .contentShape(Rectangle())
                         .gesture(edgeSwipe(width: width))
@@ -55,9 +57,9 @@ struct ShellFrameStack: View {
         return Double(remaining) * 0.3
     }
 
-    private func layers(_ view: NavView, swipe: BackAction?) -> [ShellFrameLayer] {
+    private func layers(_ view: NavView, system: BackAction) -> [ShellFrameLayer] {
         let top = ShellFrameLayer(frame: view.top, route: ShellRoute(view), isTop: true)
-        guard drag > 0, swipe == .popFrame, let below = view.below else { return [top] }
+        guard drag > 0, system == .popFrame, let below = view.below else { return [top] }
         return [ShellFrameLayer(frame: below, route: ShellRoute(frame: below), isTop: false), top]
     }
 

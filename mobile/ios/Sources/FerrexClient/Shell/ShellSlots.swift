@@ -103,4 +103,16 @@ enum ShellBackAffordance {
     static func showsBackButton(_ action: BackAction) -> Bool {
         edgeSwipe(action) != nil
     }
+
+    /// Whether the leading-edge strip is armed for `action` (`backAction(.system)`):
+    /// only over a layer the shell owns (a frame above its root, playback,
+    /// diagnostics). A root's own surface may run its own stack (Account's
+    /// settings pages), whose native back swipe the strip must not take; Return
+    /// Home stays on VoiceOver's escape gesture and the destination bar.
+    static func armsEdgeStrip(_ action: BackAction) -> Bool {
+        switch action {
+        case .popFrame, .closePlayback, .closeDiagnostics: true
+        case .returnHome, .stayOnSurface, .exitApp: false
+        }
+    }
 }

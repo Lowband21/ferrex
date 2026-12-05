@@ -41,6 +41,29 @@ final class ShellBackTests: XCTestCase {
         XCTAssertEqual(shell.view.destination, .libraries)
     }
 
+    /// The leading-edge strip is armed only over a layer the shell owns, so a
+    /// root that runs its own stack (Account's settings pages) keeps iOS's native
+    /// back swipe; Return Home at a root stays on the escape gesture.
+    @MainActor
+    func testEdgeStripArmsOnlyOverLayersTheShellOwns() throws {
+        let shell = PhoneShellModel(clock: FixedClock(), store: nil, restoreReader: nil)
+        shell.playback = ShellFakePlayback()
+        XCTAssertFalse(ShellBackAffordance.armsEdgeStrip(shell.backAction(.system)), "Home")
+        shell.select(.account)
+        XCTAssertEqual(shell.backAction(.system), .returnHome)
+        XCTAssertFalse(ShellBackAffordance.armsEdgeStrip(shell.backAction(.system)), "The Account root")
+        XCTAssertTrue(shell.escapeBack(), "The escape gesture still returns Home")
+        XCTAssertEqual(shell.view.destination, .home)
+
+        shell.select(.libraries)
+        XCTAssertTrue(shell.open(.detail(item: ShellFixtures.movieA)))
+        XCTAssertTrue(ShellBackAffordance.armsEdgeStrip(shell.backAction(.system)), "A frame above its root")
+        XCTAssertNotNil(shell.playStarted())
+        XCTAssertTrue(ShellBackAffordance.armsEdgeStrip(shell.backAction(.system)), "Playback")
+        let diagnostics = BackContext(diagnostics: true, recovery: false)
+        XCTAssertTrue(ShellBackAffordance.armsEdgeStrip(shell.backAction(.system, context: diagnostics)), "Diagnostics")
+    }
+
     /// Back from playback stops the player slot and returns to the frame where
     /// Play was pressed; the player's synchronous end is stepped after the
     /// running effects, and Rust drops it because the layer already closed.
