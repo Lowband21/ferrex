@@ -7,6 +7,8 @@ import Network
 /// must carry the current playback cookie rather than the account credential.
 /// This exercises the native HTTP/AVFoundation adapter, not production login.
 /// Like the server, it refuses media once the current grant's window has ended.
+/// It also records where a playback cookie arrives: on another path, under
+/// another host name, or (on this media path) one this origin never issued.
 final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     enum Failure: Error { case setup, encoding, protocolViolation }
     struct Snapshot {
@@ -18,8 +20,17 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
         /// Authorized media requests that arrived after the first ticket's
         /// original window had ended.
         let mediaRequestsAfterFirstWindow: Int
+        /// Every request this origin received, and those for another path.
+        let requests: Int
+        let requestsOutsideMediaPath: Int
+        let cookiesOutsideMediaPath: Int
+        /// Requests addressed to another host name (same address and port).
+        let otherHostNameRequests: Int
+        let cookiesToOtherHostName: Int
+        /// Media-path requests carrying a playback cookie this origin never issued.
+        let foreignCookies: Int
     }
-    let mediaID = UUID()
+    let mediaID: UUID
     /// Mirror the server's in-place renewal: a ticket asked for while the
     /// grant is live returns the same credential with a new window. Otherwise
     /// every ticket is a new grant (as after a lapse or a login rotation).
@@ -29,7 +40,9 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     /// one piece every 100 ms, so the player's loading outlasts a short window.
     private let pacedPieceBytes: Int?
     private let parentID = UUID()
-    private let capability = UUID().uuidString.lowercased()
+    /// The bridge-capability path segment; another origin may share it (and
+    /// the media ID) to serve the very same path on another port.
+    let capability: String
     private let login = UUID().uuidString
     private let bytes: Data
     private let listener: NWListener
@@ -47,9 +60,20 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     private var grantsUsed = Set<String>()
     private var leakedAccountHeaders = 0
     private var connections: [UUID: NWConnection] = [:]
+    private var issued = Set<String>()
+    private var requests = 0
+    private var requestsOutsideMediaPath = 0
+    private var cookiesOutsideMediaPath = 0
+    private var otherHostNameRequests = 0
+    private var cookiesToOtherHostName = 0
+    private var foreignCookies = 0
+    private var redirect: URL?
 
-    init(bytes: Data, renewsInPlace: Bool = false, ticketLifetime: Int = 300, pacedPieceBytes: Int? = nil) throws {
+    init(bytes: Data, renewsInPlace: Bool = false, ticketLifetime: Int = 300, pacedPieceBytes: Int? = nil,
+         mediaID: UUID = UUID(), capability: String = UUID().uuidString.lowercased()) throws {
         self.bytes = bytes
+        self.mediaID = mediaID
+        self.capability = capability
         self.renewsInPlace = renewsInPlace
         self.ticketLifetime = ticketLifetime
         self.pacedPieceBytes = pacedPieceBytes
@@ -116,8 +140,16 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
         lock.withLock {
             Snapshot(tickets: tickets, mediaRequests: mediaRequests, rangeRequests: rangeRequests,
                      distinctGrants: grantsUsed.count, leakedAccountHeaders: leakedAccountHeaders,
-                     mediaRequestsAfterFirstWindow: mediaRequestsAfterFirstWindow)
+                     mediaRequestsAfterFirstWindow: mediaRequestsAfterFirstWindow, requests: requests,
+                     requestsOutsideMediaPath: requestsOutsideMediaPath, cookiesOutsideMediaPath: cookiesOutsideMediaPath,
+                     otherHostNameRequests: otherHostNameRequests, cookiesToOtherHostName: cookiesToOtherHostName,
+                     foreignCookies: foreignCookies)
         }
+    }
+
+    /// Answer authorized media requests with a redirect to `location`.
+    func redirectMedia(to location: URL) {
+        lock.withLock { redirect = location }
     }
 
     /// End the current grant now, as a lapse, revocation or login rotation
@@ -175,6 +207,17 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
             headers[key] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
         let response: (Int, [String: String], Data) = lock.withLock {
+            requests += 1
+            let cookie = headers["cookie", default: ""].split(separator: ";").compactMap { entry -> String? in
+                let pair = entry.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
+                guard pair.count == 2, pair[0] == "ferrex_playback_v1" else { return nil }
+                return String(pair[1]).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            }
+            if let port = listener.port?.rawValue, headers["host"]?.lowercased() != "127.0.0.1:\(port)" {
+                otherHostNameRequests += 1
+                if !cookie.isEmpty { cookiesToOtherHostName += 1 }
+                return (403, [:], Data())
+            }
             if target == path + "/ticket?transport=cookie_v1" && method == "GET" {
                 guard headers["authorization"] == "Bearer \(login)", headers["cookie"] == nil else {
                     return (401, [:], Data())
@@ -188,6 +231,7 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
                     token = "fp1.\(mediaID.uuidString.lowercased()).\(parentID.uuidString.lowercased()).\(secret)"
                 }
                 grant = token
+                issued.insert(token)
                 grantExpiry = now.advanced(by: .seconds(ticketLifetime))
                 if firstWindowEnd == nil { firstWindowEnd = grantExpiry }
                 tickets += 1
@@ -196,18 +240,20 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
                 ]])
                 return (200, ["Content-Type": "application/json"], body)
             }
-            guard target == path, method == "GET" || method == "HEAD" else { return (404, [:], Data()) }
-            if headers["authorization"] != nil { leakedAccountHeaders += 1; return (401, [:], Data()) }
-            let cookie = headers["cookie", default: ""].split(separator: ";").compactMap { entry -> String? in
-                let pair = entry.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
-                guard pair.count == 2, pair[0] == "ferrex_playback_v1" else { return nil }
-                return String(pair[1]).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            guard target == path else {
+                requestsOutsideMediaPath += 1
+                if !cookie.isEmpty { cookiesOutsideMediaPath += 1 }
+                return (404, [:], Data())
             }
+            guard method == "GET" || method == "HEAD" else { return (404, [:], Data()) }
+            if headers["authorization"] != nil { leakedAccountHeaders += 1; return (401, [:], Data()) }
+            if cookie.contains(where: { !issued.contains($0) }) { foreignCookies += 1 }
             let now = ContinuousClock.now
             guard let grant, cookie == [grant], let expiry = grantExpiry, now < expiry else { return (401, [:], Data()) }
             mediaRequests += 1
             grantsUsed.insert(grant)
             if let firstWindowEnd, now > firstWindowEnd { mediaRequestsAfterFirstWindow += 1 }
+            if let redirect { return (302, ["Location": redirect.absoluteString], Data()) }
             var result = ["Content-Type": "video/mp4", "Accept-Ranges": "bytes"]
             if let range = headers["range"] {
                 guard range.hasPrefix("bytes="), !range.contains(",") else { return (416, [:], Data()) }
