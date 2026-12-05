@@ -18,6 +18,8 @@ import subprocess
 import sys
 import time
 
+from native_inputs import fingerprint, input_files
+
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[2]
 CONFIG = (ROOT.parent / "decoder-ffmpeg/native-config.json").read_text()
@@ -32,9 +34,6 @@ ABIS = {
     "x86": ("i686-linux-android", 1, 3),
     "x86_64": ("x86_64-linux-android", 2, 62),
 }
-# Rust closure whose sources must be fresh in the shared target.
-CLOSURE = ["crates/ferrex-presentation", "crates/ferrex-presentation-ffi",
-           "crates/ferrex-uniffi-bindgen", "Cargo.toml", "Cargo.lock"]
 
 
 def run(args, **kwargs):
@@ -42,15 +41,22 @@ def run(args, **kwargs):
     subprocess.run(list(map(str, args)), check=True, **kwargs)
 
 
-def touch_closure():
-    # The shared target keys workspace crates by relative path; another lane's
-    # newer artifacts would otherwise satisfy cargo's mtime check.
-    for entry in CLOSURE:
-        path = REPO / entry
-        files = [path] if path.is_file() else [p for p in path.rglob("*")
-                                               if p.is_file() and (p.suffix == ".rs" or p.name == "Cargo.toml")]
-        for file in files:
-            file.touch()
+def prepare_inputs(mode: str):
+    files = input_files(REPO)
+    identity = fingerprint(files, REPO)
+    stamp = target_dir() / f".ferrex-presentation-inputs-{mode}"
+    if not stamp.is_file() or stamp.read_text() != identity:
+        # Shared targets may contain another checkout's newer artifacts. Cargo's
+        # mtime freshness alone cannot distinguish those from this source tree.
+        # Include configs/assets/build scripts as well as .rs and manifests.
+        for path in files:
+            path.touch()
+        print(f"presentation {mode}: inputs changed ({identity})", flush=True)
+    else:
+        print(f"presentation {mode}: inputs unchanged ({identity}); reusing Cargo cache", flush=True)
+    # A failed/partial build must never bless this input identity.
+    stamp.unlink(missing_ok=True)
+    return stamp, identity
 
 
 def target_dir() -> Path:
@@ -129,9 +135,14 @@ def build_host(out: Path):
 
 
 def inside(mode: str, out: Path):
-    touch_closure()
+    # Only this pipeline writes here. An unrelated cargo build in the queue's
+    # shared target must not replace artifacts without updating our identity.
+    os.environ["CARGO_TARGET_DIR"] = str(target_dir().resolve() / "presentation-ffi-native")
+    stamp, identity = prepare_inputs(mode)
     out.mkdir(parents=True, exist_ok=True)
     {"android": build_android, "host": build_host}[mode](out)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(identity)
 
 
 def guarded(args):

@@ -33,15 +33,17 @@ fun rustCommand(mode: String): List<String> {
     }
 }
 
+// Resolve the same local dependency graph used by build-rust.py. Re-evaluate
+// on each build so added/removed dependencies and input files are also observed.
+val rustSourceInputs = providers.exec {
+    workingDir(repoRoot)
+    commandLine("python3", layout.projectDirectory.file("scripts/native_inputs.py").asFile.absolutePath)
+}.standardOutput.asText.map { paths ->
+    paths.lineSequence().filter { it.isNotBlank() }.map { repoRoot.file(it).asFile }.toList()
+}
+
 fun Exec.rustInputs() {
-    // The whole Rust closure: a stale input set would report the task up to date.
-    listOf("crates/ferrex-presentation", "crates/ferrex-presentation-ffi", "crates/ferrex-uniffi-bindgen").forEach { crate ->
-        inputs.files(repoRoot.dir(crate).asFileTree.matching { exclude("target/**") })
-    }
-    inputs.files(repoRoot.file("Cargo.toml"), repoRoot.file("Cargo.lock"), repoRoot.file("flake.nix"), repoRoot.file("flake.lock"))
-    // build-rust.py reads the NDK pin and minSdk (cargo-ndk -P) from here.
-    inputs.file(rootProject.layout.projectDirectory.file("decoder-ffmpeg/native-config.json"))
-    inputs.file("scripts/build-rust.py")
+    inputs.files(rustSourceInputs).withPathSensitivity(PathSensitivity.RELATIVE)
     workingDir(repoRoot)
 }
 
