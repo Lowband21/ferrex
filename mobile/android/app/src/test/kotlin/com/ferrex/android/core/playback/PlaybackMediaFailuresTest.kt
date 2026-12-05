@@ -58,7 +58,8 @@ class PlaybackMediaFailuresTest {
 
     @Test fun transferSamplesMeasureRealNetworkBytesAndClearRecoveredLoadErrors() {
         var now = 0L
-        val telemetry = PlaybackStreamTelemetry { now }
+        var clockReads = 0
+        val telemetry = PlaybackStreamTelemetry { clockReads++; now }
         val source = object : androidx.media3.datasource.DataSource {
             override fun addTransferListener(listener: androidx.media3.datasource.TransferListener) {}
             override fun open(spec: DataSpec) = 0L
@@ -67,18 +68,31 @@ class PlaybackMediaFailuresTest {
             override fun close() {}
         }
         val spec = DataSpec.Builder().setUri("https://example.test/media").build()
-        telemetry.onBytesTransferred(source, spec, false, 5000)
+        // Matroska extraction reports a transfer per tiny read; a clock read here dominated the loader thread.
+        fun transfer(isNetwork: Boolean, bytes: Int) {
+            val before = clockReads
+            telemetry.onBytesTransferred(source, spec, isNetwork, bytes)
+            assertEquals("a transfer callback must not read the clock", before, clockReads)
+        }
+        transfer(false, 5000)
         assertEquals(0L, telemetry.sample(0).bytes)
         telemetry.loadFailure(java.net.SocketTimeoutException(), 2)
         now = 1000
-        telemetry.onBytesTransferred(source, spec, true, 125_000)
+        transfer(true, 125_000)
         val sample = telemetry.sample(now)
         assertEquals(125_000L, sample.bytes)
         assertEquals(1_000_000L, sample.rateBps)
         assertEquals(1000L, sample.lastByteAtMs)
         assertNull(sample.failure); assertEquals(0, sample.retryCount)
         now = 2000
-        assertEquals(0L, telemetry.sample(now).rateBps)
+        val idle = telemetry.sample(now)
+        assertEquals(0L, idle.rateBps)
+        // A sample without new bytes must not refresh the last-byte time, or stall recovery never fires.
+        assertEquals(1000L, idle.lastByteAtMs)
+        now = 2500
+        transfer(true, 1)
+        // Bytes are stamped between their arrival and the sample that first sees them.
+        assertTrue(telemetry.sample(3000).lastByteAtMs!! in 2500L..3000L)
     }
 
     @Test fun firstFrameDeadlineRequiresReadyAndAttachedOutputEvenForPausedPrepare() {

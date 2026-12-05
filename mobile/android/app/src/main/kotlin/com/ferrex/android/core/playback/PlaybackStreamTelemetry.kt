@@ -8,20 +8,29 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 
-/** Transfer callbacks run off the main looper. Snapshot and error publication share this lock. */
+/** Transfer callbacks run off the main looper. Snapshot and error publication share this lock.
+ * The last-byte time is taken when a sample observes new bytes, not per callback: Matroska
+ * extraction reads a few bytes at a time, and a clock read on every read was about a third of the
+ * loader thread. The stamp is late by at most the gap between main-looper samples (normally the
+ * 250 ms feedback loop, longer while the main thread is blocked) and early by at most the few ms
+ * between a caller reading its clock and sampling. Against 5 s and 30 s stall thresholds, a stall
+ * can only be noticed up to that gap later.
+ */
 internal class PlaybackStreamTelemetry(private val clock: () -> Long) : TransferListener {
     data class Sample(val bytes: Long, val lastByteAtMs: Long?, val rateBps: Long, val retryCount: Int, val failure: PlaybackFailure?)
     private var bytes = 0L
     private var lastByte: Long? = null
+    private var stampedBytes = 0L
     private var sampledBytes = 0L
     private var sampledAt = clock()
     private var rate = 0L
     private var retry = 0
     private var failure: PlaybackFailure? = null
 
-    @Synchronized fun reset() { bytes = 0; lastByte = null; sampledBytes = 0; sampledAt = clock(); rate = 0; retry = 0; failure = null }
+    @Synchronized fun reset() { bytes = 0; lastByte = null; stampedBytes = 0; sampledBytes = 0; sampledAt = clock(); rate = 0; retry = 0; failure = null }
     @Synchronized fun loadFailure(error: Throwable, count: Int) { failure = error.streamFailure(); retry = count }
     @Synchronized fun sample(now: Long): Sample {
+        if (bytes != stampedBytes) { lastByte = now; stampedBytes = bytes }
         if (now - sampledAt >= 1_000) {
             rate = (bytes - sampledBytes) * 8_000 / (now - sampledAt).coerceAtLeast(1)
             sampledBytes = bytes; sampledAt = now
@@ -32,7 +41,7 @@ internal class PlaybackStreamTelemetry(private val clock: () -> Long) : Transfer
     override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
     @Synchronized override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
         if (!isNetwork || bytesTransferred <= 0) return
-        bytes += bytesTransferred; lastByte = clock(); retry = 0; failure = null
+        bytes += bytesTransferred; retry = 0; failure = null
     }
     override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
 }
