@@ -48,6 +48,8 @@ public final class CookiePlaybackTransport {
     public typealias TicketSource = @MainActor () async throws -> PlaybackCookieTicket
     public let player: AVPlayer
     public var onAuthorityLoss: (@MainActor (PlaybackTransportError) -> Void)?
+    /// The transient zero clock during renewal is not a playback checkpoint.
+    private(set) var replacingItem = false
     private var generation: UInt64 = 0
     private var itemStatus: NSKeyValueObservation?
     private var source: TicketSource?
@@ -80,8 +82,9 @@ public final class CookiePlaybackTransport {
     }
     #endif
 
-    /// Prepare an item; the shared playback owner decides when to call play().
-    public func replace(url: URL, mediaID: UUID, ticketSource: @escaping TicketSource) async throws {
+    /// Internal preparation and cookie-scope test seam. Product callers use the
+    /// authority-fenced endpoint; the common owner decides when to call play().
+    func replace(url: URL, mediaID: UUID, ticketSource: @escaping TicketSource) async throws {
         invalidate()
         endpoint = url
         self.mediaID = mediaID
@@ -119,6 +122,8 @@ public final class CookiePlaybackTransport {
             let position = player.currentTime()
             let rate = player.rate
             let item = AVPlayerItem(asset: asset)
+            replacingItem = true
+            defer { if generation == expected { replacingItem = false } }
             player.pause()
             previous?.cancelPendingSeeks()
             previous?.asset.cancelLoading()
@@ -183,6 +188,7 @@ public final class CookiePlaybackTransport {
 
     public func invalidate() {
         generation &+= 1
+        replacingItem = false
         renewal?.cancel()
         cutoff?.cancel()
         ticketTask?.cancel()
