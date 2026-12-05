@@ -32,10 +32,19 @@ public final class SeekableMediaInputStream: InputStream {
     }
     public override func getBuffer(_ buffer: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>,
                                    length len: UnsafeMutablePointer<Int>) -> Bool { false }
+    #if canImport(ObjectiveC)
+    // Darwin Foundation imports these Objective-C id values as Any. The
+    // swift-corelibs API retains AnyObject on non-Objective-C platforms.
+    public override func property(forKey key: Stream.PropertyKey) -> Any? { reader.property(forKey: key) }
+    public override func setProperty(_ property: Any?, forKey key: Stream.PropertyKey) -> Bool {
+        reader.setProperty(property, forKey: key)
+    }
+    #else
     public override func property(forKey key: Stream.PropertyKey) -> AnyObject? { reader.property(forKey: key) }
     public override func setProperty(_ property: AnyObject?, forKey key: Stream.PropertyKey) -> Bool {
         reader.setProperty(property, forKey: key)
     }
+    #endif
 }
 
 final class SeekableMediaReader: @unchecked Sendable {
@@ -82,7 +91,7 @@ final class SeekableMediaReader: @unchecked Sendable {
         guard key == .fileCurrentOffsetKey else { return nil }
         return lock.withLock { NSNumber(value: position) }
     }
-    func setProperty(_ property: AnyObject?, forKey key: Stream.PropertyKey) -> Bool {
+    func setProperty(_ property: Any?, forKey key: Stream.PropertyKey) -> Bool {
         guard key == .fileCurrentOffsetKey, let value = property as? NSNumber,
               value.doubleValue.isFinite, value.doubleValue >= 0,
               value.doubleValue.rounded(.towardZero) == value.doubleValue,
