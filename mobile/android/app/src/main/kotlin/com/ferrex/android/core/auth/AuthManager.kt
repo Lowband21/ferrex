@@ -113,15 +113,35 @@ class AuthManager(
         Triple(server, account, generation)
     }
 
+    // The identity is a pure function of the session, the stored record and the clear flag, and the
+    // remote loop asks for it every 10 ms: it is recomputed only when one of them is a new object.
+    private var identitySession: SignedInSession? = null
+    private var identityRecord: AuthSessionRecord? = null
+    private var identityPendingClear = false
+    private var identityKnown = false
+    private var identityAnswer: AuthenticatedDeviceIdentity? = null
+
     /** Factual registered-device identity; a local UUID alone does not establish registration. */
     internal fun authenticatedDeviceIdentity(): AuthenticatedDeviceIdentity? = synchronized(lock) {
-        val session = connected() ?: return@synchronized null
-        val stored = record ?: return@synchronized null
-        val login = session.loginGeneration ?: return@synchronized null
+        val session = connected()
+        val stored = record
+        if (identityKnown && identitySession === session && identityRecord === stored && identityPendingClear == pendingClear) {
+            return@synchronized identityAnswer
+        }
+        val answer = deviceIdentity(session, stored)
+        identitySession = session; identityRecord = stored; identityPendingClear = pendingClear
+        identityAnswer = answer; identityKnown = true
+        answer
+    }
+
+    private fun deviceIdentity(session: SignedInSession?, stored: AuthSessionRecord?): AuthenticatedDeviceIdentity? {
+        session ?: return null
+        stored ?: return null
+        val login = session.loginGeneration ?: return null
         if (pendingClear || stored.accessToken == null || stored.userId != session.user.id || stored.loginGeneration != login ||
             stored.serverUrl?.let(ServerConfig::identity) != ServerConfig.identity(session.serverUrl) ||
-            !canonicalTvUuid(stored.sessionId) || !canonicalTvUuid(stored.deviceSessionId) || !canonicalTvUuid(stored.localDeviceId)) return@synchronized null
-        AuthenticatedDeviceIdentity(session.serverUrl, session.user.id, login, session.sessionKey,
+            !canonicalTvUuid(stored.sessionId) || !canonicalTvUuid(stored.deviceSessionId) || !canonicalTvUuid(stored.localDeviceId)) return null
+        return AuthenticatedDeviceIdentity(session.serverUrl, session.user.id, login, session.sessionKey,
             stored.sessionId!!, stored.deviceSessionId!!, stored.localDeviceId!!)
     }
 

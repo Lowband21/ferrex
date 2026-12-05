@@ -74,11 +74,25 @@ class ServerConfig : AutoCloseable {
         private class ActiveRoute(val profile: String, val handle: DirectConnection)
         private val routes = ConcurrentHashMap<String, ActiveRoute>()
 
+        // The Rust parse of a direct link depends only on its text, but every call crosses JNA,
+        // which is slow on Android, and hot paths (each playback event, the remote loop) ask about
+        // the same link many times a second. Successful answers are remembered; failures are not.
+        private const val PARSED_LIMIT = 256
+        private val identities = ConcurrentHashMap<String, String>()
+        private val savedEndpoints = ConcurrentHashMap<String, String>()
+
+        private fun ConcurrentHashMap<String, String>.parsed(text: String, parse: (String) -> String): String =
+            get(text) ?: parse(text).also { if (size >= PARSED_LIMIT) clear(); put(text, it) }
+
+        private fun linkIdentity(text: String) = identities.parsed(text, ::connectionIdentity)
+
+        private fun linkSavedEndpoint(text: String) = savedEndpoints.parsed(text) { connectionProfile(it).savedEndpoint }
+
         fun isDirect(value: String): Boolean = value.startsWith("ferrex://connect/") || value.startsWith("ferrex://server/")
 
         fun identity(value: String): String = when {
             value.isBlank() -> ""
-            isDirect(value.trim()) -> connectionIdentity(value.trim())
+            isDirect(value.trim()) -> linkIdentity(value.trim())
             else -> normalize(value)
         }
 
@@ -114,8 +128,8 @@ class ServerConfig : AutoCloseable {
         /** Trimmed, without a trailing slash, and with `http://` added when no scheme was typed (as `localhost:3000`). */
         fun normalize(url: String): String {
             val trimmed = url.trim().trimEnd('/')
-            if (trimmed.startsWith("ferrex://connect/")) return connectionProfile(trimmed).savedEndpoint
-            if (trimmed.startsWith("ferrex://server/")) return connectionIdentity(trimmed)
+            if (trimmed.startsWith("ferrex://connect/")) return linkSavedEndpoint(trimmed)
+            if (trimmed.startsWith("ferrex://server/")) return linkIdentity(trimmed)
             return if (trimmed.isEmpty() || trimmed.contains("://")) trimmed else "http://$trimmed"
         }
     }

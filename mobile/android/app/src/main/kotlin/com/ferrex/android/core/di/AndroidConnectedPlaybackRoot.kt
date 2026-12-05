@@ -220,14 +220,27 @@ internal class AndroidConnectedPlaybackRoot(
         return true
     }
 
+    // The binding is a pure function of the device identity, the session and the published grant,
+    // and playback asks for it several times on every player event: it is recomputed only when one
+    // of them is a new object. Guarded by the interceptor monitor, like the computation.
+    private var bindingDevice: com.ferrex.android.core.auth.AuthenticatedDeviceIdentity? = null
+    private var bindingSession: com.ferrex.android.core.connection.SignedInSession? = null
+    private var bindingState: ContentAccessState? = null
+    private var bindingAnswer: ChannelBinding? = null
+
     private fun channelBinding(): ChannelBinding? = synchronized(interceptor) {
         if (closed.get()) return@synchronized null
         val device = auth.authenticatedDeviceIdentity() ?: return@synchronized null
         val state = ContentAccessAuthority.state.value
-        val route = RouteRestoreBinding.current(connection.session.value, state) ?: return@synchronized null
-        val grant = state.currentGrant() ?: return@synchronized null
-        ChannelBinding(route, grant.policyRevision, grant.corpusRevision, device.clientDeviceId)
-            .takeIf { runCatching { it.validate() }.isSuccess }
+        val session = connection.session.value
+        if (device === bindingDevice && session === bindingSession && state === bindingState) return@synchronized bindingAnswer
+        val route = RouteRestoreBinding.current(session, state)
+        val grant = state.currentGrant()
+        val answer = if (route == null || grant == null) null
+            else ChannelBinding(route, grant.policyRevision, grant.corpusRevision, device.clientDeviceId)
+                .takeIf { runCatching { it.validate() }.isSuccess }
+        bindingDevice = device; bindingSession = session; bindingState = state; bindingAnswer = answer
+        answer
     }
     private fun current(binding: ChannelBinding) = channelBinding() == binding
     private fun endpoint(device: com.ferrex.android.core.auth.AuthenticatedDeviceIdentity, content: ChannelBinding) = ReceiverEndpointIdentity(
