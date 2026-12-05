@@ -1,0 +1,280 @@
+import SwiftUI
+import UIKit
+import FerrexDesign
+
+/// Browse's colors from the shipped tokens. Local and minimal on purpose: the
+/// design slice's palette replaces it at integration.
+enum BrowsePalette {
+    static let canvas = Color(ferrexARGB: FerrexTokens.colorBrowseCanvas)
+    static let drawer = Color(ferrexARGB: FerrexTokens.colorBrowseDrawer)
+    static let text = Color(ferrexARGB: FerrexTokens.colorBrowseText)
+    static let muted = Color(ferrexARGB: FerrexTokens.colorBrowseMuted)
+    static let line = Color(ferrexARGB: FerrexTokens.colorSlateLine)
+    static let accent = Color(ferrexARGB: FerrexTokens.colorAccent)
+    static let error = Color(ferrexARGB: FerrexTokens.colorStatusError)
+    static let warning = Color(ferrexARGB: FerrexTokens.colorStatusWarning)
+    static let posterFallback = Color(ferrexARGB: FerrexTokens.colorPosterFallback)
+    static let play = Color(ferrexARGB: FerrexTokens.colorBrowsePlayAction)
+}
+
+/// A one-pixel rule.
+struct BrowseRule: View {
+    var body: some View {
+        Rectangle().fill(BrowsePalette.line).frame(height: 1).accessibilityHidden(true)
+    }
+}
+
+/// An action offered by a status band: an icon when it has one, its label otherwise.
+struct BrowseBandAction {
+    let label: String
+    var symbol: String?
+    let perform: @MainActor () -> Void
+}
+
+/// A status line between rules (Android `HomeStageStatusBand`): loading,
+/// empty, stale and error states, never boxed.
+struct BrowseStatusBand: View {
+    enum Tone {
+        case neutral, stale, error
+    }
+
+    let title: String
+    var message = ""
+    var tone = Tone.neutral
+    var loading = false
+    var action: BrowseBandAction?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            BrowseRule()
+            HStack(alignment: .center, spacing: 12) {
+                if loading {
+                    ProgressView().controlSize(.small).tint(BrowsePalette.accent)
+                } else if let symbol {
+                    Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(BrowsePalette.text)
+                    if !message.isEmpty {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(BrowsePalette.muted)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                if let action {
+                    Button(action: action.perform) {
+                        if let symbol = action.symbol {
+                            Image(systemName: symbol)
+                                .font(.body.weight(.semibold))
+                                .frame(minWidth: 44, minHeight: 44)
+                        } else {
+                            Text(action.label)
+                                .font(.subheadline.weight(.semibold))
+                                .frame(minHeight: 44)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(BrowsePalette.accent)
+                    .accessibilityLabel(action.label)
+                }
+            }
+            .padding(.vertical, 8)
+            BrowseRule()
+        }
+    }
+
+    private var symbol: String? {
+        switch tone {
+        case .neutral: nil
+        case .stale: "clock.arrow.circlepath"
+        case .error: "exclamationmark.triangle"
+        }
+    }
+
+    private var color: Color {
+        switch tone {
+        case .neutral: BrowsePalette.muted
+        case .stale: BrowsePalette.warning
+        case .error: BrowsePalette.error
+        }
+    }
+}
+
+/// A full-cell icon control for headers: selection is an accent underline,
+/// never a box; VoiceOver reads its name, state and badge.
+struct BrowseIconButton: View {
+    let symbol: String
+    let label: String
+    var selected = false
+    var badge = 0
+    var enabled = true
+    var value: String?
+    let action: @MainActor () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.body.weight(selected ? .semibold : .regular))
+                .foregroundStyle(enabled ? (selected ? BrowsePalette.accent : BrowsePalette.text)
+                                         : BrowsePalette.muted.opacity(0.4))
+                .frame(minWidth: 44, minHeight: 44)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(BrowsePalette.accent).frame(height: 2).opacity(selected ? 1 : 0)
+                }
+                .overlay(alignment: .topTrailing) {
+                    if badge > 0 {
+                        Text("\(badge)")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(BrowsePalette.canvas)
+                            .padding(.horizontal, 4)
+                            .background(Capsule().fill(BrowsePalette.accent))
+                            .offset(x: -2, y: 4)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+        .accessibilityValue(value ?? (badge > 0 ? "\(badge) applied filter groups" : ""))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Artwork from the injected image source, with a flat fallback while it is
+/// missing or loading. Decorative: the card carries the accessible name.
+struct BrowseArtwork: View {
+    let key: BrowseImageKey?
+    let images: any BrowseImageSource
+    var symbol = "film"
+    @State private var image: UIImage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            BrowsePalette.posterFallback
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .transition(.opacity)
+            } else {
+                Image(systemName: symbol)
+                    .font(.title3)
+                    .foregroundStyle(BrowsePalette.muted.opacity(0.6))
+            }
+        }
+        .clipped()
+        .accessibilityHidden(true)
+        .task(id: key) {
+            image = nil
+            guard let key else { return }
+            let loaded = await images.image(for: key)
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { image = loaded }
+        }
+    }
+}
+
+/// A poster card: artwork, title and one line of detail.
+struct BrowsePosterCard: View {
+    let card: BrowseCard
+    let images: any BrowseImageSource
+    let open: (@MainActor () -> Void)?
+
+    var body: some View {
+        Button { open?() } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                BrowseArtwork(key: card.poster, images: images)
+                    .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                    .overlay(alignment: .bottomLeading) {
+                        if let badge = card.watch?.badge {
+                            Text(badge)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(BrowsePalette.text)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(BrowsePalette.canvas.opacity(0.85))
+                        }
+                    }
+                Text(card.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(BrowsePalette.text)
+                    .lineLimit(2, reservesSpace: true)
+                    .multilineTextAlignment(.leading)
+                Text(card.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(BrowsePalette.muted)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(open == nil)
+        .opacity(open == nil ? 0.55 : 1)
+        .browseCardAccessibility(card, opens: open != nil)
+    }
+}
+
+/// A wide card: a poster beside the facts already in the cache.
+struct BrowseWideCard: View {
+    let card: BrowseCard
+    let images: any BrowseImageSource
+    let open: (@MainActor () -> Void)?
+
+    var body: some View {
+        Button { open?() } label: {
+            HStack(alignment: .top, spacing: 12) {
+                BrowseArtwork(key: card.poster, images: images)
+                    .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                    .frame(width: 84)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(card.title)
+                        .font(.headline)
+                        .foregroundStyle(BrowsePalette.text)
+                        .lineLimit(2)
+                    Text(card.facts?.line ?? card.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(BrowsePalette.muted)
+                        .lineLimit(2)
+                    if let synopsis = card.facts?.synopsis {
+                        Text(synopsis)
+                            .font(.footnote)
+                            .foregroundStyle(BrowsePalette.muted)
+                            .lineLimit(3)
+                    }
+                    if let badge = card.watch?.badge {
+                        Text(badge)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(BrowsePalette.accent)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(open == nil)
+        .opacity(open == nil ? 0.55 : 1)
+        .browseCardAccessibility(card, opens: open != nil)
+    }
+}
+
+extension View {
+    /// One VoiceOver element per card: its title, its detail line and badge,
+    /// and whether it opens.
+    func browseCardAccessibility(_ card: BrowseCard, opens: Bool) -> some View {
+        let value = [card.subtitle, card.watch?.badge].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        return accessibilityElement(children: .ignore)
+            .accessibilityLabel(card.title)
+            .accessibilityValue(value)
+            .accessibilityHint(opens ? "Opens details" : "Details are unavailable until the library cache is ready")
+            .accessibilityAddTraits(.isButton)
+    }
+}

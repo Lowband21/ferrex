@@ -1,0 +1,36 @@
+import UIKit
+
+// The data Browse renders comes only through these protocols. The client data
+// layer (library sync, prepared indices, image pipeline: report slice 8) waits
+// on U4's DTO decision and implements them over `NativeSession.send`; tests and
+// integration use fixture implementations. Every method runs on the main actor,
+// as `NativeSession` does, and is called only while a `BrowseStore` is bound to
+// an authority: answers that arrive after the binding changed are dropped.
+
+/// Libraries, their cache status and server-prepared orders (LIB-01, -04, -10).
+@MainActor
+public protocol LibraryCatalog: AnyObject, Sendable {
+    /// The permitted libraries in the source's order, with the cache status.
+    func libraries() async -> LibraryCatalogSnapshot
+    /// The server's order for `query` in `library`. The server sorts and
+    /// filters; Browse renders the returned cards in the returned order.
+    func query(_ query: LibraryBrowseQuery, in library: BrowseLibrary) async -> LibraryQueryResponse
+    /// Retry the library sync (Retry in the status and recovery surfaces).
+    func retrySync(_ library: BrowseLibrary?) async
+}
+
+/// Artwork for cards and rows. The real pipeline (bounded caches, the
+/// authorized request seam) is slice 8; nil draws the fallback.
+@MainActor
+public protocol BrowseImageSource: AnyObject, Sendable {
+    func image(for key: BrowseImageKey) async -> UIImage?
+}
+
+/// Library recovery the host executes (LIB-11): cache clearing, server and
+/// connection changes and diagnostics belong to other owners. Browse offers
+/// only the actions this returns; with none injected it offers Retry sync alone.
+@MainActor
+public protocol BrowseRecoveryActions: AnyObject, Sendable {
+    func actions(for library: BrowseLibrary?) -> [LibraryRecoveryAction]
+    func perform(_ action: LibraryRecoveryAction, library: BrowseLibrary?) async
+}
