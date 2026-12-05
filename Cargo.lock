@@ -2898,6 +2898,7 @@ dependencies = [
 name = "ferrex-player-foundation"
 version = "0.1.2-alpha"
 dependencies = [
+ "nix 0.31.4",
  "rustix 1.1.4",
  "serde",
  "thiserror 2.0.18",

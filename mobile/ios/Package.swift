@@ -41,7 +41,7 @@ let package = Package(
             // REMOTE_DEPENDENCY
             "FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi",
             .product(name: "FlatBuffers", package: "flatbuffers"),
-        ] + localEngineDependencies),
+        ] + localEngineDependencies, resources: [.copy("Resources/PrivacyInfo.xcprivacy")]),
         .testTarget(name: "FerrexFoundationTests", dependencies: [
             // REMOTE_DEPENDENCY
             "FerrexFoundation", "FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi",

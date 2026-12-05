@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import re
 import shlex
 import shutil
@@ -151,6 +152,24 @@ def boot_simulator(udid):
     run("xcrun", "simctl", "bootstatus", udid, "-b", timeout=900)
 
 
+def verify_clock_privacy(out, platform_name):
+    """Inspect actual Xcode output, including the SwiftPM resource bundle."""
+    app = out / "DerivedData" / platform_name / "Build/Products" / (
+        "Debug-iphoneos" if platform_name == "device" else "Debug-iphonesimulator"
+    ) / "FerrexEngineering.app"
+    expected = plistlib.loads((IOS / "Sources/FerrexFoundation/Resources/PrivacyInfo.xcprivacy").read_bytes())
+    manifests = sorted(app.rglob("PrivacyInfo.xcprivacy"))
+    matches = [p for p in manifests if plistlib.loads(p.read_bytes()) == expected]
+    if not app.is_dir() or not matches:
+        raise SystemExit(f"Built {platform_name} app is missing the Ferrex clock privacy manifest")
+    evidence = {"app": str(app), "manifests": [
+        {"path": str(p.relative_to(app)), "sha256": digest(p), "contents": plistlib.loads(p.read_bytes())}
+        for p in matches
+    ]}
+    (out / f"clock-privacy-{platform_name}.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    print(json.dumps({"clock_privacy_verified": platform_name, **evidence}), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("host-bindings", "host-tests", "apple", "apple-test"))
@@ -195,12 +214,14 @@ def main():
         common = ("xcodebuild", "-project", project, "-scheme", "FerrexEngineering", "-configuration", "Debug")
         run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", out / "DerivedData/device",
             "CODE_SIGNING_ALLOWED=NO", "build")
+        verify_clock_privacy(out, "device")
         if args.mode == "apple-test":
             boot_simulator(args.simulator)
             run(*common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
                 "-destination-timeout", "600",
                 "-derivedDataPath", out / "DerivedData/simulator", "-resultBundlePath", out / "SimulatorTests.xcresult",
                 "CODE_SIGNING_ALLOWED=NO", "test")
+            verify_clock_privacy(out, "simulator")
     manifest = {"schema": 1, "commit": revision, "mode": args.mode, "tools": tools,
                 "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": digest(library),
                 "deployment_target": "17.0", "rust_targets": list(TARGETS) if args.mode in ("apple", "apple-test") else [],
