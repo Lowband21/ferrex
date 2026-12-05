@@ -251,4 +251,28 @@ class PlaybackQueueBindingTest {
         } finally { native.host.close(); Dispatchers.resetMain() }
     }
 
+    @Test fun reusedSnapshotStillPublishesNativeProgressAndChangedFacts() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val native = Native(backgroundScope)
+        try {
+            val rows = listOf(row(1), row(2))
+            // The series source hands back one snapshot until its inputs change; ticks move only native progress.
+            var snapshot = PlaybackQueueSnapshot(QueueFacts(QueueSource.SERIES, "Series", id(1), 2u, null, rows[1], false,
+                upNext = null, channelNextTurn = false), rows)
+            val queue = PlaybackQueueBinding(native.host, read = { snapshot }, start = { _, _, _ -> false })
+            native.host.queueBinding = queue; native.launch(route(1)); runCurrent()
+            native.position = 1_000; queue.refresh()
+            fun current() = queue.state.value!!.entries.single { it.isCurrent }
+            assertEquals(1_000uL, current().item.positionMs)
+            native.position = 5_000; queue.refresh()
+            assertEquals(5_000uL, current().item.positionMs)
+            native.duration = 20_000; queue.refresh()
+            assertEquals(2_500u, current().progressBp)
+            snapshot = snapshot.copy(facts = snapshot.facts.copy(title = "Renamed", next = null))
+            queue.refresh()
+            assertEquals("Renamed", queue.state.value!!.facts.title)
+            assertFalse(queue.state.value!!.canNext)
+        } finally { native.host.close(); Dispatchers.resetMain() }
+    }
+
 }

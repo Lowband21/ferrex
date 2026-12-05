@@ -4,6 +4,7 @@ import com.ferrex.presentation.core.Queue
 import com.ferrex.presentation.core.QueueFacts
 import com.ferrex.presentation.core.QueueItem
 import com.ferrex.presentation.core.QueueSource
+import com.ferrex.presentation.core.ResumePolicy
 import com.ferrex.presentation.ffi.queueWindow
 import com.ferrex.presentation.ffi.queueForRole
 import com.ferrex.presentation.ffi.queueWindowOffset
@@ -72,6 +73,14 @@ internal class PlaybackQueueBinding(
     private var snapshot: PlaybackQueueSnapshot? = null
     private var pending = false
     private var offset = 0
+    // Each Rust call marshals its records through JNA by reflection. Every Media3 event and the
+    // 1 Hz tick refresh the queue, and Media3 asks for commands several times per event. These
+    // Rust functions are pure, so reuse the last answer while its exact arguments are equal.
+    // Main thread only, like the fields above.
+    private class Projection(val facts: QueueFacts, val start: Int, val items: List<QueueItem>, val following: Boolean, val queue: Queue)
+    private class Restart(val positionMs: ULong, val durationMs: ULong?, val policy: ResumePolicy, val atBeginning: Boolean)
+    private var projection: Projection? = null
+    private var restart: Restart? = null
     override fun artwork() = queueArtwork()
     override fun returnTarget() = snapshot?.returnTarget
     override fun opened() { requestRefresh(); refresh() }
@@ -101,7 +110,12 @@ internal class PlaybackQueueBinding(
                 durationMs = host.player?.duration?.takeIf { it > 0 }?.toULong() ?: item.durationMs,
             ) else item
         }
-        return queueForRole(queueWindow(source.facts, start.toUInt(), items), follower())
+        val following = follower()
+        projection?.takeIf { it.start == start && it.following == following && it.facts == source.facts && it.items == items }
+            ?.let { return it.queue }
+        return queueForRole(queueWindow(source.facts, start.toUInt(), items), following).also {
+            projection = Projection(source.facts, start, items, following, it)
+        }
     }
 
     override fun window(offset: Int): Queue? {
@@ -111,9 +125,14 @@ internal class PlaybackQueueBinding(
 
     private fun canRestart(): Boolean {
         val player = host.player ?: return false
-        return player.isCommandAvailable(androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) &&
-            !com.ferrex.presentation.ffi.playbackAtBeginning(player.currentPosition.coerceAtLeast(0).toULong(),
-                player.duration.takeIf { it > 0 }?.toULong(), PlayIntentPolicy.resume)
+        if (!player.isCommandAvailable(androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return false
+        val position = player.currentPosition.coerceAtLeast(0).toULong()
+        val duration = player.duration.takeIf { it > 0 }?.toULong()
+        val policy = PlayIntentPolicy.resume
+        val atBeginning = restart?.takeIf { it.positionMs == position && it.durationMs == duration && it.policy == policy }
+            ?.atBeginning ?: com.ferrex.presentation.ffi.playbackAtBeginning(position, duration, policy)
+                .also { restart = Restart(position, duration, policy, it) }
+        return !atBeginning
     }
 
     override fun canSubmit(control: PlaybackControl): Boolean {
