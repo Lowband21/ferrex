@@ -9,7 +9,7 @@ pub const PROTOCOL: u16 = 1;
 pub const MAX_HISTORY: usize = 64;
 /// Independent transport byte safety budget; this is not a device-count policy.
 /// A roster beyond this budget needs protocol paging, never device truncation.
-/// Keep the equivalent Kotlin RemoteWire constant in sync.
+/// Native hosts read it through `remote_message_limit`.
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 /// The decoder rejects the first excess element instead of collecting an unbounded array.
@@ -270,7 +270,7 @@ pub struct IntentKey {
 }
 /// Existing Play-Now session identity. It is independent of hub boot, item and
 /// mutable renderer reports, and uses the original authenticated intent key.
-/// Keep the Kotlin implementation aligned through play-session-v1.json.
+/// Native hosts derive it through `remote_play_session`; play-session-v1.json pins it.
 pub fn play_session(key: IntentKey) -> SessionId {
     let namespace =
         Uuid::new_v5(&key.controller.client_device_id, key.id.as_bytes());

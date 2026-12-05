@@ -98,13 +98,31 @@ pub fn needs_state(previous: &Session, current: &Session, now_us: u64) -> bool {
         || previous.outputs != current.outputs
         || previous.members != current.members
         || previous.duration_us != current.duration_us
-        || previous.timeline.clock_id != current.timeline.clock_id
-        || previous.timeline.rate_ppm != current.timeline.rate_ppm
-        || previous
-            .timeline
-            .position_at(now_us)
-            .abs_diff(current.timeline.position_at(now_us))
-            > 500_000
+        || timeline_needs_state(
+            previous.timeline,
+            current.timeline,
+            now_us,
+            false,
+        )
+}
+
+/// The timeline part of `needs_state` (`shared`: of `shared_needs_state`): a
+/// changed clock or rate, or drift past the publication bound. Native
+/// adapters compare the rest of a session themselves and get this part per
+/// sample from `RemoteClockHandle::sample`.
+pub fn timeline_needs_state(
+    previous: PlaybackTimeline,
+    current: PlaybackTimeline,
+    now_us: u64,
+    shared: bool,
+) -> bool {
+    let drift = previous
+        .position_at(now_us)
+        .abs_diff(current.position_at(now_us));
+    previous.clock_id != current.clock_id
+        || previous.rate_ppm != current.rate_ppm
+        || drift > 500_000
+        || (shared && drift >= 15_000)
 }
 
 pub fn state_changed(
@@ -234,9 +252,10 @@ pub fn shared_needs_state(
 ) -> bool {
     discontinuity
         || needs_state(previous, current, now_us)
-        || previous
-            .timeline
-            .position_at(now_us)
-            .abs_diff(current.timeline.position_at(now_us))
-            >= 15_000
+        || timeline_needs_state(
+            previous.timeline,
+            current.timeline,
+            now_us,
+            true,
+        )
 }

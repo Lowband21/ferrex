@@ -112,6 +112,18 @@ impl FollowHandle {
             .unwrap_or_else(|p| p.into_inner())
             .step(&context, now_us, sample)
     }
+    /// `step` fenced by the context this handle was created with, so a host
+    /// stepping every few milliseconds does not cross that context each time.
+    pub fn advance(
+        &self,
+        now_us: u64,
+        sample: Option<Sample>,
+    ) -> Option<FollowStep> {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .advance(now_us, sample)
+    }
 }
 
 /// Roster contents stay in Rust. Even an arbitrarily large valid roster
@@ -296,6 +308,19 @@ impl IntentWaitHandle {
         state.2 = context;
         true
     }
+    /// The local deadline `consume` enforces (moved once by a matching Loading
+    /// report), so a host arms one timer instead of polling `consume`. None
+    /// once consumed or for another context.
+    pub fn deadline_us(&self, context: RemoteContext) -> Option<u64> {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.1
+            || context != state.2
+            || self.key.controller.account_id != context.account
+        {
+            return None;
+        }
+        Some(state.0.deadline_us())
+    }
     pub fn loading(&self, context: RemoteContext, key: IntentKey, now_us: u64) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if context != state.2
@@ -358,10 +383,37 @@ pub fn remote_play_session(key: IntentKey) -> SessionId {
     play_session(key)
 }
 
+/// The existing per-boot phase command identity (`wire::command_id`), so
+/// adapters match channel phases without re-deriving the UUIDv5 chain.
+#[uniffi::export]
+pub fn remote_command_id(
+    boot: uuid::Uuid,
+    key: IntentKey,
+    label: String,
+) -> uuid::Uuid {
+    command_id(boot, key, label.as_bytes())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RemoteClockEstimate {
     pub server_us: u64,
     pub uncertainty_us: u64,
+}
+
+/// One native sample's instants under one estimate, and whether the timeline
+/// it implies must be published (`RemoteClockHandle::sample`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RemoteSampleEstimate {
+    /// When the sample observed its position.
+    pub observed_us: u64,
+    /// The present.
+    pub now_us: u64,
+    /// When the sample was requested.
+    pub requested_us: u64,
+    pub uncertainty_us: u64,
+    /// The sampled timeline, anchored at `observed_us`, has left the published
+    /// one (`timeline::timeline_needs_state` judged at `observed_us`).
+    pub needs_state: bool,
 }
 
 /// The same bounded four-timestamp clock mapping as the desktop. A stale pong
@@ -418,6 +470,55 @@ impl RemoteClockHandle {
         Some(RemoteClockEstimate {
             server_us: clock.server_us(client_us)?,
             uncertainty_us: clock.uncertainty_us()?,
+        })
+    }
+    /// A native sample's clock and publication work in one crossing that
+    /// takes and returns only primitives, for adapters that sample on their
+    /// UI thread up to every 10 ms. Maps the sample's observation, the present
+    /// and its request as `estimate` maps each, and judges the sampled
+    /// timeline (this boot, `observed_us`, `position_us`, `rate_ppm`) against
+    /// the published one (this boot, `published_*`) with the session rules'
+    /// timeline part at `observed_us`. Both timelines name this boot: a host
+    /// whose published timeline names another clock must publish without
+    /// asking. Fenced by this handle's own connection, like every handle
+    /// method: a replaced connection or boot gets a new handle, and
+    /// `invalidate` ends this one. None before the first Pong.
+    pub fn sample(
+        &self,
+        sampled_us: u64,
+        now_us: u64,
+        requested_us: u64,
+        position_us: u64,
+        rate_ppm: i32,
+        published_anchor_us: u64,
+        published_position_us: u64,
+        published_rate_ppm: i32,
+        shared: bool,
+    ) -> Option<RemoteSampleEstimate> {
+        let clock = self.clock.lock().unwrap_or_else(|p| p.into_inner());
+        let clock = clock.as_ref()?;
+        let observed_us = clock.server_us(sampled_us)?;
+        let timeline = |anchor_us, position_us, rate_ppm| PlaybackTimeline {
+            clock_id: self.boot,
+            anchor_us,
+            position_us,
+            rate_ppm,
+        };
+        Some(RemoteSampleEstimate {
+            observed_us,
+            now_us: clock.server_us(now_us)?,
+            requested_us: clock.server_us(requested_us)?,
+            uncertainty_us: clock.uncertainty_us()?,
+            needs_state: crate::timeline::timeline_needs_state(
+                timeline(
+                    published_anchor_us,
+                    published_position_us,
+                    published_rate_ppm,
+                ),
+                timeline(observed_us, position_us, rate_ppm),
+                observed_us,
+                shared,
+            ),
         })
     }
     pub fn future(

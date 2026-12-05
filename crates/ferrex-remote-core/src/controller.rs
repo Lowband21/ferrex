@@ -32,6 +32,10 @@ impl IntentWait {
     pub fn expired(&self, now_us: u64) -> bool {
         now_us >= self.deadline_us
     }
+    /// The instant `expired` turns true: the submission bound, or the Loading cap.
+    pub fn deadline_us(&self) -> u64 {
+        self.deadline_us
+    }
     /// The caller atomically removes its outbox entry when this returns Some.
     /// Invoke from the local timer even with no link; publish the receipt on reconnect.
     /// Absence from the outbox must reject later callbacks, including after history eviction.

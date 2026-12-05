@@ -192,7 +192,20 @@ impl FollowDriver {
         now_us: u64,
         sample: Option<Sample>,
     ) -> Option<FollowStep> {
-        if self.cancelled || context != &self.context || now_us < self.last_us {
+        if context != &self.context {
+            return None;
+        }
+        self.advance(now_us, sample)
+    }
+    /// `step` under the context this driver was created with, for a host that
+    /// holds the driver per command and would otherwise cross that same
+    /// context on every step. Cancellation and time order still apply.
+    pub fn advance(
+        &mut self,
+        now_us: u64,
+        sample: Option<Sample>,
+    ) -> Option<FollowStep> {
+        if self.cancelled || now_us < self.last_us {
             return None;
         }
         self.last_us = now_us;
