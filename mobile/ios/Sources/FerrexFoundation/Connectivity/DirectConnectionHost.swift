@@ -8,6 +8,8 @@ import FerrexConnectFfi
 @MainActor
 public final class DirectConnectionHost {
     public enum Failure: Error { case stale, unavailable, invalidPath, http(Int) }
+    public var beforeInvalidate: (@MainActor () -> Void)?
+    private var invalidating = false
     public private(set) var profile: ConnectionProfile?
     private var generation = UUID()
     private var bridge: DirectConnection?
@@ -21,6 +23,10 @@ public final class DirectConnectionHost {
     /// Revoke before account/server switches, loss of content authority, path
     /// changes or background suspension. Captured sessions cannot keep working.
     public func invalidate() {
+        guard !invalidating else { return }
+        invalidating = true
+        defer { invalidating = false }
+        beforeInvalidate?()
         generation = UUID()
         setup?.cancel()
         setup = nil
@@ -59,7 +65,11 @@ public final class DirectConnectionHost {
             }
             try Task.checkCancellation()
             guard generation == attempt else { throw Failure.stale }
-            guard let url = URL(string: address) else { throw Failure.unavailable }
+            guard let url = URL(string: address),
+                  url.user == nil, url.password == nil, url.fragment == nil,
+                  url.scheme == "https" || (candidate.direct && url.scheme == "http" && url.host == "127.0.0.1"
+                    && url.port != nil && url.path.hasPrefix("/__ferrex_connect/"))
+            else { throw Failure.unavailable }
             let configuration = URLSessionConfiguration.ephemeral
             configuration.connectionProxyDictionary = [
                 "HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
@@ -85,15 +95,31 @@ public final class DirectConnectionHost {
         }
     }
 
-    /// API bytes only. Streaming credential/resource loading is supplied by the
-    /// playback-auth foundation, which must share this owner's invalidation.
+    /// The capability keeps the route generation and shared native lifetime.
+    /// It deliberately has no printable URL or account credential property.
+    public func mediaEndpoint(mediaID: UUID, lifetime: NativeResourceLifetime) throws -> NativeMediaEndpoint {
+        try lifetime.requireCurrent()
+        guard route != nil else { throw Failure.unavailable }
+        let expected = generation
+        return NativeMediaEndpoint(mediaID: mediaID, lifetime: lifetime) { [weak self] in
+            guard let self else { throw PlaybackTransportError.staleAuthority }
+            return try self.resolveMedia(generation: expected, mediaID: mediaID)
+        }
+    }
+
+    fileprivate func resolveMedia(generation expected: UUID, mediaID: UUID) throws -> URL {
+        guard generation == expected, let route else { throw Failure.stale }
+        return route.appendingPathComponent("api/v1/stream/" + mediaID.uuidString.lowercased())
+    }
+
+    /// API requests share the same route generation as native media.
     public func request(path: String, query: [URLQueryItem] = [], method: String = "GET", headers: [String: String] = [:], body: Data? = nil) async throws -> (Data, Int) {
         guard let session, let route else { throw Failure.unavailable }
         // Only path components; callers cannot replace the capability authority
         // or escape its prefix with an absolute URL, query or encoded separator.
         let components = path.split(separator: "/", omittingEmptySubsequences: true)
         guard !components.isEmpty,
-              components.allSatisfy({ $0 != "." && $0 != ".." && !$0.contains("%") && !$0.contains(":") && !$0.contains("?") && !$0.contains("#") && !$0.contains("\\") }) else {
+              components.allSatisfy({ $0 != "." && $0 != ".." && !$0.contains("%") && !$0.contains("?") && !$0.contains("#") && !$0.contains("\\") }) else {
             throw Failure.invalidPath
         }
         var url = route
@@ -144,6 +170,22 @@ public final class DirectConnectionHost {
             return nil
         } onCancel: { created.cancel() }
     }
+}
+
+@MainActor
+public final class NativeMediaEndpoint: CustomStringConvertible, CustomDebugStringConvertible {
+    private let resolveCurrentRoute: @MainActor () throws -> URL
+    public let mediaID: UUID
+    public let lifetime: NativeResourceLifetime
+    init(mediaID: UUID, lifetime: NativeResourceLifetime, resolveCurrentRoute: @escaping @MainActor () throws -> URL) {
+        self.mediaID = mediaID; self.lifetime = lifetime; self.resolveCurrentRoute = resolveCurrentRoute
+    }
+    public func resolve() throws -> URL {
+        try lifetime.requireCurrent()
+        return try resolveCurrentRoute()
+    }
+    nonisolated public var description: String { "NativeMediaEndpoint([REDACTED])" }
+    nonisolated public var debugDescription: String { description }
 }
 
 private final class RejectRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {

@@ -19,6 +19,8 @@ public actor ScopedContentCache {
         fileprivate let id: UUID
         fileprivate let scope: Scope
         fileprivate let untilUS: UInt64
+        fileprivate let lifetime: NativeResourceLifetime?
+        public static func == (lhs: Permit, rhs: Permit) -> Bool { lhs.id == rhs.id }
     }
     public enum Failure: Error { case unavailable, invalidFile }
     private let directory: URL
@@ -29,15 +31,15 @@ public actor ScopedContentCache {
         self.directory = directory
         self.now = now
     }
-    public func activate(scope: Scope, validUntilContinuousUS: UInt64) -> Permit {
-        let permit = Permit(id: UUID(), scope: scope, untilUS: validUntilContinuousUS)
+    public func activate(scope: Scope, validUntilContinuousUS: UInt64, lifetime: NativeResourceLifetime? = nil) -> Permit {
+        let permit = Permit(id: UUID(), scope: scope, untilUS: validUntilContinuousUS, lifetime: lifetime)
         active = permit
         return permit
     }
     public func revoke() { active = nil }
 
     private func path(_ name: String, permit: Permit) throws -> URL {
-        guard active == permit, now() < permit.untilUS else {
+        guard active == permit, now() < permit.untilUS, permit.lifetime?.isCurrent ?? true else {
             throw Failure.unavailable
         }
         let encoder = JSONEncoder()

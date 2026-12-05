@@ -26,9 +26,12 @@ extension PlaybackCookieLease {
     // configured proxy/PAC rather than sending a secret loopback URL to it. The
     // connectivity owner must invalidate playback on network/proxy changes and
     // resume only with fresh authority. Physical acceptance must test this path.
+    static func systemProxyConfiguration() -> NSDictionary? {
+        guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else { return nil }
+        return settings as NSDictionary
+    }
     static func systemProxyIsDisabled() -> Bool {
-        guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any]
-        else { return false }
+        guard let settings = systemProxyConfiguration() as? [String: Any] else { return false }
         return !containsEnabledProxy(settings)
     }
 
@@ -61,6 +64,21 @@ public final class CookiePlaybackTransport {
         // an AirPlay receiver is not an authorized transport handoff.
         player.allowsExternalPlayback = false
     }
+
+    #if os(iOS)
+    /// Only the common owner supplies this capability. Both sides of acquisition
+    /// check the native lifetime, in addition to this transport's operation fence.
+    public func replace(endpoint: NativeMediaEndpoint, ticketSource: @escaping TicketSource) async throws {
+        let url = try endpoint.resolve()
+        try await replace(url: url, mediaID: endpoint.mediaID) {
+            _ = try endpoint.resolve()
+            let ticket = try await ticketSource()
+            _ = try endpoint.resolve()
+            return ticket
+        }
+        _ = try endpoint.resolve()
+    }
+    #endif
 
     /// Prepare an item; the shared playback owner decides when to call play().
     public func replace(url: URL, mediaID: UUID, ticketSource: @escaping TicketSource) async throws {
