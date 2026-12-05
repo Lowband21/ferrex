@@ -11,8 +11,8 @@ slice, not a replacement for every Ferrex API.
 | Endpoint | Format and purpose | Authority |
 | --- | --- | --- |
 | `GET /api/v1/setup/status` | Setup status, auth FlatBuffers table where negotiated | Public setup only; never grants content access |
-| `POST /api/v1/auth/device/login` | Device login; shared `auth.fbs`/server auth contract | Password and registered device identity |
-| `POST /api/v1/auth/refresh` | Rotating session refresh | Original refresh credential; lifecycle owns single flight and durable publication |
+| `POST /api/v1/auth/device/login` | JSON `ApiResponse<DeviceAuthToken>`; the only native sign-in | Password and the client's stable device identity; see device-bound sessions below |
+| `POST /api/v1/auth/refresh` | Rotating session refresh, JSON (FlatBuffers `AuthToken` where negotiated) | Original refresh credential; keeps the login's device session; lifecycle owns single flight and durable publication |
 | `GET /api/v1/native-capabilities` | JSON `ApiResponse<NativeCapabilities>` | Current authenticated account |
 | `GET /api/v1/users/me/content-access` | JSON snapshot envelope, optional v2 verification lease | Current authenticated account and authorized corpus |
 | `POST /api/v1/users/me/content-access/verify` | JSON snapshot request; JSON `ApiResponse<bool>` | Current authenticated account |
@@ -20,7 +20,22 @@ slice, not a replacement for every Ferrex API.
 | `POST /api/v1/stream/{id}/plan` | JSON playback-plan v1 request/response | Current session and media access; experimental server feature |
 | `POST /api/v1/stream/{id}/transcode` | JSON start request/response | Same authority; capacity and media support may refuse |
 | `DELETE /api/v1/stream/{id}/transcode/{session}` | Cancel that owned transcode session | Current authorized owner |
-| `GET /api/v1/remote` | WebSocket JSON, `ClientFrame` / `ServerFrame` | Authenticated device identity, not client-supplied account claims |
+| `GET /api/v1/remote` | WebSocket JSON, `ClientFrame` / `ServerFrame` | A device-bound session's device identity, not client-supplied account claims; other sessions get 403 |
+
+Native clients sign in only through device login, so every session is bound
+to a server device session (`device_session_id`, which enrolment and PIN
+endpoints call `device_id`). The request carries `device_info` with the
+client's stable `device_id` (the remote protocol's `client_device_id`),
+`device_name`, `platform` and `app_version`, and always an explicit
+`remember_device`: a plain sign-in sends `false` and no key. Remembering the
+device (Android's and iOS's TV-approval step) signs the same account in again
+with `remember_device: true` and the device's Ed25519 `device_public_key`;
+enrolment requires that key on the device session. The server derives the
+device record from the User-Agent, platform, hardware id and `device_id`, so a
+client keeps all of them constant. Device login replaces the device's earlier
+sessions, and refresh keeps the device session; a password-only
+`/api/v1/auth/login` session has none and is refused by the remote channel and
+enrolment.
 
 The route constants live in `ferrex-core/src/api/routes.rs`; the remote upgrade
 is registered in the server's v1 router. Media planning lives in

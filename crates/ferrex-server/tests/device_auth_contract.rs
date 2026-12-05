@@ -1634,3 +1634,127 @@ async fn display_name_rename_racing_hello_is_pushed_and_offline_revoke_removes_r
     .context("offline device revocation roster removal")?;
     Ok(())
 }
+
+/// The iOS client's sign-in, with the exact request shape it sends: a plain
+/// device login opens the remote channel, the remember login adds the
+/// possession key that enrolment needs on the same device record, and a
+/// password-only session can do neither.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn ios_device_login_opens_remote_and_remember_unlocks_enrollment(
+    pool: PgPool,
+) -> Result<()> {
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Error as WsError, client::IntoClientRequest},
+    };
+    const IOS_USER_AGENT: &str = "FerrexIOS/1";
+    let (server, state, _tempdir) = spawn(pool).await?;
+    create_user(&state, "ios_phone_user", "Secret#123").await?;
+    let client = Uuid::now_v7();
+    let login = |remember: bool, key: Option<String>| {
+        let mut body = json!({
+            "username": "ios_phone_user",
+            "password": "Secret#123",
+            "device_info": {
+                "device_id": client.to_string(),
+                "device_name": "Test iPhone",
+                "platform": "ios",
+                "app_version": "0.45.0",
+            },
+            "remember_device": remember,
+        });
+        if let Some(key) = key {
+            body["device_public_key"] = json!(key);
+            body["device_key_alg"] = json!("ed25519");
+        }
+        server
+            .post(v1::auth::device::LOGIN)
+            .add_header("user-agent", IOS_USER_AGENT)
+            .json(&body)
+    };
+    let mut url = server.server_address().unwrap();
+    url.set_scheme("ws").unwrap();
+    url.set_path("/api/v1/remote");
+    let remote = |token: &str| {
+        let mut request = url.as_str().into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("Authorization", bearer(token).parse().unwrap());
+        connect_async(request)
+    };
+    let refused = |error: WsError, status: StatusCode| matches!(error, WsError::Http(response) if response.status() == status);
+    let enrollment = |token: &str, device: &Value| {
+        server
+            .get(v1::auth::device::ENROLLMENT)
+            .add_header("Authorization", bearer(token))
+            .add_query_param("device_id", device.as_str().unwrap())
+    };
+
+    let plain = login(false, None).await;
+    plain.assert_status_ok();
+    let plain = plain.json::<Value>()["data"].clone();
+    assert_eq!(plain["scope"], json!("full"));
+    assert_eq!(plain["device_registration"]["platform"], json!("ios"));
+    assert_eq!(plain["device_registration"]["device_id"], json!(client));
+    let plain_token = plain["access_token"].as_str().unwrap();
+    let (socket, _) = remote(plain_token).await?;
+    drop(socket);
+    enrollment(plain_token, &plain["device_session_id"])
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+
+    let password = server
+        .post(v1::auth::LOGIN)
+        .json(&json!({"username": "ios_phone_user", "password": "Secret#123"}))
+        .await;
+    password.assert_status_ok();
+    let password_token =
+        password.json::<Value>()["data"]["access_token"].clone();
+    let password_token = password_token.as_str().unwrap();
+    assert!(refused(
+        remote(password_token).await.unwrap_err(),
+        StatusCode::FORBIDDEN
+    ));
+    enrollment(password_token, &plain["device_session_id"])
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+
+    let remembered = login(true, Some(public_key_b64(&signing_key()))).await;
+    remembered.assert_status_ok();
+    let remembered = remembered.json::<Value>()["data"].clone();
+    assert_eq!(
+        remembered["device_session_id"], plain["device_session_id"],
+        "the same device information and user agent keep one device record"
+    );
+    let remembered_token = remembered["access_token"].as_str().unwrap();
+    assert!(
+        refused(
+            remote(plain_token).await.unwrap_err(),
+            StatusCode::UNAUTHORIZED
+        ),
+        "the remember login replaced the plain login's session"
+    );
+    let status =
+        enrollment(remembered_token, &remembered["device_session_id"]).await;
+    status.assert_status_ok();
+    assert_eq!(
+        status.json::<Value>()["data"]["device_id"],
+        remembered["device_session_id"]
+    );
+
+    let refreshed = server
+        .post(v1::auth::REFRESH)
+        .json(&json!({"refresh_token": remembered["refresh_token"]}))
+        .await;
+    refreshed.assert_status_ok();
+    let refreshed = refreshed.json::<Value>()["data"].clone();
+    assert_eq!(
+        refreshed["device_session_id"],
+        remembered["device_session_id"]
+    );
+    assert_eq!(refreshed["scope"], json!("full"));
+    let (socket, _) =
+        remote(refreshed["access_token"].as_str().unwrap()).await?;
+    drop(socket);
+    Ok(())
+}

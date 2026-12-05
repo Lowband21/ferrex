@@ -3,10 +3,38 @@ import Foundation
 // Typed wire shapes for the owner's own lifecycle and engineering requests.
 // Field names follow the server's JSON exactly.
 
-struct LoginWire: Encodable {
+/// Device-bound sign-in, as Android's `DevicePasswordLoginRequest` and the
+/// desktop player send it.
+enum NativeDeviceLogin {
+    static let path = "api/v1/auth/device/login"
+    /// The server's `Platform` value for this client.
+    static let platform = "ios"
+    static let keyAlgorithm = "ed25519"
+    /// Sent on every owner request. The server folds the User-Agent into this
+    /// device's fingerprint, so it must never change: another value would
+    /// register the phone as a new device record and lose what was attached to
+    /// the old one (its possession key and enrolment).
+    static let userAgent = "FerrexIOS/1"
+}
+
+/// POST api/v1/auth/device/login. `remember_device` is always sent: when it
+/// is omitted the server's remember-by-default policy decides, and a
+/// remembered device without a key is refused.
+struct DeviceLoginWire: Encodable {
+    struct DeviceInfo: Encodable {
+        /// `DeviceSigningIdentity.deviceID()`, lowercased: the remote channel's device key.
+        let device_id: String
+        let device_name: String
+        let platform: String
+        let app_version: String
+    }
     let username: String
     let password: String
-    let device_name: String
+    let device_info: DeviceInfo
+    let remember_device: Bool
+    /// Base64 Ed25519 public key, only when remembering this device.
+    let device_public_key: String?
+    let device_key_alg: String?
 }
 
 struct RefreshWire: Encodable {
@@ -15,6 +43,7 @@ struct RefreshWire: Encodable {
 
 struct CurrentUserWire: Decodable {
     let id: String
+    let username: String?
 }
 
 /// POST api/v1/media/query for the engineering movie browse.

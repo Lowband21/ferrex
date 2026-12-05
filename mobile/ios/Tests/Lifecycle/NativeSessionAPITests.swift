@@ -1,6 +1,5 @@
 #if os(iOS)
 import AVFoundation
-import FlatBuffers
 import Foundation
 import Network
 import FerrexConnectFfi
@@ -401,10 +400,11 @@ private final class HostRequests {
     var values: [NativeHostRequest] = []
 }
 
-/// Controlled account API. Tokens are `access-<user>-<generation>`; a refresh
-/// issues the next generation and retires the previous one.
+/// Controlled account API. Tokens are `access-<user>-<generation>`; every
+/// device login and refresh issues the next generation and retires the
+/// previous one, as the server replaces a device's sessions.
 @MainActor
-private final class SessionAPIFixture: NativeConnectionPort {
+final class SessionAPIFixture: NativeConnectionPort {
     struct Sent {
         let path: String
         let method: String
@@ -415,6 +415,21 @@ private final class SessionAPIFixture: NativeConnectionPort {
     struct Probe: Decodable, Equatable {
         let account: String
         let path: String
+    }
+    /// A device login request, decoded strictly: every required key present.
+    struct DeviceLogin: Decodable, Equatable {
+        struct Device: Decodable, Equatable {
+            let device_id: String
+            let device_name: String
+            let platform: String
+            let app_version: String
+        }
+        let username: String
+        let password: String
+        let device_info: Device
+        let remember_device: Bool
+        let device_public_key: String?
+        let device_key_alg: String?
     }
     let gatePath = "api/v1/slow"
     private let route = DirectConnectionHost()
@@ -427,8 +442,15 @@ private final class SessionAPIFixture: NativeConnectionPort {
     var lifecycle: [Sent] = []
     var product: [Sent] = []
     var deviceNames: [String] = []
+    var logins: [DeviceLogin] = []
     var rejected: Set<String> = []
     var refreshStatus: Int?
+    /// Refuse device logins with this status.
+    var loginStatus: Int?
+    /// Answer device logins for this user instead of the one named.
+    var loginAnswersFor: String?
+    /// Answer refreshes with this device session instead of the login's.
+    var refreshDeviceSession: String?
     var refreshCount = 0
     var delayLogin = false
     var gateHonorsCancellation = false
@@ -439,6 +461,10 @@ private final class SessionAPIFixture: NativeConnectionPort {
 
     nonisolated static func account(_ user: String) -> String {
         user == "bob" ? "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    }
+    /// The server's device session for this phone and `user`.
+    nonisolated static func deviceSession(_ user: String) -> String {
+        user == "bob" ? "b0b0b0b0-0000-4000-8000-00000000000b" : "a0a0a0a0-0000-4000-8000-00000000000a"
     }
     func completeLogin() { loginGate?.resume(); loginGate = nil }
     func complete() { gate?.resume(); gate = nil }
@@ -456,13 +482,16 @@ private final class SessionAPIFixture: NativeConnectionPort {
         switch path {
         case "api/v1/setup/status":
             return (try json(["status": "success", "data": [String: String]()]), 200)
-        case "api/v1/auth/login":
-            let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: XCTUnwrap(body)) as? [String: String])
-            let name = try XCTUnwrap(object["username"])
-            deviceNames.append(object["device_name"] ?? "")
+        case "api/v1/auth/device/login":
+            let login = try JSONDecoder().decode(DeviceLogin.self, from: XCTUnwrap(body))
+            logins.append(login)
+            deviceNames.append(login.device_info.device_name)
             if delayLogin { await withCheckedContinuation { loginGate = $0 } }
-            issued[name] = 1
-            return (credential(name, generation: 1), 200)
+            if let loginStatus { return (Data(), loginStatus) }
+            let name = loginAnswersFor ?? login.username
+            let next = (issued[name] ?? 0) + 1
+            issued[name] = next
+            return (try credential(name, generation: next, device: Self.deviceSession(name)), 200)
         case "api/v1/auth/refresh":
             refreshCount += 1
             if let refreshStatus { return (Data(), refreshStatus) }
@@ -471,7 +500,7 @@ private final class SessionAPIFixture: NativeConnectionPort {
             let name = String(token.dropFirst("refresh-".count))
             let next = (issued[name] ?? 0) + 1
             issued[name] = next
-            return (credential(name, generation: next), 200)
+            return (try credential(name, generation: next, device: refreshDeviceSession ?? Self.deviceSession(name)), 200)
         case "api/v1/auth/logout":
             return (Data(), 204)
         default: break
@@ -479,7 +508,7 @@ private final class SessionAPIFixture: NativeConnectionPort {
         guard let name = bearerUser(headers) else { return (Data(), 401) }
         switch path {
         case "api/v1/users/me":
-            return (try json(["status": "success", "data": ["id": Self.account(name)]]), 200)
+            return (try json(["status": "success", "data": ["id": Self.account(name), "username": name]]), 200)
         case "api/v1/users/me/content-access":
             let formatter = ISO8601DateFormatter()
             let now = Date()
@@ -518,6 +547,9 @@ private final class SessionAPIFixture: NativeConnectionPort {
             return NativeExchange(body: Data(), status: 401, headers: [:])
         }
         switch path {
+        case "api/v1/users/me":
+            return NativeExchange(body: try json(["status": "success", "data": ["id": Self.account(name), "username": name]]),
+                                  status: 200, headers: ["content-type": "application/json"])
         case "api/v1/forbidden":
             return NativeExchange(body: Data(), status: 403, headers: [:])
         case "api/v1/missing":
@@ -543,17 +575,14 @@ private final class SessionAPIFixture: NativeConnectionPort {
         return String(parts[0])
     }
     private func json(_ value: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: value) }
-    private func credential(_ user: String, generation: Int) -> Data {
-        var builder = FlatBufferBuilder(initialSize: 256)
-        let access = builder.create(string: "access-\(user)-\(generation)")
-        let refresh = builder.create(string: "refresh-\(user)")
-        let uuid = UUID(uuidString: Self.account(user))!.uuid
-        let id = ferrex_ids_Uuid(b0: uuid.0, b1: uuid.1, b2: uuid.2, b3: uuid.3, b4: uuid.4, b5: uuid.5, b6: uuid.6, b7: uuid.7,
-                                b8: uuid.8, b9: uuid.9, b10: uuid.10, b11: uuid.11, b12: uuid.12, b13: uuid.13, b14: uuid.14, b15: uuid.15)
-        let root = ferrex_auth_AuthToken.createAuthToken(&builder, accessTokenOffset: access, refreshTokenOffset: refresh,
-                                                       expiresIn: 300, sessionId: id, userId: id, scope: .full)
-        builder.finish(offset: root)
-        return Data(builder.sizedByteArray)
+    /// The server's JSON token answer (device login adds more fields; the
+    /// client reads the ones both answers share).
+    private func credential(_ user: String, generation: Int, device: String) throws -> Data {
+        try json(["status": "success", "data": [
+            "access_token": "access-\(user)-\(generation)", "session_token": "access-\(user)-\(generation)",
+            "refresh_token": "refresh-\(user)", "expires_in": 86_400,
+            "session_id": UUID().uuidString.lowercased(), "device_session_id": device,
+            "user_id": Self.account(user), "scope": "full", "requires_pin_setup": true]])
     }
 }
 

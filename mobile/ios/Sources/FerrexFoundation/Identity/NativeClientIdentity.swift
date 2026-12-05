@@ -15,9 +15,12 @@ public struct NativeClientIdentity: Sendable, Equatable {
     /// is always false; each enabled action is answered by the owner or through
     /// `NativeHostRequest`.
     public let capabilities: ConnectionCapabilities
+    /// The app version this device reports when it signs in. Trimmed, at most
+    /// 64 Unicode scalars; "0" when empty.
+    public let appVersion: String
 
     public init(keychainService: String, selectionKey: String, deviceName: String,
-                capabilities: ConnectionCapabilities) {
+                capabilities: ConnectionCapabilities, appVersion: String = NativeClientIdentity.bundleVersion) {
         self.keychainService = keychainService
         self.selectionKey = selectionKey
         self.deviceName = Self.normalized(deviceName: deviceName)
@@ -25,6 +28,13 @@ public struct NativeClientIdentity: Sendable, Equatable {
             canQuit: false, canChangeServer: capabilities.canChangeServer,
             canResetConnection: capabilities.canResetConnection,
             canExportDiagnostics: capabilities.canExportDiagnostics, canClearCache: capabilities.canClearCache)
+        let version = Self.trimmed(appVersion, limit: 64)
+        self.appVersion = version.isEmpty ? "0" : version
+    }
+
+    /// The main bundle's `CFBundleShortVersionString`, or "0".
+    public static var bundleVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
     /// Android's phone and TV recovery actions except Quit. Diagnostics export
@@ -42,10 +52,13 @@ public struct NativeClientIdentity: Sendable, Equatable {
     static let fallbackDeviceName = "iPhone"
 
     static func normalized(deviceName: String) -> String {
-        let trimmed = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return fallbackDeviceName }
+        let name = trimmed(deviceName, limit: 128)
+        return name.isEmpty ? fallbackDeviceName : name
+    }
+
+    private static func trimmed(_ value: String, limit: Int) -> String {
         var scalars = String.UnicodeScalarView()
-        scalars.append(contentsOf: trimmed.unicodeScalars.prefix(128))
+        scalars.append(contentsOf: value.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.prefix(limit))
         return String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

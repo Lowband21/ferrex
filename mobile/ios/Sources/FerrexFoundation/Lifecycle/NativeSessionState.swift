@@ -56,16 +56,26 @@ public enum NativeSessionState: Equatable, Sendable {
 /// `access` is renewed by every verification (about every 30 s), so the whole
 /// `.ready` value changes then too. Key reloads and `.task(id:)` on `authority`
 /// (whose `epoch` changes only when the session does), not on the state.
+///
+/// Every ready session is device-bound: it was signed in through device login,
+/// so the server knows this device and accepts it on the remote channel.
 public struct NativeSessionIdentity: Equatable, Sendable {
     public let authority: Authority
     public let access: AccessSnapshot
-    /// This device's stable identity for the server; it survives sign-out.
+    /// This device's own stable identity for the server (`DeviceSigningIdentity`);
+    /// it survives sign-out. The remote protocol's device key
+    /// (`client_device_id`) is this value.
     public let deviceID: UUID
+    /// The server's record of this device for the signed-in account (its device
+    /// session). Enrolment and PIN endpoints call this `device_id`; it is not
+    /// `deviceID`. A refresh keeps it; a new sign-in may replace it.
+    public let deviceSessionID: UUID
 
-    public init(authority: Authority, access: AccessSnapshot, deviceID: UUID) {
+    public init(authority: Authority, access: AccessSnapshot, deviceID: UUID, deviceSessionID: UUID) {
         self.authority = authority
         self.access = access
         self.deviceID = deviceID
+        self.deviceSessionID = deviceSessionID
     }
 
     public var server: ServerKey { authority.server }
@@ -131,15 +141,18 @@ public enum NativeConnectionFailure: Error, Equatable, Sendable {
     case unreachable
 }
 
-/// Why `login` did not sign in.
+/// Why `login` or `rememberDevice` did not sign in.
 public enum NativeSignInFailure: Error, Equatable, Sendable {
     /// The server refused it: 401 for wrong credentials, 403 for a disabled
+    /// account or a device the server will not accept, 404 for an unknown
     /// account, 429 when rate limited.
     case refused(status: Int)
     /// No answer arrived.
     case unreachable
-    /// The answer was not a complete, full-scope session.
+    /// The answer was not a complete, full-scope, device-bound session.
     case invalidResponse
+    /// `rememberDevice` was answered for another account; nothing changed.
+    case accountMismatch
 }
 
 /// Work only the app can do, requested by a recovery action the app said it

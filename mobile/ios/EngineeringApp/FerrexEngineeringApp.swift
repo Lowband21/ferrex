@@ -39,8 +39,8 @@ final class EngineeringModel {
         }
     }
 
-    /// Exercises the public WebSocket seam on the remote channel. Without a
-    /// device-bound session (U3) the server refuses the upgrade with 403.
+    /// Exercises the public WebSocket seam on the remote channel, which the
+    /// server opens only for a device-bound session.
     func probeRemoteSocket() {
         run {
             let socket = try self.owner.openWebSocket(NativeWebSocketRequest(path: "api/v1/remote"))
@@ -69,6 +69,7 @@ final class EngineeringModel {
     static func describe(_ error: any Error) -> String {
         switch error {
         case NativeSignInFailure.refused(let status): return "Sign-in refused (HTTP \(status))."
+        case NativeSignInFailure.accountMismatch: return "The server answered for another account. Nothing changed."
         case let failure as NativeSessionFailure: return "Session unavailable: \(stateText(.failed(failure)))"
         case let failure as NativeRequestError: return "Request failed: \(failure)"
         default: return "Could not complete the operation. Retry after checking the connection or sign in again."
@@ -82,7 +83,8 @@ final class EngineeringModel {
         case .connecting: return "Connecting…"
         case .signedOut: return "Signed out"
         case .authenticating: return "Signing in…"
-        case .ready(let identity): return "Ready · account \(identity.account.prefix(8))"
+        case .ready(let identity):
+            return "Ready · account \(identity.account.prefix(8)) · device \(identity.deviceSessionID.uuidString.prefix(8))"
         case .expired: return "Sign-in expired"
         case .failed(let failure):
             switch failure {
@@ -147,6 +149,12 @@ struct FerrexEngineeringApp: App {
                             password = ""
                             model.run { try await model.owner.login(username: account, password: supplied) }
                         }
+                        Button("Remember this device") {
+                            let supplied = password
+                            password = ""
+                            model.run { try await model.owner.rememberDevice(password: supplied) }
+                        }
+                        .disabled(session.state.identity == nil)
                         Button("Sign out") { model.run { try await model.owner.logout() } }
                     }
                     Section("Session seams") {

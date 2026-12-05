@@ -1,6 +1,5 @@
 #if os(iOS)
 import AVFoundation
-import FlatBuffers
 import Foundation
 import FerrexConnectFfi
 import XCTest
@@ -255,7 +254,7 @@ private final class AuthorityConnectionFixture: NativeConnectionPort {
     func request(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> (Data, Int) {
         let host = profile.flatMap { URL(string: $0.savedEndpoint)?.host }
         requests.append(Request(host: host, path: path, authorization: headers["Authorization"]))
-        if path != "api/v1/auth/login", path != "api/v1/auth/refresh", path != "api/v1/setup/status",
+        if path != "api/v1/auth/device/login", path != "api/v1/auth/refresh", path != "api/v1/setup/status",
            headers["Authorization"] != "Bearer access-alice", headers["Authorization"] != "Bearer access-bob" {
             return (Data(), 401)
         }
@@ -268,16 +267,16 @@ private final class AuthorityConnectionFixture: NativeConnectionPort {
                 "expires_in": 300, "transport": "cookie_v1", "cookie_name": "ferrex_playback_v1"]]), 200)
         }
         switch path {
-        case "api/v1/auth/login":
+        case "api/v1/auth/device/login":
             let request = try JSONSerialization.jsonObject(with: body!) as! [String: Any]
             let username = request["username"] as! String
             if delayLogin { await withCheckedContinuation { loginGate = $0 } }
-            return (credential(username), 200)
+            return (try credential(username), 200)
         case "api/v1/auth/refresh":
             refreshRequests += 1
             if delayRefresh { await withCheckedContinuation { refreshGate = $0 } }
             rejectRestoredValidation = false
-            return (credential("alice"), 200)
+            return (try credential("alice"), 200)
         case "api/v1/auth/logout":
             if delayLogout { await withCheckedContinuation { logoutGate = $0 } }
             return (Data(), 204)
@@ -314,17 +313,12 @@ private final class AuthorityConnectionFixture: NativeConnectionPort {
         }
     }
     private func json(_ value: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: value) }
-    private func credential(_ username: String) -> Data {
-        var builder = FlatBufferBuilder(initialSize: 256)
-        let access = builder.create(string: "access-\(username)")
-        let refresh = builder.create(string: "refresh-\(username)")
-        let uuid = UUID(uuidString: username == "bob" ? "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")!.uuid
-        let id = ferrex_ids_Uuid(b0: uuid.0, b1: uuid.1, b2: uuid.2, b3: uuid.3, b4: uuid.4, b5: uuid.5, b6: uuid.6, b7: uuid.7,
-                                b8: uuid.8, b9: uuid.9, b10: uuid.10, b11: uuid.11, b12: uuid.12, b13: uuid.13, b14: uuid.14, b15: uuid.15)
-        let root = ferrex_auth_AuthToken.createAuthToken(&builder, accessTokenOffset: access, refreshTokenOffset: refresh,
-                                                       expiresIn: 300, sessionId: id, userId: id, scope: .full)
-        builder.finish(offset: root)
-        return Data(builder.sizedByteArray)
+    /// The server's JSON device login and refresh answer.
+    private func credential(_ username: String) throws -> Data {
+        let account = username == "bob" ? "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        return try json(["status": "success", "data": [
+            "access_token": "access-\(username)", "refresh_token": "refresh-\(username)", "expires_in": 300,
+            "session_id": account, "device_session_id": account, "user_id": account, "scope": "full"]])
     }
 }
 #endif

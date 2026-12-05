@@ -248,10 +248,12 @@ public final class NativeAuthorityOwner {
         case .signedOut(let server, let reason): return .signedOut(server: server, reason: reason)
         case .ready(let shared, let snapshot):
             // Ready only once native permits exist; until then it is still connecting.
-            guard authority == shared, lifetime?.isCurrent == true, cachePermit != nil, let deviceID else {
+            guard authority == shared, lifetime?.isCurrent == true, cachePermit != nil, let deviceID,
+                  let login = credential, login.account == shared.account else {
                 return .connecting(server: shared.server)
             }
-            return .ready(NativeSessionIdentity(authority: shared, access: snapshot, deviceID: deviceID))
+            return .ready(NativeSessionIdentity(authority: shared, access: snapshot, deviceID: deviceID,
+                                                deviceSessionID: login.deviceSession))
         case .unavailable(let server, _, let cached, let cause, _, let retry):
             return .failed(.unavailable(server: server, cause: cause, cachedContent: cached, retryAtUS: retry))
         case .loginExpired(let server): return .expired(server: server)
@@ -424,9 +426,21 @@ public final class NativeAuthorityOwner {
             let next = await vault.begin(.init(server: profile.identity, account: account))
             try require(expected)
             ticket = next
-            candidate = try await vault.restoredCandidate(for: next)
+            let restored = try await vault.restoredCandidate(for: next)
             try require(expected)
-            if let candidate { _ = try NativeSessionCredential(candidate.bytes) }
+            if let restored {
+                switch try NativeSessionCredential.stored(restored.bytes) {
+                case .deviceBound: candidate = restored
+                case .passwordOnly:
+                    // A pre-device-login session can never be device-bound:
+                    // retire it, and the lifecycle shows sign-in.
+                    try await vault.revoke(next)
+                    try require(expected)
+                    ticket = nil
+                    selected?.account = nil
+                    try store.replace(JSONEncoder().encode(selected), for: self.identity.selectionKey)
+                }
+            }
         }
         routing = nil
         let next = PresentationLifecycleDriver(invalidateNative: { [weak self] in self?.revoke(retireConnection: false) },
@@ -436,8 +450,11 @@ public final class NativeAuthorityOwner {
         next.send(.start(seed: UInt64.random(in: .min ... .max), capabilities: self.identity.capabilities))
     }
 
-    /// Signs in on the connected server as `identity.deviceName`. After a
-    /// sign-out it reconnects first. A refusal throws `NativeSignInFailure`.
+    /// Signs in on the connected server with a device-bound session: device
+    /// login as `identity.deviceName` with this device's stable ID, as Android's
+    /// phone does (the device is not remembered and no key is sent; see
+    /// `rememberDevice(password:)`). After a sign-out it reconnects first. A
+    /// refusal throws `NativeSignInFailure`.
     public func login(username: String, password: String) async throws {
         if driver == nil, let selection = selected {
             // Sign-out retires the lifecycle; bring the same server back first.
@@ -468,11 +485,81 @@ public final class NativeAuthorityOwner {
         let pending = await vault.begin(.init(server: selection.server, account: "pending-login"))
         try require(expected)
         ticket = pending
-        let bytes: Data
+        let login = try await deviceLogin(username: username, password: password, server: selection.server,
+                                          remember: false, expected: expected)
+        try await adopt(login, server: selection.server, expected: expected)
+    }
+
+    /// Remembers this device for TV approval, as Android's "remember this
+    /// phone" does: signs the current account in again with `password`, this
+    /// device's Ed25519 public key (`DeviceSigningIdentity`) and
+    /// `remember_device`, so the server's enrolment and PIN endpoints accept
+    /// this device session (`NativeSessionIdentity.deviceSessionID`).
+    ///
+    /// - The session keeps working until the server accepts: a refusal
+    ///   (`NativeSignInFailure.refused`), no answer, or an answer for another
+    ///   account (`.accountMismatch`) changes nothing.
+    /// - An accepted login replaces the session like a sign-in: the state passes
+    ///   through `.authenticating` and `.connecting` to `.ready` with a new
+    ///   `authority.epoch`, and the old session's requests and sockets end.
+    /// - Throws `NativeRequestError.notReady` without a ready session, and
+    ///   `.stale` when the session ends or is replaced first.
+    public func rememberDevice(password: String) async throws {
+        guard nativelyVerified, let generation = sessionGeneration, let selection = selected,
+              selection.account == generation.account else { throw NativeRequestError.notReady }
+        // Device login names the account; read its username as that account.
+        let me = try await send(NativeRequest(path: "api/v1/users/me"))
+        let user: CurrentUserWire
+        do { user = try me.requireSuccess().decodeEnvelope(CurrentUserWire.self) }
+        catch { throw NativeSignInFailure.invalidResponse }
+        guard user.id.lowercased() == generation.account, let username = user.username, !username.isEmpty else {
+            throw NativeSignInFailure.invalidResponse
+        }
+        guard sessionGeneration == generation else { throw NativeRequestError.stale }
+        let login: NativeSessionCredential
         do {
-            bytes = try await request("api/v1/auth/login", method: "POST", headers: ["Accept": "application/x-flatbuffers"],
-                                      body: LoginWire(username: username, password: password, device_name: identity.deviceName))
-        } catch DirectConnectionHost.Failure.http(let status) {
+            login = try await deviceLogin(username: username, password: password, server: selection.server,
+                                          remember: true, expected: operation)
+        } catch PlaybackTransportError.staleAuthority { throw NativeRequestError.stale }
+        guard sessionGeneration == generation else { throw NativeRequestError.stale }
+        guard login.account == generation.account else { throw NativeSignInFailure.accountMismatch }
+        // The server has already replaced this device's sessions: end the old
+        // one here as a sign-in does, then publish the new one.
+        operation = UUID()
+        for task in tasks.values { task.cancel() }
+        tasks.removeAll()
+        boundAuthority = nil
+        revoke(retireConnection: false)
+        let expected = operation
+        authenticating = expected
+        notify()
+        defer { if authenticating == expected { authenticating = nil; notify() } }
+        ticket = nil
+        candidate = nil
+        driver?.send(.credentialsCleared)
+        do { try await adopt(login, server: selection.server, expected: expected) }
+        catch PlaybackTransportError.staleAuthority { throw NativeRequestError.stale }
+    }
+
+    /// `POST api/v1/auth/device/login` as this device: its stable ID, name,
+    /// platform and app version, plus its Ed25519 public key when `remember`
+    /// is set. Refusals and unusable answers throw `NativeSignInFailure`.
+    private func deviceLogin(username: String, password: String, server: String, remember: Bool,
+                             expected: UUID) async throws -> NativeSessionCredential {
+        let signer = DeviceSigningIdentity(store: store, serverIdentity: server)
+        let device = try await signer.deviceID()
+        var key: String?
+        if remember { key = try await signer.publicKeyBase64() }
+        try require(expected)
+        let body = DeviceLoginWire(
+            username: username, password: password,
+            device_info: .init(device_id: device.uuidString.lowercased(), device_name: identity.deviceName,
+                               platform: NativeDeviceLogin.platform, app_version: identity.appVersion),
+            remember_device: remember, device_public_key: key,
+            device_key_alg: key == nil ? nil : NativeDeviceLogin.keyAlgorithm)
+        let bytes: Data
+        do { bytes = try await request(NativeDeviceLogin.path, method: "POST", body: body) }
+        catch DirectConnectionHost.Failure.http(let status) {
             try require(expected)
             throw NativeSignInFailure.refused(status: status)
         } catch {
@@ -480,18 +567,28 @@ public final class NativeAuthorityOwner {
             throw NativeSignInFailure.unreachable
         }
         try require(expected)
-        let decoded: NativeSessionCredential
-        do { decoded = try NativeSessionCredential(bytes) } catch { throw NativeSignInFailure.invalidResponse }
-        let next = await vault.begin(.init(server: selection.server, account: decoded.account))
+        do { return try NativeSessionCredential(deviceLogin: bytes) }
+        catch { throw NativeSignInFailure.invalidResponse }
+    }
+
+    /// Stores an accepted login durably, then reports it to the lifecycle,
+    /// which verifies access before the session is ready.
+    private func adopt(_ login: NativeSessionCredential, server: String, expected: UUID) async throws {
+        let credentials = SessionVault.Credentials(bytes: try login.encoded())
+        let next = await vault.begin(.init(server: server, account: login.account))
         try require(expected)
-        let credentials = SessionVault.Credentials(bytes: bytes)
         try await vault.publish(credentials, for: next)
         try require(expected)
         ticket = next
         candidate = credentials
-        selected?.account = decoded.account
+        selected?.account = login.account
         try store.replace(JSONEncoder().encode(selected), for: identity.selectionKey)
-        driver?.send(.signedIn(server: selection.server, account: decoded.account))
+        driver?.send(.signedIn(server: server, account: login.account))
+    }
+
+    /// The current login, decoded from `candidate`.
+    private var credential: NativeSessionCredential? {
+        candidate.flatMap { try? NativeSessionCredential($0.bytes) }
     }
 
     public func logout() async throws {
@@ -715,16 +812,16 @@ public final class NativeAuthorityOwner {
     }
     private func rotate(_ old: SessionVault.Credentials, expected: UUID) async throws -> SessionVault.Credentials {
         try require(expected)
-        let decoded = try NativeSessionCredential(old.bytes)
-        let bytes = try await request("api/v1/auth/refresh", method: "POST", headers: ["Accept": "application/x-flatbuffers"],
-                                      body: RefreshWire(refresh_token: decoded.refresh))
+        let current = try NativeSessionCredential(old.bytes)
+        let bytes = try await request("api/v1/auth/refresh", method: "POST", body: RefreshWire(refresh_token: current.refresh))
         try require(expected)
-        guard try NativeSessionCredential(bytes).account == decoded.account else { throw PlaybackTransportError.staleAuthority }
-        return .init(bytes: bytes)
+        // Same account and same device session, or the rotation is refused.
+        return .init(bytes: try NativeSessionCredential(refreshed: bytes, replacing: current).encoded())
     }
     private func request(_ path: String, query: [URLQueryItem] = [], method: String = "GET", headers: [String: String] = [:], body: (any Encodable)? = nil) async throws -> Data {
         var headers = headers
         if headers["Accept"] == nil { headers["Accept"] = "application/json" }
+        if headers["User-Agent"] == nil { headers["User-Agent"] = NativeDeviceLogin.userAgent }
         if body != nil { headers["Content-Type"] = "application/json" }
         let (bytes, code) = try await connection.request(path: path, query: query, method: method, headers: headers,
             body: try body.map { try JSONEncoder().encode($0) })
