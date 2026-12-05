@@ -18,9 +18,10 @@ final class NativeAuthorityPlaybackTests: XCTestCase {
         let fixture = HintConnection()
         let stream = try await origin.start()
         fixture.playback = (origin, stream)
-        let owner = NativeAuthorityOwner(store: fixture.store,
-            cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
-            player: AVPlayer(), connection: fixture, platformEvents: false)
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let owner = NativeAuthorityOwner(store: fixture.store, cacheDirectory: cache,
+                                         player: AVPlayer(), connection: fixture, platformEvents: false)
         try owner.start()
         defer { owner.stop() }
         try await owner.connect(input: "https://one.example")
