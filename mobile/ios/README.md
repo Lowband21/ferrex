@@ -104,9 +104,9 @@ are discovered recursively: client changes add files and never edit
 `Package.swift` or `scripts/`. The generated project has a second shared scheme,
 `FerrexApp`, whose test action runs `FerrexClientTests`.
 
-The bundle identifier `org.ferrex.client.placeholder` (one constant in
-`scripts/project.py`) is a placeholder pending the owner's choice; changing it
-after a first install orphans that install's Keychain items and data. There is
+The bundle identifier is `app.ferrex.client` (one constant in
+`scripts/project.py`), the owner's choice; changing it after a first install
+orphans that install's Keychain items and data. There is
 no signing team or URL type yet. Development builds carry
 version 0.1.0 (1), as Android's do; `release` mode injects the queue's version.
 
@@ -134,7 +134,7 @@ the tests.
   pages report no playback substrate and Rust's launch gate keeps Play off.
 - **development**, only in a debug build launched with
   `-FerrexDevelopmentComposition` (for example
-  `xcrun simctl launch booted org.ferrex.client.placeholder -FerrexDevelopmentComposition`):
+  `xcrun simctl launch booted app.ferrex.client -FerrexDevelopmentComposition`):
   an in-memory session (`DevelopmentSessionRuntime`; any username signs in, the
   password `wrong` is refused) over a small invented library, with shell restore
   in its own folder. It dials nothing (its server is

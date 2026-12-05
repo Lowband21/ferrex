@@ -26,9 +26,8 @@ public final class LiveSessionRuntime: SessionRuntime {
             cacheDirectory: URL.cachesDirectory.appendingPathComponent("FerrexClient", isDirectory: true)))
     }
 
-    /// Fixed names, independent of the placeholder bundle ID. Changing them
-    /// after a release orphans every stored session, so they change only with
-    /// the owner's final bundle ID decision.
+    /// Fixed names, set independently of the bundle ID (`app.ferrex.client`).
+    /// Changing them after a release orphans every stored session.
     public static func productIdentity(deviceName: String) -> NativeClientIdentity {
         NativeClientIdentity(keychainService: "app.ferrex.client", selectionKey: "client-selection-v1",
                              deviceName: deviceName, capabilities: NativeClientIdentity.phoneCapabilities)

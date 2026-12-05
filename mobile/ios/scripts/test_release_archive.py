@@ -13,7 +13,7 @@ import zipfile
 
 import release_archive as ra
 
-BUNDLE = "org.ferrex.client.placeholder"
+BUNDLE = "app.ferrex.client"
 EXECUTABLE_UUID = uuid.UUID(int=0x1111).bytes
 VLCKIT_UUID = uuid.UUID(int=0x2222).bytes
 PACKAGE_SWIFT = (Path(__file__).resolve().parents[1] / "Package.swift").read_text()
@@ -168,7 +168,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(json.loads((root / "first" / ra.MANIFEST).read_text()), first)
 
             self.assertEqual((first["version"], first["version_code"], first["signed"]), ("0.46.0", 47, False))
-            self.assertTrue(first["bundle_id_placeholder"])
+            self.assertFalse(first["bundle_id_placeholder"])
             self.assertEqual(first["archive"]["kind"], "ios-app")
             self.assertEqual(first["signing"]["order"], ["Frameworks/VLCKit.framework", "."])
             vlckit = first["app"]["frameworks"]["VLCKit.framework"]

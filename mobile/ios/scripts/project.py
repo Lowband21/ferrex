@@ -12,9 +12,9 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-# Placeholder until the owner chooses the product bundle identifier. Changing it
-# after a first install orphans that install's Keychain items and app data.
-CLIENT_BUNDLE_ID = "org.ferrex.client.placeholder"
+# The product bundle identifier, chosen by the owner. Changing it after a first
+# install orphans that install's Keychain items and app data.
+CLIENT_BUNDLE_ID = "app.ferrex.client"
 CLIENT_APP = "FerrexApp"
 # App resources Xcode must process by type; anything else is copied as is.
 RESOURCE_TYPES = {".json": "text.json", ".png": "image.png", ".jpg": "image.jpeg", ".pdf": "image.pdf",
