@@ -31,24 +31,28 @@ final class SessionAccountSettingsSession: AccountSettingsSession {
 }
 
 /// Launch-gate inputs for detail pages (D8): network actions as the
-/// lifecycle allows them, and no playback substrate until the player slice
-/// lands, so Rust's own copy says Play is unavailable instead of a button
-/// that does nothing. Read in view bodies, so session changes re-project.
+/// lifecycle allows them, and the playback substrate from the composed
+/// player's owner: true only while it can admit playback (native permits
+/// bound to the verified grant, and a route). Without a player (the inert
+/// and development compositions) there is none, so Rust's own copy says Play
+/// is unavailable instead of a button that does nothing. Read in view bodies,
+/// so session and owner changes re-project.
 @MainActor
 final class SessionDetailReadiness: DetailReadinessProviding {
     private let session: SessionModel
-    /// The player owner exists (the player slice); false in this build.
-    let substrate: Bool
+    /// The composed player's owner; nil without a player.
+    private let playback: (any PlaybackOwnerPort)?
 
-    init(session: SessionModel, substrate: Bool = false) {
+    init(session: SessionModel, playback: (any PlaybackOwnerPort)? = nil) {
         self.session = session
-        self.substrate = substrate
+        self.playback = playback
     }
 
     var readiness: Readiness {
         let ready = session.state.identity != nil
         return Readiness(networkActions: session.view?.networkActions ?? ready,
-                         networkMessage: session.view?.networkMessage?.en, substrate: substrate)
+                         networkMessage: session.view?.networkMessage?.en,
+                         substrate: playback?.substrateReady ?? false)
     }
 }
 

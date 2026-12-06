@@ -4,6 +4,7 @@ import UIKit
 import XCTest
 import FerrexFoundation
 import FerrexPresentationCore
+import FerrexPresentationFfi
 @testable import FerrexClient
 
 /// The composed app (`ClientAppModel`) driven end to end on the development
@@ -193,6 +194,94 @@ final class ClientIntegrationTests: XCTestCase {
         await draw(host)
         XCTAssertEqual(app.shell.view.top.surface, .detail(item: route.item))
         XCTAssertGreaterThan(host.view.subviews.count, 0)
+    }
+
+    /// With a player whose owner can admit playback, Play is on: it opens the
+    /// player and the shell's playback layer, and Back closes both and stops
+    /// the owner. While the owner cannot admit playback, Rust's launch gate
+    /// keeps Play off and says why in its own copy.
+    @MainActor
+    func testPlayOpensThePlayerOnceTheOwnerCanAdmitPlayback() async throws {
+        let directory = try temporaryDirectory()
+        let (preferences, suite) = makePreferences()
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        var composition = ClientComposition.development(shellStore: FileShellStateStore(directory: directory),
+                                                        clock: FixedClock(), preferences: preferences)
+        let owner = FakePlaybackOwner()
+        composition.makePlayback = { _ in owner }
+        let app = ClientAppModel(composition: composition)
+        app.start()
+        try await signIn(app)
+        let player = try XCTUnwrap(app.player)
+        XCTAssertTrue((app.shell.playback as AnyObject?) === player, "the player fills the shell's playback slot")
+
+        let browse = try XCTUnwrap(app.browse)
+        let home = try XCTUnwrap(browse.home)
+        await home.loadIfNeeded()
+        let shelf = try XCTUnwrap(home.presentation.rows.first { $0.key == "development_movies" })
+        let card = try XCTUnwrap(shelf.cards.first)
+        let route = try XCTUnwrap(home.route(row: shelf.key, card: card.key))
+        let navigator = PhoneShellBrowseNavigator(shell: app.shell)
+        navigator.openDetail(route, title: card.title, caller: navigator.caller, leaving: nil)
+        let detail = try XCTUnwrap(app.detail)
+        let page = DetailPageModel(item: route.item, services: detail.services)
+        await page.load()
+        XCTAssertTrue(page.canLaunch, "a ready owner opens Rust's launch gate")
+
+        owner.substrateReady = false
+        page.refresh()
+        XCTAssertFalse(page.canLaunch)
+        let gate = launchGate(readiness: Readiness(networkActions: true, networkMessage: nil, substrate: false))
+        guard case .blocked(_, let copy) = gate else { return XCTFail("the gate opened without a substrate") }
+        XCTAssertEqual(page.launchBlocked, copy.en)
+
+        owner.substrateReady = true
+        page.refresh()
+        let play = try XCTUnwrap(page.actions.layout.primary)
+        await page.activate(play, shownAt: page.actions.revision)
+        try await playerEventually { owner.plays.count == 1 }
+        XCTAssertTrue(player.presented)
+        XCTAssertNotNil(app.shell.view.playback, "the shell's playback layer opened over the page")
+        let played = try XCTUnwrap(owner.plays.first)
+        XCTAssertEqual(played.authority, app.shell.scope?.authority)
+        XCTAssertEqual(played.kind, .movie)
+
+        app.shell.back(.explicit)
+        XCTAssertNil(app.shell.view.playback)
+        XCTAssertFalse(player.presented)
+        XCTAssertEqual(owner.stops, 1, "Back from the player stopped the owner")
+        XCTAssertEqual(app.shell.view.top.surface, .detail(item: route.item), "Back from the player returns to the page")
+
+        // The same page plays again after Back, after the end of the file,
+        // and Retry after a lost stream opens a new layer over it each time.
+        await page.activate(try XCTUnwrap(page.actions.layout.primary), shownAt: page.actions.revision)
+        try await playerEventually { owner.plays.count == 2 }
+        XCTAssertNotNil(app.shell.view.playback, "Play after Back opened no layer")
+        owner.phase = .ended
+        try await playerEventually { !player.presented }
+        XCTAssertNil(app.shell.view.playback, "the end of the file left the layer open")
+
+        await page.activate(try XCTUnwrap(page.actions.layout.primary), shownAt: page.actions.revision)
+        try await playerEventually { owner.plays.count == 3 }
+        XCTAssertNotNil(app.shell.view.playback, "Play after the end of the file opened no layer")
+        owner.position = PlaybackPosition(seconds: 42, duration: 3_000, playing: true)
+        owner.phase = .playing
+        try await playerEventually { player.status == .playing }
+        owner.position = nil
+        owner.engine = nil
+        owner.phase = .stopped(.streamFailed)
+        try await playerEventually { player.canRetry }
+        XCTAssertNil(app.shell.view.playback, "a failure keeps the panel but ends the layer")
+        player.retry()
+        try await playerEventually { owner.plays.count == 4 }
+        XCTAssertEqual(owner.plays.last?.startMS, 42_000, "Retry continues from where the stream stopped")
+        XCTAssertNotNil(app.shell.view.playback, "Retry opened no layer")
+        player.close()
+        XCTAssertNil(app.shell.view.playback)
+        XCTAssertEqual(app.shell.view.top.surface, .detail(item: route.item))
     }
 
     // MARK: Helpers

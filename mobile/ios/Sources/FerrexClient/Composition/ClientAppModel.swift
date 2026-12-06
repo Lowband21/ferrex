@@ -73,12 +73,13 @@ public final class ClientAppModel {
             browse = nil
         }
         if let records = data.detailRecords, let watch = data.detailWatch {
-            let readiness = SessionDetailReadiness(session: session)
+            let owner = composition.makePlayback(runtime)
+            let readiness = SessionDetailReadiness(session: session, playback: owner)
             let send: ClientRequestSend = { [weak session] request in
                 guard let session else { throw NativeRequestError.stale }
                 return try await session.send(request)
             }
-            let player = composition.makePlayback(runtime).map {
+            let player = owner.map {
                 PlayerController(owner: $0, readiness: readiness, send: send, clock: composition.clock, layers: shell)
             }
             let playback: any DetailPlaybackRequesting

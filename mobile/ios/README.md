@@ -178,8 +178,10 @@ inert because the app hosts the tests.
   artwork (see "Artwork" below). Search, account data and the shell's restore
   reads stay unavailable until later client data changes provide them, so
   those screens show the explicit unavailable state. Diagnostics export waits
-  on U23; playback on the player slice, so detail pages report no playback
-  substrate and Rust's launch gate keeps Play off.
+  on U23. Play from Detail goes to the player (see "Player" below), which
+  drives the session's own owner; detail pages report that owner's playback
+  substrate, so Rust's launch gate opens Play only while the owner can admit
+  playback.
 - **development**, only in a debug build launched with
   `-FerrexDevelopmentComposition` (for example
   `xcrun simctl launch booted app.ferrex.client -FerrexDevelopmentComposition`):
@@ -187,6 +189,8 @@ inert because the app hosts the tests.
   password `wrong` is refused) over a small invented library, with shell restore
   in its own folder. It dials nothing (its server is
   `https://development.ferrex.invalid`) and keeps no session across launches.
+  It has no player, so its pages keep Play off with Rust's copy, as the inert
+  composition has no detail pages at all.
 
 `ClientAppModel` follows every session state through the gate's hooks: Browse
 binds to the ready authority and forgets everything on sign-out, the shell binds
@@ -194,6 +198,41 @@ and unbinds (clearing the account's stored state), Browse adopts each admitted
 shell envelope once and is written back into it when the scene leaves the
 foreground. Settings acts through `SessionModel`; detail pages navigate through
 the shell. `AppTests/Integration` drives this model end to end.
+
+### Player
+
+`Sources/FerrexClient/Player/` is the foreground player for Play from Detail
+(slice 10; later slices add tracks, the queue, Picture in Picture and remote):
+
+- **Intent.** `PlayerController` steps Rust's `PlayIntentHandle`. A Play with a
+  saved start reads the item's progress fresh from the server
+  (`Data/MediaProgressRead.swift`, Android's resume read); an explicit start
+  (Resume at, Start over, Retry) keeps its position. A session change or a
+  close reaches Rust before any late read (I2). The server's next-up read
+  belongs to the queue slice; the page's own pick plays meanwhile.
+- **Launch.** The launch opens the shell's playback layer over the page Play
+  was pressed on (`PhoneShellModel.playStarted`), or is abandoned when that
+  page is no longer on top. The owner (`NativeAuthorityOwner.play`) then loads
+  the item's file (not its movie or episode identity) on the engine Rust picks
+  from library sync's facts (`choosePlaybackEngine`: AVPlayer for MP4-family
+  files it decodes, VLCKit for Matroska, AVI, MPEG-TS, DTS and TrueHD, and
+  VLCKit again when AVPlayer fails before its first frame), and writes the
+  server's watch progress.
+- **Screen.** `PlayerScreen` shows the engine's own surface (an
+  `AVPlayerLayer`, or the local decoder's view), Rust's resolving copy,
+  play and pause, back 10 s and forward 30 s, a scrubber that seeks on
+  release, and a failure panel in Android's wording (`PlayerFailure`) with
+  Retry where it helps and Close.
+- **Close.** Close, the end of the file, and Back or any navigation that stops
+  the layer stop the owner and end the layer; the detail page then reads its
+  watch state again (`PlaybackChanges`).
+- **Gate.** Detail's readiness reports the owner's `substrateReady` (native
+  permits bound to the verified grant, and a route), so Play is off while the
+  session connects or after it ends. While it is off Rust's copy names "the
+  ticketed Media3 substrate", which is Android's wording; making it
+  platform-neutral needs the shared play-intent fixtures.
+
+Simulator evidence only until the app can be signed and installed (U7).
 
 ### Client data
 
