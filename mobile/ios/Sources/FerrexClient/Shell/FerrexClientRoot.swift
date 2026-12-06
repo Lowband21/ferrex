@@ -30,6 +30,11 @@ public struct FerrexClientRoot: View {
         .environment(app.account)
         .environment(app.browse)
         .environment(\.ferrexDetail, app.detail)
+        // The player covers everything while it is presented; dismissing it closes playback.
+        .fullScreenCover(isPresented: Binding(get: { app.player?.presented ?? false },
+                                              set: { presented in if !presented { app.player?.close() } })) {
+            if let player = app.player { PlayerScreen(controller: player) }
+        }
         // The design system's appearance: dark, accent tint, primary text.
         .tint(.ferrex(.accent))
         .foregroundStyle(.ferrex(.text))

@@ -1,0 +1,360 @@
+import AVFoundation
+import Foundation
+import SwiftUI
+import UIKit
+import XCTest
+import FerrexFoundation
+import FerrexPresentationCore
+import FerrexPresentationFfi
+@testable import FerrexClient
+
+/// Play from Detail over a fake owner, shell layer and session seam: Rust's
+/// play intent decides the start, the shell's playback layer opens and
+/// closes, the owner gets the file to play, and failures become the player's
+/// copy. No network, owner or audio session.
+final class PlayerControllerTests: XCTestCase {
+    private typealias H = PlayerHarness
+
+    @MainActor
+    func testABlockedGateShowsRustsCopyAndNeverReachesTheOwner() async throws {
+        let harness = PlayerHarness()
+        harness.readiness.readiness = Readiness(networkActions: true, networkMessage: nil, substrate: false)
+        harness.controller.play(H.request())
+        guard case .failed(.refused(let copy)) = harness.controller.status else {
+            return XCTFail("expected Rust's refusal, got \(harness.controller.status)")
+        }
+        XCTAssertEqual(copy, launchGate(readiness: harness.readiness.readiness).blockedCopy)
+        XCTAssertFalse(harness.controller.canRetry)
+        XCTAssertTrue(harness.layers.started.isEmpty)
+        XCTAssertTrue(harness.owner.plays.isEmpty)
+        XCTAssertTrue(harness.server.requests.isEmpty)
+    }
+
+    @MainActor
+    func testASavedStartReadsTheServersProgressFreshAndStartsThere() async throws {
+        let harness = PlayerHarness()
+        harness.server.answer(MediaProgressRead.path(H.item), corpus: ClientCoreCorpus.mediaProgressInProgress)
+        // The page's own progress fact is stale: Play reads it again.
+        harness.controller.play(H.request(progress: .absent))
+        XCTAssertTrue(harness.controller.presented)
+        try await playerEventually { !harness.owner.plays.isEmpty }
+        XCTAssertEqual(harness.server.paths(), [MediaProgressRead.path(H.item)])
+        let played = try XCTUnwrap(harness.owner.plays.first)
+        XCTAssertEqual(played.startMS, 1_800_000, "the recorded 30:00 of 2:00:00 resumes")
+        XCTAssertEqual(played.file, UUID(uuidString: H.file))
+        XCTAssertEqual(played.logical, UUID(uuidString: H.item))
+        XCTAssertEqual(played.kind, .episode)
+        XCTAssertEqual(played.title, "In Perpetuity")
+        XCTAssertEqual(played.authority, CorpusSession.identity().authority)
+        XCTAssertEqual(played.facts.fileExtension, "mkv")
+        XCTAssertEqual(played.facts.videoCodec, "h264")
+        XCTAssertEqual(played.facts.audioCodec, "dca")
+        XCTAssertEqual(harness.layers.started, [H.caller])
+    }
+
+    @MainActor
+    func testAnUnreadableProgressStartsAtZeroAndAnUnauthorizedOneNeverLaunches() async throws {
+        let unreadable = PlayerHarness()
+        unreadable.server.answer(MediaProgressRead.path(H.item), NativeResponse(status: 503))
+        unreadable.controller.play(H.request())
+        try await playerEventually { !unreadable.owner.plays.isEmpty }
+        XCTAssertEqual(unreadable.owner.plays.first?.startMS, 0)
+
+        let unauthorized = PlayerHarness()
+        unauthorized.server.answer(MediaProgressRead.path(H.item), NativeResponse(status: 401))
+        unauthorized.controller.play(H.request())
+        try await playerEventually { !unauthorized.controller.presented }
+        XCTAssertTrue(unauthorized.owner.plays.isEmpty)
+        XCTAssertTrue(unauthorized.layers.started.isEmpty)
+    }
+
+    @MainActor
+    func testFromTheBeginningAndAnExplicitStartSkipTheRead() async throws {
+        let harness = PlayerHarness()
+        harness.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.owner.plays.count == 1 }
+        XCTAssertEqual(harness.owner.plays.last?.startMS, 0)
+        harness.controller.play(H.request(start: .at(seconds: 754)))
+        try await playerEventually { harness.owner.plays.count == 2 }
+        XCTAssertEqual(harness.owner.plays.last?.startMS, 754_000)
+        XCTAssertTrue(harness.server.requests.isEmpty)
+        XCTAssertEqual(harness.owner.stops, 1, "the second Play replaced the first")
+        XCTAssertEqual(harness.layers.ended.count, 1)
+    }
+
+    @MainActor
+    func testClosingOrASessionChangeDuringTheReadDropsItsResult() async throws {
+        let closed = PlayerHarness()
+        let path = MediaProgressRead.path(H.item)
+        closed.server.answer(path, corpus: ClientCoreCorpus.mediaProgressInProgress)
+        closed.server.held = [path]
+        closed.controller.play(H.request())
+        try await playerEventually { closed.server.waitingCount == 1 }
+        XCTAssertEqual(closed.controller.status, .resolving(resolvingCopy().en))
+        closed.controller.close()
+        closed.server.release()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(closed.owner.plays.isEmpty, "a closed player launched")
+        XCTAssertFalse(closed.controller.presented)
+
+        let switched = PlayerHarness()
+        switched.server.answer(path, corpus: ClientCoreCorpus.mediaProgressInProgress)
+        switched.server.held = [path]
+        switched.controller.play(H.request())
+        try await playerEventually { switched.server.waitingCount == 1 }
+        switched.controller.follow(.ready(H.scope(epoch: 2)))
+        switched.server.release()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(switched.owner.plays.isEmpty, "a read from the old session launched")
+        XCTAssertFalse(switched.controller.presented)
+
+        let pending = PlayerHarness()
+        pending.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { pending.owner.plays.count == 1 }
+        pending.controller.follow(.pending) // a reconnect or an outage keeps playing
+        XCTAssertTrue(pending.controller.presented)
+        pending.controller.follow(.signedOut)
+        XCTAssertFalse(pending.controller.presented)
+        XCTAssertEqual(pending.owner.stops, 1)
+    }
+
+    @MainActor
+    func testALaunchFromAPageNoLongerOnTopIsAbandoned() async throws {
+        let harness = PlayerHarness()
+        harness.layers.callerOnTop = false
+        harness.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { !harness.controller.presented }
+        XCTAssertEqual(harness.layers.started, [H.caller])
+        XCTAssertTrue(harness.owner.plays.isEmpty)
+    }
+
+    @MainActor
+    func testThePlayerFollowsTheOwnerAndEndsTheLayerOnCloseEndOrNavigation() async throws {
+        let harness = PlayerHarness()
+        harness.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.owner.plays.count == 1 }
+        harness.owner.position = PlaybackPosition(seconds: 12, duration: 3_300, playing: true)
+        harness.owner.phase = .playing
+        try await playerEventually { harness.controller.status == .playing }
+        harness.owner.phase = .paused
+        try await playerEventually { harness.controller.status == .paused }
+        harness.owner.phase = .buffering
+        try await playerEventually { harness.controller.status == .buffering }
+
+        // The end of the file closes the layer and tells the page.
+        let revision = harness.controller.changes.revision
+        harness.owner.phase = .ended
+        try await playerEventually { !harness.controller.presented }
+        XCTAssertEqual(harness.layers.ended, [1])
+        XCTAssertEqual(harness.owner.stops, 1)
+        try await playerEventually { harness.controller.changes.revision > revision }
+
+        // Navigation stopping the layer (Back over the player) stops the owner.
+        harness.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.owner.plays.count == 2 }
+        harness.controller.stopPlayback(99) // another layer: ignored
+        XCTAssertTrue(harness.controller.presented)
+        harness.controller.stopPlayback(2)
+        XCTAssertFalse(harness.controller.presented)
+        XCTAssertEqual(harness.owner.stops, 2)
+        XCTAssertEqual(harness.layers.ended, [1], "Rust already closed the layer it stopped")
+
+        // Closing stops the owner and ends the layer.
+        harness.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.owner.plays.count == 3 }
+        let beforeClose = harness.controller.changes.revision
+        harness.controller.close()
+        XCTAssertEqual(harness.owner.stops, 3)
+        XCTAssertEqual(harness.layers.ended, [1, 3])
+        XCTAssertEqual(harness.controller.status, .idle)
+        try await playerEventually { harness.controller.changes.revision > beforeClose }
+    }
+
+    @MainActor
+    func testAStreamLostAfterPlayingRetriesFromWhereItStopped() async throws {
+        let harness = PlayerHarness()
+        harness.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.owner.plays.count == 1 }
+        harness.owner.position = PlaybackPosition(seconds: 42, duration: 3_300, playing: true)
+        harness.owner.phase = .playing
+        try await playerEventually { harness.controller.status == .playing }
+        harness.owner.position = nil
+        harness.owner.engine = nil
+        harness.owner.phase = .stopped(.streamFailed)
+        try await playerEventually { harness.controller.status == .failed(.streamLost(positionSeconds: 42)) }
+        XCTAssertTrue(harness.controller.presented, "the failure panel stays up")
+        XCTAssertTrue(harness.controller.canRetry)
+        XCTAssertEqual(harness.layers.ended, [1])
+        harness.controller.retry()
+        try await playerEventually { harness.owner.plays.count == 2 }
+        XCTAssertEqual(harness.owner.plays.last?.startMS, 42_000)
+        XCTAssertTrue(harness.server.requests.isEmpty, "an explicit start reads nothing")
+    }
+
+    @MainActor
+    func testAdmissionRefusalsAndUnplayableFilesShowTheirCopy() async throws {
+        let missing = PlayerHarness()
+        missing.owner.playError = PlaybackTransportError.ticketRefused(status: 404)
+        missing.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { missing.controller.status == .failed(.missingFile) }
+        XCTAssertFalse(missing.controller.canRetry)
+
+        let unplayable = PlayerHarness()
+        unplayable.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { unplayable.owner.plays.count == 1 }
+        unplayable.owner.engine = nil
+        unplayable.owner.phase = .stopped(.unplayable(engine: .local))
+        try await playerEventually { unplayable.controller.status == .failed(.unplayable(detail: "MKV, h264, dca")) }
+        XCTAssertEqual(PlayerFailure.unplayable(detail: "MKV, h264, dca").message,
+                       "This device can't play this file (MKV, h264, dca).")
+
+        let parked = PlayerHarness()
+        parked.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { parked.owner.plays.count == 1 }
+        parked.owner.phase = .stopped(.parked)
+        try await playerEventually { parked.controller.status == .paused }
+        parked.controller.togglePlay()
+        XCTAssertEqual(parked.owner.resumes, 1, "Play loads a parked item again")
+    }
+
+    @MainActor
+    func testThePageReadsAgainOnlyOnceTheLastProgressWriteIsAnswered() async throws {
+        let harness = PlayerHarness()
+        harness.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.owner.plays.count == 1 }
+        harness.owner.position = PlaybackPosition(seconds: 600, duration: 3_300, playing: true)
+        harness.owner.phase = .playing
+        try await playerEventually { harness.controller.status == .playing }
+        harness.owner.holdProgress = true
+        let revision = harness.controller.changes.revision
+        harness.controller.close()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(harness.controller.changes.revision, revision, "the page read again before the last write was answered")
+        harness.owner.answerProgress()
+        try await playerEventually { harness.controller.changes.revision > revision }
+
+        // A write that never answers holds the page's read at most `progressWait`.
+        harness.controller.progressWait = .milliseconds(200)
+        harness.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.owner.plays.count == 2 }
+        harness.owner.holdProgress = true
+        let held = harness.controller.changes.revision
+        harness.controller.close()
+        try await playerEventually("a hung write held the page") { harness.controller.changes.revision > held }
+        harness.owner.answerProgress()
+    }
+
+    @MainActor
+    func testAnAdmissionTheOwnerDroppedOffersRetryAndTheSessionsEndClosesIt() async throws {
+        // A withdrawal the session survives (a token rotation, a lapsed lease)
+        // interrupts the admission: the owner throws stale and keeps nothing.
+        let harness = PlayerHarness()
+        harness.owner.playError = PlaybackTransportError.staleAuthority
+        harness.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.controller.status == .failed(.accessLapsed) }
+        XCTAssertTrue(harness.controller.presented)
+        XCTAssertTrue(harness.controller.canRetry)
+        harness.owner.playError = nil
+        harness.controller.retry()
+        try await playerEventually { harness.owner.plays.count == 2 }
+        try await playerEventually { harness.controller.status == .loading }
+
+        // The session ending during an admission closes the player instead.
+        let ended = PlayerHarness()
+        ended.owner.playError = PlaybackTransportError.staleAuthority
+        ended.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { ended.owner.plays.count == 1 }
+        ended.controller.follow(.signedOut)
+        try await playerEventually { !ended.controller.presented }
+        XCTAssertEqual(ended.controller.status, .idle)
+    }
+
+    @MainActor
+    func testControlsSeekWithinTheItem() async throws {
+        let harness = PlayerHarness()
+        harness.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.owner.plays.count == 1 }
+        harness.owner.position = PlaybackPosition(seconds: 5, duration: 100, playing: true)
+        harness.owner.phase = .playing
+        try await playerEventually { harness.controller.status == .playing }
+        harness.controller.skip(by: -10)
+        harness.controller.skip(by: 30)
+        harness.controller.seek(to: 250)
+        XCTAssertEqual(harness.owner.seeks, [0, 35, 100])
+        harness.controller.togglePlay()
+        XCTAssertEqual(harness.owner.pauses, 1)
+    }
+
+    @MainActor
+    func testThePlayerScreenRendersEveryState() async throws {
+        let harness = PlayerHarness()
+        let host = UIHostingController(rootView: PlayerScreen(controller: harness.controller))
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        host.view.layoutIfNeeded()
+        harness.server.answer(MediaProgressRead.path(H.item), corpus: ClientCoreCorpus.mediaProgressInProgress)
+        harness.server.held = [MediaProgressRead.path(H.item)]
+        harness.controller.play(H.request())
+        try await playerEventually { harness.server.waitingCount == 1 }
+        host.view.layoutIfNeeded()
+        harness.server.release()
+        try await playerEventually { harness.owner.plays.count == 1 }
+        for phase: NativePlaybackState.Phase in [.loading, .buffering, .playing, .paused] {
+            harness.owner.position = PlaybackPosition(seconds: 61, duration: 3_300, playing: phase == .playing)
+            harness.owner.phase = phase
+            try await Task.sleep(for: .milliseconds(30))
+            host.view.layoutIfNeeded()
+        }
+        harness.owner.phase = .stopped(.streamFailed)
+        try await playerEventually { harness.controller.canRetry }
+        host.view.layoutIfNeeded()
+        XCTAssertNotNil(host.view)
+    }
+}
+
+/// The failure table: what each refusal or stop says and whether Retry helps.
+final class PlayerFailureTests: XCTestCase {
+    func testAdmissionErrorsMapToAndroidsCopy() {
+        let cases: [(PlaybackTransportError, PlayerFailure)] = [
+            (.proxyIsolationUnavailable, .proxyIsolation),
+            (.ticketRefused(status: 401), .signInExpired),
+            (.ticketRefused(status: 403), .accessRefused),
+            (.ticketRefused(status: 404), .missingFile),
+            (.ticketRefused(status: 410), .gone),
+            (.ticketRefused(status: 418), .refusedStatus(418)),
+            (.ticketUnavailable, .network),
+            (.streamFailed, .unplayable(detail: "MKV")),
+            (.renewalFailed, .failed),
+        ]
+        for (error, expected) in cases {
+            XCTAssertEqual(PlayerFailure(admission: error, detail: "MKV"), expected, "\(error)")
+        }
+        XCTAssertNil(PlayerFailure(admission: PlaybackTransportError.staleAuthority, detail: nil), "superseded is no failure")
+        XCTAssertNil(PlayerFailure(admission: CancellationError(), detail: nil))
+        XCTAssertEqual(PlayerFailure.accessRefused.message, "Sign-in expired or access was refused. Retry playback, or sign in again.")
+        XCTAssertEqual(PlayerFailure.missingFile.message,
+                       "The media file is missing on the server. Retry after the library is available, change server, or sign out.")
+        XCTAssertEqual(PlayerFailure.network.message, "Network unavailable while preparing playback.")
+        XCTAssertTrue(PlayerFailure.network.retries)
+        XCTAssertFalse(PlayerFailure.missingFile.retries)
+        XCTAssertFalse(PlayerFailure.unplayable(detail: nil).retries)
+    }
+
+    func testStopsMapToTheirCopyAndAParkedItemIsNoFailure() {
+        XCTAssertNil(PlayerFailure(stop: .parked, positionSeconds: 10, detail: nil))
+        XCTAssertEqual(PlayerFailure(stop: .streamFailed, positionSeconds: 3_725, detail: nil), .streamLost(positionSeconds: 3_725))
+        XCTAssertEqual(PlayerFailure.streamLost(positionSeconds: 3_725).message, "Playback stopped. Retry to continue from 1:02:05.")
+        XCTAssertEqual(PlayerFailure(stop: .grantLapsed, positionSeconds: nil, detail: nil), .accessLapsed)
+        XCTAssertEqual(PlayerFailure(stop: .proxyIsolation, positionSeconds: nil, detail: nil), .proxyIsolation)
+        XCTAssertEqual(PlayerFailure(stop: .unplayable(engine: .primary), positionSeconds: nil, detail: "MP4, hevc"),
+                       .unplayable(detail: "MP4, hevc"))
+        XCTAssertEqual(PlayerClock.label(65), "1:05")
+        XCTAssertEqual(PlayerClock.label(-3), "0:00")
+    }
+}
+
+private extension LaunchGate {
+    var blockedCopy: String? {
+        if case .blocked(_, let copy) = self { return copy.en }
+        return nil
+    }
+}

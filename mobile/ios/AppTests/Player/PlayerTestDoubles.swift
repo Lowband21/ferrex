@@ -1,0 +1,149 @@
+import AVFoundation
+import Foundation
+import Observation
+import UIKit
+import FerrexFoundation
+import FerrexPresentationCore
+@testable import FerrexClient
+
+/// The owner's playback, scripted: plays are recorded and the test moves the
+/// phase and position as the owner would publish them.
+@MainActor
+@Observable
+final class FakePlaybackOwner: PlaybackOwnerPort {
+    var phase: NativePlaybackState.Phase = .idle
+    var engine: NativePlaybackEngine?
+    var position: PlaybackPosition?
+    var substrateReady = true
+    let player = AVPlayer()
+    let localSurface = UIView()
+    @ObservationIgnored private(set) var plays: [NativePlaybackRequest] = []
+    @ObservationIgnored var playError: (any Error)?
+    @ObservationIgnored private(set) var stops = 0
+    @ObservationIgnored private(set) var pauses = 0
+    @ObservationIgnored private(set) var resumes = 0
+    @ObservationIgnored private(set) var seeks: [Double] = []
+
+    func play(_ request: NativePlaybackRequest) async throws {
+        plays.append(request)
+        if let playError { throw playError }
+        engine = .primary
+        phase = .loading
+    }
+    func stopPlayback() {
+        stops += 1
+        engine = nil
+        position = nil
+        phase = .idle
+    }
+    /// Holds `progressWritten()` until `answerProgress()`, as a write in flight.
+    @ObservationIgnored var holdProgress = false
+    @ObservationIgnored private var progressWaiters: [CheckedContinuation<Void, Never>] = []
+    func progressWritten() async {
+        guard holdProgress else { return }
+        await withCheckedContinuation { progressWaiters.append($0) }
+    }
+    func answerProgress() {
+        holdProgress = false
+        let waiters = progressWaiters
+        progressWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+    func pause() { pauses += 1 }
+    func resume() { resumes += 1 }
+    func seek(seconds: Double) { seeks.append(seconds) }
+}
+
+/// The shell's playback layer: opens one layer per launch unless told the
+/// caller's frame is gone.
+@MainActor
+final class FakeLayerHost: PlaybackLayerHost {
+    var callerOnTop = true
+    private(set) var started: [CallerToken?] = []
+    private(set) var ended: [OpId] = []
+    private var next: OpId = 0
+
+    func playStarted(caller: CallerToken?) -> OpId? {
+        started.append(caller)
+        guard callerOnTop else { return nil }
+        next += 1
+        return next
+    }
+    func playbackEnded(_ op: OpId) { ended.append(op) }
+}
+
+@MainActor
+final class FakePlayerReadiness: DetailReadinessProviding {
+    var readiness = Readiness(networkActions: true, networkMessage: nil, substrate: true)
+}
+
+/// A controller over the fakes, signed in as the corpus account.
+@MainActor
+struct PlayerHarness {
+    let owner: FakePlaybackOwner
+    let layers: FakeLayerHost
+    let readiness: FakePlayerReadiness
+    let server: FakeJSONServer
+    let controller: PlayerController
+
+    init() {
+        let owner = FakePlaybackOwner()
+        let layers = FakeLayerHost()
+        let readiness = FakePlayerReadiness()
+        let server = FakeJSONServer()
+        self.owner = owner
+        self.layers = layers
+        self.readiness = readiness
+        self.server = server
+        controller = PlayerController(owner: owner, readiness: readiness,
+                                      send: { request in try await server.send(request) },
+                                      clock: FixedPlayerClock(), layers: layers)
+        controller.follow(.ready(Self.scope()))
+    }
+
+    static func scope(epoch: UInt64 = 1, account: String = CorpusSession.account) -> ShellAccountScope {
+        let identity = CorpusSession.identity()
+        let authority = Authority(account: account, server: identity.authority.server, epoch: epoch,
+                                  corpusRevision: identity.authority.corpusRevision)
+        return ShellAccountScope(session: NativeSessionIdentity(authority: authority, access: identity.access,
+                                                                deviceID: identity.deviceID,
+                                                                deviceSessionID: identity.deviceSessionID),
+                                 loginGeneration: .unexposed)
+    }
+
+    /// The watch fixtures' item (`media_progress/*`), an episode.
+    static let item = LibraryFixtures.id(0x401)
+    static let file = LibraryFixtures.id(0x921)
+    static let caller = CallerToken(frame: 7, visit: 3, epoch: 1)
+
+    static func request(start: StartRequest = .saved, progress: ProgressFact = .absent) -> DetailPlayRequest {
+        DetailPlayRequest(
+            target: .media(media: item, progress: progress),
+            subject: DetailPlaybackSubject(media: item, kind: .episode, library: CorpusSession.shows,
+                                           file: DetailPlaybackFile(id: file, fileName: "Severance S01E03.mkv",
+                                                                    videoCodec: "h264", audioCodec: "dca",
+                                                                    colorTransfer: nil, durationSeconds: 3_300)),
+            start: start, mpv: false, caller: caller, title: "In Perpetuity")
+    }
+}
+
+struct FixedPlayerClock: PresentationClock {
+    func now() -> Now { Now(monoUs: 1_000_000, unixMs: 1_700_000_000_000) }
+}
+
+/// Waits for the controller's tasks (progress reads, the owner's play, owner
+/// observation) to run.
+@MainActor
+func playerEventually(_ description: String = "the player did not settle", seconds: Double = 3,
+                _ predicate: @MainActor () -> Bool) async throws {
+    let deadline = ContinuousClock.now.advanced(by: .milliseconds(Int(seconds * 1000)))
+    while ContinuousClock.now < deadline {
+        if predicate() { return }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    if !predicate() { throw PlayerTestTimeout(description: description) }
+}
+
+struct PlayerTestTimeout: Error, CustomStringConvertible {
+    let description: String
+}

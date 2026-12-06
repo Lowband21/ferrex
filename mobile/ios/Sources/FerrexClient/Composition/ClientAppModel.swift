@@ -23,6 +23,9 @@ public final class ClientAppModel {
     public let browse: BrowseStore?
     /// Detail pages' services; nil while no record or watch source is supplied.
     let detail: DetailEnvironment?
+    /// The player for Play from Detail; nil without a playback owner (inert
+    /// and development compositions) or without detail pages.
+    let player: PlayerController?
     let kind: ClientComposition.Kind
     /// The composition's data that follows the session, when it has one.
     private let data: (any ClientDataSession)?
@@ -46,7 +49,8 @@ public final class ClientAppModel {
 
     init(composition: ClientComposition) {
         kind = composition.kind
-        let session = SessionModel(runtime: composition.makeRuntime())
+        let runtime = composition.makeRuntime()
+        let session = SessionModel(runtime: runtime)
         let data = composition.makeData(session)
         self.data = data.session
         let shell = PhoneShellModel(clock: composition.clock, store: composition.shellStore,
@@ -69,16 +73,31 @@ public final class ClientAppModel {
             browse = nil
         }
         if let records = data.detailRecords, let watch = data.detailWatch {
+            let readiness = SessionDetailReadiness(session: session)
+            let send: ClientRequestSend = { [weak session] request in
+                guard let session else { throw NativeRequestError.stale }
+                return try await session.send(request)
+            }
+            let player = composition.makePlayback(runtime).map {
+                PlayerController(owner: $0, readiness: readiness, send: send, clock: composition.clock, layers: shell)
+            }
+            let playback: any DetailPlaybackRequesting
+            if let player { playback = player } else { playback = UnavailableDetailPlayer() }
+            var changes = data.detailChanges
+            if changes == nil, let player { changes = player.changes }
             detail = DetailEnvironment(services: DetailServices(
-                records: records, watch: watch, playback: UnavailableDetailPlayer(),
-                navigator: ShellDetailNavigator(shell: shell), readiness: SessionDetailReadiness(session: session),
+                records: records, watch: watch, playback: playback,
+                navigator: ShellDetailNavigator(shell: shell), readiness: readiness,
                 recovery: ClientDetailRecovery(session: session, openDiagnostics: openDiagnostics), saving: nil,
-                clock: composition.clock, changes: data.detailChanges), images: data.detailImages)
+                clock: composition.clock, changes: changes), images: data.detailImages)
+            self.player = player
         } else {
             detail = nil
+            player = nil
         }
         connection = SessionConnectionIndicator(session: session)
         rootStack = AccountRootStack(account: account)
+        shell.playback = player
         shell.connection = connection
         shell.rootStack = rootStack
         shell.onAdmit = { [weak self] envelope in self?.browse?.adopt(envelope) }
@@ -114,6 +133,7 @@ public final class ClientAppModel {
             browse?.signOut()
         }
         shell.follow(phase)
+        player?.follow(phase)
     }
 
     /// The scene is leaving the foreground: Browse's part of the envelope

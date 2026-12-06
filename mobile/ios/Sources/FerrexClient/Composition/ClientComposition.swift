@@ -24,7 +24,10 @@ import FerrexPresentationCore
 ///   the client data layer's later changes provide them, so those screens show
 ///   the explicit unavailable state.
 /// - Account data (`AccountServiceSource` and the page sources): U4.
-/// - Diagnostics export: U23. Playback: the player slice (substrate off).
+/// - Diagnostics export: U23.
+/// - Playback (slice 10): the live composition's player drives the session's
+///   own owner (`LivePlaybackOwner` over `LiveSessionRuntime.owner`); the inert
+///   and development compositions have none, so their pages keep Play off.
 ///
 /// Three compositions exist: `live` (a user launch), `inert` (FerrexApp
 /// hosting tests: nothing live starts) and `development` (fixture data behind
@@ -49,6 +52,9 @@ struct ClientComposition {
     let preferences: any FerrexPreferenceStore
     /// The data the slices read, built once over the app's session.
     let makeData: @MainActor (SessionModel) -> ClientData
+    /// The playback owner the player drives, from the session runtime; nil
+    /// leaves detail pages without a player.
+    var makePlayback: @MainActor (any SessionRuntime) -> (any PlaybackOwnerPort)? = { _ in nil }
 
     /// The composition this process launches with: inert while FerrexApp
     /// hosts tests (decided before anything else), development only when a
@@ -71,6 +77,9 @@ struct ClientComposition {
                           preferences: UserDefaultsPreferenceStore(),
                           makeData: { session in
                               LiveClientData.over(session).makeClientData().withArtwork(LiveArtwork.over(session))
+                          },
+                          makePlayback: { runtime in
+                              (runtime as? LiveSessionRuntime).map { LivePlaybackOwner(owner: $0.owner) }
                           })
     }
 

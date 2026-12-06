@@ -1,0 +1,419 @@
+import Foundation
+import Observation
+import FerrexFoundation
+import FerrexPresentationCore
+import FerrexPresentationFfi
+
+/// The foreground player for Play from Detail (slice 10): Android's
+/// `PlayIntentSession` and player host on iOS.
+///
+/// - Rust's play intent (`PlayIntentHandle`) decides whether and where a Play
+///   starts. A saved start reads the server's progress fresh
+///   (`MediaProgressRead`, Android's resume read); the session change and the
+///   page's Back reach Rust before any late result (I2).
+/// - A launch opens the shell's playback layer over the frame Play was pressed
+///   on (`playStarted`); when that frame is no longer on top, the launch is
+///   abandoned. The owner then plays the file on the engine Rust picks and
+///   writes the server's progress.
+/// - Closing, the end of the file and a navigation that stops the layer stop
+///   the owner, end the layer and bump `changes` once the owner's last
+///   progress write is answered, so the detail page reads its watch state
+///   again and sees it.
+/// - Failures map to `PlayerFailure`; Retry starts the same item again from
+///   where it stopped (an explicit start), or from its original start.
+@MainActor
+@Observable
+final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
+    enum Status: Hashable, Sendable {
+        case idle
+        /// Rust's resolving copy while the saved position is read.
+        case resolving(String)
+        case loading
+        case buffering
+        case playing
+        case paused
+        case failed(PlayerFailure)
+    }
+
+    /// The player is on screen.
+    private(set) var presented = false
+    private(set) var title = ""
+    private(set) var status: Status = .idle
+
+    let owner: any PlaybackOwnerPort
+    /// Bumped whenever a playback closes.
+    let changes = PlaybackChanges()
+    @ObservationIgnored weak var layers: (any PlaybackLayerHost)?
+    private let readiness: any DetailReadinessProviding
+    private let send: ClientRequestSend
+    private let clock: any PresentationClock
+    private let intent = PlayIntentHandle()
+    /// The ready session's authority; nil while signed out.
+    @ObservationIgnored private var authority: Authority?
+    /// The request the current activation plays.
+    @ObservationIgnored private var request: DetailPlayRequest?
+    @ObservationIgnored private var layer: OpId?
+    /// The request handed to the owner, while its playback is followed.
+    @ObservationIgnored private var launched: NativePlaybackRequest?
+    /// Launched, and the owner has not yet reported this request's admission.
+    @ObservationIgnored private var awaitingAdmission = false
+    @ObservationIgnored private var lastSeconds: Double?
+    @ObservationIgnored private var reads: [OpId: Task<Void, Never>] = [:]
+    @ObservationIgnored private var playTask: Task<Void, Never>?
+    @ObservationIgnored private var generation = 0
+    /// How long a closed playback's last progress write may hold the page's
+    /// re-read (`changes`) before it reads anyway.
+    @ObservationIgnored var progressWait: Duration = .seconds(2)
+    /// The playback close `changes` announces once its last write is answered.
+    @ObservationIgnored private var pendingChange: UUID?
+
+    init(owner: any PlaybackOwnerPort, readiness: any DetailReadinessProviding, send: @escaping ClientRequestSend,
+         clock: any PresentationClock, layers: (any PlaybackLayerHost)?) {
+        self.owner = owner
+        self.readiness = readiness
+        self.send = send
+        self.clock = clock
+        self.layers = layers
+        watchOwner()
+    }
+
+    /// Slice A has no minimized player: the Now Playing bar stays hidden.
+    var nowPlaying: ShellNowPlaying? { nil }
+    var engine: NativePlaybackEngine? { owner.engine }
+    var position: PlaybackPosition? { owner.position }
+    /// The failure offers Retry.
+    var canRetry: Bool {
+        if case .failed(let failure) = status { return failure.retries && request != nil }
+        return false
+    }
+
+    // MARK: Session
+
+    /// Every session phase, as the shell follows it: a ready session's
+    /// authority becomes Rust's; another session, or none, closes the player.
+    /// A reconnect or an outage the grant still covers keeps it.
+    func follow(_ phase: ShellSessionPhase) {
+        switch phase {
+        case .pending:
+            return
+        case .signedOut:
+            authority = nil
+            if busy { close() }
+        case .ready(let scope):
+            let next = scope.authority
+            let changed = authority.map { !Self.sameSession($0, next) } ?? false
+            authority = next
+            if changed {
+                step(.authorityChanged(authority: next))
+                if busy { close() }
+            }
+        }
+    }
+
+    private var busy: Bool { presented || request != nil || layer != nil || launched != nil }
+
+    /// The same account, server and session generation (a library scan's new
+    /// corpus revision is the same session).
+    private static func sameSession(_ a: Authority, _ b: Authority) -> Bool {
+        a.account == b.account && a.server == b.server && a.epoch == b.epoch
+    }
+
+    // MARK: Play
+
+    func play(_ request: DetailPlayRequest) {
+        guard let authority else { return }
+        replaceCurrent()
+        self.request = request
+        title = request.title
+        presented = true
+        status = .loading
+        var target = request.target
+        // Play reads the server's progress fresh, as Android does; an explicit
+        // start (Resume at, Start over) keeps its own position.
+        if request.start == .saved, case .media(let media, _) = target {
+            target = .media(media: media, progress: .unread)
+        }
+        step(.activate(request: Activation(authority: authority, target: target, start: request.start,
+                                           readiness: readiness.readiness, policy: serverResumePolicy())))
+    }
+
+    /// Starts the failed item again: from where it stopped, or its start.
+    func retry() {
+        guard canRetry, var again = request else { return }
+        if let seconds = lastSeconds, seconds > 0 { again.start = .at(seconds: seconds) }
+        play(again)
+    }
+
+    /// The user closed the player.
+    func close() {
+        if request != nil, launched == nil, layer == nil { step(.back) }
+        let played = launched != nil
+        stopFollowing()
+        if played { owner.stopPlayback() }
+        endLayer()
+        if played { playbackChanged() }
+        reset()
+    }
+
+    // MARK: Controls
+
+    func togglePlay() {
+        switch status {
+        case .playing, .buffering: owner.pause()
+        case .paused, .loading: owner.resume()
+        default: break
+        }
+    }
+
+    /// Relative seek, as Android's player: back 10 s, forward 30 s.
+    func skip(by seconds: Double) {
+        guard let position else { return }
+        seek(to: position.seconds + seconds)
+    }
+
+    func seek(to seconds: Double) {
+        guard seconds.isFinite else { return }
+        var target = max(0, seconds)
+        if let duration = position?.duration, duration > 0 { target = min(target, duration) }
+        owner.seek(seconds: target)
+    }
+
+    // MARK: ShellPlaybackSlot
+
+    func stopPlayback(_ op: OpId) {
+        guard op == layer else { return }
+        // Navigation already closed the layer.
+        layer = nil
+        close()
+    }
+
+    func presentPlayer() {
+        if launched != nil { presented = true }
+    }
+
+    // MARK: Play intent
+
+    private func step(_ event: PlayIntentEvent) {
+        let result = intent.step(event: event, now: clock.now())
+        if let view = result.view { show(view) }
+        for effect in result.effects { run(effect) }
+    }
+
+    private func show(_ view: PlayIntentView) {
+        guard request != nil else { return }
+        switch view {
+        case .idle: break
+        case .resolving(let copy): status = .resolving(copy.en)
+        case .blocked(_, let copy), .unavailable(_, let copy): fail(.refused(copy.en))
+        case .launching: status = .loading
+        }
+    }
+
+    private func run(_ effect: PlayIntentEffect) {
+        switch effect {
+        case .readProgress(let op, _, let media):
+            let send = self.send
+            reads[op] = Task { @MainActor [weak self] in
+                let answer = try? await MediaProgressRead.read(media, send: send)
+                guard let self, !Task.isCancelled else { return }
+                self.reads[op] = nil
+                self.step(.effect(op: op, result: Self.progressResult(answer)))
+            }
+        case .readNextUp(let op, _, _):
+            // The server's next-up belongs to the queue slice; the page's own
+            // pick plays meanwhile.
+            step(.effect(op: op, result: .nextUpFailed))
+        case .launch(_, let authority, let decision):
+            launch(decision, authority: authority)
+        case .invalidateSession:
+            // The read's 401 already reached the session lifecycle through the seam.
+            close()
+        }
+    }
+
+    private static func progressResult(_ answer: Result<DetailProgress?, ClientCoreReadFailure>?) -> EffectResult {
+        switch answer {
+        case .success(let progress?)?: return .progress(fact: progress.fact)
+        case .success(nil)?: return .progress(fact: .absent)
+        case .failure(.response(.Unauthorized))?: return .progressFailed(failure: .unauthorized)
+        default: return .progressFailed(failure: .unavailable)
+        }
+    }
+
+    private func launch(_ decision: LaunchDecision, authority: Authority) {
+        guard let request, DetailKey.canonical(decision.media) == DetailKey.canonical(request.subject.media),
+              let file = UUID(uuidString: request.subject.file.id),
+              let logical = UUID(uuidString: request.subject.media) else {
+            fail(.failed)
+            return
+        }
+        guard let opened = layers?.playStarted(caller: request.caller) else {
+            // The page Play was pressed on is no longer on top: abandon it.
+            step(.back)
+            close()
+            return
+        }
+        layer = opened
+        let subject = request.subject
+        let native = NativePlaybackRequest(
+            authority: authority, file: file, logical: logical, kind: subject.kind == .episode ? .episode : .movie,
+            title: request.title, startMS: decision.startMs,
+            facts: EngineFacts(fileExtension: subject.file.fileName.map { ($0 as NSString).pathExtension },
+                               videoCodec: subject.file.videoCodec, audioCodec: subject.file.audioCodec,
+                               colorTransfer: subject.file.colorTransfer, localEngine: true, primaryRefused: false))
+        launched = native
+        awaitingAdmission = true
+        lastSeconds = nil
+        status = .loading
+        generation += 1
+        let current = generation
+        let owner = self.owner
+        let detail = self.detail
+        playTask = Task { @MainActor [weak self] in
+            do {
+                try await owner.play(native)
+                guard let self, self.generation == current else { return }
+                self.awaitingAdmission = false
+                self.ownerChanged()
+            } catch {
+                guard let self, self.generation == current else { return }
+                self.awaitingAdmission = false
+                if let failure = PlayerFailure(admission: error, detail: detail) {
+                    self.fail(failure)
+                } else if self.owner.phase == .idle {
+                    // Not superseded by this player (that bumps `generation`),
+                    // and the owner keeps nothing of it: a withdrawal the
+                    // session survived dropped the admission. Retry asks again.
+                    self.fail(.accessLapsed)
+                } else {
+                    // Superseded: the owner's own playback says what happened.
+                    self.ownerChanged()
+                }
+            }
+        }
+    }
+
+    /// The file's container and codecs, for "This device can't play this file".
+    private var detail: String? {
+        guard let file = request?.subject.file else { return nil }
+        let parts = [file.fileName.map { ($0 as NSString).pathExtension.uppercased() }.flatMap { $0.isEmpty ? nil : $0 },
+                     file.videoCodec, file.audioCodec].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    // MARK: Owner
+
+    /// Follows the owner's playback for as long as the player lives.
+    private func watchOwner() {
+        withObservationTracking {
+            _ = owner.phase
+            _ = owner.position
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.ownerChanged()
+                self?.watchOwner()
+            }
+        }
+    }
+
+    private func ownerChanged() {
+        guard launched != nil else { return }
+        if let position = owner.position, owner.engine != nil { lastSeconds = position.seconds }
+        let phase = owner.phase
+        if awaitingAdmission {
+            switch phase {
+            case .loading, .buffering, .playing, .paused: awaitingAdmission = false
+            default: return // an earlier item's state, before this request is admitted
+            }
+        }
+        switch phase {
+        case .idle: break
+        case .loading: status = .loading
+        case .buffering: status = .buffering
+        case .playing: status = .playing
+        case .paused: status = .paused
+        case .ended: finish()
+        case .stopped(let stop):
+            if let failure = PlayerFailure(stop: stop, positionSeconds: lastSeconds, detail: detail) {
+                fail(failure)
+            } else {
+                status = .paused // parked: Play loads it again at its position
+            }
+        }
+    }
+
+    /// The file played to its end; the owner wrote its whole duration.
+    private func finish() {
+        stopFollowing()
+        owner.stopPlayback()
+        endLayer()
+        playbackChanged()
+        reset()
+    }
+
+    private func fail(_ failure: PlayerFailure) {
+        let played = launched != nil
+        stopFollowing()
+        endLayer()
+        if played { playbackChanged() }
+        status = .failed(failure)
+        presented = true
+    }
+
+    /// A new Play replaces what plays.
+    private func replaceCurrent() {
+        let played = launched != nil
+        stopFollowing()
+        if played { owner.stopPlayback() }
+        endLayer()
+        if played { playbackChanged() }
+    }
+
+    /// Tells the page that a playback closed once the owner's last progress
+    /// write is answered, so its re-read shows the new resume point or
+    /// Watched (Android reads again on `onProgressCommitted`). A write that
+    /// hangs holds it at most `progressWait`.
+    private func playbackChanged() {
+        let token = UUID()
+        pendingChange = token
+        let owner = self.owner
+        let wait = progressWait
+        Task { @MainActor [weak self] in
+            await owner.progressWritten()
+            self?.announceChange(token)
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: wait)
+            self?.announceChange(token)
+        }
+    }
+
+    private func announceChange(_ token: UUID) {
+        guard pendingChange == token else { return }
+        pendingChange = nil
+        changes.bump()
+    }
+
+    private func stopFollowing() {
+        for read in reads.values { read.cancel() }
+        reads.removeAll()
+        playTask?.cancel()
+        playTask = nil
+        generation += 1
+        launched = nil
+        awaitingAdmission = false
+    }
+
+    private func endLayer() {
+        if let layer { layers?.playbackEnded(layer) }
+        layer = nil
+    }
+
+    private func reset() {
+        presented = false
+        status = .idle
+        title = ""
+        request = nil
+        lastSeconds = nil
+    }
+}

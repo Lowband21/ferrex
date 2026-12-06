@@ -1,0 +1,86 @@
+import AVFoundation
+import Foundation
+import UIKit
+import FerrexFoundation
+import FerrexPresentationCore
+
+/// The owner's observed position as the player shows it, in seconds.
+struct PlaybackPosition: Hashable, Sendable {
+    var seconds: Double
+    var duration: Double?
+    var playing: Bool
+}
+
+/// `NativeAuthorityOwner`'s playback as the player uses it, behind a protocol
+/// so the player runs on fakes (client tests never touch the network or
+/// `NativeAuthorityOwner.start`). Reads go through the owner's observable
+/// `playback` state, so view bodies and `withObservationTracking` follow it.
+@MainActor
+protocol PlaybackOwnerPort: AnyObject {
+    var phase: NativePlaybackState.Phase { get }
+    /// The engine of the loaded item: AVPlayer's surface is `player`, the
+    /// local decoder's `localSurface`.
+    var engine: NativePlaybackEngine? { get }
+    var position: PlaybackPosition? { get }
+    /// Playback can be admitted now (permits bound to a verified grant, a route).
+    var substrateReady: Bool { get }
+    var player: AVPlayer { get }
+    var localSurface: UIView { get }
+    func play(_ request: NativePlaybackRequest) async throws
+    func stopPlayback()
+    /// Returns once every progress write taken so far was answered or dropped.
+    func progressWritten() async
+    func pause()
+    func resume()
+    func seek(seconds: Double)
+}
+
+/// The live port over the product session's owner (`LiveSessionRuntime.owner`).
+@MainActor
+final class LivePlaybackOwner: PlaybackOwnerPort {
+    let owner: NativeAuthorityOwner
+
+    init(owner: NativeAuthorityOwner) {
+        self.owner = owner
+    }
+
+    var phase: NativePlaybackState.Phase { owner.playback.phase }
+    var engine: NativePlaybackEngine? { owner.playback.engine }
+    var position: PlaybackPosition? {
+        owner.playback.observation.map {
+            PlaybackPosition(seconds: Double($0.positionUS) / 1_000_000,
+                             duration: $0.durationUS.map { Double($0) / 1_000_000 }, playing: $0.playing)
+        }
+    }
+    var substrateReady: Bool { owner.playback.substrateReady }
+    var player: AVPlayer { owner.player }
+    var localSurface: UIView { owner.localSurface }
+    func play(_ request: NativePlaybackRequest) async throws { try await owner.play(request) }
+    func stopPlayback() { owner.stopPlayback() }
+    func progressWritten() async { await owner.progressWritten() }
+    func pause() { owner.pause() }
+    func resume() { owner.resume() }
+    func seek(seconds: Double) { owner.seek(seconds: seconds) }
+}
+
+/// The shell's playback layer as the player drives it (Rust's `PlayStarted`
+/// and `PlaybackEnded`, D15).
+@MainActor
+protocol PlaybackLayerHost: AnyObject {
+    /// Opens the playback layer over the frame `caller` names; nil when that
+    /// frame is no longer on top.
+    func playStarted(caller: CallerToken?) -> OpId?
+    func playbackEnded(_ op: OpId)
+}
+
+extension PhoneShellModel: PlaybackLayerHost {}
+
+/// Says that a playback closed, so a visible detail page reads its watch
+/// state again (it shows the new resume point, or Watched).
+@MainActor
+@Observable
+final class PlaybackChanges: DetailChangeSignal {
+    private(set) var revision: UInt64 = 0
+
+    func bump() { revision &+= 1 }
+}

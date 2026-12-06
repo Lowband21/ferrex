@@ -133,8 +133,9 @@ final class ClientBrowseRecovery: BrowseRecoveryActions {
     }
 }
 
-/// The detail page's player seam (slice 10). Readiness reports no substrate,
-/// so Rust's launch gate keeps every Play disabled and this is never reached.
+/// The detail page's player seam where no player is composed (the inert and
+/// development compositions). Readiness reports no substrate there, so Rust's
+/// launch gate keeps every Play disabled and this is never reached.
 @MainActor
 final class UnavailableDetailPlayer: DetailPlaybackRequesting {
     func play(_ request: DetailPlayRequest) {}
