@@ -42,7 +42,8 @@ use ferrex_model::library::LibraryLikeMut;
 use ferrex_model::{
     EpisodeID, EpisodeReference, ImageSize, Library, LibraryId, LibraryType,
     MediaEvent, MediaFile, MediaFileMetadata, MediaID, MovieID, MovieReference,
-    SeasonID, SeasonReference, Series, SeriesID, VideoMediaType,
+    MovieReferenceBatchSize, SeasonID, SeasonReference, Series, SeriesID,
+    VideoMediaType,
 };
 use flatbuffers::FlatBufferBuilder;
 use rkyv::util::AlignedVec;
@@ -388,18 +389,33 @@ async fn seed_movie(
     let library_id =
         create_library(state, make_library("Movies", LibraryType::Movies))
             .await?;
+    let (movie_id, batch_id) =
+        store_movie(state, pool, library_id, 100, "Test Movie").await?;
+    Ok((library_id, movie_id, batch_id))
+}
+
+/// Stores one movie in `library_id`; returns it and the batch it was numbered
+/// into.
+async fn store_movie(
+    state: &AppState,
+    pool: &PgPool,
+    library_id: LibraryId,
+    tmdb_id: u64,
+    title: &str,
+) -> Result<(MovieID, u32)> {
     let movie_id = MovieID(Uuid::now_v7());
     let poster_iid = Uuid::now_v7();
     seed_primary_image(pool, movie_id.to_uuid(), "movie", "poster", poster_iid)
         .await?;
-    let mut details = make_movie_details("Test Movie");
+    let mut details = make_movie_details(title);
+    details.id = tmdb_id;
     details.primary_poster_iid = Some(poster_iid);
     let movie = MovieReference {
         id: movie_id,
         library_id,
         batch_id: None,
-        tmdb_id: 100,
-        title: "Test Movie".into(),
+        tmdb_id,
+        title: title.into(),
         details,
         endpoint: "/api/v1/stream/movie".to_string().into(),
         file: make_media_file(MediaID::Movie(movie_id), library_id),
@@ -423,7 +439,7 @@ async fn seed_movie(
         .context("stored movie should have batch id")?
         .as_u32();
 
-    Ok((library_id, movie_id, batch_id))
+    Ok((movie_id, batch_id))
 }
 
 async fn seed_series(
@@ -1373,6 +1389,136 @@ async fn movie_batches_support_flatbuffers_and_preserve_rkyv(
     >(&rkyv_bytes)?;
     assert_eq!(rkyv_batch.batch_id.as_u32(), batch_id);
     assert_eq!(rkyv_batch.movies[0].id, movie_id);
+
+    Ok(())
+}
+
+/// iOS and Android sync a movie library one batch per request. A library
+/// split into several smaller batches must still list each in the sync
+/// answer, a one-id fetch must return exactly that batch with its movies
+/// carrying its id, a client holding every listed version is current, and the
+/// desktop's rkyv collection keeps every movie.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn movie_batches_sync_and_fetch_one_batch_per_request(
+    pool: PgPool,
+) -> Result<()> {
+    let (server, state, _tempdir) = build_server(pool.clone()).await?;
+    let (_, token) =
+        common::create_test_account(&server, &state, "media_fb_movie_batches")
+            .await?;
+    let mut library = make_library("Batched Movies", LibraryType::Movies);
+    library.movie_ref_batch_size = MovieReferenceBatchSize::new(2)?;
+    let library_id = create_library(&state, library).await?;
+    let mut stored = HashSet::new();
+    for n in 0..5_u64 {
+        let (movie_id, _) =
+            store_movie(&state, &pool, library_id, 500 + n, "Batched").await?;
+        stored.insert(movie_id.to_uuid());
+    }
+    let library_path = |route: &str| {
+        replace_param(route, "{id}", library_id.to_uuid().to_string())
+    };
+
+    let sync_path = library_path(v1::libraries::movie_batches::SYNC);
+    let sync = server
+        .post(&sync_path)
+        .add_header("Authorization", bearer(&token))
+        .add_header("Accept", FLATBUFFERS_MIME)
+        .content_type(FLATBUFFERS_MIME)
+        .bytes(Bytes::from(batch_sync::serialize_batch_sync_request(&[])))
+        .await;
+    sync.assert_status_ok();
+    let sync_response = flatbuffers::root::<fb::library::BatchSyncResponse>(
+        sync.as_bytes().as_ref(),
+    )?;
+    let stale = sync_response
+        .stale_batch_ids()
+        .expect("stale")
+        .iter()
+        .collect::<Vec<_>>();
+    assert_eq!(stale, vec![1, 2, 3]);
+    let versions = sync_response
+        .server_versions()
+        .expect("versions")
+        .iter()
+        .map(|entry| batch_sync::BatchVersion {
+            batch_id: entry.batch_id(),
+            version: entry.version(),
+        })
+        .collect::<Vec<_>>();
+
+    let fetch_path = library_path(v1::libraries::movie_batches::FETCH);
+    let mut fetched = Vec::new();
+    for expected in &versions {
+        let fetch = server
+            .post(&fetch_path)
+            .add_header("Authorization", bearer(&token))
+            .add_header("Accept", FLATBUFFERS_MIME)
+            .content_type(FLATBUFFERS_MIME)
+            .bytes(Bytes::from(batch_sync::serialize_batch_fetch_request(&[
+                expected.batch_id,
+            ])))
+            .await;
+        fetch.assert_status_ok();
+        let response = flatbuffers::root::<fb::library::BatchFetchResponse>(
+            fetch.as_bytes().as_ref(),
+        )?;
+        let batches = response.batches().expect("batches");
+        assert_eq!(batches.len(), 1);
+        let batch = batches.get(0);
+        assert_eq!(
+            (batch.batch_id(), batch.version()),
+            (expected.batch_id, expected.version)
+        );
+        let items = batch.items().expect("batch items");
+        assert!((1..=2).contains(&items.len()));
+        for media in items.iter() {
+            let movie =
+                media.variant_as_movie_reference().expect("movie reference");
+            assert_eq!(movie.batch_id(), expected.batch_id);
+            fetched.push(fb_to_uuid(movie.id()));
+        }
+    }
+    assert_eq!(fetched.len(), stored.len());
+    assert_eq!(fetched.into_iter().collect::<HashSet<_>>(), stored);
+
+    let current = server
+        .post(&sync_path)
+        .add_header("Authorization", bearer(&token))
+        .add_header("Accept", FLATBUFFERS_MIME)
+        .content_type(FLATBUFFERS_MIME)
+        .bytes(Bytes::from(batch_sync::serialize_batch_sync_request(
+            &versions,
+        )))
+        .await;
+    current.assert_status_ok();
+    let current = flatbuffers::root::<fb::library::BatchSyncResponse>(
+        current.as_bytes().as_ref(),
+    )?;
+    assert_eq!(current.stale_batch_ids().map_or(0, |ids| ids.len()), 0);
+    assert_eq!(current.deleted_batch_ids().map_or(0, |ids| ids.len()), 0);
+
+    let collection = server
+        .get(&library_path(v1::libraries::movie_batches::COLLECTION))
+        .add_header("Authorization", bearer(&token))
+        .add_header("Accept", "application/octet-stream")
+        .await;
+    collection.assert_status_ok();
+    let bundle = rkyv::from_bytes::<
+        ferrex_core::api::types::MovieReferenceBatchBundleResponse,
+        rkyv::rancor::Error,
+    >(&aligned(collection.as_bytes().as_ref()))?;
+    assert_eq!(bundle.batches.len(), 3);
+    let mut desktop = HashSet::new();
+    for blob in &bundle.batches {
+        let batch = rkyv::from_bytes::<
+            ferrex_core::api::types::MovieReferenceBatchResponse,
+            rkyv::rancor::Error,
+        >(&aligned(&blob.bytes))?;
+        assert_eq!(batch.batch_id, blob.batch_id);
+        desktop.extend(batch.movies.iter().map(|movie| movie.id.to_uuid()));
+    }
+    assert_eq!(desktop, stored);
 
     Ok(())
 }

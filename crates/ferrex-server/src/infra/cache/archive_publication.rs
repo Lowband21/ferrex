@@ -438,13 +438,17 @@ impl ArchiveCache {
         let encoded = tokio::task::spawn_blocking(move || match key {
             ArchiveKey::Movie(_) => {
                 let dto = decode_movie(&bytes)?;
-                Ok::<_, StatusCode>(Bytes::from(
-                    fb::serialize_movie_batch_data(&fb::MovieBatch {
-                        batch_id: dto.batch_id.as_u32(),
-                        version,
-                        movies: &dto.movies,
-                    }),
-                ))
+                let encoded = fb::serialize_movie_batch_data(&fb::MovieBatch {
+                    batch_id: dto.batch_id.as_u32(),
+                    version,
+                    movies: &dto.movies,
+                });
+                warn_if_movie_answer_over_limit(
+                    library,
+                    dto.batch_id.as_u32(),
+                    encoded.len(),
+                );
+                Ok::<_, StatusCode>(Bytes::from(encoded))
             }
             ArchiveKey::Series(_) => {
                 let dto = decode_series(&bytes)?;
@@ -547,6 +551,24 @@ fn validate_payload(library: LibraryId, key: ArchiveKey, bytes: &[u8]) -> bool {
         }),
     }
 }
+/// One batch's FlatBuffers answer above `MOVIE_BATCH_ANSWER_LIMIT` is a batch
+/// outside the size cap's envelope or one allocated before the cap. It is
+/// still served (Android reads it), but iOS refuses answers over 32 MiB.
+fn warn_if_movie_answer_over_limit(
+    library: LibraryId,
+    batch_id: u32,
+    bytes: usize,
+) {
+    if bytes > fb::MOVIE_BATCH_ANSWER_LIMIT {
+        tracing::warn!(
+            %library,
+            batch_id,
+            bytes,
+            limit = fb::MOVIE_BATCH_ANSWER_LIMIT,
+            "movie batch answer exceeds its documented limit; iOS refuses answers over 32 MiB"
+        );
+    }
+}
 fn decode_movie(
     bytes: &[u8],
 ) -> Result<MovieReferenceBatchResponse, StatusCode> {
@@ -607,7 +629,15 @@ fn serialize_bundle(
                 movies: &dto.movies,
             })
             .collect::<Vec<_>>();
-        Ok(Bytes::from(fb::serialize_batch_fetch_response(&borrowed)))
+        let encoded = fb::serialize_batch_fetch_response(&borrowed);
+        if let [batch] = borrowed.as_slice() {
+            warn_if_movie_answer_over_limit(
+                library,
+                batch.batch_id,
+                encoded.len(),
+            );
+        }
+        Ok(Bytes::from(encoded))
     } else {
         if format == ArchiveWireFormat::Rkyv {
             let bundles = artifacts

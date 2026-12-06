@@ -22,7 +22,8 @@ use ferrex_core::{
     types::LibraryType,
 };
 use ferrex_flatbuffers::{
-    FLATBUFFERS_MIME, conversions::library as fb_library,
+    FLATBUFFERS_MIME,
+    conversions::{batch_data::MOVIE_BATCH_MAX_MOVIES, library as fb_library},
 };
 use rkyv::rancor::Error as RkyvError;
 use serde::Deserialize;
@@ -838,6 +839,22 @@ fn validate_scan_interval(scan_interval_minutes: u32) -> Option<String> {
     })
 }
 
+/// A library's movie batch size: above zero and at most
+/// [`MOVIE_BATCH_MAX_MOVIES`], so one batch's answer fits iOS's 32 MiB limit.
+/// A larger size is refused, not lowered, because Android compares the stored
+/// value with what it saved.
+fn parse_movie_ref_batch_size(
+    value: u32,
+) -> Result<ferrex_core::types::ids::MovieReferenceBatchSize, String> {
+    if value > MOVIE_BATCH_MAX_MOVIES {
+        return Err(format!(
+            "Invalid movie_ref_batch_size: must be at most {MOVIE_BATCH_MAX_MOVIES}"
+        ));
+    }
+    ferrex_core::types::ids::MovieReferenceBatchSize::new(value)
+        .map_err(|e| format!("Invalid movie_ref_batch_size: {e}"))
+}
+
 /// Fetch a specific media item with full metadata from database
 /// If metadata is missing (MediaDetailsOption::Endpoint), fetches from TMDB on-demand
 pub async fn fetch_media_handler(
@@ -1081,16 +1098,9 @@ pub async fn create_library_handler(
     }
 
     let movie_ref_batch_size =
-        match ferrex_core::types::ids::MovieReferenceBatchSize::new(
-            request.movie_ref_batch_size,
-        ) {
+        match parse_movie_ref_batch_size(request.movie_ref_batch_size) {
             Ok(value) => value,
-            Err(e) => {
-                return Ok(Json(ApiResponse::error(format!(
-                    "Invalid movie_ref_batch_size: {}",
-                    e
-                ))));
-            }
+            Err(message) => return Ok(Json(ApiResponse::error(message))),
         };
 
     let library = Library {
@@ -1266,16 +1276,11 @@ pub async fn update_library_handler(
         library.max_retry_attempts = max_retry_attempts;
     }
     if let Some(size) = request.movie_ref_batch_size {
-        match ferrex_core::types::ids::MovieReferenceBatchSize::new(size) {
+        match parse_movie_ref_batch_size(size) {
             Ok(value) => {
                 library.movie_ref_batch_size = value;
             }
-            Err(e) => {
-                return Ok(Json(ApiResponse::error(format!(
-                    "Invalid movie_ref_batch_size: {}",
-                    e
-                ))));
-            }
+            Err(message) => return Ok(Json(ApiResponse::error(message))),
         }
     }
     library.updated_at = chrono::Utc::now();
@@ -1442,7 +1447,7 @@ mod reset_tests {
                 max_retry_attempts, movie_ref_batch_size
             )
             VALUES ($1, 'Reset Me', 'movies', ARRAY['/media/reset']::varchar[],
-                    137, true, false, true, true, 9, 333)
+                    137, true, false, true, true, 9, 222)
             "#,
         )
         .bind(library_id)
@@ -1499,7 +1504,7 @@ mod reset_tests {
         assert!(library.get::<bool, _>("watch_for_changes"));
         assert!(library.get::<bool, _>("analyze_on_scan"));
         assert_eq!(library.get::<i32, _>("max_retry_attempts"), 9);
-        assert_eq!(library.get::<i32, _>("movie_ref_batch_size"), 333);
+        assert_eq!(library.get::<i32, _>("movie_ref_batch_size"), 222);
         assert!(
             library
                 .get::<Option<chrono::DateTime<chrono::Utc>>, _>("last_scan")
@@ -1514,6 +1519,27 @@ mod reset_tests {
         .await
         .expect("count reset scan rows");
         assert_eq!(owned_scan_count, 0);
+    }
+}
+
+#[cfg(test)]
+mod movie_ref_batch_size_tests {
+    use super::{MOVIE_BATCH_MAX_MOVIES, parse_movie_ref_batch_size};
+
+    /// Android and the API default new libraries to 250, so the cap accepts
+    /// it; anything above is refused at create and update.
+    #[test]
+    fn accepts_sizes_up_to_the_cap_and_refuses_above_it() {
+        assert_eq!(
+            parse_movie_ref_batch_size(MOVIE_BATCH_MAX_MOVIES)
+                .map(|size| size.get()),
+            Ok(250)
+        );
+        assert!(parse_movie_ref_batch_size(1).is_ok());
+        assert!(parse_movie_ref_batch_size(0).is_err());
+        assert!(
+            parse_movie_ref_batch_size(MOVIE_BATCH_MAX_MOVIES + 1).is_err()
+        );
     }
 }
 

@@ -10,6 +10,31 @@ use crate::fb::library as fb;
 use crate::fb::media as media_fb;
 use crate::uuid_helpers::uuid_to_fb;
 
+/// The documented ceiling on one movie batch's answer: a `BatchFetchResponse`
+/// for one batch id (`movie-batches:fetch`, which iOS and Android send one id
+/// at a time) or a `MediaBatchData` (`movie-batches/{batch_id}`). iOS refuses
+/// any answer over 32 MiB; Android reads any size.
+///
+/// It holds for batches of at most [`MOVIE_BATCH_MAX_MOVIES`] movies averaging
+/// up to 428 cast and crew credits each, about 1.9 times the heaviest
+/// per-batch average measured on real library data. A unit test here
+/// (`budget_tests`) encodes such a batch, so a schema change that grows each
+/// movie or credit fails the landing tests before it can exceed the limit.
+/// Batches allocated before the cap may hold more movies and exceed it; the
+/// collection route and multi-id fetches grow with the number of batches.
+pub const MOVIE_BATCH_ANSWER_LIMIT: usize = 30 * 1024 * 1024;
+
+const _: () = assert!(MOVIE_BATCH_ANSWER_LIMIT < 32 * 1024 * 1024);
+
+/// The largest movie batch size (`movie_ref_batch_size`) a library may have,
+/// so that one batch's answer stays under [`MOVIE_BATCH_ANSWER_LIMIT`]. The
+/// server refuses a larger size when a library is created or updated, and the
+/// database enforces the same cap (migration 073). It equals the API's and
+/// Android's default for new libraries, so their defaults stay valid; a larger
+/// size is refused rather than lowered because Android compares the stored
+/// value with what it saved.
+pub const MOVIE_BATCH_MAX_MOVIES: u32 = 250;
+
 /// Borrowed movie-batch payload.
 #[derive(Debug, Clone, Copy)]
 pub struct MovieBatch<'a> {
@@ -204,3 +229,6 @@ pub fn serialize_series_bundle_fetch_response(
     builder.finish(response, None);
     builder.finished_data().to_vec()
 }
+
+#[cfg(test)]
+mod budget_tests;
