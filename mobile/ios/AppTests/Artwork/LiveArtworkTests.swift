@@ -410,6 +410,219 @@ final class LiveArtworkTests: XCTestCase {
         XCTAssertNil(none, "Android shows no stale copy after 401, 403 or 404")
     }
 
+    /// The network goes down while the session still reads ready: the
+    /// manifest request would wait for connectivity, so a slot with a cached
+    /// copy shows it at once and the request goes on; a slot with nothing
+    /// cached keeps waiting. Already down, nothing is asked for a cached key.
+    @MainActor
+    func testWhenTheNetworkGoesDownACachedCopyShowsWithoutWaitingForTheManifest() async throws {
+        let directory = F.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = ArtworkHarness(directory: directory)
+        await first.bind()
+        _ = await first.poster(1)
+
+        let harness = ArtworkHarness(directory: directory)
+        harness.server.holdManifest = true
+        await harness.bind()
+        let artwork = harness.artwork
+        let cached = Task { await artwork.image(for: BrowseImageKey(iid: LibraryFixtures.id(1), category: .poster)) != nil }
+        let uncached = Task { await artwork.image(for: BrowseImageKey(iid: LibraryFixtures.id(2), category: .poster)) != nil }
+        await F.eventually { harness.server.waitingCount == 1 }
+        XCTAssertEqual(harness.server.waitingCount, 1, "Online, both slots wait for the manifest")
+        XCTAssertEqual(artwork.runningLoads, 2)
+        artwork.networkChanged(available: false)
+        let shown = await cached.value
+        XCTAssertTrue(shown, "The cached copy shows once the network is down")
+        XCTAssertEqual(harness.server.blobRequests.count, 0)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(artwork.runningLoads, 1, "Nothing cached: still waiting for the manifest")
+        XCTAssertEqual(harness.server.cancelled, [], "The request already sent goes on")
+        uncached.cancel()
+        let shownUncached = await uncached.value
+        XCTAssertFalse(shownUncached)
+        harness.server.release()
+        await F.eventually { artwork.rememberedTokens == 2 }
+        XCTAssertEqual(artwork.rememberedTokens, 2, "The late answer is still heard")
+
+        let down = ArtworkHarness(directory: directory)
+        await down.bind()
+        down.artwork.networkChanged(available: false)
+        let offline = await down.poster(1)
+        XCTAssertNotNil(offline)
+        XCTAssertEqual(down.server.requests, [], "Nothing is asked for a cached key while the network is down")
+        down.artwork.networkChanged(available: true)
+        _ = await down.poster(2)
+        XCTAssertEqual(down.server.manifestKeys, [[F.key(2)]])
+    }
+
+    /// The network goes down and comes back before the waiting slots see it:
+    /// the slot with a cached copy shows it, and the slot with none keeps
+    /// waiting for the request still on its way, then shows its answer.
+    @MainActor
+    func testANetworkFlapLeavesASlotWithNothingCachedWaiting() async throws {
+        let directory = F.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = ArtworkHarness(directory: directory)
+        await first.bind()
+        _ = await first.poster(1)
+
+        let harness = ArtworkHarness(directory: directory)
+        harness.server.holdManifest = true
+        await harness.bind()
+        let artwork = harness.artwork
+        let cached = Task { await artwork.image(for: BrowseImageKey(iid: LibraryFixtures.id(1), category: .poster)) != nil }
+        let uncached = Task { await artwork.image(for: BrowseImageKey(iid: LibraryFixtures.id(2), category: .poster)) != nil }
+        await F.eventually { harness.server.waitingCount == 1 }
+        artwork.networkChanged(available: false)
+        artwork.networkChanged(available: true)
+        let shown = await cached.value
+        XCTAssertTrue(shown)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(artwork.runningLoads, 1, "The slot with nothing cached still waits")
+        harness.server.release()
+        let shownUncached = await uncached.value
+        XCTAssertTrue(shownUncached, "Shown once the request on its way answers")
+        XCTAssertEqual(harness.server.manifestKeys.count, 1)
+    }
+
+    /// A manifest answer that arrives after a copy showed offline corrects it:
+    /// another token drops the copy so the next ask reads the new blob, and a
+    /// Failed status drops it from memory and disk.
+    @MainActor
+    func testAManifestAnswerAfterACopyShowedOfflineCorrectsIt() async throws {
+        let directory = F.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = ArtworkHarness(directory: directory)
+        await first.bind()
+        _ = await first.poster(1)
+        _ = await first.poster(2)
+        _ = await first.poster(3)
+
+        let harness = ArtworkHarness(directory: directory)
+        let replaced = F.token(for: F.key(1), revision: 1)
+        harness.server.statuses[F.key(1)] = .ready(token: replaced)
+        harness.server.statuses[F.key(2)] = .failed(reason: "Image not found")
+        harness.server.holdManifest = true
+        await harness.bind()
+        let artwork = harness.artwork
+        let slots = (1...3).map { number in
+            Task { await artwork.image(for: BrowseImageKey(iid: LibraryFixtures.id(number), category: .poster)) != nil }
+        }
+        await F.eventually { harness.server.waitingCount == 1 }
+        artwork.networkChanged(available: false)
+        for slot in slots {
+            let shown = await slot.value
+            XCTAssertTrue(shown)
+        }
+        XCTAssertEqual(artwork.memoryMeasures.images, 3)
+
+        artwork.networkChanged(available: true)
+        harness.server.release()
+        await F.eventually { artwork.memoryMeasures.images == 1 }
+        XCTAssertEqual(artwork.memoryMeasures.images, 1, "Only the copy the manifest confirmed stays")
+        await artwork.diskSettled()
+        let partition = try XCTUnwrap(artwork.partition)
+        let gone = await harness.disk.entry(for: F.key(2), in: partition)
+        XCTAssertNil(gone, "The image is gone: its blob never shows offline again")
+        let confirmed = await harness.disk.entry(for: F.key(3), in: partition)
+        XCTAssertNotNil(confirmed)
+
+        let fresh = await harness.poster(1)
+        XCTAssertNotNil(fresh)
+        XCTAssertEqual(harness.server.blobRequests.map(\.path), ["api/v1/images/blob/" + replaced])
+        XCTAssertEqual(harness.server.manifestKeys.count, 1, "The token the late answer named was remembered")
+    }
+
+    /// A manifest answer that comes while copies are still being read after
+    /// the network went down counts as if it had come first: the replaced
+    /// copy is not kept and its new blob is read once, the refused copy is
+    /// dropped from memory and disk, and the confirmed copy stays. (Whichever
+    /// of the answer and the reads finishes first, the end state is the same.)
+    @MainActor
+    func testAManifestAnswerWhileOfflineCopiesAreReadIsApplied() async throws {
+        let directory = F.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = ArtworkHarness(directory: directory)
+        await first.bind()
+        _ = await first.poster(1)
+        _ = await first.poster(2)
+        _ = await first.poster(3)
+
+        let harness = ArtworkHarness(directory: directory)
+        let replaced = F.token(for: F.key(1), revision: 1)
+        harness.server.statuses[F.key(1)] = .ready(token: replaced)
+        harness.server.statuses[F.key(2)] = .failed(reason: "Image not found")
+        harness.server.holdManifest = true
+        await harness.bind()
+        let artwork = harness.artwork
+        let slots = (1...3).map { number in
+            Task { await artwork.image(for: BrowseImageKey(iid: LibraryFixtures.id(number), category: .poster)) != nil }
+        }
+        await F.eventually { harness.server.waitingCount == 1 }
+        artwork.networkChanged(available: false)
+        harness.server.holdManifest = false
+        harness.server.release()
+        for slot in slots { _ = await slot.value }
+        await F.eventually { artwork.rememberedTokens == 2 }
+        XCTAssertEqual(artwork.rememberedTokens, 2)
+
+        let fresh = await harness.poster(1)
+        XCTAssertNotNil(fresh)
+        XCTAssertEqual(harness.server.blobRequests.map(\.path), ["api/v1/images/blob/" + replaced],
+                       "The replaced copy was not kept: its new blob is read, once")
+        XCTAssertEqual(harness.server.manifestKeys.count, 1)
+        XCTAssertEqual(artwork.memoryMeasures.images, 2, "The new blob and the confirmed copy")
+        await artwork.diskSettled()
+        let partition = try XCTUnwrap(artwork.partition)
+        let refused = await harness.disk.entry(for: F.key(2), in: partition)
+        XCTAssertNil(refused, "The refused copy never shows offline again")
+        let confirmed = await harness.disk.entry(for: F.key(3), in: partition)
+        XCTAssertNotNil(confirmed)
+        let stored = await harness.disk.entry(for: F.key(1), in: partition)
+        XCTAssertEqual(stored?.token, replaced)
+        let shownAgain = await harness.poster(2)
+        XCTAssertNil(shownAgain)
+    }
+
+    /// Offline, only the bound partition's copy can show: a new grant's slot
+    /// finds nothing of the old grant's and waits for the manifest, and a slot
+    /// whose account changed while it waited shows nothing.
+    @MainActor
+    func testOfflineOnlyTheBoundPartitionsCopyShows() async throws {
+        let directory = F.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let harness = ArtworkHarness(directory: directory)
+        await harness.bind(policy: 1)
+        _ = await harness.poster(1)
+        await harness.bind(policy: 2)
+        harness.artwork.networkChanged(available: false)
+        harness.server.holdManifest = true
+        let artwork = harness.artwork
+        let newGrant = Task { await artwork.image(for: BrowseImageKey(iid: LibraryFixtures.id(1), category: .poster)) != nil }
+        await F.eventually { harness.server.waitingCount == 1 }
+        XCTAssertEqual(harness.server.waitingCount, 1, "Nothing of the old grant's to show: the slot waits")
+        harness.server.release()
+        let shown = await newGrant.value
+        XCTAssertTrue(shown)
+        XCTAssertEqual(harness.server.blobRequests.count, 2, "Read again under the new grant")
+
+        harness.artwork.networkChanged(available: true)
+        let other = ArtworkHarness(directory: directory)
+        other.server.holdManifest = true
+        await other.bind(policy: 2)
+        let otherArtwork = other.artwork
+        let leaving = Task { await otherArtwork.image(for: BrowseImageKey(iid: LibraryFixtures.id(1), category: .poster)) != nil }
+        await F.eventually { other.server.waitingCount == 1 }
+        // The network stops the wait and the account changes before the slot
+        // reads its copy: alice's copy is not shown.
+        otherArtwork.networkChanged(available: false)
+        await other.bind("bob")
+        let shownToBob = await leaving.value
+        XCTAssertFalse(shownToBob, "The binding changed while the slot waited")
+        XCTAssertEqual(otherArtwork.memoryMeasures.images, 0)
+    }
+
     /// A cached copy that no longer decodes is dropped and read again.
     @MainActor
     func testACachedCopyThatNoLongerDecodesIsReadAgain() async throws {
@@ -608,6 +821,7 @@ final class LiveArtworkTests: XCTestCase {
         XCTAssertTrue(sessions.members.first is LiveClientData)
         XCTAssertTrue(sessions.members.last === artwork)
         XCTAssertNil(artwork.partition)
+        XCTAssertFalse(artwork.watchesNetwork, "The network path is watched only once an account is ready")
         for _ in 0..<20 { await Task.yield() }
         XCTAssertEqual(runtime.calls, [])
     }

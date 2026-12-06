@@ -32,6 +32,18 @@ import FerrexPresentationCore
 ///   failure answers nil, so the slot shows its placeholder, and is remembered
 ///   (`failureMemory`) so a card scrolled back does not ask again at once. A
 ///   token whose blob failed is forgotten, so the manifest is asked again.
+/// - Offline: when the manifest cannot be read (an outage), or the device's
+///   network goes down while the slot waits for it (`networkChanged`), the
+///   bound account's cached copy shows. Its request would otherwise wait for
+///   connectivity until the session's request times out (120 s). The copy is
+///   read only from the bound partition (`ArtworkDiskCache` admits no other)
+///   once the disk has caught up with the session, and is shown only while
+///   the binding that read it is current. A copy shown this way is not
+///   confirmed: when a manifest answer that was already on its way later
+///   names another token, the copy is dropped from memory, and when it says
+///   Failed, from memory and disk. An answer that comes while the copy is
+///   still being read or decoded counts as if it had come first: another
+///   token reads the new blob, and Failed fails the slot.
 ///
 /// It follows the session as `LiveClientData` does:
 /// - Ready binds the account's partition; a renewal of the same grant changes
@@ -39,6 +51,7 @@ import FerrexPresentationCore
 ///   account's blobs are purged.
 /// - A trip through a not-ready state keeps everything: what is cached stays
 ///   on screen, and when the manifest cannot be read the cached copy is shown.
+/// - The network path is watched from the first ready state until sign-out.
 /// - A refusal of content access (or an outage the last grant no longer
 ///   covers) serves nothing until the same scope is ready again; blobs stay.
 /// - Sign-out, an expired login, another account or server, Reset connection
@@ -91,6 +104,26 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
     private var tokens: [ArtworkKey: String] = [:]
     /// Keys not asked for again until then.
     private var failures: [ArtworkKey: ContinuousClock.Instant] = [:]
+    /// Tokens of cached copies shown offline, before a manifest answer named them.
+    private var shownOffline: [ArtworkKey: String] = [:]
+    /// What the manifest answered about a key, per attempt listening for it
+    /// (`listen(for:)`): an attempt that may show a cached copy unconfirmed
+    /// hears the answers that come while it reads or decodes the copy.
+    private var heard: [ArtworkKey: [UInt64: Heard]] = [:]
+    private var listenSerial: UInt64 = 0
+    /// The device has no network path: the manifest cannot answer until it
+    /// has one, since the session's requests wait for connectivity.
+    private(set) var networkDown = false
+    /// Manifest waits that stop when the network goes down, by serial.
+    private var networkSensitive: [UInt64: Task<Resolution, Never>] = [:]
+    /// Serials of the waits the network stopped (the network may be back by
+    /// the time a wait sees it ended).
+    private var stoppedByNetwork: Set<UInt64> = []
+    private var networkSerial: UInt64 = 0
+    /// The device's network path (`over(_:)` only; tests set it by hand),
+    /// watched from the first ready state until sign-out, so building stays inert.
+    private var network: NetworkPathObserver?
+    private(set) var watchesNetwork = false
     /// The last disk admission or purge; disk work waits for it, so the disk
     /// always follows the session's order.
     private var diskOrder: Task<Void, Never>?
@@ -125,12 +158,17 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
         warning = MemoryWarningObserver { [weak self] in self?.memory.removeAll() }
     }
 
-    /// The live artwork over `session`'s request seam, cached under Caches.
+    /// The live artwork over `session`'s request seam, cached under Caches,
+    /// following the device's network path.
     static func over(_ session: SessionModel) -> LiveArtwork {
-        LiveArtwork(transport: NativeArtworkTransport(send: { [weak session] request in
+        let artwork = LiveArtwork(transport: NativeArtworkTransport(send: { [weak session] request in
             guard let session else { throw NativeRequestError.notReady }
             return try await session.send(request)
         }), disk: ArtworkDiskCache(directory: ArtworkDiskCache.defaultDirectory))
+        artwork.network = NetworkPathObserver { [weak artwork] change in
+            artwork?.networkChanged(available: change == .changed)
+        }
+        return artwork
     }
 
     // MARK: Sources
@@ -173,10 +211,13 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
 
     // MARK: Loading
 
-    private enum Resolution {
+    private enum Resolution: Sendable {
         case token(String)
         /// The manifest could not be read: an outage, so a cached copy may show.
         case outage(ArtworkFailure)
+        /// The network went down before the manifest answered, and this is the
+        /// bound account's cached copy.
+        case offline(ArtworkDiskCache.Entry)
         case failed(ArtworkFailure)
         case cancelled
     }
@@ -184,7 +225,16 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
     private enum Attempt {
         case loaded(ArtworkDecoded)
         case failed(ArtworkFailure)
+        /// The manifest named another token while a cached copy was read:
+        /// tried again at once, with that token.
+        case superseded
         case cancelled
+    }
+
+    private enum Heard {
+        case nothing
+        case ready(String)
+        case failed(String)
     }
 
     /// Loads `key`, trying again after an outage (with a doubling delay, at
@@ -198,6 +248,8 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
             switch await attempt(key, covering: target, generation: generation) {
             case .loaded(let decoded):
                 return decoded
+            case .superseded:
+                continue
             case .cancelled:
                 return nil
             case .failed(let failure):
@@ -214,20 +266,30 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
 
     private func attempt(_ key: ArtworkKey, covering target: ArtworkTarget, generation: UInt64) async -> Attempt {
         guard let partition, current(generation) else { return .cancelled }
+        // With no token remembered, a cached copy may show unconfirmed; from
+        // here on the manifest's answers about `key` are heard, so one that
+        // comes before the copy is shown is applied to it.
+        let listener = tokens[key] == nil ? listen(for: key) : nil
+        defer { if let listener { stopListening(listener, for: key) } }
         let token: String
         var cached: ArtworkDiskCache.Entry?
-        var offline = false
-        switch await resolve(key, generation: generation) {
+        // The outage a cached copy stands in for, when it shows unconfirmed.
+        var offline: ArtworkFailure?
+        switch await resolveUnlessOffline(key, generation: generation, partition: partition) {
         case .token(let resolved):
             token = resolved
         case .outage(let failure):
-            offline = true
             // Offline: what this account cached under this grant still shows.
-            await diskOrder?.value
-            guard current(generation) else { return .cancelled }
-            guard let entry = await disk.entry(for: key, in: partition) else { return .failed(failure) }
+            guard let entry = await cachedCopy(of: key, in: partition, generation: generation) else {
+                return current(generation) ? .failed(failure) : .cancelled
+            }
             cached = entry
             token = entry.token
+            offline = failure
+        case .offline(let entry):
+            cached = entry
+            token = entry.token
+            offline = .unavailable("Network unavailable")
         case .failed(let failure):
             return .failed(failure)
         case .cancelled:
@@ -243,13 +305,30 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
         if let cached {
             guard current(generation) else { return .cancelled }
             if let decoded = await decode(cached.bytes, for: key, covering: target, generation: generation) {
+                guard offline != nil else { return .loaded(decoded) }
+                // Unconfirmed: an answer heard meanwhile counts as if it had
+                // come first; with none, a later answer corrects the copy.
+                switch heardVerdict(by: listener, about: key) {
+                case .nothing:
+                    showedOffline(cached.token, for: key)
+                case .ready(let named) where named == cached.token:
+                    break
+                case .ready:
+                    memory.remove(key)
+                    return .superseded
+                case .failed(let reason):
+                    memory.remove(key)
+                    onDisk { await $0.remove(key, in: partition) }
+                    return .failed(.missing(reason))
+                }
                 return .loaded(decoded)
             }
             guard current(generation) else { return .cancelled }
             // A cached copy that no longer decodes is dropped, and read again
-            // when the manifest named its token.
+            // when the manifest named its token; offline, the slot tries again
+            // as after any outage, with nothing cached to fall back on.
             await disk.remove(key, in: partition)
-            guard !offline else { return .failed(.invalid("Cached image no longer decodes")) }
+            if let offline { return .failed(offline) }
         }
 
         let blobKey = BlobKey(generation: generation, token: token, category: key.category)
@@ -268,6 +347,47 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
         guard current(generation) else { return .cancelled }
         await disk.store(blob.bytes, token: token, for: key, in: partition)
         return .loaded(decoded)
+    }
+
+    /// `resolve`, unless the network goes down before the manifest answers
+    /// and the bound account has a cached copy: then that copy (`.offline`).
+    /// The request already sent goes on, and its answer is still heard
+    /// (`remember`). With nothing cached the slot waits for the manifest, as
+    /// it does online.
+    private func resolveUnlessOffline(_ key: ArtworkKey, generation: UInt64,
+                                      partition: LibraryPartition) async -> Resolution {
+        if tokens[key] != nil { return await resolve(key, generation: generation) }
+        if !networkDown {
+            // The wait runs as its own task, which `networkChanged` cancels when
+            // the network goes down; the slot's own cancellation reaches it too.
+            networkSerial &+= 1
+            let serial = networkSerial
+            let wait = Task { await self.resolve(key, generation: generation) }
+            networkSensitive[serial] = wait
+            let answer = await withTaskCancellationHandler {
+                await wait.value
+            } onCancel: {
+                wait.cancel()
+            }
+            networkSensitive[serial] = nil
+            let stopped = stoppedByNetwork.remove(serial) != nil
+            guard stopped, case .cancelled = answer, !Task.isCancelled, current(generation) else { return answer }
+        }
+        if let entry = await cachedCopy(of: key, in: partition, generation: generation) { return .offline(entry) }
+        guard current(generation), !Task.isCancelled else { return .cancelled }
+        return await resolve(key, generation: generation)
+    }
+
+    /// The bound account's cached blob for `key`, read once the disk has
+    /// caught up with the session; nil when there is none or the binding
+    /// changed meanwhile. The disk admits only the bound partition, so nothing
+    /// cached for another server, account or grant is ever read here.
+    private func cachedCopy(of key: ArtworkKey, in partition: LibraryPartition,
+                            generation: UInt64) async -> ArtworkDiskCache.Entry? {
+        await diskOrder?.value
+        guard current(generation) else { return nil }
+        let entry = await disk.entry(for: key, in: partition)
+        return current(generation) ? entry : nil
     }
 
     /// The manifest's token for `key`: remembered for this binding, else asked
@@ -308,10 +428,62 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
         return decoded
     }
 
+    /// Every status a manifest answer brings, whether or not a slot still
+    /// waits for it.
     private func remember(_ status: ArtworkManifestStatus, for key: ArtworkKey) {
+        if let listeners = heard[key] {
+            let verdict: Heard? = switch status {
+            case .ready(let token): .ready(token)
+            case .failed(let reason): .failed(reason)
+            case .pending: nil
+            }
+            if let verdict { heard[key] = listeners.mapValues { _ in verdict } }
+        }
+        if let shown = shownOffline[key] {
+            switch status {
+            case .ready(let token):
+                shownOffline[key] = nil
+                // A copy shown offline that the manifest replaced is dropped,
+                // so the next ask reads the blob the manifest names.
+                if token != shown { memory.remove(key) }
+            case .failed:
+                // Refused: the copy is dropped from memory and disk, so it
+                // does not show offline again either.
+                shownOffline[key] = nil
+                memory.remove(key)
+                if let partition { onDisk { await $0.remove(key, in: partition) } }
+            case .pending:
+                break
+            }
+        }
         guard case .ready(let token) = status else { return }
         if tokens.count >= policy.memoLimit { tokens.removeAll(keepingCapacity: true) }
         tokens[key] = token
+    }
+
+    /// Hears the manifest's answers about `key` until `stopListening`.
+    private func listen(for key: ArtworkKey) -> UInt64 {
+        listenSerial &+= 1
+        heard[key, default: [:]][listenSerial] = .nothing
+        return listenSerial
+    }
+
+    private func stopListening(_ listener: UInt64, for key: ArtworkKey) {
+        heard[key]?[listener] = nil
+        if heard[key]?.isEmpty == true { heard[key] = nil }
+    }
+
+    /// What `listener` has heard the manifest answer about `key` so far.
+    private func heardVerdict(by listener: UInt64?, about key: ArtworkKey) -> Heard {
+        guard let listener, let verdict = heard[key]?[listener] else { return .nothing }
+        return verdict
+    }
+
+    /// Remembers that `key`'s copy of blob `token` showed before a manifest
+    /// answer named it.
+    private func showedOffline(_ token: String, for key: ArtworkKey) {
+        if shownOffline.count >= policy.memoLimit { shownOffline.removeAll(keepingCapacity: true) }
+        shownOffline[key] = token
     }
 
     /// Remembers a failure that trying again would not change (never an
@@ -332,6 +504,20 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
     }
 
     // MARK: Session
+
+    /// The device's network path. While it is down, a slot with a cached copy
+    /// shows it instead of waiting for the manifest (a hint only: it never
+    /// changes what may be served).
+    func networkChanged(available: Bool) {
+        networkDown = !available
+        guard networkDown else { return }
+        let waiting = networkSensitive
+        networkSensitive = [:]
+        for (serial, wait) in waiting {
+            stoppedByNetwork.insert(serial)
+            wait.cancel()
+        }
+    }
 
     func follow(_ state: NativeSessionState) {
         switch state {
@@ -368,6 +554,10 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
         reset()
         partition = next
         withdrawn = false
+        if let network, !watchesNetwork {
+            network.start()
+            watchesNetwork = true
+        }
         onDisk { disk in
             if let previous, previous.server != next.server || previous.account != next.account {
                 await disk.purge(server: previous.server, account: previous.account)
@@ -391,6 +581,11 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
         reset()
         partition = nil
         withdrawn = false
+        if watchesNetwork {
+            network?.stop()
+            watchesNetwork = false
+            networkDown = false
+        }
         onDisk { disk in
             if let previous { await disk.purge(server: previous.server, account: previous.account) }
             if let server { await disk.purge(server: server, account: nil) }
@@ -408,6 +603,8 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
         memory.removeAll()
         tokens.removeAll()
         failures.removeAll()
+        shownOffline.removeAll()
+        heard.removeAll()
     }
 
     /// Runs `step` on the disk after every earlier step.
