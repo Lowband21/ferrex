@@ -176,10 +176,8 @@ final class LibraryWireTests: XCTestCase {
     }
 
     /// An error the seam throws keeps its meaning through the transport's
-    /// typed catch. The inert runtime throws it from inside FerrexClient: an
-    /// error this bundle builds is a second copy of FerrexFoundation's type
-    /// (the bundle links FerrexFoundation itself), which no typed catch in
-    /// FerrexClient matches, so whatever its case it reads as an outage.
+    /// typed catch. Here the inert runtime throws it from inside FerrexClient;
+    /// TestBundleLinkageTests covers one that test code throws.
     @MainActor
     func testAnErrorTheSeamThrowsKeepsItsMeaning() async throws {
         let runtime = InertSessionRuntime()

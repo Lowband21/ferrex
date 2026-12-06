@@ -145,6 +145,13 @@ def generate(stage, *, remote=False):
     }
     products = []
     targets = []
+    # FerrexClientTests links what its host links, plus FlatBuffers. Linked by
+    # the app and the tests, FerrexClient is built as one framework that holds
+    # FerrexFoundation and the FFI modules. Linking those products into the
+    # bundle as well gave it a second copy of every type in them, and an error
+    # test code threw then missed FerrexClient's typed catches. The bundle still
+    # imports those modules from the build products directory. FlatBuffers is a
+    # product FerrexClient links too, so it stays a single shared framework.
     for name, source, resource, modules, kind, ext in (
         ("FerrexEngineering", app_sources, [], ["FerrexFoundation"], "application", "app"),
         ("FerrexFoundationTests", test_sources, resources,
@@ -152,11 +159,9 @@ def generate(stage, *, remote=False):
          "bundle.unit-test", "xctest"),
         (CLIENT_APP, client_sources, client_resources, ["FerrexClient", "FerrexDesign"], "application", "app"),
         ("FerrexClientTests", client_test_sources, client_test_resources,
-         ["FerrexClient", "FerrexDesign", "FerrexFoundation", "FerrexPresentationCore", "FerrexPresentationFfi",
-          "FerrexConnectFfi", "FlatBuffers"],
-         "bundle.unit-test", "xctest"),
+         ["FerrexClient", "FerrexDesign", "FlatBuffers"], "bundle.unit-test", "xctest"),
     ):
-        if remote and ext == "xctest":
+        if remote and name == "FerrexFoundationTests":
             modules = modules + ["FerrexRemoteCoreFfi"]
         dependencies = [add(name + m, "XCSwiftPackageProductDependency",
                             package=flatbuffers if m == "FlatBuffers" else package, productName=m) for m in modules]

@@ -65,9 +65,7 @@ final class SessionLaunchTests: XCTestCase {
         XCTAssertEqual(model.route, .connect(cancellable: false))
     }
 
-    /// The runtime boundary throws this slice's own problem types, which
-    /// test code can match (FerrexFoundation's types are linked into the test
-    /// bundle as a second copy, so its errors cannot be cast across).
+    /// The runtime boundary throws this slice's own problem types.
     @MainActor
     private func assertRefused<Problem: Error & Equatable>(_ expected: Problem, _ work: @MainActor () async throws -> Void,
                                                           file: StaticString = #filePath, line: UInt = #line) async {
