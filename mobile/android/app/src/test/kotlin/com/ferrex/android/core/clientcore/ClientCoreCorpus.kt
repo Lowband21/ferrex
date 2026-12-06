@@ -100,6 +100,10 @@ internal enum class Probe(val description: String) {
     RECOMMENDATIONS_ABOVE_256("257 recommended row keys"),
     // A refusal the error corpus has no file for, built in the test as the server answers it; see Case.label.
     REFUSAL("a refusal status the corpus has no body for"),
+    // The index capabilities' edges, one labelled edit of the server's answer each; see Case.label.
+    CAPABILITY("an unknown or unoffered sort or filter mode, a list's limit, a max_members or schema bound, the byte bound"),
+    // An answer decode reads that answers another request, or the limit such a check allows; see Case.label.
+    ANSWER("a check of an index answer against its request"),
     // A valid answer for another session or request: what each handle's documentation leaves to its caller.
     HOST_SERVER("another server's answer"),
     HOST_AUTHORITY("an answer at another policy revision"),
@@ -161,14 +165,6 @@ internal fun JsonElement.at(pointer: String): JsonElement? =
         when (node) { is JsonObject -> node[token]; is JsonArray -> token.toIntOrNull()?.let(node::getOrNull); else -> null }
     }
 
-/** JSON pointers (`/data/stamp`) at which [a] and [b] differ, leaf by leaf. */
-internal fun jsonDifferences(a: JsonElement?, b: JsonElement?, pointer: String = ""): List<String> = when {
-    a is JsonObject && b is JsonObject -> (a.keys + b.keys).flatMap { jsonDifferences(a[it], b[it], "$pointer/$it") }
-    a is JsonArray && b is JsonArray && a.size == b.size -> a.indices.flatMap { jsonDifferences(a[it], b[it], "$pointer/$it") }
-    a == b -> emptyList()
-    else -> listOf(pointer)
-}
-
 /**
  * client-core's shape probes, applied to every instance of [base] one at a time, as wire_contract/shape.rs applies them:
  * removal of each member, null for each value, an unknown key in each object (an unknown variant in each externally
@@ -218,7 +214,9 @@ internal fun boundsProbes(root: String, fixture: String, base: JsonObject): List
             .toString().encodeToByteArray())
     val data = base.getValue("data") as JsonObject
     val nested = (1..20).fold(JsonArray(emptyList()) as JsonElement) { inner, _ -> JsonArray(listOf(inner)) }
-    val duplicate = data.keys.first { (data.getValue(it) as? JsonPrimitive)?.isString == true }
+    // A string member where `data` has one; the index capabilities have only booleans, numbers and lists.
+    val duplicate = data.keys.firstOrNull { (data.getValue(it) as? JsonPrimitive)?.isString == true }
+        ?: data.keys.first { data.getValue(it) is JsonPrimitive }
     val duplicated = base.toString().replaceFirst("\"data\":{", "\"data\":{${JsonPrimitive(duplicate)}:\"parity-duplicate\",")
     return listOf(
         withData(Probe.BOUNDS_DEPTH, mapOf(UNKNOWN_KEY to nested)),

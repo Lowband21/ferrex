@@ -28,13 +28,22 @@ internal fun direction(android: Outcome, core: Outcome): Direction? = when {
     else -> Direction.CLIENT_CORE_ONLY
 }
 
-private const val INDEX = "catalog_index"
+// The ledger roots: a corpus family, or (INDEX_ANSWER) a family read another way.
+/** catalog_index through CatalogIndexHandle.decode and the checks its documentation leaves to the caller. */
+internal const val INDEX = "catalog_index"
+/** catalog_index through CatalogIndexHandle.decodeAnswer, against the request built in client-core. */
+internal const val INDEX_ANSWER = "catalog_index_answer"
+/** One library's index through decodeAnswer, against Android's validate. */
+internal const val INDEX_LIBRARY = "catalog_index_library"
+internal const val INDEX_CAPABILITIES = "catalog_index_capabilities"
 private const val ERRORS = "errors"
 private const val CAPABILITIES = "home_capabilities"
 private const val SOURCES = "home_sources"
 private const val LEGACY = "home_legacy"
 private val HOME = setOf(CAPABILITIES, SOURCES, LEGACY)
 private val HOME_READS = setOf(SOURCES, LEGACY)
+private val INDEX_ANSWERS = setOf(INDEX_ANSWER, INDEX_LIBRARY)
+private val INDEX_READS = setOf(INDEX) + INDEX_ANSWERS
 private val BOUNDS = setOf(Probe.BOUNDS_DEPTH, Probe.BOUNDS_KEYS, Probe.BOUNDS_ARRAY, Probe.BOUNDS_STRING, Probe.BOUNDS_SCALAR,
     Probe.BOUNDS_KEY_LENGTH, Probe.DUPLICATE_KEY)
 
@@ -43,9 +52,9 @@ private val SHAPE_PROBES = setOf(Probe.REMOVE, Probe.NULL, Probe.UNKNOWN_KEY, Pr
     UUID_SPELLINGS
 
 /**
- * Every way Android's Kotlin decoders and ferrex-client-core disagree today on the index and Home: the Android
- * switch's checklist. Each entry names the corpus roots where the sweep must observe it (none for a gap with no
- * client-core counterpart), the directions it may take,
+ * Every way Android's Kotlin decoders and ferrex-client-core disagree today on the index, its capabilities and Home:
+ * the Android switch's checklist. Each entry names the ledger roots where the sweep must observe it, the directions it
+ * may take,
  * the probes (and, where it is one line per field, the exact paths) that show it, why the two differ, and what the
  * switch changes for a user. The sweep fails on a disagreement no entry explains, on an entry a root no longer
  * observes, and, once every root of an entry has run, on a listed path no root observed. So this list stays exact
@@ -61,34 +70,59 @@ internal enum class Divergence(
     val paths: Set<String>? = null,
     val within: Set<String>? = null,
 ) {
-    // Before UUID_SPELLING: a respelled ID inside the normalized query or the observation reads in client-core
-    // because it drops both, whatever the spelling.
+    // Before UUID_SPELLING: a respelled ID inside the normalized query or the observation reads in client-core's
+    // decode because it drops both, whatever the spelling.
     INDEX_PROOF_UNCHECKED(setOf(INDEX), setOf(Direction.CLIENT_CORE_ONLY),
         "Android's validateAllForCollection checks that normalized_query is the one its request implies, verifies the " +
             "observation proof (authority, query_hash, member_count, ordered_membership_hash), and requires both to be " +
-            "absent exactly when no library is readable; client-core decodes both and drops them (CatalogIndex: " +
-            "\"Nobody can check the rest yet\")",
-        "Lost at the switch unless decoding takes the request: keep these checks in Kotlin, or move them into " +
-            "client-core first.",
+            "absent exactly when no library is readable; CatalogIndexHandle.decode knows no request, so it \"decodes " +
+            "the normalized query and the observation and drops them\" (CatalogIndex). decodeAnswer checks all three " +
+            "against its request: catalog_index_answer agrees on these cases but for INDEX_QUERY_TYPED and UUID_SPELLING",
+        "None if the index switches to decodeAnswer with a request built in client-core; lost if it reads through " +
+            "decode, as iOS's Browse read does today.",
         SHAPE_PROBES, within = setOf("$.data.normalized_query", "$.data.observation")),
-    UUID_SPELLING(setOf(INDEX) + HOME, setOf(Direction.CLIENT_CORE_ONLY, Direction.PROJECTIONS_DIFFER),
+    INDEX_QUERY_TYPED(INDEX_ANSWERS, setOf(Direction.CLIENT_CORE_ONLY),
+        "decodeAnswer compares normalized_query with the request's once the server's type (CollectionBrowseQuery) has " +
+            "read it, so an echo that leaves out a key whose value is null is the same query; Android's validate and " +
+            "validateAllForCollection compare the JSON and refuse it",
+        "More tolerant. The server always writes those nulls.",
+        setOf(Probe.REMOVE), paths = listOf("expression", "search", "filters.media_type", "filters.watch_status",
+            "filters.year_range", "filters.rating_range", "filters.resolution_range", "sort.secondary")
+            .mapTo(linkedSetOf()) { "$.data.normalized_query.$it" }),
+    UUID_SPELLING(INDEX_READS + HOME, setOf(Direction.CLIENT_CORE_ONLY, Direction.PROJECTIONS_DIFFER),
         "client-core reads a UUID in any spelling the uuid crate parses and projects it canonical lowercase; Android " +
             "requires canonical lowercase wherever it checks an ID (CollectionMediaId, homeUuid, homeChannelIds, the " +
-            "server, stamp and normalized-query comparisons) and keeps the raw string where it does not",
+            "server, stamp and normalized-query comparisons) and keeps the raw string where it does not. decodeAnswer " +
+            "compares the request's IDs, the normalized query's and the proof's authority as UUIDs",
         "More tolerant, and IDs Android kept raw arrive lowercased; a saved Channels selection Android reads as " +
             "Unsupported (not editable) reads as Configured. The server writes canonical lowercase only.",
         UUID_SPELLINGS),
-    INDEX_STAMP_STRICT(setOf(INDEX), setOf(Direction.ANDROID_ONLY),
+    INDEX_STAMP_STRICT(INDEX_READS, setOf(Direction.ANDROID_ONLY),
         "AllLibraryIndexStamp is deny_unknown_fields because the server reads it back as the next request's `expected`; " +
             "Android's indexJson ignores unknown keys (LibraryIndexTransport.kt indexJson)",
         "A stamp key from a newer server makes the index unavailable, so sorting falls back to disabled, where Android " +
             "ignores the key today (verdict: Index stamp).",
         setOf(Probe.UNKNOWN_KEY), paths = setOf("$.data.stamp")),
-    INDEX_OBSERVATION_STRICT(setOf(INDEX), setOf(Direction.ANDROID_ONLY),
+    /** One library's read only: Android's validate never compares the stamp with the request's `expected`. */
+    INDEX_LIBRARY_EXPECTED_UNCHECKED(setOf(INDEX_LIBRARY), setOf(Direction.ANDROID_ONLY),
+        "decodeAnswer refuses an answer at another stamp than the request's `expected` on either read, as " +
+            "validateAllForCollection does; Android's validate (one library) does not compare them",
+        "None for Android today: LibraryCatalogRequest.create never sends `expected`, so its library reads are never " +
+            "compared. A host that sends one on a library read has it checked.",
+        setOf(Probe.ANSWER), paths = setOf("$.data.stamp.catalog_sequence")),
+    INDEX_OBSERVATION_STRICT(INDEX_READS, setOf(Direction.ANDROID_ONLY),
         "BrowseCollectionObservation and CollectionAuthoringAuthority are deny_unknown_fields (they are " +
             "`expected_observation` in collection-authoring requests); Android ignores unknown keys there",
         "An observation key from a newer server makes the index unavailable.",
         setOf(Probe.UNKNOWN_KEY), paths = setOf("$.data.observation", "$.data.observation.authority")),
+    /** One library's read only: on the all-libraries read both refuse such a proof. */
+    INDEX_LIBRARY_OBSERVATION_TYPED(setOf(INDEX_LIBRARY), setOf(Direction.ANDROID_ONLY),
+        "Neither checks the proof on one library's read, but client-core still reads the observation as the server's " +
+            "type, whose authority server_id is a UUID; Android's validate never looks at the observation, and its " +
+            "CollectionAuthoringAuthority keeps server_id as a string",
+        "Stricter: an unchecked proof whose server_id is not a UUID makes a library's index unavailable. The server " +
+            "writes a UUID.",
+        setOf(Probe.UNKNOWN_STRING), paths = setOf("$.data.observation.authority.server_id")),
     ENVELOPE_STATUS_OPTIONAL(HOME, setOf(Direction.ANDROID_ONLY),
         "Android's Home transport reads ApiEnvelope, whose status is optional, so a body without a status, or with a " +
             "null one, reads; client-core requires status \"success\" (the index transport requires it too)",
@@ -112,10 +146,11 @@ internal enum class Divergence(
         setOf(Probe.UNKNOWN_STRING), paths = setOf("$.data.continue_channel_ids[]", "$.data.rows[].collection_id",
             "$.data.rows[].evaluated_at", "$.data.rows[].source.evaluated_at", "$.data.rows[].items[].poster_iid",
             "$.data.rows[].items[].backdrop_iid", "$.data.server_id")),
-    HOME_JSON_BOUNDS(setOf(INDEX) + HOME, setOf(Direction.CLIENT_CORE_ONLY),
-        "Android runs HomeJsonBounds before decoding Home and index bodies (depth 16, 64 keys, 128-character keys, " +
-            "2048 elements on Home, 32 KiB strings, 64-character scalars, no duplicate key); client-core applies only " +
-            "byte bounds, and a duplicate key in Home's `data` keeps its last value (the index's typed decode refuses one)",
+    HOME_JSON_BOUNDS(INDEX_READS + INDEX_CAPABILITIES + HOME, setOf(Direction.CLIENT_CORE_ONLY),
+        "Android runs HomeJsonBounds before decoding Home, index and index capabilities bodies (depth 16, 64 keys, " +
+            "128-character keys, 2048 elements on Home, 32 KiB strings, 64-character scalars, no duplicate key); " +
+            "client-core applies only byte bounds, and a duplicate key in Home's or the capabilities' `data` keeps its " +
+            "last value (the index's typed decode refuses one)",
         "More tolerant. The server's renderings stay inside every bound.",
         BOUNDS),
     RUST_BOUNDED_VALUES(HOME_READS, setOf(Direction.ANDROID_ONLY),
@@ -145,15 +180,30 @@ internal enum class Divergence(
             "read; Android's transport hands its caller only a message for each. The server's rate limiter answers 429 " +
             "with an empty body and the delay only in Retry-After.",
         emptySet()),
-    /** A gap, not a sweep outcome: client-core has nothing to compare (no roots). Android's side is pinned in a test. */
-    INDEX_CAPABILITIES_NO_DECODER(emptySet(), emptySet(),
-        "Android decodes GET /api/v1/libraries/indices/capabilities itself and reads supported_sorts and " +
-            "supported_filter_modes as strings, dropping values it does not know (LibraryIndexCapabilities); " +
-            "client-core has no decoder for it and the corpus no fixture",
-        "The index cannot switch until client-core decodes these capabilities. api-types' SortBy is a closed enum " +
-            "that requests share, so that decoder must drop unknown sorts as Android does, or one new server sort " +
-            "disables sorting on every installed client (refutation B1).",
-        emptySet()),
+    INDEX_CAPABILITIES_REQUIRED(setOf(INDEX_CAPABILITIES), setOf(Direction.ANDROID_ONLY),
+        "client-core reads the server's type (CatalogIndicesCapabilities): supported_sorts, supported_filter_modes and " +
+            "max_members are required, max_members is unsigned and schema_version a u16; Android's " +
+            "LibraryIndexCapabilities fills in empty lists and 0 and reads any Int, then offers no index read",
+        "Stricter: the capabilities read fails where Android offers no read (without supported_sorts it still lists " +
+            "its filter modes, without supported_filter_modes its sorts). The server writes none of these.",
+        setOf(Probe.REMOVE, Probe.CAPABILITY), paths = setOf("$.data.supported_sorts", "$.data.supported_filter_modes",
+            "$.data.max_members", "$.data.schema_version")),
+    INDEX_CAPABILITIES_UNREAD_FLAGS(setOf(INDEX_CAPABILITIES), setOf(Direction.ANDROID_ONLY),
+        "card_summaries_v1 and home_row_windows_v1 are booleans of the server's type, so a null one fails " +
+            "client-core's read; Android's LibraryIndexCapabilities has no such fields and ignores them",
+        "Stricter: a null flag the index does not use makes the capabilities unreadable, where Android offers every " +
+            "read. The server writes booleans.",
+        setOf(Probe.NULL), paths = setOf("$.data.card_summaries_v1", "$.data.home_row_windows_v1")),
+    INDEX_CAPABILITIES_MEMBERS_ABOVE_INT(setOf(INDEX_CAPABILITIES), setOf(Direction.CLIENT_CORE_ONLY),
+        "max_members is a usize in the server's type, and client-core offers the library read for any positive " +
+            "value, bounded to 100,000 keys; Android's max_members is an Int, so a larger number fails its decode",
+        "More tolerant: the library read is offered where Android has no capabilities. The server sends 100,000.",
+        setOf(Probe.CAPABILITY), paths = setOf("$.data.max_members")),
+    INDEX_CAPABILITIES_MEMBERS_CLAMPED(setOf(INDEX_CAPABILITIES), setOf(Direction.PROJECTIONS_DIFFER),
+        "Above 100,000 only the library read is offered; client-core reports max_members as 100,000, while Android " +
+            "keeps the server's value and its validate bounds an answer by minOf(max_members, LIBRARY_INDEX_MAX_MEMBERS)",
+        "No change for a user: either way a library answer may carry at most 100,000 keys.",
+        setOf(Probe.CAPABILITY), paths = setOf("$.data.max_members")),
     ;
 
     fun matches(case: Case): Boolean = case.probe in probes && (paths == null || case.path in paths) &&
