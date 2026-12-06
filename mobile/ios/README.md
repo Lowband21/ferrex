@@ -203,7 +203,9 @@ from a session that ended.
   read as sent (an unknown kind is never synced), and text is decoded from its
   bytes, since the verifier does not check UTF-8. The verifier refuses a media
   union case outside the schema, so such a payload fails as a whole (Android
-  skips the item); the sync fails but what is cached stays readable.
+  skips the item); the sync fails but what is cached stays readable. Besides
+  answers built with the Swift builders, the tests read answers the server's
+  Rust encoder wrote (`AppTests/Data/LibraryGoldens`).
 - **Sync.** The server computes the diff: movie libraries send their cached
   batch versions and fetch each stale batch; series libraries fetch stale
   bundles in chunks of 16 and resume from what arrived. The session refuses an
