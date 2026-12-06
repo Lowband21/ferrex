@@ -1,0 +1,1262 @@
+// Copied from crates/ferrex-client-core/fixtures at 51cd74315369 (see README.md beside this file); do not edit.
+
+import Foundation
+
+/// ferrex-client-core's fixture corpus, as the server's own types render it
+/// (`wire_contract`). Each answer carries the status and `Retry-After` its
+/// fixture root decodes it with. The bytes are the fixture files' exactly:
+/// each literal plus the file's final newline, whose SHA-256 `sha256` records.
+enum ClientCoreCorpus {
+    struct Answer: Sendable {
+        let path: String
+        let status: Int
+        let retryAfter: String?
+        let sha256: String
+        let text: String
+
+        /// The fixture file's bytes.
+        var body: Data { Data((text + "\n").utf8) }
+    }
+
+    /// `home_capabilities/source_aware.json`: Capabilities choosing the source-aware read with channel resume cards. (651 bytes)
+    static let homeCapabilitiesSourceAware = Answer(path: "home_capabilities/source_aware.json", status: 200, retryAfter: nil,
+        sha256: "b592c7d8a6b91ab0738118d073b920964fc34b43f47b55efd95b8b1814cbaa38", text: #"""
+        {
+          "data": {
+            "artwork": {
+              "source_metadata_version": 1,
+              "version": 1
+            },
+            "discovery_progress": null,
+            "history": {
+              "import_version": 1,
+              "version": 1
+            },
+            "home": {
+              "channel_resume_version": 1,
+              "row_sources": {
+                "channels": {
+                  "layout_version": 2,
+                  "read_version": 2,
+                  "summary_window_limit": 20,
+                  "version": 1
+                },
+                "max_attached_collections": 16,
+                "max_rows": 34,
+                "version": 1
+              },
+              "version": 1
+            },
+            "schema_version": 1,
+            "server_id": "00000000-0000-4000-8000-00000000005e"
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `home_capabilities/legacy_home.json`: Capabilities of a server with only the legacy Home. (217 bytes)
+    static let homeCapabilitiesLegacyHome = Answer(path: "home_capabilities/legacy_home.json", status: 200, retryAfter: nil,
+        sha256: "bf71eb6ccd700fabbb1b453093d64232e827bb3b8aac8297a4657370778e3b3a", text: #"""
+        {
+          "data": {
+            "discovery_progress": null,
+            "history": null,
+            "home": {
+              "version": 1
+            },
+            "schema_version": 1,
+            "server_id": "00000000-0000-4000-8000-00000000005e"
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `home_capabilities/newer_row_sources.json`: Capabilities whose row sources are a newer version: the legacy read. (495 bytes)
+    static let homeCapabilitiesNewerRowSources = Answer(path: "home_capabilities/newer_row_sources.json", status: 200, retryAfter: nil,
+        sha256: "e422a732467e653b079b3096e4556f8b590acde9420dc4c0dd0c7a9fb194add7", text: #"""
+        {
+          "data": {
+            "artwork": {
+              "source_metadata_version": 1,
+              "version": 1
+            },
+            "discovery_progress": null,
+            "history": {
+              "import_version": 1,
+              "version": 1
+            },
+            "home": {
+              "channel_resume_version": 2,
+              "row_sources": {
+                "max_attached_collections": 0,
+                "max_rows": 0,
+                "version": 2
+              },
+              "version": 1
+            },
+            "schema_version": 1,
+            "server_id": "00000000-0000-4000-8000-00000000005e"
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `home_capabilities/no_home.json`: Capabilities without a Home service. (323 bytes)
+    static let homeCapabilitiesNoHome = Answer(path: "home_capabilities/no_home.json", status: 200, retryAfter: nil,
+        sha256: "19a7879e4abb170773aec263ae9a2242d314ea1837d062954030091cb63908af", text: #"""
+        {
+          "data": {
+            "artwork": {
+              "source_metadata_version": 1,
+              "version": 1
+            },
+            "discovery_progress": null,
+            "history": {
+              "import_version": 1,
+              "version": 1
+            },
+            "home": null,
+            "schema_version": 1,
+            "server_id": "00000000-0000-4000-8000-00000000005e"
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `home_sources/every_row.json`: A source-aware Home with every row kind and state. (9625 bytes)
+    static let homeSourcesEveryRow = Answer(path: "home_sources/every_row.json", status: 200, retryAfter: nil,
+        sha256: "0941adcae27411cd34f9aaf644c0334eb2fd64e250b8db4bcc384182d8d465db", text: #"""
+        {
+          "data": {
+            "authority": {
+              "corpus_revision": 11,
+              "policy_revision": 7
+            },
+            "catalog_revision": "lab-v1:catalog-7",
+            "catalog_status": "ready",
+            "channels_config_v1": {
+              "config": {
+                "channel_ids": [
+                  "00000000-0000-4000-8000-0000000000c1",
+                  "00000000-0000-4000-8000-0000000000c3",
+                  "00000000-0000-4000-8000-0000000000c2"
+                ],
+                "version": 1
+              },
+              "state": "configured"
+            },
+            "continue_channel_ids": [
+              "00000000-0000-4000-8000-0000000000c3"
+            ],
+            "layout_revision": 4,
+            "row_sources": {
+              "channels": {
+                "layout_version": 2,
+                "read_version": 2,
+                "summary_window_limit": 20,
+                "version": 1
+              },
+              "max_attached_collections": 16,
+              "max_rows": 34,
+              "version": 1
+            },
+            "rows": [
+              {
+                "can_copy": false,
+                "collection_id": null,
+                "definition_revision": null,
+                "evaluated_at": "2026-12-05T19:46:45Z",
+                "hidden": false,
+                "items": [
+                  {
+                    "backdrop_iid": "00000000-0000-4000-8000-00000000b101",
+                    "id": "movie:00000000-0000-4000-8000-000000000101",
+                    "media_id": {
+                      "Movie": "00000000-0000-4000-8000-000000000101"
+                    },
+                    "media_type": "movie",
+                    "playback": {
+                      "hint": "resume",
+                      "target_media_id": "00000000-0000-4000-8000-000000000101",
+                      "target_media_type": "movie"
+                    },
+                    "poster_iid": "00000000-0000-4000-8000-000000009101",
+                    "ratings": {
+                      "audience": 7.5
+                    },
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "title": "Arrival",
+                    "watch": {
+                      "duration_seconds": 5400.0,
+                      "last_watched_epoch_seconds": 1796400000,
+                      "position_seconds": 1800.0,
+                      "progress": 0.33333334,
+                      "state": "in_progress"
+                    }
+                  },
+                  {
+                    "id": "series:00000000-0000-4000-8000-000000000201",
+                    "media_id": {
+                      "Series": "00000000-0000-4000-8000-000000000201"
+                    },
+                    "media_type": "series",
+                    "playback": {
+                      "hint": "next_episode",
+                      "target_media_id": "00000000-0000-4000-8000-000000000401",
+                      "target_media_type": "episode"
+                    },
+                    "poster_iid": "00000000-0000-4000-8000-000000009201",
+                    "ratings": {
+                      "audience": 7.5
+                    },
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "subtitle": "S2 E4",
+                    "title": "Severance",
+                    "watch": {
+                      "duration_seconds": 5400.0,
+                      "last_watched_epoch_seconds": 1796400000,
+                      "position_seconds": 0.0,
+                      "progress": 0.0,
+                      "state": "unwatched"
+                    }
+                  }
+                ],
+                "kind": "continue_watching",
+                "pinned": true,
+                "position": 0,
+                "reason": null,
+                "row_key": "continue_watching",
+                "source": {
+                  "kind": "operational"
+                },
+                "state": "ready",
+                "title": "Continue watching",
+                "unavailable_reason": null
+              },
+              {
+                "can_copy": false,
+                "collection_id": null,
+                "definition_revision": null,
+                "evaluated_at": null,
+                "hidden": false,
+                "items": [],
+                "kind": "channels",
+                "pinned": false,
+                "position": 1,
+                "reason": null,
+                "row_key": "channels",
+                "source": {
+                  "channel_ids": [
+                    "00000000-0000-4000-8000-0000000000c1",
+                    "00000000-0000-4000-8000-0000000000c2"
+                  ],
+                  "kind": "channels",
+                  "version": 1
+                },
+                "state": "ready",
+                "title": "Channels",
+                "unavailable_reason": null
+              },
+              {
+                "can_copy": true,
+                "collection_id": "00000000-0000-4000-8000-0000000000ca",
+                "definition_revision": "lab-v1:recently-added",
+                "evaluated_at": "2026-12-05T19:46:46Z",
+                "hidden": false,
+                "items": [
+                  {
+                    "id": "movie:00000000-0000-4000-8000-000000000102",
+                    "media_id": {
+                      "Movie": "00000000-0000-4000-8000-000000000102"
+                    },
+                    "media_type": "movie",
+                    "playback": {
+                      "hint": "play",
+                      "target_media_id": "00000000-0000-4000-8000-000000000102",
+                      "target_media_type": "movie"
+                    },
+                    "poster_iid": "00000000-0000-4000-8000-000000009102",
+                    "ratings": {
+                      "audience": 7.5,
+                      "critic": 9.1
+                    },
+                    "reason": "Recently added",
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "title": "Paddington 2",
+                    "watch": {
+                      "last_watched_epoch_seconds": 1796300000,
+                      "progress": 1.0,
+                      "state": "completed"
+                    }
+                  },
+                  {
+                    "id": "series:00000000-0000-4000-8000-000000000202",
+                    "media_id": {
+                      "Series": "00000000-0000-4000-8000-000000000202"
+                    },
+                    "media_type": "series",
+                    "poster_iid": "00000000-0000-4000-8000-000000009202",
+                    "ratings": {
+                      "audience": 7.5
+                    },
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "title": "Andor"
+                  }
+                ],
+                "kind": "collection",
+                "pinned": false,
+                "position": 2,
+                "reason": "New in your libraries",
+                "row_key": "recently_added",
+                "source": {
+                  "definition_revision": "lab-v1:recently-added",
+                  "kind": "catalog"
+                },
+                "state": "ready",
+                "title": "Recently added",
+                "unavailable_reason": null
+              },
+              {
+                "can_copy": false,
+                "collection_id": "00000000-0000-4000-8000-0000000000c0",
+                "definition_revision": "3",
+                "evaluated_at": "2026-12-05T19:46:41Z",
+                "hidden": false,
+                "items": [
+                  {
+                    "id": "season:00000000-0000-4000-8000-000000000301",
+                    "media_id": {
+                      "Season": "00000000-0000-4000-8000-000000000301"
+                    },
+                    "media_type": "season",
+                    "poster_iid": "00000000-0000-4000-8000-000000009301",
+                    "ratings": {
+                      "audience": 7.5
+                    },
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "title": "Season 1"
+                  },
+                  {
+                    "backdrop_iid": "00000000-0000-4000-8000-00000000b401",
+                    "id": "episode:00000000-0000-4000-8000-000000000401",
+                    "media_id": {
+                      "Episode": "00000000-0000-4000-8000-000000000401"
+                    },
+                    "media_type": "episode",
+                    "playback": {
+                      "hint": "play",
+                      "target_media_id": "00000000-0000-4000-8000-000000000401",
+                      "target_media_type": "episode"
+                    },
+                    "poster_iid": "00000000-0000-4000-8000-000000009401",
+                    "ratings": {
+                      "audience": 7.5
+                    },
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "title": "Hello, Ms. Cobel"
+                  }
+                ],
+                "kind": "collection",
+                "pinned": false,
+                "position": 3,
+                "reason": null,
+                "row_key": "collection_000000000000400080000000000000c0",
+                "source": {
+                  "collection_id": "00000000-0000-4000-8000-0000000000c0",
+                  "definition_revision": 3,
+                  "evaluated_at": "2026-12-05T19:46:41Z",
+                  "kind": "collection",
+                  "membership_fingerprint": "lab-v1:members",
+                  "rule_hash": "lab-v1:rule",
+                  "window_limit": 20
+                },
+                "state": "ready",
+                "title": "Office dramas",
+                "unavailable_reason": null
+              },
+              {
+                "can_copy": true,
+                "collection_id": null,
+                "definition_revision": null,
+                "evaluated_at": null,
+                "hidden": true,
+                "items": [],
+                "kind": "collection",
+                "pinned": false,
+                "position": 4,
+                "reason": "You have not started these",
+                "row_key": "unwatched_series",
+                "state": "hidden",
+                "title": "Series to start",
+                "unavailable_reason": null
+              },
+              {
+                "can_copy": true,
+                "collection_id": "00000000-0000-4000-8000-0000000000cb",
+                "definition_revision": "lab-v1:top-rated",
+                "evaluated_at": null,
+                "hidden": false,
+                "items": [],
+                "kind": "collection",
+                "pinned": false,
+                "position": 5,
+                "reason": "Rated highly by audiences",
+                "row_key": "top_rated",
+                "source": {
+                  "definition_revision": "lab-v1:top-rated",
+                  "kind": "catalog"
+                },
+                "state": "unavailable",
+                "title": "Top rated",
+                "unavailable_reason": "home_evaluation_timeout"
+              }
+            ],
+            "schema_version": 2,
+            "server_id": "00000000-0000-4000-8000-00000000005e",
+            "suggestions": {
+              "enrollment": "pending",
+              "recommended_row_keys": [
+                "recently_added",
+                "top_rated"
+              ],
+              "version": 1
+            },
+            "taste": {
+              "enabled": false,
+              "supported": false
+            }
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `home_sources/no_channels_saved.json`: A source-aware Home with no saved Channels configuration. (3466 bytes)
+    static let homeSourcesNoChannelsSaved = Answer(path: "home_sources/no_channels_saved.json", status: 200, retryAfter: nil,
+        sha256: "2ec14464f73f1dd7bc074941c4ae0b3227827d6fb0dc02640eaef9e9504148d9", text: #"""
+        {
+          "data": {
+            "authority": {
+              "corpus_revision": 11,
+              "policy_revision": 7
+            },
+            "catalog_revision": "lab-v1:catalog-7",
+            "catalog_status": "ready",
+            "channels_config_v1": {
+              "state": "not_configured"
+            },
+            "layout_revision": 4,
+            "row_sources": {
+              "channels": {
+                "layout_version": 2,
+                "read_version": 2,
+                "summary_window_limit": 20,
+                "version": 1
+              },
+              "max_attached_collections": 16,
+              "max_rows": 34,
+              "version": 1
+            },
+            "rows": [
+              {
+                "can_copy": false,
+                "collection_id": null,
+                "definition_revision": null,
+                "evaluated_at": "2026-12-05T19:46:45Z",
+                "hidden": false,
+                "items": [],
+                "kind": "continue_watching",
+                "pinned": true,
+                "position": 0,
+                "reason": null,
+                "row_key": "continue_watching",
+                "source": {
+                  "kind": "operational"
+                },
+                "state": "empty",
+                "title": "Continue watching",
+                "unavailable_reason": null
+              },
+              {
+                "can_copy": true,
+                "collection_id": "00000000-0000-4000-8000-0000000000ca",
+                "definition_revision": "lab-v1:recently-added",
+                "evaluated_at": "2026-12-05T19:46:46Z",
+                "hidden": false,
+                "items": [
+                  {
+                    "id": "movie:00000000-0000-4000-8000-000000000102",
+                    "media_id": {
+                      "Movie": "00000000-0000-4000-8000-000000000102"
+                    },
+                    "media_type": "movie",
+                    "playback": {
+                      "hint": "play",
+                      "target_media_id": "00000000-0000-4000-8000-000000000102",
+                      "target_media_type": "movie"
+                    },
+                    "poster_iid": "00000000-0000-4000-8000-000000009102",
+                    "ratings": {
+                      "audience": 7.5,
+                      "critic": 9.1
+                    },
+                    "reason": "Recently added",
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "title": "Paddington 2",
+                    "watch": {
+                      "last_watched_epoch_seconds": 1796300000,
+                      "progress": 1.0,
+                      "state": "completed"
+                    }
+                  },
+                  {
+                    "id": "series:00000000-0000-4000-8000-000000000202",
+                    "media_id": {
+                      "Series": "00000000-0000-4000-8000-000000000202"
+                    },
+                    "media_type": "series",
+                    "poster_iid": "00000000-0000-4000-8000-000000009202",
+                    "ratings": {
+                      "audience": 7.5
+                    },
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "title": "Andor"
+                  }
+                ],
+                "kind": "collection",
+                "pinned": false,
+                "position": 1,
+                "reason": "New in your libraries",
+                "row_key": "recently_added",
+                "source": {
+                  "definition_revision": "lab-v1:recently-added",
+                  "kind": "catalog"
+                },
+                "state": "ready",
+                "title": "Recently added",
+                "unavailable_reason": null
+              }
+            ],
+            "schema_version": 2,
+            "server_id": "00000000-0000-4000-8000-00000000005e",
+            "suggestions": {
+              "enrollment": "skipped",
+              "recommended_row_keys": [
+                "recently_added",
+                "top_rated"
+              ],
+              "version": 1
+            },
+            "taste": {
+              "enabled": false,
+              "supported": false
+            }
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `home_legacy/legacy.json`: A legacy (schema 1) Home. (7992 bytes)
+    static let homeLegacy = Answer(path: "home_legacy/legacy.json", status: 200, retryAfter: nil,
+        sha256: "55f9d61288d5f2caec4d36e1f0d0899928c46c6b9df131722528c1e087b9c9c4", text: #"""
+        {
+          "data": {
+            "authority": {
+              "corpus_revision": 11,
+              "policy_revision": 7
+            },
+            "catalog_revision": "lab-v1:catalog-7",
+            "catalog_status": "ready",
+            "layout_revision": 4,
+            "row_sources": {
+              "channels": {
+                "layout_version": 2,
+                "read_version": 2,
+                "summary_window_limit": 20,
+                "version": 1
+              },
+              "max_attached_collections": 16,
+              "max_rows": 33,
+              "version": 1
+            },
+            "rows": [
+              {
+                "can_copy": false,
+                "collection_id": null,
+                "definition_revision": null,
+                "evaluated_at": "2026-12-05T19:46:45Z",
+                "hidden": false,
+                "items": [
+                  {
+                    "backdrop_iid": "00000000-0000-4000-8000-00000000b101",
+                    "id": "movie:00000000-0000-4000-8000-000000000101",
+                    "media_id": {
+                      "Movie": "00000000-0000-4000-8000-000000000101"
+                    },
+                    "media_type": "movie",
+                    "playback": {
+                      "hint": "resume",
+                      "target_media_id": "00000000-0000-4000-8000-000000000101",
+                      "target_media_type": "movie"
+                    },
+                    "poster_iid": "00000000-0000-4000-8000-000000009101",
+                    "ratings": {
+                      "audience": 7.5
+                    },
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "title": "Arrival",
+                    "watch": {
+                      "duration_seconds": 5400.0,
+                      "last_watched_epoch_seconds": 1796400000,
+                      "position_seconds": 1800.0,
+                      "progress": 0.33333334,
+                      "state": "in_progress"
+                    }
+                  },
+                  {
+                    "id": "series:00000000-0000-4000-8000-000000000201",
+                    "media_id": {
+                      "Series": "00000000-0000-4000-8000-000000000201"
+                    },
+                    "media_type": "series",
+                    "playback": {
+                      "hint": "next_episode",
+                      "target_media_id": "00000000-0000-4000-8000-000000000401",
+                      "target_media_type": "episode"
+                    },
+                    "poster_iid": "00000000-0000-4000-8000-000000009201",
+                    "ratings": {
+                      "audience": 7.5
+                    },
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "subtitle": "S2 E4",
+                    "title": "Severance",
+                    "watch": {
+                      "duration_seconds": 5400.0,
+                      "last_watched_epoch_seconds": 1796400000,
+                      "position_seconds": 0.0,
+                      "progress": 0.0,
+                      "state": "unwatched"
+                    }
+                  }
+                ],
+                "kind": "continue_watching",
+                "pinned": true,
+                "position": 0,
+                "reason": null,
+                "row_key": "continue_watching",
+                "source": {
+                  "kind": "operational"
+                },
+                "state": "ready",
+                "title": "Continue watching",
+                "unavailable_reason": null
+              },
+              {
+                "can_copy": true,
+                "collection_id": "00000000-0000-4000-8000-0000000000ca",
+                "definition_revision": "lab-v1:recently-added",
+                "evaluated_at": "2026-12-05T19:46:46Z",
+                "hidden": false,
+                "items": [
+                  {
+                    "id": "movie:00000000-0000-4000-8000-000000000102",
+                    "media_id": {
+                      "Movie": "00000000-0000-4000-8000-000000000102"
+                    },
+                    "media_type": "movie",
+                    "playback": {
+                      "hint": "play",
+                      "target_media_id": "00000000-0000-4000-8000-000000000102",
+                      "target_media_type": "movie"
+                    },
+                    "poster_iid": "00000000-0000-4000-8000-000000009102",
+                    "ratings": {
+                      "audience": 7.5,
+                      "critic": 9.1
+                    },
+                    "reason": "Recently added",
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "title": "Paddington 2",
+                    "watch": {
+                      "last_watched_epoch_seconds": 1796300000,
+                      "progress": 1.0,
+                      "state": "completed"
+                    }
+                  },
+                  {
+                    "id": "series:00000000-0000-4000-8000-000000000202",
+                    "media_id": {
+                      "Series": "00000000-0000-4000-8000-000000000202"
+                    },
+                    "media_type": "series",
+                    "poster_iid": "00000000-0000-4000-8000-000000009202",
+                    "ratings": {
+                      "audience": 7.5
+                    },
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "title": "Andor"
+                  }
+                ],
+                "kind": "collection",
+                "pinned": false,
+                "position": 1,
+                "reason": "New in your libraries",
+                "row_key": "recently_added",
+                "source": {
+                  "definition_revision": "lab-v1:recently-added",
+                  "kind": "catalog"
+                },
+                "state": "ready",
+                "title": "Recently added",
+                "unavailable_reason": null
+              },
+              {
+                "can_copy": false,
+                "collection_id": "00000000-0000-4000-8000-0000000000c0",
+                "definition_revision": "3",
+                "evaluated_at": "2026-12-05T19:46:41Z",
+                "hidden": false,
+                "items": [
+                  {
+                    "id": "season:00000000-0000-4000-8000-000000000301",
+                    "media_id": {
+                      "Season": "00000000-0000-4000-8000-000000000301"
+                    },
+                    "media_type": "season",
+                    "poster_iid": "00000000-0000-4000-8000-000000009301",
+                    "ratings": {
+                      "audience": 7.5
+                    },
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "title": "Season 1"
+                  },
+                  {
+                    "backdrop_iid": "00000000-0000-4000-8000-00000000b401",
+                    "id": "episode:00000000-0000-4000-8000-000000000401",
+                    "media_id": {
+                      "Episode": "00000000-0000-4000-8000-000000000401"
+                    },
+                    "media_type": "episode",
+                    "playback": {
+                      "hint": "play",
+                      "target_media_id": "00000000-0000-4000-8000-000000000401",
+                      "target_media_type": "episode"
+                    },
+                    "poster_iid": "00000000-0000-4000-8000-000000009401",
+                    "ratings": {
+                      "audience": 7.5
+                    },
+                    "release_date": "2019-05-03",
+                    "release_year": 2019,
+                    "runtime_minutes": 104,
+                    "title": "Hello, Ms. Cobel"
+                  }
+                ],
+                "kind": "collection",
+                "pinned": false,
+                "position": 2,
+                "reason": null,
+                "row_key": "collection_000000000000400080000000000000c0",
+                "source": {
+                  "collection_id": "00000000-0000-4000-8000-0000000000c0",
+                  "definition_revision": 3,
+                  "evaluated_at": "2026-12-05T19:46:41Z",
+                  "kind": "collection",
+                  "membership_fingerprint": "lab-v1:members",
+                  "rule_hash": "lab-v1:rule",
+                  "window_limit": 20
+                },
+                "state": "ready",
+                "title": "Office dramas",
+                "unavailable_reason": null
+              },
+              {
+                "can_copy": true,
+                "collection_id": null,
+                "definition_revision": null,
+                "evaluated_at": null,
+                "hidden": true,
+                "items": [],
+                "kind": "collection",
+                "pinned": false,
+                "position": 3,
+                "reason": "You have not started these",
+                "row_key": "unwatched_series",
+                "state": "hidden",
+                "title": "Series to start",
+                "unavailable_reason": null
+              }
+            ],
+            "schema_version": 1,
+            "server_id": "00000000-0000-4000-8000-00000000005e",
+            "suggestions": {
+              "enrollment": "configured",
+              "recommended_row_keys": [
+                "recently_added",
+                "top_rated"
+              ],
+              "version": 1
+            },
+            "taste": {
+              "enabled": false,
+              "supported": false
+            }
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `home_legacy/unconfigured_catalog.json`: A legacy Home whose catalog is not configured. (1335 bytes)
+    static let homeLegacyUnconfiguredCatalog = Answer(path: "home_legacy/unconfigured_catalog.json", status: 200, retryAfter: nil,
+        sha256: "2054a0c8687a436e0e53e6102adcb7af7ba1220e9660c6cfd97dcba2a770a8cb", text: #"""
+        {
+          "data": {
+            "authority": {
+              "corpus_revision": 11,
+              "policy_revision": 7
+            },
+            "catalog_revision": "lab-v1:catalog-7",
+            "catalog_status": "unconfigured",
+            "layout_revision": 4,
+            "row_sources": {
+              "channels": {
+                "layout_version": 2,
+                "read_version": 2,
+                "summary_window_limit": 20,
+                "version": 1
+              },
+              "max_attached_collections": 16,
+              "max_rows": 33,
+              "version": 1
+            },
+            "rows": [
+              {
+                "can_copy": false,
+                "collection_id": null,
+                "definition_revision": null,
+                "evaluated_at": "2026-12-05T19:46:45Z",
+                "hidden": false,
+                "items": [],
+                "kind": "continue_watching",
+                "pinned": true,
+                "position": 0,
+                "reason": null,
+                "row_key": "continue_watching",
+                "source": {
+                  "kind": "operational"
+                },
+                "state": "empty",
+                "title": "Continue watching",
+                "unavailable_reason": null
+              }
+            ],
+            "schema_version": 1,
+            "server_id": "00000000-0000-4000-8000-00000000005e",
+            "suggestions": {
+              "enrollment": "pending",
+              "recommended_row_keys": [
+                "recently_added",
+                "top_rated"
+              ],
+              "version": 1
+            },
+            "taste": {
+              "enabled": false,
+              "supported": false
+            }
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `catalog_index/all_libraries.json`: An all-libraries index over two libraries (movies and a series), with its normalized query and observation. (1972 bytes)
+    static let catalogIndexAllLibraries = Answer(path: "catalog_index/all_libraries.json", status: 200, retryAfter: nil,
+        sha256: "a4d1c2d94dcc2e0ca83bff01329b59b00f23ed881972b05b90acc6a8c6e4c41f", text: #"""
+        {
+          "data": {
+            "complete": true,
+            "counts": {
+              "movies": {
+                "matched": 2,
+                "total": 5
+              },
+              "series": {
+                "matched": 1,
+                "total": 1
+              }
+            },
+            "items": [
+              {
+                "library_id": "00000000-0000-4000-8000-0000000000a1",
+                "media_id": {
+                  "Movie": "00000000-0000-4000-8000-000000000101"
+                }
+              },
+              {
+                "library_id": "00000000-0000-4000-8000-0000000000a2",
+                "media_id": {
+                  "Series": "00000000-0000-4000-8000-000000000201"
+                }
+              },
+              {
+                "library_id": "00000000-0000-4000-8000-0000000000a2",
+                "media_id": {
+                  "Movie": "00000000-0000-4000-8000-000000000102"
+                }
+              }
+            ],
+            "movies": [
+              0,
+              2
+            ],
+            "normalized_query": {
+              "expression": null,
+              "filters": {
+                "genres": [],
+                "library_ids": [
+                  "00000000-0000-4000-8000-0000000000a1",
+                  "00000000-0000-4000-8000-0000000000a2"
+                ],
+                "media_type": null,
+                "rating_range": null,
+                "resolution_range": null,
+                "watch_status": null,
+                "year_range": null
+              },
+              "search": null,
+              "sort": {
+                "order": "ascending",
+                "primary": "title",
+                "secondary": null
+              }
+            },
+            "observation": {
+              "authority": {
+                "corpus_revision": 11,
+                "policy_revision": 7,
+                "server_id": "00000000-0000-4000-8000-00000000005e"
+              },
+              "member_count": 3,
+              "ordered_membership_hash": "lab-v1:members",
+              "query_hash": "lab-v1:query"
+            },
+            "request_id": "00000000-0000-4000-8000-00000000beef",
+            "schema_version": 1,
+            "series": [
+              1
+            ],
+            "stamp": {
+              "account_id": "00000000-0000-4000-8000-000000000acc",
+              "catalog_sequence": 42,
+              "corpus_revision": 11,
+              "policy_revision": 7,
+              "server_id": "00000000-0000-4000-8000-00000000005e",
+              "watch_sequence": 9
+            }
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `catalog_index/no_readable_library.json`: The index of an account that may read no library. (667 bytes)
+    static let catalogIndexNoReadableLibrary = Answer(path: "catalog_index/no_readable_library.json", status: 200, retryAfter: nil,
+        sha256: "f7bcf54f0121ecc7157085ffb7521b8624d147fdf2f5d85f3335baa894046f40", text: #"""
+        {
+          "data": {
+            "complete": true,
+            "counts": {
+              "movies": {
+                "matched": 0,
+                "total": 0
+              },
+              "series": {
+                "matched": 0,
+                "total": 0
+              }
+            },
+            "items": [],
+            "movies": [],
+            "normalized_query": null,
+            "observation": null,
+            "request_id": "00000000-0000-4000-8000-00000000bef0",
+            "schema_version": 1,
+            "series": [],
+            "stamp": {
+              "account_id": "00000000-0000-4000-8000-000000000acc",
+              "catalog_sequence": 42,
+              "corpus_revision": 11,
+              "policy_revision": 7,
+              "server_id": "00000000-0000-4000-8000-00000000005e",
+              "watch_sequence": 9
+            }
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `errors/catalog_index_preparing.json`: The 409 `catalog_index_preparing` refusal, with `Retry-After: 1`. (150 bytes)
+    static let errorCatalogIndexPreparing = Answer(path: "errors/catalog_index_preparing.json", status: 409, retryAfter: "1",
+        sha256: "ffb0639c7e54d486c2d607bdff14696dfe867e86831ae50bfe4722bed680443a", text: #"""
+        {
+          "error": {
+            "code": "catalog_index_preparing",
+            "message": "catalog_index_preparing",
+            "retry_after_seconds": 1,
+            "status": 409
+          }
+        }
+        """#)
+
+    /// `errors/reason_token.json`: A 409 whose reason is the token `index_changed`. (71 bytes)
+    static let errorReasonToken = Answer(path: "errors/reason_token.json", status: 409, retryAfter: nil,
+        sha256: "a8104a9de6177dd0b2f3eca641112c8713b03467b93537b6dc1bc6ef12eeeda5", text: #"""
+        {
+          "error": {
+            "message": "index_changed",
+            "status": 409
+          }
+        }
+        """#)
+
+    /// `errors/reason_prose.json`: A 404 whose reason is prose. (73 bytes)
+    static let errorReasonProse = Answer(path: "errors/reason_prose.json", status: 404, retryAfter: nil,
+        sha256: "e4af352a3eb753fd8daeaa66b583899affc200c5779b42f887fd239a77bd05b8", text: #"""
+        {
+          "error": {
+            "message": "Media not found",
+            "status": 404
+          }
+        }
+        """#)
+
+    /// `media_progress/in_progress.json`: Progress of an item a quarter watched. (197 bytes)
+    static let mediaProgressInProgress = Answer(path: "media_progress/in_progress.json", status: 200, retryAfter: nil,
+        sha256: "71a819d829dd996462c22750e570510c606f872e54f74e1f951f4c3cab59e9ee", text: #"""
+        {
+          "data": {
+            "duration": 7200.0,
+            "is_completed": false,
+            "media_id": "00000000-0000-4000-8000-000000000401",
+            "percentage": 25.0,
+            "position": 1800.0
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `media_progress/completed_without_progress.json`: An item completed without stored progress (0/0, 100%). (191 bytes)
+    static let mediaProgressCompletedWithoutProgress = Answer(path: "media_progress/completed_without_progress.json", status: 200, retryAfter: nil,
+        sha256: "64c63816e7de22a0fa4edd7d679c690f6d8e767dc3655abf96c43de5b429eed5", text: #"""
+        {
+          "data": {
+            "duration": 0.0,
+            "is_completed": true,
+            "media_id": "00000000-0000-4000-8000-000000000401",
+            "percentage": 100.0,
+            "position": 0.0
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `media_progress/unknown_duration.json`: Progress with no known duration: a null percentage. (192 bytes)
+    static let mediaProgressUnknownDuration = Answer(path: "media_progress/unknown_duration.json", status: 200, retryAfter: nil,
+        sha256: "d94754ff2e4c30d3471be064371781bd5a5b6fae752499286d52aece6e95c09a", text: #"""
+        {
+          "data": {
+            "duration": 0.0,
+            "is_completed": false,
+            "media_id": "00000000-0000-4000-8000-000000000401",
+            "percentage": null,
+            "position": 30.0
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `media_progress/no_progress.json`: An item with neither progress nor a completion (`data: null`). (42 bytes)
+    static let mediaProgressNone = Answer(path: "media_progress/no_progress.json", status: 200, retryAfter: nil,
+        sha256: "b9bcf30a2ec5a0d5f7ab4b2db2a61e7102ae421e8d151c438319b17ac760d89d", text: #"""
+        {
+          "data": null,
+          "status": "success"
+        }
+        """#)
+
+    /// `series_watch/started.json`: A series partway through its first season, resuming S1E3. (1241 bytes)
+    static let seriesWatchStarted = Answer(path: "series_watch/started.json", status: 200, retryAfter: nil,
+        sha256: "f431fbe6495157d807b04b46324498dbe46c28db3d2c9267769e82172350b2f5", text: #"""
+        {
+          "data": {
+            "in_progress": 1,
+            "next_episode": {
+              "key": {
+                "episode_number": 3,
+                "season_number": 1,
+                "tmdb_series_id": 95396
+              },
+              "playable_media_id": "00000000-0000-4000-8000-000000000403",
+              "reason": "resume_in_progress"
+            },
+            "seasons": {
+              "1": {
+                "episodes": {
+                  "1": {
+                    "state": "completed"
+                  },
+                  "2": {
+                    "state": "completed"
+                  },
+                  "3": {
+                    "progress": 0.4,
+                    "state": "in_progress"
+                  },
+                  "4": {
+                    "state": "unwatched"
+                  }
+                },
+                "in_progress": 1,
+                "is_completed": false,
+                "key": {
+                  "season_number": 1,
+                  "tmdb_series_id": 95396
+                },
+                "total": 9,
+                "watched": 2
+              },
+              "2": {
+                "episodes": {
+                  "1": {
+                    "state": "unwatched"
+                  }
+                },
+                "in_progress": 0,
+                "is_completed": false,
+                "key": {
+                  "season_number": 2,
+                  "tmdb_series_id": 95396
+                },
+                "total": 10,
+                "watched": 0
+              }
+            },
+            "tmdb_series_id": 95396,
+            "total_episodes": 19,
+            "watched": 2
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `series_watch/finished.json`: A finished series with no next episode. (554 bytes)
+    static let seriesWatchFinished = Answer(path: "series_watch/finished.json", status: 200, retryAfter: nil,
+        sha256: "d9e491ef2cde748f47e4ab769c818a57884eba21797dd4c4a92a867697bf1fd5", text: #"""
+        {
+          "data": {
+            "in_progress": 0,
+            "next_episode": null,
+            "seasons": {
+              "1": {
+                "episodes": {
+                  "1": {
+                    "state": "completed"
+                  },
+                  "2": {
+                    "state": "completed"
+                  }
+                },
+                "in_progress": 0,
+                "is_completed": true,
+                "key": {
+                  "season_number": 1,
+                  "tmdb_series_id": 95396
+                },
+                "total": 2,
+                "watched": 2
+              }
+            },
+            "tmdb_series_id": 95396,
+            "total_episodes": 2,
+            "watched": 2
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `next_episode/resume.json`: The next episode, S1E3, resuming. (246 bytes)
+    static let nextEpisodeResume = Answer(path: "next_episode/resume.json", status: 200, retryAfter: nil,
+        sha256: "663f96012c9311373acffd232b930f0dd476eecc6758472c6bc91f09b332c1f9", text: #"""
+        {
+          "data": {
+            "key": {
+              "episode_number": 3,
+              "season_number": 1,
+              "tmdb_series_id": 95396
+            },
+            "playable_media_id": "00000000-0000-4000-8000-000000000403",
+            "reason": "resume_in_progress"
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `next_episode/none.json`: A series with no next episode (`data: null`). (42 bytes)
+    static let nextEpisodeNone = Answer(path: "next_episode/none.json", status: 200, retryAfter: nil,
+        sha256: "b9bcf30a2ec5a0d5f7ab4b2db2a61e7102ae421e8d151c438319b17ac760d89d", text: #"""
+        {
+          "data": null,
+          "status": "success"
+        }
+        """#)
+
+    /// Every answer above, for the byte check.
+    static let all: [Answer] = [
+        homeCapabilitiesSourceAware,
+        homeCapabilitiesLegacyHome,
+        homeCapabilitiesNewerRowSources,
+        homeCapabilitiesNoHome,
+        homeSourcesEveryRow,
+        homeSourcesNoChannelsSaved,
+        homeLegacy,
+        homeLegacyUnconfiguredCatalog,
+        catalogIndexAllLibraries,
+        catalogIndexNoReadableLibrary,
+        errorCatalogIndexPreparing,
+        errorReasonToken,
+        errorReasonProse,
+        mediaProgressInProgress,
+        mediaProgressCompletedWithoutProgress,
+        mediaProgressUnknownDuration,
+        mediaProgressNone,
+        seriesWatchStarted,
+        seriesWatchFinished,
+        nextEpisodeResume,
+        nextEpisodeNone,
+    ]
+}
