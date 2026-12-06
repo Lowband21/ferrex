@@ -4,12 +4,17 @@
 //! restates one of its types field for field (the compiler rejects a
 //! mismatch), so the types cross as they are, in this crate's namespace:
 //! `FerrexConnectFfi` in Swift and `com.ferrex.connectivity` in Kotlin.
+use std::sync::Arc;
+
 use ferrex_client_core::{
     ResponseError,
     catalog_index::{
-        CatalogFilterMode, CatalogIndex, CatalogIndexCapabilities,
-        CatalogIndexCount, CatalogIndexItem, CatalogIndexStamp,
-        CatalogIndexSummary, CatalogIndexWindow, CatalogMediaKind, CatalogSort,
+        CatalogFilterMode, CatalogIndex, CatalogIndexAnswerError,
+        CatalogIndexCapabilities, CatalogIndexCount, CatalogIndexItem,
+        CatalogIndexQuery, CatalogIndexRequest as Request,
+        CatalogIndexRequestError, CatalogIndexScope, CatalogIndexStamp,
+        CatalogIndexSummary, CatalogIndexWindow, CatalogMediaKind,
+        CatalogRange, CatalogSort, CatalogSortOrder, CatalogWatchStatus,
     },
     home::{
         Home, HomeCapabilities, HomeCatalogStatus, HomeChannelList,
@@ -194,7 +199,8 @@ pub struct CatalogIndexSummary {
 /// A library catalog index response, decoded and checked in Rust. The keys
 /// stay here; hosts read them in windows of at most 256.
 ///
-/// `decode` checks the response on its own:
+/// `decode_answer` checks an answer against the `CatalogIndexRequest` built
+/// for it, and `decode` checks a response on its own. Either checks:
 /// - the success envelope, at most 32 MiB;
 /// - schema version 1, `complete`, and at most 100,000 keys;
 /// - non-nil request, account and server ids, and non-negative catalog and
@@ -207,29 +213,33 @@ pub struct CatalogIndexSummary {
 /// - no unknown key in the stamp, `normalized_query` or `observation`, which
 ///   are strict request types too.
 ///
-/// The caller checks against its request and session, from `summary()` and
-/// `window()`:
-/// - `request_id` is the request's;
-/// - the stamp's account, server, policy and corpus revisions are the
-///   session's, and the stamp equals the request's `expected` when it sent
-///   one;
-/// - `total` is at most what it asked for, a query that does not narrow
-///   membership has `total == matched` in each partition it asked for, and a
-///   query for one kind leaves the other partition empty;
-/// - every key's `library_id` is a library the session may read (window by
-///   window).
+/// `decode_answer` also checks what Android's `LibraryCatalogResponse.validate`
+/// (one library) and `validateAllForCollection` (all libraries) check against
+/// the request: its request id and expected stamp; at most the `max_members`
+/// keys of the capabilities it was built with, each of the kind asked for and
+/// in its scope; `total == matched` for
+/// a query that does not narrow membership, and one library's other partition
+/// empty; `normalized_query` equal to the one the request implies; on an
+/// all-libraries read, the observation proof (the stamp's authority, the
+/// canonical hashes of the normalized query and of the media ids in order,
+/// and the key count); and, for a session that may read no library, no key,
+/// no totals and neither a query nor a proof. The normalized query is compared
+/// once the server's type has read it, so an echo that leaves out a key whose
+/// value is null is the same query, where Android and iOS compare the JSON. A
+/// failed check is `CatalogIndexAnswerError.Mismatch`, apart from an answer
+/// that is no valid index (`Unusable`).
 ///
-/// Nobody can check the rest yet. `normalized_query` and `observation` are
-/// decoded and then dropped, and neither is exposed, so these go unchecked:
-/// - the normalized query equals the one the request implies;
-/// - the observation proof: its authority is the stamp's, `query_hash` is the
-///   canonical hash of the normalized query, `member_count` is `total`, and
-///   `ordered_membership_hash` is the canonical hash of the media ids in
-///   order;
-/// - both are absent exactly when the session may read no library.
+/// The caller checks what needs the session's authority, from `summary()`:
+/// the stamp's account, server, policy and corpus revisions are the
+/// session's, and a scoped read's library is one the session may read
+/// (before sending).
 ///
-/// Android's `validateAllForCollection` checks all of these. This handle does
-/// not replace it until decoding takes the request.
+/// `decode` knows no request: its caller checks the request id, the expected
+/// stamp, the key count, the totals and each key's library from `summary()`
+/// and `window()`. It drops the normalized query and the observation, so its
+/// caller can check the query only from the raw bytes (as iOS's
+/// `LiveLibraryIndex` does), and the proof goes unchecked, as on Android's
+/// library read.
 #[derive(Debug, uniffi::Object)]
 pub struct CatalogIndexHandle(CatalogIndex);
 
@@ -263,6 +273,27 @@ impl CatalogIndexHandle {
         CatalogIndex::decode(status, retry_after.as_deref(), &body).map(Self)
     }
 
+    /// Decode the answer to `request` from its HTTP status, its `Retry-After`
+    /// header as received (or nil), and the whole body, and check it against
+    /// the request. What `decode` would refuse is `Unusable` with `decode`'s
+    /// `ResponseError`, refusals included; a valid index that does not answer
+    /// the request is `Mismatch`.
+    #[uniffi::constructor]
+    pub fn decode_answer(
+        request: Arc<CatalogIndexRequest>,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<Self, CatalogIndexAnswerError> {
+        CatalogIndex::decode_answer(
+            &request.0,
+            status,
+            retry_after.as_deref(),
+            &body,
+        )
+        .map(Self)
+    }
+
     /// Everything about the index except its items.
     pub fn summary(&self) -> CatalogIndexSummary {
         self.0.summary()
@@ -272,6 +303,140 @@ impl CatalogIndexHandle {
     /// reads an empty window.
     pub fn window(&self, offset: u32, limit: u32) -> CatalogIndexWindow {
         self.0.window(offset, limit)
+    }
+}
+
+/// A sort direction.
+#[uniffi::remote(Enum)]
+pub enum CatalogSortOrder {
+    Ascending,
+    Descending,
+}
+
+/// An inclusive range of one filter.
+#[uniffi::remote(Record)]
+pub struct CatalogRange {
+    pub min: u16,
+    pub max: u16,
+}
+
+/// A watch-state filter.
+#[uniffi::remote(Enum)]
+pub enum CatalogWatchStatus {
+    Unwatched,
+    InProgress,
+    Completed,
+    /// Watched within the last `days` days, 1 to 36,500.
+    RecentlyWatched {
+        days: u32,
+    },
+}
+
+/// What an index read asks for (Android's `LibraryBrowseQuery`). The request
+/// sends it canonical: genre names trimmed, lowercased, deduplicated and
+/// sorted, the search trimmed and dropped when empty.
+#[uniffi::remote(Record)]
+pub struct CatalogIndexQuery {
+    pub sort: CatalogSort,
+    pub order: CatalogSortOrder,
+    /// Any of these genres; at most 100, each non-empty and at most 200
+    /// bytes once trimmed.
+    pub genres: Vec<String>,
+    /// Release years, at most 9999.
+    pub year_range: Option<CatalogRange>,
+    /// Ratings in tenths of a point, at most 100.
+    pub rating_range: Option<CatalogRange>,
+    /// Vertical resolutions in pixels.
+    pub resolution_range: Option<CatalogRange>,
+    pub watch_status: Option<CatalogWatchStatus>,
+    /// Text searched in titles and overviews, at most 512 bytes once trimmed.
+    pub search: Option<String>,
+}
+
+/// Which libraries an index read covers.
+#[uniffi::remote(Enum)]
+pub enum CatalogIndexScope {
+    /// One library, which the caller has checked the session may read, and
+    /// the kind it holds.
+    Library {
+        library_id: String,
+        kind: CatalogMediaKind,
+    },
+    /// Every library the session may read (`library_ids`, as its content
+    /// access names them), for both kinds (nil) or one.
+    AllLibraries {
+        kind: Option<CatalogMediaKind>,
+        library_ids: Vec<String>,
+    },
+}
+
+/// Why an index request was not built.
+#[uniffi::remote(Error)]
+pub enum CatalogIndexRequestError {
+    /// The request ID, a library ID or an ID of the expected stamp is not a
+    /// UUID, or is the nil UUID.
+    InvalidId,
+    /// The query is outside the bounds the server accepts.
+    InvalidQuery,
+    /// The capabilities do not offer this read, its sort, or a filter mode it
+    /// needs.
+    Unsupported,
+}
+
+/// Why `CatalogIndexHandle.decode_answer` did not take an answer. A type of
+/// its own, so `ResponseError`, which hosts switch over exhaustively, keeps
+/// its cases.
+#[uniffi::remote(Error)]
+pub enum CatalogIndexAnswerError {
+    /// The response cannot be used whatever was asked: one of `decode`'s
+    /// refusals, or a success that is no valid index.
+    Unusable { error: ResponseError },
+    /// A valid index that does not answer this request: another request's
+    /// or another stamp's, another query's, more keys than it may carry, a
+    /// key of another kind or outside its scope, totals its query cannot
+    /// have, or a proof that does not hold. Android and iOS report this apart
+    /// from an answer they cannot read.
+    Mismatch,
+}
+
+/// An index request built in Rust. POST `body()` to `path()`, then pass the
+/// answer with this request to `CatalogIndexHandle.decode_answer`.
+#[derive(Debug, uniffi::Object)]
+pub struct CatalogIndexRequest(Request);
+
+#[uniffi::export]
+impl CatalogIndexRequest {
+    /// The request for `query` over `scope`, with the host's fresh
+    /// `request_id` and, to read again at a known stamp, the last answer's
+    /// stamp as `expected` (the server then refuses with `index_changed` if
+    /// the index moved). Built only when `capabilities` offer the scope's
+    /// read, the query's sort and every filter mode it needs; the answer may
+    /// carry at most their `max_members` keys.
+    #[uniffi::constructor]
+    pub fn new(
+        request_id: String,
+        scope: CatalogIndexScope,
+        query: CatalogIndexQuery,
+        capabilities: CatalogIndexCapabilities,
+        expected: Option<CatalogIndexStamp>,
+    ) -> Result<Self, CatalogIndexRequestError> {
+        Request::new(&request_id, scope, query, &capabilities, expected)
+            .map(Self)
+    }
+
+    /// The path to POST to, relative to the server's origin.
+    pub fn path(&self) -> String {
+        self.0.path().to_owned()
+    }
+
+    /// The JSON body to send.
+    pub fn body(&self) -> Vec<u8> {
+        self.0.body()
+    }
+
+    /// Canonical lowercase UUID of the request.
+    pub fn request_id(&self) -> String {
+        self.0.request_id()
     }
 }
 
@@ -975,6 +1140,115 @@ mod tests {
             decode_catalog_index_capabilities(404, None, Vec::new())
                 .unwrap_err(),
             ResponseError::NotFound { code: None }
+        );
+    }
+
+    #[test]
+    fn a_request_built_in_rust_checks_its_answer() {
+        let id = |n: u32| format!("00000000-0000-4000-8000-{n:012x}");
+        let capabilities = decode_catalog_index_capabilities(
+            200,
+            None,
+            br#"{"status":"success","data":{"schema_version":1,"all_libraries_v1":true,"library_scoped_indices_v1":true,"supported_sorts":["title"],"supported_filter_modes":["media_type"],"max_members":100000}}"#.to_vec(),
+        )
+        .unwrap();
+        let query = CatalogIndexQuery {
+            sort: CatalogSort::Title,
+            order: CatalogSortOrder::Ascending,
+            genres: Vec::new(),
+            year_range: None,
+            rating_range: None,
+            resolution_range: None,
+            watch_status: None,
+            search: None,
+        };
+        let scope = CatalogIndexScope::Library {
+            library_id: id(0xa1),
+            kind: CatalogMediaKind::Movie,
+        };
+        let request = Arc::new(
+            CatalogIndexRequest::new(
+                id(0xbeef),
+                scope.clone(),
+                query.clone(),
+                capabilities.clone(),
+                None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(request.path(), "/api/v1/libraries/indices/all");
+        assert_eq!(request.request_id(), id(0xbeef));
+        let sent: serde_json::Value =
+            serde_json::from_slice(&request.body()).unwrap();
+        assert_eq!(sent["library_id"], id(0xa1));
+        let answer = |sort: &str| {
+            format!(
+                r#"{{"status":"success","data":{{"schema_version":1,"request_id":"{}","stamp":{{"account_id":"{}","server_id":"{}","policy_revision":1,"corpus_revision":2,"catalog_sequence":3,"watch_sequence":4}},"items":[{{"media_id":{{"Movie":"{}"}},"library_id":"{}"}}],"movies":[0],"series":[],"counts":{{"movies":{{"total":1,"matched":1}},"series":{{"total":0,"matched":0}}}},"complete":true,"normalized_query":{{"expression":null,"filters":{{"media_type":"movie","watch_status":null,"genres":[],"year_range":null,"rating_range":null,"resolution_range":null,"library_ids":["{}"]}},"sort":{{"primary":"{sort}","order":"ascending","secondary":null}},"search":null}},"observation":null}}}}"#,
+                id(0xbeef),
+                id(0xacc),
+                id(0x5e),
+                id(0x101),
+                id(0xa1),
+                id(0xa1)
+            )
+            .into_bytes()
+        };
+        let handle = CatalogIndexHandle::decode_answer(
+            request.clone(),
+            200,
+            None,
+            answer("title"),
+        )
+        .unwrap();
+        assert_eq!(handle.window(0, 256).items[0].media_id, id(0x101));
+        // Another query's echo does not answer it, though decode accepts it.
+        assert!(
+            CatalogIndexHandle::decode(200, None, answer("rating")).is_ok()
+        );
+        assert_eq!(
+            CatalogIndexHandle::decode_answer(
+                request.clone(),
+                200,
+                None,
+                answer("rating")
+            )
+            .unwrap_err(),
+            CatalogIndexAnswerError::Mismatch
+        );
+        // Its refusals are decode's, inside Unusable.
+        assert_eq!(
+            CatalogIndexHandle::decode_answer(request, 403, None, Vec::new())
+                .unwrap_err(),
+            CatalogIndexAnswerError::Unusable {
+                error: ResponseError::Forbidden
+            }
+        );
+        // A query the capabilities do not offer is not sent.
+        let genres = CatalogIndexQuery {
+            genres: vec!["drama".into()],
+            ..query.clone()
+        };
+        assert_eq!(
+            CatalogIndexRequest::new(
+                id(0xbeef),
+                scope.clone(),
+                genres,
+                capabilities.clone(),
+                None
+            )
+            .unwrap_err(),
+            CatalogIndexRequestError::Unsupported
+        );
+        assert_eq!(
+            CatalogIndexRequest::new(
+                "not an id".into(),
+                scope,
+                query,
+                capabilities,
+                None
+            )
+            .unwrap_err(),
+            CatalogIndexRequestError::InvalidId
         );
     }
 

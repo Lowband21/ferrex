@@ -1020,6 +1020,86 @@ enum ClientCoreCorpus {
         }
         """#)
 
+    /// `catalog_index_library/movies.json`: One library's index: library …a1's movies for the default query, with its normalized query and observation. (1850 bytes)
+    static let catalogIndexLibraryMovies = Answer(path: "catalog_index_library/movies.json", status: 200, retryAfter: nil,
+        sha256: "1f0e719594b0f6daacd88a6d46e5b7ff208f3f26ba64042163f37b905b4e9955", text: #"""
+        {
+          "data": {
+            "complete": true,
+            "counts": {
+              "movies": {
+                "matched": 2,
+                "total": 2
+              },
+              "series": {
+                "matched": 0,
+                "total": 0
+              }
+            },
+            "items": [
+              {
+                "library_id": "00000000-0000-4000-8000-0000000000a1",
+                "media_id": {
+                  "Movie": "00000000-0000-4000-8000-000000000101"
+                }
+              },
+              {
+                "library_id": "00000000-0000-4000-8000-0000000000a1",
+                "media_id": {
+                  "Movie": "00000000-0000-4000-8000-000000000102"
+                }
+              }
+            ],
+            "movies": [
+              0,
+              1
+            ],
+            "normalized_query": {
+              "expression": null,
+              "filters": {
+                "genres": [],
+                "library_ids": [
+                  "00000000-0000-4000-8000-0000000000a1"
+                ],
+                "media_type": "movie",
+                "rating_range": null,
+                "resolution_range": null,
+                "watch_status": null,
+                "year_range": null
+              },
+              "search": null,
+              "sort": {
+                "order": "ascending",
+                "primary": "title",
+                "secondary": null
+              }
+            },
+            "observation": {
+              "authority": {
+                "corpus_revision": 11,
+                "policy_revision": 7,
+                "server_id": "00000000-0000-4000-8000-00000000005e"
+              },
+              "member_count": 2,
+              "ordered_membership_hash": "v1:8765d60e5ddb4698a5768e60f025bb51b5c9e5079331c0c8cc3c7b9c6e74c26c",
+              "query_hash": "v1:0ced59a9fdaa750155ac8f8892e173eb2d8a369fa41fd1c791fe24740f40fa5f"
+            },
+            "request_id": "00000000-0000-4000-8000-00000000bef1",
+            "schema_version": 1,
+            "series": [],
+            "stamp": {
+              "account_id": "00000000-0000-4000-8000-000000000acc",
+              "catalog_sequence": 42,
+              "corpus_revision": 11,
+              "policy_revision": 7,
+              "server_id": "00000000-0000-4000-8000-00000000005e",
+              "watch_sequence": 9
+            }
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `catalog_index_capabilities/current.json`: The index capabilities this server sends: every sort and filter mode, both reads. (689 bytes)
     static let catalogIndexCapabilitiesCurrent = Answer(path: "catalog_index_capabilities/current.json", status: 200, retryAfter: nil,
         sha256: "e6f23bf9dc72b61c4fee837ccd63b9d815a95ad0ed98c9cfcee4e20d015a3079", text: #"""
@@ -1322,6 +1402,7 @@ enum ClientCoreCorpus {
         homeLegacyUnconfiguredCatalog,
         catalogIndexAllLibraries,
         catalogIndexNoReadableLibrary,
+        catalogIndexLibraryMovies,
         catalogIndexCapabilitiesCurrent,
         catalogIndexCapabilitiesAllLibrariesOnly,
         errorCatalogIndexPreparing,

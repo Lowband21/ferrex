@@ -9,14 +9,14 @@ import FerrexPresentationCore
 /// export, the caller's checks Android makes, the bounded `preparing` retry,
 /// the join to the library sync cache, and a read that outlives its view.
 ///
-/// client-core's corpus has no answer to a single-library request (only the
-/// all-libraries answer and the no-library answer). The scoped answers and
-/// capabilities below are written in the shape the server's handlers
-/// serialise (`catalog::capabilities()`, `AllLibraryIndicesResponse`), with
-/// the normalized query in the corpus answer's own shape; the corpus answers
-/// are used where the caller's checks must refuse what the handle accepts.
-/// The corpus's capabilities answers go through the Swift read in
-/// `IndexCapabilitiesReadTests`.
+/// client-core's corpus has one single-library answer (library …a1's movies
+/// for the default query), which the Swift read must admit. The other scoped
+/// answers and the capabilities below are written in the shape the server's
+/// handlers serialise (`catalog::capabilities()`, `AllLibraryIndicesResponse`),
+/// with the normalized query in the corpus answer's own shape; the corpus's
+/// all-libraries and no-library answers are used where the caller's checks
+/// must refuse what the handle accepts. The corpus's capabilities answers go
+/// through the Swift read in `IndexCapabilitiesReadTests`.
 final class LiveLibraryIndexTests: XCTestCase {
     private func id(_ n: Int) -> String { LibraryFixtures.id(n) }
 
@@ -128,6 +128,20 @@ final class LiveLibraryIndexTests: XCTestCase {
 
         _ = await catalog.query(LibraryBrowseQuery(sort: .dateAdded, direction: .descending), in: movies)
         XCTAssertEqual(fixture.json.count(LiveLibraryIndex.capabilitiesPath), 1, "Capabilities are kept for the scope")
+    }
+
+    /// client-core's corpus answer to this read (`catalog_index_library/movies.json`,
+    /// rendered from the server's types with a real observation) passes the
+    /// caller's checks: the Swift read's normalized query is the server's.
+    @MainActor
+    func testTheCorpusAnswerToThisReadIsAdmitted() async throws {
+        let (fixture, catalog) = await fixture()
+        fixture.data.makeRequestID = { LibraryFixtures.id(0xbef1) }
+        fixture.json.answer(LiveLibraryIndex.indexPath, FakeJSONServer.response(ClientCoreCorpus.catalogIndexLibraryMovies))
+        let response = await catalog.query(LibraryBrowseQuery(), in: movies)
+        let page = try XCTUnwrap(page(response.outcome))
+        XCTAssertEqual(page.counts, LibraryIndexCounts(total: 2, matched: 2))
+        XCTAssertEqual(page.cards.map(\.title), ["Arrival", "Paddington 2"])
     }
 
     /// A query that narrows membership is sent with every filter, as Android

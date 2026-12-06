@@ -65,6 +65,43 @@ class CatalogIndexHandleTest {
         assertNull(missing.code)
     }
 
+    @Test fun aRequestBuiltInRustChecksItsAnswer() {
+        val capabilities = decodeCatalogIndexCapabilities(200.toUShort(), null,
+            ("""{"status":"success","data":{"schema_version":1,"all_libraries_v1":true,"library_scoped_indices_v1":true,""" +
+                """"supported_sorts":["title"],"supported_filter_modes":["media_type"],"max_members":100000}}""").toByteArray())
+        val query = CatalogIndexQuery(CatalogSort.TITLE, CatalogSortOrder.ASCENDING, emptyList(), null, null, null, null, null)
+        val scope = CatalogIndexScope.Library(id(0xa1), CatalogMediaKind.MOVIE)
+        fun answer(sort: String) = ("""{"status":"success","data":{"schema_version":1,"request_id":"${id(0xbeef)}",""" +
+            """"stamp":{"account_id":"${id(0xacc)}","server_id":"${id(0x5e)}","policy_revision":1,"corpus_revision":2,""" +
+            """"catalog_sequence":3,"watch_sequence":4},"items":[{"media_id":{"Movie":"${id(0x101)}"},"library_id":"${id(0xa1)}"}],""" +
+            """"movies":[0],"series":[],"counts":{"movies":{"total":1,"matched":1},"series":{"total":0,"matched":0}},""" +
+            """"complete":true,"normalized_query":{"expression":null,"filters":{"media_type":"movie","watch_status":null,""" +
+            """"genres":[],"year_range":null,"rating_range":null,"resolution_range":null,"library_ids":["${id(0xa1)}"]},""" +
+            """"sort":{"primary":"$sort","order":"ascending","secondary":null},"search":null},"observation":null}}""").toByteArray()
+        CatalogIndexRequest(id(0xbeef), scope, query, capabilities, null).use { request ->
+            assertEquals("/api/v1/libraries/indices/all", request.path())
+            assertEquals(id(0xbeef), request.requestId())
+            assertTrue(request.body().decodeToString().contains(""""library_id":"${id(0xa1)}""""))
+            CatalogIndexHandle.decodeAnswer(request, 200.toUShort(), null, answer("title")).use { handle ->
+                assertEquals(id(0x101), handle.window(0u, 256u).items.single().mediaId)
+            }
+            // Another query's echo: decode accepts it, the request's own check does not.
+            CatalogIndexHandle.decode(200.toUShort(), null, answer("rating")).close()
+            assertThrows(CatalogIndexAnswerException.Mismatch::class.java) {
+                CatalogIndexHandle.decodeAnswer(request, 200.toUShort(), null, answer("rating"))
+            }
+            // Its refusals are decode's, inside Unusable.
+            val refused = assertThrows(CatalogIndexAnswerException.Unusable::class.java) {
+                CatalogIndexHandle.decodeAnswer(request, 403.toUShort(), null, ByteArray(0))
+            }
+            assertTrue(refused.error is ResponseException.Forbidden)
+        }
+        // A query the capabilities do not offer is never sent.
+        assertThrows(CatalogIndexRequestException.Unsupported::class.java) {
+            CatalogIndexRequest(id(0xbeef), scope, query.copy(genres = listOf("drama")), capabilities, null)
+        }
+    }
+
     @Test fun errorEnvelopesArriveTyped() {
         // The server's bytes, as its infra/errors.rs tests pin them.
         val preparing = """{"error":{"code":"catalog_index_preparing","message":"catalog_index_preparing","retry_after_seconds":1,"status":409}}""".toByteArray()

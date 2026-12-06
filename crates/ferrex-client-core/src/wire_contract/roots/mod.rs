@@ -15,6 +15,7 @@ use uuid::Uuid;
 pub(crate) fn all() -> Vec<Root> {
     let mut roots = vec![
         catalog_index::root(),
+        catalog_index::library_root(),
         catalog_index::capabilities_root(),
         errors::root(),
     ];

@@ -21,18 +21,19 @@ literal plus its final newline against that hash, so an edit here fails.
 | --- | --- | --- |
 | `homeCapabilities*` | `home_capabilities/` | `decodeHomeCapabilities` |
 | `homeSources*`, `homeLegacy*` | `home_sources/`, `home_legacy/` | `HomeHandle.decode` |
-| `catalogIndexAllLibraries`, `catalogIndexNoReadableLibrary` | `catalog_index/` | `CatalogIndexHandle.decode` |
+| `catalogIndexAllLibraries`, `catalogIndexNoReadableLibrary` | `catalog_index/` | `CatalogIndexHandle.decode`, and `decodeAnswer` against the request client-core builds |
+| `catalogIndexLibraryMovies` | `catalog_index_library/` | `CatalogIndexHandle.decodeAnswer` |
 | `catalogIndexCapabilities*` | `catalog_index_capabilities/` | `decodeCatalogIndexCapabilities` |
 | `error*` | `errors/` | every decoder's refusal classification |
 | `mediaProgress*` | `media_progress/` | `decodeMediaProgress` |
 | `seriesWatch*` | `series_watch/` | `SeriesWatchHandle.decode` |
 | `nextEpisode*` | `next_episode/` | `decodeNextEpisode` |
 
-The corpus has no answer to a single-library index request: `catalog_index/`
-holds an all-libraries answer and the answer for an account that may read no
-library. Tests of the library-scoped read use both to check that the caller's
-checks refuse them, and build the scoped success in the handler's shape in the
-test itself, saying so.
+`catalog_index/` holds an all-libraries answer and the answer for an account
+that may read no library; `catalog_index_library/` holds one library's answer
+(library …a1's movies for the default query). Each answers the request this
+client sends, with consistent totals and a real observation, so the
+library-scoped read's tests admit the scoped answer and refuse the other two.
 
 ## Regenerating
 

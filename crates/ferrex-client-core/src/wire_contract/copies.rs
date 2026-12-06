@@ -75,6 +75,11 @@ const IOS_ANSWERS: &[(&str, &str, &str)] = &[
         "The index of an account that may read no library.",
     ),
     (
+        "catalog_index_library/movies.json",
+        "catalogIndexLibraryMovies",
+        "One library's index: library …a1's movies for the default query, with its normalized query and observation.",
+    ),
+    (
         "catalog_index_capabilities/current.json",
         "catalogIndexCapabilitiesCurrent",
         "The index capabilities this server sends: every sort and filter mode, both reads.",

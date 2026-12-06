@@ -53,6 +53,19 @@ const KIND: Class = Class::ResponseOnly(
     "Android's HomeRowKind enum is strict; the server sends a new kind only on a read that negotiates it, as it does Channels",
 );
 
+const STAMP: Class = Class::Shared(
+    "AllLibraryIndexStamp is deny_unknown_fields: the next request's `expected` (AllLibraryIndicesRequest, ResolveMediaCardsRequest)",
+);
+const NORMALIZED_QUERY: Class = Class::Shared(
+    "CollectionBrowseQuery refuses an unknown key at any depth: it is the query of the collection-authoring request bodies",
+);
+const OBSERVATION: Class = Class::Shared(
+    "BrowseCollectionObservation is deny_unknown_fields: `expected_observation` of Create/UpdateBrowseCollectionRequest",
+);
+const AUTHORITY: Class = Class::Shared(
+    "CollectionAuthoringAuthority is deny_unknown_fields: inside the same observation request field",
+);
+
 const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting falls back to disabled (iOS LibraryCatalogModels.swift); Android's lenient stamp read goes away when it switches (verdict)";
 
 pub(crate) const TABLE: &[Strict] = &[
@@ -61,9 +74,7 @@ pub(crate) const TABLE: &[Strict] = &[
         path: "$.data.stamp",
         probe: Probe::UnknownKey,
         outcome: Outcome::Fails,
-        class: Class::Shared(
-            "AllLibraryIndexStamp is deny_unknown_fields: the next request's `expected` (AllLibraryIndicesRequest, ResolveMediaCardsRequest)",
-        ),
+        class: STAMP,
         fallback: INDEX_UNAVAILABLE,
     },
     Strict {
@@ -71,9 +82,7 @@ pub(crate) const TABLE: &[Strict] = &[
         path: "$.data.normalized_query",
         probe: Probe::UnknownKey,
         outcome: Outcome::Fails,
-        class: Class::Shared(
-            "CollectionBrowseQuery refuses an unknown key at any depth: it is the query of the collection-authoring request bodies",
-        ),
+        class: NORMALIZED_QUERY,
         fallback: INDEX_UNAVAILABLE,
     },
     Strict {
@@ -81,9 +90,7 @@ pub(crate) const TABLE: &[Strict] = &[
         path: "$.data.observation",
         probe: Probe::UnknownKey,
         outcome: Outcome::Fails,
-        class: Class::Shared(
-            "BrowseCollectionObservation is deny_unknown_fields: `expected_observation` of Create/UpdateBrowseCollectionRequest",
-        ),
+        class: OBSERVATION,
         fallback: INDEX_UNAVAILABLE,
     },
     Strict {
@@ -91,9 +98,7 @@ pub(crate) const TABLE: &[Strict] = &[
         path: "$.data.observation.authority",
         probe: Probe::UnknownKey,
         outcome: Outcome::Fails,
-        class: Class::Shared(
-            "CollectionAuthoringAuthority is deny_unknown_fields: inside the same observation request field",
-        ),
+        class: AUTHORITY,
         fallback: INDEX_UNAVAILABLE,
     },
     Strict {
@@ -101,9 +106,47 @@ pub(crate) const TABLE: &[Strict] = &[
         path: "$.data.items[].media_id",
         probe: Probe::UnknownVariant,
         outcome: Outcome::Fails,
-        class: Class::Shared(
-            "MediaID: request bodies carry it (ResolveMediaCardsRequest.media_ids, collection members)",
-        ),
+        class: MEDIA_ID,
+        fallback: INDEX_UNAVAILABLE,
+    },
+    Strict {
+        root: "catalog_index_library",
+        path: "$.data.stamp",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: STAMP,
+        fallback: INDEX_UNAVAILABLE,
+    },
+    Strict {
+        root: "catalog_index_library",
+        path: "$.data.normalized_query",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: NORMALIZED_QUERY,
+        fallback: INDEX_UNAVAILABLE,
+    },
+    Strict {
+        root: "catalog_index_library",
+        path: "$.data.observation",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: OBSERVATION,
+        fallback: INDEX_UNAVAILABLE,
+    },
+    Strict {
+        root: "catalog_index_library",
+        path: "$.data.observation.authority",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: AUTHORITY,
+        fallback: INDEX_UNAVAILABLE,
+    },
+    Strict {
+        root: "catalog_index_library",
+        path: "$.data.items[].media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
         fallback: INDEX_UNAVAILABLE,
     },
     Strict {

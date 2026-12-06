@@ -126,6 +126,52 @@ final class CatalogIndexHandleTests: XCTestCase {
         }
     }
 
+    func testARequestBuiltInRustChecksItsAnswer() throws {
+        let capabilities = try decodeCatalogIndexCapabilities(status: 200, retryAfter: nil, body: Data((
+            #"{"status":"success","data":{"schema_version":1,"all_libraries_v1":true,"library_scoped_indices_v1":true,"#
+            + #""supported_sorts":["title"],"supported_filter_modes":["media_type"],"max_members":100000}}"#).utf8))
+        let query = CatalogIndexQuery(sort: .title, order: .ascending, genres: [], yearRange: nil, ratingRange: nil,
+                                      resolutionRange: nil, watchStatus: nil, search: nil)
+        let request = try CatalogIndexRequest(requestId: id(0xbeef), scope: .library(libraryId: id(0xa1), kind: .movie),
+                                              query: query, capabilities: capabilities, expected: nil)
+        XCTAssertEqual(request.path(), "/api/v1/libraries/indices/all")
+        let sent = try JSONSerialization.jsonObject(with: request.body()) as? [String: Any]
+        XCTAssertEqual(sent?["library_id"] as? String, id(0xa1))
+        func answer(sort: String) -> Data {
+            let data = #"{"schema_version":1,"request_id":"\#(id(0xbeef))","stamp":{"account_id":"\#(id(0xacc))","#
+                + #""server_id":"\#(id(0x5e))","policy_revision":1,"corpus_revision":2,"catalog_sequence":3,"watch_sequence":4},"#
+                + #""items":[{"media_id":{"Movie":"\#(id(0x101))"},"library_id":"\#(id(0xa1))"}],"movies":[0],"series":[],"#
+                + #""counts":{"movies":{"total":1,"matched":1},"series":{"total":0,"matched":0}},"complete":true,"#
+                + #""normalized_query":{"expression":null,"filters":{"media_type":"movie","watch_status":null,"genres":[],"#
+                + #""year_range":null,"rating_range":null,"resolution_range":null,"library_ids":["\#(id(0xa1))"]},"#
+                + #""sort":{"primary":"\#(sort)","order":"ascending","secondary":null},"search":null},"observation":null}"#
+            return Data(#"{"status":"success","data":\#(data)}"#.utf8)
+        }
+        let handle = try CatalogIndexHandle.decodeAnswer(request: request, status: 200, retryAfter: nil, body: answer(sort: "title"))
+        XCTAssertEqual(handle.window(offset: 0, limit: 256).items.first?.mediaId, id(0x101))
+        // Another query's echo: decode accepts it, the request's own check does not.
+        XCTAssertNoThrow(try CatalogIndexHandle.decode(status: 200, retryAfter: nil, body: answer(sort: "rating")))
+        do {
+            _ = try CatalogIndexHandle.decodeAnswer(request: request, status: 200, retryAfter: nil, body: answer(sort: "rating"))
+            XCTFail("Another query's answer decoded")
+        } catch CatalogIndexAnswerError.Mismatch {}
+        // Its refusals are decode's, inside Unusable.
+        do {
+            _ = try CatalogIndexHandle.decodeAnswer(request: request, status: 403, retryAfter: nil, body: Data())
+            XCTFail("A refusal decoded")
+        } catch CatalogIndexAnswerError.Unusable(let error) {
+            guard case .Forbidden = error else { return XCTFail("A 403 is Forbidden, not \(error)") }
+        }
+        // A query the capabilities do not offer is never sent.
+        let genres = CatalogIndexQuery(sort: .title, order: .ascending, genres: ["drama"], yearRange: nil, ratingRange: nil,
+                                       resolutionRange: nil, watchStatus: nil, search: nil)
+        do {
+            _ = try CatalogIndexRequest(requestId: id(0xbeef), scope: .library(libraryId: id(0xa1), kind: .movie),
+                                        query: genres, capabilities: capabilities, expected: nil)
+            XCTFail("An unsupported request was built")
+        } catch CatalogIndexRequestError.Unsupported {}
+    }
+
     func testLargestIndexCrossingCost() throws {
         let body = index(100_000)
         let clock = ContinuousClock()

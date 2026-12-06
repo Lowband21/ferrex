@@ -9,13 +9,18 @@
 //! observation's hashes are the canonical hashes of the normalized query and
 //! of the media IDs in order.
 //!
-//! The capabilities (`GET /api/v1/libraries/indices/capabilities`) are its
-//! own root: `catalog::capabilities()` as the handler serialises it, and an
-//! older server's.
+//! `catalog_index` decodes with [`CatalogIndex::decode`], which knows no
+//! request; `catalog_index_library` decodes one library's answer with
+//! [`CatalogIndex::decode_answer`] against the request this client sends for
+//! it. The capabilities (`GET /api/v1/libraries/indices/capabilities`) are a
+//! root of their own: `catalog::capabilities()` as the handler serialises
+//! it, and an older server's.
 use super::{STATUS, id, media_ids};
 use crate::{
     catalog_index::{
-        CatalogFilterMode, CatalogIndex, CatalogIndexCapabilities,
+        CatalogFilterMode, CatalogIndex, CatalogIndexAnswerError,
+        CatalogIndexCapabilities, CatalogIndexQuery, CatalogIndexRequest,
+        CatalogIndexScope, CatalogMediaKind, CatalogSort, CatalogSortOrder,
     },
     response::ResponseError,
     wire_contract::{Enum, Fixture, Root, Tagging},
@@ -34,7 +39,7 @@ use ferrex_api_types::{
         },
     },
     canonical::canonical_hash,
-    query::types::{MediaFilters, SortBy, SortCriteria},
+    query::types::{MediaFilters, MediaTypeFilter, SortBy, SortCriteria},
     types::{LibraryId, MediaID, MovieID, SeriesID},
 };
 
@@ -64,12 +69,186 @@ fn decode(
     retry_after: Option<&str>,
     body: &[u8],
 ) -> Result<String, ResponseError> {
-    let index = CatalogIndex::decode(status, retry_after, body)?;
+    project(&CatalogIndex::decode(status, retry_after, body)?)
+}
+
+fn project(index: &CatalogIndex) -> Result<String, ResponseError> {
     Ok(format!(
         "{:#?}\n{:#?}\n",
         index.summary(),
         index.window(0, u32::MAX)
     ))
+}
+
+pub(super) fn library_root() -> Root {
+    Root {
+        name: "catalog_index_library",
+        what: "POST /api/v1/libraries/indices/all for library …a1's movies with the default query, ApiResponse<AllLibraryIndicesResponse> (CatalogIndex::decode_answer)",
+        fixtures: library_fixtures,
+        decode: |status, retry_after, body| {
+            // The shape probes ask only whether the decode fails: an answer
+            // that no longer answers the request fails as one that is no
+            // index does.
+            let index = CatalogIndex::decode_answer(
+                &library_request(),
+                status,
+                retry_after,
+                body,
+            )
+            .map_err(|error| match error {
+                CatalogIndexAnswerError::Unusable { error } => error,
+                CatalogIndexAnswerError::Mismatch => ResponseError::Malformed,
+            })?;
+            project(&index)
+        },
+        enums,
+        refused: &[
+            ("$.data.items[].media_id", "Series"),
+            ("$.data.items[].media_id", "Season"),
+            ("$.data.items[].media_id", "Episode"),
+        ],
+        checked: &[STATUS],
+        opaque: &[(
+            "$.data.normalized_query",
+            "CollectionBrowseQuery, a request type that refuses an unknown key at any depth; the decode compares it, as that type reads it, with the one the request implies",
+        )],
+        sets: &[],
+        maps: &[],
+    }
+}
+
+/// What this server's capabilities offer (the capabilities root's
+/// `current`).
+fn offered() -> CatalogIndexCapabilities {
+    CatalogIndexCapabilities::decode(
+        200,
+        None,
+        &serde_json::to_vec(&Fixture::success("current", current()).body)
+            .expect("capabilities serialise"),
+    )
+    .expect("this server's capabilities decode")
+}
+
+/// The default query: title, ascending, no filter.
+fn default_query() -> CatalogIndexQuery {
+    CatalogIndexQuery {
+        sort: CatalogSort::Title,
+        order: CatalogSortOrder::Ascending,
+        genres: Vec::new(),
+        year_range: None,
+        rating_range: None,
+        resolution_range: None,
+        watch_status: None,
+        search: None,
+    }
+}
+
+/// Library …a1's movies with the default query (Android's
+/// `LibraryCatalogRequest.create`).
+fn library_request() -> CatalogIndexRequest {
+    CatalogIndexRequest::new(
+        &id(0xbef1).to_string(),
+        CatalogIndexScope::Library {
+            library_id: id(0xa1).to_string(),
+            kind: CatalogMediaKind::Movie,
+        },
+        default_query(),
+        &offered(),
+        None,
+    )
+    .expect("the request builds")
+}
+
+/// The server's answer to [`library_request`]: the movies of library …a1
+/// in `all_libraries`, in its order, at the same stamp.
+fn library_fixtures() -> Vec<Fixture> {
+    let stamp = stamp();
+    let items = vec![
+        CatalogIndexEntry {
+            media_id: MediaID::Movie(MovieID(id(0x101))),
+            library_id: LibraryId(id(0xa1)),
+        },
+        CatalogIndexEntry {
+            media_id: MediaID::Movie(MovieID(id(0x102))),
+            library_id: LibraryId(id(0xa1)),
+        },
+    ];
+    let query = CollectionBrowseQuery {
+        filters: MediaFilters {
+            media_type: Some(MediaTypeFilter::Movie),
+            library_ids: vec![id(0xa1)],
+            ..MediaFilters::default()
+        },
+        search: None,
+        expression: None,
+        sort: SortCriteria::default(),
+    };
+    let ids: Vec<MediaID> = items.iter().map(|item| item.media_id).collect();
+    let observation = BrowseCollectionObservation {
+        query_hash: canonical_hash(&query).expect("a query hashes"),
+        authority: CollectionAuthoringAuthority {
+            server_id: stamp.server_id,
+            policy_revision: stamp.policy_revision,
+            corpus_revision: stamp.corpus_revision,
+        },
+        ordered_membership_hash: canonical_hash(&ids).expect("IDs hash"),
+        member_count: items.len(),
+    };
+    let movies = AllLibraryIndicesResponse {
+        schema_version: ALL_LIBRARY_INDEX_VERSION,
+        request_id: id(0xbef1),
+        stamp,
+        items,
+        movies: vec![0, 1],
+        series: vec![],
+        counts: CatalogPartitionCounts {
+            movies: CatalogPartitionCount {
+                total: 2,
+                matched: 2,
+            },
+            series: CatalogPartitionCount {
+                total: 0,
+                matched: 0,
+            },
+        },
+        complete: true,
+        normalized_query: Some(query),
+        observation: Some(observation),
+    };
+    vec![Fixture::success("movies", movies)]
+}
+
+/// Each `catalog_index` answer answers the request this client sends for
+/// it: the default query for both kinds over the session's libraries.
+#[test]
+fn each_answer_answers_the_request_this_client_sends() {
+    for fixture in fixtures() {
+        let libraries = match fixture.name {
+            "all_libraries" => vec![id(0xa1), id(0xa2)],
+            "no_readable_library" => Vec::new(),
+            other => panic!("{other}: name the session's libraries"),
+        };
+        let request = CatalogIndexRequest::new(
+            fixture.body["data"]["request_id"].as_str().expect("an ID"),
+            CatalogIndexScope::AllLibraries {
+                kind: None,
+                library_ids: libraries.iter().map(|l| l.to_string()).collect(),
+            },
+            default_query(),
+            &offered(),
+            None,
+        )
+        .expect("the request builds");
+        let body = serde_json::to_vec(&fixture.body).expect("a body");
+        if let Err(error) = CatalogIndex::decode_answer(
+            &request,
+            fixture.status,
+            fixture.retry_after,
+            &body,
+        ) {
+            panic!("{}: {error:?}", fixture.name);
+        }
+    }
 }
 
 fn enums() -> Vec<(&'static str, Enum)> {

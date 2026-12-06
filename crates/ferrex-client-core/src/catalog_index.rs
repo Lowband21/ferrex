@@ -11,15 +11,32 @@ use crate::{
     response::{self, ResponseError},
 };
 use ferrex_api_types::{
-    api::types::catalog_indices::{
-        ALL_LIBRARY_INDEX_LIMIT, ALL_LIBRARY_INDEX_VERSION,
-        AllLibraryIndicesResponse, CatalogIndicesCapabilities,
-        CatalogPartitionCount,
+    api::{
+        routes::v1,
+        types::{
+            FilterIndicesRequest,
+            catalog_indices::{
+                ALL_LIBRARY_INDEX_LIMIT, ALL_LIBRARY_INDEX_VERSION,
+                AllLibraryIndexStamp, AllLibraryIndicesRequest,
+                AllLibraryIndicesResponse, CatalogIndexEntry,
+                CatalogIndicesCapabilities, CatalogPartitionCount,
+            },
+            collection_authoring::{
+                CollectionAuthoringAuthority, CollectionBrowseQuery,
+            },
+            filters::ScalarRange,
+        },
     },
-    query::types::SortBy,
-    types::MediaID,
+    canonical::canonical_hash,
+    domain::watch::WatchStatusFilter,
+    query::types::{
+        MediaFilters, MediaTypeFilter, SearchField, SearchQuery, SortBy,
+        SortCriteria, SortOrder,
+    },
+    types::{LibraryId, MediaID},
 };
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -82,6 +99,24 @@ impl CatalogSort {
         Self::ContentRating,
         Self::Resolution,
     ];
+
+    /// The server's sort.
+    fn wire(self) -> SortBy {
+        match self {
+            Self::Title => SortBy::Title,
+            Self::DateAdded => SortBy::DateAdded,
+            Self::CreatedAt => SortBy::CreatedAt,
+            Self::ReleaseDate => SortBy::ReleaseDate,
+            Self::LastWatched => SortBy::LastWatched,
+            Self::Rating => SortBy::Rating,
+            Self::Runtime => SortBy::Runtime,
+            Self::Popularity => SortBy::Popularity,
+            Self::Bitrate => SortBy::Bitrate,
+            Self::FileSize => SortBy::FileSize,
+            Self::ContentRating => SortBy::ContentRating,
+            Self::Resolution => SortBy::Resolution,
+        }
+    }
 
     /// This client's sort for the server's, or None for one it does not
     /// offer. Exhaustive, so a sort added to `SortBy` is decided here.
@@ -352,9 +387,493 @@ struct Key {
     library: Uuid,
 }
 
+/// A sort direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogSortOrder {
+    /// `ascending`.
+    Ascending,
+    /// `descending`.
+    Descending,
+}
+
+/// An inclusive range of one filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogRange {
+    /// The smallest value that matches.
+    pub min: u16,
+    /// The largest value that matches.
+    pub max: u16,
+}
+
+/// A watch-state filter (the server's `WatchStatusFilter`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogWatchStatus {
+    /// Never watched.
+    Unwatched,
+    /// Started and not finished.
+    InProgress,
+    /// Watched to the end.
+    Completed,
+    /// Watched within the last `days` days, 1 to 36,500.
+    RecentlyWatched {
+        /// Days to look back.
+        days: u32,
+    },
+}
+
+/// What an index read asks for (Android's `LibraryBrowseQuery`).
+/// [`CatalogIndexRequest::new`] canonicalises it as Android does before
+/// sending: genre names trimmed, lowercased, deduplicated and sorted, the
+/// search trimmed and dropped when empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogIndexQuery {
+    /// The sort.
+    pub sort: CatalogSort,
+    /// Its direction.
+    pub order: CatalogSortOrder,
+    /// Genre names, any of which matches; at most 100, each non-empty and at
+    /// most 200 bytes once trimmed.
+    pub genres: Vec<String>,
+    /// Release years, at most 9999.
+    pub year_range: Option<CatalogRange>,
+    /// Ratings in tenths of a point, at most 100.
+    pub rating_range: Option<CatalogRange>,
+    /// Vertical resolutions in pixels.
+    pub resolution_range: Option<CatalogRange>,
+    /// The watch state.
+    pub watch_status: Option<CatalogWatchStatus>,
+    /// Text searched in titles and overviews, at most 512 bytes once trimmed.
+    pub search: Option<String>,
+}
+
+impl CatalogIndexQuery {
+    /// The query as Android's `canonical()` makes it, or None outside the
+    /// bounds the server accepts (ferrex-core indices/catalog.rs `validate`).
+    fn canonical(&self) -> Option<Self> {
+        let mut genres: Vec<String> = self
+            .genres
+            .iter()
+            .map(|genre| genre.trim().to_lowercase())
+            .collect();
+        genres.sort();
+        genres.dedup();
+        let search = self
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        let range = |range: Option<CatalogRange>, max: u16| {
+            range.is_none_or(|range| range.min <= range.max && range.max <= max)
+        };
+        let valid = genres.len() <= 100
+            && genres
+                .iter()
+                .all(|genre| !genre.is_empty() && genre.len() <= 200)
+            && range(self.year_range, 9999)
+            && range(self.rating_range, 100)
+            && range(self.resolution_range, u16::MAX)
+            && search.as_ref().is_none_or(|text| text.len() <= 512)
+            && !matches!(
+                self.watch_status,
+                Some(CatalogWatchStatus::RecentlyWatched { days })
+                    if !(1..=36_500).contains(&days)
+            );
+        valid.then(|| Self {
+            genres,
+            search,
+            ..self.clone()
+        })
+    }
+
+    /// The filter modes a server must apply to answer it, in
+    /// [`CatalogFilterMode::ALL`]'s order (Android's `requiredFilterModes`).
+    /// Every query names its kinds.
+    pub fn required_filter_modes(&self) -> Vec<CatalogFilterMode> {
+        let search =
+            self.search.as_deref().is_some_and(|t| !t.trim().is_empty());
+        [
+            (CatalogFilterMode::MediaType, true),
+            (CatalogFilterMode::GenresAny, !self.genres.is_empty()),
+            (CatalogFilterMode::YearRange, self.year_range.is_some()),
+            (CatalogFilterMode::RatingRange, self.rating_range.is_some()),
+            (
+                CatalogFilterMode::ResolutionRange,
+                self.resolution_range.is_some(),
+            ),
+            (CatalogFilterMode::WatchStatus, self.watch_status.is_some()),
+            (CatalogFilterMode::TitleOverviewSearch, search),
+        ]
+        .into_iter()
+        .filter_map(|(mode, required)| required.then_some(mode))
+        .collect()
+    }
+
+    /// Whether the query can leave out a member of its scope: any filter
+    /// beyond the kinds (Android's `narrowsMembership`).
+    fn narrows_membership(&self) -> bool {
+        self.required_filter_modes().len() > 1
+    }
+}
+
+/// Which libraries an index read covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogIndexScope {
+    /// One library, which the caller has checked the session may read, and
+    /// one kind (Android's `LibraryCatalogRequest.create`).
+    Library {
+        /// Its ID.
+        library_id: String,
+        /// The kind it holds.
+        kind: CatalogMediaKind,
+    },
+    /// Every library the session may read, for both kinds or one (Android's
+    /// `LibraryCatalogRequest.forCollection`).
+    AllLibraries {
+        /// One kind, or None for both.
+        kind: Option<CatalogMediaKind>,
+        /// The libraries the session may read, as its content access names
+        /// them: the server answers over exactly these.
+        library_ids: Vec<String>,
+    },
+}
+
+/// Why a request was not built.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CatalogIndexRequestError {
+    /// The request ID, a library ID or an ID of the expected stamp is not a
+    /// UUID, or is the nil UUID.
+    #[error("an ID of the request is not a UUID")]
+    InvalidId,
+    /// The query is outside the bounds the server accepts.
+    #[error("the query is outside the bounds the server accepts")]
+    InvalidQuery,
+    /// The capabilities do not offer this read, its sort, or a filter mode it
+    /// needs (Android's `supports`).
+    #[error("the server cannot apply the complete query")]
+    Unsupported,
+}
+
+/// Why [`CatalogIndex::decode_answer`] did not take an answer.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CatalogIndexAnswerError {
+    /// The response cannot be used whatever was asked: one of
+    /// [`CatalogIndex::decode`]'s refusals, or a success that is no valid
+    /// index.
+    #[error("{error}")]
+    Unusable {
+        /// Why, as [`CatalogIndex::decode`] says it.
+        error: ResponseError,
+    },
+    /// A valid index that does not answer this request: another request's
+    /// or another stamp's, another query's, more keys than it may carry, a
+    /// key of another kind or outside its scope, totals its query cannot
+    /// have, or a proof that does not hold. Android and iOS report this
+    /// apart from an answer they cannot read.
+    #[error("the answer does not answer this request")]
+    Mismatch,
+}
+
+/// An index request built here, so that [`CatalogIndex::decode_answer`] can
+/// check the answer against it.
+#[derive(Debug, Clone)]
+pub struct CatalogIndexRequest {
+    wire: AllLibraryIndicesRequest,
+    /// The kind asked for, or None for both.
+    kind: Option<CatalogMediaKind>,
+    /// The library of a scoped read.
+    library: Option<Uuid>,
+    /// The session's libraries for an all-libraries read, sorted.
+    readable: Vec<Uuid>,
+    narrows: bool,
+    /// The most keys the answer may carry.
+    maximum: usize,
+    /// The `normalized_query` the answer must carry, as JSON; None when the
+    /// session may read no library.
+    normalized: Option<Value>,
+}
+
+impl CatalogIndexRequest {
+    /// The request for `query` over `scope`, with the host's fresh
+    /// `request_id` and, to read again at a known stamp, the last answer's
+    /// stamp as `expected` (the server then refuses with `index_changed` if
+    /// the index moved). It is built only when `capabilities` offer the
+    /// scope's read, the query's sort and every filter mode it needs, and it
+    /// asks for at most their `max_members` keys.
+    pub fn new(
+        request_id: &str,
+        scope: CatalogIndexScope,
+        query: CatalogIndexQuery,
+        capabilities: &CatalogIndexCapabilities,
+        expected: Option<CatalogIndexStamp>,
+    ) -> Result<Self, CatalogIndexRequestError> {
+        let request_id = id(request_id)?;
+        let expected = expected
+            .map(|stamp| {
+                Ok(AllLibraryIndexStamp {
+                    account_id: id(&stamp.account_id)?,
+                    server_id: id(&stamp.server_id)?,
+                    policy_revision: stamp.policy_revision,
+                    corpus_revision: stamp.corpus_revision,
+                    catalog_sequence: stamp.catalog_sequence,
+                    watch_sequence: stamp.watch_sequence,
+                })
+            })
+            .transpose()?;
+        let (kind, library, mut readable, offered) = match scope {
+            CatalogIndexScope::Library { library_id, kind } => (
+                Some(kind),
+                Some(id(&library_id)?),
+                Vec::new(),
+                capabilities.library_reads,
+            ),
+            CatalogIndexScope::AllLibraries { kind, library_ids } => (
+                kind,
+                None,
+                library_ids
+                    .iter()
+                    .map(|library| id(library))
+                    .collect::<Result<Vec<_>, _>>()?,
+                capabilities.all_library_reads,
+            ),
+        };
+        // The server's corpus lists its libraries in order, once each.
+        readable.sort();
+        readable.dedup();
+        let query = query
+            .canonical()
+            .ok_or(CatalogIndexRequestError::InvalidQuery)?;
+        let supported = offered
+            && capabilities.sorts.contains(&query.sort)
+            && query
+                .required_filter_modes()
+                .iter()
+                .all(|mode| capabilities.filter_modes.contains(mode));
+        if !supported || capabilities.max_members == 0 {
+            return Err(CatalogIndexRequestError::Unsupported);
+        }
+        let media_type = kind.map(|kind| match kind {
+            CatalogMediaKind::Movie => MediaTypeFilter::Movie,
+            CatalogMediaKind::Series => MediaTypeFilter::Series,
+        });
+        let range = |range: Option<CatalogRange>| {
+            range.map(|range| ScalarRange {
+                min: range.min,
+                max: range.max,
+            })
+        };
+        let watch_status = query.watch_status.map(|status| match status {
+            CatalogWatchStatus::Unwatched => WatchStatusFilter::Unwatched,
+            CatalogWatchStatus::InProgress => WatchStatusFilter::InProgress,
+            CatalogWatchStatus::Completed => WatchStatusFilter::Completed,
+            CatalogWatchStatus::RecentlyWatched { days } => {
+                WatchStatusFilter::RecentlyWatched { days }
+            }
+        });
+        let order = match query.order {
+            CatalogSortOrder::Ascending => SortOrder::Ascending,
+            CatalogSortOrder::Descending => SortOrder::Descending,
+        };
+        // What ferrex-core's `normalize` makes of this request: one library or
+        // the session's, and the canonical query.
+        let library_ids = library.map_or_else(|| readable.clone(), |l| vec![l]);
+        let normalized = (!library_ids.is_empty()).then(|| {
+            serde_json::to_value(CollectionBrowseQuery {
+                expression: None,
+                filters: MediaFilters {
+                    media_type,
+                    watch_status: watch_status.clone(),
+                    genres: query.genres.clone(),
+                    year_range: range(query.year_range),
+                    rating_range: range(query.rating_range),
+                    resolution_range: range(query.resolution_range),
+                    library_ids,
+                },
+                sort: SortCriteria {
+                    primary: query.sort.wire(),
+                    order,
+                    secondary: None,
+                },
+                search: query.search.clone().map(|text| SearchQuery {
+                    text,
+                    fields: vec![SearchField::Title, SearchField::Overview],
+                    fuzzy: false,
+                }),
+            })
+            .expect("a query serialises")
+        });
+        Ok(Self {
+            wire: AllLibraryIndicesRequest {
+                schema_version: ALL_LIBRARY_INDEX_VERSION,
+                request_id,
+                library_id: library.map(LibraryId),
+                filters: FilterIndicesRequest {
+                    media_type,
+                    genres: query.genres.clone(),
+                    year_range: range(query.year_range),
+                    rating_range: range(query.rating_range),
+                    resolution_range: range(query.resolution_range),
+                    watch_status,
+                    search: query.search.clone(),
+                    sort: Some(query.sort.wire()),
+                    order: Some(order),
+                },
+                expected,
+            },
+            kind,
+            library,
+            readable,
+            narrows: query.narrows_membership(),
+            maximum: (capabilities.max_members as usize)
+                .min(ALL_LIBRARY_INDEX_LIMIT),
+            normalized,
+        })
+    }
+
+    /// The path to POST it to, relative to the server's origin.
+    pub fn path(&self) -> &'static str {
+        v1::libraries::ALL_INDICES
+    }
+
+    /// The JSON body to send.
+    pub fn body(&self) -> Vec<u8> {
+        serde_json::to_vec(&self.wire).expect("a request serialises")
+    }
+
+    /// Canonical lowercase UUID of the request.
+    pub fn request_id(&self) -> String {
+        self.wire.request_id.to_string()
+    }
+
+    /// Whether `response` answers this request: Android's
+    /// `LibraryCatalogResponse.validate` (one library) and
+    /// `validateAllForCollection` (all libraries), but for the checks that
+    /// need the session's authority and for those `CatalogIndex::validated`
+    /// makes on the response alone.
+    fn answered_by(&self, response: &AllLibraryIndicesResponse) -> bool {
+        let counts = &response.counts;
+        let matches_kind = |id: &MediaID| {
+            matches!(
+                (self.kind, id),
+                (Some(CatalogMediaKind::Movie), MediaID::Movie(_))
+                    | (Some(CatalogMediaKind::Series), MediaID::Series(_))
+                    | (None, MediaID::Movie(_) | MediaID::Series(_))
+            )
+        };
+        let in_scope = |library: &LibraryId| match self.library {
+            Some(only) => library.0 == only,
+            None => self.readable.binary_search(&library.0).is_ok(),
+        };
+        let asked = |kind| self.kind.is_none_or(|asked| asked == kind);
+        // An unfiltered query matches its whole scope.
+        let whole = |count: &CatalogPartitionCount, kind| {
+            self.narrows || !asked(kind) || count.total == count.matched
+        };
+        if response.request_id != self.wire.request_id
+            || self
+                .wire
+                .expected
+                .as_ref()
+                .is_some_and(|expected| *expected != response.stamp)
+            || response.items.len() > self.maximum
+            || !response.items.iter().all(|entry| {
+                matches_kind(&entry.media_id) && in_scope(&entry.library_id)
+            })
+            || !whole(&counts.movies, CatalogMediaKind::Movie)
+            || !whole(&counts.series, CatalogMediaKind::Series)
+        {
+            return false;
+        }
+        // One library holds one kind: the other partition is empty.
+        if self.library.is_some()
+            && !(if self.kind == Some(CatalogMediaKind::Movie) {
+                counts.series.total == 0 && counts.series.matched == 0
+            } else {
+                counts.movies.total == 0 && counts.movies.matched == 0
+            })
+        {
+            return false;
+        }
+        let echoed = response
+            .normalized_query
+            .as_ref()
+            .and_then(|query| serde_json::to_value(query).ok());
+        let Some(normalized) = &self.normalized else {
+            // A session that may read no library has nothing to observe.
+            return response.items.is_empty()
+                && counts.movies.total == 0
+                && counts.series.total == 0
+                && echoed.is_none()
+                && response.observation.is_none();
+        };
+        if echoed.as_ref() != Some(normalized) {
+            return false;
+        }
+        if self.library.is_some() {
+            // Android checks the proof only on the all-libraries read.
+            return true;
+        }
+        let Some(proof) = &response.observation else {
+            return false;
+        };
+        let stamp = &response.stamp;
+        proof.authority
+            == CollectionAuthoringAuthority {
+                server_id: stamp.server_id,
+                policy_revision: stamp.policy_revision,
+                corpus_revision: stamp.corpus_revision,
+            }
+            && proof.member_count == response.items.len()
+            && canonical_hash(normalized)
+                .is_ok_and(|hash| proof.query_hash == hash)
+            && proof.ordered_membership_hash == membership_hash(&response.items)
+    }
+}
+
+/// `canonical_hash` of the keys' media IDs in order, streamed into the digest
+/// as ferrex-core's `canonical_hash_media_ids` writes the proof: a `MediaID`
+/// serialises as an object of one key, so serde_json's own bytes are the
+/// canonical form, and up to 100,000 IDs need no `Value` tree.
+fn membership_hash(items: &[CatalogIndexEntry]) -> String {
+    struct Digest(Sha256);
+    impl std::io::Write for Digest {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    struct Ids<'a>(&'a [CatalogIndexEntry]);
+    impl serde::Serialize for Ids<'_> {
+        fn serialize<S: serde::Serializer>(
+            &self,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(self.0.iter().map(|entry| entry.media_id))
+        }
+    }
+    let mut digest = Digest(Sha256::new());
+    digest.0.update(b"ferrex-lab-v1\0");
+    serde_json::to_writer(&mut digest, &Ids(items))
+        .expect("media IDs serialise");
+    format!("v1:{:x}", digest.0.finalize())
+}
+
+/// A non-nil UUID in any spelling the `uuid` crate parses.
+fn id(text: &str) -> Result<Uuid, CatalogIndexRequestError> {
+    Uuid::try_parse(text)
+        .ok()
+        .filter(|id| !id.is_nil())
+        .ok_or(CatalogIndexRequestError::InvalidId)
+}
+
 /// A decoded index whose keys and partitions agree with each other.
 ///
-/// [`CatalogIndex::decode`] checks the response on its own:
+/// [`CatalogIndex::decode_answer`] checks an answer against the
+/// [`CatalogIndexRequest`] built for it, and [`CatalogIndex::decode`] checks
+/// a response on its own. Either checks:
 /// - the success envelope, at most [`CATALOG_INDEX_MAX_BYTES`];
 /// - schema version [`ALL_LIBRARY_INDEX_VERSION`], `complete`, and at most
 ///   [`ALL_LIBRARY_INDEX_LIMIT`] keys;
@@ -368,29 +887,45 @@ struct Key {
 /// - no unknown key in the stamp, `normalized_query` or `observation`, which
 ///   are strict request types too.
 ///
-/// The caller checks against its request and session, from
-/// [`CatalogIndex::summary`] and [`CatalogIndex::window`]:
-/// - `request_id` is the request's;
-/// - the stamp's account, server, policy and corpus revisions are the
-///   session's, and the stamp equals the request's `expected` when it sent
-///   one;
-/// - `total` is at most what it asked for, a query that does not narrow
-///   membership has `total == matched` in each partition it asked for, and a
-///   query for one kind leaves the other partition empty;
-/// - every key's `library_id` is a library the session may read (window by
-///   window).
+/// [`CatalogIndex::decode_answer`] also checks what Android's
+/// `LibraryCatalogResponse.validate` (one library) and
+/// `validateAllForCollection` (all libraries) check against the request:
+/// - `request_id` is the request's, and the stamp is its `expected` when it
+///   sent one;
+/// - at most the `max_members` keys of the capabilities the request was
+///   built with, every key of the kind asked for and in its scope: the one
+///   library, or a library the session may read;
+/// - a query that does not narrow membership has `total == matched` in each
+///   partition it asked for, and one library's other partition is empty;
+/// - `normalized_query` is the one the request implies, compared once the
+///   server's type has read it: an echo that leaves out a key whose value is
+///   null (an absent filter or range, `expression`, `search`, the secondary
+///   sort) is the same query here, where Android and iOS compare the JSON
+///   and refuse it. The server always writes those nulls;
+/// - on an all-libraries read, the observation proof: its authority is the
+///   stamp's, `query_hash` is the canonical hash of the normalized query,
+///   `member_count` is the key count, and `ordered_membership_hash` is the
+///   canonical hash of the media IDs in order. Android checks no proof on a
+///   library's read, and neither does this;
+/// - when the session may read no library: no key, no totals, and neither a
+///   normalized query nor an observation.
 ///
-/// Nobody can check the rest yet. `normalized_query` and `observation` are
-/// decoded and then dropped, and neither is exposed, so these go unchecked:
-/// - the normalized query equals the one the request implies;
-/// - the observation proof: its authority is the stamp's, `query_hash` is the
-///   canonical hash of the normalized query, `member_count` is `total`, and
-///   `ordered_membership_hash` is the canonical hash of the media ids in
-///   order;
-/// - both are absent exactly when the session may read no library.
+/// A failed check is [`CatalogIndexAnswerError::Mismatch`], apart from a
+/// response that is no valid index ([`CatalogIndexAnswerError::Unusable`]),
+/// as Android and iOS tell an answer that does not match from one they
+/// cannot read.
 ///
-/// Android's `validateAllForCollection` checks all of these. This type does
-/// not replace it until decoding takes the request.
+/// What needs the session's authority stays with the caller, from
+/// [`CatalogIndex::summary`]: the stamp's account, server, policy and corpus
+/// revisions are the session's, and a scoped read's library is one the
+/// session may read (checked before sending).
+///
+/// [`CatalogIndex::decode`] knows no request, so its caller makes the
+/// request's checks it can from the summary and windows (`request_id`, the
+/// expected stamp, the key count, the totals, each key's library). It decodes
+/// the normalized query and the observation and drops them, so its caller can
+/// check the query only from the raw bytes, as iOS's `LiveLibraryIndex` does,
+/// and the proof goes unchecked, as on Android's library read.
 #[derive(Debug)]
 pub struct CatalogIndex {
     summary: CatalogIndexSummary,
@@ -428,6 +963,35 @@ impl CatalogIndex {
             CATALOG_INDEX_MAX_BYTES,
         )?;
         Self::validated(response).ok_or(ResponseError::Malformed)
+    }
+
+    /// Decode the answer to `request`, as [`CatalogIndex::decode`] does, and
+    /// check it against the request. A response `decode` would refuse is
+    /// [`CatalogIndexAnswerError::Unusable`] with `decode`'s error, refusals
+    /// included; a valid index that does not answer the request (another
+    /// request's, another query's, a key outside its scope, a proof that does
+    /// not hold) is [`CatalogIndexAnswerError::Mismatch`].
+    pub fn decode_answer(
+        request: &CatalogIndexRequest,
+        status: u16,
+        retry_after: Option<&str>,
+        body: &[u8],
+    ) -> Result<Self, CatalogIndexAnswerError> {
+        let unusable = |error| CatalogIndexAnswerError::Unusable { error };
+        let response = response::decode::<AllLibraryIndicesResponse>(
+            status,
+            retry_after,
+            body,
+            CATALOG_INDEX_MAX_BYTES,
+        )
+        .map_err(unusable)?;
+        let answers = request.answered_by(&response);
+        let index = Self::validated(response)
+            .ok_or_else(|| unusable(ResponseError::Malformed))?;
+        if !answers {
+            return Err(CatalogIndexAnswerError::Mismatch);
+        }
+        Ok(index)
     }
 
     fn validated(response: AllLibraryIndicesResponse) -> Option<Self> {
@@ -536,16 +1100,11 @@ mod tests {
         api::types::{
             ApiResponse,
             catalog_indices::{
-                AllLibraryIndexStamp, CATALOG_INDEX_PREPARING,
-                CatalogIndexEntry, CatalogPartitionCounts,
+                CATALOG_INDEX_PREPARING, CatalogPartitionCounts,
             },
-            collection_authoring::{
-                BrowseCollectionObservation, CollectionAuthoringAuthority,
-                CollectionBrowseQuery,
-            },
+            collection_authoring::BrowseCollectionObservation,
         },
-        query::types::{MediaFilters, SortCriteria},
-        types::{LibraryId, MovieID, SeasonID, SeriesID},
+        types::{MovieID, SeasonID, SeriesID},
     };
 
     const LIBRARY: Uuid = Uuid::from_u128(0xA1);
@@ -839,6 +1398,721 @@ mod tests {
             CatalogIndexCapabilities::decode(200, None, &huge).unwrap_err(),
             ResponseError::TooLarge
         );
+    }
+
+    // ---- Requests and their answers
+
+    const ACCOUNT: Uuid = Uuid::from_u128(0xACC);
+    const SERVER: Uuid = Uuid::from_u128(0x5E);
+    const OTHER_LIBRARY: Uuid = Uuid::from_u128(0xA2);
+
+    fn offered() -> CatalogIndexCapabilities {
+        CatalogIndexCapabilities {
+            library_reads: true,
+            all_library_reads: true,
+            sorts: CatalogSort::ALL.to_vec(),
+            filter_modes: CatalogFilterMode::ALL.to_vec(),
+            max_members: 100_000,
+        }
+    }
+
+    fn default_query() -> CatalogIndexQuery {
+        CatalogIndexQuery {
+            sort: CatalogSort::Title,
+            order: CatalogSortOrder::Ascending,
+            genres: Vec::new(),
+            year_range: None,
+            rating_range: None,
+            resolution_range: None,
+            watch_status: None,
+            search: None,
+        }
+    }
+
+    fn library_scope() -> CatalogIndexScope {
+        CatalogIndexScope::Library {
+            library_id: LIBRARY.to_string(),
+            kind: CatalogMediaKind::Movie,
+        }
+    }
+
+    fn every_library(kind: Option<CatalogMediaKind>) -> CatalogIndexScope {
+        CatalogIndexScope::AllLibraries {
+            kind,
+            library_ids: vec![OTHER_LIBRARY.to_string(), LIBRARY.to_string()],
+        }
+    }
+
+    fn request(
+        scope: CatalogIndexScope,
+        query: CatalogIndexQuery,
+    ) -> CatalogIndexRequest {
+        CatalogIndexRequest::new(
+            "00000000-0000-0000-0000-00000000BEEF",
+            scope,
+            query,
+            &offered(),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn movie(n: u128, library: Uuid) -> CatalogIndexEntry {
+        CatalogIndexEntry {
+            media_id: MediaID::Movie(MovieID(Uuid::from_u128(0x100 + n))),
+            library_id: LibraryId(library),
+        }
+    }
+
+    fn series(n: u128, library: Uuid) -> CatalogIndexEntry {
+        CatalogIndexEntry {
+            media_id: MediaID::Series(SeriesID(Uuid::from_u128(0x200 + n))),
+            library_id: LibraryId(library),
+        }
+    }
+
+    /// The server's answer to `request` over `items` (ferrex-core
+    /// `all_prepared_on` and `observation`), each total its matched count.
+    fn answer_to(
+        request: &CatalogIndexRequest,
+        items: Vec<CatalogIndexEntry>,
+    ) -> AllLibraryIndicesResponse {
+        let stamp = AllLibraryIndexStamp {
+            account_id: ACCOUNT,
+            server_id: SERVER,
+            policy_revision: 7,
+            corpus_revision: 11,
+            catalog_sequence: 42,
+            watch_sequence: 9,
+        };
+        let position = |movie: bool| {
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| {
+                    matches!(e.media_id, MediaID::Movie(_)) == movie
+                })
+                .map(|(n, _)| n as u32)
+                .collect::<Vec<_>>()
+        };
+        let (movies, series) = (position(true), position(false));
+        let count = |n: usize| CatalogPartitionCount {
+            total: n,
+            matched: n,
+        };
+        let query: Option<CollectionBrowseQuery> = request
+            .normalized
+            .clone()
+            .map(|query| serde_json::from_value(query).unwrap());
+        let ids: Vec<MediaID> = items.iter().map(|e| e.media_id).collect();
+        let observation =
+            query.as_ref().map(|query| BrowseCollectionObservation {
+                query_hash: canonical_hash(query).unwrap(),
+                authority: CollectionAuthoringAuthority {
+                    server_id: stamp.server_id,
+                    policy_revision: stamp.policy_revision,
+                    corpus_revision: stamp.corpus_revision,
+                },
+                ordered_membership_hash: canonical_hash(&ids).unwrap(),
+                member_count: items.len(),
+            });
+        AllLibraryIndicesResponse {
+            schema_version: ALL_LIBRARY_INDEX_VERSION,
+            request_id: request.wire.request_id,
+            stamp,
+            counts: CatalogPartitionCounts {
+                movies: count(movies.len()),
+                series: count(series.len()),
+            },
+            items,
+            movies,
+            series,
+            complete: true,
+            normalized_query: query,
+            observation,
+        }
+    }
+
+    fn answers(
+        request: &CatalogIndexRequest,
+        response: &AllLibraryIndicesResponse,
+    ) -> Result<CatalogIndex, CatalogIndexAnswerError> {
+        CatalogIndex::decode_answer(request, 200, None, &body(response))
+    }
+
+    #[test]
+    fn a_request_is_what_android_sends() {
+        let scoped = request(library_scope(), default_query());
+        assert_eq!(scoped.path(), "/api/v1/libraries/indices/all");
+        assert_eq!(scoped.request_id(), "00000000-0000-0000-0000-00000000beef");
+        // LibraryCatalogRequest.create: explicit nulls, no expected stamp.
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&scoped.body())
+                .unwrap(),
+            serde_json::json!({
+                "schema_version": 1,
+                "request_id": "00000000-0000-0000-0000-00000000beef",
+                "library_id": LIBRARY,
+                "filters": {
+                    "media_type": "movie", "genres": [], "year_range": null,
+                    "rating_range": null, "resolution_range": null,
+                    "watch_status": null, "search": null,
+                    "sort": "title", "order": "ascending"
+                },
+                "expected": null
+            })
+        );
+        // forCollection: no library, both kinds, and the stamp to read at.
+        let stamp = CatalogIndexStamp {
+            account_id: ACCOUNT.to_string(),
+            server_id: SERVER.to_string(),
+            policy_revision: 7,
+            corpus_revision: 11,
+            catalog_sequence: 42,
+            watch_sequence: 9,
+        };
+        let all = CatalogIndexRequest::new(
+            &Uuid::from_u128(0xBEEF).to_string(),
+            every_library(None),
+            default_query(),
+            &offered(),
+            Some(stamp),
+        )
+        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(&all.body()).unwrap();
+        assert!(body.get("library_id").is_none());
+        assert_eq!(body["filters"]["media_type"], serde_json::Value::Null);
+        assert_eq!(body["expected"]["watch_sequence"], 9);
+        assert_eq!(body["expected"]["account_id"], ACCOUNT.to_string());
+    }
+
+    #[test]
+    fn a_query_is_sent_canonical_and_its_echo_is_known() {
+        let narrowing = CatalogIndexQuery {
+            sort: CatalogSort::Rating,
+            order: CatalogSortOrder::Descending,
+            genres: vec![
+                " Science Fiction".into(),
+                "drama".into(),
+                "DRAMA ".into(),
+            ],
+            year_range: Some(CatalogRange {
+                min: 2010,
+                max: 2020,
+            }),
+            rating_range: Some(CatalogRange { min: 70, max: 100 }),
+            resolution_range: Some(CatalogRange {
+                min: 720,
+                max: 2160,
+            }),
+            watch_status: Some(CatalogWatchStatus::RecentlyWatched {
+                days: 30,
+            }),
+            search: Some(" visitors ".into()),
+        };
+        assert_eq!(
+            narrowing.required_filter_modes(),
+            CatalogFilterMode::ALL.to_vec()
+        );
+        let scoped = request(library_scope(), narrowing);
+        let body: serde_json::Value =
+            serde_json::from_slice(&scoped.body()).unwrap();
+        assert_eq!(
+            body["filters"],
+            serde_json::json!({
+                "media_type": "movie", "genres": ["drama", "science fiction"],
+                "year_range": {"min": 2010, "max": 2020},
+                "rating_range": {"min": 70, "max": 100},
+                "resolution_range": {"min": 720, "max": 2160},
+                "watch_status": {"RecentlyWatched": {"days": 30}},
+                "search": "visitors", "sort": "rating", "order": "descending"
+            })
+        );
+        // ferrex-core's normalize of that request, written out.
+        assert_eq!(
+            scoped.normalized,
+            Some(serde_json::json!({
+                "expression": null,
+                "filters": {
+                    "media_type": "movie",
+                    "watch_status": {"RecentlyWatched": {"days": 30}},
+                    "genres": ["drama", "science fiction"],
+                    "year_range": {"min": 2010, "max": 2020},
+                    "rating_range": {"min": 70, "max": 100},
+                    "resolution_range": {"min": 720, "max": 2160},
+                    "library_ids": [LIBRARY]
+                },
+                "sort": {"primary": "rating", "order": "descending", "secondary": null},
+                "search": {"text": "visitors", "fields": ["title", "overview"], "fuzzy": false}
+            }))
+        );
+        assert!(scoped.narrows);
+        // The session's libraries in the server's order, once each; a blank
+        // search is none.
+        let blank = CatalogIndexQuery {
+            search: Some("  ".into()),
+            ..default_query()
+        };
+        let mut scope = every_library(Some(CatalogMediaKind::Series));
+        if let CatalogIndexScope::AllLibraries { library_ids, .. } = &mut scope
+        {
+            library_ids.push(LIBRARY.to_string().to_uppercase());
+        }
+        let all = request(scope, blank);
+        assert!(!all.narrows);
+        assert_eq!(
+            all.normalized.as_ref().unwrap()["filters"]["library_ids"],
+            serde_json::json!([LIBRARY, OTHER_LIBRARY])
+        );
+        assert_eq!(
+            all.normalized.as_ref().unwrap()["search"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            all.normalized.as_ref().unwrap()["filters"]["media_type"],
+            "series"
+        );
+    }
+
+    #[test]
+    fn a_request_is_built_only_within_bounds_and_capabilities() {
+        type Edit = fn(&mut CatalogIndexQuery);
+        let invalid: [(&str, Edit); 10] = [
+            ("101 genres", |q| {
+                q.genres = (0..101).map(|n| n.to_string()).collect()
+            }),
+            ("a blank genre", |q| q.genres = vec!["  ".into()]),
+            ("a long genre", |q| q.genres = vec!["g".repeat(201)]),
+            ("year 10000", |q| {
+                q.year_range = Some(CatalogRange {
+                    min: 1,
+                    max: 10_000,
+                })
+            }),
+            ("rating 101", |q| {
+                q.rating_range = Some(CatalogRange { min: 0, max: 101 })
+            }),
+            ("min above max", |q| {
+                q.resolution_range = Some(CatalogRange { min: 2, max: 1 })
+            }),
+            ("a long search", |q| q.search = Some("s".repeat(513))),
+            ("no days", |q| {
+                q.watch_status =
+                    Some(CatalogWatchStatus::RecentlyWatched { days: 0 })
+            }),
+            ("a hundred years", |q| {
+                q.watch_status =
+                    Some(CatalogWatchStatus::RecentlyWatched { days: 36_501 })
+            }),
+            ("year above min", |q| {
+                q.year_range = Some(CatalogRange {
+                    min: 2021,
+                    max: 2020,
+                })
+            }),
+        ];
+        let build = |scope, query, capabilities: &CatalogIndexCapabilities| {
+            CatalogIndexRequest::new(
+                &Uuid::from_u128(0xBEEF).to_string(),
+                scope,
+                query,
+                capabilities,
+                None,
+            )
+            .map(|_| ())
+        };
+        for (name, edit) in invalid {
+            let mut query = default_query();
+            edit(&mut query);
+            assert_eq!(
+                build(library_scope(), query, &offered()),
+                Err(CatalogIndexRequestError::InvalidQuery),
+                "{name}"
+            );
+        }
+        // At the bounds.
+        let mut widest = default_query();
+        widest.genres = (0..100).map(|n| format!("{n:0>200}")).collect();
+        widest.year_range = Some(CatalogRange { min: 0, max: 9999 });
+        widest.search = Some("s".repeat(512));
+        widest.watch_status =
+            Some(CatalogWatchStatus::RecentlyWatched { days: 36_500 });
+        assert_eq!(build(library_scope(), widest, &offered()), Ok(()));
+        // IDs.
+        for bad in ["nope", "00000000-0000-0000-0000-000000000000"] {
+            assert_eq!(
+                CatalogIndexRequest::new(
+                    bad,
+                    library_scope(),
+                    default_query(),
+                    &offered(),
+                    None
+                )
+                .map(|_| ()),
+                Err(CatalogIndexRequestError::InvalidId)
+            );
+            let library = CatalogIndexScope::Library {
+                library_id: bad.into(),
+                kind: CatalogMediaKind::Series,
+            };
+            assert_eq!(
+                build(library, default_query(), &offered()),
+                Err(CatalogIndexRequestError::InvalidId)
+            );
+            let all = CatalogIndexScope::AllLibraries {
+                kind: None,
+                library_ids: vec![LIBRARY.to_string(), bad.into()],
+            };
+            assert_eq!(
+                build(all, default_query(), &offered()),
+                Err(CatalogIndexRequestError::InvalidId)
+            );
+        }
+        // What the capabilities do not offer (Android's supports).
+        let genres = CatalogIndexQuery {
+            genres: vec!["drama".into()],
+            ..default_query()
+        };
+        let cases: [(
+            &str,
+            CatalogIndexScope,
+            CatalogIndexQuery,
+            fn(&mut CatalogIndexCapabilities),
+        ); 5] = [
+            ("no library reads", library_scope(), default_query(), |c| {
+                c.library_reads = false
+            }),
+            (
+                "no all-libraries reads",
+                every_library(None),
+                default_query(),
+                |c| c.all_library_reads = false,
+            ),
+            ("the sort", library_scope(), default_query(), |c| {
+                c.sorts.retain(|s| *s != CatalogSort::Title)
+            }),
+            ("a filter mode", library_scope(), genres, |c| {
+                c.filter_modes
+                    .retain(|m| *m != CatalogFilterMode::GenresAny)
+            }),
+            ("no members", library_scope(), default_query(), |c| {
+                c.max_members = 0
+            }),
+        ];
+        for (name, scope, query, edit) in cases {
+            let mut capabilities = offered();
+            edit(&mut capabilities);
+            assert_eq!(
+                build(scope, query, &capabilities),
+                Err(CatalogIndexRequestError::Unsupported),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_librarys_answer_is_checked_against_its_request() {
+        let scoped = request(library_scope(), default_query());
+        let good =
+            answer_to(&scoped, vec![movie(2, LIBRARY), movie(1, LIBRARY)]);
+        assert_eq!(answers(&scoped, &good).unwrap().summary().total, 2);
+        // Android checks no proof on a library's read.
+        let mut unproven = good.clone();
+        unproven.observation.as_mut().unwrap().query_hash =
+            "lab-v1:query".into();
+        assert!(answers(&scoped, &unproven).is_ok());
+        unproven.observation = None;
+        assert!(answers(&scoped, &unproven).is_ok());
+        type Edit = fn(&mut AllLibraryIndicesResponse);
+        let refused: [(&str, Edit); 8] = [
+            ("another request", |r| {
+                r.request_id = Uuid::from_u128(0xBEE0)
+            }),
+            ("a key of another library", |r| {
+                r.items[0].library_id = LibraryId(OTHER_LIBRARY)
+            }),
+            ("a key of the other kind", |r| {
+                r.items[1] = series(1, LIBRARY);
+                r.movies = vec![0];
+                r.series = vec![1];
+                r.counts.movies = CatalogPartitionCount {
+                    total: 1,
+                    matched: 1,
+                };
+                r.counts.series = CatalogPartitionCount {
+                    total: 1,
+                    matched: 1,
+                };
+            }),
+            ("the other partition not empty", |r| {
+                r.counts.series.total = 3
+            }),
+            ("an unfiltered query missing members", |r| {
+                r.counts.movies.total = 3
+            }),
+            ("another sort", |r| {
+                r.normalized_query.as_mut().unwrap().sort.primary =
+                    SortBy::Rating
+            }),
+            ("another library's query", |r| {
+                r.normalized_query.as_mut().unwrap().filters.library_ids =
+                    vec![OTHER_LIBRARY]
+            }),
+            ("no normalized query", |r| r.normalized_query = None),
+        ];
+        for (name, edit) in refused {
+            let mut response = good.clone();
+            edit(&mut response);
+            assert_eq!(
+                answers(&scoped, &response).unwrap_err(),
+                CatalogIndexAnswerError::Mismatch,
+                "{name}"
+            );
+        }
+        // A query that narrows membership may match fewer than its scope.
+        let narrowing = request(
+            library_scope(),
+            CatalogIndexQuery {
+                year_range: Some(CatalogRange {
+                    min: 2000,
+                    max: 2010,
+                }),
+                ..default_query()
+            },
+        );
+        let mut fewer = answer_to(&narrowing, vec![movie(1, LIBRARY)]);
+        fewer.counts.movies.total = 5;
+        assert!(answers(&narrowing, &fewer).is_ok());
+        // More keys than the capabilities allow.
+        let small = CatalogIndexRequest::new(
+            &Uuid::from_u128(0xBEEF).to_string(),
+            library_scope(),
+            default_query(),
+            &CatalogIndexCapabilities {
+                max_members: 1,
+                ..offered()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            answers(
+                &small,
+                &answer_to(&small, vec![movie(1, LIBRARY), movie(2, LIBRARY)])
+            )
+            .unwrap_err(),
+            CatalogIndexAnswerError::Mismatch
+        );
+        // The stamp it asked to read at.
+        let expected = CatalogIndexRequest::new(
+            &Uuid::from_u128(0xBEEF).to_string(),
+            library_scope(),
+            default_query(),
+            &offered(),
+            Some(CatalogIndexStamp {
+                account_id: ACCOUNT.to_string(),
+                server_id: SERVER.to_string(),
+                policy_revision: 7,
+                corpus_revision: 11,
+                catalog_sequence: 41,
+                watch_sequence: 9,
+            }),
+        )
+        .unwrap();
+        let answer = answer_to(&expected, vec![movie(1, LIBRARY)]);
+        assert_eq!(
+            answers(&expected, &answer).unwrap_err(),
+            CatalogIndexAnswerError::Mismatch
+        );
+        let mut at_stamp = answer;
+        at_stamp.stamp.catalog_sequence = 41;
+        assert!(answers(&expected, &at_stamp).is_ok());
+        // The refusals are decode's.
+        let preparing = app_error(409, CATALOG_INDEX_PREPARING);
+        assert_eq!(
+            CatalogIndex::decode_answer(
+                &scoped,
+                preparing.status,
+                preparing.retry_after.as_deref(),
+                &preparing.body
+            )
+            .unwrap_err(),
+            CatalogIndexAnswerError::Unusable {
+                error: ResponseError::Preparing {
+                    retry_after_seconds: 1
+                }
+            }
+        );
+        // A response that is no valid index is unusable whatever it answers.
+        let mut broken = good.clone();
+        broken.request_id = Uuid::from_u128(0xBEE0);
+        broken.complete = false;
+        assert_eq!(
+            answers(&scoped, &broken).unwrap_err(),
+            CatalogIndexAnswerError::Unusable {
+                error: ResponseError::Malformed
+            }
+        );
+    }
+
+    #[test]
+    fn an_all_libraries_answer_carries_a_proof_that_holds() {
+        let all = request(every_library(None), default_query());
+        let good = answer_to(
+            &all,
+            vec![
+                movie(1, LIBRARY),
+                series(1, OTHER_LIBRARY),
+                movie(2, OTHER_LIBRARY),
+            ],
+        );
+        assert_eq!(answers(&all, &good).unwrap().summary().total, 3);
+        type Edit = fn(&mut AllLibraryIndicesResponse);
+        let refused: [(&str, Edit); 9] = [
+            ("no observation", |r| r.observation = None),
+            ("a query hash for another query", |r| {
+                r.observation.as_mut().unwrap().query_hash =
+                    "lab-v1:query".into()
+            }),
+            ("a membership hash for another order", |r| {
+                r.observation.as_mut().unwrap().ordered_membership_hash =
+                    "lab-v1:members".into()
+            }),
+            ("another member count", |r| {
+                r.observation.as_mut().unwrap().member_count = 2
+            }),
+            ("another server's proof", |r| {
+                r.observation.as_mut().unwrap().authority.server_id =
+                    Uuid::from_u128(0x5F)
+            }),
+            ("a proof at another policy", |r| {
+                r.observation.as_mut().unwrap().authority.policy_revision = 8
+            }),
+            ("a key from a library the session may not read", |r| {
+                r.items[0].library_id = LibraryId(Uuid::from_u128(0xA3))
+            }),
+            ("only some of the session's libraries", |r| {
+                r.normalized_query.as_mut().unwrap().filters.library_ids =
+                    vec![LIBRARY]
+            }),
+            ("an unfiltered query missing series", |r| {
+                r.counts.series.total = 2
+            }),
+        ];
+        for (name, edit) in refused {
+            let mut response = good.clone();
+            edit(&mut response);
+            assert_eq!(
+                answers(&all, &response).unwrap_err(),
+                CatalogIndexAnswerError::Mismatch,
+                "{name}"
+            );
+        }
+        // One kind over every library: the other partition keeps its scope
+        // total (the server counts every kind of the scope), and keys of the
+        // other kind are refused.
+        let movies = request(
+            every_library(Some(CatalogMediaKind::Movie)),
+            default_query(),
+        );
+        let mut answer = answer_to(
+            &movies,
+            vec![movie(1, LIBRARY), movie(2, OTHER_LIBRARY)],
+        );
+        answer.counts.series.total = 4;
+        assert!(answers(&movies, &answer).is_ok());
+        let mixed = answer_to(
+            &movies,
+            vec![movie(1, LIBRARY), series(1, OTHER_LIBRARY)],
+        );
+        assert_eq!(
+            answers(&movies, &mixed).unwrap_err(),
+            CatalogIndexAnswerError::Mismatch
+        );
+        // A session that may read no library: nothing, and nothing to prove.
+        let none = request(
+            CatalogIndexScope::AllLibraries {
+                kind: None,
+                library_ids: Vec::new(),
+            },
+            default_query(),
+        );
+        assert!(none.normalized.is_none());
+        let empty = answer_to(&none, Vec::new());
+        assert!(answers(&none, &empty).is_ok());
+        let edits: [(&str, Edit); 3] = [
+            ("a query", |r| r.normalized_query = good_query()),
+            ("an observation", |r| {
+                r.observation = Some(BrowseCollectionObservation {
+                    query_hash: "v1:".into(),
+                    authority: CollectionAuthoringAuthority {
+                        server_id: SERVER,
+                        policy_revision: 7,
+                        corpus_revision: 11,
+                    },
+                    ordered_membership_hash: "v1:".into(),
+                    member_count: 0,
+                })
+            }),
+            ("a total", |r| r.counts.movies.total = 1),
+        ];
+        for (name, edit) in edits {
+            let mut response = empty.clone();
+            edit(&mut response);
+            assert_eq!(
+                answers(&none, &response).unwrap_err(),
+                CatalogIndexAnswerError::Mismatch,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_membership_hash_is_the_canonical_hash() {
+        let items = vec![
+            movie(1, LIBRARY),
+            series(1, OTHER_LIBRARY),
+            movie(2, OTHER_LIBRARY),
+        ];
+        let ids: Vec<MediaID> = items.iter().map(|e| e.media_id).collect();
+        assert_eq!(membership_hash(&items), canonical_hash(&ids).unwrap());
+        assert_eq!(
+            membership_hash(&[]),
+            canonical_hash(&Vec::<MediaID>::new()).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_largest_all_libraries_answer_is_checked() {
+        let all = request(
+            every_library(Some(CatalogMediaKind::Movie)),
+            default_query(),
+        );
+        let library = |n: u128| {
+            if n.is_multiple_of(2) {
+                LIBRARY
+            } else {
+                OTHER_LIBRARY
+            }
+        };
+        let items: Vec<CatalogIndexEntry> = (0..ALL_LIBRARY_INDEX_LIMIT)
+            .map(|n| movie(0x1_0000 + n as u128, library(n as u128)))
+            .collect();
+        let mut largest = answer_to(&all, items);
+        assert_eq!(answers(&all, &largest).unwrap().summary().total, 100_000);
+        largest.items.swap(0, 1);
+        assert_eq!(
+            answers(&all, &largest).unwrap_err(),
+            CatalogIndexAnswerError::Mismatch,
+            "the proof names the order"
+        );
+    }
+
+    fn good_query() -> Option<CollectionBrowseQuery> {
+        let all = request(every_library(None), default_query());
+        all.normalized
+            .map(|query| serde_json::from_value(query).unwrap())
     }
 
     #[test]
