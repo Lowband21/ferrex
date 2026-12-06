@@ -3,6 +3,7 @@
 //! its responses carry.
 mod catalog_index;
 mod errors;
+pub(crate) mod home;
 
 use super::{Enum, Root, Tagging};
 use ferrex_api_types::types::{
@@ -11,7 +12,9 @@ use ferrex_api_types::types::{
 use uuid::Uuid;
 
 pub(crate) fn all() -> Vec<Root> {
-    vec![catalog_index::root(), errors::root()]
+    let mut roots = vec![catalog_index::root(), errors::root()];
+    roots.extend(home::roots());
+    roots
 }
 
 /// Every success envelope says `"status": "success"`.

@@ -10,6 +10,13 @@ use ferrex_client_core::{
         CatalogIndex, CatalogIndexCount, CatalogIndexItem, CatalogIndexStamp,
         CatalogIndexSummary, CatalogIndexWindow, CatalogMediaKind,
     },
+    home::{
+        Home, HomeCapabilities, HomeCatalogStatus, HomeChannelList,
+        HomeChannelWindow, HomeChannelsConfig, HomeEnrollment, HomeItem,
+        HomeItemPlayback, HomeItemWatch, HomeMediaKind, HomePlayHint, HomeRead,
+        HomeRow, HomeRowSource, HomeRowSources, HomeRowStatus, HomeRowType,
+        HomeRowWindow, HomeSuggestions, HomeSummary, HomeWatchStatus,
+    },
 };
 
 /// Why a response cannot be used. It never carries the server's message or
@@ -192,10 +199,427 @@ impl CatalogIndexHandle {
     }
 }
 
+/// The Home read to send: its path and what it asked for. Pass it back to
+/// `HomeHandle.decode` with the answer.
+#[uniffi::remote(Record)]
+pub struct HomeRead {
+    /// Path and query to GET, relative to the server's origin.
+    pub path: String,
+    /// 1 for the legacy read, 2 for the source-aware read.
+    pub sources_version: u32,
+    /// 1 when the read asks for separate channel resume cards.
+    pub channel_resume_version: Option<u32>,
+    /// The most items a row of the answer may carry.
+    pub item_limit: u32,
+}
+
+/// What the server's capabilities say about Home.
+#[uniffi::remote(Record)]
+pub struct HomeCapabilities {
+    /// Canonical lowercase UUID; check it is the session's server.
+    pub server_id: String,
+    /// The read to send, or nil when this server's Home is not one this
+    /// client reads.
+    pub read: Option<HomeRead>,
+}
+
+/// Decode a response of `GET /api/v1/native-capabilities` from its HTTP
+/// status, its `Retry-After` header as received (or nil), and the whole body,
+/// and choose the Home read as Android does: the source-aware read only for
+/// version 1 row sources with the one channels descriptor this client reads,
+/// channel resume cards only at version 1 on a source-aware read. Only
+/// `schema_version`, `server_id` and `home` are read; another service's entry
+/// cannot fail it.
+#[uniffi::export]
+pub fn decode_home_capabilities(
+    status: u16,
+    retry_after: Option<String>,
+    body: Vec<u8>,
+) -> Result<HomeCapabilities, ResponseError> {
+    HomeCapabilities::decode(status, retry_after.as_deref(), &body)
+}
+
+#[uniffi::remote(Enum)]
+pub enum HomeCatalogStatus {
+    Unconfigured,
+    Ready,
+}
+
+#[uniffi::remote(Enum)]
+pub enum HomeRowType {
+    ContinueWatching,
+    Collection,
+    /// Only on a source-aware read.
+    Channels,
+}
+
+#[uniffi::remote(Enum)]
+pub enum HomeRowStatus {
+    Ready,
+    Empty,
+    Hidden,
+    /// See the row's `unavailable_reason`.
+    Unavailable,
+}
+
+#[uniffi::remote(Enum)]
+pub enum HomeMediaKind {
+    Movie,
+    Series,
+    Season,
+    Episode,
+}
+
+#[uniffi::remote(Enum)]
+pub enum HomeWatchStatus {
+    Unwatched,
+    InProgress,
+    Completed,
+}
+
+#[uniffi::remote(Enum)]
+pub enum HomePlayHint {
+    Play,
+    Resume,
+    NextEpisode,
+}
+
+#[uniffi::remote(Enum)]
+pub enum HomeEnrollment {
+    Pending,
+    Skipped,
+    Configured,
+}
+
+/// The server's suggestions.
+#[uniffi::remote(Enum)]
+pub enum HomeSuggestions {
+    /// A version this client does not read: send no suggestion action.
+    Unsupported { version: u32 },
+    V1 {
+        enrollment: HomeEnrollment,
+        recommended_row_keys: Vec<String>,
+    },
+}
+
+/// The server's row-source support.
+#[uniffi::remote(Record)]
+pub struct HomeRowSources {
+    pub version: u32,
+    pub max_rows: u32,
+    pub max_attached_collections: u32,
+    /// Version 1 with the channels descriptor this client reads.
+    pub channels_supported: bool,
+}
+
+/// The saved Channels configuration, on a source-aware read.
+#[uniffi::remote(Enum)]
+pub enum HomeChannelsConfig {
+    NotConfigured,
+    /// Read the saved channels as `HomeChannelList.saved`.
+    Configured {
+        channel_count: u32,
+    },
+    /// Unknown or malformed: Home stays readable; do not edit the selection.
+    Unsupported,
+}
+
+/// Where a row's items come from.
+#[uniffi::remote(Enum)]
+pub enum HomeRowSource {
+    Operational,
+    /// Read the authorized channels as `HomeChannelList.row`. Never a
+    /// playback permit.
+    Channels {
+        version: u32,
+        channel_count: u32,
+    },
+    Catalog {
+        definition_revision: String,
+    },
+    Collection {
+        collection_id: String,
+        definition_revision: u64,
+        rule_hash: Option<String>,
+        window_limit: Option<u16>,
+        membership_fingerprint: Option<String>,
+        evaluated_at_ms: i64,
+    },
+    /// A kind this client does not read.
+    Unsupported,
+}
+
+/// An item's watch state for shelf display.
+#[uniffi::remote(Record)]
+pub struct HomeItemWatch {
+    pub status: HomeWatchStatus,
+    /// 0 to 1.
+    pub progress: Option<f32>,
+    pub position_seconds: Option<f32>,
+    pub duration_seconds: Option<f32>,
+    pub last_watched_epoch_seconds: Option<i64>,
+}
+
+/// An item's playback action.
+#[uniffi::remote(Record)]
+pub struct HomeItemPlayback {
+    /// Canonical lowercase UUID of the movie or episode to play.
+    pub target_media_id: String,
+    pub target_media_kind: HomeMediaKind,
+    pub hint: HomePlayHint,
+}
+
+/// One item of a row: display data only, with no library ID. UUIDs are
+/// canonical lowercase strings.
+#[uniffi::remote(Record)]
+pub struct HomeItem {
+    /// `kind:uuid`, stable across reads.
+    pub id: String,
+    pub media_id: String,
+    pub media_kind: HomeMediaKind,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub poster_iid: Option<String>,
+    pub backdrop_iid: Option<String>,
+    pub release_date: Option<String>,
+    pub release_year: Option<u16>,
+    pub runtime_minutes: Option<u32>,
+    pub audience_rating: Option<f32>,
+    pub critic_rating: Option<f32>,
+    pub watch: Option<HomeItemWatch>,
+    pub playback: Option<HomeItemPlayback>,
+    pub reason: Option<String>,
+}
+
+/// One row, with its items (at most the read's item limit).
+#[uniffi::remote(Record)]
+pub struct HomeRow {
+    pub row_key: String,
+    pub row_type: HomeRowType,
+    pub title: String,
+    pub reason: Option<String>,
+    pub collection_id: Option<String>,
+    pub definition_revision: Option<String>,
+    pub position: u32,
+    pub pinned: bool,
+    pub hidden: bool,
+    pub status: HomeRowStatus,
+    /// Milliseconds since the Unix epoch.
+    pub evaluated_at_ms: Option<i64>,
+    pub can_copy: bool,
+    pub unavailable_reason: Option<String>,
+    pub source: Option<HomeRowSource>,
+    pub items: Vec<HomeItem>,
+}
+
+/// Everything about Home except its rows and channel lists.
+#[uniffi::remote(Record)]
+pub struct HomeSummary {
+    pub schema_version: u32,
+    /// Canonical lowercase UUID; check it is the session's server.
+    pub server_id: String,
+    /// Check it is the session's policy revision.
+    pub policy_revision: i64,
+    /// Check it is the session's corpus revision.
+    pub corpus_revision: i64,
+    pub catalog_status: HomeCatalogStatus,
+    pub catalog_revision: String,
+    pub layout_revision: i64,
+    pub taste_supported: bool,
+    pub taste_enabled: bool,
+    pub suggestions: Option<HomeSuggestions>,
+    pub row_sources: Option<HomeRowSources>,
+    pub channels_config: Option<HomeChannelsConfig>,
+    /// The saved Channels selection may be edited.
+    pub channels_manageable: bool,
+    pub row_count: u32,
+    pub item_count: u32,
+    /// Read them as `HomeChannelList.resume`.
+    pub resume_channel_count: u32,
+}
+
+/// Successive whole rows with at most 256 items in all.
+#[uniffi::remote(Record)]
+pub struct HomeRowWindow {
+    /// Position of the first row: the offset asked for, or `total` when that
+    /// was past the end.
+    pub offset: u32,
+    pub total: u32,
+    pub rows: Vec<HomeRow>,
+    pub has_more: bool,
+}
+
+/// The channel lists Home carries.
+#[uniffi::remote(Enum)]
+pub enum HomeChannelList {
+    /// The Channels row's authorized channels.
+    Row,
+    /// The saved configuration's channels, including unavailable ones.
+    Saved,
+    /// Recent channels to resume.
+    Resume,
+}
+
+/// At most 256 channel IDs (canonical lowercase UUIDs) of one list.
+#[uniffi::remote(Record)]
+pub struct HomeChannelWindow {
+    pub offset: u32,
+    pub total: u32,
+    pub channel_ids: Vec<String>,
+    pub has_more: bool,
+}
+
+/// A Home response, decoded and checked in Rust against the read it answers.
+/// Rows and channel lists stay here; hosts read them in windows.
+///
+/// `decode` checks the response on its own, as Android's Home controller
+/// does: the success envelope (at most 2 MiB); the read's schema version, and
+/// the channels descriptor on a source-aware answer; a layout revision of at
+/// least 0 and a catalog revision of at most 256 bytes; at most 33 rows (34
+/// with the Channels row, only on a source-aware read) with unique keys of 1
+/// to 128 `[A-Za-z0-9_-]` and positions 0 to n-1; a well-formed Channels row
+/// and collection rows; at most the read's item limit per row, each item's id
+/// and kind agreeing with its media id; at most 256 recommended row keys.
+///
+/// The caller checks `summary()`'s `server_id`, `policy_revision` and
+/// `corpus_revision` against its session.
+#[derive(Debug, uniffi::Object)]
+pub struct HomeHandle(Home);
+
+#[uniffi::export]
+impl HomeHandle {
+    /// Decode the answer to `read` from its HTTP status, its `Retry-After`
+    /// header as received (or nil), and the whole body.
+    ///
+    /// The endpoint's refusals, by `ResponseError` and code:
+    /// - `Conflict` `home_authority_changed`: refresh the session's authority
+    ///   before reading again.
+    /// - `Rejected` (422) `home_invalid_limit`,
+    ///   `home_unsupported_sources_version` or
+    ///   `home_unsupported_channel_resume_version`: this server does not read
+    ///   the request; read the capabilities again rather than retrying.
+    /// - `Busy` (503) `home_source_timeout`: retry later.
+    /// - `ServerFailure`: Home is unavailable until the user reloads.
+    #[uniffi::constructor]
+    pub fn decode(
+        read: HomeRead,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<Self, ResponseError> {
+        Home::decode(&read, status, retry_after.as_deref(), &body).map(Self)
+    }
+
+    /// Everything about Home except its rows and channel lists.
+    pub fn summary(&self) -> HomeSummary {
+        self.0.summary()
+    }
+
+    /// Up to `limit` whole rows from `offset`, stopping before a row that
+    /// would take the window past 256 items. With `limit` at least 1, a
+    /// window that is not past the end carries at least one row.
+    pub fn rows(&self, offset: u32, limit: u32) -> HomeRowWindow {
+        self.0.rows(offset, limit)
+    }
+
+    /// At most `min(limit, 256)` channel IDs of `list` from `offset`.
+    pub fn channel_ids(
+        &self,
+        list: HomeChannelList,
+        offset: u32,
+        limit: u32,
+    ) -> HomeChannelWindow {
+        self.0.channel_ids(list, offset, limit)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ferrex_api_types::api::types::ApiErrorBody;
+
+    /// A legacy server's capabilities and Home, through the exports.
+    #[test]
+    fn home_crosses_through_the_handle() {
+        let id = |n: u32| format!("00000000-0000-4000-8000-{n:012x}");
+        let capabilities = format!(
+            r#"{{"status":"success","data":{{"schema_version":1,"server_id":"{}","home":{{"version":1}},"history":"another service's entry"}}}}"#,
+            id(0x5e)
+        );
+        let read =
+            decode_home_capabilities(200, None, capabilities.into_bytes())
+                .unwrap()
+                .read
+                .unwrap();
+        assert_eq!(read.path, "/api/v1/home?include_hidden=true&limit=20");
+        let items: Vec<String> = (1..=30)
+            .map(|n| {
+                format!(
+                    r#"{{"id":"movie:{0}","media_id":{{"Movie":"{0}"}},"media_type":"movie","title":"Movie {n}"}}"#,
+                    id(n)
+                )
+            })
+            .collect();
+        let rows: Vec<String> = items
+            .chunks(10)
+            .enumerate()
+            .map(|(n, items)| {
+                format!(
+                    r#"{{"row_key":"row_{n}","kind":"collection","title":"Row {n}","position":{n},"pinned":false,"hidden":false,"state":"ready","items":[{}],"can_copy":true}}"#,
+                    items.join(",")
+                )
+            })
+            .collect();
+        let home = format!(
+            r#"{{"status":"success","data":{{"schema_version":1,"server_id":"{}","authority":{{"policy_revision":1,"corpus_revision":2}},"catalog_status":"ready","catalog_revision":"c","layout_revision":0,"taste":{{"supported":false,"enabled":false}},"rows":[{}]}}}}"#,
+            id(0x5e),
+            rows.join(",")
+        );
+        let handle = HomeHandle::decode(
+            read.clone(),
+            200,
+            None,
+            home.clone().into_bytes(),
+        )
+        .unwrap();
+        let summary = handle.summary();
+        assert_eq!((summary.row_count, summary.item_count), (3, 30));
+        assert_eq!(summary.server_id, id(0x5e));
+        let window = handle.rows(1, u32::MAX);
+        assert_eq!(
+            (window.offset, window.rows.len(), window.has_more),
+            (1, 2, false)
+        );
+        assert_eq!(window.rows[1].items[9].media_id, id(30));
+        assert_eq!(window.rows[1].items[9].media_kind, HomeMediaKind::Movie);
+        assert_eq!(handle.channel_ids(HomeChannelList::Saved, 0, 9).total, 0);
+        // The answer must be the read's: schema 1 does not answer a
+        // source-aware read.
+        let source_aware = HomeRead {
+            sources_version: 2,
+            ..read.clone()
+        };
+        assert!(matches!(
+            HomeHandle::decode(source_aware, 200, None, home.into_bytes()),
+            Err(ResponseError::Malformed)
+        ));
+        assert_eq!(
+            HomeHandle::decode(
+                read,
+                409,
+                None,
+                serde_json::to_vec(&ApiErrorBody::new(
+                    409,
+                    "home_authority_changed"
+                ))
+                .unwrap()
+            )
+            .unwrap_err(),
+            ResponseError::Conflict {
+                code: Some("home_authority_changed".into())
+            }
+        );
+    }
 
     #[test]
     fn the_handle_decodes_windows_and_classifies() {

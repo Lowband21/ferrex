@@ -35,6 +35,18 @@ pub(crate) struct Strict {
     pub fallback: &'static str,
 }
 
+const HOME_FAILS: &str = "Malformed: Home shows its error state until the user reloads, as Android's failed Home read does";
+const CHANNELS_READ_ONLY: &str = "Home stays readable; the saved Channels selection reads as Unsupported and must not be edited";
+const MEDIA_ID: Class = Class::Shared(
+    "MediaID: request bodies carry it (ResolveMediaCardsRequest.media_ids, collection members)",
+);
+const ENROLLMENT: Class = Class::Shared(
+    "HomeSuggestionEnrollment: the server reads it back from its database (repositories/home.rs)",
+);
+const KIND: Class = Class::ResponseOnly(
+    "Android's HomeRowKind enum is strict; the server sends a new kind only on a read that negotiates it, as it does Channels",
+);
+
 const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting falls back to disabled (iOS LibraryCatalogModels.swift); Android's lenient stamp read goes away when it switches (verdict)";
 
 pub(crate) const TABLE: &[Strict] = &[
@@ -87,6 +99,244 @@ pub(crate) const TABLE: &[Strict] = &[
             "MediaID: request bodies carry it (ResolveMediaCardsRequest.media_ids, collection members)",
         ),
         fallback: INDEX_UNAVAILABLE,
+    },
+    Strict {
+        root: "home_capabilities",
+        path: "$.data.home.row_sources.channels",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "Android drops a channels descriptor it cannot read strictly (HomeRowSourcesSerializer)",
+        ),
+        fallback: "the legacy Home read is chosen",
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.catalog_status",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "Android's HomeCatalogStatus enum is strict",
+        ),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.channels_config_v1",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "HomeChannelsConfigStateV1's own Deserialize reads an unknown state as Unsupported, as Android's does",
+        ),
+        fallback: CHANNELS_READ_ONLY,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.channels_config_v1<configured>",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "the configuration must have exactly the keys the server writes, as Android requires",
+        ),
+        fallback: CHANNELS_READ_ONLY,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.channels_config_v1<not_configured>",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "the configuration must have exactly the keys the server writes, as Android requires",
+        ),
+        fallback: CHANNELS_READ_ONLY,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.channels_config_v1<configured>.config",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "HomeChannelsConfigV1 is deny_unknown_fields (the server reads it back from its database too); the configuration reads as Unsupported",
+        ),
+        fallback: CHANNELS_READ_ONLY,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.row_sources.channels",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "Android drops a channels descriptor with an unknown key (HomeRowSourcesSerializer), and a source-aware answer without one fails; the capabilities read applies the same rule, so this client asks such a server for the legacy read",
+        ),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.rows[].items[].media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.rows[].items[].media_type",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly("Android's HomeMediaType enum is strict"),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.rows[].items[].playback.hint",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly("Android's HomePlaybackHint enum is strict"),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.rows[].items[].playback.target_media_type",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly("Android's HomeMediaType enum is strict"),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.rows[].items[].watch.state",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly("Android's HomeWatchState enum is strict"),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.rows[].kind",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: KIND,
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.rows[].source",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "the Channels row must carry its Channels source, as Android requires; on any other row an unknown kind reads as Unsupported (HomeRowSource's serde(other))",
+        ),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.rows[].state",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly("Android's HomeRowState enum is strict"),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_sources",
+        path: "$.data.suggestions.enrollment",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: ENROLLMENT,
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_legacy",
+        path: "$.data.catalog_status",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "Android's HomeCatalogStatus enum is strict",
+        ),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_legacy",
+        path: "$.data.row_sources.channels",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "Android drops a channels descriptor with an unknown key (HomeRowSourcesSerializer)",
+        ),
+        fallback: "channels_supported reads false",
+    },
+    Strict {
+        root: "home_legacy",
+        path: "$.data.rows[].items[].media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_legacy",
+        path: "$.data.rows[].items[].media_type",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly("Android's HomeMediaType enum is strict"),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_legacy",
+        path: "$.data.rows[].items[].playback.hint",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly("Android's HomePlaybackHint enum is strict"),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_legacy",
+        path: "$.data.rows[].items[].playback.target_media_type",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly("Android's HomeMediaType enum is strict"),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_legacy",
+        path: "$.data.rows[].items[].watch.state",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly("Android's HomeWatchState enum is strict"),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_legacy",
+        path: "$.data.rows[].kind",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: KIND,
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_legacy",
+        path: "$.data.rows[].source",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "HomeRowSource's serde(other) reads an unknown kind as Unsupported, as Android's HomeSourceSerializer does",
+        ),
+        fallback: "the row's source reads as Unsupported",
+    },
+    Strict {
+        root: "home_legacy",
+        path: "$.data.rows[].state",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly("Android's HomeRowState enum is strict"),
+        fallback: HOME_FAILS,
+    },
+    Strict {
+        root: "home_legacy",
+        path: "$.data.suggestions.enrollment",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: ENROLLMENT,
+        fallback: HOME_FAILS,
     },
 ];
 

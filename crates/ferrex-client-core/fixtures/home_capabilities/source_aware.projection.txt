@@ -1,0 +1,13 @@
+HomeCapabilities {
+    server_id: "00000000-0000-4000-8000-00000000005e",
+    read: Some(
+        HomeRead {
+            path: "/api/v1/home?include_hidden=true&limit=20&sources_version=2&channel_resume_version=1",
+            sources_version: 2,
+            channel_resume_version: Some(
+                1,
+            ),
+            item_limit: 20,
+        },
+    ),
+}

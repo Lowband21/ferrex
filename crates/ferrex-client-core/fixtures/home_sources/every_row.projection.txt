@@ -1,0 +1,472 @@
+HomeSummary {
+    schema_version: 2,
+    server_id: "00000000-0000-4000-8000-00000000005e",
+    policy_revision: 7,
+    corpus_revision: 11,
+    catalog_status: Ready,
+    catalog_revision: "lab-v1:catalog-7",
+    layout_revision: 4,
+    taste_supported: false,
+    taste_enabled: false,
+    suggestions: Some(
+        V1 {
+            enrollment: Pending,
+            recommended_row_keys: [
+                "recently_added",
+                "top_rated",
+            ],
+        },
+    ),
+    row_sources: Some(
+        HomeRowSources {
+            version: 1,
+            max_rows: 34,
+            max_attached_collections: 16,
+            channels_supported: true,
+        },
+    ),
+    channels_config: Some(
+        Configured {
+            channel_count: 3,
+        },
+    ),
+    channels_manageable: true,
+    row_count: 6,
+    item_count: 6,
+    resume_channel_count: 1,
+}
+HomeRowWindow {
+    offset: 0,
+    total: 6,
+    rows: [
+        HomeRow {
+            row_key: "continue_watching",
+            row_type: ContinueWatching,
+            title: "Continue watching",
+            reason: None,
+            collection_id: None,
+            definition_revision: None,
+            position: 0,
+            pinned: true,
+            hidden: false,
+            status: Ready,
+            evaluated_at_ms: Some(
+                1796500005000,
+            ),
+            can_copy: false,
+            unavailable_reason: None,
+            source: Some(
+                Operational,
+            ),
+            items: [
+                HomeItem {
+                    id: "movie:00000000-0000-4000-8000-000000000101",
+                    media_id: "00000000-0000-4000-8000-000000000101",
+                    media_kind: Movie,
+                    title: "Arrival",
+                    subtitle: None,
+                    poster_iid: Some(
+                        "00000000-0000-4000-8000-000000009101",
+                    ),
+                    backdrop_iid: Some(
+                        "00000000-0000-4000-8000-00000000b101",
+                    ),
+                    release_date: Some(
+                        "2019-05-03",
+                    ),
+                    release_year: Some(
+                        2019,
+                    ),
+                    runtime_minutes: Some(
+                        104,
+                    ),
+                    audience_rating: Some(
+                        7.5,
+                    ),
+                    critic_rating: None,
+                    watch: Some(
+                        HomeItemWatch {
+                            status: InProgress,
+                            progress: Some(
+                                0.33333334,
+                            ),
+                            position_seconds: Some(
+                                1800.0,
+                            ),
+                            duration_seconds: Some(
+                                5400.0,
+                            ),
+                            last_watched_epoch_seconds: Some(
+                                1796400000,
+                            ),
+                        },
+                    ),
+                    playback: Some(
+                        HomeItemPlayback {
+                            target_media_id: "00000000-0000-4000-8000-000000000101",
+                            target_media_kind: Movie,
+                            hint: Resume,
+                        },
+                    ),
+                    reason: None,
+                },
+                HomeItem {
+                    id: "series:00000000-0000-4000-8000-000000000201",
+                    media_id: "00000000-0000-4000-8000-000000000201",
+                    media_kind: Series,
+                    title: "Severance",
+                    subtitle: Some(
+                        "S2 E4",
+                    ),
+                    poster_iid: Some(
+                        "00000000-0000-4000-8000-000000009201",
+                    ),
+                    backdrop_iid: None,
+                    release_date: Some(
+                        "2019-05-03",
+                    ),
+                    release_year: Some(
+                        2019,
+                    ),
+                    runtime_minutes: Some(
+                        104,
+                    ),
+                    audience_rating: Some(
+                        7.5,
+                    ),
+                    critic_rating: None,
+                    watch: Some(
+                        HomeItemWatch {
+                            status: Unwatched,
+                            progress: Some(
+                                0.0,
+                            ),
+                            position_seconds: Some(
+                                0.0,
+                            ),
+                            duration_seconds: Some(
+                                5400.0,
+                            ),
+                            last_watched_epoch_seconds: Some(
+                                1796400000,
+                            ),
+                        },
+                    ),
+                    playback: Some(
+                        HomeItemPlayback {
+                            target_media_id: "00000000-0000-4000-8000-000000000401",
+                            target_media_kind: Episode,
+                            hint: NextEpisode,
+                        },
+                    ),
+                    reason: None,
+                },
+            ],
+        },
+        HomeRow {
+            row_key: "channels",
+            row_type: Channels,
+            title: "Channels",
+            reason: None,
+            collection_id: None,
+            definition_revision: None,
+            position: 1,
+            pinned: false,
+            hidden: false,
+            status: Ready,
+            evaluated_at_ms: None,
+            can_copy: false,
+            unavailable_reason: None,
+            source: Some(
+                Channels {
+                    version: 1,
+                    channel_count: 2,
+                },
+            ),
+            items: [],
+        },
+        HomeRow {
+            row_key: "recently_added",
+            row_type: Collection,
+            title: "Recently added",
+            reason: Some(
+                "New in your libraries",
+            ),
+            collection_id: Some(
+                "00000000-0000-4000-8000-0000000000ca",
+            ),
+            definition_revision: Some(
+                "lab-v1:recently-added",
+            ),
+            position: 2,
+            pinned: false,
+            hidden: false,
+            status: Ready,
+            evaluated_at_ms: Some(
+                1796500006000,
+            ),
+            can_copy: true,
+            unavailable_reason: None,
+            source: Some(
+                Catalog {
+                    definition_revision: "lab-v1:recently-added",
+                },
+            ),
+            items: [
+                HomeItem {
+                    id: "movie:00000000-0000-4000-8000-000000000102",
+                    media_id: "00000000-0000-4000-8000-000000000102",
+                    media_kind: Movie,
+                    title: "Paddington 2",
+                    subtitle: None,
+                    poster_iid: Some(
+                        "00000000-0000-4000-8000-000000009102",
+                    ),
+                    backdrop_iid: None,
+                    release_date: Some(
+                        "2019-05-03",
+                    ),
+                    release_year: Some(
+                        2019,
+                    ),
+                    runtime_minutes: Some(
+                        104,
+                    ),
+                    audience_rating: Some(
+                        7.5,
+                    ),
+                    critic_rating: Some(
+                        9.1,
+                    ),
+                    watch: Some(
+                        HomeItemWatch {
+                            status: Completed,
+                            progress: Some(
+                                1.0,
+                            ),
+                            position_seconds: None,
+                            duration_seconds: None,
+                            last_watched_epoch_seconds: Some(
+                                1796300000,
+                            ),
+                        },
+                    ),
+                    playback: Some(
+                        HomeItemPlayback {
+                            target_media_id: "00000000-0000-4000-8000-000000000102",
+                            target_media_kind: Movie,
+                            hint: Play,
+                        },
+                    ),
+                    reason: Some(
+                        "Recently added",
+                    ),
+                },
+                HomeItem {
+                    id: "series:00000000-0000-4000-8000-000000000202",
+                    media_id: "00000000-0000-4000-8000-000000000202",
+                    media_kind: Series,
+                    title: "Andor",
+                    subtitle: None,
+                    poster_iid: Some(
+                        "00000000-0000-4000-8000-000000009202",
+                    ),
+                    backdrop_iid: None,
+                    release_date: Some(
+                        "2019-05-03",
+                    ),
+                    release_year: Some(
+                        2019,
+                    ),
+                    runtime_minutes: Some(
+                        104,
+                    ),
+                    audience_rating: Some(
+                        7.5,
+                    ),
+                    critic_rating: None,
+                    watch: None,
+                    playback: None,
+                    reason: None,
+                },
+            ],
+        },
+        HomeRow {
+            row_key: "collection_000000000000400080000000000000c0",
+            row_type: Collection,
+            title: "Office dramas",
+            reason: None,
+            collection_id: Some(
+                "00000000-0000-4000-8000-0000000000c0",
+            ),
+            definition_revision: Some(
+                "3",
+            ),
+            position: 3,
+            pinned: false,
+            hidden: false,
+            status: Ready,
+            evaluated_at_ms: Some(
+                1796500001000,
+            ),
+            can_copy: false,
+            unavailable_reason: None,
+            source: Some(
+                Collection {
+                    collection_id: "00000000-0000-4000-8000-0000000000c0",
+                    definition_revision: 3,
+                    rule_hash: Some(
+                        "lab-v1:rule",
+                    ),
+                    window_limit: Some(
+                        20,
+                    ),
+                    membership_fingerprint: Some(
+                        "lab-v1:members",
+                    ),
+                    evaluated_at_ms: 1796500001000,
+                },
+            ),
+            items: [
+                HomeItem {
+                    id: "season:00000000-0000-4000-8000-000000000301",
+                    media_id: "00000000-0000-4000-8000-000000000301",
+                    media_kind: Season,
+                    title: "Season 1",
+                    subtitle: None,
+                    poster_iid: Some(
+                        "00000000-0000-4000-8000-000000009301",
+                    ),
+                    backdrop_iid: None,
+                    release_date: Some(
+                        "2019-05-03",
+                    ),
+                    release_year: Some(
+                        2019,
+                    ),
+                    runtime_minutes: Some(
+                        104,
+                    ),
+                    audience_rating: Some(
+                        7.5,
+                    ),
+                    critic_rating: None,
+                    watch: None,
+                    playback: None,
+                    reason: None,
+                },
+                HomeItem {
+                    id: "episode:00000000-0000-4000-8000-000000000401",
+                    media_id: "00000000-0000-4000-8000-000000000401",
+                    media_kind: Episode,
+                    title: "Hello, Ms. Cobel",
+                    subtitle: None,
+                    poster_iid: Some(
+                        "00000000-0000-4000-8000-000000009401",
+                    ),
+                    backdrop_iid: Some(
+                        "00000000-0000-4000-8000-00000000b401",
+                    ),
+                    release_date: Some(
+                        "2019-05-03",
+                    ),
+                    release_year: Some(
+                        2019,
+                    ),
+                    runtime_minutes: Some(
+                        104,
+                    ),
+                    audience_rating: Some(
+                        7.5,
+                    ),
+                    critic_rating: None,
+                    watch: None,
+                    playback: Some(
+                        HomeItemPlayback {
+                            target_media_id: "00000000-0000-4000-8000-000000000401",
+                            target_media_kind: Episode,
+                            hint: Play,
+                        },
+                    ),
+                    reason: None,
+                },
+            ],
+        },
+        HomeRow {
+            row_key: "unwatched_series",
+            row_type: Collection,
+            title: "Series to start",
+            reason: Some(
+                "You have not started these",
+            ),
+            collection_id: None,
+            definition_revision: None,
+            position: 4,
+            pinned: false,
+            hidden: true,
+            status: Hidden,
+            evaluated_at_ms: None,
+            can_copy: true,
+            unavailable_reason: None,
+            source: None,
+            items: [],
+        },
+        HomeRow {
+            row_key: "top_rated",
+            row_type: Collection,
+            title: "Top rated",
+            reason: Some(
+                "Rated highly by audiences",
+            ),
+            collection_id: Some(
+                "00000000-0000-4000-8000-0000000000cb",
+            ),
+            definition_revision: Some(
+                "lab-v1:top-rated",
+            ),
+            position: 5,
+            pinned: false,
+            hidden: false,
+            status: Unavailable,
+            evaluated_at_ms: None,
+            can_copy: true,
+            unavailable_reason: Some(
+                "home_evaluation_timeout",
+            ),
+            source: Some(
+                Catalog {
+                    definition_revision: "lab-v1:top-rated",
+                },
+            ),
+            items: [],
+        },
+    ],
+    has_more: false,
+}
+Row: HomeChannelWindow {
+    offset: 0,
+    total: 2,
+    channel_ids: [
+        "00000000-0000-4000-8000-0000000000c1",
+        "00000000-0000-4000-8000-0000000000c2",
+    ],
+    has_more: false,
+}
+Saved: HomeChannelWindow {
+    offset: 0,
+    total: 3,
+    channel_ids: [
+        "00000000-0000-4000-8000-0000000000c1",
+        "00000000-0000-4000-8000-0000000000c3",
+        "00000000-0000-4000-8000-0000000000c2",
+    ],
+    has_more: false,
+}
+Resume: HomeChannelWindow {
+    offset: 0,
+    total: 1,
+    channel_ids: [
+        "00000000-0000-4000-8000-0000000000c3",
+    ],
+    has_more: false,
+}

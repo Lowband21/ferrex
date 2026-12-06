@@ -1,0 +1,79 @@
+HomeSummary {
+    schema_version: 1,
+    server_id: "00000000-0000-4000-8000-00000000005e",
+    policy_revision: 7,
+    corpus_revision: 11,
+    catalog_status: Unconfigured,
+    catalog_revision: "lab-v1:catalog-7",
+    layout_revision: 4,
+    taste_supported: false,
+    taste_enabled: false,
+    suggestions: Some(
+        V1 {
+            enrollment: Pending,
+            recommended_row_keys: [
+                "recently_added",
+                "top_rated",
+            ],
+        },
+    ),
+    row_sources: Some(
+        HomeRowSources {
+            version: 1,
+            max_rows: 33,
+            max_attached_collections: 16,
+            channels_supported: true,
+        },
+    ),
+    channels_config: None,
+    channels_manageable: false,
+    row_count: 1,
+    item_count: 0,
+    resume_channel_count: 0,
+}
+HomeRowWindow {
+    offset: 0,
+    total: 1,
+    rows: [
+        HomeRow {
+            row_key: "continue_watching",
+            row_type: ContinueWatching,
+            title: "Continue watching",
+            reason: None,
+            collection_id: None,
+            definition_revision: None,
+            position: 0,
+            pinned: true,
+            hidden: false,
+            status: Empty,
+            evaluated_at_ms: Some(
+                1796500005000,
+            ),
+            can_copy: false,
+            unavailable_reason: None,
+            source: Some(
+                Operational,
+            ),
+            items: [],
+        },
+    ],
+    has_more: false,
+}
+Row: HomeChannelWindow {
+    offset: 0,
+    total: 0,
+    channel_ids: [],
+    has_more: false,
+}
+Saved: HomeChannelWindow {
+    offset: 0,
+    total: 0,
+    channel_ids: [],
+    has_more: false,
+}
+Resume: HomeChannelWindow {
+    offset: 0,
+    total: 0,
+    channel_ids: [],
+    has_more: false,
+}

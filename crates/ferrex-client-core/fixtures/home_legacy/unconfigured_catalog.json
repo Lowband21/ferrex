@@ -1,0 +1,58 @@
+{
+  "data": {
+    "authority": {
+      "corpus_revision": 11,
+      "policy_revision": 7
+    },
+    "catalog_revision": "lab-v1:catalog-7",
+    "catalog_status": "unconfigured",
+    "layout_revision": 4,
+    "row_sources": {
+      "channels": {
+        "layout_version": 2,
+        "read_version": 2,
+        "summary_window_limit": 20,
+        "version": 1
+      },
+      "max_attached_collections": 16,
+      "max_rows": 33,
+      "version": 1
+    },
+    "rows": [
+      {
+        "can_copy": false,
+        "collection_id": null,
+        "definition_revision": null,
+        "evaluated_at": "2026-12-05T19:46:45Z",
+        "hidden": false,
+        "items": [],
+        "kind": "continue_watching",
+        "pinned": true,
+        "position": 0,
+        "reason": null,
+        "row_key": "continue_watching",
+        "source": {
+          "kind": "operational"
+        },
+        "state": "empty",
+        "title": "Continue watching",
+        "unavailable_reason": null
+      }
+    ],
+    "schema_version": 1,
+    "server_id": "00000000-0000-4000-8000-00000000005e",
+    "suggestions": {
+      "enrollment": "pending",
+      "recommended_row_keys": [
+        "recently_added",
+        "top_rated"
+      ],
+      "version": 1
+    },
+    "taste": {
+      "enabled": false,
+      "supported": false
+    }
+  },
+  "status": "success"
+}

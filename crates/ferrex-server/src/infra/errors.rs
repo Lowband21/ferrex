@@ -405,6 +405,32 @@ mod tests {
                 AppError::not_found("Media not found").into_response(),
                 ResponseError::NotFound { code: None },
             ),
+            // The Home read's refusals (handlers/home.rs).
+            (
+                AppError::conflict("home_authority_changed").into_response(),
+                conflict("home_authority_changed"),
+            ),
+            (
+                AppError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "home_unsupported_sources_version",
+                )
+                .into_response(),
+                ResponseError::Rejected {
+                    status: 422,
+                    code: Some("home_unsupported_sources_version".into()),
+                },
+            ),
+            (
+                AppError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "home_source_timeout",
+                )
+                .into_response(),
+                ResponseError::Busy {
+                    retry_after_seconds: None,
+                },
+            ),
             // The watch handlers answer plain text, judged by status alone.
             (
                 (StatusCode::NOT_FOUND, "Media not found".to_string())

@@ -1,0 +1,124 @@
+{
+  "data": {
+    "authority": {
+      "corpus_revision": 11,
+      "policy_revision": 7
+    },
+    "catalog_revision": "lab-v1:catalog-7",
+    "catalog_status": "ready",
+    "channels_config_v1": {
+      "state": "not_configured"
+    },
+    "layout_revision": 4,
+    "row_sources": {
+      "channels": {
+        "layout_version": 2,
+        "read_version": 2,
+        "summary_window_limit": 20,
+        "version": 1
+      },
+      "max_attached_collections": 16,
+      "max_rows": 34,
+      "version": 1
+    },
+    "rows": [
+      {
+        "can_copy": false,
+        "collection_id": null,
+        "definition_revision": null,
+        "evaluated_at": "2026-12-05T19:46:45Z",
+        "hidden": false,
+        "items": [],
+        "kind": "continue_watching",
+        "pinned": true,
+        "position": 0,
+        "reason": null,
+        "row_key": "continue_watching",
+        "source": {
+          "kind": "operational"
+        },
+        "state": "empty",
+        "title": "Continue watching",
+        "unavailable_reason": null
+      },
+      {
+        "can_copy": true,
+        "collection_id": "00000000-0000-4000-8000-0000000000ca",
+        "definition_revision": "lab-v1:recently-added",
+        "evaluated_at": "2026-12-05T19:46:46Z",
+        "hidden": false,
+        "items": [
+          {
+            "id": "movie:00000000-0000-4000-8000-000000000102",
+            "media_id": {
+              "Movie": "00000000-0000-4000-8000-000000000102"
+            },
+            "media_type": "movie",
+            "playback": {
+              "hint": "play",
+              "target_media_id": "00000000-0000-4000-8000-000000000102",
+              "target_media_type": "movie"
+            },
+            "poster_iid": "00000000-0000-4000-8000-000000009102",
+            "ratings": {
+              "audience": 7.5,
+              "critic": 9.1
+            },
+            "reason": "Recently added",
+            "release_date": "2019-05-03",
+            "release_year": 2019,
+            "runtime_minutes": 104,
+            "title": "Paddington 2",
+            "watch": {
+              "last_watched_epoch_seconds": 1796300000,
+              "progress": 1.0,
+              "state": "completed"
+            }
+          },
+          {
+            "id": "series:00000000-0000-4000-8000-000000000202",
+            "media_id": {
+              "Series": "00000000-0000-4000-8000-000000000202"
+            },
+            "media_type": "series",
+            "poster_iid": "00000000-0000-4000-8000-000000009202",
+            "ratings": {
+              "audience": 7.5
+            },
+            "release_date": "2019-05-03",
+            "release_year": 2019,
+            "runtime_minutes": 104,
+            "title": "Andor"
+          }
+        ],
+        "kind": "collection",
+        "pinned": false,
+        "position": 1,
+        "reason": "New in your libraries",
+        "row_key": "recently_added",
+        "source": {
+          "definition_revision": "lab-v1:recently-added",
+          "kind": "catalog"
+        },
+        "state": "ready",
+        "title": "Recently added",
+        "unavailable_reason": null
+      }
+    ],
+    "schema_version": 2,
+    "server_id": "00000000-0000-4000-8000-00000000005e",
+    "suggestions": {
+      "enrollment": "skipped",
+      "recommended_row_keys": [
+        "recently_added",
+        "top_rated"
+      ],
+      "version": 1
+    },
+    "taste": {
+      "enabled": false,
+      "supported": false
+    }
+  },
+  "status": "success"
+}

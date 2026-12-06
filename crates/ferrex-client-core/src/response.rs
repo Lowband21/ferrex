@@ -133,6 +133,31 @@ pub fn decode<T: DeserializeOwned>(
     }
 }
 
+/// The `data` of a success envelope as JSON, for a decoder that adjusts it
+/// before the server's type reads it (its response tolerance, which lives
+/// here rather than in ferrex-api-types, whose Deserialize impls the server
+/// shares). None when `data` is null or absent, which some endpoints answer
+/// for "nothing" (Android reads those with `allowNullData`).
+pub(crate) fn decode_json(
+    status: u16,
+    retry_after: Option<&str>,
+    body: &[u8],
+    max_bytes: usize,
+) -> Result<Option<serde_json::Value>, ResponseError> {
+    if !(200..300).contains(&status) {
+        return Err(classify(status, retry_after, body));
+    }
+    if body.len() > max_bytes {
+        return Err(ResponseError::TooLarge);
+    }
+    match serde_json::from_slice::<ApiResponse<serde_json::Value>>(body) {
+        Ok(ApiResponse { status, data, .. }) if status == "success" => {
+            Ok(data.filter(|data| !data.is_null()))
+        }
+        _ => Err(ResponseError::Malformed),
+    }
+}
+
 /// Classify a non-success response by its status, its `Retry-After` header
 /// and, when the body is the server's `ApiErrorBody` for this status, its
 /// reason.

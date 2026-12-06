@@ -1,0 +1,12 @@
+{
+  "data": {
+    "discovery_progress": null,
+    "history": null,
+    "home": {
+      "version": 1
+    },
+    "schema_version": 1,
+    "server_id": "00000000-0000-4000-8000-00000000005e"
+  },
+  "status": "success"
+}

@@ -1,0 +1,187 @@
+HomeSummary {
+    schema_version: 2,
+    server_id: "00000000-0000-4000-8000-00000000005e",
+    policy_revision: 7,
+    corpus_revision: 11,
+    catalog_status: Ready,
+    catalog_revision: "lab-v1:catalog-7",
+    layout_revision: 4,
+    taste_supported: false,
+    taste_enabled: false,
+    suggestions: Some(
+        V1 {
+            enrollment: Skipped,
+            recommended_row_keys: [
+                "recently_added",
+                "top_rated",
+            ],
+        },
+    ),
+    row_sources: Some(
+        HomeRowSources {
+            version: 1,
+            max_rows: 34,
+            max_attached_collections: 16,
+            channels_supported: true,
+        },
+    ),
+    channels_config: Some(
+        NotConfigured,
+    ),
+    channels_manageable: true,
+    row_count: 2,
+    item_count: 2,
+    resume_channel_count: 0,
+}
+HomeRowWindow {
+    offset: 0,
+    total: 2,
+    rows: [
+        HomeRow {
+            row_key: "continue_watching",
+            row_type: ContinueWatching,
+            title: "Continue watching",
+            reason: None,
+            collection_id: None,
+            definition_revision: None,
+            position: 0,
+            pinned: true,
+            hidden: false,
+            status: Empty,
+            evaluated_at_ms: Some(
+                1796500005000,
+            ),
+            can_copy: false,
+            unavailable_reason: None,
+            source: Some(
+                Operational,
+            ),
+            items: [],
+        },
+        HomeRow {
+            row_key: "recently_added",
+            row_type: Collection,
+            title: "Recently added",
+            reason: Some(
+                "New in your libraries",
+            ),
+            collection_id: Some(
+                "00000000-0000-4000-8000-0000000000ca",
+            ),
+            definition_revision: Some(
+                "lab-v1:recently-added",
+            ),
+            position: 1,
+            pinned: false,
+            hidden: false,
+            status: Ready,
+            evaluated_at_ms: Some(
+                1796500006000,
+            ),
+            can_copy: true,
+            unavailable_reason: None,
+            source: Some(
+                Catalog {
+                    definition_revision: "lab-v1:recently-added",
+                },
+            ),
+            items: [
+                HomeItem {
+                    id: "movie:00000000-0000-4000-8000-000000000102",
+                    media_id: "00000000-0000-4000-8000-000000000102",
+                    media_kind: Movie,
+                    title: "Paddington 2",
+                    subtitle: None,
+                    poster_iid: Some(
+                        "00000000-0000-4000-8000-000000009102",
+                    ),
+                    backdrop_iid: None,
+                    release_date: Some(
+                        "2019-05-03",
+                    ),
+                    release_year: Some(
+                        2019,
+                    ),
+                    runtime_minutes: Some(
+                        104,
+                    ),
+                    audience_rating: Some(
+                        7.5,
+                    ),
+                    critic_rating: Some(
+                        9.1,
+                    ),
+                    watch: Some(
+                        HomeItemWatch {
+                            status: Completed,
+                            progress: Some(
+                                1.0,
+                            ),
+                            position_seconds: None,
+                            duration_seconds: None,
+                            last_watched_epoch_seconds: Some(
+                                1796300000,
+                            ),
+                        },
+                    ),
+                    playback: Some(
+                        HomeItemPlayback {
+                            target_media_id: "00000000-0000-4000-8000-000000000102",
+                            target_media_kind: Movie,
+                            hint: Play,
+                        },
+                    ),
+                    reason: Some(
+                        "Recently added",
+                    ),
+                },
+                HomeItem {
+                    id: "series:00000000-0000-4000-8000-000000000202",
+                    media_id: "00000000-0000-4000-8000-000000000202",
+                    media_kind: Series,
+                    title: "Andor",
+                    subtitle: None,
+                    poster_iid: Some(
+                        "00000000-0000-4000-8000-000000009202",
+                    ),
+                    backdrop_iid: None,
+                    release_date: Some(
+                        "2019-05-03",
+                    ),
+                    release_year: Some(
+                        2019,
+                    ),
+                    runtime_minutes: Some(
+                        104,
+                    ),
+                    audience_rating: Some(
+                        7.5,
+                    ),
+                    critic_rating: None,
+                    watch: None,
+                    playback: None,
+                    reason: None,
+                },
+            ],
+        },
+    ],
+    has_more: false,
+}
+Row: HomeChannelWindow {
+    offset: 0,
+    total: 0,
+    channel_ids: [],
+    has_more: false,
+}
+Saved: HomeChannelWindow {
+    offset: 0,
+    total: 0,
+    channel_ids: [],
+    has_more: false,
+}
+Resume: HomeChannelWindow {
+    offset: 0,
+    total: 0,
+    channel_ids: [],
+    has_more: false,
+}

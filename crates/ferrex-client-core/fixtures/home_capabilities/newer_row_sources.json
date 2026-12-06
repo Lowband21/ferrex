@@ -1,0 +1,25 @@
+{
+  "data": {
+    "artwork": {
+      "source_metadata_version": 1,
+      "version": 1
+    },
+    "discovery_progress": null,
+    "history": {
+      "import_version": 1,
+      "version": 1
+    },
+    "home": {
+      "channel_resume_version": 2,
+      "row_sources": {
+        "max_attached_collections": 0,
+        "max_rows": 0,
+        "version": 2
+      },
+      "version": 1
+    },
+    "schema_version": 1,
+    "server_id": "00000000-0000-4000-8000-00000000005e"
+  },
+  "status": "success"
+}
