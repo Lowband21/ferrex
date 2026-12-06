@@ -136,6 +136,8 @@ android {
         getByName("test") {
             resources.srcDir(rootProject.file("../../fixtures"))
             resources.srcDir(rootProject.file("../../crates/ferrex-server/tests/fixtures"))
+            // ferrex-client-core's server-rendered corpus, read in place by the client-core parity tests.
+            resources.srcDir(rootProject.file("../../crates/ferrex-client-core/fixtures"))
             resources.srcDir(rootProject.file("../../design/tokens"))
             resources.srcDir(rootProject.file("../../crates/ferrex-design/tests/test-data/background"))
             resources.srcDir(rootProject.file("../../crates/ferrex-design/assets/background"))
