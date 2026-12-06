@@ -92,7 +92,11 @@ struct ReferenceResolveWire: Decodable {
     /// nil, and the caller drops the entry.
     struct Entry: Decodable {
         struct Movie: Decodable {
-            struct File: Decodable { let id: String }
+            struct File: Decodable {
+                let id: String
+                /// The library file name; its extension names the container.
+                let filename: String?
+            }
             let id: String
             let library_id: String
             let title: String

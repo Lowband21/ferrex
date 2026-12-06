@@ -1,6 +1,7 @@
 #if os(iOS)
 import AVFoundation
 import Foundation
+import FerrexPresentationCore
 import XCTest
 @testable import FerrexFoundation
 
@@ -79,6 +80,143 @@ final class NativeAuthorityPlaybackTests: XCTestCase {
         XCTAssertEqual(evidence.leakedAccountHeaders, 0)
     }
 
+    func testAProductRequestPlaysFromItsStartWithoutBrowseAndClosesKeepingTheSession() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 120))
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        XCTAssertTrue(owner.playback.substrateReady)
+        XCTAssertEqual(owner.playback.phase, .idle)
+        let request = productRequest(file: origin.mediaID, authority: identity.authority, startMS: 45_000)
+        try await owner.play(request)
+        XCTAssertTrue(owner.items.isEmpty, "a product request needs no browse")
+        XCTAssertEqual(owner.player.currentTime().seconds, 45, accuracy: 0.25)
+        try await decoded(owner.player, after: 45)
+        try await eventually { owner.playback.phase == .playing }
+        XCTAssertEqual(owner.playback.request, request)
+        XCTAssertEqual(owner.playback.engine, .primary)
+        XCTAssertGreaterThanOrEqual(owner.playback.observation?.positionUS ?? 0, 45_000_000)
+        owner.pause()
+        try await eventually { owner.playback.phase == .paused }
+        owner.stopPlayback()
+        XCTAssertEqual(owner.playback.phase, .idle)
+        XCTAssertNil(owner.playback.request)
+        XCTAssertNil(owner.playback.engine)
+        XCTAssertNil(owner.player.currentItem)
+        XCTAssertNil(owner.playbackStop)
+        XCTAssertEqual(owner.session.state.identity, identity, "closing the player ended the session")
+        XCTAssertTrue(owner.canBrowse)
+        XCTAssertTrue(owner.playback.substrateReady)
+        XCTAssertEqual(fixture.tickets, 1)
+    }
+
+    func testTheEndOfTheFileEndsPlaybackWithoutAFailure() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 16))
+        defer { origin.stop() }
+        let (owner, _) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        try await owner.play(productRequest(file: origin.mediaID, authority: identity.authority, startMS: 13_000))
+        try await decoded(owner.player, after: 13)
+        try await eventually(seconds: 20) { owner.playback.phase == .ended }
+        XCTAssertNil(owner.playbackStop, "the end of the file is not a failure")
+        XCTAssertNil(owner.player.currentItem)
+        XCTAssertNil(owner.playback.engine)
+        XCTAssertEqual(owner.session.state.identity, identity)
+        XCTAssertTrue(owner.playback.substrateReady)
+    }
+
+    func testARequestFromAnotherSessionIsRefusedBeforeAnyTicket() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 16))
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        let alice = try XCTUnwrap(owner.session.state.identity?.authority)
+        let aliceRequest = productRequest(file: origin.mediaID, authority: alice, startMS: 0)
+        try await signIn(owner, as: "bob")
+        do {
+            try await owner.play(aliceRequest)
+            XCTFail("another account's request played")
+        } catch PlaybackTransportError.staleAuthority {}
+        XCTAssertEqual(fixture.tickets, 0)
+        XCTAssertNil(owner.player.currentItem)
+        let bob = try XCTUnwrap(owner.session.state.identity?.authority)
+        let bobRequest = productRequest(file: origin.mediaID, authority: bob, startMS: 0)
+        try await owner.play(bobRequest)
+        XCTAssertEqual(fixture.tickets, 1)
+        try await owner.logout()
+        XCTAssertNil(owner.player.currentItem)
+        XCTAssertEqual(owner.playback.phase, .idle)
+        XCTAssertNil(owner.playback.request, "the ended session's request survived it")
+        XCTAssertFalse(owner.playback.substrateReady)
+        do {
+            try await owner.play(bobRequest)
+            XCTFail("a signed-out session played")
+        } catch PlaybackTransportError.staleAuthority {}
+        XCTAssertEqual(fixture.tickets, 1)
+    }
+
+    func testATicketRefusalIsTypedAndKeepsTheSession() async throws {
+        let (owner, fixture) = try await signedInOwner(nil)
+        defer { owner.stop() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        let lease = try XCTUnwrap(owner.lifetime)
+        // The server knows no such file: its ticket is refused with 404.
+        do {
+            try await owner.play(productRequest(file: UUID(), authority: identity.authority, startMS: 0))
+            XCTFail("a refused ticket played")
+        } catch PlaybackTransportError.ticketRefused(let status) {
+            XCTAssertEqual(status, 404)
+        }
+        XCTAssertNil(owner.player.currentItem)
+        XCTAssertNotEqual(owner.playback.phase, .loading)
+        XCTAssertEqual(owner.session.state.identity, identity)
+        XCTAssertTrue(owner.lifetime === lease, "a refused ticket withdrew native permits")
+        XCTAssertTrue(owner.canBrowse)
+        XCTAssertNotNil(fixture.profile)
+    }
+
+    func testATokenRotationWhilePlayingLoadsTheItemAgainAtItsPosition() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 120))
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        let authority = try XCTUnwrap(owner.session.state.identity?.authority)
+        try await owner.play(productRequest(file: origin.mediaID, authority: authority, startMS: 40_000))
+        try await decoded(owner.player, after: 40)
+        try await eventually { owner.playback.phase == .playing }
+        let tickets = fixture.tickets
+        // A 401 on the current token: the lifecycle rotates the login, which
+        // withdraws the bound media credential. The item comes back by itself.
+        owner.driver?.send(.unauthorized(epoch: authority.epoch))
+        try await eventually(seconds: 20) {
+            fixture.tickets == tickets + 1 && owner.player.currentItem != nil && owner.playback.phase == .playing
+        }
+        XCTAssertEqual(fixture.api.refreshCount, 1)
+        XCTAssertNil(owner.playbackStop)
+        XCTAssertGreaterThanOrEqual(owner.player.currentTime().seconds, 40, "it started over instead of resuming")
+        XCTAssertEqual(owner.session.state.identity?.authority, authority)
+        try await decoded(owner.player, after: 40)
+    }
+
+    private func signedInOwner(_ origin: AuthenticatedPlaybackFixture?) async throws -> (NativeAuthorityOwner, HintConnection) {
+        let fixture = HintConnection()
+        if let origin { fixture.playback = (origin, try await origin.start()) }
+        let owner = NativeAuthorityOwner(store: fixture.store,
+            cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+            player: AVPlayer(), connection: fixture, platformEvents: false)
+        try owner.start()
+        try await owner.connect(input: "https://one.example")
+        try await signIn(owner, as: "alice")
+        return (owner, fixture)
+    }
+    private func productRequest(file: UUID, authority: Authority, startMS: UInt64) -> NativePlaybackRequest {
+        NativePlaybackRequest(authority: authority, file: file, logical: UUID(), kind: .movie, title: "Fixture movie",
+                              startMS: startMS, facts: EngineFacts(fileExtension: "mp4", videoCodec: "h264", audioCodec: nil,
+                                                                   colorTransfer: nil, localEngine: true, primaryRefused: false))
+    }
+
     private func signIn(_ owner: NativeAuthorityOwner, as user: String) async throws {
         try await owner.login(username: user, password: "fixture")
         try await eventually { owner.session.state.identity != nil && owner.canBrowse }
@@ -111,8 +249,8 @@ final class NativeAuthorityPlaybackTests: XCTestCase {
         XCTFail("No decoded frame after \(seconds) s")
         throw PlaybackTransportError.streamFailed
     }
-    private func eventually(_ predicate: @MainActor () -> Bool) async throws {
-        for _ in 0..<250 {
+    private func eventually(seconds: Double = 5, _ predicate: @MainActor () -> Bool) async throws {
+        for _ in 0..<Int(seconds * 50) {
             if predicate() { return }
             try await Task.sleep(for: .milliseconds(20))
         }

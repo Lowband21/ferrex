@@ -3,7 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-public enum PlaybackTransportError: Error, Sendable {
+public enum PlaybackTransportError: Error, Sendable, Equatable {
     case invalidTicket
     case invalidEndpoint
     case expired
@@ -13,6 +13,13 @@ public enum PlaybackTransportError: Error, Sendable {
     /// The player could not continue the stream (unsupported, unreadable or
     /// lost). The session's authority is untouched.
     case streamFailed
+    /// The server answered the ticket request with this refusal (a 4xx: the
+    /// file is missing or gone, or access was refused). A status code carries
+    /// no secret, so it is passed through for the player's copy.
+    case ticketRefused(status: Int)
+    /// The server could not be asked for the first ticket: no answer, or a
+    /// server error. Nothing was loaded; asking again may succeed.
+    case ticketUnavailable
 }
 
 /// A ticket source throws this when the server could not be asked: no answer,

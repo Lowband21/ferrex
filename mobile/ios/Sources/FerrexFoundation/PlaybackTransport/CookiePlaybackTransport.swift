@@ -186,7 +186,12 @@ public final class CookiePlaybackTransport {
             }
             // Do not propagate URLSession/AVPlayer errors that can contain secret
             // URLs, cookies or Authorization values into the host's logging path.
-            throw PlaybackTransportError.renewalFailed
+            // A ticket refusal's status and an unanswered ticket carry neither.
+            switch error {
+            case PlaybackTransportError.ticketRefused(let status): throw PlaybackTransportError.ticketRefused(status: status)
+            case is PlaybackTicketUnavailable: throw PlaybackTransportError.ticketUnavailable
+            default: throw PlaybackTransportError.renewalFailed
+            }
         }
     }
 

@@ -111,9 +111,11 @@ final class NativeConnectivityHintTests: XCTestCase {
         try await owner.play(item)
         XCTAssertNil(owner.playbackStop)
         // The refused loopback address fails the item on its own; report it
-        // explicitly too, exactly as the transport's item observer does.
+        // explicitly too, exactly as the transport's item observer does. It
+        // never showed a frame, so the file is unplayable on this engine.
         owner.transport.onAuthorityLoss?(.streamFailed)
-        try await eventually { owner.playbackStop == .streamFailed }
+        try await eventually { owner.playbackStop == .unplayable(engine: .primary) }
+        XCTAssertEqual(owner.playback.phase, .stopped(.unplayable(engine: .primary)))
         XCTAssertNil(owner.player.currentItem)
         XCTAssertNil(owner.observation)
         XCTAssertEqual(owner.session.state.identity, identity)

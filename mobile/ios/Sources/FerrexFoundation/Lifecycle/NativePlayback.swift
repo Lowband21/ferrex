@@ -1,4 +1,8 @@
 import Foundation
+#if os(iOS)
+import Observation
+import FerrexPresentationCore
+#endif
 
 /// Why the chosen item stopped while the session stayed ready
 /// (`NativeAuthorityOwner.playbackStop`). None of these is a loss of session
@@ -8,15 +12,19 @@ import Foundation
 public enum NativePlaybackStop: Equatable, Sendable {
     /// Released while it could not continue, and still offered: its media grant
     /// lapsed (for example while the app was suspended), the route was dialed
-    /// again after a suspension, or the system reset its media services. It
-    /// stays on the lock screen, paused, and Play (in the app with `resume()`,
-    /// or on the lock screen) loads it again at its checkpoint. In the
-    /// background the paused grace still applies.
+    /// again after a suspension, a token rotation withdrew its credential, or
+    /// the system reset its media services. It stays on the lock screen,
+    /// paused, and Play (in the app with `resume()`, or on the lock screen)
+    /// loads it again at its position. In the background the paused grace
+    /// still applies.
     case parked
     /// The item's media grant lapsed and it could not be offered again.
     case grantLapsed
-    /// The player could not continue the stream: unsupported, unreadable or lost.
+    /// The player lost the stream after it had shown frames: unreadable or lost.
     case streamFailed
+    /// The engine could not play the file at all: it failed before its first
+    /// frame. Retrying the same file on the same engine fails again.
+    case unplayable(engine: NativePlaybackEngine)
     /// Paused in the background for longer than the paused grace (ten minutes,
     /// as Android's playback service): released for good.
     case pausedTooLong
@@ -26,3 +34,84 @@ public enum NativePlaybackStop: Equatable, Sendable {
     /// `PlaybackTransportError.proxyIsolationUnavailable` until then.
     case proxyIsolation
 }
+
+/// The engine that plays an item: the platform player (AVPlayer), or the
+/// bundled local decoder over the original source bytes.
+public enum NativePlaybackEngine: Equatable, Sendable {
+    case primary
+    case local
+}
+
+/// What a played item is on the server, for its watch progress.
+public enum NativePlaybackKind: String, Equatable, Sendable {
+    case movie = "Movie"
+    case episode = "Episode"
+}
+
+#if os(iOS)
+/// One file to play (`NativeAuthorityOwner.play(_:)`): the media file the
+/// ticket and stream name, the movie or episode its progress belongs to, and
+/// the facts Rust picks its engine from.
+public struct NativePlaybackRequest: Equatable, Sendable {
+    /// The session it was made under. A request from another account, server
+    /// or session is refused; a token refresh or a library scan keeps it.
+    public var authority: Authority
+    /// The media file: its ticket, its stream and the device checkpoint.
+    public var file: UUID
+    /// The movie or episode whose watch progress it reports.
+    public var logical: UUID
+    public var kind: NativePlaybackKind
+    /// For the lock screen and the player's chrome.
+    public var title: String
+    /// Where it starts, from Rust's start decision (`LaunchDecision.startMs`).
+    public var startMS: UInt64
+    /// What library sync knows of the file, for `choosePlaybackEngine`.
+    public var facts: EngineFacts
+
+    public init(authority: Authority, file: UUID, logical: UUID, kind: NativePlaybackKind, title: String,
+                startMS: UInt64, facts: EngineFacts) {
+        self.authority = authority
+        self.file = file
+        self.logical = logical
+        self.kind = kind
+        self.title = title
+        self.startMS = startMS
+        self.facts = facts
+    }
+}
+
+/// The owner's playback, for product screens (`NativeAuthorityOwner.playback`).
+/// The owner publishes into it after every playback transition; reading it
+/// grants nothing.
+@MainActor
+@Observable
+public final class NativePlaybackState {
+    public enum Phase: Equatable, Sendable {
+        /// Nothing requested, or the player was closed.
+        case idle
+        /// A request is being admitted: its ticket, its stream and its start.
+        case loading
+        /// Loaded and asked to play, but no frames are advancing yet.
+        case buffering
+        case playing
+        case paused
+        /// The file played to its end and was released.
+        case ended
+        /// Released while the session stayed ready; `.parked` is offered again.
+        case stopped(NativePlaybackStop)
+    }
+    public internal(set) var phase: Phase = .idle
+    /// The latest request, kept until the player is closed or the session ends.
+    public internal(set) var request: NativePlaybackRequest?
+    /// The engine of the loaded item; nil while nothing is loaded.
+    public internal(set) var engine: NativePlaybackEngine?
+    /// The active engine's last observation (position, duration, rate).
+    public internal(set) var observation: NativeMediaSession.Observation?
+    /// Playback can be admitted now: native permits are bound to the verified
+    /// grant and a route exists. False while the session connects, after it
+    /// ends, and while an outage keeps it from verifying again.
+    public internal(set) var substrateReady = false
+
+    init() {}
+}
+#endif

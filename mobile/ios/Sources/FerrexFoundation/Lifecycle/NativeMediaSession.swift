@@ -45,7 +45,7 @@ final class SystemAudioSession: NativeAudioSessionPort {
 public final class NativeMediaSession {
     public enum Command: Equatable, Sendable { case play, pause, seek(seconds: Double) }
     public enum ObservationSource: Sendable { case avPlayer, localDecoder }
-    public struct Observation: Sendable {
+    public struct Observation: Sendable, Equatable {
         public let positionUS: UInt64
         public let durationUS: UInt64?
         public let playing: Bool

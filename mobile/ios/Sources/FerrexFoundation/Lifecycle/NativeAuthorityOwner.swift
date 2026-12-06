@@ -21,8 +21,13 @@ import FerrexPresentationFfi
 @MainActor
 public final class NativeAuthorityOwner {
     public struct Item: Identifiable, Sendable {
+        /// The media file.
         public let id: UUID
         public let title: String
+        /// The movie the file belongs to, for its watch progress.
+        let movie: UUID
+        /// What the browse knows of the file (its name's extension).
+        let facts: EngineFacts
     }
     public let player: AVPlayer
     public var onChange: (@MainActor () -> Void)?
@@ -31,6 +36,9 @@ public final class NativeAuthorityOwner {
     public private(set) var items: [Item] = []
     /// Typed, observable session state and the lifecycle's recovery actions.
     public let session: NativeSession
+    /// Typed, observable playback of `play(_:)` requests: phase, engine and
+    /// observation, and whether playback can be admitted now.
+    public let playback: NativePlaybackState
     /// Work only the app can do, for recovery actions it said it can execute.
     public var onHostRequest: (@MainActor (NativeHostRequest) -> Void)?
     /// Free-form engineering playback note (browse and checkpoint outcomes).
@@ -69,6 +77,22 @@ public final class NativeAuthorityOwner {
     var lifetime: NativeResourceLifetime?
     private var cachePermit: ScopedContentCache.Permit?
     private var currentMedia: UUID?
+    /// The request whose item is loaded (`currentMedia` is its file).
+    private var currentRequest: NativePlaybackRequest?
+    /// The latest request, until the player is closed or the session ends.
+    private var requested: NativePlaybackRequest?
+    /// The attempt being admitted (ticket, stream, start seek), if any.
+    private var loading: UUID?
+    /// A transport failure while `loading`: `play` reports it, nothing is loaded.
+    private var admissionFailure: PlaybackTransportError?
+    /// The loaded item played to its end and was released.
+    private var ended = false
+    /// The user asked the loaded item to play (Play, not Pause).
+    private var playIntent = false
+    /// The loaded item has played: a later failure is a lost stream, not an
+    /// unplayable file.
+    private var firstFrame = false
+    private let itemEnds = NativeNotificationSubscriptions()
     private var mediaAttempt = UUID()
     private var cacheActivation = UUID()
     private var currentTitle = ""
@@ -89,16 +113,22 @@ public final class NativeAuthorityOwner {
     private var heartbeat: Timer?
     /// A released item still offered for Play (`NativePlaybackStop.parked`).
     private struct Parked {
-        let item: Item
+        let request: NativePlaybackRequest
         let server: String
         let account: String
         let positionUS: UInt64?
         let durationUS: UInt64?
+        /// It was playing when a token rotation withdrew it: load it again
+        /// once the rotation completes, without waiting for Play.
+        let resumes: Bool
     }
     private var parked: Parked?
     private var parkedResume: Task<Void, Never>?
     private var parkedResumeID: UUID?
     private var redial: Task<Void, Never>?
+    /// The session itself is ending (`retireWork`): withdrawals while it does,
+    /// such as the lifecycle driver's own stop, keep no item.
+    private var endingSession = false
     /// A redial after a suspension found no route; the next usable path, the
     /// return to the foreground or a playback command dials again.
     private var redialPending = false
@@ -153,6 +183,7 @@ public final class NativeAuthorityOwner {
          connection: any NativeConnectionPort, platformEvents: Bool, identity: NativeClientIdentity = .engineering) {
         self.identity = identity
         self.session = NativeSession()
+        self.playback = NativePlaybackState()
         self.traffic = NativeSessionTraffic()
         self.connection = connection
         self.platformEvents = platformEvents
@@ -162,10 +193,15 @@ public final class NativeAuthorityOwner {
         self.player = player
         self.transport = CookiePlaybackTransport(player: player)
         connection.beforeInvalidate = { [weak self] in self?.revoke(retireConnection: false) }
-        transport.onAuthorityLoss = { [weak self] error in
-            guard let self else { return }
-            if error == .streamFailed { self.mediaStopped(.streamFailed) } else { self.park() }
-        }
+        transport.onAuthorityLoss = { [weak self] error in self?.primaryLost(error) }
+        // Only the end of the item that is loaded now is the end of playback; a
+        // timer reaching the duration is not.
+        itemEnds.append(NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
+                                                               object: nil, queue: .main) { [weak self] notification in
+            guard let item = notification.object as? AVPlayerItem else { return }
+            let ended = ObjectIdentifier(item)
+            MainActor.assumeIsolated { self?.itemEnded(ended) }
+        })
         // The media session's own lease timer: the same withdrawal as the owner's.
         media.beforeRevoke = { [weak self] in self?.revoke(retireConnection: false) }
         media.onMediaServicesReset = { [weak self] in self?.park() }
@@ -227,6 +263,7 @@ public final class NativeAuthorityOwner {
     private func notify(_ text: String? = nil) {
         if let text { engineeringNote = text }
         publishSession()
+        publishPlayback()
         onChange?()
     }
     private func fail(_ reason: NativeSessionFailure) {
@@ -319,7 +356,13 @@ public final class NativeAuthorityOwner {
     /// Withdraw native resources while Rust continues an explicitly admitted
     /// connection transition. Platform/media failures use public revoke(), which
     /// also fences all pending shared-effect completions and retires the route.
-    private func revoke(retireConnection: Bool) {
+    ///
+    /// A loaded item outlives a withdrawal the session survives (a token
+    /// rotation, a lapsed lease the lifecycle renews, a re-verification): it is
+    /// kept, parked at its position, and Play loads it again once permits are
+    /// bound again. `keepingItem` is false when the session itself ends.
+    private func revoke(retireConnection: Bool, keepingItem: Bool = true) {
+        let interrupted = keepingItem && !endingSession ? interruptedItem() : nil
         lifetime?.revoke()
         mediaAttempt = UUID()
         cacheActivation = UUID()
@@ -330,14 +373,31 @@ public final class NativeAuthorityOwner {
         authority = nil
         access = nil
         currentMedia = nil
+        currentRequest = nil
+        loading = nil
+        playIntent = false
         observation = nil
         items = []
         deadlineTimer?.invalidate()
         deadlineTimer = nil
         boundary.revoke(retireConnection: retireConnection)
+        if let interrupted {
+            parked = interrupted
+            playbackStop = .parked
+        }
         notify("Playback authority unavailable")
     }
+    /// The loaded item as a parked one, for a withdrawal the session outlives.
+    private func interruptedItem() -> Parked? {
+        guard currentMedia != nil, let request = currentRequest, let selection = selected,
+              let account = selection.account else { return nil }
+        return Parked(request: request, server: selection.server, account: account,
+                      positionUS: observation?.positionUS, durationUS: observation?.durationUS,
+                      resumes: playIntent)
+    }
     private func retireWork() {
+        endingSession = true
+        defer { endingSession = false }
         operation = UUID()
         deviceID = nil
         endPlaybackSession()
@@ -352,12 +412,14 @@ public final class NativeAuthorityOwner {
         pendingServerChoice = nil
         authenticating = nil
         verifiedDeadline = nil
-        revoke(retireConnection: true)
+        revoke(retireConnection: true, keepingItem: false)
     }
     /// Ends what belongs to the playback of a session that is ending.
     private func endPlaybackSession() {
         parked = nil
         playbackStop = nil
+        requested = nil
+        ended = false
         pausedSinceUS = nil
         parkedResume?.cancel()
         parkedResume = nil
@@ -460,10 +522,9 @@ public final class NativeAuthorityOwner {
     }
 
     /// Release the loaded item but keep offering it, paused, on the lock screen:
-    /// Play loads it again at its checkpoint. Without a catalog entry for it,
-    /// it is simply released.
+    /// Play loads it again at its position.
     private func park() {
-        guard let mediaID = currentMedia, let item = items.first(where: { $0.id == mediaID }),
+        guard currentMedia != nil, let request = currentRequest,
               let selection = selected, let account = selection.account else {
             mediaStopped(.grantLapsed)
             return
@@ -475,15 +536,18 @@ public final class NativeAuthorityOwner {
         invalidateAdditionalEngine?()
         media.park(positionUS: position, durationUS: duration)
         currentMedia = nil
+        currentRequest = nil
+        playIntent = false
         observation = nil
-        parked = Parked(item: item, server: selection.server, account: account, positionUS: position, durationUS: duration)
+        parked = Parked(request: request, server: selection.server, account: account, positionUS: position,
+                        durationUS: duration, resumes: false)
         playbackStop = .parked
         notePlayback()
         notify("Playback parked; Play loads it again")
     }
 
-    /// Play on a parked item: load it again at its checkpoint once the session
-    /// is usable (a redial after a suspension finishes first).
+    /// Play on a parked item: load its request again at the parked position
+    /// once the session is usable (a redial after a suspension finishes first).
     private func resumeParked() {
         guard let parked, parkedResume == nil else { return }
         guard selected?.server == parked.server, selected?.account == parked.account else {
@@ -508,13 +572,27 @@ public final class NativeAuthorityOwner {
                     self.parkedResumeID = nil
                 }
             }
-            guard !Task.isCancelled, self.operation == expected, self.parked?.item.id == parked.item.id else { return }
-            do { try await self.play(parked.item, resume: true) }
+            guard !Task.isCancelled, self.operation == expected, self.parked?.request == parked.request,
+                  let shared = self.authority, shared.server == parked.server, shared.account == parked.account
+            else { return }
+            guard shared.epoch == parked.request.authority.epoch else {
+                // Access changed since it was parked (a new epoch): another
+                // session never loads it.
+                self.dropParked()
+                self.notify("Access changed; the parked item was released")
+                return
+            }
+            // The same session; it may have been verified again since (a
+            // library scan's new corpus revision).
+            var request = parked.request
+            request.authority = shared
+            if let position = parked.positionUS { request.startMS = position / 1000 }
+            do { try await self.load(request) }
             catch PlaybackTransportError.staleAuthority {
                 return // superseded by another play, or the session changed
             } catch {
                 guard self.operation == expected, self.currentMedia == nil,
-                      self.parked?.item.id == parked.item.id else { return }
+                      self.parked?.request == parked.request else { return }
                 // It could not be loaded again: release it and say so.
                 self.parked = nil
                 self.media.clearPresentation()
@@ -522,6 +600,14 @@ public final class NativeAuthorityOwner {
                 self.notify("Could not load the item again")
             }
         }
+    }
+
+    /// Releases a parked item that may not be loaded again: it is no longer
+    /// offered, and the stop says it could not be offered again.
+    private func dropParked() {
+        parked = nil
+        media.clearPresentation()
+        if playbackStop == .parked { playbackStop = .grantLapsed }
     }
 
     private func redialIfPending() {
@@ -609,9 +695,90 @@ public final class NativeAuthorityOwner {
         media.clearPresentation()
         let hadMedia = currentMedia != nil
         currentMedia = nil
+        currentRequest = nil
+        loading = nil
+        playIntent = false
         observation = nil
         if hadMedia { playbackStop = reason }
         notify(hadMedia ? "Playback stopped; the session is still ready" : nil)
+    }
+
+    /// The primary transport stopped on its own. While a request is still
+    /// being admitted, `play` reports it; afterwards the stream failed (a file
+    /// that never showed a frame is unplayable) or its grant lapsed (parked).
+    private func primaryLost(_ error: PlaybackTransportError) {
+        if currentMedia == nil, loading != nil {
+            admissionFailure = error
+            return
+        }
+        if error == .streamFailed { mediaStopped(firstFrame ? .streamFailed : .unplayable(engine: .primary)) }
+        else { park() }
+    }
+
+    /// The loaded AVPlayer item played to its end: release it and keep the
+    /// session. A renewal's replacement item never ends playback by itself.
+    private func itemEnded(_ item: ObjectIdentifier) {
+        guard currentMedia != nil, let current = player.currentItem, ObjectIdentifier(current) == item,
+              !transport.replacingItem, lifetime?.isCurrent == true else { return }
+        checkpoint()
+        mediaAttempt = UUID()
+        transport.invalidate()
+        invalidateAdditionalEngine?()
+        media.clearPresentation()
+        currentMedia = nil
+        currentRequest = nil
+        playIntent = false
+        observation = nil
+        ended = true
+        notify("Playback ended")
+    }
+
+    /// Closes the player: the loaded or parked item is released after a last
+    /// checkpoint, and the session, its route and caches stay.
+    public func stopPlayback() {
+        checkpoint()
+        parkedResume?.cancel()
+        parkedResume = nil
+        parkedResumeID = nil
+        mediaAttempt = UUID()
+        transport.invalidate()
+        invalidateAdditionalEngine?()
+        media.clearPresentation()
+        currentMedia = nil
+        currentRequest = nil
+        requested = nil
+        loading = nil
+        playIntent = false
+        firstFrame = false
+        observation = nil
+        parked = nil
+        playbackStop = nil
+        ended = false
+        pausedSinceUS = nil
+        notify("Playback closed")
+    }
+
+    /// Playback can be admitted now (`NativePlaybackState.substrateReady`).
+    var playbackSubstrateReady: Bool {
+        canBrowse && verifiedDeadline != nil && connection.profile != nil
+    }
+
+    /// One funnel for playback: project the phase and publish what changed.
+    private func publishPlayback() {
+        let phase: NativePlaybackState.Phase
+        if loading != nil { phase = .loading }
+        else if currentMedia != nil {
+            if observation?.playing == true { phase = .playing } else { phase = playIntent ? .buffering : .paused }
+        } else if ended { phase = .ended }
+        else if let playbackStop { phase = .stopped(playbackStop) }
+        else { phase = .idle }
+        if playback.phase != phase { playback.phase = phase }
+        if playback.request != requested { playback.request = requested }
+        let engine: NativePlaybackEngine? = currentMedia != nil || loading != nil ? .primary : nil
+        if playback.engine != engine { playback.engine = engine }
+        if playback.observation != observation { playback.observation = observation }
+        let ready = playbackSubstrateReady
+        if playback.substrateReady != ready { playback.substrateReady = ready }
     }
     private func recover() {
         guard !stopping, foreground, let input = requestedInput ?? selected?.input else { return }
@@ -740,7 +907,7 @@ public final class NativeAuthorityOwner {
         tasks.removeAll()
         boundAuthority = nil
         endPlaybackSession()
-        revoke(retireConnection: false)
+        revoke(retireConnection: false, keepingItem: false)
         guard let selection = selected, driver != nil else { throw PlaybackTransportError.staleAuthority }
         let expected = operation
         failure = nil
@@ -805,7 +972,8 @@ public final class NativeAuthorityOwner {
         for task in tasks.values { task.cancel() }
         tasks.removeAll()
         boundAuthority = nil
-        revoke(retireConnection: false)
+        endPlaybackSession()
+        revoke(retireConnection: false, keepingItem: false)
         let expected = operation
         authenticating = expected
         notify()
@@ -996,12 +1164,14 @@ public final class NativeAuthorityOwner {
         }
         if currentMedia != nil { media.authorize(title: currentTitle, validUntilContinuousUS: deadline) }
         else if let parked {
-            if parked.server == shared.server, parked.account == shared.account {
+            if parked.server == shared.server, parked.account == shared.account,
+               parked.request.authority.epoch == shared.epoch {
                 // Offered again on the lock screen under the renewed lease.
-                media.authorize(title: parked.item.title, validUntilContinuousUS: deadline)
+                media.authorize(title: parked.request.title, validUntilContinuousUS: deadline)
                 media.park(positionUS: parked.positionUS, durationUS: parked.durationUS)
             } else {
-                self.parked = nil
+                // Another session (access changed: a new epoch) never loads it.
+                dropParked()
             }
         }
         let activation = UUID()
@@ -1066,7 +1236,8 @@ public final class NativeAuthorityOwner {
                 result = .refreshed
             case .clearSession(let id, let server, let scope):
                 op = id
-                revoke(retireConnection: false)
+                endPlaybackSession()
+                revoke(retireConnection: false, keepingItem: false)
                 let old = ticket
                 ticket = nil; candidate = nil
                 if let old { try await vault.revoke(old) }
@@ -1091,7 +1262,11 @@ public final class NativeAuthorityOwner {
             }
             try require(expected)
             if let op { driver?.send(.effect(op: op, result: result)) }
-            if case .refresh = effect { restoreAfterRotation() }
+            if case .refresh = effect {
+                restoreAfterRotation()
+                // An item the rotation withdrew while it played loads again.
+                if parked?.resumes == true { resumeParked() }
+            }
         } catch {
             guard expected == operation, !Task.isCancelled else { return }
             if let op {
@@ -1195,15 +1370,59 @@ public final class NativeAuthorityOwner {
             guard let movieID = row.mediaID?["Movie"], requested.contains(movieID),
                   let library = row.libraryID, access.permittedLibraryIds.contains(library),
                   let movie = row.movie, movie.id == movieID, movie.library_id == library,
-                  let uuid = UUID(uuidString: movie.file.id) else { return nil }
-            return Item(id: uuid, title: movie.title)
+                  let uuid = UUID(uuidString: movie.file.id), let logical = UUID(uuidString: movie.id) else { return nil }
+            let fileExtension = movie.file.filename.map { ($0 as NSString).pathExtension }
+            return Item(id: uuid, title: movie.title, movie: logical, facts: EngineFacts(
+                fileExtension: fileExtension, videoCodec: nil, audioCodec: nil, colorTransfer: nil,
+                localEngine: false, primaryRefused: false))
         }
         notify("Choose a movie")
     }
 
+    /// The engineering browse's item, from its device-local checkpoint.
     public func play(_ item: Item, resume: Bool = true) async throws {
-        guard let lease = lifetime, let permit = cachePermit, let deadline = verifiedDeadline,
-              items.contains(where: { $0.id == item.id }) || parked?.item.id == item.id
+        guard let shared = authority, items.contains(where: { $0.id == item.id }) || parked?.request.file == item.id
+        else { throw PlaybackTransportError.staleAuthority }
+        let request = NativePlaybackRequest(authority: shared, file: item.id, logical: item.movie, kind: .movie,
+                                            title: item.title, startMS: 0, facts: item.facts)
+        let cache = self.cache
+        try await load(request) { permit in
+            var fact: ProgressFact = .absent
+            if let bytes = try await cache.read(item.id.uuidString, permit: permit) {
+                let saved = try JSONDecoder().decode(Checkpoint.self, from: bytes)
+                fact = .recorded(row: ProgressRow(positionMs: saved.positionMS, durationMs: saved.durationMS,
+                                                   completed: false, pendingMutation: false))
+            }
+            return startPositionMs(start: resume ? .saved : .fromBeginning, fact: fact, policy: serverResumePolicy()) ?? 0
+        }
+    }
+
+    /// Plays `request`: its media file from `request.startMS`, under the
+    /// session it was made in, replacing anything loaded or parked.
+    ///
+    /// - Returns once the item is loaded at its start and asked to play;
+    ///   `playback` follows it from then on (buffering, playing, paused, the
+    ///   end of the file, or why it stopped).
+    /// - Throws `PlaybackTransportError.staleAuthority` for a request from
+    ///   another account, server or session, before any request is sent, and
+    ///   when another play, a close or the session's end supersedes it;
+    ///   `.proxyIsolationUnavailable` on the direct route while a system proxy
+    ///   is on; `.ticketRefused(status:)` when the server refuses the file's
+    ///   ticket and `.ticketUnavailable` when it cannot be asked; and
+    ///   `.streamFailed` when the engine fails before the start, which
+    ///   `playback` reports as `.stopped(.unplayable(engine:))`. None of these
+    ///   ends the session.
+    public func play(_ request: NativePlaybackRequest) async throws {
+        try await load(request)
+    }
+
+    /// Admission and loading for every request. `resolveStart`, when given,
+    /// decides the start once the previous item's checkpoints are written.
+    private func load(_ request: NativePlaybackRequest,
+                      resolveStart: (@MainActor (ScopedContentCache.Permit) async throws -> UInt64)? = nil) async throws {
+        guard let lease = lifetime, let permit = cachePermit, let deadline = verifiedDeadline, let shared = authority,
+              request.authority.server == shared.server, request.authority.account == shared.account,
+              request.authority.epoch == shared.epoch
         else { throw PlaybackTransportError.staleAuthority }
         try lease.requireCurrent()
         if connection.profile?.direct == true, !PlaybackCookieLease.systemProxyIsDisabled() {
@@ -1216,52 +1435,93 @@ public final class NativeAuthorityOwner {
         invalidateAdditionalEngine?()
         media.clearPresentation(releasingAudio: false)
         currentMedia = nil
+        currentRequest = nil
         observation = nil
         playbackStop = nil
+        ended = false
+        firstFrame = false
+        playIntent = false
+        admissionFailure = nil
+        requested = request
+        loading = attempt
+        notify()
+        defer {
+            if loading == attempt {
+                loading = nil
+                notify()
+            }
+        }
         await checkpointsWritten()
         try lease.requireCurrent()
         guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
-        let endpoint = try connection.mediaEndpoint(mediaID: item.id, lifetime: lease)
-        var fact: ProgressFact = .absent
-        if let bytes = try await cache.read(item.id.uuidString, permit: permit) {
-            let saved = try JSONDecoder().decode(Checkpoint.self, from: bytes)
-            fact = .recorded(row: ProgressRow(positionMs: saved.positionMS, durationMs: saved.durationMS,
-                                               completed: false, pendingMutation: false))
+        var request = request
+        if let resolveStart {
+            request.startMS = try await resolveStart(permit)
+            try lease.requireCurrent()
+            guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
         }
-        try lease.requireCurrent()
-        guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
-        let position = startPositionMs(start: resume ? .saved : .fromBeginning, fact: fact, policy: serverResumePolicy()) ?? 0
+        let endpoint = try connection.mediaEndpoint(mediaID: request.file, lifetime: lease)
+        let file = request.file.uuidString.lowercased()
         try await transport.replace(endpoint: endpoint) { [weak self] in
             guard let self else { throw PlaybackTransportError.staleAuthority }
             try lease.requireCurrent()
-            let bytes: Data
-            do {
-                bytes = try await self.authorized("api/v1/stream/\(item.id.uuidString.lowercased())/ticket",
-                                                  query: [URLQueryItem(name: "transport", value: "cookie_v1")])
-            } catch DirectConnectionHost.Failure.unavailable {
-                throw PlaybackTicketUnavailable() // a scheduled renewal asks again
-            } catch DirectConnectionHost.Failure.http(let code) where code >= 500 {
-                throw PlaybackTicketUnavailable()
-            }
-            try lease.requireCurrent()
-            do { return try JSONDecoder().decode(NativeEnvelope<PlaybackCookieTicket>.self, from: bytes).data }
-            catch { throw PlaybackTransportError.invalidTicket }
+            return try await self.ticket(file: file, lease: lease)
         }
         try lease.requireCurrent()
         guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
-        if position > 0 {
-            let sought = await player.seek(to: CMTime(seconds: Double(position) / 1000, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+        if request.startMS > 0 {
+            let item = player.currentItem
+            let sought = await player.seek(to: CMTime(seconds: Double(request.startMS) / 1000, preferredTimescale: 1000),
+                                           toleranceBefore: .zero, toleranceAfter: .zero)
             try lease.requireCurrent()
             guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
+            // The seek can finish before the transport reports the failed
+            // item: the item's own status says so at once.
+            if admissionFailure == .streamFailed || item?.status == .failed { throw unplayable(attempt) }
             guard sought else { throw PlaybackTransportError.renewalFailed }
         }
-        currentMedia = item.id
-        currentTitle = item.title
+        if admissionFailure == .streamFailed { throw unplayable(attempt) }
+        currentMedia = request.file
+        currentRequest = request
+        currentTitle = request.title
         parked = nil
-        media.authorize(title: item.title, validUntilContinuousUS: deadline)
+        loading = nil
+        media.authorize(title: request.title, validUntilContinuousUS: deadline)
         media.activateForPlayback()
+        playIntent = true
         player.play()
         notePlayback()
+        notify()
+    }
+
+    /// The primary engine failed before the start: nothing played.
+    private func unplayable(_ attempt: UUID) -> PlaybackTransportError {
+        mediaAttempt = UUID()
+        transport.invalidate()
+        media.clearPresentation()
+        if loading == attempt { loading = nil }
+        playbackStop = .unplayable(engine: .primary)
+        notify("This file cannot be played")
+        return .streamFailed
+    }
+
+    /// One media file's cookie ticket, through the session's bearer. A refusal
+    /// keeps its status; no answer or a server error asks again later.
+    private func ticket(file: String, lease: NativeResourceLifetime) async throws -> PlaybackCookieTicket {
+        let bytes: Data
+        do {
+            bytes = try await authorized("api/v1/stream/\(file)/ticket",
+                                         query: [URLQueryItem(name: "transport", value: "cookie_v1")])
+        } catch DirectConnectionHost.Failure.unavailable {
+            throw PlaybackTicketUnavailable() // a scheduled renewal asks again
+        } catch DirectConnectionHost.Failure.http(let code) where code >= 500 {
+            throw PlaybackTicketUnavailable()
+        } catch DirectConnectionHost.Failure.http(let code) {
+            throw PlaybackTransportError.ticketRefused(status: code)
+        }
+        try lease.requireCurrent()
+        do { return try JSONDecoder().decode(NativeEnvelope<PlaybackCookieTicket>.self, from: bytes).data }
+        catch { throw PlaybackTransportError.invalidTicket }
     }
     public func pause() { command(.pause) }
     public func resume() { command(.play) }
@@ -1282,18 +1542,25 @@ public final class NativeAuthorityOwner {
         }
         switch command {
         case .play:
+            playIntent = true
             media.activateForPlayback()
             player.play()
-        case .pause: transport.pause(); checkpoint()
+        case .pause:
+            playIntent = false
+            transport.pause()
+            checkpoint()
         case .seek(let seconds):
             guard seconds.isFinite, seconds >= 0 else { return }
             player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000))
         }
+        publishPlayback()
     }
     private func observed(_ value: NativeMediaSession.Observation) {
         guard lifetime?.isCurrent == true, currentMedia != nil else { return }
         observation = value
+        if value.playing { firstFrame = true }
         notePlayback()
+        publishPlayback()
         onChange?()
         if value.observedAtContinuousUS >= lastCheckpointUS + 5_000_000 { checkpoint() }
     }
