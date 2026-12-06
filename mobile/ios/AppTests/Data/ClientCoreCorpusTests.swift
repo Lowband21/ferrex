@@ -103,7 +103,7 @@ final class ClientCoreCorpusTests: XCTestCase {
             accountId: "00000000-0000-4000-8000-000000000acc", serverId: server, policyRevision: 7, corpusRevision: 11,
             catalogSequence: 42, watchSequence: 9))
         XCTAssertEqual(summary.total, 3)
-        XCTAssertEqual(summary.movies, CatalogIndexCount(total: 5, matched: 2))
+        XCTAssertEqual(summary.movies, CatalogIndexCount(total: 2, matched: 2))
         XCTAssertEqual(summary.series, CatalogIndexCount(total: 1, matched: 1))
         let window = all.window(offset: 0, limit: 256)
         XCTAssertFalse(window.hasMore)
@@ -113,7 +113,7 @@ final class ClientCoreCorpusTests: XCTestCase {
             CatalogIndexItem(mediaId: "00000000-0000-4000-8000-000000000201", kind: .series,
                              libraryId: "00000000-0000-4000-8000-0000000000a2"),
             CatalogIndexItem(mediaId: "00000000-0000-4000-8000-000000000102", kind: .movie,
-                             libraryId: "00000000-0000-4000-8000-0000000000a2"),
+                             libraryId: "00000000-0000-4000-8000-0000000000a1"),
         ])
         let none = try CatalogIndexHandle.decode(status: 200, retryAfter: nil, body: Corpus.catalogIndexNoReadableLibrary.body)
         XCTAssertEqual(none.summary().total, 0)

@@ -10,7 +10,7 @@ CatalogIndexSummary {
     },
     total: 3,
     movies: CatalogIndexCount {
-        total: 5,
+        total: 2,
         matched: 2,
     },
     series: CatalogIndexCount {
@@ -35,7 +35,7 @@ CatalogIndexWindow {
         CatalogIndexItem {
             media_id: "00000000-0000-4000-8000-000000000102",
             kind: Movie,
-            library_id: "00000000-0000-4000-8000-0000000000a2",
+            library_id: "00000000-0000-4000-8000-0000000000a1",
         },
     ],
     has_more: false,

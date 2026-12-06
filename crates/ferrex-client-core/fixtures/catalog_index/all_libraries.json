@@ -4,7 +4,7 @@
     "counts": {
       "movies": {
         "matched": 2,
-        "total": 5
+        "total": 2
       },
       "series": {
         "matched": 1,
@@ -25,7 +25,7 @@
         }
       },
       {
-        "library_id": "00000000-0000-4000-8000-0000000000a2",
+        "library_id": "00000000-0000-4000-8000-0000000000a1",
         "media_id": {
           "Movie": "00000000-0000-4000-8000-000000000102"
         }
@@ -63,8 +63,8 @@
         "server_id": "00000000-0000-4000-8000-00000000005e"
       },
       "member_count": 3,
-      "ordered_membership_hash": "lab-v1:members",
-      "query_hash": "lab-v1:query"
+      "ordered_membership_hash": "v1:cadf97e27b853ab6acc5e003a0af96786ae4bf502e00d8673f614036bd3c7d5b",
+      "query_hash": "v1:34707675bf6b7b1030a9b8690b4564324f2e49099fe254f0d14b022ce17f2a4a"
     },
     "request_id": "00000000-0000-4000-8000-00000000beef",
     "schema_version": 1,

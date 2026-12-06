@@ -895,16 +895,16 @@ enum ClientCoreCorpus {
         }
         """#)
 
-    /// `catalog_index/all_libraries.json`: An all-libraries index over two libraries (movies and a series), with its normalized query and observation. (1972 bytes)
+    /// `catalog_index/all_libraries.json`: An all-libraries index over two libraries (movies and a series), with its normalized query and observation. (2080 bytes)
     static let catalogIndexAllLibraries = Answer(path: "catalog_index/all_libraries.json", status: 200, retryAfter: nil,
-        sha256: "a4d1c2d94dcc2e0ca83bff01329b59b00f23ed881972b05b90acc6a8c6e4c41f", text: #"""
+        sha256: "f85094ab16e85ad2106cd5dcebcc0adbbcf63da5a7273b11d1936dcaec15679d", text: #"""
         {
           "data": {
             "complete": true,
             "counts": {
               "movies": {
                 "matched": 2,
-                "total": 5
+                "total": 2
               },
               "series": {
                 "matched": 1,
@@ -925,7 +925,7 @@ enum ClientCoreCorpus {
                 }
               },
               {
-                "library_id": "00000000-0000-4000-8000-0000000000a2",
+                "library_id": "00000000-0000-4000-8000-0000000000a1",
                 "media_id": {
                   "Movie": "00000000-0000-4000-8000-000000000102"
                 }
@@ -963,8 +963,8 @@ enum ClientCoreCorpus {
                 "server_id": "00000000-0000-4000-8000-00000000005e"
               },
               "member_count": 3,
-              "ordered_membership_hash": "lab-v1:members",
-              "query_hash": "lab-v1:query"
+              "ordered_membership_hash": "v1:cadf97e27b853ab6acc5e003a0af96786ae4bf502e00d8673f614036bd3c7d5b",
+              "query_hash": "v1:34707675bf6b7b1030a9b8690b4564324f2e49099fe254f0d14b022ce17f2a4a"
             },
             "request_id": "00000000-0000-4000-8000-00000000beef",
             "schema_version": 1,
