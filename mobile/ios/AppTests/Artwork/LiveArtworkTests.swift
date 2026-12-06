@@ -221,6 +221,62 @@ final class LiveArtworkTests: XCTestCase {
         XCTAssertEqual(harness.server.requests, [])
     }
 
+    // MARK: Sized backdrops
+
+    /// A Home card's backdrop is read at the tier that covers its pixel width,
+    /// through the manifest's JSON leg. Each tier and the detail page's unsized
+    /// backdrop are resolved, read and kept (in memory and on disk) on their own.
+    @MainActor
+    func testACardBackdropIsReadAtTheTierThatCoversIt() async throws {
+        let directory = F.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let harness = ArtworkHarness(directory: directory)
+        harness.server.defaultBlob = F.image(width: 780, height: 439)
+        await harness.bind()
+        let card = BrowseImageKey(iid: LibraryFixtures.id(1), category: .backdrop)
+        let continueCard = await harness.artwork.image(for: card, pixelWidth: 744)
+        let shown = try XCTUnwrap(continueCard)
+        let sized = F.key(1, .backdrop, .w780)
+        XCTAssertEqual(harness.server.manifestKeys, [[sized]])
+        XCTAssertEqual(harness.server.manifestRequests.map(\.accept), [.json])
+        XCTAssertEqual(harness.server.blobRequests.map(\.path), ["api/v1/images/blob/" + F.token(for: sized)])
+
+        let unknownWidth = await harness.artwork.image(for: card)
+        XCTAssertTrue(unknownWidth?.cgImage === shown.cgImage, "w780 again, from memory")
+        let wider = await harness.artwork.image(for: card, pixelWidth: 1_170)
+        XCTAssertNotNil(wider)
+        let detail = await harness.artwork.image(for: DetailImageRef(key: LibraryFixtures.id(1), role: .backdrop),
+                                                 size: CGSize(width: 390, height: 220), scale: 3)
+        XCTAssertNotNil(detail)
+        XCTAssertEqual(harness.server.manifestKeys, [[sized], [F.key(1, .backdrop, .w1280)], [F.key(1, .backdrop)]])
+        XCTAssertEqual(harness.server.manifestRequests.map(\.accept), [.json, .json, .flatBuffers])
+        XCTAssertEqual(harness.server.blobRequests.count, 3)
+        XCTAssertEqual(harness.artwork.memoryMeasures.images, 3)
+        XCTAssertEqual(F.storedFiles(directory).count, 3)
+    }
+
+    /// Posters and sized backdrops that ask together go in separate requests,
+    /// so a JSON leg that fails leaves the posters shown.
+    @MainActor
+    func testASizedLegThatFailsLeavesThePostersShown() async throws {
+        var policy = ArtworkHarness.testPolicy
+        policy.manifestWindow = .milliseconds(200)
+        let harness = ArtworkHarness(policy: policy)
+        harness.server.sizedManifestOverride = NativeResponse(status: 400)
+        await harness.bind()
+        let artwork = harness.artwork
+        let poster = Task { await artwork.image(for: BrowseImageKey(iid: LibraryFixtures.id(1), category: .poster)) != nil }
+        let backdrop = Task {
+            await artwork.image(for: BrowseImageKey(iid: LibraryFixtures.id(2), category: .backdrop), pixelWidth: 600) != nil
+        }
+        let posterShown = await poster.value
+        let backdropShown = await backdrop.value
+        XCTAssertTrue(posterShown)
+        XCTAssertFalse(backdropShown)
+        XCTAssertEqual(harness.server.manifestKeys.count, 2, "One window, two requests")
+        XCTAssertEqual(Set(harness.server.manifestKeys), [[F.key(1)], [F.key(2, .backdrop, .w780)]])
+    }
+
     // MARK: Demand and cancellation
 
     /// A slot that leaves the screen cancels its read when no other slot waits on it.

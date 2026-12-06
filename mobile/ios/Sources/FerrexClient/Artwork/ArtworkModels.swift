@@ -10,7 +10,8 @@ import Foundation
 
 /// The manifest's image categories (`ferrex.common.ImageCategory`). The server
 /// prepares each at its own size: posters at 342 px wide, profiles at 185 px,
-/// episode stills at 512 px and backdrops at their original size.
+/// episode stills at 512 px and backdrops at their original size, unless a
+/// backdrop asks for a sized tier (`ArtworkBackdropSize`).
 enum ArtworkCategory: String, Hashable, Sendable, CaseIterable {
     case poster, backdrop, profile, episode
 
@@ -31,30 +32,71 @@ enum ArtworkCategory: String, Hashable, Sendable, CaseIterable {
     }
 }
 
+/// A backdrop's sized tiers (the server's `BackdropSize::{W300, W780, W1280}`,
+/// Android `BackdropImageSize`). The FlatBuffers manifest's categories carry no
+/// size, so a sized backdrop is asked for through the manifest's JSON leg.
+enum ArtworkBackdropSize: Int, Hashable, Sendable, CaseIterable {
+    case w300 = 300, w780 = 780, w1280 = 1_280
+
+    /// The server's name for the tier, as the JSON manifest's `imz` carries it.
+    var wireName: String { "W\(rawValue)" }
+
+    /// The tier's part of a cache key (Android `BackdropImageSize.wireName`).
+    var cacheName: String { "w\(rawValue)" }
+
+    /// Nil for a name this client does not ask for.
+    init?(wireName: String) {
+        guard let size = Self.allCases.first(where: { $0.wireName == wireName }) else { return nil }
+        self = size
+    }
+
+    /// The smallest tier at least `pixels` wide, else the largest (Android
+    /// `BackdropImageSize.forWidth`).
+    static func covering(_ pixels: CGFloat) -> ArtworkBackdropSize {
+        allCases.first { pixels <= CGFloat($0.rawValue) } ?? .w1280
+    }
+
+    /// Browse and Home cards whose width is not known: Android's tier for
+    /// catalog backdrops.
+    static let card = ArtworkBackdropSize.w780
+}
+
 /// One piece of artwork: the server's image id, as a canonical lowercase
-/// UUID, and its category (Android `ImageRequestKey`).
+/// UUID, its category and, for a sized backdrop, its tier (Android
+/// `ImageRequestKey`). The tier is part of the key, so each tier is resolved,
+/// read and kept (in memory and on disk) on its own.
 struct ArtworkKey: Hashable, Sendable, CustomStringConvertible {
     let iid: String
     let category: ArtworkCategory
+    /// Nil reads the category as the FlatBuffers manifest names it (a
+    /// backdrop at its original size); only backdrops carry a tier.
+    let backdropSize: ArtworkBackdropSize?
 
-    /// Nil unless `iid` is a UUID: anything else is never sent.
-    init?(iid: String, category: ArtworkCategory) {
+    /// Nil unless `iid` is a UUID: anything else is never sent. A tier is kept
+    /// for a backdrop only.
+    init?(iid: String, category: ArtworkCategory, backdropSize: ArtworkBackdropSize? = nil) {
         guard let canonical = LibraryIdentity.canonical(iid) else { return nil }
         self.iid = canonical
         self.category = category
+        self.backdropSize = category == .backdrop ? backdropSize : nil
     }
 
-    /// A Browse card's artwork.
-    init?(_ key: BrowseImageKey) {
+    /// A Browse or Home card's artwork. A backdrop is read at the sized tier
+    /// that covers the card's own `pixelWidth` (Android's tier function, which
+    /// Android feeds the screen's width instead), or at
+    /// `ArtworkBackdropSize.card` when the width is not known.
+    init?(_ key: BrowseImageKey, pixelWidth: CGFloat? = nil) {
         let category: ArtworkCategory = switch key.category {
         case .poster: .poster
         case .backdrop: .backdrop
         case .episode: .episode
         }
-        self.init(iid: key.iid, category: category)
+        self.init(iid: key.iid, category: category,
+                  backdropSize: pixelWidth.map(ArtworkBackdropSize.covering) ?? .card)
     }
 
-    /// A detail page's artwork: an episode's still is the manifest's episode category.
+    /// A detail page's artwork: an episode's still is the manifest's episode
+    /// category, and a backdrop is read unsized, as Android's detail pages read it.
     init?(_ ref: DetailImageRef) {
         let category: ArtworkCategory = switch ref.role {
         case .poster: .poster
@@ -65,8 +107,8 @@ struct ArtworkKey: Hashable, Sendable, CustomStringConvertible {
         self.init(iid: ref.key, category: category)
     }
 
-    /// Android `ImageRequestKey.cacheKey`.
-    var cacheKey: String { "\(iid)-\(category.rawValue)" }
+    /// Android `ImageRequestKey.cacheKey`: `<iid>-backdrop-w780` for a tier.
+    var cacheKey: String { "\(iid)-\(category.rawValue)" + (backdropSize.map { "-" + $0.cacheName } ?? "") }
 
     var description: String { cacheKey }
 }

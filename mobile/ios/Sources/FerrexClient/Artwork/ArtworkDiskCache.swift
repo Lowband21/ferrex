@@ -7,10 +7,10 @@ import Foundation
 /// most `budget` bytes, least recently used evicted first.
 ///
 /// - Layout: `<directory>/v1/<server>/<account>/<grant>/<key>.art` (each a
-///   SHA-256 digest), one file per (image id, category): a 4-byte tag, the
-///   blob's 64-character token, then the blob as the server sent it. The token
-///   lets a cached copy be reused when the manifest names the same blob, and
-///   shown when the manifest cannot be read (offline).
+///   SHA-256 digest), one file per key (image id, category and tier): a
+///   4-byte tag, the blob's 64-character token, then the blob as the server
+///   sent it. The token lets a cached copy be reused when the manifest names
+///   the same blob, and shown when the manifest cannot be read (offline).
 /// - Admitting a partition removes every other one: another account's,
 ///   another server's or an older grant's artwork is never read again.
 ///   Purging a server or account removes its folder unread.

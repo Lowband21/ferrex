@@ -6,7 +6,8 @@ import FerrexFoundation
 /// only cancellation throws.
 @MainActor
 protocol ArtworkTransport: AnyObject {
-    /// `POST /api/v1/images/manifest` for at most `ArtworkWire.batchLimit` keys.
+    /// `POST /api/v1/images/manifest` for at most `ArtworkWire.batchLimit` keys:
+    /// FlatBuffers for unsized keys, JSON for sized backdrops.
     func manifest(_ keys: [ArtworkKey]) async throws -> Result<[ArtworkKey: ArtworkManifestStatus], ArtworkFailure>
     /// `GET /api/v1/images/blob/{token}`, refused above `budget` bytes.
     func blob(_ token: String, budget: Int) async throws -> Result<ArtworkBlob, ArtworkFailure>
@@ -16,6 +17,11 @@ protocol ArtworkTransport: AnyObject {
 /// the owner attaches the route and the bearer, refreshes once on a 401 and
 /// drops any answer from a session that ended or was replaced.
 ///
+/// - The manifest has two legs, as Android's: unsized keys are asked for in
+///   FlatBuffers, sized backdrops in JSON (`ArtworkSizedWire`). A batch holding
+///   both sends the FlatBuffers leg first and the JSON leg only once that
+///   answered; the first failure is the batch's. (The pipeline's batches hold
+///   one leg each.)
 /// - Neither request counts as reachability evidence (`NativeRequest.Evidence`:
 ///   artwork failures say nothing about the server); a 403 is an access refusal,
 ///   since both read content the grant controls.
@@ -39,10 +45,33 @@ final class NativeArtworkTransport: ArtworkTransport {
     }
 
     func manifest(_ keys: [ArtworkKey]) async throws -> Result<[ArtworkKey: ArtworkManifestStatus], ArtworkFailure> {
-        guard !keys.isEmpty else { return .success([:]) }
-        let request = NativeRequest(.post, path: ArtworkWire.manifestPath,
-                                    body: .flatBuffers(ArtworkWire.manifestRequest(keys)), accept: .flatBuffers,
-                                    evidence: [.accessRefusal])
+        let unsized = keys.filter { $0.backdropSize == nil }
+        let sized = keys.filter { $0.backdropSize != nil }
+        var statuses: [ArtworkKey: ArtworkManifestStatus] = [:]
+        if !unsized.isEmpty {
+            let request = NativeRequest(.post, path: ArtworkWire.manifestPath,
+                                        body: .flatBuffers(ArtworkWire.manifestRequest(unsized)), accept: .flatBuffers,
+                                        evidence: [.accessRefusal])
+            switch try await manifest(request, read: { try ArtworkWire.manifest($0, requested: unsized, budget: $1) }) {
+            case .success(let answered): statuses.merge(answered) { first, _ in first }
+            case .failure(let failure): return .failure(failure)
+            }
+        }
+        if !sized.isEmpty {
+            let request = NativeRequest(.post, path: ArtworkWire.manifestPath,
+                                        body: .json(ArtworkSizedWire.request(sized)), accept: .json,
+                                        evidence: [.accessRefusal])
+            switch try await manifest(request, read: { try ArtworkSizedWire.manifest($0, requested: sized, budget: $1) }) {
+            case .success(let answered): statuses.merge(answered) { first, _ in first }
+            case .failure(let failure): return .failure(failure)
+            }
+        }
+        return .success(statuses)
+    }
+
+    /// One manifest leg: `read` gets a 2xx answer's body and the budget.
+    private func manifest(_ request: NativeRequest, read: (Data, Int) throws -> [ArtworkKey: ArtworkManifestStatus])
+        async throws -> Result<[ArtworkKey: ArtworkManifestStatus], ArtworkFailure> {
         let response: NativeResponse
         switch try await exchange(request) {
         case .success(let answer): response = answer
@@ -50,7 +79,7 @@ final class NativeArtworkTransport: ArtworkTransport {
         }
         guard response.isSuccess else { return .failure(.http(status: response.status)) }
         do {
-            return .success(try ArtworkWire.manifest(response.body, requested: keys, budget: manifestBudget))
+            return .success(try read(response.body, manifestBudget))
         } catch let failure as ArtworkFailure {
             return .failure(failure)
         } catch {

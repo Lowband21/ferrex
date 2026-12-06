@@ -260,7 +260,8 @@ struct HomeContinueCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Button { open?() } label: {
                 VStack(alignment: .leading, spacing: 6) {
-                    BrowseArtwork(key: card.backdrop ?? card.poster, images: images, symbol: "play.rectangle")
+                    BrowseArtwork(key: card.backdrop ?? card.poster, images: images, symbol: "play.rectangle",
+                                  width: min(width, 496))
                         .aspectRatio(16.0 / 9.0, contentMode: .fit)
                         .overlay(alignment: .bottom) {
                             if let progress = card.progress {

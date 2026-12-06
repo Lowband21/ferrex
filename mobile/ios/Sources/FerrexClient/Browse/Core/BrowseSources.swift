@@ -50,6 +50,16 @@ public protocol BrowsePlaybackLauncher: AnyObject, Sendable {
 @MainActor
 public protocol BrowseImageSource: AnyObject, Sendable {
     func image(for key: BrowseImageKey) async -> UIImage?
+    /// `key` for a card `pixelWidth` pixels wide: the live source reads a
+    /// backdrop at the smallest sized tier that covers it.
+    func image(for key: BrowseImageKey, pixelWidth: CGFloat) async -> UIImage?
+}
+
+extension BrowseImageSource {
+    /// Sources that serve one size ignore the card's width.
+    public func image(for key: BrowseImageKey, pixelWidth: CGFloat) async -> UIImage? {
+        await image(for: key)
+    }
 }
 
 /// Library recovery the host executes (LIB-11): cache clearing, server and

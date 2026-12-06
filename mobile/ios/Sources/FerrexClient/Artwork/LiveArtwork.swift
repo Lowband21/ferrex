@@ -10,10 +10,13 @@ import FerrexPresentationCore
 ///
 /// - Resolve: a slot's (image id, category) is resolved through the image
 ///   manifest, batched across the slots that ask together; a Ready token is
-///   remembered for the binding. Pending is asked again after the server's
-///   delay (at least `minimumPendingDelay`, at most `maximumPendingDelay`) for
-///   as long as the slot is on screen, as Android asks again for every
-///   visible key.
+///   remembered for the binding. Browse and Home backdrops are read at the
+///   smallest sized tier that covers the card's own width (the manifest's
+///   JSON leg, with Android's tier function and cache key; Android measures
+///   the screen instead of the card); detail backdrops at the server's
+///   original size. Pending is asked again after the server's delay (at least
+///   `minimumPendingDelay`, at most `maximumPendingDelay`) for as long as the
+///   slot is on screen, as Android asks again for every visible key.
 /// - Read: a cached blob is used when the manifest names the same token;
 ///   otherwise the blob is read through `NativeArtworkTransport` (budget,
 ///   declared type, magic bytes), at most `fetchLimit` at once.
@@ -134,6 +137,11 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
 
     func image(for key: BrowseImageKey) async -> UIImage? {
         guard let artwork = ArtworkKey(key) else { return nil }
+        return await image(artwork, covering: .browse(artwork.category), scale: 1)
+    }
+
+    func image(for key: BrowseImageKey, pixelWidth: CGFloat) async -> UIImage? {
+        guard let artwork = ArtworkKey(key, pixelWidth: pixelWidth) else { return nil }
         return await image(artwork, covering: .browse(artwork.category), scale: 1)
     }
 

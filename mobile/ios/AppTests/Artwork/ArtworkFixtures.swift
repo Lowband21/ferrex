@@ -14,8 +14,9 @@ import FerrexPresentationCore
 enum ArtworkFixtures {
     static let server = LibraryFixtures.server
 
-    static func key(_ number: Int, _ category: ArtworkCategory = .poster) -> ArtworkKey {
-        ArtworkKey(iid: LibraryFixtures.id(number), category: category)!
+    static func key(_ number: Int, _ category: ArtworkCategory = .poster,
+                    _ backdropSize: ArtworkBackdropSize? = nil) -> ArtworkKey {
+        ArtworkKey(iid: LibraryFixtures.id(number), category: category, backdropSize: backdropSize)!
     }
 
     /// The server's token for `key` in these fixtures: 64 lowercase hex digits.
@@ -109,6 +110,35 @@ enum ArtworkFixtures {
         }
     }
 
+    /// A JSON manifest answer as the server's serde writes it, one result per
+    /// sized key, in order.
+    static func sizedManifest(_ results: [(ArtworkKey, ArtworkManifestStatus)]) -> Data {
+        let entries: [[String: Any]] = results.map { key, status in
+            let answer: [String: Any] = switch status {
+            case .ready(let token): ["Ready": ["token": token, "byte_len": 1_234] as [String: Any]]
+            case .pending(let delay): ["Pending": ["retry_after_ms": delay]]
+            case .failed(let reason): ["Missing": ["reason": reason]]
+            }
+            return ["iid": key.iid, "imz": ["Backdrop": key.backdropSize?.wireName ?? ""], "status": answer]
+        }
+        return try! JSONSerialization.data(withJSONObject: ["results": entries])
+    }
+
+    struct MalformedRequest: Error {}
+
+    /// The sized keys a JSON manifest request names, in order.
+    static func requestedSizedKeys(_ body: Data) throws -> [ArtworkKey] {
+        guard let object = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let requests = object["requests"] as? [[String: Any]] else { throw MalformedRequest() }
+        return try requests.map { request in
+            guard request.count == 2, let iid = request["iid"] as? String,
+                  let imz = request["imz"] as? [String: String], imz.count == 1,
+                  let tier = imz["Backdrop"].flatMap(ArtworkBackdropSize.init(wireName:)),
+                  let key = ArtworkKey(iid: iid, category: .backdrop, backdropSize: tier) else { throw MalformedRequest() }
+            return key
+        }
+    }
+
     static func jpegResponse(_ body: Data = poster, contentType: String? = "image/jpeg",
                              headers: [String: String] = [:]) -> NativeResponse {
         var fields = headers
@@ -146,7 +176,8 @@ enum ArtworkFixtures {
 }
 
 /// The image routes of a fake server: manifest answers per key (Ready with
-/// the fixture token unless told otherwise), blobs per token (the fixture
+/// the fixture token unless told otherwise) on both legs (FlatBuffers, and
+/// JSON for sized backdrops), blobs per token (the fixture
 /// poster unless told otherwise), held requests that observe cancellation as
 /// URLSession's would, and every request recorded.
 @MainActor
@@ -160,6 +191,8 @@ final class FakeArtworkServer {
     var defaultBlob = ArtworkFixtures.poster
     /// Answers every manifest request instead, when set.
     var manifestOverride: NativeResponse?
+    /// Answers every JSON (sized) manifest request instead, when set.
+    var sizedManifestOverride: NativeResponse?
     /// Thrown for every request, as the session's seam would throw it.
     var failure: NativeRequestError?
     /// The next this many requests fail as an outage, then answers resume.
@@ -192,8 +225,15 @@ final class FakeArtworkServer {
         requests.append(request)
         let isManifest = request.path == ArtworkWire.manifestPath
         var keys: [ArtworkKey] = []
-        if isManifest, case .flatBuffers(let body)? = request.body {
-            keys = try ArtworkFixtures.requestedKeys(body)
+        var sized = false
+        if isManifest {
+            switch request.body {
+            case .flatBuffers(let body)?: keys = try ArtworkFixtures.requestedKeys(body)
+            case .json(let body)?:
+                keys = try ArtworkFixtures.requestedSizedKeys(body)
+                sized = true
+            case nil: break
+            }
             manifestKeys.append(keys)
         }
         if let failure { throw failure }
@@ -209,15 +249,20 @@ final class FakeArtworkServer {
         }
         if isManifest {
             if let manifestOverride { return manifestOverride }
-            let entries = keys.map { key -> ArtworkFixtures.Entry in
+            if sized, let sizedManifestOverride { return sizedManifestOverride }
+            let answers = keys.map { key -> (ArtworkKey, ArtworkManifestStatus) in
                 if let rounds = pendingRounds[key], rounds > 0 {
                     pendingRounds[key] = rounds - 1
-                    return .entry(key, .pending(retryAfterMilliseconds: 1))
+                    return (key, .pending(retryAfterMilliseconds: 1))
                 }
-                return .entry(key, statuses[key] ?? .ready(token: ArtworkFixtures.token(for: key)))
+                return (key, statuses[key] ?? .ready(token: ArtworkFixtures.token(for: key)))
+            }
+            if sized {
+                return NativeResponse(status: 200, headers: ["Content-Type": "application/json"],
+                                      body: ArtworkFixtures.sizedManifest(answers))
             }
             return NativeResponse(status: 200, headers: ["Content-Type": "application/x-flatbuffers"],
-                                  body: ArtworkFixtures.manifest(entries))
+                                  body: ArtworkFixtures.manifest(answers.map { ArtworkFixtures.Entry.entry($0.0, $0.1) }))
         }
         let token = String(request.path.dropFirst("api/v1/images/blob/".count))
         return blobs[token] ?? ArtworkFixtures.jpegResponse(defaultBlob)

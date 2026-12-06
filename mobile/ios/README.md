@@ -255,7 +255,18 @@ session after `LiveClientData`, with the same scope rules. It ports Android's
 - **Wire.** Slots that ask together share one FlatBuffers
   `POST /api/v1/images/manifest` (at most 64 keys), verified with
   `getCheckedRoot` inside 1 MiB; status and category bytes are read as sent, so
-  an unknown status is a failure and an unknown category matches nothing. A
+  an unknown status is a failure and an unknown category matches nothing.
+  Browse and Home backdrops take the manifest's JSON leg, as Android's do: the
+  schema's categories carry no size, so they ask the same route for a sized
+  tier (`{"iid": ..., "imz": {"Backdrop": "W780"}}`, the server's serde shape)
+  chosen from the card's own pixel width (`w300`, `w780` or `w1280`, the
+  smallest that covers it; `w780` when the card's width is not known). The
+  tier function and the cache key are Android's, but Android measures the
+  screen less 32 dp, not the card, so a 248 pt Continue Watching card reads
+  `w780` here where an Android phone usually reads `w1280`. The tier is part
+  of the key, so each tier is resolved and kept on its own (`<iid>-backdrop-w780`).
+  Detail backdrops stay unsized (the original), as on Android. Sized keys go in
+  their own requests, so one leg's failure never fails the other's keys. A
   Ready token (64 lowercase hex digits) is read from
   `GET /api/v1/images/blob/{token}`, at most four at once; Pending is asked again
   after the server's delay (250 ms to 5 s) for as long as the slot is on
@@ -273,9 +284,9 @@ session after `LiveClientData`, with the same scope rules. It ports Android's
   600 × 900 px for posters and 1280 × 720 px for backdrops and stills).
 - **Caches.** Decoded pixels: at most 64 MiB, least recently used first,
   cleared on a memory warning. Blobs: `Caches/Ferrex/ArtworkCache/v1/<server>/<account>/<grant>/`,
-  one file per image id and category with its token, at most 200 MiB, least
-  recently used first; only the signed-in account's partition is kept, as in
-  the library cache. A cached blob is reused when the manifest names the same
+  one file per key (image id, category and tier) with its token, at most
+  200 MiB, least recently used first; only the signed-in account's partition
+  is kept, as in the library cache. A cached blob is reused when the manifest names the same
   token and shown when the manifest cannot be read.
 - **Demand.** A slot that leaves the screen cancels its task, and with it the
   manifest wait, Pending retry or blob read it was the last to wait on (a
@@ -285,13 +296,9 @@ session after `LiveClientData`, with the same scope rules. It ports Android's
   most 5 s. Any other failure answers nil, so the slot shows its placeholder,
   and is not asked for again for 30 s; a token whose blob failed is forgotten,
   so the manifest is asked again.
-- **Known gaps.** Backdrops are read at the server's original size: Android
-  asks the manifest's JSON leg for a sized tier (`w780`, or one chosen from the
-  card's width) for Browse and Home cards, so Home's Continue Watching cards
-  read several times the bytes Android does. Detail backdrops are unsized on
-  both. A cached copy is shown only once the manifest has failed, so when the
-  network drops while the session still reads as ready, a card waits for the
-  manifest request's timeout before its cached copy shows.
+- **Known gaps.** A cached copy is shown only once the manifest has failed,
+  so when the network drops while the session still reads as ready, a card
+  waits for the manifest request's timeout before its cached copy shows.
 
 Product checks run on the Apple worker (`ferrex-dev check --runner apple`):
 

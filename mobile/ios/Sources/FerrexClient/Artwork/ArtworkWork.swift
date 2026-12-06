@@ -142,6 +142,9 @@ typealias ArtworkManifestAnswer = Result<ArtworkManifestStatus, ArtworkFailure>
 /// Collects the keys slots ask for within `window` into one manifest request
 /// of at most `ArtworkWire.batchLimit` keys (a screenful of cards asks once).
 ///
+/// - Unsized keys and sized backdrops go in separate requests (the manifest's
+///   FlatBuffers and JSON legs), so a failure of one leg never fails the
+///   other's keys.
 /// - A key whose every waiter left before its request was sent is not sent.
 /// - A request in flight is not cancelled when its waiters leave: it is one
 ///   small answer for many keys, and `deliver` hears every status it brings,
@@ -230,22 +233,28 @@ final class ArtworkManifestBatcher {
         }
     }
 
-    /// Sends the queued keys, a batch at a time.
+    /// Sends the queued keys, a batch of one leg at a time.
     private func sendQueued() {
         flush = nil
-        while !queued.isEmpty {
-            let batch = Array(queued.prefix(ArtworkWire.batchLimit))
-            queued.removeFirst(batch.count)
-            inFlight.formUnion(batch)
-            serial &+= 1
-            let flight = serial
-            let generation = self.generation
-            let fetch = self.fetch
-            flights[flight] = Task { [weak self] in
-                let result: Result<[ArtworkKey: ArtworkManifestStatus], ArtworkFailure>?
-                do { result = try await fetch(batch) } catch { result = nil }
-                self?.answer(batch, with: result, flight: flight, generation: generation)
+        let legs = [queued.filter { $0.backdropSize == nil }, queued.filter { $0.backdropSize != nil }]
+        queued = []
+        for leg in legs {
+            for start in stride(from: 0, to: leg.count, by: ArtworkWire.batchLimit) {
+                send(Array(leg[start..<min(start + ArtworkWire.batchLimit, leg.count)]))
             }
+        }
+    }
+
+    private func send(_ batch: [ArtworkKey]) {
+        inFlight.formUnion(batch)
+        serial &+= 1
+        let flight = serial
+        let generation = self.generation
+        let fetch = self.fetch
+        flights[flight] = Task { [weak self] in
+            let result: Result<[ArtworkKey: ArtworkManifestStatus], ArtworkFailure>?
+            do { result = try await fetch(batch) } catch { result = nil }
+            self?.answer(batch, with: result, flight: flight, generation: generation)
         }
     }
 

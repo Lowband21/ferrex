@@ -150,10 +150,20 @@ struct BrowseArtwork: View {
     let key: BrowseImageKey?
     let images: any BrowseImageSource
     var symbol = "film"
+    /// The card's width in points, when the card sets it: the source is asked
+    /// for that many pixels (a backdrop's sized tier is chosen from them).
+    var width: CGFloat? = nil
     @State private var image: UIImage?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
+
+    private struct Request: Hashable {
+        let key: BrowseImageKey?
+        let pixelWidth: CGFloat?
+    }
 
     var body: some View {
+        let request = Request(key: key, pixelWidth: width.map { ($0 * max(displayScale, 1)).rounded(.up) })
         ZStack {
             BrowsePalette.posterFallback
             if let image {
@@ -169,10 +179,15 @@ struct BrowseArtwork: View {
         }
         .clipped()
         .accessibilityHidden(true)
-        .task(id: key) {
+        .task(id: request) {
             image = nil
-            guard let key else { return }
-            let loaded = await images.image(for: key)
+            guard let key = request.key else { return }
+            let loaded: UIImage?
+            if let pixelWidth = request.pixelWidth {
+                loaded = await images.image(for: key, pixelWidth: pixelWidth)
+            } else {
+                loaded = await images.image(for: key)
+            }
             guard !Task.isCancelled else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { image = loaded }
         }

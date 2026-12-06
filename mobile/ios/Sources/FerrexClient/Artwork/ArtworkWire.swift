@@ -6,6 +6,8 @@ import FerrexFoundation
 /// (mobile/shared/schemas/image.fbs) through the checked-in generated Swift.
 /// The answer is verified against its one root table, inside its byte budget,
 /// before any field is read. Request shape follows Android's `ImageFlatBuffers`.
+/// The schema's categories carry no size: sized backdrops take the JSON leg
+/// (`ArtworkSizedWire`).
 enum ArtworkWire {
     static let manifestPath = "api/v1/images/manifest"
     /// The most keys one manifest request names.
@@ -13,12 +15,13 @@ enum ArtworkWire {
 
     static func blobPath(_ token: String) -> String { "api/v1/images/blob/" + token }
 
-    /// `ImageManifestRequest` for `keys`, in order.
+    /// `ImageManifestRequest` for `keys`, in order. A key with a backdrop tier
+    /// is left out: this wire cannot name it.
     static func manifestRequest(_ keys: [ArtworkKey]) -> Data {
         var builder = FlatBufferBuilder(initialSize: Int32(64 + keys.count * 48))
         var queries: [Offset] = []
         for key in keys {
-            guard let iid = LibraryIdentity.flatBufferUuid(key.iid),
+            guard key.backdropSize == nil, let iid = LibraryIdentity.flatBufferUuid(key.iid),
                   let category = ferrex_common_ImageCategory(rawValue: key.category.wireValue) else { continue }
             queries.append(ferrex_image_ImageQuery.createImageQuery(&builder, iid: iid, category: category))
         }

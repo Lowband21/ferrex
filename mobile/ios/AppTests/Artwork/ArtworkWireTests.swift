@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import XCTest
 import FerrexFoundation
@@ -75,6 +76,88 @@ final class ArtworkWireTests: XCTestCase {
         XCTAssertFalse(ArtworkToken.isValid("../" + String(repeating: "a", count: 61)))
     }
 
+    /// Browse and Home backdrops are read at the smallest tier that covers the
+    /// card's pixel width (Android `BackdropImageSize.forWidth`), and the tier
+    /// is part of the key; detail backdrops stay unsized.
+    func testBackdropTiersFollowTheCardsPixelWidth() {
+        XCTAssertEqual(([0, 300, 300.5, 744, 780, 781, 1_170, 4_000] as [CGFloat]).map(ArtworkBackdropSize.covering),
+                       [.w300, .w300, .w780, .w780, .w780, .w1280, .w1280, .w1280])
+        let id = LibraryFixtures.id(9)
+        let card = BrowseImageKey(iid: id, category: .backdrop)
+        XCTAssertEqual(ArtworkKey(card, pixelWidth: 744)?.cacheKey, "\(id)-backdrop-w780", "A 248 pt card at 3x")
+        XCTAssertEqual(ArtworkKey(card, pixelWidth: 1_170)?.backdropSize, .w1280)
+        XCTAssertEqual(ArtworkKey(card)?.backdropSize, .w780, "A card whose width is not known")
+        XCTAssertEqual(ArtworkKey(BrowseImageKey(iid: id, category: .poster), pixelWidth: 744)?.cacheKey, "\(id)-poster")
+        XCTAssertNil(ArtworkKey(DetailImageRef(key: id, role: .backdrop))?.backdropSize, "Detail backdrops stay unsized")
+        XCTAssertNil(ArtworkKey(iid: id, category: .episode, backdropSize: .w300)?.backdropSize, "Only backdrops have tiers")
+        XCTAssertNotEqual(ArtworkKey(card, pixelWidth: 744), ArtworkKey(DetailImageRef(key: id, role: .backdrop)))
+    }
+
+    /// The JSON leg's request is the server's `ImageManifestRequest` as serde
+    /// reads it; the FlatBuffers leg cannot name a tier and leaves sized keys out.
+    func testTheSizedManifestRequestIsTheServersJSON() throws {
+        let keys = [F.key(1, .backdrop, .w300), F.key(2, .backdrop, .w1280), F.key(3)]
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: ArtworkSizedWire.request(keys)) as? NSDictionary)
+        let requests: [[String: Any]] = [["iid": keys[0].iid, "imz": ["Backdrop": "W300"]],
+                                         ["iid": keys[1].iid, "imz": ["Backdrop": "W1280"]]]
+        XCTAssertEqual(object, ["requests": requests] as NSDictionary)
+        XCTAssertEqual(try F.requestedKeys(ArtworkWire.manifestRequest(keys)), [F.key(3)])
+    }
+
+    /// Results are matched by image id and tier, the first for a key wins, and
+    /// a status that is not exactly one known case is a failure.
+    func testSizedManifestStatusesAreMatchedByImageAndTier() throws {
+        let ready = F.key(1, .backdrop, .w780), pending = F.key(2, .backdrop, .w300), missing = F.key(3, .backdrop, .w1280)
+        let blank = F.key(4, .backdrop, .w780), badToken = F.key(5, .backdrop, .w780), unknown = F.key(6, .backdrop, .w780)
+        let twoCases = F.key(7, .backdrop, .w780), badDelay = F.key(8, .backdrop, .w780), absent = F.key(9, .backdrop, .w780)
+        let token = F.token(for: ready)
+        func result(_ key: ArtworkKey, imz: Any? = nil, _ status: Any) -> [String: Any] {
+            ["iid": key.iid, "imz": imz ?? ["Backdrop": key.backdropSize?.wireName ?? ""], "status": status]
+        }
+        let results: [[String: Any]] = [
+            result(ready, imz: ["Backdrop": "W1280"], ["Ready": ["token": F.token(for: ready, revision: 9)]]),
+            result(ready, imz: ["Backdrop": ["Original": NSNull()]], ["Ready": ["token": F.token(for: ready, revision: 8)]]),
+            result(ready, imz: ["Poster": "W780"], ["Ready": ["token": F.token(for: ready, revision: 7)]]),
+            result(ready, ["Ready": ["token": token, "byte_len": 1_234] as [String: Any]]),
+            result(ready, ["Ready": ["token": F.token(for: ready, revision: 1)]]),
+            result(pending, ["Pending": ["retry_after_ms": 1_500]]),
+            result(missing, ["Missing": ["reason": "  Image not found  "]]),
+            result(blank, ["Missing": ["reason": " "]]),
+            result(badToken, ["Ready": ["token": token.uppercased()]]),
+            result(unknown, ["Failed": ["reason": "Gone"]]),
+            result(twoCases, ["Ready": ["token": token], "Pending": ["retry_after_ms": 1]] as [String: Any]),
+            result(badDelay, ["Pending": ["retry_after_ms": -1]]),
+            result(F.key(10, .backdrop, .w780), ["Ready": ["token": token]]),
+        ]
+        let body = try JSONSerialization.data(withJSONObject: ["results": results])
+        let statuses = try ArtworkSizedWire.manifest(body, requested: [ready, pending, missing, blank, badToken, unknown,
+                                                                       twoCases, badDelay, absent], budget: 1 << 20)
+        XCTAssertEqual(statuses[ready], .ready(token: token), "Other tiers, sizes and later duplicates are not this key")
+        XCTAssertEqual(statuses[pending], .pending(retryAfterMilliseconds: 1_500))
+        XCTAssertEqual(statuses[missing], .failed(reason: "Image not found"))
+        XCTAssertEqual(statuses[blank], .failed(reason: "Image is not available"))
+        XCTAssertEqual(statuses[badToken], .failed(reason: "Ready manifest entry did not include a valid blob token"))
+        XCTAssertEqual(statuses[unknown], .failed(reason: "Unknown image manifest status Failed"))
+        XCTAssertEqual(statuses[twoCases], .failed(reason: "Unknown image manifest status"))
+        XCTAssertEqual(statuses[badDelay], .failed(reason: "Pending manifest entry did not include a valid delay"))
+        XCTAssertNil(statuses[absent], "Not mentioned")
+        XCTAssertEqual(statuses.count, 8, "Nothing that was not asked for")
+    }
+
+    func testASizedManifestThatIsNotOneOrDoesNotFitIsRefused() throws {
+        let key = F.key(1, .backdrop, .w780)
+        for body in ["<html>", "", "{}", #"{"results": {}}"#, #"{"results": ["W780"]}"#] {
+            XCTAssertThrowsError(try ArtworkSizedWire.manifest(Data(body.utf8), requested: [key], budget: 1 << 20), body) {
+                XCTAssertEqual($0 as? ArtworkFailure, .invalid("Image manifest is not a sized image manifest"))
+            }
+        }
+        let body = F.sizedManifest([(key, .ready(token: F.token(for: key)))])
+        XCTAssertEqual(try ArtworkSizedWire.manifest(body, requested: [key], budget: body.count), [key: .ready(token: F.token(for: key))])
+        XCTAssertThrowsError(try ArtworkSizedWire.manifest(body, requested: [key], budget: body.count - 1)) {
+            XCTAssertEqual($0 as? ArtworkFailure, .oversized(bytes: body.count, budget: body.count - 1))
+        }
+    }
+
     func testMagicBytesNameTheFormatsTheServerSends() {
         XCTAssertEqual(ArtworkFormat.sniff(F.image(width: 8, height: 8, type: .jpeg)), .jpeg)
         XCTAssertEqual(ArtworkFormat.sniff(F.image(width: 8, height: 8, type: .png)), .png)
@@ -106,6 +189,30 @@ final class ArtworkTransportTests: XCTestCase {
         XCTAssertEqual(server.requests.map(\.method), [.post, .get])
         XCTAssertEqual(server.requests.map(\.accept), [.flatBuffers, .mediaType("image/*")])
         XCTAssertEqual(server.requests.map(\.evidence), [[.accessRefusal], [.accessRefusal]])
+    }
+
+    /// A batch holding both legs asks the FlatBuffers leg first and the JSON
+    /// leg (Accept JSON, a JSON body) only once that answered, as Android does;
+    /// the first failure is the batch's.
+    @MainActor
+    func testAMixedBatchAsksTheFlatBuffersLegFirstAndStopsAtItsFailure() async throws {
+        let server = FakeArtworkServer()
+        let transport = server.transport()
+        let poster = F.key(1), backdrop = F.key(1, .backdrop, .w780)
+        let both = try await transport.manifest([backdrop, poster])
+        XCTAssertEqual(try both.get(), [poster: .ready(token: F.token(for: poster)), backdrop: .ready(token: F.token(for: backdrop))])
+        XCTAssertEqual(server.manifestRequests.map(\.accept), [.flatBuffers, .json])
+        XCTAssertEqual(server.manifestRequests.map(\.method), [.post, .post])
+        XCTAssertEqual(server.manifestRequests.map(\.evidence), [[.accessRefusal], [.accessRefusal]])
+        XCTAssertEqual(server.manifestKeys, [[poster], [backdrop]])
+        server.manifestOverride = NativeResponse(status: 403)
+        let refused = try await transport.manifest([backdrop, poster])
+        XCTAssertEqual(refused, .failure(.http(status: 403)))
+        XCTAssertEqual(server.manifestRequests.count, 3, "The JSON leg is not sent once the first leg failed")
+        server.manifestOverride = nil
+        server.sizedManifestOverride = NativeResponse(status: 200, body: Data("not json".utf8))
+        let garbage = try await transport.manifest([backdrop])
+        XCTAssertEqual(garbage, .failure(.invalid("Image manifest is not a sized image manifest")))
     }
 
     @MainActor
