@@ -1,0 +1,42 @@
+CatalogIndexSummary {
+    request_id: "00000000-0000-4000-8000-00000000beef",
+    stamp: CatalogIndexStamp {
+        account_id: "00000000-0000-4000-8000-000000000acc",
+        server_id: "00000000-0000-4000-8000-00000000005e",
+        policy_revision: 7,
+        corpus_revision: 11,
+        catalog_sequence: 42,
+        watch_sequence: 9,
+    },
+    total: 3,
+    movies: CatalogIndexCount {
+        total: 5,
+        matched: 2,
+    },
+    series: CatalogIndexCount {
+        total: 1,
+        matched: 1,
+    },
+}
+CatalogIndexWindow {
+    offset: 0,
+    total: 3,
+    items: [
+        CatalogIndexItem {
+            media_id: "00000000-0000-4000-8000-000000000101",
+            kind: Movie,
+            library_id: "00000000-0000-4000-8000-0000000000a1",
+        },
+        CatalogIndexItem {
+            media_id: "00000000-0000-4000-8000-000000000201",
+            kind: Series,
+            library_id: "00000000-0000-4000-8000-0000000000a2",
+        },
+        CatalogIndexItem {
+            media_id: "00000000-0000-4000-8000-000000000102",
+            kind: Movie,
+            library_id: "00000000-0000-4000-8000-0000000000a2",
+        },
+    ],
+    has_more: false,
+}

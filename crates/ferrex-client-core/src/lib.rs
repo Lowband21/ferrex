@@ -15,6 +15,8 @@ pub mod catalog_index;
 pub mod response;
 #[cfg(test)]
 mod server;
+#[cfg(test)]
+mod wire_contract;
 
 pub use response::ResponseError;
 

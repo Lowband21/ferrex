@@ -1,0 +1,44 @@
+//! The roots the drift test covers: one per decoder entry point, each with
+//! fixtures rendered from the server's types and the registries of the enums
+//! its responses carry.
+mod catalog_index;
+mod errors;
+
+use super::{Enum, Root, Tagging};
+use ferrex_api_types::types::{
+    EpisodeID, MediaID, MovieID, SeasonID, SeriesID,
+};
+use uuid::Uuid;
+
+pub(crate) fn all() -> Vec<Root> {
+    vec![catalog_index::root(), errors::root()]
+}
+
+/// Every success envelope says `"status": "success"`.
+const STATUS: (&str, &str) =
+    ("$.status", "the success envelope's status is \"success\"");
+
+/// `MediaID`, externally tagged: `{"Movie": "<uuid>"}`.
+fn media_ids() -> Enum {
+    let id = Uuid::from_u128(0x0123_4567_89ab_4def_8123_4567_89ab_cdef);
+    let all = [
+        MediaID::Movie(MovieID(id)),
+        MediaID::Series(SeriesID(id)),
+        MediaID::Season(SeasonID(id)),
+        MediaID::Episode(EpisodeID(id)),
+    ];
+    for id in &all {
+        match id {
+            MediaID::Movie(_)
+            | MediaID::Series(_)
+            | MediaID::Season(_)
+            | MediaID::Episode(_) => {}
+        }
+    }
+    Enum::new("MediaID", Tagging::External, all)
+}
+
+/// A fixed, readable v4-shaped UUID.
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0000 | n)
+}

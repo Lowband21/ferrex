@@ -1,0 +1,191 @@
+//! The strict-path table: every path where an unknown key or variant from a
+//! newer server fails a decode, or changes what it yields, with why it is
+//! strict and what the host does then (refutation B1, B2).
+//!
+//! Tolerance never loosens what the server accepts: every landing deploys the
+//! server. So a type the server also deserialises (from a request body, its
+//! database or its own bytes) stays as strict as the server needs it, and is
+//! [`Class::Shared`]. A response-only type is strict only where the Android
+//! client it replaces is strict today, and is [`Class::ResponseOnly`]. Where
+//! this crate tolerates more than serde would, the tolerance lives in its own
+//! decode (a pre-pass over the JSON, before the server's type reads it), never
+//! in ferrex-api-types, whose Deserialize impls the server and the desktop
+//! player share.
+use super::shape::{Outcome, Probe};
+use std::collections::BTreeSet;
+
+/// Why a path is strict.
+pub(crate) enum Class {
+    /// The server deserialises this type too, as named.
+    Shared(&'static str),
+    /// Only responses carry it; the reason it stays strict anyway.
+    ResponseOnly(&'static str),
+    /// A response-only path where the decode tolerates the unknown on
+    /// purpose and yields something else, as described.
+    Tolerated(&'static str),
+}
+
+pub(crate) struct Strict {
+    pub root: &'static str,
+    pub path: &'static str,
+    pub probe: Probe,
+    pub outcome: Outcome,
+    pub class: Class,
+    /// What the host does when this path refuses or changes the decode.
+    pub fallback: &'static str,
+}
+
+const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting falls back to disabled (iOS LibraryCatalogModels.swift); Android's lenient stamp read goes away when it switches (verdict)";
+
+pub(crate) const TABLE: &[Strict] = &[
+    Strict {
+        root: "catalog_index",
+        path: "$.data.stamp",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "AllLibraryIndexStamp is deny_unknown_fields: the next request's `expected` (AllLibraryIndicesRequest, ResolveMediaCardsRequest)",
+        ),
+        fallback: INDEX_UNAVAILABLE,
+    },
+    Strict {
+        root: "catalog_index",
+        path: "$.data.normalized_query",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "CollectionBrowseQuery refuses an unknown key at any depth: it is the query of the collection-authoring request bodies",
+        ),
+        fallback: INDEX_UNAVAILABLE,
+    },
+    Strict {
+        root: "catalog_index",
+        path: "$.data.observation",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "BrowseCollectionObservation is deny_unknown_fields: `expected_observation` of Create/UpdateBrowseCollectionRequest",
+        ),
+        fallback: INDEX_UNAVAILABLE,
+    },
+    Strict {
+        root: "catalog_index",
+        path: "$.data.observation.authority",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "CollectionAuthoringAuthority is deny_unknown_fields: inside the same observation request field",
+        ),
+        fallback: INDEX_UNAVAILABLE,
+    },
+    Strict {
+        root: "catalog_index",
+        path: "$.data.items[].media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "MediaID: request bodies carry it (ResolveMediaCardsRequest.media_ids, collection members)",
+        ),
+        fallback: INDEX_UNAVAILABLE,
+    },
+];
+
+/// The table's entries for `root`.
+pub(crate) fn of(root: &str) -> BTreeSet<(&'static str, Probe, Outcome)> {
+    TABLE
+        .iter()
+        .filter(|entry| entry.root == root)
+        .map(|entry| (entry.path, entry.probe, entry.outcome))
+        .collect()
+}
+
+/// The table's entries for `root`, one line each, for its shape snapshot.
+pub(crate) fn render(root: &str) -> String {
+    let mut out = String::new();
+    for entry in TABLE.iter().filter(|entry| entry.root == root) {
+        let (class, why) = match entry.class {
+            Class::Shared(why) => ("shared", why),
+            Class::ResponseOnly(why) => ("response-only, strict", why),
+            Class::Tolerated(why) => ("response-only, tolerated", why),
+        };
+        out.push_str(&format!(
+            "{}  {} {}  {class}: {why}  host: {}\n",
+            entry.path,
+            entry.probe.word(),
+            entry.outcome.word(),
+            entry.fallback
+        ));
+    }
+    if out.is_empty() {
+        out.push_str("(none)\n");
+    }
+    out
+}
+
+/// A tolerated path changes the projection, never fails it; a strict one
+/// fails. No path is listed twice.
+pub(crate) fn check_classes(table: &[Strict], failures: &mut Vec<String>) {
+    let mut seen = BTreeSet::new();
+    for entry in table {
+        if !seen.insert((entry.root, entry.path, entry.probe)) {
+            failures.push(format!(
+                "strict::TABLE lists {} {} twice",
+                entry.root, entry.path
+            ));
+        }
+        let tolerated = matches!(entry.class, Class::Tolerated(_));
+        if tolerated != (entry.outcome == Outcome::Changes) {
+            failures.push(format!(
+                "strict::TABLE {} {}: a tolerated path changes the decode and a strict one fails it",
+                entry.root, entry.path
+            ));
+        }
+    }
+}
+
+mod tests {
+    use super::*;
+
+    fn entry(path: &'static str, outcome: Outcome, class: Class) -> Strict {
+        Strict {
+            root: "root",
+            path,
+            probe: Probe::UnknownVariant,
+            outcome,
+            class,
+            fallback: "",
+        }
+    }
+
+    #[test]
+    fn only_a_tolerated_path_may_change_the_decode() {
+        let mut failures = Vec::new();
+        check_classes(
+            &[
+                entry("$.shared", Outcome::Fails, Class::Shared("a request")),
+                entry(
+                    "$.strict",
+                    Outcome::Fails,
+                    Class::ResponseOnly("Android"),
+                ),
+                entry(
+                    "$.tolerated",
+                    Outcome::Changes,
+                    Class::Tolerated("other"),
+                ),
+            ],
+            &mut failures,
+        );
+        assert!(failures.is_empty(), "{failures:?}");
+        check_classes(
+            &[
+                entry("$.a", Outcome::Changes, Class::ResponseOnly("Android")),
+                entry("$.b", Outcome::Fails, Class::Tolerated("other")),
+                entry("$.c", Outcome::Changes, Class::Shared("a request")),
+                entry("$.c", Outcome::Fails, Class::Shared("a request")),
+            ],
+            &mut failures,
+        );
+        assert_eq!(failures.len(), 4, "{failures:?}");
+    }
+}

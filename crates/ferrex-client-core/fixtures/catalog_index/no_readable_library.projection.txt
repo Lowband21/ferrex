@@ -1,0 +1,26 @@
+CatalogIndexSummary {
+    request_id: "00000000-0000-4000-8000-00000000bef0",
+    stamp: CatalogIndexStamp {
+        account_id: "00000000-0000-4000-8000-000000000acc",
+        server_id: "00000000-0000-4000-8000-00000000005e",
+        policy_revision: 7,
+        corpus_revision: 11,
+        catalog_sequence: 42,
+        watch_sequence: 9,
+    },
+    total: 0,
+    movies: CatalogIndexCount {
+        total: 0,
+        matched: 0,
+    },
+    series: CatalogIndexCount {
+        total: 0,
+        matched: 0,
+    },
+}
+CatalogIndexWindow {
+    offset: 0,
+    total: 0,
+    items: [],
+    has_more: false,
+}

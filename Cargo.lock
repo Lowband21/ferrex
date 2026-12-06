@@ -3239,6 +3239,7 @@ dependencies = [
  "dialoguer",
  "dotenvy",
  "ed25519-dalek 2.2.0",
+ "ferrex-client-core",
  "ferrex-connect",
  "ferrex-core",
  "ferrex-flatbuffers",

@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "catalog_index_preparing",
+    "message": "catalog_index_preparing",
+    "retry_after_seconds": 1,
+    "status": 409
+  }
+}

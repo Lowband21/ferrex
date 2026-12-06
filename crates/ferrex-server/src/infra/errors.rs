@@ -307,6 +307,153 @@ mod tests {
         );
     }
 
+    /// The server's refusals, classified by the decoder the native clients
+    /// link (ferrex-client-core). client-core's tests rebuild these bodies
+    /// from the same api-types constructors (its `server.rs`); this checks
+    /// that mirror against what `AppError` and the watch handlers write.
+    /// The test gate leaves ferrex-server out, so this runs by hand:
+    /// `cargo test -p ferrex-server --lib client_core`.
+    #[tokio::test]
+    async fn client_core_classifies_what_app_error_writes() {
+        use ferrex_client_core::{ResponseError, response::classify};
+        let conflict = |code: &str| ResponseError::Conflict {
+            code: Some(code.into()),
+        };
+        let preparing = ResponseError::Preparing {
+            retry_after_seconds: CATALOG_INDEX_RETRY_AFTER_SECONDS,
+        };
+        let mut cases = vec![
+            (
+                AppError::conflict(CATALOG_INDEX_PREPARING).into_response(),
+                preparing.clone(),
+            ),
+            (
+                AppError::from(MediaError::Conflict(
+                    CATALOG_INDEX_PREPARING.into(),
+                ))
+                .into_response(),
+                preparing,
+            ),
+            (
+                AppError::not_found("index_scope_unavailable").into_response(),
+                ResponseError::NotFound {
+                    code: Some("index_scope_unavailable".into()),
+                },
+            ),
+            (
+                AppError::bad_request("nil index request id").into_response(),
+                ResponseError::Rejected {
+                    status: 400,
+                    code: None,
+                },
+            ),
+            (
+                AppError::bad_request(
+                    "media_reference_response_too_large; request fewer identities",
+                )
+                .into_response(),
+                ResponseError::Rejected {
+                    status: 400,
+                    code: None,
+                },
+            ),
+            (
+                AppError::unauthorized("session_unavailable").into_response(),
+                ResponseError::Unauthorized,
+            ),
+            (
+                AppError::forbidden(
+                    "device_registration_required_or_ineligible",
+                )
+                .into_response(),
+                ResponseError::Forbidden,
+            ),
+            (
+                AppError::from(MediaError::RetryableTransaction(
+                    "serialization_failure",
+                ))
+                .into_response(),
+                ResponseError::Busy {
+                    retry_after_seconds: None,
+                },
+            ),
+            (
+                AppError::from(MediaError::ConcurrencyLimit(
+                    "capacity_exceeded".into(),
+                ))
+                .into_response(),
+                ResponseError::Busy {
+                    retry_after_seconds: None,
+                },
+            ),
+            (
+                AppError::from(MediaError::Database(sqlx::Error::PoolTimedOut))
+                    .into_response(),
+                ResponseError::ServerFailure { status: 500 },
+            ),
+            (
+                AppError::from(MediaError::DiscoveryRetired(
+                    "Discovery retired".into(),
+                ))
+                .into_response(),
+                ResponseError::Rejected {
+                    status: 410,
+                    code: None,
+                },
+            ),
+            (
+                AppError::not_found("Media not found").into_response(),
+                ResponseError::NotFound { code: None },
+            ),
+            // The watch handlers answer plain text, judged by status alone.
+            (
+                (StatusCode::NOT_FOUND, "Media not found".to_string())
+                    .into_response(),
+                ResponseError::NotFound { code: None },
+            ),
+            (
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to get watch state".to_string(),
+                )
+                    .into_response(),
+                ResponseError::ServerFailure { status: 500 },
+            ),
+        ];
+        // Every conflict the catalog index endpoint answers keeps its code.
+        for code in [
+            "index_upgrade_required",
+            "index_changed",
+            "index_account_changed",
+            "catalog_authority_changed",
+            "catalog_index_changed",
+            "catalog_index_changed_or_timeout",
+            "catalog_index_timeout",
+        ] {
+            cases.push((
+                AppError::from(MediaError::Conflict(code.into()))
+                    .into_response(),
+                conflict(code),
+            ));
+        }
+        for (response, expected) in cases {
+            let status = response.status().as_u16();
+            let retry_after = response
+                .headers()
+                .get(RETRY_AFTER)
+                .map(|value| value.to_str().expect("ASCII").to_owned());
+            let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .expect("error body");
+            assert_eq!(
+                classify(status, retry_after.as_deref(), &body),
+                expected,
+                "HTTP {status} {}",
+                String::from_utf8_lossy(&body)
+            );
+        }
+    }
+
     #[test]
     fn media_database_errors_do_not_expose_sqlx_text() {
         let result =

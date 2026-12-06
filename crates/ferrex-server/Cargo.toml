@@ -140,6 +140,8 @@ ferrexctl = { path = "../ferrexctl" }
 ferrex-model = { path = "../ferrex-model", features = ["serde"] }
 
 [dev-dependencies]
+# Classifies the server's own refusals with the clients' decoder.
+ferrex-client-core = { path = "../ferrex-client-core" }
 tokio-tungstenite.workspace = true
 tempfile.workspace = true
 hyper = "^1.7"

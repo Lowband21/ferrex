@@ -1,0 +1,31 @@
+{
+  "data": {
+    "complete": true,
+    "counts": {
+      "movies": {
+        "matched": 0,
+        "total": 0
+      },
+      "series": {
+        "matched": 0,
+        "total": 0
+      }
+    },
+    "items": [],
+    "movies": [],
+    "normalized_query": null,
+    "observation": null,
+    "request_id": "00000000-0000-4000-8000-00000000bef0",
+    "schema_version": 1,
+    "series": [],
+    "stamp": {
+      "account_id": "00000000-0000-4000-8000-000000000acc",
+      "catalog_sequence": 42,
+      "corpus_revision": 11,
+      "policy_revision": 7,
+      "server_id": "00000000-0000-4000-8000-00000000005e",
+      "watch_sequence": 9
+    }
+  },
+  "status": "success"
+}
