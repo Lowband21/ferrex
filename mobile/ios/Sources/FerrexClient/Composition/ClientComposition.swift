@@ -14,10 +14,11 @@ import FerrexPresentationCore
 ///   the libraries and their cache status; its cards are the server's catalog
 ///   index order (decoded by ferrex-client-core) joined to that cache.
 /// - Home: `LiveHomeFeed`, decoded by ferrex-client-core over the same seam.
-/// - Search, watch state, artwork and the shell's restore reads: nil in the
-///   live composition until the client data layer's later changes provide
-///   them, so those screens show the explicit unavailable state. Detail pages
-///   need watch state too, so they stay unavailable as well.
+/// - Detail watch state: `LiveDetailWatch`, client-core's watch reads. It
+///   offers no watch command until the durable write journal (U18) exists.
+/// - Search, artwork and the shell's restore reads: nil in the live
+///   composition until the client data layer's later changes provide them,
+///   so those screens show the explicit unavailable state.
 /// - Account data (`AccountServiceSource` and the page sources): U4.
 /// - Diagnostics export: U23. Playback: the player slice (substrate off).
 ///
