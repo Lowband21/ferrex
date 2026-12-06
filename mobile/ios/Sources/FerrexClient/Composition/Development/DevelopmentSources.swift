@@ -212,7 +212,8 @@ final class DevelopmentDetailRecords: DetailRecordSource {
 
     static func movie(_ movie: DevelopmentLibrary.Movie) -> DetailMovie {
         DetailMovie(id: movie.id, library: DevelopmentLibrary.moviesLibrary, title: movie.title, overview: movie.overview,
-                    releaseDate: "\(movie.year)-01-01", runtimeMinutes: movie.minutes, genres: movie.genres, playable: true)
+                    releaseDate: "\(movie.year)-01-01", runtimeMinutes: movie.minutes, genres: movie.genres,
+                    file: DetailPlaybackFile(id: movie.id, fileName: movie.title + ".mkv"))
     }
 
     static func series(_ show: DevelopmentLibrary.Series) -> DetailSeries {
@@ -230,7 +231,7 @@ final class DevelopmentDetailRecords: DetailRecordSource {
         DetailEpisode(id: episode.id, library: DevelopmentLibrary.showsLibrary, series: show.id,
                       season: show.seasons.first { $0.number == episode.season }?.id, seasonNumber: episode.season,
                       episodeNumber: episode.number, title: episode.title, overview: episode.overview, runtimeMinutes: 45,
-                      playable: true)
+                      file: DetailPlaybackFile(id: episode.id, fileName: episode.title + ".mkv"))
     }
 }
 

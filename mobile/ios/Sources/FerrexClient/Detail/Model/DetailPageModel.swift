@@ -219,8 +219,8 @@ final class DetailPageModel {
     /// A card's own Play: the episode's saved position decides where it starts.
     func play(_ card: DetailRailItem) {
         guard canLaunch, let playable = card.play else { return }
-        services.playback.play(DetailPlayRequest(target: playable.target, start: .saved, mpv: false, caller: token,
-                                                 title: playable.title))
+        services.playback.play(DetailPlayRequest(target: playable.target, subject: playable.subject, start: .saved,
+                                                 mpv: false, caller: token, title: playable.title))
     }
 
     /// An episode's or season's parent control (DET-08).
@@ -238,8 +238,8 @@ final class DetailPageModel {
         switch effect {
         case .play(let subject, let start, let mpv):
             guard let playable = targets[subject] else { return }
-            services.playback.play(DetailPlayRequest(target: playable.target, start: start, mpv: mpv, caller: token,
-                                                     title: playable.title))
+            services.playback.play(DetailPlayRequest(target: playable.target, subject: playable.subject, start: start,
+                                                     mpv: mpv, caller: token, title: playable.title))
         case .openSave:
             services.saving?.openSave(for: item, title: content?.title ?? "")
         case .watch(let command):

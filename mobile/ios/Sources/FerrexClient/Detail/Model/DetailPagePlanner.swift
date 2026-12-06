@@ -62,9 +62,9 @@ enum DetailPagePlanner {
         ]
         let playable = movie.playable ? key : nil
         var targets = DetailPlayTargets()
-        if let playable {
-            targets.item = DetailPlayable(target: .media(media: playable, progress: fact), title: movie.title,
-                                          coordinates: nil, progress: fact)
+        if let playable, let subject = subject(movie, playable) {
+            targets.item = DetailPlayable(target: .media(media: playable, progress: fact), subject: subject,
+                                          title: movie.title, coordinates: nil, progress: fact)
         }
         let facts = pageFacts(.movie, .item(progress: fact, playable: playable != nil),
                           watch: mediaWatch(progress, watched: nil, input.watch), rails: rails, input)
@@ -127,17 +127,16 @@ enum DetailPagePlanner {
             return .unread
         }
         var targets = DetailPlayTargets()
-        if let nextKey, let nextFact {
-            let episode = all.first(where: { $0.key == nextKey })?.episode
-            let place = episode.map { DetailEpisodeCoordinates(season: $0.seasonNumber, episode: $0.episodeNumber) }
-                ?? server.map { DetailEpisodeCoordinates(season: $0.seasonNumber, episode: $0.episodeNumber) }
-            targets.next = DetailPlayable(target: .media(media: nextKey, progress: nextFact),
-                                          title: episode?.title ?? series.title, coordinates: place, progress: nextFact)
+        if let nextKey, let nextFact, let episode = all.first(where: { $0.key == nextKey })?.episode,
+           let subject = subject(episode, nextKey) {
+            let place = DetailEpisodeCoordinates(season: episode.seasonNumber, episode: episode.episodeNumber)
+            targets.next = DetailPlayable(target: .media(media: nextKey, progress: nextFact), subject: subject,
+                                          title: episode.title, coordinates: place, progress: nextFact)
         }
-        if let first {
+        if let first, let subject = subject(first.episode, first.key) {
             let fact = episodeFact(first.key, snapshot)
-            targets.first = DetailPlayable(target: .media(media: first.key, progress: fact), title: first.episode.title,
-                                           coordinates: coordinates(first.episode), progress: fact)
+            targets.first = DetailPlayable(target: .media(media: first.key, progress: fact), subject: subject,
+                                           title: first.episode.title, coordinates: coordinates(first.episode), progress: fact)
         }
 
         // The selected season: stored selection, else the next episode's
@@ -241,9 +240,11 @@ enum DetailPagePlanner {
         let target = pick.flatMap { key in playable.first(where: { $0.key == key }) }
             ?? playable.first(where: { $0.episode.seasonNumber == 0 })
         let fact = target.map { episodeFact($0.key, input.watch) } ?? .absent
-        let playableTarget = target.map {
-            DetailPlayable(target: .media(media: $0.key, progress: fact), title: $0.episode.title,
-                           coordinates: coordinates($0.episode), progress: fact)
+        let playableTarget = target.flatMap { target in
+            subject(target.episode, target.key).map {
+                DetailPlayable(target: .media(media: target.key, progress: fact), subject: $0, title: target.episode.title,
+                               coordinates: coordinates(target.episode), progress: fact)
+            }
         }
         let chips = seasons.compactMap { season -> DetailSeasonChip? in
             guard let key = DetailKey.canonical(season.id) else { return nil }
@@ -282,15 +283,15 @@ enum DetailPagePlanner {
             chosen = pick.flatMap { key in playable.first(where: { $0.key == key }) } ?? playable.first(where: { $0.episode.seasonNumber == 0 })
         }
         var targets = DetailPlayTargets()
-        if let chosen {
+        if let chosen, let subject = subject(chosen.episode, chosen.key) {
             let fact = episodeFact(chosen.key, snapshot)
-            targets.next = DetailPlayable(target: .media(media: chosen.key, progress: fact), title: chosen.episode.title,
-                                          coordinates: coordinates(chosen.episode), progress: fact)
+            targets.next = DetailPlayable(target: .media(media: chosen.key, progress: fact), subject: subject,
+                                          title: chosen.episode.title, coordinates: coordinates(chosen.episode), progress: fact)
         }
-        if let first {
+        if let first, let subject = subject(first.episode, first.key) {
             let fact = episodeFact(first.key, snapshot)
-            targets.first = DetailPlayable(target: .media(media: first.key, progress: fact), title: first.episode.title,
-                                           coordinates: coordinates(first.episode), progress: fact)
+            targets.first = DetailPlayable(target: .media(media: first.key, progress: fact), subject: subject,
+                                           title: first.episode.title, coordinates: coordinates(first.episode), progress: fact)
         }
         let missing = ordered.isEmpty ? "No episodes are cached for this season. Retry to refresh the series." : nil
         let rail: DetailRail
@@ -340,9 +341,9 @@ enum DetailPagePlanner {
         let fact = itemFact(progress, watched: watched, snapshot.availability)
         let playable = episode.playable ? key : nil
         var targets = DetailPlayTargets()
-        if let playable {
-            targets.item = DetailPlayable(target: .media(media: playable, progress: fact), title: episode.title,
-                                          coordinates: coordinates(episode), progress: fact)
+        if let playable, let subject = subject(episode, playable) {
+            targets.item = DetailPlayable(target: .media(media: playable, progress: fact), subject: subject,
+                                          title: episode.title, coordinates: coordinates(episode), progress: fact)
         }
         let sameSeason = siblings.filter { $0.seasonNumber == episode.seasonNumber }.sorted { $0.episodeNumber < $1.episodeNumber }
         let siblingTitle = "More from \(seasonLabel(number: episode.seasonNumber))"
@@ -527,10 +528,10 @@ enum DetailPagePlanner {
         let fact = itemFact(progress, watched: watched ? true : nil, snapshot.availability)
         var play: DetailPlayable?
         var label: String?
-        if episode.playable, let key {
+        if let key, let subject = subject(episode, key) {
             let place = coordinates(episode)
-            play = DetailPlayable(target: .media(media: key, progress: fact), title: episode.title, coordinates: place,
-                                  progress: fact)
+            play = DetailPlayable(target: .media(media: key, progress: fact), subject: subject, title: episode.title,
+                                  coordinates: place, progress: fact)
             label = episodeLabel(fact, place)
         }
         var destination = DetailRailDestination.inert
@@ -648,6 +649,16 @@ enum DetailPagePlanner {
         let parts = [(season.episodeCount ?? counts.map { Int($0.total) }).map { countLabel($0, "episode") },
                      season.airDate.flatMap(yearText), season.runtimeMinutes.map { "\($0) min" }].compactMap { $0 }
         return parts.isEmpty ? seasonLabel(number: season.number) : parts.joined(separator: " • ")
+    }
+
+    /// What a movie's Play starts: the movie and its file.
+    private static func subject(_ movie: DetailMovie, _ key: MediaKey) -> DetailPlaybackSubject? {
+        movie.file.map { DetailPlaybackSubject(media: key, kind: .movie, library: movie.library, file: $0) }
+    }
+
+    /// What an episode's Play starts: the episode and its file.
+    private static func subject(_ episode: DetailEpisode, _ key: MediaKey) -> DetailPlaybackSubject? {
+        episode.file.map { DetailPlaybackSubject(media: key, kind: .episode, library: episode.library, file: $0) }
     }
 
     private static func coordinates(_ episode: DetailEpisode) -> DetailEpisodeCoordinates {

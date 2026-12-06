@@ -44,6 +44,8 @@ protocol DetailWatchSource: AnyObject {
 /// `caller` once playback is admitted (D15).
 struct DetailPlayRequest: Hashable, Sendable {
     var target: PlayTarget
+    /// What `target` plays: the logical item and the file the player loads.
+    var subject: DetailPlaybackSubject
     var start: StartRequest
     /// Play in MPV rather than the built-in player (never on iOS today).
     var mpv: Bool

@@ -173,7 +173,7 @@ enum DetailFixtures {
     static let movie = DetailMovie(
         id: movieKey, title: "The Long Walk", tagline: "One road out.", overview: "A walk that does not end.",
         releaseDate: "2024-03-01", runtimeMinutes: 112, contentRating: "PG-13", voteAverage: 7.4,
-        genres: ["Drama", "Thriller"], playable: true, poster: moviePoster, backdrop: movieBackdrop,
+        genres: ["Drama", "Thriller"], file: file(movieFileKey, "The Long Walk.mkv"), poster: moviePoster, backdrop: movieBackdrop,
         cast: [DetailCredit(id: "ada", name: "Ada Stone", role: "June", department: "Acting")])
 
     /// An episode key: group `8001`, then season and episode digits.
@@ -190,9 +190,23 @@ enum DetailFixtures {
         }
     }
 
+    /// The movie's media file (not the movie's own identity).
+    static let movieFileKey = "00000000-0000-4000-8002-000000000001"
+
+    static func file(_ id: MediaKey, _ name: String) -> DetailPlaybackFile {
+        DetailPlaybackFile(id: id, fileName: name, videoCodec: "h264", audioCodec: "dca", durationSeconds: 2_400)
+    }
+
+    /// An episode's media file: group `8003`, then season and episode digits.
+    static func episodeFileKey(_ season: UInt32, _ episode: UInt32) -> MediaKey {
+        let digits = String(season * 100 + episode)
+        return "00000000-0000-4000-8003-" + String(repeating: "0", count: 12 - digits.count) + digits
+    }
+
     static func episode(_ season: UInt32, _ number: UInt32, playable: Bool = true) -> DetailEpisode {
         DetailEpisode(id: episodeKey(season, number), series: seriesKey, season: seasonKey(season), seasonNumber: season,
-                      episodeNumber: number, title: "Chapter \(number)", playable: playable,
+                      episodeNumber: number, title: "Chapter \(number)",
+                      file: playable ? file(episodeFileKey(season, number), "Chapter \(number).mkv") : nil,
                       still: DetailImageRef(key: "still-\(season)-\(number)", role: .still))
     }
 

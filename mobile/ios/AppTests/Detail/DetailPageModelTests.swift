@@ -29,8 +29,10 @@ final class DetailPageModelTests: XCTestCase {
         await model.activate(primary, shownAt: model.actions.revision)
         let row = ProgressRow(positionMs: 754_000, durationMs: 3_600_000, completed: false, pendingMutation: false)
         XCTAssertEqual(harness.playback.requests, [
-            DetailPlayRequest(target: .media(media: F.movieKey, progress: .recorded(row: row)), start: .at(seconds: 754),
-                              mpv: false, caller: harness.navigator.caller, title: "The Long Walk"),
+            DetailPlayRequest(target: .media(media: F.movieKey, progress: .recorded(row: row)),
+                              subject: DetailPlaybackSubject(media: F.movieKey, kind: .movie, library: nil,
+                                                             file: F.file(F.movieFileKey, "The Long Walk.mkv")),
+                              start: .at(seconds: 754), mpv: false, caller: harness.navigator.caller, title: "The Long Walk"),
         ])
 
         let save = try XCTUnwrap(model.actions.layout.save)

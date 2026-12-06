@@ -167,7 +167,7 @@ enum DetailMapping {
             runtimeMinutes: positive(details?.runtime), contentRating: clean(details?.contentRating),
             voteAverage: rating(details?.voteAverage), genres: details.map { genres($0.genres) } ?? [],
             status: clean(details?.status), tmdbID: tmdb(value.tmdbId), fileName: value.file?.filename,
-            playable: value.file != nil, poster: image(details?.primaryPosterIid, .poster),
+            file: value.file.flatMap { DetailMapping.file($0) }, poster: image(details?.primaryPosterIid, .poster),
             backdrop: image(details?.primaryBackdropIid, .backdrop), cast: details.map { cast($0.cast) } ?? [],
             crew: details.map { crew($0.crew) } ?? [], recommendations: details.map { related($0.recommendations) } ?? [],
             similar: details.map { related($0.similar) } ?? [])
@@ -210,8 +210,21 @@ enum DetailMapping {
             season: value.seasonId.canonical, seasonNumber: season, episodeNumber: number,
             title: clean(details?.name) ?? "S\(season) E\(number)", overview: clean(details?.overview),
             airDate: clean(details?.airDate), runtimeMinutes: positive(details?.runtime), fileName: value.file?.filename,
-            playable: value.file != nil, still: image(details?.primaryStillIid, .still),
+            file: value.file.flatMap { DetailMapping.file($0) }, still: image(details?.primaryStillIid, .still),
             guestStars: details.map { cast($0.guestStars) } ?? [], crew: details.map { crew($0.crew) } ?? [])
+    }
+
+    /// A reference's media file and the scan's facts about it (Android's
+    /// `MediaFile` with its `media_file_metadata`); blank codec names are
+    /// absent, a zero duration unknown.
+    static func file(_ value: ferrex_files_MediaFile) -> DetailPlaybackFile? {
+        guard let id = value.id?.canonical, UUID(uuidString: id) != nil else { return nil }
+        let metadata = value.metadata
+        let duration = metadata?.duration ?? 0
+        return DetailPlaybackFile(id: id, fileName: LibraryWire.text(value.filenameSegmentArray),
+                                  videoCodec: clean(metadata?.videoCodec), audioCodec: clean(metadata?.audioCodec),
+                                  colorTransfer: clean(metadata?.colorTransfer),
+                                  durationSeconds: duration.isFinite && duration > 0 ? duration : nil)
     }
 
     private static func ordered(_ episodes: [DetailEpisode]) -> [DetailEpisode] {

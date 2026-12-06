@@ -38,9 +38,21 @@ struct DetailEpisodeCoordinates: Hashable, Sendable {
     var episode: UInt32
 }
 
+/// What a Play starts on the server: the movie or episode whose watch progress
+/// it reports, and the media file whose ticket and stream it plays.
+struct DetailPlaybackSubject: Hashable, Sendable {
+    var media: MediaKey
+    /// `.movie` or `.episode`.
+    var kind: ItemKind
+    var library: LibraryKey?
+    var file: DetailPlaybackFile
+}
+
 /// One of the page's play subjects, resolved to what the player starts.
 struct DetailPlayable: Hashable, Sendable {
     var target: PlayTarget
+    /// The movie or episode `target` plays, with its file.
+    var subject: DetailPlaybackSubject
     var title: String
     /// For episodes: labels read "Play S1 E2" (`episodePlayLabel`).
     var coordinates: DetailEpisodeCoordinates?

@@ -94,6 +94,13 @@ final class LibraryGoldenTests: XCTestCase {
         DetailImageRef(key: LibraryFixtures.id(number), role: role)
     }
 
+    /// The generator's `file(n, …)`: id `0x700 + n`, and the scan facts it
+    /// writes for every file (50 minutes of H.264 with AAC, SDR).
+    private func goldenFile(_ number: Int, _ name: String) -> DetailPlaybackFile {
+        DetailPlaybackFile(id: LibraryFixtures.id(0x700 + number), fileName: name, videoCodec: "h264", audioCodec: "aac",
+                           colorTransfer: nil, durationSeconds: 3_000)
+    }
+
     private func actor(_ number: Int, _ name: String, _ character: String) -> DetailCredit {
         DetailCredit(id: LibraryFixtures.id(0x900 + number), name: name, role: character, department: "Acting",
                      profile: image(0xa00 + number, .profile))
@@ -103,7 +110,7 @@ final class LibraryGoldenTests: XCTestCase {
         DetailMovie(id: heat, library: movies, title: "Heat", tagline: "A Los Angeles crime saga",
                     overview: "A heist crew.", releaseDate: "1995-12-15", runtimeMinutes: 170, contentRating: "R",
                     voteAverage: 8.25, genres: ["Crime", "Drama"], status: "Released", tmdbID: 949,
-                    fileName: "Heat (1995).mkv", playable: true, poster: image(0xb01, .poster),
+                    fileName: "Heat (1995).mkv", file: goldenFile(1, "Heat (1995).mkv"), poster: image(0xb01, .poster),
                     backdrop: image(0xb02, .backdrop),
                     cast: [actor(1, "Al Pacino", "Vincent Hanna"), actor(2, "Robert De Niro", "Neil McCauley")],
                     crew: [DetailCredit(id: "crew-credit-1", name: "Michael Mann", role: "Director", department: "Directing")],
@@ -113,7 +120,8 @@ final class LibraryGoldenTests: XCTestCase {
 
     /// A blank overview is absent; the title is decoded as UTF-8.
     private var amelieRecord: DetailMovie {
-        DetailMovie(id: amelie, library: movies, title: "Amélie", tmdbID: 194, fileName: "Amelie.mkv", playable: true)
+        DetailMovie(id: amelie, library: movies, title: "Amélie", tmdbID: 194, fileName: "Amelie.mkv",
+                    file: goldenFile(2, "Amelie.mkv"))
     }
 
     private var wireSeries: DetailSeries {
@@ -144,7 +152,8 @@ final class LibraryGoldenTests: XCTestCase {
                       airDate: String(format: "%04ld-06-%02ld", 2001 + Int(seasonNumber), Int(episodeNumber)),
                       runtimeMinutes: 55 + Int(episodeNumber),
                       fileName: String(format: "The Wire S%02ldE%02ld.mkv", Int(seasonNumber), Int(episodeNumber)),
-                      playable: true, still: image(0xd00 + number, .still))
+                      file: goldenFile(number, String(format: "The Wire S%02ldE%02ld.mkv", Int(seasonNumber), Int(episodeNumber))),
+                      still: image(0xd00 + number, .still))
     }
 
     private var target: DetailEpisode {

@@ -21,6 +21,43 @@ final class DetailPlayAndWatchTests: XCTestCase {
         XCTAssertEqual(plan.targets.next?.coordinates, DetailEpisodeCoordinates(season: 1, episode: 3))
     }
 
+    /// Every Play names the item it reports progress for and the media file
+    /// the player loads; an item without a file never plays.
+    @MainActor
+    func testEveryPlayCarriesItsItemAndFile() async throws {
+        let movie = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)], watch: F.movieInProgress)
+        let movieModel = movie.model(F.movieItem)
+        await movieModel.load()
+        await movieModel.activate(try XCTUnwrap(movieModel.actions.layout.primary), shownAt: movieModel.actions.revision)
+        XCTAssertEqual(movie.playback.requests.map(\.subject), [
+            DetailPlaybackSubject(media: F.movieKey, kind: .movie, library: nil, file: F.file(F.movieFileKey, "The Long Walk.mkv")),
+        ])
+
+        let series = DetailHarness([.loaded(F.seriesRecord(), freshness: .fresh)], watch: F.seriesWatch)
+        let seriesModel = series.model(F.seriesItem)
+        await seriesModel.load()
+        await seriesModel.activate(try XCTUnwrap(seriesModel.actions.layout.primary), shownAt: seriesModel.actions.revision)
+        let rail = try XCTUnwrap(seriesModel.rails.first { $0.kind == .episodes })
+        seriesModel.play(try XCTUnwrap(rail.items.first))
+        XCTAssertEqual(series.playback.requests.map(\.subject.media), [F.episodeKey(1, 3), F.episodeKey(1, 1)])
+        XCTAssertEqual(series.playback.requests.map(\.subject.file.id), [F.episodeFileKey(1, 3), F.episodeFileKey(1, 1)])
+        XCTAssertEqual(series.playback.requests.map(\.subject.kind), [.episode, .episode])
+        XCTAssertEqual(series.playback.requests.first?.subject.file.audioCodec, "dca", "the engine facts travel with the file")
+
+        let fileless = DetailRecord.series(F.series(), seasons: F.seasons, episodes: .available([F.episode(1, 1, playable: false)]))
+        let plan = DetailPagePlanner.plan(DetailPlanInput(item: F.seriesItem, record: fileless, watch: F.seriesWatch,
+                                                          readiness: F.online))
+        XCTAssertNil(plan.targets.next)
+        XCTAssertNil(plan.targets.first)
+        XCTAssertNil(try XCTUnwrap(plan.content.rails.first { $0.kind == .episodes }?.items.first).play)
+        var noFile = F.movie
+        noFile.file = nil
+        XCTAssertFalse(noFile.playable)
+        let moviePlan = DetailPagePlanner.plan(DetailPlanInput(item: F.movieItem, record: .movie(noFile),
+                                                               watch: F.movieInProgress, readiness: F.online))
+        XCTAssertNil(moviePlan.targets.item, "a movie without a file offered Play")
+    }
+
     /// Until the watch read answers, series Play checks progress instead of
     /// offering the first episode from the start; a failed read says so.
     @MainActor

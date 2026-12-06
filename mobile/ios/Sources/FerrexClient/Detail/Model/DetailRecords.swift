@@ -42,6 +42,21 @@ struct DetailRelatedTitle: Hashable, Sendable {
     var title: String? = nil
 }
 
+/// The media file a movie or episode plays, as library sync describes it: the
+/// file the ticket and stream name, and the facts Rust picks its engine from.
+struct DetailPlaybackFile: Hashable, Sendable {
+    /// The file's canonical UUID (not the movie's or episode's).
+    var id: MediaKey
+    var fileName: String?
+    /// The library's FFmpeg decoder names (`h264`, `dca`); nil when the scan
+    /// recorded none. The audio codec is the first audio stream's.
+    var videoCodec: String? = nil
+    var audioCodec: String? = nil
+    /// `smpte2084` (PQ), `arib-std-b67` (HLG), and so on.
+    var colorTransfer: String? = nil
+    var durationSeconds: Double? = nil
+}
+
 struct DetailMovie: Hashable, Sendable {
     var id: MediaKey
     var library: LibraryKey? = nil
@@ -57,8 +72,8 @@ struct DetailMovie: Hashable, Sendable {
     var status: String? = nil
     var tmdbID: Int64? = nil
     var fileName: String? = nil
-    /// A playable file is known for it.
-    var playable: Bool = false
+    /// Its media file; nil when library sync knows none.
+    var file: DetailPlaybackFile? = nil
     var poster: DetailImageRef? = nil
     var backdrop: DetailImageRef? = nil
     var cast: [DetailCredit] = []
@@ -120,11 +135,21 @@ struct DetailEpisode: Hashable, Sendable {
     var airDate: String? = nil
     var runtimeMinutes: Int? = nil
     var fileName: String? = nil
-    /// A playable file is known for it.
-    var playable: Bool = false
+    /// Its media file; nil when library sync knows none.
+    var file: DetailPlaybackFile? = nil
     var still: DetailImageRef? = nil
     var guestStars: [DetailCredit] = []
     var crew: [DetailCredit] = []
+}
+
+extension DetailMovie {
+    /// A playable file is known for it.
+    var playable: Bool { file != nil }
+}
+
+extension DetailEpisode {
+    /// A playable file is known for it.
+    var playable: Bool { file != nil }
 }
 
 /// A series' episodes, or why they could not be read.
