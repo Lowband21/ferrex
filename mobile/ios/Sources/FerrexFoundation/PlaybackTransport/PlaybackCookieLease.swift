@@ -17,8 +17,10 @@ public enum PlaybackTransportError: Error, Sendable, Equatable {
     /// file is missing or gone, or access was refused). A status code carries
     /// no secret, so it is passed through for the player's copy.
     case ticketRefused(status: Int)
-    /// The server could not be asked for the first ticket: no answer, or a
-    /// server error. Nothing was loaded; asking again may succeed.
+    /// The server could not be asked for the first ticket (no answer, or a
+    /// server error), or the local engine could not read the file's bytes (no
+    /// answer, a timeout, or an answer that was not the requested range).
+    /// Nothing about the file was decided; asking again may succeed.
     case ticketUnavailable
 }
 

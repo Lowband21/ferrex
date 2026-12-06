@@ -112,10 +112,12 @@ final class NativeConnectivityHintTests: XCTestCase {
         XCTAssertNil(owner.playbackStop)
         // The refused loopback address fails the item on its own; report it
         // explicitly too, exactly as the transport's item observer does. It
-        // never showed a frame, so the file is unplayable on this engine.
+        // never showed a frame, so Rust picks the local engine, which cannot
+        // read the refused address either. No byte was read, so nothing says
+        // the file is unplayable: it is a lost stream, which Retry may recover.
         owner.transport.onAuthorityLoss?(.streamFailed)
-        try await eventually { owner.playbackStop == .unplayable(engine: .primary) }
-        XCTAssertEqual(owner.playback.phase, .stopped(.unplayable(engine: .primary)))
+        try await eventually { owner.playbackStop == .streamFailed }
+        XCTAssertEqual(owner.playback.phase, .stopped(.streamFailed))
         XCTAssertNil(owner.player.currentItem)
         XCTAssertNil(owner.observation)
         XCTAssertEqual(owner.session.state.identity, identity)
@@ -128,6 +130,32 @@ final class NativeConnectivityHintTests: XCTestCase {
         XCTAssertNil(owner.playbackStop)
         XCTAssertFalse(owner.canBrowse)
         XCTAssertNil(fixture.profile)
+    }
+
+    func testAnUnreadableLocalStreamIsANetworkFailureNotAnUnplayableFile() async throws {
+        let fixture = HintConnection()
+        let owner = try await signedIn(fixture)
+        defer { owner.stop() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        let lease = try XCTUnwrap(owner.lifetime)
+        // Matroska goes to the local engine, and the refused loopback address
+        // answers no range: a dropped connection or a server restarting.
+        let request = NativePlaybackRequest(
+            authority: identity.authority, file: try XCTUnwrap(UUID(uuidString: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")),
+            logical: UUID(), kind: .movie, title: "Fixture movie", startMS: 0,
+            facts: EngineFacts(fileExtension: "mkv", videoCodec: "h264", audioCodec: "aac", colorTransfer: nil,
+                               localEngine: true, primaryRefused: false))
+        do {
+            try await owner.play(request)
+            XCTFail("an unreadable stream played")
+        } catch PlaybackTransportError.ticketUnavailable {}
+        XCTAssertEqual(fixture.tickets, 1)
+        XCTAssertNil(owner.playbackStop, "bytes that were never read made the file unplayable")
+        XCTAssertEqual(owner.playback.phase, .idle)
+        XCTAssertTrue(owner.localSurface.subviews.isEmpty)
+        XCTAssertEqual(owner.session.state.identity, identity)
+        XCTAssertTrue(owner.lifetime === lease)
+        XCTAssertTrue(owner.canBrowse)
     }
 
     // MARK: - Helpers
@@ -241,7 +269,7 @@ final class HintConnection: NativeConnectionPort {
             return (try json(["status": "success", "data": ["schema_version": 1,
                 "request_id": request["request_id"] ?? "", "authority": request["expected"] ?? [String: Any](),
                 "items": [["media_id": ["Movie": movie], "library_id": library, "reference": ["Movie": [
-                    "id": movie, "library_id": library, "title": "Fixture movie", "file": ["id": movie]]]]]]]), 200)
+                    "id": movie, "library_id": library, "title": "Fixture movie", "file": ["id": movie, "filename": "Fixture movie.mp4"]]]]]]]), 200)
         case "api/v1/stream/\(movie)/ticket" where signedIn:
             tickets += 1
             if let playback {

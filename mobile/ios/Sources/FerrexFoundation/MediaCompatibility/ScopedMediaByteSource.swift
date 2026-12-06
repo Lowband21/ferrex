@@ -140,18 +140,22 @@ private final class MediaRangeRequest: NSObject, URLSessionDataDelegate, @unchec
         }
         guard let task else { active.invalidateAndCancel(); throw LocalMediaError.revoked }
         task.resume()
-        if done.wait(timeout: .now() + request.timeoutInterval) == .timedOut { cancel() }
+        // No complete answer in time: the server could not be read.
+        if done.wait(timeout: .now() + request.timeoutInterval) == .timedOut { cancel(because: .unreachable) }
         active.invalidateAndCancel()
         return try lock.withLock {
             session = nil
             if let failure { throw failure }
-            guard let total, expectedBytes == bytes.count else { throw LocalMediaError.invalidResponse }
+            // A body shorter than its range: the answer was cut off.
+            guard let total, expectedBytes == bytes.count else { throw LocalMediaError.unreachable }
             return Result(bytes: bytes, total: total, validator: responseValidator)
         }
     }
-    func cancel() {
+    /// Ends the request: `.revoked` when the source is invalidated, and
+    /// `.unreachable` when the answer did not arrive or was not the range asked.
+    func cancel(because reason: LocalMediaError = .revoked) {
         let active = lock.withLock { () -> URLSession? in
-            if !finished { finished = true; failure = LocalMediaError.revoked; bytes.removeAll(); done.signal() }
+            if !finished { finished = true; failure = reason; bytes.removeAll(); done.signal() }
             return session
         }
         active?.invalidateAndCancel()
@@ -187,14 +191,17 @@ private final class MediaRangeRequest: NSObject, URLSessionDataDelegate, @unchec
             bytes.append(data)
             return true
         }
-        if !valid { cancel() }
+        if !valid { cancel(because: .unreachable) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.withLock {
             guard !finished else { return }
             finished = true
             // Never expose URLSession errors containing credential-bearing URLs.
-            if error != nil { failure = LocalMediaError.invalidResponse; bytes.removeAll() }
+            // No answer, a dropped connection, a timeout, and an answer refused
+            // above (an error status, a redirect, a changed object) all mean
+            // the bytes could not be read; they say nothing about the file.
+            if error != nil { failure = LocalMediaError.unreachable; bytes.removeAll() }
             done.signal()
         }
     }

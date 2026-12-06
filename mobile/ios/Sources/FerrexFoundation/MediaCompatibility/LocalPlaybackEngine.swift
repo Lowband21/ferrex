@@ -92,7 +92,10 @@ public final class LocalPlaybackEngine {
         let readyDeadline = min(authorityDeadline, clock.now.advanced(by: .seconds(20)))
         do {
             while native.state != .paused {
-                guard generation == attempt, clock.now < readyDeadline else { throw LocalMediaError.timedOut }
+                guard generation == attempt else { throw LocalMediaError.revoked }
+                // A failed read, not the decoder, is why the preroll cannot finish.
+                if let failure = Self.readFailure(input) { throw failure }
+                guard clock.now < readyDeadline else { throw LocalMediaError.timedOut }
                 guard native.state != .error else { throw LocalMediaError.invalidResponse }
                 try await Task.sleep(for: .milliseconds(20))
             }
@@ -193,8 +196,16 @@ public final class LocalPlaybackEngine {
         player = nil
         view.subviews.forEach { $0.removeFromSuperview() }
     }
+    /// The source's failure once a read failed. The input stream stays failed
+    /// from then on (`SeekableMediaReader`), so the decoder can only stop or
+    /// fail on it: that is a read failure, never a decoder verdict or the end.
+    private static func readFailure(_ stream: SeekableMediaInputStream?) -> LocalMediaError? {
+        guard let stream, stream.streamStatus == .error else { return nil }
+        return stream.streamError as? LocalMediaError ?? .unreachable
+    }
     private func observe() {
         guard authorized, let player else { invalidate(); onFailure?(.revoked); return }
+        if let failure = Self.readFailure(stream) { invalidate(); onFailure?(failure); return }
         if player.state == .error { invalidate(); onFailure?(.invalidResponse); return }
         let stats = player.media?.statistics
         let milliseconds = player.time.value?.doubleValue ?? 0

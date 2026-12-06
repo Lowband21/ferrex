@@ -9,6 +9,9 @@ public protocol MediaByteSource: AnyObject, Sendable {
 
 public enum LocalMediaError: Error, Sendable {
     case revoked, invalidRange, invalidResponse, sourceChanged, timedOut, unavailableTrack, notSeekable
+    /// The server could not be read: no answer, a timeout, or an answer that
+    /// was not the requested range. Nothing about the file itself.
+    case unreachable
 }
 
 /// libVLC's documented InputStream API calls setProperty(.fileCurrentOffsetKey)

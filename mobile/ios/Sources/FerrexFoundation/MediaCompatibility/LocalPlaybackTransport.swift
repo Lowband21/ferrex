@@ -23,12 +23,30 @@ public final class LocalPlaybackTransport {
     public init(engine: LocalPlaybackEngine) {
         self.engine = engine
         engine.onEnd = { [weak self] in self?.invalidate() }
-        engine.onFailure = { [weak self] _ in
+        engine.onFailure = { [weak self] error in
             self?.invalidate()
-            self?.onAuthorityLoss?(.renewalFailed)
+            self?.onAuthorityLoss?(LocalPlaybackTransport.lost(error))
+        }
+    }
+    /// Why the decoder stopped, for the owner: a revoked decoder lost its
+    /// grant (`.renewalFailed`), bytes that could not be read are a lost
+    /// stream (`.ticketUnavailable`), and anything else is the decoder
+    /// refusing the stream (`.streamFailed`).
+    private static func lost(_ error: LocalMediaError) -> PlaybackTransportError {
+        switch error {
+        case .revoked: .renewalFailed
+        case .unreachable, .timedOut: .ticketUnavailable
+        default: .streamFailed
         }
     }
     /// Production admission accepts only the shared owner's retained capability.
+    ///
+    /// Throws the ticket's typed refusals (`PlaybackTransportError.ticketRefused`,
+    /// `.ticketUnavailable`), `.ticketUnavailable` too when the source's bytes
+    /// cannot be read or no decoder is ready in time, `.streamFailed` only when
+    /// the container sniff or the decoder refuses bytes it read (an unsupported
+    /// file), and `.staleAuthority` or `.renewalFailed` otherwise. No raw
+    /// decoder or URL error escapes.
     public func replace(endpoint: NativeMediaEndpoint, container: LocalPlaybackEngine.Container? = nil,
                         ticketSource: @escaping TicketSource) async throws {
         let lifetime = endpoint.lifetime
@@ -68,13 +86,28 @@ public final class LocalPlaybackTransport {
                 guard generation == attempt, authorization() else { throw PlaybackTransportError.staleAuthority }
                 preflight = nil
             }
-            try await engine.prepare(source: bytes, container: actualContainer, validFor: clock.now.duration(to: deadline), authorization: authorization)
+            try await engine.prepare(source: bytes, container: actualContainer, validFor: clock.now.duration(to: deadline),
+                                     authorization: authorization)
             guard generation == attempt, authorization() else { throw PlaybackTransportError.staleAuthority }
             arm(deadline, attempt)
             return attempt
         } catch {
             if generation == attempt { invalidate(); onAuthorityLoss?(.renewalFailed) }
-            throw error
+            throw Self.typed(error)
+        }
+    }
+    /// Only typed, secret-free failures leave the transport.
+    private static func typed(_ error: any Error) -> PlaybackTransportError {
+        switch error {
+        case let typed as PlaybackTransportError: return typed
+        case is PlaybackTicketUnavailable: return .ticketUnavailable
+        // Bytes that could not be read, or no decoder ready in time: asking
+        // again may succeed, and nothing about the file was decided.
+        case LocalMediaError.unreachable, LocalMediaError.timedOut: return .ticketUnavailable
+        // The container sniff or the decoder refused the bytes it read.
+        case LocalMediaError.invalidResponse, LocalMediaError.sourceChanged: return .streamFailed
+        case LocalMediaError.revoked: return .staleAuthority
+        default: return .renewalFailed
         }
     }
     private func acquire(_ attempt: UUID, _ requestID: UUID) async throws -> (PlaybackCookieLease, ContinuousClock.Instant) {
@@ -91,7 +124,11 @@ public final class LocalPlaybackTransport {
                                             requestStartedAt: wall, elapsed: started.duration(to: clock.now))
         return (lease, started.advanced(by: .seconds(ticket.expiresIn)))
     }
-    public func renew() async throws {
+    public func renew() async throws { try await renew(retryable: false) }
+
+    /// `retryable`: a ticket the server could not be asked for is rethrown
+    /// without ending playback, for the scheduled renewal to ask again.
+    private func renew(retryable: Bool) async throws {
         let attempt = generation
         let requestID = UUID()
         acquisition = requestID
@@ -107,8 +144,35 @@ public final class LocalPlaybackTransport {
             try engine.renew(validFor: clock.now.duration(to: deadline))
             arm(deadline, attempt)
         } catch {
+            if retryable, error is PlaybackTicketUnavailable, generation == attempt, acquisition == requestID {
+                // Nothing changed: the bytes, the decoder and the current
+                // grant's cutoff stay as they were.
+                throw error
+            }
             if generation == attempt, acquisition == requestID { invalidate(); onAuthorityLoss?(.renewalFailed) }
             throw error
+        }
+    }
+    /// Scheduled renewal, as `CookiePlaybackTransport`'s: a ticket the server
+    /// could not be asked for (a network handover, a server restart) is asked
+    /// for again with backoff until it arrives or the current grant's cutoff
+    /// ends playback. Any other failure has already failed closed in `renew`.
+    private func renewBeforeCutoff(_ attempt: UUID) async {
+        var tries = 0
+        while true {
+            do {
+                try await renew(retryable: true)
+                return
+            } catch is PlaybackTicketUnavailable {
+                let current = acquisition
+                do { try await ContinuousClock().sleep(for: CookiePlaybackTransport.renewalRetryDelay(after: tries)) }
+                catch { return }
+                // Invalidation, a replacement, another renewal or the cutoff took over.
+                guard generation == attempt, acquisition == current else { return }
+                tries += 1
+            } catch {
+                return
+            }
         }
     }
     private func arm(_ deadline: ContinuousClock.Instant, _ attempt: UUID) {
@@ -123,8 +187,8 @@ public final class LocalPlaybackTransport {
         renewal = Task { @MainActor [weak self] in
             do { try await ContinuousClock().sleep(until: renewAt) } catch { return }
             guard let self, self.generation == attempt else { return }
-            self.renewal = nil
-            try? await self.renew()
+            self.renewal = nil // Do not cancel the task that is performing renewal.
+            await self.renewBeforeCutoff(attempt)
         }
     }
     public func invalidate() {

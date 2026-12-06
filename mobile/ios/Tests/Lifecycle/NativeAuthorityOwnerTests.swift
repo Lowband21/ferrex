@@ -308,7 +308,7 @@ private final class AuthorityConnectionFixture: NativeConnectionPort {
             return (try json(["status": "success", "data": ["schema_version": 1,
                 "request_id": request["request_id"]!, "authority": scope,
                 "items": [["media_id": ["Movie": account], "library_id": library, "reference": ["Movie": [
-                    "id": account, "library_id": library, "title": "\(username) movie", "file": ["id": account]]]]]]]), 200)
+                    "id": account, "library_id": library, "title": "\(username) movie", "file": ["id": account, "filename": "movie.mp4"]]]]]]]), 200)
         default: return (Data(), 404)
         }
     }

@@ -31,8 +31,10 @@ public final class NativeAuthorityOwner {
     }
     public let player: AVPlayer
     public var onChange: (@MainActor () -> Void)?
-    /// A local fallback registers its synchronous cancellation/surface teardown.
-    public var invalidateAdditionalEngine: (@MainActor () -> Void)?
+    /// The local decoder (VLCKit) for files Rust routes away from AVPlayer.
+    /// Its surface is shown while `playback.engine` is `.local`.
+    let local: LocalPlaybackTransport
+    public var localSurface: UIView { local.engine.view }
     public private(set) var items: [Item] = []
     /// Typed, observable session state and the lifecycle's recovery actions.
     public let session: NativeSession
@@ -92,6 +94,18 @@ public final class NativeAuthorityOwner {
     /// The loaded item has played: a later failure is a lost stream, not an
     /// unplayable file.
     private var firstFrame = false
+    /// The engine of the loaded item, and of the one being admitted.
+    private var activeEngine: NativePlaybackEngine?
+    private var loadingEngine: NativePlaybackEngine?
+    /// The loaded request already fell back from AVPlayer: never again.
+    private var refusedPrimary = false
+    /// The local decoder's latest facts, also while a request is admitted.
+    private(set) var localLatest: LocalPlaybackEngine.Observation?
+    /// A local start position not yet confirmed by an observation: earlier
+    /// positions are neither shown nor saved (the decoder seeks asynchronously).
+    private var pendingStartUS: UInt64?
+    /// The start seek was issued again because the decoder played on short of it.
+    private var startSeekRepeated = false
     private let itemEnds = NativeNotificationSubscriptions()
     private var mediaAttempt = UUID()
     private var cacheActivation = UUID()
@@ -155,7 +169,7 @@ public final class NativeAuthorityOwner {
     private lazy var boundary = NativeAuthorityBoundary(
         invalidateTransport: { [weak self] in self?.transport.invalidate() },
         clearMedia: { [weak self] in
-            self?.invalidateAdditionalEngine?()
+            self?.local.invalidate()
             self?.media.clearPresentation()
         },
         retireRoute: { [weak self] in self?.connection.invalidate() }
@@ -192,8 +206,11 @@ public final class NativeAuthorityOwner {
         self.cache = ScopedContentCache(directory: cacheDirectory)
         self.player = player
         self.transport = CookiePlaybackTransport(player: player)
+        self.local = LocalPlaybackTransport(engine: LocalPlaybackEngine())
         connection.beforeInvalidate = { [weak self] in self?.revoke(retireConnection: false) }
         transport.onAuthorityLoss = { [weak self] error in self?.primaryLost(error) }
+        local.onAuthorityLoss = { [weak self] error in self?.localLost(error) }
+        local.engine.onObservation = { [weak self] value in self?.localObserved(value) }
         // Only the end of the item that is loaded now is the end of playback; a
         // timer reaching the duration is not.
         itemEnds.append(NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
@@ -374,7 +391,10 @@ public final class NativeAuthorityOwner {
         access = nil
         currentMedia = nil
         currentRequest = nil
+        activeEngine = nil
         loading = nil
+        loadingEngine = nil
+        pendingStartUS = nil
         playIntent = false
         observation = nil
         items = []
@@ -533,10 +553,12 @@ public final class NativeAuthorityOwner {
         let duration = observation?.durationUS
         mediaAttempt = UUID()
         transport.invalidate()
-        invalidateAdditionalEngine?()
+        local.invalidate()
         media.park(positionUS: position, durationUS: duration)
         currentMedia = nil
         currentRequest = nil
+        activeEngine = nil
+        pendingStartUS = nil
         playIntent = false
         observation = nil
         parked = Parked(request: request, server: selection.server, account: account, positionUS: position,
@@ -691,12 +713,15 @@ public final class NativeAuthorityOwner {
     func mediaStopped(_ reason: NativePlaybackStop) {
         mediaAttempt = UUID()
         transport.invalidate()
-        invalidateAdditionalEngine?()
+        local.invalidate()
         media.clearPresentation()
         let hadMedia = currentMedia != nil
         currentMedia = nil
         currentRequest = nil
+        activeEngine = nil
         loading = nil
+        loadingEngine = nil
+        pendingStartUS = nil
         playIntent = false
         observation = nil
         if hadMedia { playbackStop = reason }
@@ -711,22 +736,127 @@ public final class NativeAuthorityOwner {
             admissionFailure = error
             return
         }
-        if error == .streamFailed { mediaStopped(firstFrame ? .streamFailed : .unplayable(engine: .primary)) }
-        else { park() }
+        guard activeEngine == .primary else { return }
+        guard error == .streamFailed else { park(); return }
+        if !firstFrame, !refusedPrimary, let request = currentRequest {
+            // AVPlayer refused the file before its first frame: Rust picks
+            // again with the primary engine refused, once, at the same start.
+            fallBack(request)
+            return
+        }
+        mediaStopped(firstFrame ? .streamFailed : .unplayable(engine: .primary))
     }
 
-    /// The loaded AVPlayer item played to its end: release it and keep the
-    /// session. A renewal's replacement item never ends playback by itself.
+    /// Load `request` again for the engine Rust picks once AVPlayer refused
+    /// it. The session is untouched; only a newer play or a close supersedes it.
+    private func fallBack(_ request: NativePlaybackRequest) {
+        let attempt = UUID()
+        mediaAttempt = attempt
+        transport.invalidate()
+        currentMedia = nil
+        currentRequest = nil
+        activeEngine = nil
+        observation = nil
+        loading = attempt
+        loadingEngine = nil
+        notify("AVPlayer could not play this file; trying the local engine")
+        let expected = operation
+        Task { @MainActor [weak self] in
+            guard let self, self.operation == expected, self.mediaAttempt == attempt else { return }
+            do { try await self.load(request, primaryRefused: true) }
+            catch {
+                guard self.operation == expected else { return }
+                // `load` refused before it admitted anything (its grant lapsed
+                // or was replaced): this attempt is over either way.
+                if self.loading == attempt {
+                    self.loading = nil
+                    self.loadingEngine = nil
+                }
+                // `load` published why it refused the file; a newer play or a
+                // close superseded it.
+                guard self.loading == nil, self.currentMedia == nil, self.playbackStop == nil,
+                      self.requested == request else {
+                    self.notify()
+                    return
+                }
+                // Only a decoder refusing the bytes makes the file unplayable;
+                // no answer or a lapsed grant is a lost stream Retry recovers.
+                let refused = (error as? PlaybackTransportError) == .streamFailed
+                self.playbackStop = refused ? .unplayable(engine: .local) : .streamFailed
+                self.notify()
+            }
+        }
+    }
+
+    /// The local transport stopped on its own: while admitting, `play`
+    /// reports it; afterwards the decoder refused the stream, its bytes could
+    /// not be read, or its grant lapsed.
+    private func localLost(_ error: PlaybackTransportError) {
+        if currentMedia == nil, loading != nil {
+            admissionFailure = error
+            return
+        }
+        guard activeEngine == .local else { return }
+        switch error {
+        case .streamFailed:
+            // The decoder refused the bytes: unplayable before the first frame.
+            mediaStopped(firstFrame ? .streamFailed : .unplayable(engine: .local))
+        case .ticketUnavailable:
+            // The bytes could not be read (no answer, a timeout, an error
+            // answer): a lost stream, never a verdict on the file.
+            mediaStopped(.streamFailed)
+        default:
+            park()
+        }
+    }
+
+    /// The local decoder's facts, forwarded as the media session's observation
+    /// once the item is loaded and its start position confirmed.
+    private func localObserved(_ value: LocalPlaybackEngine.Observation) {
+        localLatest = value
+        guard activeEngine == .local, currentMedia != nil, lifetime?.isCurrent == true else { return }
+        if value.ended {
+            mediaEnded()
+            return
+        }
+        if let start = pendingStartUS {
+            guard value.positionUS + 1_500_000 >= start else {
+                // The start seek has not landed. A decoder that plays on from
+                // short of it took no seek while paused: ask once more.
+                if value.playing, value.positionUS > 1_000_000, !startSeekRepeated {
+                    startSeekRepeated = true
+                    try? local.engine.seek(seconds: Double(start) / 1_000_000)
+                }
+                return
+            }
+            pendingStartUS = nil
+        }
+        if value.playing, value.displayedPictures > 0 { firstFrame = true }
+        media.observeLocalDecoder(NativeMediaSession.Observation(
+            positionUS: value.positionUS, durationUS: value.durationUS, playing: value.playing,
+            rate: value.playing ? 1 : 0, observedAtContinuousUS: HostClock.sample().continuousUS))
+    }
+
+    /// The loaded AVPlayer item played to its end. A renewal's replacement
+    /// item never ends playback by itself.
     private func itemEnded(_ item: ObjectIdentifier) {
-        guard currentMedia != nil, let current = player.currentItem, ObjectIdentifier(current) == item,
-              !transport.replacingItem, lifetime?.isCurrent == true else { return }
+        guard activeEngine == .primary, let current = player.currentItem, ObjectIdentifier(current) == item,
+              !transport.replacingItem else { return }
+        mediaEnded()
+    }
+
+    /// The loaded item played to its end: release it and keep the session.
+    private func mediaEnded() {
+        guard currentMedia != nil, lifetime?.isCurrent == true else { return }
         checkpoint()
         mediaAttempt = UUID()
         transport.invalidate()
-        invalidateAdditionalEngine?()
+        local.invalidate()
         media.clearPresentation()
         currentMedia = nil
         currentRequest = nil
+        activeEngine = nil
+        pendingStartUS = nil
         playIntent = false
         observation = nil
         ended = true
@@ -742,12 +872,15 @@ public final class NativeAuthorityOwner {
         parkedResumeID = nil
         mediaAttempt = UUID()
         transport.invalidate()
-        invalidateAdditionalEngine?()
+        local.invalidate()
         media.clearPresentation()
         currentMedia = nil
         currentRequest = nil
+        activeEngine = nil
+        pendingStartUS = nil
         requested = nil
         loading = nil
+        loadingEngine = nil
         playIntent = false
         firstFrame = false
         observation = nil
@@ -774,7 +907,7 @@ public final class NativeAuthorityOwner {
         else { phase = .idle }
         if playback.phase != phase { playback.phase = phase }
         if playback.request != requested { playback.request = requested }
-        let engine: NativePlaybackEngine? = currentMedia != nil || loading != nil ? .primary : nil
+        let engine: NativePlaybackEngine? = currentMedia != nil ? activeEngine : (loading != nil ? loadingEngine : nil)
         if playback.engine != engine { playback.engine = engine }
         if playback.observation != observation { playback.observation = observation }
         let ready = playbackSubstrateReady
@@ -1162,7 +1295,11 @@ public final class NativeAuthorityOwner {
                 self.revoke(retireConnection: false)
             }
         }
-        if currentMedia != nil { media.authorize(title: currentTitle, validUntilContinuousUS: deadline) }
+        if currentMedia != nil {
+            // A renewed lease keeps the active engine's observations.
+            media.authorize(title: currentTitle, validUntilContinuousUS: deadline,
+                            observationSource: activeEngine == .local ? .localDecoder : .avPlayer)
+        }
         else if let parked {
             if parked.server == shared.server, parked.account == shared.account,
                parked.request.authority.epoch == shared.epoch {
@@ -1374,7 +1511,7 @@ public final class NativeAuthorityOwner {
             let fileExtension = movie.file.filename.map { ($0 as NSString).pathExtension }
             return Item(id: uuid, title: movie.title, movie: logical, facts: EngineFacts(
                 fileExtension: fileExtension, videoCodec: nil, audioCodec: nil, colorTransfer: nil,
-                localEngine: false, primaryRefused: false))
+                localEngine: true, primaryRefused: false))
         }
         notify("Choose a movie")
     }
@@ -1408,17 +1545,20 @@ public final class NativeAuthorityOwner {
     ///   when another play, a close or the session's end supersedes it;
     ///   `.proxyIsolationUnavailable` on the direct route while a system proxy
     ///   is on; `.ticketRefused(status:)` when the server refuses the file's
-    ///   ticket and `.ticketUnavailable` when it cannot be asked; and
-    ///   `.streamFailed` when the engine fails before the start, which
-    ///   `playback` reports as `.stopped(.unplayable(engine:))`. None of these
-    ///   ends the session.
+    ///   ticket; `.ticketUnavailable` when the server cannot be reached for
+    ///   the ticket or, on the local engine, for the file's bytes; and
+    ///   `.streamFailed` when the engine refuses the file before the start,
+    ///   which `playback` reports as `.stopped(.unplayable(engine:))`. None of
+    ///   these ends the session.
     public func play(_ request: NativePlaybackRequest) async throws {
         try await load(request)
     }
 
     /// Admission and loading for every request. `resolveStart`, when given,
     /// decides the start once the previous item's checkpoints are written.
-    private func load(_ request: NativePlaybackRequest,
+    /// Rust picks the engine from the request's facts (`choosePlaybackEngine`);
+    /// `primaryRefused` asks it again after AVPlayer refused the file.
+    private func load(_ request: NativePlaybackRequest, primaryRefused: Bool = false,
                       resolveStart: (@MainActor (ScopedContentCache.Permit) async throws -> UInt64)? = nil) async throws {
         guard let lease = lifetime, let permit = cachePermit, let deadline = verifiedDeadline, let shared = authority,
               request.authority.server == shared.server, request.authority.account == shared.account,
@@ -1432,10 +1572,13 @@ public final class NativeAuthorityOwner {
         let attempt = UUID()
         mediaAttempt = attempt
         transport.invalidate()
-        invalidateAdditionalEngine?()
+        local.invalidate()
         media.clearPresentation(releasingAudio: false)
         currentMedia = nil
         currentRequest = nil
+        activeEngine = nil
+        pendingStartUS = nil
+        localLatest = nil
         observation = nil
         playbackStop = nil
         ended = false
@@ -1444,10 +1587,12 @@ public final class NativeAuthorityOwner {
         admissionFailure = nil
         requested = request
         loading = attempt
+        loadingEngine = nil
         notify()
         defer {
             if loading == attempt {
                 loading = nil
+                loadingEngine = nil
                 notify()
             }
         }
@@ -1460,48 +1605,108 @@ public final class NativeAuthorityOwner {
             try lease.requireCurrent()
             guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
         }
+        let facts = request.facts
+        let decision = choosePlaybackEngine(facts: EngineFacts(
+            fileExtension: facts.fileExtension, videoCodec: facts.videoCodec, audioCodec: facts.audioCodec,
+            colorTransfer: facts.colorTransfer, localEngine: true, primaryRefused: primaryRefused))
+        let engine: NativePlaybackEngine
+        switch decision.engine {
+        case .primary: engine = .primary
+        case .local: engine = .local
+        case .unplayable: throw unplayable(attempt, engine: primaryRefused ? .primary : .local)
+        }
+        loadingEngine = engine
+        notify()
         let endpoint = try connection.mediaEndpoint(mediaID: request.file, lifetime: lease)
         let file = request.file.uuidString.lowercased()
-        try await transport.replace(endpoint: endpoint) { [weak self] in
+        let ticketSource: @MainActor () async throws -> PlaybackCookieTicket = { [weak self] in
             guard let self else { throw PlaybackTransportError.staleAuthority }
             try lease.requireCurrent()
             return try await self.ticket(file: file, lease: lease)
         }
-        try lease.requireCurrent()
-        guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
-        if request.startMS > 0 {
-            let item = player.currentItem
-            let sought = await player.seek(to: CMTime(seconds: Double(request.startMS) / 1000, preferredTimescale: 1000),
-                                           toleranceBefore: .zero, toleranceAfter: .zero)
+        if engine == .local {
+            do { try await local.replace(endpoint: endpoint, ticketSource: ticketSource) }
+            catch PlaybackTransportError.streamFailed { throw unplayable(attempt, engine: .local) }
             try lease.requireCurrent()
             guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
-            // The seek can finish before the transport reports the failed
-            // item: the item's own status says so at once.
-            if admissionFailure == .streamFailed || item?.status == .failed { throw unplayable(attempt) }
-            guard sought else { throw PlaybackTransportError.renewalFailed }
+            if admissionFailure == .streamFailed { throw unplayable(attempt, engine: .local) }
+            startSeekRepeated = false
+            if request.startMS > 0 {
+                // Prerolled paused at zero: seek to the start before playing. (VLC's
+                // start-time option would make its clock and length relative to it.)
+                do { try local.engine.seek(seconds: Double(request.startMS) / 1000) }
+                catch { throw unplayable(attempt, engine: .local) }
+                pendingStartUS = request.startMS * 1000
+            } else {
+                pendingStartUS = nil
+            }
+        } else {
+            try await transport.replace(endpoint: endpoint, ticketSource: ticketSource)
+            try lease.requireCurrent()
+            guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
+            if request.startMS > 0 {
+                let item = player.currentItem
+                let sought = await player.seek(to: CMTime(seconds: Double(request.startMS) / 1000, preferredTimescale: 1000),
+                                               toleranceBefore: .zero, toleranceAfter: .zero)
+                try lease.requireCurrent()
+                guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
+                // The seek can finish before the transport reports the failed
+                // item: the item's own status says so at once.
+                if item?.status == .failed { admissionFailure = .streamFailed }
+                if admissionFailure != .streamFailed, !sought {
+                    // Nothing stays installed: no item, cookie or renewal.
+                    transport.invalidate()
+                    throw PlaybackTransportError.renewalFailed
+                }
+            }
+            if admissionFailure == .streamFailed {
+                // AVPlayer refused the file before its first frame: Rust picks
+                // again with the primary engine refused, once, at the same start.
+                guard !primaryRefused else { throw unplayable(attempt, engine: .primary) }
+                transport.invalidate()
+                return try await load(request, primaryRefused: true)
+            }
         }
-        if admissionFailure == .streamFailed { throw unplayable(attempt) }
         currentMedia = request.file
         currentRequest = request
         currentTitle = request.title
+        activeEngine = engine
+        refusedPrimary = primaryRefused
         parked = nil
         loading = nil
-        media.authorize(title: request.title, validUntilContinuousUS: deadline)
+        loadingEngine = nil
+        media.authorize(title: request.title, validUntilContinuousUS: deadline,
+                        observationSource: engine == .local ? .localDecoder : .avPlayer)
         media.activateForPlayback()
         playIntent = true
-        player.play()
+        if engine == .local {
+            do { try local.engine.play() }
+            catch {
+                mediaStopped(.grantLapsed)
+                throw PlaybackTransportError.staleAuthority
+            }
+        } else {
+            player.play()
+        }
         notePlayback()
         notify()
     }
 
-    /// The primary engine failed before the start: nothing played.
-    private func unplayable(_ attempt: UUID) -> PlaybackTransportError {
+    /// No engine played the file before its start: nothing was shown.
+    private func unplayable(_ attempt: UUID, engine: NativePlaybackEngine) -> PlaybackTransportError {
+        // A superseded attempt (a newer play, a close) touches nothing the
+        // newer one owns: its decoder failed because it was replaced.
+        guard mediaAttempt == attempt else { return .staleAuthority }
         mediaAttempt = UUID()
         transport.invalidate()
+        local.invalidate()
         media.clearPresentation()
-        if loading == attempt { loading = nil }
-        playbackStop = .unplayable(engine: .primary)
-        notify("This file cannot be played")
+        if loading == attempt {
+            loading = nil
+            loadingEngine = nil
+        }
+        playbackStop = .unplayable(engine: engine)
+        notify("This file cannot be played on this device")
         return .streamFailed
     }
 
@@ -1544,21 +1749,29 @@ public final class NativeAuthorityOwner {
         case .play:
             playIntent = true
             media.activateForPlayback()
-            player.play()
+            if activeEngine == .local {
+                do { try local.engine.play() } catch { park(); return }
+            } else {
+                player.play()
+            }
         case .pause:
             playIntent = false
-            transport.pause()
+            if activeEngine == .local { local.engine.pause() } else { transport.pause() }
             checkpoint()
         case .seek(let seconds):
             guard seconds.isFinite, seconds >= 0 else { return }
-            player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000))
+            if activeEngine == .local {
+                do { try local.engine.seek(seconds: seconds) } catch { park(); return }
+            } else {
+                player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000))
+            }
         }
         publishPlayback()
     }
     private func observed(_ value: NativeMediaSession.Observation) {
         guard lifetime?.isCurrent == true, currentMedia != nil else { return }
         observation = value
-        if value.playing { firstFrame = true }
+        if value.playing, activeEngine == .primary { firstFrame = true }
         notePlayback()
         publishPlayback()
         onChange?()
@@ -1566,9 +1779,18 @@ public final class NativeAuthorityOwner {
     }
     private func checkpoint() {
         guard let lease = lifetime, lease.isCurrent, let permit = cachePermit, let media = currentMedia,
-              !transport.replacingItem else { return }
-        let position = player.currentTime().seconds
-        let duration = player.currentItem?.duration.seconds ?? .nan
+              !transport.replacingItem, pendingStartUS == nil else { return }
+        let position: Double
+        let duration: Double
+        if activeEngine == .local {
+            // The decoder's own observation, never AVPlayer's idle clock.
+            guard let observation else { return }
+            position = Double(observation.positionUS) / 1_000_000
+            duration = observation.durationUS.map { Double($0) / 1_000_000 } ?? .nan
+        } else {
+            position = player.currentTime().seconds
+            duration = player.currentItem?.duration.seconds ?? .nan
+        }
         guard position.isFinite, position >= 0, position < Double(UInt64.max / 1000) else { return }
         let durationMS = duration.isFinite && duration > 0 && duration < Double(UInt64.max / 1000) ? UInt64(duration * 1000) : nil
         let saved = Checkpoint(positionMS: UInt64(position * 1000), durationMS: durationMS)
