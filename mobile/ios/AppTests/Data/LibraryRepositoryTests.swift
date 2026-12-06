@@ -161,6 +161,38 @@ final class LibraryRepositoryTests: XCTestCase {
         XCTAssertEqual(try fixture.cachedVersions(seriesSync: 1).count, 40)
     }
 
+    /// A long series sync publishes progress after every chunk but reads its
+    /// archive back only after chunks 1, 2, 4, 8, ...: after the third chunk
+    /// the counts move on while the series shown stay those read after the
+    /// second. 49 series take four chunks, the last after that third one.
+    @MainActor
+    func testALongSeriesSyncReadsItsArchiveBackOnlyAfterPowerOfTwoChunks() async throws {
+        let fixture = LibrarySyncFixture()
+        let all = (0..<49).map { fixture.series(600 + $0) }
+        fixture.server.series[fixture.shows] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, (version: UInt64(1), series: $0)) })
+        let published = PublishedProgress()
+        fixture.server.override = { request in
+            guard request.path == fixture.seriesFetchPath,
+                  case .seriesCacheIncomplete(let progress) = fixture.repository.state.freshness else { return nil }
+            published.entries.append(.init(completed: progress.completedBundles,
+                                           shown: fixture.repository.state.seriesAccessor?.seriesIds.count ?? 0,
+                                           items: progress.itemCount, inProgress: progress.syncInProgress))
+            return nil
+        }
+        fixture.repository.bind(fixture.scope)
+
+        let state = await fixture.repository.syncSeriesLibrary(fixture.scope, fixture.showsInfo)
+        XCTAssertEqual(try fixture.fetchedSeries().map(\.count), [16, 16, 16, 1])
+        XCTAssertEqual(published.entries, [
+            .init(completed: 0, shown: 0, items: 0, inProgress: true),
+            .init(completed: 16, shown: 16, items: 16, inProgress: true),
+            .init(completed: 32, shown: 32, items: 32, inProgress: true),
+            .init(completed: 48, shown: 32, items: 32, inProgress: true),
+        ], "What was published as each chunk went out")
+        XCTAssertEqual(state.freshness, .fresh(itemCount: 49))
+        XCTAssertEqual(state.seriesAccessor?.seriesIds, all.map(\.id).sorted())
+    }
+
     /// A chunk that does not verify keeps the progress made; the next sync
     /// fetches only the bundles still missing.
     @MainActor
@@ -384,6 +416,19 @@ final class LibraryRepositoryTests: XCTestCase {
         XCTAssertNil(state.scope)
         XCTAssertEqual(fixture.server.requests, [])
     }
+}
+
+/// What the repository had published each time a series fetch went out.
+@MainActor
+private final class PublishedProgress {
+    struct Entry: Equatable {
+        let completed: Int
+        let shown: Int
+        let items: Int
+        let inProgress: Bool
+    }
+
+    var entries: [Entry] = []
 }
 
 /// One server, store and repository for alice on `LibraryFixtures.server`.
