@@ -4,7 +4,8 @@ This boundary is deliberately smaller than a full client SDK. Native adapters
 own authenticated transport, Keychain/storage, suspend-inclusive clocks and media
 players. Rust owns protocol decoding and playback decisions. Endpoint handlers
 and their Rust DTOs remain authoritative; the table below defines the foundation
-slice, not a replacement for every Ferrex API.
+slice, not a replacement for every Ferrex API. The browse data the clients read
+is the client data layer, described after it.
 
 ## Formats and authority
 
@@ -13,7 +14,7 @@ slice, not a replacement for every Ferrex API.
 | `GET /api/v1/setup/status` | Setup status, auth FlatBuffers table where negotiated | Public setup only; never grants content access |
 | `POST /api/v1/auth/device/login` | JSON `ApiResponse<DeviceAuthToken>`; native password sign-in | Password and the client's stable device identity; see device-bound sessions below |
 | `POST /api/v1/auth/refresh` | Rotating session refresh, JSON (FlatBuffers `AuthToken` where negotiated) | Original refresh credential; keeps the login's device session; lifecycle owns single flight and durable publication |
-| `GET /api/v1/native-capabilities` | JSON `ApiResponse<NativeCapabilities>` | Current authenticated account |
+| `GET /api/v1/native-capabilities` | JSON `ApiResponse<NativeCapabilities>`; its Home part is decoded by `ferrex-client-core` (client data layer) | Current authenticated account |
 | `GET /api/v1/users/me/content-access` | JSON snapshot envelope, optional v2 verification lease | Current authenticated account and authorized corpus |
 | `POST /api/v1/users/me/content-access/verify` | JSON snapshot request; JSON `ApiResponse<bool>` | Current authenticated account |
 | `GET /api/v1/stream/{id}/ticket` | JSON playback credential response; with `transport=cookie_v1`, a renewable native cookie grant | Current session with access to that media |
@@ -73,6 +74,146 @@ integer milliseconds, and rates are integer parts per million. Keep 64-bit
 integers intact across languages; do not round-trip revisions through floating
 point or a JavaScript number.
 
+## Client data layer
+
+Each browse-data family has one decoder. Where it is `ferrex-client-core`,
+neither app calls its exports yet: iOS adopts them in later changes, and
+Android keeps its Kotlin decoders until it switches (below).
+
+| Family | Wire | Decoded by |
+| --- | --- | --- |
+| Libraries, batches, bundles, detail records, images, auth token | FlatBuffers from `mobile/shared/schemas` | Each client natively, from the shared schema; the server computes library diffs |
+| Home and the capabilities that choose its read; the library catalog index; a detail page's watch reads (item progress, series watch status, next episode) | JSON | `ferrex-client-core`, exported through `ferrex-connect-ffi` |
+| Search, collections, channels, account, administration | JSON | `ferrex-client-core` as each family moves; still decoded per client today |
+| Foundation JSON (the table above: sign-in, refresh, content access, stream ticket, plan and transcode) and `users/me`, media query and reference resolution | JSON | FerrexFoundation's Swift decoders and Android's own, for now; whether they move is undecided |
+| Remote WebSocket | JSON | `ferrex-remote-core` |
+
+`ferrex-client-core` is sans-IO. Hosts own transport, byte budgets, caches and
+clocks; they pass a response's HTTP status, its `Retry-After` header as
+received, and its body, and read projections back. It decodes with
+`ferrex-api-types`, the server's own serde types, so a shape change is a
+compile error on one side rather than drift between hand-written decoders. Only
+projections cross to native code, never the serde types: UUIDs as canonical
+lowercase strings, times as `i64` milliseconds, and collections in windows of
+at most 256 items (Home's rows whole, channel IDs, index keys, a series'
+seasons and episodes).
+
+Each decoder takes the request it answers (Home's chosen read, the item or
+series asked for) and checks the answer against it. What needs the session
+(the server ID, the account's authority, the libraries it may read) the caller
+checks; each decoder's documentation lists both halves. A refusal is a typed
+`ResponseError`: its code is the server's reason token from `error.code`, or
+from `error.message` when that is a token, and prose never crosses. Text
+bodies, such as the watch handlers' refusals, are classified by status alone.
+
+Android moves to a family after iOS: a Kotlin parity test against the corpus
+first, then one revertible commit that switches to Rust and deletes the Kotlin
+decoder.
+
+### Response tolerance
+
+The remote protocol rejects unknown enum variants (below), because both ends
+ship it together through `ferrex-remote-core`. Browse responses differ: an
+installed client must keep reading a newer server. Their tolerance follows
+these rules:
+
+- **It never loosens what the server accepts.** Every landing deploys the
+  server, and the server deserialises some response types too, as request
+  bodies or from its database. Such a shared type stays as strict as the
+  server needs it, and the client documents its fallback. Examples: the index
+  stamp (the next request's `expected`), `MediaID`, the Home suggestion
+  enrollment (read back from the database).
+- **A response-only type is as tolerant as the Android client it replaces.**
+  Unknown keys are ignored. An unknown value Android reads as a string, or
+  maps to a fallback, reads the same way: Home's row source and Channels
+  configuration as unsupported, an unknown suggestions version as
+  unsupported, an episode state as unwatched, a next-episode reason as
+  unknown. An unknown value where Android's enum is strict fails the read:
+  Home's row kind, row state and catalog status, an item's media kind, watch
+  state and playback hint.
+- **Known divergences from Android**, until Android switches. More tolerant:
+  - a null progress percentage (the server's answer for a zero duration)
+    reads as unknown, where Android's decoder fails; an absent one reads as
+    unknown too, where Android reads 0;
+  - the UUIDs Android checks are read in any spelling the `uuid` crate
+    parses and re-emitted canonical, where Android requires canonical
+    lowercase;
+  - Android's lexical bounds on Home-shaped bodies (`HomeJsonBounds`: depth
+    16, 64 keys, 2048 elements, 32 KiB strings, no duplicate key) are not
+    mirrored, so only the byte bounds apply, and a duplicate key inside
+    `data` keeps its last value on the families that read the JSON first.
+
+  Stricter: where Android's decoder fills in a missing field (0, false, an
+  empty list or map, none) or keeps any string, `ferrex-client-core`
+  requires what the server's type requires, and the read fails. Among these:
+  - a progress answer without `position`, `duration` or `is_completed`;
+  - a series status without a count, its `seasons` or a season's
+    `episodes`, a season without `key` or `is_completed`, an in-progress
+    episode without `progress`, or a season or episode map key that is not
+    a number (Android drops that entry);
+  - a next episode, alone or in a series status, without `reason`;
+  - Home suggestions of version 1 without `enrollment` or
+    `recommended_row_keys`, and row sources of version 1 without their
+    bounds;
+  - an item's `poster_iid` or `backdrop_iid` or a resume channel ID that is
+    not a UUID, and an `evaluated_at` that is not an RFC 3339 time;
+  - a suggestions or row-sources version above `u32`, and more than 256
+    recommended row keys.
+
+  The server writes none of the stricter cases.
+- **The tolerance lives in `ferrex-client-core`'s decode**, applied to the JSON
+  before the server's type reads it. It is never added to `ferrex-api-types`,
+  whose Deserialize impls the server and the desktop player share.
+
+`crates/ferrex-client-core/src/wire_contract/strict.rs` lists every path where
+an unknown key or variant fails a decode or changes what it yields, classified
+as shared, response-only and strict, or tolerated, with the host's fallback.
+Each root's `fixtures/<root>/shape.txt` repeats its entries.
+
+### Drift test
+
+`wire_contract` is a unit test in `ferrex-client-core`, because the landing
+gate runs only library and binary unit tests. Its corpus is
+`crates/ferrex-client-core/fixtures/<root>/`, one directory per decoder entry
+point. It checks four things:
+
+1. **Fixtures.** Each `<name>.json` is rendered from `ferrex-api-types` values,
+   with object keys and set-like arrays sorted so `HashMap` and `HashSet` order
+   never shows. Beside it, `<name>.projection.txt` pins what the decoder hands
+   a host. A changed, missing or orphaned file fails.
+2. **Archives.** Regenerating moves a changed fixture to `archive/` first.
+   Every archive must still decode, and a fixture must stay a key-and-type
+   superset of its newest archive with the same `schema_version`.
+3. **Shape.** `shape.txt` is generated by probing the decoder: for every JSON
+   path, its type, whether the decoder requires it and takes null, what an
+   unknown key, variant or string does there, and each enum's variants. Enum
+   registries guard their lists with exhaustive matches, so a variant added to
+   a registered response enum fails to compile until the registry lists it,
+   and then changes the snapshot. Fixtures use full struct literals, so a field
+   added to a response struct fails to compile until the fixture names it,
+   except where the fixture calls the constructor the server's handler calls
+   (`HomeSuggestions::new`, `ApiErrorBody::new`): a field that constructor
+   leaves unset is one the server does not send either. A field changes the
+   snapshot only once a fixture gives it a value: an `Option` left `None` and
+   skipped when serialising never reaches the wire. So some fixture must set
+   every optional field the server can send.
+4. **Strict paths.** The paths where an unknown key or variant fails or
+   changes the decode must equal the strict-path table.
+
+Regenerate with
+`FERREX_WIRE_CONTRACT_WRITE=1 cargo test -p ferrex-client-core --lib wire_contract -- --nocapture`
+and review the diff. A check slot keeps its own copy of the tree, so the writer
+also prints every file between `==== WIRE_CONTRACT` marker lines.
+
+The test does not catch a change in what a handler chooses to send, and it bans
+no dependencies: a unit test cannot see the workspace's resolved features. Two
+ferrex-server tests turn client-core's restatements of the server into checks.
+`infra::errors` classifies the server's own `AppError` refusals and the watch
+handlers' text answers with client-core, and `handlers::native_capabilities`
+parses each Home read client-core chooses from the server's capabilities with
+the Home handler's own query extractor. The landing gate leaves ferrex-server's
+tests out, so run them by hand: `cargo test -p ferrex-server --lib client_core`.
+
 ## Versions, optional fields and capabilities
 
 API path version, capability schema version, remote protocol, content lease
@@ -88,7 +229,8 @@ server fallback. No arbitrary minimum product SemVer is asserted.
 
 The remote serde model accepts unknown object fields, treats missing optional
 fields as absent, applies other defaults only where `serde(default)` specifies
-them, and rejects unknown enum variants.
+them, and rejects unknown enum variants. (Browse responses follow the response
+tolerance rules above instead.)
 Native callers use generated typed models and Rust's decoder/encoder; Swift
 must not maintain a second Codable definition of these remote frames. Text is
 bounded to 1024 UTF-8 bytes, history to 64 receipts, session queue to 64 items,
@@ -176,7 +318,12 @@ player or storage effects itself.
 
 ## Evidence boundaries
 
-The existing `fixtures/remote` corpus is used by Rust and Android. Foreign
+The existing `fixtures/remote` corpus is used by Rust and Android. The client
+data layer's corpus is `crates/ferrex-client-core/fixtures`, rendered from
+the server's types with serde_json as the handlers render them. Its Swift and
+Kotlin contract tests embed hand-written bodies in the handlers' shape,
+because the iOS test bundle copies only the remote and presentation corpora.
+Foreign
 bindings and Swift replay must consume that corpus, including omitted/unknown
 fields and failed acquisition traces, rather than generating Swift expectations
 from Swift logic. Source checks, foreign binding compilation, simulator runs,
