@@ -171,4 +171,17 @@ final class LibraryWireTests: XCTestCase {
         XCTAssertEqual(NativeLibrarySyncTransport.failure(.stale), .network("The session changed"))
         XCTAssertEqual(NativeLibrarySyncTransport.failure(.tooLarge).classification, .invalidResponse)
     }
+
+    /// An error the seam throws keeps its meaning through the transport's
+    /// typed catch. The inert runtime throws it from inside FerrexClient: an
+    /// error this bundle builds is a second copy of FerrexFoundation's type
+    /// (the bundle links FerrexFoundation itself), which no typed catch in
+    /// FerrexClient matches, so whatever its case it reads as an outage.
+    @MainActor
+    func testAnErrorTheSeamThrowsKeepsItsMeaning() async throws {
+        let runtime = InertSessionRuntime()
+        let transport = NativeLibrarySyncTransport(send: { request in try await runtime.send(request) })
+        let answer = try await transport.fetchLibraries()
+        XCTAssertEqual(answer, .failure(.network("The session is not ready")))
+    }
 }

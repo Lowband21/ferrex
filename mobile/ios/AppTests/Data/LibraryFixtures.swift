@@ -245,6 +245,9 @@ final class FakeLibraryServer {
     var series: [String: [String: (version: UInt64, series: LibraryFixtures.Series)]] = [:]
     private(set) var requests: [NativeRequest] = []
     /// Per path: an HTTP status to answer with, an error to throw, or raw bytes to answer.
+    /// A thrown error is this bundle's copy of `NativeRequestError`, which the
+    /// transport cannot match by type: every case reads as "Network
+    /// unavailable", which is what `.unreachable` means anyway.
     var statuses: [String: Int] = [:]
     var errors: [String: NativeRequestError] = [:]
     var bodies: [String: Data] = [:]
