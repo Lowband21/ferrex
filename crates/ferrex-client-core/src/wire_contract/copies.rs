@@ -75,6 +75,16 @@ const IOS_ANSWERS: &[(&str, &str, &str)] = &[
         "The index of an account that may read no library.",
     ),
     (
+        "catalog_index_capabilities/current.json",
+        "catalogIndexCapabilitiesCurrent",
+        "The index capabilities this server sends: every sort and filter mode, both reads.",
+    ),
+    (
+        "catalog_index_capabilities/all_libraries_only.json",
+        "catalogIndexCapabilitiesAllLibrariesOnly",
+        "Index capabilities of a server from before library-scoped indices: the all-libraries read only.",
+    ),
+    (
         "errors/catalog_index_preparing.json",
         "errorCatalogIndexPreparing",
         "The 409 `catalog_index_preparing` refusal, with `Retry-After: 1`.",

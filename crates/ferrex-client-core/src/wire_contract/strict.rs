@@ -3,14 +3,17 @@
 //! strict and what the host does then (refutation B1, B2).
 //!
 //! Tolerance never loosens what the server accepts: every landing deploys the
-//! server. So a type the server also deserialises (from a request body, its
-//! database or its own bytes) stays as strict as the server needs it, and is
-//! [`Class::Shared`]. A response-only type is strict only where the Android
-//! client it replaces is strict today, and is [`Class::ResponseOnly`]. Where
+//! server. The rule is per path. A path whose type the server also
+//! deserialises there (from a request body, its database or its own bytes)
+//! stays as strict as the server needs it, and is [`Class::Shared`]. A path
+//! only responses carry is strict only where the Android client it replaces
+//! is strict today ([`Class::ResponseOnly`]), and may tolerate more
+//! ([`Class::Tolerated`]) even when its element type is one the server reads
+//! elsewhere, as `SortBy` in the capabilities' `supported_sorts` is. Where
 //! this crate tolerates more than serde would, the tolerance lives in its own
 //! decode (a pre-pass over the JSON, before the server's type reads it), never
 //! in ferrex-api-types, whose Deserialize impls the server and the desktop
-//! player share.
+//! player share: the type itself stays as strict as it was.
 use super::shape::{Outcome, Probe};
 use std::collections::BTreeSet;
 
@@ -20,8 +23,11 @@ pub(crate) enum Class {
     Shared(&'static str),
     /// Only responses carry it; the reason it stays strict anyway.
     ResponseOnly(&'static str),
-    /// A response-only path where the decode tolerates the unknown on
-    /// purpose and yields something else, as described.
+    /// A path only responses carry, where the decode tolerates the unknown
+    /// on purpose and yields something else, as described. Its element type
+    /// may be one the server deserialises on another path: the tolerance is a
+    /// pre-pass in this crate's decode, so that type's Deserialize is
+    /// unchanged.
     Tolerated(&'static str),
 }
 
@@ -99,6 +105,26 @@ pub(crate) const TABLE: &[Strict] = &[
             "MediaID: request bodies carry it (ResolveMediaCardsRequest.media_ids, collection members)",
         ),
         fallback: INDEX_UNAVAILABLE,
+    },
+    Strict {
+        root: "catalog_index_capabilities",
+        path: "$.data.supported_sorts[]",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "an unknown sort is dropped, as Android's LibraryIndexCapabilities keeps only the BrowseSortField names it knows: SortBy is closed and request bodies share it, so failing the read would disable sorting on every installed client (refutation B1)",
+        ),
+        fallback: "that sort is not offered",
+    },
+    Strict {
+        root: "catalog_index_capabilities",
+        path: "$.data.supported_filter_modes[]",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "an unknown filter mode is dropped, as Android keeps only the BrowseFilterField names it knows",
+        ),
+        fallback: "a query that needs that filter mode is not offered",
     },
     Strict {
         root: "home_capabilities",

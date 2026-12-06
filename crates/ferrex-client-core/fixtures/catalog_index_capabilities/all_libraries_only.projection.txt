@@ -1,0 +1,28 @@
+CatalogIndexCapabilities {
+    library_reads: false,
+    all_library_reads: true,
+    sorts: [
+        Title,
+        DateAdded,
+        CreatedAt,
+        ReleaseDate,
+        LastWatched,
+        Rating,
+        Runtime,
+        Popularity,
+        Bitrate,
+        FileSize,
+        ContentRating,
+        Resolution,
+    ],
+    filter_modes: [
+        MediaType,
+        GenresAny,
+        YearRange,
+        RatingRange,
+        ResolutionRange,
+        WatchStatus,
+        TitleOverviewSearch,
+    ],
+    max_members: 100000,
+}

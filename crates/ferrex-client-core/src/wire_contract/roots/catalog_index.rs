@@ -8,18 +8,25 @@
 //! whole scope, so each partition's total is its matched count, and the
 //! observation's hashes are the canonical hashes of the normalized query and
 //! of the media IDs in order.
+//!
+//! The capabilities (`GET /api/v1/libraries/indices/capabilities`) are its
+//! own root: `catalog::capabilities()` as the handler serialises it, and an
+//! older server's.
 use super::{STATUS, id, media_ids};
 use crate::{
-    catalog_index::CatalogIndex,
+    catalog_index::{
+        CatalogFilterMode, CatalogIndex, CatalogIndexCapabilities,
+    },
     response::ResponseError,
-    wire_contract::{Enum, Fixture, Root},
+    wire_contract::{Enum, Fixture, Root, Tagging},
 };
 use ferrex_api_types::{
     api::types::{
         catalog_indices::{
-            ALL_LIBRARY_INDEX_VERSION, AllLibraryIndexStamp,
-            AllLibraryIndicesResponse, CatalogIndexEntry,
-            CatalogPartitionCount, CatalogPartitionCounts,
+            ALL_LIBRARY_INDEX_LIMIT, ALL_LIBRARY_INDEX_VERSION,
+            AllLibraryIndexStamp, AllLibraryIndicesResponse, CatalogIndexEntry,
+            CatalogIndicesCapabilities, CatalogPartitionCount,
+            CatalogPartitionCounts,
         },
         collection_authoring::{
             BrowseCollectionObservation, CollectionAuthoringAuthority,
@@ -27,7 +34,7 @@ use ferrex_api_types::{
         },
     },
     canonical::canonical_hash,
-    query::types::{MediaFilters, SortCriteria},
+    query::types::{MediaFilters, SortBy, SortCriteria},
     types::{LibraryId, MediaID, MovieID, SeriesID},
 };
 
@@ -169,4 +176,134 @@ fn fixtures() -> Vec<Fixture> {
         Fixture::success("all_libraries", all_libraries),
         Fixture::success("no_readable_library", no_library),
     ]
+}
+
+pub(super) fn capabilities_root() -> Root {
+    Root {
+        name: "catalog_index_capabilities",
+        what: "GET /api/v1/libraries/indices/capabilities, ApiResponse<CatalogIndicesCapabilities> (CatalogIndexCapabilities::decode)",
+        fixtures: capability_fixtures,
+        decode: |status, retry_after, body| {
+            Ok(format!(
+                "{:#?}\n",
+                CatalogIndexCapabilities::decode(status, retry_after, body)?
+            ))
+        },
+        enums: || {
+            vec![
+                ("$.data.supported_sorts[]", sorts()),
+                ("$.data.supported_filter_modes[]", filter_modes()),
+            ]
+        },
+        refused: &[],
+        checked: &[STATUS],
+        opaque: &[],
+        sets: &[],
+        maps: &[],
+    }
+}
+
+/// `SortBy`, as `supported_sorts` lists it.
+fn sorts() -> Enum {
+    let all = [
+        SortBy::Title,
+        SortBy::DateAdded,
+        SortBy::CreatedAt,
+        SortBy::ReleaseDate,
+        SortBy::LastWatched,
+        SortBy::WatchProgress,
+        SortBy::Rating,
+        SortBy::Runtime,
+        SortBy::Popularity,
+        SortBy::Bitrate,
+        SortBy::FileSize,
+        SortBy::ContentRating,
+        SortBy::Resolution,
+    ];
+    for sort in &all {
+        match sort {
+            SortBy::Title
+            | SortBy::DateAdded
+            | SortBy::CreatedAt
+            | SortBy::ReleaseDate
+            | SortBy::LastWatched
+            | SortBy::WatchProgress
+            | SortBy::Rating
+            | SortBy::Runtime
+            | SortBy::Popularity
+            | SortBy::Bitrate
+            | SortBy::FileSize
+            | SortBy::ContentRating
+            | SortBy::Resolution => {}
+        }
+    }
+    Enum::new("SortBy", Tagging::Unit, all)
+}
+
+/// The filter modes this client offers. The server's type lists them as
+/// free strings, so the registry is this crate's own.
+fn filter_modes() -> Enum {
+    Enum::new(
+        "CatalogFilterMode",
+        Tagging::Unit,
+        CatalogFilterMode::ALL.map(CatalogFilterMode::wire),
+    )
+}
+
+/// `catalog::capabilities()` (ferrex-core indices/catalog.rs), restated:
+/// ferrex-core is no dependency of this crate. ferrex-server's
+/// `client_core_offers_every_sort_and_filter_this_server_prepares` checks
+/// this fixture against the function itself.
+fn current() -> CatalogIndicesCapabilities {
+    CatalogIndicesCapabilities {
+        schema_version: 1,
+        all_libraries_v1: true,
+        card_summaries_v1: true,
+        library_scoped_indices_v1: true,
+        home_row_windows_v1: true,
+        supported_sorts: vec![
+            SortBy::Title,
+            SortBy::DateAdded,
+            SortBy::CreatedAt,
+            SortBy::ReleaseDate,
+            SortBy::LastWatched,
+            SortBy::Rating,
+            SortBy::Runtime,
+            SortBy::Popularity,
+            SortBy::Bitrate,
+            SortBy::FileSize,
+            SortBy::ContentRating,
+            SortBy::Resolution,
+        ],
+        supported_filter_modes: [
+            "media_type",
+            "genres_any",
+            "year_range",
+            "rating_range",
+            "resolution_range",
+            "watch_status",
+            "title_overview_search",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+        max_members: ALL_LIBRARY_INDEX_LIMIT,
+    }
+}
+
+fn capability_fixtures() -> Vec<Fixture> {
+    // A server from before library-scoped indices, card summaries and Home
+    // row windows: its type had no such fields, so it sent no such keys.
+    let mut older = Fixture::success("all_libraries_only", current());
+    let data = older.body["data"]
+        .as_object_mut()
+        .expect("capabilities are an object");
+    for key in [
+        "library_scoped_indices_v1",
+        "card_summaries_v1",
+        "home_row_windows_v1",
+    ] {
+        data.remove(key);
+    }
+    vec![Fixture::success("current", current()), older]
 }

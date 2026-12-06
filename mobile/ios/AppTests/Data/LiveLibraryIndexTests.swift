@@ -10,12 +10,13 @@ import FerrexPresentationCore
 /// the join to the library sync cache, and a read that outlives its view.
 ///
 /// client-core's corpus has no answer to a single-library request (only the
-/// all-libraries answer and the no-library answer), and no capabilities
-/// answer. The scoped answers and capabilities below are written in the
-/// shape the server's handlers serialise (`catalog::capabilities()`,
-/// `AllLibraryIndicesResponse`), with the normalized query in the corpus
-/// answer's own shape; the corpus answers are used where the caller's checks
-/// must refuse what the handle accepts.
+/// all-libraries answer and the no-library answer). The scoped answers and
+/// capabilities below are written in the shape the server's handlers
+/// serialise (`catalog::capabilities()`, `AllLibraryIndicesResponse`), with
+/// the normalized query in the corpus answer's own shape; the corpus answers
+/// are used where the caller's checks must refuse what the handle accepts.
+/// The corpus's capabilities answers go through the Swift read in
+/// `IndexCapabilitiesReadTests`.
 final class LiveLibraryIndexTests: XCTestCase {
     private func id(_ n: Int) -> String { LibraryFixtures.id(n) }
 

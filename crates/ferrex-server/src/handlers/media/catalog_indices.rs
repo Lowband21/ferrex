@@ -140,3 +140,42 @@ pub async fn resolve_handler(
     )
         .into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrex_client_core::catalog_index::CatalogIndexCapabilities;
+
+    /// The native clients read this answer with ferrex-client-core, which
+    /// drops a sort or filter mode it does not know. Nothing this server
+    /// prepares may be dropped, both reads must be offered, and client-core's
+    /// corpus answer for this server (`catalog_index_capabilities/current.json`,
+    /// which its drift test pins and the iOS test bundle embeds) must be this
+    /// handler's answer. The test gate leaves ferrex-server out, so this runs
+    /// by hand: `cargo test -p ferrex-server --lib client_core`.
+    #[tokio::test]
+    async fn client_core_offers_every_sort_and_filter_this_server_prepares() {
+        let Json(answer) = capabilities_handler().await;
+        let prepared = answer.data.as_ref().expect("capabilities");
+        let body = serde_json::to_vec(&answer).expect("capabilities serialise");
+        let offered = CatalogIndexCapabilities::decode(200, None, &body)
+            .expect("client-core reads the capabilities");
+        assert!(offered.library_reads && offered.all_library_reads);
+        assert_eq!(offered.sorts.len(), prepared.supported_sorts.len());
+        assert_eq!(
+            offered.filter_modes.len(),
+            prepared.supported_filter_modes.len()
+        );
+        assert_eq!(offered.max_members as usize, prepared.max_members);
+        let fixture = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ferrex-client-core/fixtures/catalog_index_capabilities/current.json"
+        ))
+        .expect("client-core's corpus answer");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&fixture)
+                .expect("the corpus answer is JSON"),
+            serde_json::to_value(&answer).expect("capabilities serialise"),
+        );
+    }
+}

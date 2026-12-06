@@ -7,8 +7,9 @@
 use ferrex_client_core::{
     ResponseError,
     catalog_index::{
-        CatalogIndex, CatalogIndexCount, CatalogIndexItem, CatalogIndexStamp,
-        CatalogIndexSummary, CatalogIndexWindow, CatalogMediaKind,
+        CatalogFilterMode, CatalogIndex, CatalogIndexCapabilities,
+        CatalogIndexCount, CatalogIndexItem, CatalogIndexStamp,
+        CatalogIndexSummary, CatalogIndexWindow, CatalogMediaKind, CatalogSort,
     },
     home::{
         Home, HomeCapabilities, HomeCatalogStatus, HomeChannelList,
@@ -66,6 +67,74 @@ pub enum ResponseError {
 pub enum CatalogMediaKind {
     Movie,
     Series,
+}
+
+/// A sort the index prepares that this client offers (Android's
+/// `BrowseSortField`, in its order).
+#[uniffi::remote(Enum)]
+pub enum CatalogSort {
+    Title,
+    DateAdded,
+    CreatedAt,
+    ReleaseDate,
+    LastWatched,
+    Rating,
+    Runtime,
+    Popularity,
+    Bitrate,
+    FileSize,
+    ContentRating,
+    Resolution,
+}
+
+/// A filter mode the index applies that this client offers (Android's
+/// `BrowseFilterField`, in its order).
+#[uniffi::remote(Enum)]
+pub enum CatalogFilterMode {
+    /// Every index query names its kinds.
+    MediaType,
+    GenresAny,
+    YearRange,
+    RatingRange,
+    ResolutionRange,
+    WatchStatus,
+    TitleOverviewSearch,
+}
+
+/// What the server's index service offers this client.
+#[uniffi::remote(Record)]
+pub struct CatalogIndexCapabilities {
+    /// The server prepares one library's index for this client (Android's
+    /// `usable`).
+    pub library_reads: bool,
+    /// The server prepares the all-libraries index for this client
+    /// (Android's `allUsable`).
+    pub all_library_reads: bool,
+    /// The sorts this client offers that the server prepares, in this
+    /// client's order. Empty when neither read is offered; offer them only
+    /// for a read its flag allows.
+    pub sorts: Vec<CatalogSort>,
+    /// The filter modes this client offers that the server applies. Empty
+    /// when neither read is offered.
+    pub filter_modes: Vec<CatalogFilterMode>,
+    /// The most keys an index answer may carry: the server's `max_members`,
+    /// at most 100,000. 0 when neither read is offered.
+    pub max_members: u32,
+}
+
+/// Decode a response of `GET /api/v1/libraries/indices/capabilities` from its
+/// HTTP status, its `Retry-After` header as received (or nil), and the whole
+/// body (at most 64 KiB), as Android reads it: an unknown sort or filter mode
+/// is dropped, never a failure, and each list counts as sent against its
+/// limit of 32. `NotFound` with no code, or `ServerFailure` 501: the server
+/// has no index service.
+#[uniffi::export]
+pub fn decode_catalog_index_capabilities(
+    status: u16,
+    retry_after: Option<String>,
+    body: Vec<u8>,
+) -> Result<CatalogIndexCapabilities, ResponseError> {
+    CatalogIndexCapabilities::decode(status, retry_after.as_deref(), &body)
 }
 
 /// One key of the index; join it to a card from the FlatBuffers cache.
@@ -880,6 +949,32 @@ mod tests {
             ResponseError::Conflict {
                 code: Some("home_authority_changed".into())
             }
+        );
+    }
+
+    #[test]
+    fn the_capabilities_cross_with_unknown_entries_dropped() {
+        let body = br#"{"status":"success","data":{"schema_version":1,"all_libraries_v1":true,"library_scoped_indices_v1":true,"supported_sorts":["rating","zz_new_sort","title"],"supported_filter_modes":["genres_any","zz_new_mode","media_type"],"max_members":250000}}"#;
+        let offered =
+            decode_catalog_index_capabilities(200, None, body.to_vec())
+                .unwrap();
+        assert_eq!(
+            offered,
+            CatalogIndexCapabilities {
+                library_reads: true,
+                all_library_reads: false,
+                sorts: vec![CatalogSort::Title, CatalogSort::Rating],
+                filter_modes: vec![
+                    CatalogFilterMode::MediaType,
+                    CatalogFilterMode::GenresAny
+                ],
+                max_members: 100_000,
+            }
+        );
+        assert_eq!(
+            decode_catalog_index_capabilities(404, None, Vec::new())
+                .unwrap_err(),
+            ResponseError::NotFound { code: None }
         );
     }
 

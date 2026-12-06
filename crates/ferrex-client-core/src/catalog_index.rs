@@ -1,5 +1,7 @@
 //! The library catalog index (`POST /api/v1/libraries/indices/all`): up to
-//! 100,000 `(media, library)` keys in the server's order.
+//! 100,000 `(media, library)` keys in the server's order, and the
+//! capabilities that say which sorts and filters the server prepares
+//! (`GET /api/v1/libraries/indices/capabilities`).
 //!
 //! The whole index stays in Rust. Hosts read it in windows of at most
 //! [`WINDOW_MAX`] items and join each key to the cards of their own
@@ -11,16 +13,261 @@ use crate::{
 use ferrex_api_types::{
     api::types::catalog_indices::{
         ALL_LIBRARY_INDEX_LIMIT, ALL_LIBRARY_INDEX_VERSION,
-        AllLibraryIndicesResponse, CatalogPartitionCount,
+        AllLibraryIndicesResponse, CatalogIndicesCapabilities,
+        CatalogPartitionCount,
     },
+    query::types::SortBy,
     types::MediaID,
 };
+use serde_json::Value;
 use std::collections::HashSet;
 use uuid::Uuid;
 
 /// The most bytes an index response may have, as the desktop and Android
 /// read it.
 pub const CATALOG_INDEX_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// The most bytes a capabilities response may have, as Android and iOS read
+/// it.
+pub const CATALOG_INDEX_CAPABILITIES_MAX_BYTES: usize = 64 * 1024;
+
+/// The most sorts, and the most filter modes, a usable capabilities answer
+/// lists, counted as sent (Android's `LibraryIndexCapabilities`).
+const CAPABILITY_LIST_MAX: usize = 32;
+
+/// A sort the index prepares that this client offers: Android's
+/// `BrowseSortField`, in its order. `SortBy::WatchProgress`, which the index
+/// does not prepare, is not one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CatalogSort {
+    /// `title`.
+    Title,
+    /// `date_added`.
+    DateAdded,
+    /// `created_at`.
+    CreatedAt,
+    /// `release_date`.
+    ReleaseDate,
+    /// `last_watched`.
+    LastWatched,
+    /// `rating`.
+    Rating,
+    /// `runtime`.
+    Runtime,
+    /// `popularity`.
+    Popularity,
+    /// `bitrate`.
+    Bitrate,
+    /// `file_size`.
+    FileSize,
+    /// `content_rating`.
+    ContentRating,
+    /// `resolution`.
+    Resolution,
+}
+
+impl CatalogSort {
+    /// Every sort, in the order hosts offer them.
+    pub const ALL: [Self; 12] = [
+        Self::Title,
+        Self::DateAdded,
+        Self::CreatedAt,
+        Self::ReleaseDate,
+        Self::LastWatched,
+        Self::Rating,
+        Self::Runtime,
+        Self::Popularity,
+        Self::Bitrate,
+        Self::FileSize,
+        Self::ContentRating,
+        Self::Resolution,
+    ];
+
+    /// This client's sort for the server's, or None for one it does not
+    /// offer. Exhaustive, so a sort added to `SortBy` is decided here.
+    pub(crate) fn of(sort: SortBy) -> Option<Self> {
+        Some(match sort {
+            SortBy::Title => Self::Title,
+            SortBy::DateAdded => Self::DateAdded,
+            SortBy::CreatedAt => Self::CreatedAt,
+            SortBy::ReleaseDate => Self::ReleaseDate,
+            SortBy::LastWatched => Self::LastWatched,
+            SortBy::Rating => Self::Rating,
+            SortBy::Runtime => Self::Runtime,
+            SortBy::Popularity => Self::Popularity,
+            SortBy::Bitrate => Self::Bitrate,
+            SortBy::FileSize => Self::FileSize,
+            SortBy::ContentRating => Self::ContentRating,
+            SortBy::Resolution => Self::Resolution,
+            // The index refuses it (ferrex-core indices/catalog.rs `column`),
+            // and Android does not know it.
+            SortBy::WatchProgress => return None,
+        })
+    }
+}
+
+/// A filter mode the index applies that this client offers: Android's
+/// `BrowseFilterField`, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CatalogFilterMode {
+    /// `media_type`: every index query names its kinds.
+    MediaType,
+    /// `genres_any`.
+    GenresAny,
+    /// `year_range`.
+    YearRange,
+    /// `rating_range`.
+    RatingRange,
+    /// `resolution_range`.
+    ResolutionRange,
+    /// `watch_status`.
+    WatchStatus,
+    /// `title_overview_search`.
+    TitleOverviewSearch,
+}
+
+impl CatalogFilterMode {
+    /// Every filter mode, in the order hosts offer them.
+    pub const ALL: [Self; 7] = [
+        Self::MediaType,
+        Self::GenresAny,
+        Self::YearRange,
+        Self::RatingRange,
+        Self::ResolutionRange,
+        Self::WatchStatus,
+        Self::TitleOverviewSearch,
+    ];
+
+    /// Its name in `supported_filter_modes`.
+    pub(crate) fn wire(self) -> &'static str {
+        match self {
+            Self::MediaType => "media_type",
+            Self::GenresAny => "genres_any",
+            Self::YearRange => "year_range",
+            Self::RatingRange => "rating_range",
+            Self::ResolutionRange => "resolution_range",
+            Self::WatchStatus => "watch_status",
+            Self::TitleOverviewSearch => "title_overview_search",
+        }
+    }
+}
+
+/// What the server's index service offers this client.
+///
+/// [`CatalogIndexCapabilities::decode`] reads it as Android's
+/// `LibraryIndexCapabilities` does:
+/// - An unknown sort or filter mode is dropped, never a failure: `SortBy` is
+///   a closed enum that request bodies share, so one new server sort would
+///   otherwise disable sorting on every installed client (refutation B1).
+/// - Each list counts as sent, unknown entries included, against its limit
+///   of 32.
+/// - Unknown keys are ignored.
+/// - The flags default to false when absent; `schema_version`,
+///   `supported_sorts`, `supported_filter_modes` and `max_members` are
+///   required, as the server's type requires them (Android fills in empty
+///   lists and 0, which offer nothing either).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogIndexCapabilities {
+    /// The server prepares one library's index for this client: schema 1,
+    /// both `all_libraries_v1` and `library_scoped_indices_v1`, a positive
+    /// `max_members`, and at most 32 sorts and 32 filter modes as sent
+    /// (Android's `usable`).
+    pub library_reads: bool,
+    /// The server prepares the all-libraries index for this client: schema
+    /// 1, `all_libraries_v1`, `max_members` from 1 to 100,000, and at most 32
+    /// sorts and 32 filter modes as sent (Android's `allUsable`).
+    pub all_library_reads: bool,
+    /// The sorts this client offers that the server prepares, in
+    /// [`CatalogSort::ALL`]'s order. Empty when neither read is offered; a
+    /// host offers them only for a read its flag allows.
+    pub sorts: Vec<CatalogSort>,
+    /// The filter modes this client offers that the server applies, in
+    /// [`CatalogFilterMode::ALL`]'s order. Empty when neither read is
+    /// offered.
+    pub filter_modes: Vec<CatalogFilterMode>,
+    /// The most keys an index answer may carry: the server's `max_members`,
+    /// at most 100,000. 0 when neither read is offered.
+    pub max_members: u32,
+}
+
+impl CatalogIndexCapabilities {
+    /// Decode a response of `GET /api/v1/libraries/indices/capabilities`
+    /// from its HTTP status, its `Retry-After` header as received (or None),
+    /// and its body, at most [`CATALOG_INDEX_CAPABILITIES_MAX_BYTES`].
+    ///
+    /// `NotFound` with no code, or `ServerFailure` 501: the server has no
+    /// index service, which Android reads as unsupported.
+    pub fn decode(
+        status: u16,
+        retry_after: Option<&str>,
+        body: &[u8],
+    ) -> Result<Self, ResponseError> {
+        let mut data = response::decode_json(
+            status,
+            retry_after,
+            body,
+            CATALOG_INDEX_CAPABILITIES_MAX_BYTES,
+        )?
+        .ok_or(ResponseError::Malformed)?;
+        let listed = |data: &Value, key: &str| {
+            data.get(key).and_then(Value::as_array).map(Vec::len)
+        };
+        let sent = (
+            listed(&data, "supported_sorts"),
+            listed(&data, "supported_filter_modes"),
+        );
+        // Only a string that names no sort is dropped: anything else still
+        // fails the server's type, as it fails Android's list of strings.
+        if let Some(Value::Array(sorts)) = data.get_mut("supported_sorts") {
+            sorts.retain(|sort| {
+                !sort.is_string()
+                    || serde_json::from_value::<SortBy>(sort.clone()).is_ok()
+            });
+        }
+        let wire: CatalogIndicesCapabilities = serde_json::from_value(data)
+            .map_err(|_| ResponseError::Malformed)?;
+        let lists = matches!(
+            sent,
+            (Some(sorts), Some(modes))
+                if sorts <= CAPABILITY_LIST_MAX && modes <= CAPABILITY_LIST_MAX
+        );
+        let schema = wire.schema_version == 1 && wire.all_libraries_v1 && lists;
+        let library_reads =
+            schema && wire.library_scoped_indices_v1 && wire.max_members > 0;
+        let all_library_reads =
+            schema && (1..=ALL_LIBRARY_INDEX_LIMIT).contains(&wire.max_members);
+        if !library_reads && !all_library_reads {
+            return Ok(Self {
+                library_reads,
+                all_library_reads,
+                sorts: Vec::new(),
+                filter_modes: Vec::new(),
+                max_members: 0,
+            });
+        }
+        let sorts: HashSet<CatalogSort> = wire
+            .supported_sorts
+            .iter()
+            .filter_map(|sort| CatalogSort::of(*sort))
+            .collect();
+        Ok(Self {
+            library_reads,
+            all_library_reads,
+            sorts: CatalogSort::ALL
+                .into_iter()
+                .filter(|sort| sorts.contains(sort))
+                .collect(),
+            filter_modes: CatalogFilterMode::ALL
+                .into_iter()
+                .filter(|mode| {
+                    wire.supported_filter_modes.iter().any(|m| m == mode.wire())
+                })
+                .collect(),
+            // At most ALL_LIBRARY_INDEX_LIMIT.
+            max_members: wire.max_members.min(ALL_LIBRARY_INDEX_LIMIT) as u32,
+        })
+    }
+}
 
 /// The kinds of media an index lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -350,6 +597,248 @@ mod tests {
 
     fn decode(response: &AllLibraryIndicesResponse) -> CatalogIndex {
         CatalogIndex::decode(200, None, &body(response)).unwrap()
+    }
+
+    /// `catalog::capabilities()` (ferrex-core indices/catalog.rs) as the
+    /// capabilities handler serialises it.
+    fn capabilities() -> serde_json::Value {
+        serde_json::to_value(ApiResponse::success(CatalogIndicesCapabilities {
+            schema_version: 1,
+            all_libraries_v1: true,
+            card_summaries_v1: true,
+            library_scoped_indices_v1: true,
+            home_row_windows_v1: true,
+            supported_sorts: vec![
+                SortBy::Title,
+                SortBy::DateAdded,
+                SortBy::CreatedAt,
+                SortBy::ReleaseDate,
+                SortBy::LastWatched,
+                SortBy::Rating,
+                SortBy::Runtime,
+                SortBy::Popularity,
+                SortBy::Bitrate,
+                SortBy::FileSize,
+                SortBy::ContentRating,
+                SortBy::Resolution,
+            ],
+            supported_filter_modes: CatalogFilterMode::ALL
+                .iter()
+                .map(|mode| mode.wire().to_owned())
+                .collect(),
+            max_members: ALL_LIBRARY_INDEX_LIMIT,
+        }))
+        .unwrap()
+    }
+
+    fn read_capabilities(
+        body: &serde_json::Value,
+    ) -> Result<CatalogIndexCapabilities, ResponseError> {
+        CatalogIndexCapabilities::decode(
+            200,
+            None,
+            &serde_json::to_vec(body).unwrap(),
+        )
+    }
+
+    const SORTS: [&str; 12] = [
+        "title",
+        "date_added",
+        "created_at",
+        "release_date",
+        "last_watched",
+        "rating",
+        "runtime",
+        "popularity",
+        "bitrate",
+        "file_size",
+        "content_rating",
+        "resolution",
+    ];
+
+    #[test]
+    fn capabilities_offer_what_the_server_prepares() {
+        let body = capabilities();
+        assert_eq!(body["data"]["supported_sorts"], serde_json::json!(SORTS));
+        let offered = read_capabilities(&body).unwrap();
+        assert_eq!(
+            offered,
+            CatalogIndexCapabilities {
+                library_reads: true,
+                all_library_reads: true,
+                sorts: CatalogSort::ALL.to_vec(),
+                filter_modes: CatalogFilterMode::ALL.to_vec(),
+                max_members: 100_000,
+            }
+        );
+        // Each name maps to its own sort, in Android's order.
+        for (sort, name) in CatalogSort::ALL.iter().zip(SORTS) {
+            let mut one = body.clone();
+            one["data"]["supported_sorts"] = serde_json::json!([name]);
+            assert_eq!(read_capabilities(&one).unwrap().sorts, [*sort]);
+        }
+    }
+
+    #[test]
+    fn unknown_sorts_and_filter_modes_are_dropped_as_android_drops_them() {
+        let mut body = capabilities();
+        // Out of order, repeated, unknown, and the one SortBy the index
+        // does not prepare.
+        body["data"]["supported_sorts"] = serde_json::json!([
+            "runtime",
+            "zz_new_sort",
+            "title",
+            "watch_progress",
+            "runtime"
+        ]);
+        body["data"]["supported_filter_modes"] =
+            serde_json::json!(["watch_status", "zz_new_mode", "media_type"]);
+        body["data"]["added_later"] = serde_json::json!({"x": 1});
+        let offered = read_capabilities(&body).unwrap();
+        assert_eq!(offered.sorts, [CatalogSort::Title, CatalogSort::Runtime]);
+        assert_eq!(
+            offered.filter_modes,
+            [CatalogFilterMode::MediaType, CatalogFilterMode::WatchStatus]
+        );
+        assert!(offered.library_reads && offered.all_library_reads);
+        // The limit of 32 counts the lists as sent, unknown entries too.
+        for key in ["supported_sorts", "supported_filter_modes"] {
+            let mut long = body.clone();
+            long["data"][key] = serde_json::json!(
+                std::iter::once("title")
+                    .chain(std::iter::repeat_n("zz_unknown", 32))
+                    .collect::<Vec<_>>()
+            );
+            let none = read_capabilities(&long).unwrap();
+            assert!(!none.library_reads && !none.all_library_reads, "{key}");
+            assert!(none.sorts.is_empty() && none.filter_modes.is_empty());
+            assert_eq!(none.max_members, 0);
+        }
+        // Only an unknown string is dropped: another value fails the read,
+        // as it fails Android's list of strings.
+        let mut number = body.clone();
+        number["data"]["supported_sorts"] = serde_json::json!(["title", 7]);
+        assert_eq!(
+            read_capabilities(&number).unwrap_err(),
+            ResponseError::Malformed
+        );
+    }
+
+    #[test]
+    fn each_read_has_its_own_rules() {
+        type Edit = fn(&mut serde_json::Value);
+        let cases: [(&str, Edit, bool, bool, u32); 8] = [
+            (
+                "schema 2",
+                |d| d["schema_version"] = 2.into(),
+                false,
+                false,
+                0,
+            ),
+            (
+                "no all-libraries index",
+                |d| d["all_libraries_v1"] = false.into(),
+                false,
+                false,
+                0,
+            ),
+            (
+                "an older server without library scopes",
+                |d| {
+                    let map = d.as_object_mut().unwrap();
+                    map.remove("library_scoped_indices_v1");
+                    map.remove("card_summaries_v1");
+                    map.remove("home_row_windows_v1");
+                },
+                false,
+                true,
+                100_000,
+            ),
+            (
+                "no members",
+                |d| d["max_members"] = 0.into(),
+                false,
+                false,
+                0,
+            ),
+            (
+                "more members than an all-libraries answer may carry",
+                |d| d["max_members"] = 100_001.into(),
+                true,
+                false,
+                100_000,
+            ),
+            ("one member", |d| d["max_members"] = 1.into(), true, true, 1),
+            (
+                "32 sorts as sent",
+                |d| {
+                    d["supported_sorts"] = serde_json::json!(
+                        std::iter::repeat_n("title", 32).collect::<Vec<_>>()
+                    )
+                },
+                true,
+                true,
+                100_000,
+            ),
+            (
+                "no sorts",
+                |d| d["supported_sorts"] = serde_json::json!([]),
+                true,
+                true,
+                100_000,
+            ),
+        ];
+        for (name, edit, library, all, members) in cases {
+            let mut body = capabilities();
+            edit(&mut body["data"]);
+            let read = read_capabilities(&body).unwrap();
+            assert_eq!(
+                (read.library_reads, read.all_library_reads, read.max_members),
+                (library, all, members),
+                "{name}"
+            );
+        }
+        // What the server's type requires, the read requires.
+        for path in [
+            "/data/schema_version",
+            "/data/supported_sorts",
+            "/data/supported_filter_modes",
+            "/data/max_members",
+        ] {
+            let mut body = capabilities();
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            body.pointer_mut(parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            assert_eq!(
+                read_capabilities(&body).unwrap_err(),
+                ResponseError::Malformed,
+                "{path}"
+            );
+        }
+        let mut null = capabilities();
+        null["data"]["all_libraries_v1"] = serde_json::Value::Null;
+        assert_eq!(
+            read_capabilities(&null).unwrap_err(),
+            ResponseError::Malformed
+        );
+        // An older server without the route, and the refusals.
+        assert_eq!(
+            CatalogIndexCapabilities::decode(404, None, b"").unwrap_err(),
+            ResponseError::NotFound { code: None }
+        );
+        assert_eq!(
+            CatalogIndexCapabilities::decode(501, None, b"").unwrap_err(),
+            ResponseError::ServerFailure { status: 501 }
+        );
+        let mut huge = serde_json::to_vec(&capabilities()).unwrap();
+        huge.resize(CATALOG_INDEX_CAPABILITIES_MAX_BYTES + 1, b' ');
+        assert_eq!(
+            CatalogIndexCapabilities::decode(200, None, &huge).unwrap_err(),
+            ResponseError::TooLarge
+        );
     }
 
     #[test]

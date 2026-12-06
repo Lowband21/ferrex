@@ -49,6 +49,22 @@ class CatalogIndexHandleTest {
         }
     }
 
+    @Test fun capabilitiesDropWhatThisClientDoesNotOffer() {
+        val body = ("""{"status":"success","data":{"schema_version":1,"all_libraries_v1":true,""" +
+            """"library_scoped_indices_v1":true,"supported_sorts":["rating","zz_new_sort","title"],""" +
+            """"supported_filter_modes":["genres_any","zz_new_mode","media_type"],"max_members":250000}}""").toByteArray()
+        // Known entries in this client's order; more members than an all-libraries answer may carry.
+        assertEquals(
+            CatalogIndexCapabilities(true, false, listOf(CatalogSort.TITLE, CatalogSort.RATING),
+                listOf(CatalogFilterMode.MEDIA_TYPE, CatalogFilterMode.GENRES_ANY), 100_000u),
+            decodeCatalogIndexCapabilities(200.toUShort(), null, body),
+        )
+        val missing = assertThrows(ResponseException.NotFound::class.java) {
+            decodeCatalogIndexCapabilities(404.toUShort(), null, ByteArray(0))
+        }
+        assertNull(missing.code)
+    }
+
     @Test fun errorEnvelopesArriveTyped() {
         // The server's bytes, as its infra/errors.rs tests pin them.
         val preparing = """{"error":{"code":"catalog_index_preparing","message":"catalog_index_preparing","retry_after_seconds":1,"status":409}}""".toByteArray()

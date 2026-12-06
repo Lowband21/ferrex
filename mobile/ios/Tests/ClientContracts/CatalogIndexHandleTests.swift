@@ -109,6 +109,23 @@ final class CatalogIndexHandleTests: XCTestCase {
         } catch ResponseError.Malformed {}
     }
 
+    func testCapabilitiesDropWhatThisClientDoesNotOffer() throws {
+        let body = Data((#"{"status":"success","data":{"schema_version":1,"all_libraries_v1":true,"#
+            + #""library_scoped_indices_v1":true,"supported_sorts":["rating","zz_new_sort","title"],"#
+            + #""supported_filter_modes":["genres_any","zz_new_mode","media_type"],"max_members":250000}}"#).utf8)
+        let offered = try decodeCatalogIndexCapabilities(status: 200, retryAfter: nil, body: body)
+        // Known entries in this client's order; more members than an all-libraries answer may carry.
+        XCTAssertEqual(offered, CatalogIndexCapabilities(libraryReads: true, allLibraryReads: false,
+                                                         sorts: [.title, .rating], filterModes: [.mediaType, .genresAny],
+                                                         maxMembers: 100_000))
+        do {
+            _ = try decodeCatalogIndexCapabilities(status: 404, retryAfter: nil, body: Data())
+            XCTFail("An older server's missing route decoded")
+        } catch ResponseError.NotFound(let code) {
+            XCTAssertNil(code)
+        }
+    }
+
     func testLargestIndexCrossingCost() throws {
         let body = index(100_000)
         let clock = ContinuousClock()

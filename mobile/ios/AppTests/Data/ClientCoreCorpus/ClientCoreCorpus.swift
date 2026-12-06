@@ -1020,6 +1020,81 @@ enum ClientCoreCorpus {
         }
         """#)
 
+    /// `catalog_index_capabilities/current.json`: The index capabilities this server sends: every sort and filter mode, both reads. (689 bytes)
+    static let catalogIndexCapabilitiesCurrent = Answer(path: "catalog_index_capabilities/current.json", status: 200, retryAfter: nil,
+        sha256: "e6f23bf9dc72b61c4fee837ccd63b9d815a95ad0ed98c9cfcee4e20d015a3079", text: #"""
+        {
+          "data": {
+            "all_libraries_v1": true,
+            "card_summaries_v1": true,
+            "home_row_windows_v1": true,
+            "library_scoped_indices_v1": true,
+            "max_members": 100000,
+            "schema_version": 1,
+            "supported_filter_modes": [
+              "media_type",
+              "genres_any",
+              "year_range",
+              "rating_range",
+              "resolution_range",
+              "watch_status",
+              "title_overview_search"
+            ],
+            "supported_sorts": [
+              "title",
+              "date_added",
+              "created_at",
+              "release_date",
+              "last_watched",
+              "rating",
+              "runtime",
+              "popularity",
+              "bitrate",
+              "file_size",
+              "content_rating",
+              "resolution"
+            ]
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `catalog_index_capabilities/all_libraries_only.json`: Index capabilities of a server from before library-scoped indices: the all-libraries read only. (586 bytes)
+    static let catalogIndexCapabilitiesAllLibrariesOnly = Answer(path: "catalog_index_capabilities/all_libraries_only.json", status: 200, retryAfter: nil,
+        sha256: "42a88aa5c9e4b8fd95917a2d32dbb2b2c3bca72afdcf7951b08408e9ac9a81df", text: #"""
+        {
+          "data": {
+            "all_libraries_v1": true,
+            "max_members": 100000,
+            "schema_version": 1,
+            "supported_filter_modes": [
+              "media_type",
+              "genres_any",
+              "year_range",
+              "rating_range",
+              "resolution_range",
+              "watch_status",
+              "title_overview_search"
+            ],
+            "supported_sorts": [
+              "title",
+              "date_added",
+              "created_at",
+              "release_date",
+              "last_watched",
+              "rating",
+              "runtime",
+              "popularity",
+              "bitrate",
+              "file_size",
+              "content_rating",
+              "resolution"
+            ]
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `errors/catalog_index_preparing.json`: The 409 `catalog_index_preparing` refusal, with `Retry-After: 1`. (150 bytes)
     static let errorCatalogIndexPreparing = Answer(path: "errors/catalog_index_preparing.json", status: 409, retryAfter: "1",
         sha256: "ffb0639c7e54d486c2d607bdff14696dfe867e86831ae50bfe4722bed680443a", text: #"""
@@ -1247,6 +1322,8 @@ enum ClientCoreCorpus {
         homeLegacyUnconfiguredCatalog,
         catalogIndexAllLibraries,
         catalogIndexNoReadableLibrary,
+        catalogIndexCapabilitiesCurrent,
+        catalogIndexCapabilitiesAllLibrariesOnly,
         errorCatalogIndexPreparing,
         errorReasonToken,
         errorReasonProse,
