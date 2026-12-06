@@ -1,7 +1,18 @@
 name: Remote core
 on:
   pull_request:
-    paths: ['crates/ferrex-remote-core/**', 'mobile/android/app/src/main/kotlin/com/ferrex/android/core/remote/**', 'fixtures/remote/**', 'scripts/remote/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/remote-core.yml']
+    # Everything check-core.py and the crate's tests read.
+    paths:
+      - 'crates/ferrex-remote-core/**'
+      - 'crates/ferrex-presentation-ffi/Cargo.toml'
+      - 'mobile/android/presentation-ffi/consumer-rules.pro'
+      - 'mobile/android/app/src/main/kotlin/**'
+      - 'mobile/android/app/src/test/kotlin/com/ferrex/remote/core/**'
+      - 'fixtures/remote/**'
+      - 'scripts/remote/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/remote-core.yml'
   workflow_dispatch:
 jobs:
   core:
