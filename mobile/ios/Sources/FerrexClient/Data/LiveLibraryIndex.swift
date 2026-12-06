@@ -3,29 +3,33 @@ import FerrexFoundation
 import FerrexConnectFfi
 
 /// Library Browse orders from the server's prepared catalog index (LIB-04), as
-/// Android's `LibraryIndexController.load` reads one library:
+/// Android's `LibraryIndexController.load` reads one library, with
+/// ferrex-client-core reading the wire:
 ///
 /// - `GET api/v1/libraries/indices/capabilities` says which sorts and filters
-///   the server prepares. client-core exports no decoder for it yet, so it is
-///   read here into `LibraryIndexCapabilities` as Android reads it (defaults
-///   for absent fields, at most 64 KiB, 404 or 501 meaning no index service).
-///   It is kept for the bound scope for five minutes and dropped after any
-///   failed read, as Android keeps it.
-/// - `POST api/v1/libraries/indices/all` for one library and kind, with the
-///   canonical query. Its answer is decoded by client-core's
-///   `CatalogIndexHandle`, which checks the response on its own. A `preparing`
-///   refusal is asked again, unchanged, after its wait, at most
+///   the server prepares, read by client-core
+///   (`decodeCatalogIndexCapabilities`, as Android's
+///   `LibraryIndexCapabilities` reads it). Any 404, and a 501, mean no index
+///   service, as Android's transport reads them. The capabilities are kept for
+///   the bound scope for five minutes and dropped after any failed read, as
+///   Android keeps them; Browse is offered their sorts and filters only when
+///   the server prepares a library's index.
+/// - `POST api/v1/libraries/indices/all` for one library and kind with the
+///   canonical query, built by client-core (`CatalogIndexRequest`) only when
+///   the capabilities offer the query. Its answer is decoded against that
+///   request (`CatalogIndexHandle.decodeAnswer`), which checks what Android's
+///   `LibraryCatalogResponse.validate` checks against the request: the
+///   request id, at most the advertised maximum, every key of the requested
+///   kind and library, the other partition empty, a query that does not
+///   narrow membership matching the library's whole partition, and the
+///   normalized query the server echoes. An answer that fails those checks is
+///   a `Mismatch`, which Browse reports apart from one it cannot read. A
+///   `preparing` refusal is asked again, unchanged, after its wait, at most
 ///   `preparingRetries` times.
-/// - Then the checks the handle leaves to its caller, as Android's
-///   `LibraryCatalogResponse.validate` makes them: the request id; the stamp's
-///   account, server, policy and corpus against the grant; at most the
-///   advertised maximum; every key of the requested kind and library, the
-///   other partition empty, and a query that does not narrow membership
-///   matching the library's whole partition; and the normalized query the
-///   server echoes equal to the one the request implies. The handle does not
-///   expose `normalized_query`, so that check reads it from the same bytes.
-///   The observation proof is not checked: Android checks it only on the
-///   all-libraries collection read, never on a library's Browse order.
+/// - Then the check that needs the session, which client-core leaves to its
+///   caller: the stamp's account, server, policy and corpus are the grant's.
+///   That the library is one the grant may read, `LiveLibraryCatalog` checks
+///   before the read.
 /// - The index returns positions only, and every position stays, as
 ///   Android's live Browse keeps them (`movieIndexCard`, `seriesIndexCard`):
 ///   a key the library sync cache holds for this library shows its cached
@@ -46,10 +50,6 @@ import FerrexConnectFfi
 @MainActor
 final class LiveLibraryIndex {
     nonisolated static let capabilitiesPath = "api/v1/libraries/indices/capabilities"
-    nonisolated static let indexPath = "api/v1/libraries/indices/all"
-    nonisolated static let capabilitiesMaxBytes = 64 * 1024
-    /// Android's `LIBRARY_INDEX_MAX_MEMBERS`, the server's `ALL_LIBRARY_INDEX_LIMIT`.
-    nonisolated static let maxMembers = 100_000
     nonisolated static let capabilitiesLifetime: Duration = .seconds(300)
     /// `preparing` answers asked again before Browse says the library is preparing.
     nonisolated static let preparingRetries = 3
@@ -57,12 +57,13 @@ final class LiveLibraryIndex {
     nonisolated static let unsupportedServer = "This server does not support library sorting and filters"
     nonisolated static let unsupportedQuery = "This server cannot apply the complete library query"
     nonisolated static let mismatch = "Library index query, identity, scope or completeness did not match"
+    nonisolated static let invalidQuery = "Library query bounds are invalid; request not submitted"
 
-    private var negotiated: (scope: LibraryScope, value: LibraryIndexCapabilities, at: ContinuousClock.Instant)?
+    private var negotiated: (scope: LibraryScope, value: CatalogIndexCapabilities, at: ContinuousClock.Instant)?
     private let clock = ContinuousClock()
 
-    /// The server's order for `query` in `library`, with the capabilities it
-    /// was checked against (when they were read).
+    /// The server's order for `query` in `library`, with what the
+    /// capabilities offer Browse (when they were read).
     func read(_ query: LibraryBrowseQuery, in library: BrowseLibrary, data: LiveClientData, scope: LibraryScope) async
         -> (capabilities: LibraryIndexCapabilities?, outcome: LibraryQueryOutcome) {
         let work = Task { @MainActor () throws -> (capabilities: LibraryIndexCapabilities?, outcome: LibraryQueryOutcome) in
@@ -79,28 +80,38 @@ final class LiveLibraryIndex {
                        scope: LibraryScope) async throws
         -> (capabilities: LibraryIndexCapabilities?, outcome: LibraryQueryOutcome) {
         let stale = LibraryQueryOutcome.failure(ClientCoreReadFailure.transport(.stale).message)
-        guard let canonical = query.canonical() else {
-            return (nil, .failure("Library query bounds are invalid; request not submitted"))
+        guard let canonical = query.canonical(), let wanted = canonical.catalogIndexQuery else {
+            return (nil, .failure(Self.invalidQuery))
         }
-        let capabilities: LibraryIndexCapabilities
+        let offered: CatalogIndexCapabilities
         switch try await negotiate(data, scope) {
-        case .read(let value): capabilities = value
+        case .read(let value): offered = value
         case .refused(let outcome): return (nil, outcome)
         }
         guard data.scope == scope else { return (nil, stale) }
-        guard capabilities.supports(canonical) else {
+        let capabilities = LibraryIndexCapabilities(offered)
+        let target = IndexTarget(library: library.id.value, kind: library.kind == .movies ? .movie : .series,
+                                 query: canonical)
+        let request: CatalogIndexRequest
+        do {
+            request = try CatalogIndexRequest(requestId: data.makeRequestID(),
+                                              scope: .library(libraryId: target.library, kind: target.kind),
+                                              query: wanted, capabilities: offered, expected: nil)
+        } catch CatalogIndexRequestError.Unsupported {
             negotiated = nil
             return (capabilities, .unsupported(Self.unsupportedQuery))
+        } catch CatalogIndexRequestError.InvalidQuery {
+            return (capabilities, .failure(Self.invalidQuery))
+        } catch {
+            return (capabilities, .failure(ClientCoreReadFailure.transport(.invalidPath).message))
         }
-        let request = IndexRequest(requestID: data.makeRequestID(), library: library.id.value,
-                                   kind: library.kind == .movies ? .movie : .series, query: canonical)
-        guard let body = try? request.body() else { return (capabilities, .failure(Self.mismatch)) }
-        let native = NativeRequest(.post, path: Self.indexPath, body: .json(body), accept: .json,
-                                   evidence: [.reachability, .accessRefusal])
-        let expectation = IndexExpectation(request: request, grant: scope.grant, permitted: scope.permitted,
-                                           maximum: min(capabilities.maxMembers, Self.maxMembers))
+        guard let native = ClientCoreReads.post(request.path(), json: request.body(),
+                                                evidence: [.reachability, .accessRefusal]) else {
+            return (capabilities, .failure(ClientCoreReadFailure.transport(.invalidPath).message))
+        }
+        let authority = IndexAuthority(grant: scope.grant)
         // The cards come from the cache as it is now: the caller synced a movie library first.
-        let cache = await IndexCache.load(request, data: data, scope: scope)
+        let cache = await IndexCache.load(target, data: data, scope: scope)
         var asked = 0
         while true {
             guard data.scope == scope else { return (nil, stale) }
@@ -113,7 +124,7 @@ final class LiveLibraryIndex {
             }
             guard data.scope == scope else { return (nil, stale) }
             let read = await Task.detached(priority: .userInitiated) {
-                LibraryIndexReading.read(answer, expectation: expectation, cache: cache)
+                LibraryIndexReading.read(answer, request: request, target: target, authority: authority, cache: cache)
             }.value
             guard data.scope == scope else { return (nil, stale) }
             switch read {
@@ -142,7 +153,7 @@ final class LiveLibraryIndex {
         case .failure(let failure):
             return .refused(.failure(failure.message))
         case .success(let answer):
-            let read = IndexCapabilitiesWire.decode(answer)
+            let read = IndexCapabilitiesRead(answer)
             if case .read(let capabilities) = read, data.scope == scope { negotiated = (scope, capabilities, clock.now) }
             return read
         }
@@ -153,259 +164,142 @@ final class LiveLibraryIndex {
 
 /// The index capabilities, or what Browse shows instead.
 enum IndexCapabilitiesRead: Sendable {
-    case read(LibraryIndexCapabilities)
+    case read(CatalogIndexCapabilities)
     case refused(LibraryQueryOutcome)
+
+    /// client-core's read of the answer. Any 404, and a 501 (client-core's
+    /// `ServerFailure` 501), mean the server has no index service, as
+    /// Android's transport reads both.
+    init(_ answer: ClientCoreAnswer) {
+        do {
+            self = .read(try decodeCatalogIndexCapabilities(status: answer.status, retryAfter: answer.retryAfter,
+                                                            body: answer.body))
+        } catch ResponseError.NotFound, ResponseError.ServerFailure(501) {
+            self = .refused(.unsupported(LiveLibraryIndex.unsupportedServer))
+        } catch let error as ResponseError {
+            self = .refused(.failure(ClientCoreReadFailure.response(error).message))
+        } catch {
+            self = .refused(.failure(ClientCoreReadFailure.response(.Malformed).message))
+        }
+    }
 }
 
-/// `CatalogIndicesCapabilities` as Android's `LibraryIndexCapabilities` reads
-/// it: `schema_version` required, the rest defaulted when absent, sorts and
-/// filter modes kept as strings (an unknown one is left out by the
-/// capabilities' own rules, never a failure of the read).
-enum IndexCapabilitiesWire {
-    private struct Envelope: Decodable {
-        let status: String
-        let data: Wire
+extension LibraryIndexCapabilities {
+    /// What client-core's capabilities offer one library's Browse: their
+    /// sorts and filters when the server prepares a library's index, else
+    /// nothing (a server from before library-scoped indices offers only the
+    /// all-libraries read, which Browse does not make).
+    init(_ offered: CatalogIndexCapabilities) {
+        self.init(sorts: offered.libraryReads ? offered.sorts.map(BrowseSortField.init) : [],
+                  filters: offered.libraryReads ? offered.filterModes.map(BrowseFilterField.init) : [])
     }
+}
 
-    private struct Wire: Decodable {
-        let schema_version: Int
-        let all_libraries_v1: Bool?
-        let library_scoped_indices_v1: Bool?
-        let supported_sorts: [String]?
-        let supported_filter_modes: [String]?
-        let max_members: Int?
-    }
-
-    static func decode(_ answer: ClientCoreAnswer) -> IndexCapabilitiesRead {
-        switch answer.status {
-        case 404, 501:
-            return .refused(.unsupported(LiveLibraryIndex.unsupportedServer))
-        case 200..<300:
-            break
-        case 429, 503:
-            let busy = ResponseError.Busy(retryAfterSeconds: answer.retryAfter.flatMap(delaySeconds))
-            return .refused(.failure(ClientCoreReadFailure.response(busy).message))
-        default:
-            return .refused(.failure("Library index request returned HTTP \(answer.status)"))
+extension BrowseSortField {
+    init(_ sort: CatalogSort) {
+        self = switch sort {
+        case .title: .title
+        case .dateAdded: .dateAdded
+        case .createdAt: .createdAt
+        case .releaseDate: .releaseDate
+        case .lastWatched: .lastWatched
+        case .rating: .rating
+        case .runtime: .runtime
+        case .popularity: .popularity
+        case .bitrate: .bitrate
+        case .fileSize: .fileSize
+        case .contentRating: .contentRating
+        case .resolution: .resolution
         }
-        guard answer.body.count <= LiveLibraryIndex.capabilitiesMaxBytes,
-              let envelope = try? JSONDecoder().decode(Envelope.self, from: answer.body),
-              envelope.status == "success" else {
-            return .refused(.failure("Library index response was not understood"))
-        }
-        let wire = envelope.data
-        return .read(LibraryIndexCapabilities(
-            schemaVersion: wire.schema_version, allLibrariesV1: wire.all_libraries_v1 ?? false,
-            libraryScopedIndicesV1: wire.library_scoped_indices_v1 ?? false, supportedSorts: wire.supported_sorts ?? [],
-            supportedFilterModes: wire.supported_filter_modes ?? [], maxMembers: wire.max_members ?? 0))
     }
 
-    /// A `Retry-After` of delay-seconds as client-core reads it
-    /// (`response::delay_seconds`): spaces and tabs trimmed, digits only,
-    /// clamped to 1...86,400 (a number too large for 64 bits is the maximum).
-    /// An HTTP date is not read.
-    static func delaySeconds(_ header: String) -> UInt64? {
-        let digits = header.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-        guard !digits.isEmpty, digits.utf8.allSatisfy({ (0x30...0x39).contains($0) }) else { return nil }
-        return min(max(UInt64(digits) ?? .max, 1), 86_400)
+    var catalogSort: CatalogSort {
+        switch self {
+        case .title: .title
+        case .dateAdded: .dateAdded
+        case .createdAt: .createdAt
+        case .releaseDate: .releaseDate
+        case .lastWatched: .lastWatched
+        case .rating: .rating
+        case .runtime: .runtime
+        case .popularity: .popularity
+        case .bitrate: .bitrate
+        case .fileSize: .fileSize
+        case .contentRating: .contentRating
+        case .resolution: .resolution
+        }
+    }
+}
+
+extension BrowseFilterField {
+    init(_ mode: CatalogFilterMode) {
+        self = switch mode {
+        case .mediaType: .mediaType
+        case .genresAny: .genres
+        case .yearRange: .year
+        case .ratingRange: .rating
+        case .resolutionRange: .resolution
+        case .watchStatus: .watchStatus
+        case .titleOverviewSearch: .search
+        }
     }
 }
 
 // MARK: Request
 
-/// One library's index request (Android `LibraryCatalogRequest.create`).
-struct IndexRequest: Sendable {
-    let requestID: String
+extension LibraryBrowseQuery {
+    /// The query as client-core's request takes it, which canonicalises it
+    /// again; nil when a bound does not fit the wire's integers (never for a
+    /// canonical query).
+    var catalogIndexQuery: CatalogIndexQuery? {
+        var fits = true
+        func range(_ value: BrowseScalarRange?) -> CatalogRange? {
+            guard let value else { return nil }
+            guard let min = UInt16(exactly: value.min), let max = UInt16(exactly: value.max) else {
+                fits = false
+                return nil
+            }
+            return CatalogRange(min: min, max: max)
+        }
+        var watch: CatalogWatchStatus?
+        switch watchStatus {
+        case nil: watch = nil
+        case .unwatched: watch = .unwatched
+        case .inProgress: watch = .inProgress
+        case .completed: watch = .completed
+        case .recentlyWatched(let days):
+            if let days = UInt32(exactly: days) { watch = .recentlyWatched(days: days) } else { fits = false }
+        }
+        let query = CatalogIndexQuery(sort: sort.catalogSort, order: direction == .ascending ? .ascending : .descending,
+                                      genres: genres.sorted(), yearRange: range(yearRange), ratingRange: range(ratingRange),
+                                      resolutionRange: range(resolutionRange), watchStatus: watch, search: search)
+        return fits ? query : nil
+    }
+}
+
+/// The library and kind one read asks for, and the canonical query its page
+/// answers.
+struct IndexTarget: Sendable {
     let library: String
     let kind: CatalogMediaKind
-    /// Canonical.
     let query: LibraryBrowseQuery
 
-    /// The route value the request and its normalized query name.
+    /// The route value a card key names.
     var mediaType: String { kind == .movie ? "movie" : "series" }
-
-    /// Genre names in Rust's string order (UTF-8 bytes), as Android sends them.
-    var genres: [String] { query.genres.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) } }
-
-    /// A query that only picks the kind matches the library's whole partition.
-    var narrowsMembership: Bool { query.requiredFilterModes.count > 1 }
-
-    /// `AllLibraryIndicesRequest` with explicit nulls, as Android encodes it.
-    func body() throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return try encoder.encode(IndexRequestBody(request: self))
-    }
-
-    /// The `normalized_query` the server answers this request with (Android
-    /// `LibraryBrowseQuery.normalizedQuery`).
-    var normalizedQuery: JSONValue {
-        func range(_ value: BrowseScalarRange?) -> JSONValue {
-            guard let value else { return .null }
-            return .object(["min": .number(Double(value.min)), "max": .number(Double(value.max))])
-        }
-        var search = JSONValue.null
-        if let text = query.search {
-            search = .object(["text": .string(text), "fields": .array([.string("title"), .string("overview")]),
-                              "fuzzy": .bool(false)])
-        }
-        var watch = JSONValue.null
-        if let status = query.watchStatus { watch = IndexWatchStatus(status).normalized }
-        return .object([
-            "expression": .null,
-            "search": search,
-            "filters": .object([
-                "media_type": .string(mediaType),
-                "library_ids": .array([.string(library)]),
-                "genres": .array(genres.map(JSONValue.string)),
-                "year_range": range(query.yearRange),
-                "rating_range": range(query.ratingRange),
-                "resolution_range": range(query.resolutionRange),
-                "watch_status": watch,
-            ]),
-            "sort": .object(["primary": .string(query.sort.rawValue), "order": .string(query.direction.rawValue),
-                             "secondary": .null]),
-        ])
-    }
-}
-
-private struct IndexRequestBody: Encodable {
-    let request: IndexRequest
-
-    private enum Keys: String, CodingKey {
-        case schema_version, request_id, library_id, filters, expected
-    }
-
-    private enum FilterKeys: String, CodingKey {
-        case media_type, genres, year_range, rating_range, resolution_range, watch_status, search, sort, order
-    }
-
-    func encode(to encoder: any Encoder) throws {
-        let query = request.query
-        var root = encoder.container(keyedBy: Keys.self)
-        try root.encode(1, forKey: .schema_version)
-        try root.encode(request.requestID, forKey: .request_id)
-        try root.encode(request.library, forKey: .library_id)
-        var filters = root.nestedContainer(keyedBy: FilterKeys.self, forKey: .filters)
-        try filters.encode(request.mediaType, forKey: .media_type)
-        try filters.encode(request.genres, forKey: .genres)
-        func put<Value: Encodable>(_ value: Value?, _ key: FilterKeys) throws {
-            if let value { try filters.encode(value, forKey: key) } else { try filters.encodeNil(forKey: key) }
-        }
-        try put(query.yearRange, .year_range)
-        try put(query.ratingRange, .rating_range)
-        try put(query.resolutionRange, .resolution_range)
-        try put(query.watchStatus.map(IndexWatchStatus.init), .watch_status)
-        try put(query.search, .search)
-        try filters.encode(query.sort.rawValue, forKey: .sort)
-        try filters.encode(query.direction.rawValue, forKey: .order)
-        try root.encodeNil(forKey: .expected)
-    }
-}
-
-/// The server's `WatchStatusFilter`: an externally tagged Rust enum.
-private struct IndexWatchStatus: Encodable {
-    let status: BrowseWatchStatus
-
-    init(_ status: BrowseWatchStatus) {
-        self.status = status
-    }
-
-    private enum Outer: String, CodingKey { case RecentlyWatched }
-    private enum Inner: String, CodingKey { case days }
-
-    func encode(to encoder: any Encoder) throws {
-        switch status {
-        case .unwatched, .inProgress, .completed:
-            var container = encoder.singleValueContainer()
-            try container.encode(name)
-        case .recentlyWatched(let days):
-            var outer = encoder.container(keyedBy: Outer.self)
-            var inner = outer.nestedContainer(keyedBy: Inner.self, forKey: .RecentlyWatched)
-            try inner.encode(days, forKey: .days)
-        }
-    }
-
-    private var name: String {
-        switch status {
-        case .unwatched: "Unwatched"
-        case .inProgress: "InProgress"
-        case .completed: "Completed"
-        case .recentlyWatched: "RecentlyWatched"
-        }
-    }
-
-    var normalized: JSONValue {
-        if case .recentlyWatched(let days) = status {
-            return .object(["RecentlyWatched": .object(["days": .number(Double(days))])])
-        }
-        return .string(name)
-    }
-}
-
-/// A JSON value compared structurally: objects by keys, never by order, and a
-/// boolean never equals a number (Android compares `JsonObject`s).
-enum JSONValue: Decodable, Equatable, Sendable {
-    case null
-    case bool(Bool)
-    case number(Double)
-    case string(String)
-    case array([JSONValue])
-    case object([String: JSONValue])
-
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
-            self = .null
-        } else if let value = try? container.decode(Bool.self) {
-            self = .bool(value)
-        } else if let value = try? container.decode(Double.self) {
-            self = .number(value)
-        } else if let value = try? container.decode(String.self) {
-            self = .string(value)
-        } else if let value = try? container.decode([JSONValue].self) {
-            self = .array(value)
-        } else {
-            self = .object(try container.decode([String: JSONValue].self))
-        }
-    }
 }
 
 // MARK: Reading
 
-/// What the caller checks against its request and session.
-struct IndexExpectation: Sendable {
-    let request: IndexRequest
+/// What only the session can check of an answer client-core took
+/// (`CatalogIndexHandle`'s documentation): the stamp's account, server,
+/// policy and corpus are the grant's.
+struct IndexAuthority: Sendable {
     let grant: ContentGrant
-    let permitted: Set<String>
-    /// The advertised maximum, at most `LiveLibraryIndex.maxMembers`.
-    let maximum: Int
 
-    /// Android `LibraryCatalogResponse.validate`, but for what the handle
-    /// already checked (schema, completeness, nil ids, partitions in order,
-    /// unique media, `matched` within `total`).
-    func admits(_ summary: CatalogIndexSummary, _ items: [CatalogIndexItem]) -> Bool {
-        let stamp = summary.stamp
-        guard summary.requestId == request.requestID, permitted.contains(request.library),
-              ClientCoreReads.canonical(stamp.accountId) == grant.accountID,
-              ClientCoreReads.canonical(stamp.serverId) == grant.serverID,
-              stamp.policyRevision == grant.policyRevision, stamp.corpusRevision == grant.corpusRevision,
-              Int(summary.total) == items.count, items.count <= maximum,
-              items.allSatisfy({ $0.kind == request.kind && $0.libraryId == request.library }) else { return false }
-        let (own, other) = request.kind == .movie ? (summary.movies, summary.series) : (summary.series, summary.movies)
-        guard other.total == 0, other.matched == 0, own.matched == UInt64(items.count) else { return false }
-        return request.narrowsMembership || own.total == UInt64(items.count)
-    }
-
-    /// The answer's `normalized_query` is the one the request implies (Android
-    /// requires it on every library read, an empty library's included).
-    func echoesItsQuery(_ body: Data) -> Bool {
-        struct Envelope: Decodable {
-            struct Payload: Decodable { let normalized_query: JSONValue? }
-            let data: Payload
-        }
-        guard let echoed = (try? JSONDecoder().decode(Envelope.self, from: body))?.data.normalized_query else { return false }
-        return echoed == request.normalizedQuery
+    func admits(_ stamp: CatalogIndexStamp) -> Bool {
+        ClientCoreReads.canonical(stamp.accountId) == grant.accountID
+            && ClientCoreReads.canonical(stamp.serverId) == grant.serverID
+            && stamp.policyRevision == grant.policyRevision && stamp.corpusRevision == grant.corpusRevision
     }
 }
 
@@ -415,13 +309,13 @@ enum IndexCache: Sendable {
     case series(SeriesLibraryAccessor?)
 
     @MainActor
-    static func load(_ request: IndexRequest, data: LiveClientData, scope: LibraryScope) async -> IndexCache {
-        switch request.kind {
+    static func load(_ target: IndexTarget, data: LiveClientData, scope: LibraryScope) async -> IndexCache {
+        switch target.kind {
         case .movie:
-            let cached = await data.repository.movies(scope, library: request.library)
+            let cached = await data.repository.movies(scope, library: target.library)
             return .movies(cached)
         case .series:
-            let cached = await data.repository.series(scope, library: request.library)
+            let cached = await data.repository.series(scope, library: target.library)
             return .series(cached)
         }
     }
@@ -435,24 +329,33 @@ enum LibraryIndexReading {
         case preparing(UInt64)
         /// A refusal the endpoint documents, or any other.
         case refused(LibraryQueryOutcome)
-        /// It decoded, but the caller's checks refused it.
+        /// A valid index that does not answer the request, or the session.
         case unchecked(LibraryQueryOutcome)
         /// Checked and joined to the cache: a page, or why the cache cannot show it.
         case joined(LibraryQueryOutcome)
     }
 
-    static func read(_ answer: ClientCoreAnswer, expectation: IndexExpectation, cache: IndexCache) -> Read {
+    /// The answer to `request`, decoded and checked against it by client-core,
+    /// then checked against the session and joined to the cache.
+    static func read(_ answer: ClientCoreAnswer, request: CatalogIndexRequest, target: IndexTarget,
+                     authority: IndexAuthority, cache: IndexCache) -> Read {
         let handle: CatalogIndexHandle
         do {
-            handle = try CatalogIndexHandle.decode(status: answer.status, retryAfter: answer.retryAfter, body: answer.body)
-        } catch ResponseError.Preparing(let seconds) {
+            handle = try CatalogIndexHandle.decodeAnswer(request: request, status: answer.status,
+                                                         retryAfter: answer.retryAfter, body: answer.body)
+        } catch CatalogIndexAnswerError.Unusable(.Preparing(let seconds)) {
             return .preparing(seconds)
-        } catch let error as ResponseError {
+        } catch CatalogIndexAnswerError.Unusable(let error) {
             return .refused(refusal(error))
+        } catch CatalogIndexAnswerError.Mismatch {
+            return .unchecked(.failure(LiveLibraryIndex.mismatch))
         } catch {
             return .refused(.failure(ClientCoreReadFailure.response(.Malformed).message))
         }
         let summary = handle.summary()
+        guard authority.admits(summary.stamp) else {
+            return .unchecked(.failure(LiveLibraryIndex.mismatch))
+        }
         var items: [CatalogIndexItem] = []
         items.reserveCapacity(Int(summary.total))
         while items.count < Int(summary.total) {
@@ -460,11 +363,8 @@ enum LibraryIndexReading {
             guard !window.items.isEmpty else { break }
             items += window.items
         }
-        guard expectation.admits(summary, items), expectation.echoesItsQuery(answer.body) else {
-            return .unchecked(.failure(LiveLibraryIndex.mismatch))
-        }
-        let counts = expectation.request.kind == .movie ? summary.movies : summary.series
-        return .joined(join(items, expectation.request, counts: counts, cache: cache))
+        let counts = target.kind == .movie ? summary.movies : summary.series
+        return .joined(join(items, target, counts: counts, cache: cache))
     }
 
     /// The endpoint's refusals (`CatalogIndexHandle.decode`'s documentation).
@@ -493,7 +393,7 @@ enum LibraryIndexReading {
     /// shows as the library's status with Retry sync, unless the cache is a
     /// movie cache that repeats an identity: a sync does not change that, so
     /// its positions are all shown as not cached.
-    static func join(_ items: [CatalogIndexItem], _ request: IndexRequest, counts: CatalogIndexCount,
+    static func join(_ items: [CatalogIndexItem], _ target: IndexTarget, counts: CatalogIndexCount,
                      cache: IndexCache) -> LibraryQueryOutcome {
         let cached: [BrowseCard?]
         var ambiguous = false
@@ -504,22 +404,22 @@ enum LibraryIndexReading {
             let usable = ambiguous ? nil : accessor
             cached = items.map { item in
                 usable?.movieById(item.mediaId).flatMap { movie in
-                    movie.libraryId.canonical == request.library ? IndexCards.movie(movie) : nil
+                    movie.libraryId.canonical == target.library ? IndexCards.movie(movie) : nil
                 }
             }
         case .series(let accessor):
             cached = items.map { item in
                 accessor?.seriesById(item.mediaId).flatMap { series in
-                    series.libraryId.canonical == request.library ? IndexCards.series(series) : nil
+                    series.libraryId.canonical == target.library ? IndexCards.series(series) : nil
                 }
             }
         }
         var cards: [BrowseCard] = []
         if ambiguous || cached.contains(where: { $0 != nil }) {
             cards.reserveCapacity(items.count)
-            for (item, card) in zip(items, cached) { cards.append(card ?? IndexCards.uncached(item, request)) }
+            for (item, card) in zip(items, cached) { cards.append(card ?? IndexCards.uncached(item, target)) }
         }
-        return .success(LibraryQueryPage(query: request.query,
+        return .success(LibraryQueryPage(query: target.query,
                                          counts: LibraryIndexCounts(total: Int(clamping: counts.total),
                                                                     matched: Int(clamping: counts.matched)),
                                          cards: cards))
@@ -567,13 +467,13 @@ enum IndexCards {
     /// "Loading movie…" card, which its card summaries fill; iOS reads none,
     /// so it says the item is not cached yet). It opens the item's detail
     /// page, which reads the item on its own.
-    static func uncached(_ item: CatalogIndexItem, _ request: IndexRequest) -> BrowseCard {
-        let kind: BrowseMediaKind = request.kind == .movie ? .movie : .series
+    static func uncached(_ item: CatalogIndexItem, _ target: IndexTarget) -> BrowseCard {
+        let kind: BrowseMediaKind = target.kind == .movie ? .movie : .series
         let route = BrowseID(item.mediaId).flatMap { media in
-            BrowseID(request.library).map { BrowseDetailRoute(kind: kind, media: media, library: $0) }
+            BrowseID(target.library).map { BrowseDetailRoute(kind: kind, media: media, library: $0) }
         }
-        return BrowseCard(key: "\(request.mediaType):\(request.library):\(item.mediaId)", title: "Not cached yet",
-                          subtitle: request.kind == .movie ? "Movie" : "Series", route: route)
+        return BrowseCard(key: "\(target.mediaType):\(target.library):\(item.mediaId)", title: "Not cached yet",
+                          subtitle: target.kind == .movie ? "Movie" : "Series", route: route)
     }
 
     private static func subtitle(_ parts: [String?], fallback: String) -> String {

@@ -162,9 +162,7 @@ final class LibraryBrowseModelTests: XCTestCase {
         XCTAssertEqual(controls.unavailableReason(BrowseSortField.rating), "Browse capabilities are not yet verified")
         XCTAssertEqual(controls.unavailableReason(BrowseFilterField.year), "Browse capabilities are not yet verified")
 
-        catalog.capabilities = LibraryIndexCapabilities(
-            schemaVersion: 1, allLibrariesV1: true, libraryScopedIndicesV1: true,
-            supportedSorts: ["title", "runtime"], supportedFilterModes: ["media_type"], maxMembers: 100)
+        catalog.capabilities = LibraryIndexCapabilities(sorts: [.title, .runtime], filters: [.mediaType])
         await store.library.selectLibrary(BrowseFixture.shows)
         let series = store.library.controls
         XCTAssertEqual(series.allowedSortFields, [.title], "Series have no runtime order")

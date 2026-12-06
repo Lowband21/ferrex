@@ -1,24 +1,29 @@
 import Foundation
 import XCTest
+import FerrexConnectFfi
 import FerrexFoundation
 import FerrexPresentationCore
 @testable import FerrexClient
 
 /// Library Browse orders from the catalog index over the session's seam: the
-/// capabilities, one library's request, client-core's decode through the real
-/// export, the caller's checks Android makes, the bounded `preparing` retry,
-/// the join to the library sync cache, and a read that outlives its view.
+/// capabilities, one library's request built by client-core, client-core's
+/// check of the answer against it through the real exports, the session's
+/// checks that stay in Swift, the bounded `preparing` retry, the join to the
+/// library sync cache, and a read that outlives its view.
 ///
 /// client-core's corpus has one single-library answer (library …a1's movies
-/// for the default query), which the Swift read must admit. The other scoped
+/// for the default query), which the read must admit. The other scoped
 /// answers and the capabilities below are written in the shape the server's
 /// handlers serialise (`catalog::capabilities()`, `AllLibraryIndicesResponse`),
 /// with the normalized query in the corpus answer's own shape; the corpus's
-/// all-libraries and no-library answers are used where the caller's checks
-/// must refuse what the handle accepts. The corpus's capabilities answers go
-/// through the Swift read in `IndexCapabilitiesReadTests`.
+/// all-libraries and no-library answers are used where the request's check
+/// must refuse what a request-blind decode accepts. The capabilities'
+/// tolerance and refusals are in `IndexCapabilitiesReadTests`.
 final class LiveLibraryIndexTests: XCTestCase {
     private func id(_ n: Int) -> String { LibraryFixtures.id(n) }
+
+    /// Where client-core's request is sent.
+    private let indexPath = "api/v1/libraries/indices/all"
 
     private let requestID = LibraryFixtures.id(0xbeef)
     private let movies = BrowseLibrary(id: BrowseID(CorpusSession.movies)!, name: "Movies", kind: .movies)
@@ -100,7 +105,7 @@ final class LiveLibraryIndexTests: XCTestCase {
     @MainActor
     func testTheServersOrderComesWithCardsFromTheCache() async throws {
         let (fixture, catalog) = await fixture()
-        fixture.json.answer(LiveLibraryIndex.indexPath, scoped([id(0x102), id(0x101)]))
+        fixture.json.answer(indexPath, scoped([id(0x102), id(0x101)]))
         let response = await catalog.query(LibraryBrowseQuery(), in: movies)
         let page = try XCTUnwrap(page(response.outcome))
         XCTAssertEqual(page.query, LibraryBrowseQuery().canonical())
@@ -118,7 +123,7 @@ final class LiveLibraryIndexTests: XCTestCase {
         XCTAssertEqual(response.status?.freshness, .fresh)
 
         let read = try XCTUnwrap(fixture.json.requests.last)
-        XCTAssertEqual(fixture.json.paths(), [LiveLibraryIndex.capabilitiesPath, LiveLibraryIndex.indexPath])
+        XCTAssertEqual(fixture.json.paths(), [LiveLibraryIndex.capabilitiesPath, indexPath])
         XCTAssertEqual(read.method, .post)
         XCTAssertEqual(read.evidence, [.reachability, .accessRefusal])
         XCTAssertEqual(try json(body(read)), try json(Data((#"{"schema_version":1,"request_id":"\#(requestID)","#
@@ -131,13 +136,13 @@ final class LiveLibraryIndexTests: XCTestCase {
     }
 
     /// client-core's corpus answer to this read (`catalog_index_library/movies.json`,
-    /// rendered from the server's types with a real observation) passes the
-    /// caller's checks: the Swift read's normalized query is the server's.
+    /// rendered from the server's types with a real observation) answers the
+    /// request client-core builds for Browse's default query.
     @MainActor
     func testTheCorpusAnswerToThisReadIsAdmitted() async throws {
         let (fixture, catalog) = await fixture()
         fixture.data.makeRequestID = { LibraryFixtures.id(0xbef1) }
-        fixture.json.answer(LiveLibraryIndex.indexPath, FakeJSONServer.response(ClientCoreCorpus.catalogIndexLibraryMovies))
+        fixture.json.answer(indexPath, FakeJSONServer.response(ClientCoreCorpus.catalogIndexLibraryMovies))
         let response = await catalog.query(LibraryBrowseQuery(), in: movies)
         let page = try XCTUnwrap(page(response.outcome))
         XCTAssertEqual(page.counts, LibraryIndexCounts(total: 2, matched: 2))
@@ -158,7 +163,7 @@ final class LiveLibraryIndexTests: XCTestCase {
             + #""year_range":{"max":2020,"min":2010}},"#
             + #""search":{"fields":["title","overview"],"fuzzy":false,"text":"visitors"},"#
             + #""sort":{"order":"descending","primary":"rating","secondary":null}}"#
-        fixture.json.answer(LiveLibraryIndex.indexPath, scoped([id(0x101)], total: 2, normalized: echoed))
+        fixture.json.answer(indexPath, scoped([id(0x101)], total: 2, normalized: echoed))
         let response = await catalog.query(query, in: movies)
         let page = try XCTUnwrap(page(response.outcome))
         XCTAssertEqual(page.counts, LibraryIndexCounts(total: 2, matched: 1), "A narrowing query matches part of the library")
@@ -173,7 +178,7 @@ final class LiveLibraryIndexTests: XCTestCase {
         for wrong in [echoed.replacingOccurrences(of: #""drama","#, with: ""),
                       echoed.replacingOccurrences(of: #""fuzzy":false"#, with: #""fuzzy":true"#),
                       echoed.replacingOccurrences(of: #""days":30"#, with: #""days":31"#)] {
-            fixture.json.answer(LiveLibraryIndex.indexPath, scoped([id(0x101)], total: 2, normalized: wrong))
+            fixture.json.answer(indexPath, scoped([id(0x101)], total: 2, normalized: wrong))
             let refused = await catalog.query(query, in: movies)
             XCTAssertEqual(refused.outcome, .failure(LiveLibraryIndex.mismatch), wrong)
         }
@@ -181,24 +186,41 @@ final class LiveLibraryIndexTests: XCTestCase {
         // too, so client-core's decode refuses the whole answer.
         for mistyped in [echoed.replacingOccurrences(of: #""fuzzy":false"#, with: #""fuzzy":0"#),
                          echoed.replacingOccurrences(of: #""days":30"#, with: #""days":"30""#)] {
-            fixture.json.answer(LiveLibraryIndex.indexPath, scoped([id(0x101)], total: 2, normalized: mistyped))
+            fixture.json.answer(indexPath, scoped([id(0x101)], total: 2, normalized: mistyped))
             let refused = await catalog.query(query, in: movies)
             XCTAssertEqual(refused.outcome, .failure(ClientCoreReadFailure.response(.Malformed).message), mistyped)
         }
     }
 
-    /// What the handle accepts but the caller's checks refuse: client-core's
-    /// own all-libraries and no-library answers, and one library's answer
-    /// wrong in one part each. Each refusal forgets the capabilities.
+    /// client-core compares the echoed query once the server's type has read
+    /// it, so an echo that leaves out its null keys is the same query, where
+    /// the Swift read compared the JSON and refused it. The server always
+    /// writes those nulls.
     @MainActor
-    func testTheCallersChecksRefuseWhatTheHandleAccepts() async throws {
+    func testAnEchoWithoutItsNullKeysIsTheSameQuery() async throws {
+        let (fixture, catalog) = await fixture()
+        let bare = #"{"filters":{"genres":[],"library_ids":["\#(CorpusSession.movies)"],"media_type":"movie"},"#
+            + #""sort":{"order":"ascending","primary":"title"}}"#
+        fixture.json.answer(indexPath, scoped([id(0x101), id(0x102)], normalized: bare))
+        let response = await catalog.query(LibraryBrowseQuery(), in: movies)
+        XCTAssertEqual(try XCTUnwrap(page(response.outcome)).cards.map(\.title), ["Arrival", "Paddington 2"])
+    }
+
+    /// Valid indexes that do not answer the read: client-core's own
+    /// all-libraries and no-library answers, and one library's answer wrong in
+    /// one part each, refused by client-core's check against the request
+    /// (`Mismatch`) or, for the stamp's grant, by the session's check. Browse
+    /// says the answer did not match, apart from one it cannot read, and each
+    /// refusal forgets the capabilities.
+    @MainActor
+    func testAnAnswerThatDoesNotAnswerTheReadDidNotMatch() async throws {
         let (fixture, catalog) = await fixture()
         let defaultID = requestID
         @MainActor
         func refused(_ answer: NativeResponse, requestID: String? = nil, _ label: String,
                      file: StaticString = #filePath, line: UInt = #line) async {
             if let requestID { fixture.data.makeRequestID = { requestID } }
-            fixture.json.answer(LiveLibraryIndex.indexPath, answer)
+            fixture.json.answer(indexPath, answer)
             let before = fixture.json.count(LiveLibraryIndex.capabilitiesPath)
             let response = await catalog.query(LibraryBrowseQuery(), in: movies)
             XCTAssertEqual(response.outcome, .failure(LiveLibraryIndex.mismatch), label, file: file, line: line)
@@ -233,27 +255,27 @@ final class LiveLibraryIndexTests: XCTestCase {
         let pauses = Pauses()
         fixture.data.pause = { seconds in await pauses.add(seconds) }
         let preparing = FakeJSONServer.response(ClientCoreCorpus.errorCatalogIndexPreparing)
-        fixture.json.answer(LiveLibraryIndex.indexPath, preparing, preparing, scoped([id(0x101)]))
+        fixture.json.answer(indexPath, preparing, preparing, scoped([id(0x101)]))
         let ready = await catalog.query(LibraryBrowseQuery(), in: movies)
         XCTAssertEqual(try XCTUnwrap(page(ready.outcome)).cards.map(\.title), ["Arrival"])
         let waited = await pauses.seconds
         XCTAssertEqual(waited, [1, 1])
-        let reads = fixture.json.requests.filter { $0.path == LiveLibraryIndex.indexPath }
+        let reads = fixture.json.requests.filter { $0.path == indexPath }
         XCTAssertEqual(reads.count, 3)
         XCTAssertEqual(Set(reads.map { body($0) }).count, 1, "Asked again unchanged")
 
-        fixture.json.answer(LiveLibraryIndex.indexPath, preparing)
+        fixture.json.answer(indexPath, preparing)
         let still = await catalog.query(LibraryBrowseQuery(), in: movies)
         XCTAssertEqual(still.outcome, .preparing(retryAfterSeconds: 1))
-        XCTAssertEqual(fixture.json.count(LiveLibraryIndex.indexPath), 3 + 4)
+        XCTAssertEqual(fixture.json.count(indexPath), 3 + 4)
         let all = await pauses.seconds
         XCTAssertEqual(all.count, 2 + 3)
 
         // A preparing body without the server's Retry-After is not its answer: no retry.
-        fixture.json.answer(LiveLibraryIndex.indexPath, NativeResponse(status: 409, body: preparing.body))
+        fixture.json.answer(indexPath, NativeResponse(status: 409, body: preparing.body))
         let nearMiss = await catalog.query(LibraryBrowseQuery(), in: movies)
         XCTAssertEqual(nearMiss.outcome, .failure(ClientCoreReadFailure.response(.Conflict(code: nil)).message))
-        XCTAssertEqual(fixture.json.count(LiveLibraryIndex.indexPath), 3 + 4 + 1)
+        XCTAssertEqual(fixture.json.count(indexPath), 3 + 4 + 1)
     }
 
     /// The endpoint's refusals map to Browse's states with the copy the
@@ -263,7 +285,7 @@ final class LiveLibraryIndexTests: XCTestCase {
         let (fixture, catalog) = await fixture()
         @MainActor
         func outcome(_ answer: NativeResponse) async -> LibraryQueryOutcome {
-            fixture.json.answer(LiveLibraryIndex.indexPath, answer)
+            fixture.json.answer(indexPath, answer)
             return await catalog.query(LibraryBrowseQuery(), in: movies).outcome
         }
         let changed = await outcome(FakeJSONServer.response(ClientCoreCorpus.errorReasonToken))
@@ -278,7 +300,7 @@ final class LiveLibraryIndexTests: XCTestCase {
         XCTAssertEqual(upgrade, .unsupported("This server needs a newer Ferrex app to sort and filter libraries."))
         let busy = await outcome(NativeResponse(status: 429, headers: ["Retry-After": "30"]))
         XCTAssertEqual(busy, .failure("The server is busy. Retry in 30 seconds."))
-        fixture.json.errors[LiveLibraryIndex.indexPath] = .unreachable
+        fixture.json.errors[indexPath] = .unreachable
         let unreachable = await outcome(scoped([id(0x101)]))
         XCTAssertEqual(unreachable, .failure("The server could not be reached. Retry."))
 
@@ -297,16 +319,18 @@ final class LiveLibraryIndexTests: XCTestCase {
         other.json.answer(LiveLibraryIndex.capabilitiesPath, capabilities(schema: 2))
         let unusable = await narrow.query(LibraryBrowseQuery(), in: movies)
         XCTAssertEqual(unusable.outcome, .unsupported(LiveLibraryIndex.unsupportedQuery))
-        XCTAssertEqual(other.json.count(LiveLibraryIndex.indexPath), 0)
+        XCTAssertEqual(other.json.count(indexPath), 0)
 
         // A busy capabilities read says how long the server asked to wait, read as client-core reads it.
         other.json.answer(LiveLibraryIndex.capabilitiesPath, NativeResponse(status: 503, headers: ["Retry-After": " 30\t"]))
         let busyCapabilities = await LiveLibraryCatalog(data: other.data).query(LibraryBrowseQuery(), in: movies)
         XCTAssertEqual(busyCapabilities.outcome, .failure("The server is busy. Retry in 30 seconds."))
-        XCTAssertEqual(IndexCapabilitiesWire.delaySeconds("0"), 1)
-        XCTAssertEqual(IndexCapabilitiesWire.delaySeconds("99999999999999999999999"), 86_400)
-        XCTAssertNil(IndexCapabilitiesWire.delaySeconds("Wed, 21 Oct 2015 07:28:00 GMT"))
-        XCTAssertNil(IndexCapabilitiesWire.delaySeconds("-5"))
+        // A server whose index service answers 501 is unsupported too, as Android reads it.
+        other.json.answer(LiveLibraryIndex.capabilitiesPath, NativeResponse(status: 501))
+        let notImplemented = await LiveLibraryCatalog(data: other.data).query(LibraryBrowseQuery(), in: movies)
+        XCTAssertEqual(notImplemented.outcome, .unsupported(LiveLibraryIndex.unsupportedServer))
+        XCTAssertNil(notImplemented.capabilities)
+        XCTAssertEqual(other.json.count(indexPath), 0)
     }
 
     /// Every position of the server's order stays (Android's live Browse): a
@@ -316,7 +340,7 @@ final class LiveLibraryIndexTests: XCTestCase {
     @MainActor
     func testTheJoinKeepsEveryPositionOfTheServersOrder() async throws {
         let (fixture, catalog) = await fixture()
-        fixture.json.answer(LiveLibraryIndex.indexPath, scoped([id(0x101), id(0x999)]))
+        fixture.json.answer(indexPath, scoped([id(0x101), id(0x999)]))
         let partialResponse = await catalog.query(LibraryBrowseQuery(), in: movies)
         let partial = try XCTUnwrap(page(partialResponse.outcome))
         XCTAssertEqual(partial.counts, LibraryIndexCounts(total: 2, matched: 2))
@@ -327,7 +351,7 @@ final class LiveLibraryIndexTests: XCTestCase {
         XCTAssertEqual(uncached.route, BrowseDetailRoute(kind: .movie, media: BrowseID(id(0x999))!, library: movies.id))
         XCTAssertNil(uncached.poster)
 
-        fixture.json.answer(LiveLibraryIndex.indexPath, scoped([id(0x201)], kind: "Series", library: CorpusSession.shows))
+        fixture.json.answer(indexPath, scoped([id(0x201)], kind: "Series", library: CorpusSession.shows))
         let unsyncedResponse = await catalog.query(LibraryBrowseQuery(), in: shows)
         let unsynced = try XCTUnwrap(page(unsyncedResponse.outcome))
         XCTAssertEqual(unsynced.counts, LibraryIndexCounts(total: 1, matched: 1))
@@ -346,7 +370,7 @@ final class LiveLibraryIndexTests: XCTestCase {
         let strayID = requestID
         stray.data.makeRequestID = { strayID }
         stray.json.answer(LiveLibraryIndex.capabilitiesPath, capabilities())
-        stray.json.answer(LiveLibraryIndex.indexPath, scoped([id(0x103), id(0x101)]))
+        stray.json.answer(indexPath, scoped([id(0x103), id(0x101)]))
         await stray.ready()
         let misfiledResponse = await LiveLibraryCatalog(data: stray.data).query(LibraryBrowseQuery(), in: movies)
         let misfiled = try XCTUnwrap(page(misfiledResponse.outcome))
@@ -360,7 +384,7 @@ final class LiveLibraryIndexTests: XCTestCase {
                                                          2: (1, [CorpusDataFixture.arrival, CorpusDataFixture.paddington])]
         repeated.data.makeRequestID = { strayID }
         repeated.json.answer(LiveLibraryIndex.capabilitiesPath, capabilities())
-        repeated.json.answer(LiveLibraryIndex.indexPath, scoped([id(0x101), id(0x102)]))
+        repeated.json.answer(indexPath, scoped([id(0x101), id(0x102)]))
         await repeated.ready()
         let ambiguousResponse = await LiveLibraryCatalog(data: repeated.data).query(LibraryBrowseQuery(), in: movies)
         let ambiguous = try XCTUnwrap(page(ambiguousResponse.outcome))
@@ -379,7 +403,7 @@ final class LiveLibraryIndexTests: XCTestCase {
     @MainActor
     func testRetrySyncFillsAnUnsyncedSeriesLibrarysOrder() async throws {
         let (fixture, catalog) = await fixture()
-        fixture.json.answer(LiveLibraryIndex.indexPath, scoped([id(0x101), id(0x102)]),
+        fixture.json.answer(indexPath, scoped([id(0x101), id(0x102)]),
                             scoped([id(0x201)], kind: "Series", library: CorpusSession.shows))
         let model = LibraryBrowseModel(catalog: catalog, viewports: BrowseViewportRetention())
         model.bind(CorpusSession.identity().authority)
@@ -404,8 +428,8 @@ final class LiveLibraryIndexTests: XCTestCase {
     @MainActor
     func testAViewThatGoesAwayMidReadDoesNotStopTheRead() async throws {
         let (fixture, catalog) = await fixture()
-        fixture.json.answer(LiveLibraryIndex.indexPath, scoped([id(0x101)]))
-        fixture.json.held = [LiveLibraryIndex.indexPath]
+        fixture.json.answer(indexPath, scoped([id(0x101)]))
+        fixture.json.held = [indexPath]
         let library = movies
         let view = Task { await catalog.query(LibraryBrowseQuery(), in: library) }
         await LibraryFixtures.settle { fixture.json.waitingCount == 1 }
@@ -416,30 +440,30 @@ final class LiveLibraryIndexTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(page(response.outcome)).cards.map(\.title), ["Arrival"])
     }
 
-    /// The largest index the server answers (100,000 keys) is decoded,
-    /// checked and read window by window off the main actor; the second read
-    /// of its bytes for the normalized query is timed for the record (a
-    /// `ferrex-index-echo` line in the test log). No cache holds the keys, so
-    /// the page has the counts and no cards.
+    /// The largest index the server answers (100,000 keys) is decoded and
+    /// checked against its request by client-core, checked against the
+    /// session and read window by window off the main actor, timed for the
+    /// record (a `ferrex-index-answer` line in the test log). No cache holds
+    /// the keys, so the page has the counts and no cards.
     @MainActor
     func testTheLargestIndexIsCheckedOffTheMainActor() async throws {
-        let count = LiveLibraryIndex.maxMembers
+        let count = 100_000
         let answer = ClientCoreAnswer(scoped((0..<count).map { id(0x100000 + $0) }))
-        let identity = CorpusSession.identity()
-        let expectation = IndexExpectation(
-            request: IndexRequest(requestID: requestID, library: CorpusSession.movies, kind: .movie,
-                                  query: try XCTUnwrap(LibraryBrowseQuery().canonical())),
-            grant: LibraryScope(identity).grant, permitted: [CorpusSession.movies], maximum: count)
+        let query = try XCTUnwrap(LibraryBrowseQuery().canonical())
+        let offered = try decodeCatalogIndexCapabilities(status: 200, retryAfter: nil, body: capabilities().body)
+        let request = try CatalogIndexRequest(requestId: requestID, scope: .library(libraryId: CorpusSession.movies, kind: .movie),
+                                              query: XCTUnwrap(query.catalogIndexQuery), capabilities: offered, expected: nil)
+        let target = IndexTarget(library: CorpusSession.movies, kind: .movie, query: query)
+        let authority = IndexAuthority(grant: LibraryScope(CorpusSession.identity()).grant)
         let started = ContinuousClock.now
-        let read = await Task.detached { LibraryIndexReading.read(answer, expectation: expectation, cache: .movies(nil)) }.value
+        let read = await Task.detached {
+            LibraryIndexReading.read(answer, request: request, target: target, authority: authority, cache: .movies(nil))
+        }.value
         let whole = ContinuousClock.now - started
         guard case .joined(.success(let page)) = read else { return XCTFail("Expected a checked index, got \(read)") }
         XCTAssertEqual(page.counts, LibraryIndexCounts(total: count, matched: count))
         XCTAssertEqual(page.cards.count, 0)
-        let echoStarted = ContinuousClock.now
-        XCTAssertTrue(expectation.echoesItsQuery(answer.body))
-        let echo = ContinuousClock.now - echoStarted
-        print("ferrex-index-echo bytes=\(answer.body.count) normalized_query_read=\(echo) decode_check_windows=\(whole)")
+        print("ferrex-index-answer bytes=\(answer.body.count) decode_answer_check_windows=\(whole)")
     }
 }
 

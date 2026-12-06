@@ -70,6 +70,16 @@ enum ClientCoreReads {
         return NativeRequest(.get, path: segments, query: query, accept: .json, evidence: evidence)
     }
 
+    /// A POST of a JSON body to a request's path, such as
+    /// `CatalogIndexRequest.path()`, which starts with a slash. Nil when the
+    /// path is not a server path or carries a query.
+    static func post(_ path: String, json body: Data, evidence: NativeRequest.Evidence) -> NativeRequest? {
+        guard var request = get(path, evidence: evidence), request.query.isEmpty else { return nil }
+        request.method = .post
+        request.body = .json(body)
+        return request
+    }
+
     /// Runs a client-core decode; its refusal becomes a read failure.
     static func decoding<Value>(_ decode: () throws -> Value) -> Result<Value, ClientCoreReadFailure> {
         do {

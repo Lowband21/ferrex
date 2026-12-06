@@ -1,44 +1,25 @@
 import Foundation
 
-/// What a server advertises for prepared library indices (Android
-/// `LibraryIndexCapabilities`). Without it, sort and filter controls are
-/// disabled with copy; Browse never falls back to sorting cards itself.
+/// What a server's prepared library indices offer one library's Browse, as
+/// the data layer read them (Android `LibraryIndexCapabilities`, read by
+/// ferrex-client-core). Without it, sort and filter controls are disabled
+/// with copy; Browse never falls back to sorting cards itself.
 public struct LibraryIndexCapabilities: Hashable, Sendable {
-    public var schemaVersion: Int
-    public var allLibrariesV1: Bool
-    public var libraryScopedIndicesV1: Bool
-    public var supportedSorts: [String]
-    public var supportedFilterModes: [String]
-    public var maxMembers: Int
+    /// The sorts the server prepares for a library, in Browse's order.
+    public var availableSortFields: [BrowseSortField]
+    /// The filters the server applies to a library, in Browse's order.
+    public var availableFilterFields: [BrowseFilterField]
 
-    public init(schemaVersion: Int, allLibrariesV1: Bool, libraryScopedIndicesV1: Bool,
-                supportedSorts: [String], supportedFilterModes: [String], maxMembers: Int) {
-        self.schemaVersion = schemaVersion
-        self.allLibrariesV1 = allLibrariesV1
-        self.libraryScopedIndicesV1 = libraryScopedIndicesV1
-        self.supportedSorts = supportedSorts
-        self.supportedFilterModes = supportedFilterModes
-        self.maxMembers = maxMembers
-    }
-
-    private var usable: Bool {
-        schemaVersion == 1 && allLibrariesV1 && libraryScopedIndicesV1 && maxMembers > 0
-            && supportedSorts.count <= 32 && supportedFilterModes.count <= 32
-    }
-
-    public var availableSortFields: [BrowseSortField] {
-        usable ? BrowseSortField.allCases.filter { supportedSorts.contains($0.rawValue) } : []
-    }
-
-    public var availableFilterFields: [BrowseFilterField] {
-        usable ? BrowseFilterField.allCases.filter { supportedFilterModes.contains($0.rawValue) } : []
+    public init(sorts: [BrowseSortField], filters: [BrowseFilterField]) {
+        availableSortFields = sorts
+        availableFilterFields = filters
     }
 
     /// The server can answer `query` exactly.
     public func supports(_ query: LibraryBrowseQuery) -> Bool {
-        guard usable, let query = query.canonical() else { return false }
+        guard let query = query.canonical() else { return false }
         return availableSortFields.contains(query.sort)
-            && Set(supportedFilterModes).isSuperset(of: query.requiredFilterModes)
+            && Set(availableFilterFields.map(\.rawValue)).isSuperset(of: query.requiredFilterModes)
     }
 }
 

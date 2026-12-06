@@ -3,57 +3,19 @@ import XCTest
 import FerrexConnectFfi
 @testable import FerrexClient
 
-/// The index capabilities in ferrex-client-core's corpus (`ClientCoreCorpus`,
-/// the bytes the server's types render) and the tolerance cases in bodies
-/// written in the handler's shape, read by client-core's export and by the
-/// Swift read library Browse uses today (`IndexCapabilitiesWire`, a port of
-/// Android's `LibraryIndexCapabilities`). Both must offer a library's Browse
-/// the same sorts and filters.
+/// The index capabilities as library Browse reads them: client-core's
+/// `decodeCatalogIndexCapabilities`, then what that offers one library's
+/// Browse (`LibraryIndexCapabilities`) and the refusals `LiveLibraryIndex`
+/// shows. The corpus's answers (`ClientCoreCorpus`, the bytes the server's
+/// types render) and the tolerance cases, in bodies written in the handler's
+/// shape, are pinned to what the Swift read Browse used before offered, a
+/// port of Android's `LibraryIndexCapabilities`; both reads were compared on
+/// each of them before the Swift read was deleted.
 final class IndexCapabilitiesReadTests: XCTestCase {
     private typealias Corpus = ClientCoreCorpus
 
     private func decoded(_ answer: Corpus.Answer) throws -> CatalogIndexCapabilities {
         try decodeCatalogIndexCapabilities(status: UInt16(answer.status), retryAfter: answer.retryAfter, body: answer.body)
-    }
-
-    /// The Swift read's capabilities, or nil when it refused the answer.
-    private func swiftRead(_ answer: Corpus.Answer) -> LibraryIndexCapabilities? {
-        swiftRead(status: UInt16(answer.status), retryAfter: answer.retryAfter, body: answer.body)
-    }
-
-    private func swiftRead(status: UInt16 = 200, retryAfter: String? = nil, body: Data) -> LibraryIndexCapabilities? {
-        let read = IndexCapabilitiesWire.decode(ClientCoreAnswer(status: status, retryAfter: retryAfter, body: body))
-        guard case .read(let capabilities) = read else { return nil }
-        return capabilities
-    }
-
-    private func name(_ sort: CatalogSort) -> String {
-        switch sort {
-        case .title: "title"
-        case .dateAdded: "date_added"
-        case .createdAt: "created_at"
-        case .releaseDate: "release_date"
-        case .lastWatched: "last_watched"
-        case .rating: "rating"
-        case .runtime: "runtime"
-        case .popularity: "popularity"
-        case .bitrate: "bitrate"
-        case .fileSize: "file_size"
-        case .contentRating: "content_rating"
-        case .resolution: "resolution"
-        }
-    }
-
-    private func name(_ mode: CatalogFilterMode) -> String {
-        switch mode {
-        case .mediaType: "media_type"
-        case .genresAny: "genres_any"
-        case .yearRange: "year_range"
-        case .ratingRange: "rating_range"
-        case .resolutionRange: "resolution_range"
-        case .watchStatus: "watch_status"
-        case .titleOverviewSearch: "title_overview_search"
-        }
     }
 
     func testTheCorpusCapabilitiesProjectAsPinned() throws {
@@ -70,16 +32,14 @@ final class IndexCapabilitiesReadTests: XCTestCase {
                                                 maxMembers: 100_000))
     }
 
-    func testClientCoreOffersBrowseWhatTheSwiftReadOffers() throws {
-        for answer in [Corpus.catalogIndexCapabilitiesCurrent, Corpus.catalogIndexCapabilitiesAllLibrariesOnly] {
-            let rust = try decoded(answer)
-            let swift = try XCTUnwrap(swiftRead(answer), answer.path)
-            XCTAssertEqual(rust.libraryReads ? rust.sorts.map { name($0) } : [], swift.availableSortFields.map(\.rawValue),
-                           answer.path)
-            XCTAssertEqual(rust.libraryReads ? rust.filterModes.map { name($0) } : [],
-                           swift.availableFilterFields.map(\.rawValue), answer.path)
-            if rust.libraryReads { XCTAssertEqual(Int(rust.maxMembers), min(swift.maxMembers, LiveLibraryIndex.maxMembers)) }
-        }
+    /// A library's Browse is offered every sort and filter of the current
+    /// server, and nothing by a server that prepares only the all-libraries
+    /// index, although client-core lists its sorts.
+    func testBrowseIsOfferedOnlyWhatALibrarysIndexPrepares() throws {
+        XCTAssertEqual(LibraryIndexCapabilities(try decoded(Corpus.catalogIndexCapabilitiesCurrent)),
+                       LibraryIndexCapabilities(sorts: BrowseSortField.allCases, filters: BrowseFilterField.allCases))
+        XCTAssertEqual(LibraryIndexCapabilities(try decoded(Corpus.catalogIndexCapabilitiesAllLibrariesOnly)),
+                       LibraryIndexCapabilities(sorts: [], filters: []))
     }
 
     // MARK: Tolerance
@@ -114,38 +74,26 @@ final class IndexCapabilitiesReadTests: XCTestCase {
         var description: String { "sorts \(sorts), modes \(modes), max \(maxMembers), sends \(sendsDefault)" }
     }
 
-    /// client-core's read: offered only when it prepares a library's index,
-    /// and the default query is sent when client-core builds its request.
-    private func rustOffer(_ body: Data) throws -> Offer {
-        let rust = try decodeCatalogIndexCapabilities(status: 200, retryAfter: nil, body: body)
-        let query = CatalogIndexQuery(sort: .title, order: .ascending, genres: [], yearRange: nil, ratingRange: nil,
-                                      resolutionRange: nil, watchStatus: nil, search: nil)
+    /// client-core's read as Browse takes it: what it offers a library, and
+    /// whether client-core builds the default query's request.
+    private func offer(_ body: Data) throws -> Offer {
+        let offered = try decodeCatalogIndexCapabilities(status: 200, retryAfter: nil, body: body)
+        let browse = LibraryIndexCapabilities(offered)
+        let everything = try XCTUnwrap(LibraryBrowseQuery().catalogIndexQuery)
         let request = try? CatalogIndexRequest(requestId: LibraryFixtures.id(0xbeef),
                                                scope: .library(libraryId: CorpusSession.movies, kind: .movie),
-                                               query: query, capabilities: rust, expected: nil)
-        guard rust.libraryReads else { return Offer(sorts: [], modes: [], maxMembers: 0, sendsDefault: request != nil) }
-        return Offer(sorts: rust.sorts.map { name($0) }, modes: rust.filterModes.map { name($0) },
-                     maxMembers: Int(rust.maxMembers), sendsDefault: request != nil)
+                                               query: everything, capabilities: offered, expected: nil)
+        return Offer(sorts: browse.availableSortFields.map(\.rawValue), modes: browse.availableFilterFields.map(\.rawValue),
+                     maxMembers: offered.libraryReads ? Int(offered.maxMembers) : 0, sendsDefault: request != nil)
     }
 
-    /// The Swift read Browse uses today: what its capabilities offer, the
-    /// maximum `LiveLibraryIndex` checks an answer against, and its gate.
-    private func swiftOffer(_ body: Data) throws -> Offer {
-        let swift = try XCTUnwrap(swiftRead(body: body))
-        let sorts = swift.availableSortFields.map(\.rawValue), modes = swift.availableFilterFields.map(\.rawValue)
-        let offered = !sorts.isEmpty || !modes.isEmpty
-        return Offer(sorts: sorts, modes: modes, maxMembers: offered ? min(swift.maxMembers, LiveLibraryIndex.maxMembers) : 0,
-                     sendsDefault: swift.supports(LibraryBrowseQuery()))
-    }
-
-    /// The tolerance cases, in bodies written in the handler's shape: both
-    /// reads offer one library's Browse the same, and each offer is pinned.
-    /// An unknown sort or filter mode is dropped, never a failure, and so is
-    /// `watch_progress`, which the index does not prepare; each list counts
-    /// as sent, unknown entries included, against its limit of 32; a
-    /// `max_members` of 0 offers nothing, and one above 100,000 reads at
-    /// most 100,000.
-    func testClientCoreToleratesWhatTheSwiftReadTolerates() throws {
+    /// The tolerance cases, in bodies written in the handler's shape, each
+    /// offer as the Swift read gave it. An unknown sort or filter mode is
+    /// dropped, never a failure, and so is `watch_progress`, which the index
+    /// does not prepare; each list counts as sent, unknown entries included,
+    /// against its limit of 32; a `max_members` of 0 offers nothing, and one
+    /// above 100,000 reads at most 100,000.
+    func testTheToleranceCasesOfferWhatTheSwiftReadOffered() throws {
         let every = Offer(sorts: Self.sorts, modes: Self.modes, maxMembers: 100_000, sendsDefault: true)
         let nothing = Offer(sorts: [], modes: [], maxMembers: 0, sendsDefault: false)
         let cases: [(String, Data, Offer)] = [
@@ -165,14 +113,45 @@ final class IndexCapabilitiesReadTests: XCTestCase {
             ("max_members 100001", answer(maxMembers: 100_001), every),
         ]
         for (label, body, pinned) in cases {
-            let rust = try rustOffer(body)
-            XCTAssertEqual(rust, try swiftOffer(body), label)
-            XCTAssertEqual(rust, pinned, label)
+            XCTAssertEqual(try offer(body), pinned, label)
         }
         // Above 100,000 a library's index is still offered, the all-libraries read is not.
         let current = try decoded(Corpus.catalogIndexCapabilitiesCurrent)
         let above = try decodeCatalogIndexCapabilities(status: 200, retryAfter: nil, body: answer(maxMembers: 100_001))
         XCTAssertEqual(above, CatalogIndexCapabilities(libraryReads: true, allLibraryReads: false, sorts: current.sorts,
                                                        filterModes: current.filterModes, maxMembers: 100_000))
+    }
+
+    // MARK: Refusals
+
+    /// What Browse shows instead of capabilities, or nil when they were read.
+    private func refusal(_ status: UInt16, retryAfter: String? = nil, _ body: String = "") -> LibraryQueryOutcome? {
+        switch IndexCapabilitiesRead(ClientCoreAnswer(status: status, retryAfter: retryAfter, body: Data(body.utf8))) {
+        case .read: nil
+        case .refused(let outcome): outcome
+        }
+    }
+
+    /// Any 404 and a 501 mean the server has no index service, as Android's
+    /// transport reads them; other refusals keep client-core's typed copy.
+    /// A body without a field the server's type requires now fails the read,
+    /// where the Swift read filled in an empty list and offered nothing; a
+    /// sort that is not a string failed both.
+    func testRefusalsReachBrowseTyped() {
+        let unsupported = LibraryQueryOutcome.unsupported(LiveLibraryIndex.unsupportedServer)
+        let unreadable = LibraryQueryOutcome.failure(ClientCoreReadFailure.response(.Malformed).message)
+        XCTAssertEqual(refusal(404), unsupported)
+        XCTAssertEqual(refusal(404, #"{"error":{"message":"not_found","status":404}}"#), unsupported)
+        XCTAssertEqual(refusal(501), unsupported)
+        XCTAssertEqual(refusal(503, retryAfter: " 30\t"), .failure("The server is busy. Retry in 30 seconds."))
+        XCTAssertEqual(refusal(429, retryAfter: "Wed, 21 Oct 2015 07:28:00 GMT"), .failure("The server is busy. Retry shortly."))
+        XCTAssertEqual(refusal(500), .failure("The server failed (HTTP 500). Retry."))
+        XCTAssertEqual(refusal(200, #"{"status":"success","data":{"schema_version":1,"all_libraries_v1":true,"#
+            + #""library_scoped_indices_v1":true,"supported_filter_modes":["media_type"],"max_members":10}}"#), unreadable,
+                       "No supported_sorts")
+        XCTAssertEqual(refusal(200, #"{"status":"success","data":{"schema_version":1,"all_libraries_v1":true,"#
+            + #""library_scoped_indices_v1":true,"supported_sorts":["title",5],"supported_filter_modes":["media_type"],"#
+            + #""max_members":10}}"#), unreadable, "A sort that is not a string")
+        XCTAssertNil(refusal(200, String(decoding: answer(), as: UTF8.self)))
     }
 }

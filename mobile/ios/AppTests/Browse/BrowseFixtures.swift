@@ -24,10 +24,7 @@ enum BrowseFixture {
     }
 
     /// A server that advertises every sort and filter.
-    static let everything = LibraryIndexCapabilities(
-        schemaVersion: 1, allLibrariesV1: true, libraryScopedIndicesV1: true,
-        supportedSorts: BrowseSortField.allCases.map(\.rawValue),
-        supportedFilterModes: BrowseFilterField.allCases.map(\.rawValue), maxMembers: 50_000)
+    static let everything = LibraryIndexCapabilities(sorts: BrowseSortField.allCases, filters: BrowseFilterField.allCases)
 
     static func card(_ number: Int, in library: BrowseLibrary, title: String, routed: Bool = true) -> BrowseCard {
         let kind: BrowseMediaKind = library.kind == .movies ? .movie : .series

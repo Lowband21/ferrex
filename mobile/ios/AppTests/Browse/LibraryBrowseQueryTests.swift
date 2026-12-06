@@ -93,14 +93,11 @@ final class LibraryBrowseQueryTests: XCTestCase {
         let query = LibraryBrowseQuery(sort: .rating, direction: .descending, genres: ["drama"])
         XCTAssertTrue(BrowseFixture.everything.supports(query))
         var partial = BrowseFixture.everything
-        partial.supportedFilterModes = ["media_type", "year_range"]
+        partial.availableFilterFields = [.mediaType, .year]
         XCTAssertFalse(partial.supports(query), "A genre filter needs genres_any")
         XCTAssertTrue(partial.supports(LibraryBrowseQuery(sort: .rating)))
-        XCTAssertEqual(partial.availableFilterFields, [.mediaType, .year])
-        var future = BrowseFixture.everything
-        future.schemaVersion = 2
-        XCTAssertEqual(future.availableSortFields, [], "An unknown schema offers nothing")
-        XCTAssertFalse(future.supports(LibraryBrowseQuery()))
+        let nothing = LibraryIndexCapabilities(sorts: [], filters: [])
+        XCTAssertFalse(nothing.supports(LibraryBrowseQuery()), "A server that offers no library read answers nothing")
     }
 
     func testRequiredFilterModesCountAppliedGroups() {

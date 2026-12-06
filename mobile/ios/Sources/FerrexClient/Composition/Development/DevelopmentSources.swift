@@ -51,9 +51,7 @@ final class DevelopmentCatalog: LibraryCatalog {
     static let movies = BrowseLibrary(id: BrowseID(DevelopmentLibrary.moviesLibrary)!, name: "Movies", kind: .movies)
     static let shows = BrowseLibrary(id: BrowseID(DevelopmentLibrary.showsLibrary)!, name: "Shows", kind: .series)
 
-    static let capabilities = LibraryIndexCapabilities(
-        schemaVersion: 1, allLibrariesV1: true, libraryScopedIndicesV1: true,
-        supportedSorts: [BrowseSortField.title.rawValue], supportedFilterModes: [], maxMembers: 1_000)
+    static let capabilities = LibraryIndexCapabilities(sorts: [.title], filters: [])
 
     func libraries() async -> LibraryCatalogSnapshot {
         LibraryCatalogSnapshot(libraries: [Self.movies, Self.shows],
