@@ -106,6 +106,12 @@ public final class NativeAuthorityOwner {
     private var pendingStartUS: UInt64?
     /// The start seek was issued again because the decoder played on short of it.
     private var startSeekRepeated = false
+    /// Server watch progress (`NativePlaybackProgress`): written every
+    /// `progressCadenceUS` of playing, as Android's playback host, and at once
+    /// on pause, park, the end of the paused grace, close and the end of the file.
+    var progressCadenceUS: UInt64 = 10_000_000
+    private var lastProgressUS: UInt64 = 0
+    private lazy var progress = NativePlaybackProgress { [weak self] sample in await self?.sendProgress(sample) }
     private let itemEnds = NativeNotificationSubscriptions()
     private var mediaAttempt = UUID()
     private var cacheActivation = UUID()
@@ -436,6 +442,7 @@ public final class NativeAuthorityOwner {
     }
     /// Ends what belongs to the playback of a session that is ending.
     private func endPlaybackSession() {
+        progress.reset()
         parked = nil
         playbackStop = nil
         requested = nil
@@ -549,6 +556,7 @@ public final class NativeAuthorityOwner {
             mediaStopped(.grantLapsed)
             return
         }
+        reportProgress()
         let position = observation?.positionUS
         let duration = observation?.durationUS
         mediaAttempt = UUID()
@@ -711,6 +719,7 @@ public final class NativeAuthorityOwner {
     /// alone and keep the session, route and caches. Its last checkpoint stays,
     /// so playing it again resumes there.
     func mediaStopped(_ reason: NativePlaybackStop) {
+        if currentMedia != nil { reportProgress() }
         mediaAttempt = UUID()
         transport.invalidate()
         local.invalidate()
@@ -849,6 +858,7 @@ public final class NativeAuthorityOwner {
     private func mediaEnded() {
         guard currentMedia != nil, lifetime?.isCurrent == true else { return }
         checkpoint()
+        reportProgress(endOfFile: true)
         mediaAttempt = UUID()
         transport.invalidate()
         local.invalidate()
@@ -867,6 +877,7 @@ public final class NativeAuthorityOwner {
     /// checkpoint, and the session, its route and caches stay.
     public func stopPlayback() {
         checkpoint()
+        reportProgress()
         parkedResume?.cancel()
         parkedResume = nil
         parkedResumeID = nil
@@ -1670,6 +1681,7 @@ public final class NativeAuthorityOwner {
         currentMedia = request.file
         currentRequest = request
         currentTitle = request.title
+        lastProgressUS = HostClock.sample().continuousUS
         activeEngine = engine
         refusedPrimary = primaryRefused
         parked = nil
@@ -1758,6 +1770,7 @@ public final class NativeAuthorityOwner {
             playIntent = false
             if activeEngine == .local { local.engine.pause() } else { transport.pause() }
             checkpoint()
+            reportProgress()
         case .seek(let seconds):
             guard seconds.isFinite, seconds >= 0 else { return }
             if activeEngine == .local {
@@ -1776,6 +1789,51 @@ public final class NativeAuthorityOwner {
         publishPlayback()
         onChange?()
         if value.observedAtContinuousUS >= lastCheckpointUS + 5_000_000 { checkpoint() }
+        if value.playing, value.observedAtContinuousUS >= lastProgressUS + progressCadenceUS { reportProgress() }
+    }
+
+    /// The loaded item's position as server watch progress. Never while an
+    /// item replacement or an unconfirmed local start shows a stray position,
+    /// never without a duration, and never at zero (which deletes the row).
+    private func reportProgress(endOfFile: Bool = false) {
+        guard let request = currentRequest, lifetime?.isCurrent == true, !transport.replacingItem,
+              pendingStartUS == nil else { return }
+        var positionUS: UInt64
+        let durationUS: UInt64?
+        if activeEngine == .local {
+            guard let observation else { return }
+            positionUS = observation.positionUS
+            durationUS = observation.durationUS
+        } else {
+            let position = player.currentTime().seconds
+            let duration = player.currentItem?.duration.seconds ?? .nan
+            guard position.isFinite, position >= 0, position < Double(UInt64.max) / 1_000_000 else { return }
+            positionUS = UInt64(position * 1_000_000)
+            durationUS = duration.isFinite && duration > 0 && duration < Double(UInt64.max) / 1_000_000
+                ? UInt64(duration * 1_000_000) : nil
+        }
+        // The end of the file is its whole duration (a decoder's last clock can read zero).
+        if endOfFile, let durationUS { positionUS = durationUS }
+        guard let body = WatchProgressWire(request: request, positionUS: positionUS, durationUS: durationUS) else { return }
+        lastProgressUS = HostClock.sample().continuousUS
+        progress.report(.init(body: body, generation: sessionGeneration))
+    }
+
+    /// One progress write through the session's request seam, under the
+    /// session its sample was taken in. A failure never stops playback: a 401
+    /// refreshes and a 403 verifies access again through the seam's evidence.
+    private func sendProgress(_ sample: NativePlaybackProgress.Sample) async {
+        guard let generation = sample.generation, sessionGeneration == generation,
+              let body = try? JSONEncoder().encode(sample.body) else { return }
+        _ = try? await send(NativeRequest(.post, path: NativePlaybackProgress.path, body: .json(body),
+                                          evidence: [.reachability, .accessRefusal], maximumResponseBytes: 64 * 1024))
+    }
+
+    /// Returns once every progress write taken so far was answered or
+    /// dropped: a screen that reads watch state again after a close waits for
+    /// it, as Android's player reads again once its write is committed.
+    public func progressWritten() async {
+        await progress.written()
     }
     private func checkpoint() {
         guard let lease = lifetime, lease.isCurrent, let permit = cachePermit, let media = currentMedia,

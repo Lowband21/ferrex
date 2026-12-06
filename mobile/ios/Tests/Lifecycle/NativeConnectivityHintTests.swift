@@ -211,6 +211,26 @@ final class HintConnection: NativeConnectionPort {
     /// Dials that retire the old route and then find none, as the direct
     /// bridge does with no network.
     var failingDials = 0
+    /// `POST api/v1/watch/progress` bodies, in arrival order.
+    struct ProgressWrite: Decodable, Equatable {
+        let media_id: String
+        let media_type: String
+        let position: Double
+        let duration: Double
+        let last_media_uuid: String
+    }
+    private(set) var progressWrites: [ProgressWrite] = []
+    /// Answer progress writes with this status instead of the server's 204.
+    var progressStatus: Int?
+    /// Hold every progress write until `releaseProgress()`.
+    var holdProgress = false
+    private var progressGates: [CheckedContinuation<Void, Never>] = []
+    func releaseProgress() {
+        let gates = progressGates
+        progressGates.removeAll()
+        holdProgress = false
+        for gate in gates { gate.resume() }
+    }
     private(set) var connects = 0
     private(set) var invalidations = 0
     private(set) var tickets = 0
@@ -292,6 +312,11 @@ final class HintConnection: NativeConnectionPort {
     func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,
                   limit: Int) async throws -> NativeExchange {
         guard api.profile != nil else { throw DirectConnectionHost.Failure.unavailable }
+        if path == "api/v1/watch/progress", method == "POST", headers["Authorization"]?.hasPrefix("Bearer access-") == true {
+            progressWrites.append(try JSONDecoder().decode(ProgressWrite.self, from: XCTUnwrap(body)))
+            if holdProgress { await withCheckedContinuation { progressGates.append($0) } }
+            return NativeExchange(body: Data(), status: progressStatus ?? 204, headers: [:])
+        }
         return try await api.exchange(path: path, query: query, method: method, headers: headers, body: body, limit: limit)
     }
     private func json(_ value: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: value) }

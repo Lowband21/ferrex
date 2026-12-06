@@ -396,6 +396,25 @@ verification and packaging on synthetic archives and runs on Linux:
 ferrex-dev check -- python3 -m unittest discover -s mobile/ios/scripts -p 'test_*.py'
 ```
 
+## Playback progress
+
+`NativeAuthorityOwner` writes the server's watch progress for `play(_:)`
+requests to `POST api/v1/watch/progress` (`Lifecycle/NativePlaybackProgress.swift`),
+the legacy route Android's remote-admitted playback uses: every 10 s while
+playing, and at once on pause, park, the end of the paused grace, close and the
+end of the file (with position = duration). Writes go through the session's
+request seam in the order they were taken; while one is in flight only the
+latest sample waits, and a sample is never sent under another session. Nothing
+is written without a duration or at position zero (the server deletes the row
+for zero), nor while an item replacement or an unconfirmed local start shows a
+stray position. A progress sample is last-writer-wins, so slice A keeps no
+journal; an app kill loses up to 10 s.
+
+Divergence: the five-field body is encoded in Swift, as Android's reporter
+does, not by ferrex-client-core (the data-layer verdict's home for request
+building). Android's local Play writes ordinary viewings instead
+(`POST api/v1/watch/viewings`); both upsert the same progress row.
+
 ## Ownership and concurrency
 
 Generated UniFFI objects own Rust references; ARC releases them. Presentation
