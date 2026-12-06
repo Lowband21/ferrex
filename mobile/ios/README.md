@@ -119,9 +119,11 @@ engineering harness and never changes its scheme, tests or acceptance inventory.
   registered with `FerrexBundledFonts.register()`.
 - `Sources/FerrexClient/{Shell,Session,Settings,Detail,Browse}/`: one directory
   per client slice. iOS-only, Swift 6, iOS 17, no third-party dependencies.
-- `Sources/FerrexClient/Data/`: the client data layer (report slice 8). Today
-  library sync: checked FlatBuffers reads of the shared schemas and the
-  session-bound library cache.
+- `Sources/FerrexClient/Data/`: the client data layer (report slice 8): library
+  sync (checked FlatBuffers reads of the shared schemas and the session-bound
+  library cache), the libraries and detail records read from that cache, and
+  the JSON reads ferrex-client-core decodes (the catalog index Browse sorts by,
+  Home, and detail watch state). See "Client data" below.
 - `Sources/FerrexClient/Artwork/`: the artwork pipeline (slice 8): image
   manifest and blob reads, decoding and the bounded memory and disk caches.
 - `Sources/FerrexClient/Composition/`: the one place the slices are wired
