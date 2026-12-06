@@ -102,6 +102,9 @@ extension NativeAuthorityOwner {
     ///
     /// - Every status is returned as a `NativeResponse`; only transport and
     ///   fencing failures throw (`NativeRequestError`).
+    /// - An answer over 32 MiB throws `.tooLarge`. It is refused from its
+    ///   `Content-Length`, or once more than that has arrived, so the rest of
+    ///   it is not downloaded. It is not reachability evidence.
     /// - A 401 on the current token is reported to the shared lifecycle, which
     ///   refreshes once (single-flight); the request is then replayed once with
     ///   the new token. A second 401 is returned and reported again.
@@ -242,11 +245,13 @@ extension NativeAuthorityOwner {
             guard sessionGeneration == generation else { throw NativeRequestError.stale }
             if case DirectConnectionHost.Failure.invalidPath = error { throw NativeRequestError.invalidPath }
             if case DirectConnectionHost.Failure.stale = error { throw NativeRequestError.stale }
+            if case DirectConnectionHost.Failure.tooLarge = error { throw NativeRequestError.tooLarge }
             if prepared.evidence.contains(.reachability) { driver?.send(.unreachable(epoch: generation.epoch)) }
             throw NativeRequestError.unreachable
         }
         try Task.checkCancellation()
         guard sessionGeneration == generation else { throw NativeRequestError.stale }
+        // The host refuses earlier; a port that does not is held to the same limit.
         guard answer.body.count <= NativePreparedRequest.maximumBodyBytes else { throw NativeRequestError.tooLarge }
         return NativeResponse(status: answer.status, headers: answer.headers, body: answer.body)
     }

@@ -181,6 +181,23 @@ final class NativeSessionAPITests: XCTestCase {
         try await eventually { fixture.count("api/v1/setup/status") > probes }
     }
 
+    func testAnAnswerOverTheCapIsRefusedWithoutReportingAnOutage() async throws {
+        let fixture = SessionAPIFixture()
+        // Announced over the cap and never sent: an answer is only possible
+        // if the body is waited for.
+        let answer = ScriptedAnswer(headers: ["Content-Length": String(NativePreparedRequest.maximumBodyBytes + 1)])
+        fixture.scripted = answer
+        let owner = try started(fixture)
+        defer { owner.stop(); fixture.stop(); answer.unregister() }
+        try await signIn(owner, "alice")
+        let probes = fixture.count("api/v1/setup/status")
+        do { _ = try await owner.send(NativeRequest(path: fixture.scriptedPath)); XCTFail("an answer over the cap was returned") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .tooLarge) }
+        try await settle()
+        XCTAssertEqual(fixture.count("api/v1/setup/status"), probes, "an answer that arrived is not reachability evidence")
+        XCTAssertEqual(owner.session.state.identity?.account, alice)
+    }
+
     func testAccessRefusalEvidenceVerifiesAccessAgain() async throws {
         let fixture = SessionAPIFixture()
         let owner = try started(fixture)
@@ -432,6 +449,10 @@ final class SessionAPIFixture: NativeConnectionPort {
         let device_key_alg: String?
     }
     let gatePath = "api/v1/slow"
+    /// Answered by the host's request session, at the seam's limit, from `scripted`.
+    let scriptedPath = "api/v1/scripted"
+    var scripted: ScriptedAnswer?
+    private var scriptedSession: BoundedRequestSession?
     private let route = DirectConnectionHost()
     private lazy var sockets = URLSession(configuration: .ephemeral)
     var profile: ConnectionProfile? { route.profile }
@@ -468,7 +489,10 @@ final class SessionAPIFixture: NativeConnectionPort {
     }
     func completeLogin() { loginGate?.resume(); loginGate = nil }
     func complete() { gate?.resume(); gate = nil }
-    func stop() { sockets.invalidateAndCancel() }
+    func stop() {
+        sockets.invalidateAndCancel()
+        scriptedSession?.invalidateAndCancel()
+    }
     func count(_ path: String) -> Int { lifecycle.filter { $0.path == path }.count }
 
     func invalidate() { route.invalidate() }
@@ -542,6 +566,14 @@ final class SessionAPIFixture: NativeConnectionPort {
             }
         }
         if path == "api/v1/offline" { throw DirectConnectionHost.Failure.unavailable }
+        if path == scriptedPath, let scripted {
+            let session = scriptedSession ?? ScriptedAnswer.session()
+            scriptedSession = session
+            return try await DirectConnectionHost.exchange(in: session, route: URL(string: "https://one.example")!,
+                                                           path: "api/v1/\(scripted.id)", query: query, method: method,
+                                                           headers: headers, body: body,
+                                                           limit: NativePreparedRequest.maximumBodyBytes, isCurrent: { true })
+        }
         guard let bearer = headers["Authorization"], !rejected.contains(String(bearer.dropFirst("Bearer ".count))),
               let name = bearerUser(headers) else {
             return NativeExchange(body: Data(), status: 401, headers: [:])

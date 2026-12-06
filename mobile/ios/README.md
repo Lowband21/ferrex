@@ -209,10 +209,11 @@ from a session that ended.
 - **Sync.** The server computes the diff: movie libraries send their cached
   batch versions and fetch each stale batch; series libraries fetch stale
   bundles in chunks of 16 and resume from what arrived. The session refuses an
-  answer over 32 MiB (Android reads any size), so while a chunk's answer is
-  too large the chunk size is halved for the rest of the sync; a series too
-  large on its own is left out and the sync ends incomplete as an invalid
-  response once the others have arrived. A movie batch over 32 MiB (possible
+  answer over 32 MiB (Android reads any size) from its Content-Length, or once
+  more than that has arrived, without downloading the rest. While a chunk's
+  answer is too large the chunk size is halved for the rest of the sync; a
+  series too large on its own is left out and the sync ends incomplete as an
+  invalid response once the others have arrived. A movie batch over 32 MiB (possible
   only with a large movie batch size) fails the sync. Libraries lists the
   libraries as soon as the list is read; a movie library syncs when Libraries
   shows it, a series library's archive only on Retry. A detail

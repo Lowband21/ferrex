@@ -9,6 +9,9 @@ import FerrexConnectFfi
 public final class DirectConnectionHost {
     public enum Failure: Error {
         case stale, unavailable, invalidPath, http(Int)
+        /// The answer was larger than the request accepts; the rest of it was
+        /// not downloaded.
+        case tooLarge
         /// `connect` could not reach a usable route; never carries the route.
         case refused(NativeConnectionFailure)
     }
@@ -18,7 +21,7 @@ public final class DirectConnectionHost {
     private var generation = UUID()
     private var bridge: DirectConnection?
     private var route: URL?
-    private var session: URLSession?
+    private var session: BoundedRequestSession?
     /// Long-lived sockets get their own session: the request session's
     /// 120-second resource timeout would end them.
     private var socketSession: URLSession?
@@ -97,7 +100,7 @@ public final class DirectConnectionHost {
             configuration.waitsForConnectivity = true
             configuration.timeoutIntervalForRequest = 30
             configuration.timeoutIntervalForResource = 120
-            session = URLSession(configuration: configuration, delegate: redirects, delegateQueue: nil)
+            session = BoundedRequestSession(configuration: configuration)
             let sockets = configuration.copy() as! URLSessionConfiguration
             sockets.waitsForConnectivity = false
             sockets.timeoutIntervalForRequest = 300
@@ -144,9 +147,10 @@ public final class DirectConnectionHost {
         return route.appendingPathComponent("api/v1/stream/" + mediaID.uuidString.lowercased())
     }
 
-    /// API requests share the same route generation as native media.
+    /// API requests share the same route generation as native media. The
+    /// lifecycle's own requests take an answer of any size.
     public func request(path: String, query: [URLQueryItem] = [], method: String = "GET", headers: [String: String] = [:], body: Data? = nil) async throws -> (Data, Int) {
-        let answer = try await exchange(path: path, query: query, method: method, headers: headers, body: body)
+        let answer = try await transfer(path: path, query: query, method: method, headers: headers, body: body, limit: nil)
         return (answer.body, answer.status)
     }
 
@@ -170,27 +174,42 @@ public final class DirectConnectionHost {
     }
 
     /// The same request with the answer's headers (names lowercased). The
-    /// response URL is never returned: it is the secret route.
+    /// response URL is never returned: it is the secret route. An answer over
+    /// the product seam's limit (`NativePreparedRequest.maximumBodyBytes`) is
+    /// refused with `.tooLarge` before the rest of it is downloaded.
     func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> NativeExchange {
+        try await transfer(path: path, query: query, method: method, headers: headers, body: body,
+                           limit: NativePreparedRequest.maximumBodyBytes)
+    }
+
+    private func transfer(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,
+                          limit: Int?) async throws -> NativeExchange {
         guard let session, let route else { throw Failure.unavailable }
-        let url = try Self.resolve(route: route, path: path, query: query)
+        let attempt = generation
+        return try await Self.exchange(in: session, route: route, path: path, query: query, method: method,
+                                       headers: headers, body: body, limit: limit,
+                                       isCurrent: { self.generation == attempt })
+    }
+
+    /// One request in `session` on `route`. `isCurrent` says whether the
+    /// route generation it was sent under still holds: once it does not, the
+    /// answer or failure is `.stale`. An answer over `limit` bytes (nil: no
+    /// limit) is `.tooLarge`; no answer is `.unavailable`, never the URL error.
+    static func exchange(in session: BoundedRequestSession, route: URL, path: String, query: [URLQueryItem],
+                         method: String, headers: [String: String], body: Data?, limit: Int?,
+                         isCurrent: () -> Bool) async throws -> NativeExchange {
+        let url = try resolve(route: route, path: path, query: query)
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.httpBody = body
         request.allHTTPHeaderFields = headers
-        let attempt = generation
         do {
-            let (data, response) = try await session.data(for: request)
-            guard attempt == generation else { throw Failure.stale }
-            guard let response = response as? HTTPURLResponse else { throw Failure.unavailable }
-            var fields: [String: String] = [:]
-            for (name, value) in response.allHeaderFields {
-                if let name = name as? String { fields[name.lowercased()] = "\(value)" }
-            }
-            return NativeExchange(body: data, status: response.statusCode, headers: fields)
+            let answer = try await session.load(request, limit: limit)
+            guard isCurrent() else { throw Failure.stale }
+            return answer
         } catch {
             if error is CancellationError { throw CancellationError() }
-            if attempt != generation { throw Failure.stale }
+            if !isCurrent() { throw Failure.stale }
             if (error as? URLError)?.code == .cancelled, Task.isCancelled { throw CancellationError() }
             if let failure = error as? Failure { throw failure }
             throw Failure.unavailable
