@@ -47,7 +47,7 @@ use ferrex_model::{
 };
 use flatbuffers::FlatBufferBuilder;
 use rkyv::util::AlignedVec;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::PgPool;
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -77,34 +77,16 @@ async fn build_server(pool: PgPool) -> Result<(TestServer, AppState, TempDir)> {
     Ok((server, state, tempdir))
 }
 
+/// Public self-registration is closed, so the account is created through the
+/// account service and then logs in over HTTP.
 async fn login_test_user(
     server: &TestServer,
+    state: &AppState,
     username: &str,
 ) -> Result<String> {
-    let password = "Password#123";
-    let register = server
-        .post(v1::auth::REGISTER)
-        .json(&json!({
-            "username": username,
-            "display_name": username,
-            "password": password,
-        }))
-        .await;
-    register.assert_status_ok();
-
-    let login = server
-        .post(v1::auth::LOGIN)
-        .json(&json!({
-            "username": username,
-            "password": password,
-        }))
-        .await;
-    login.assert_status_ok();
-    let body: Value = login.json();
-    body["data"]["access_token"]
-        .as_str()
-        .map(ToOwned::to_owned)
-        .context("login response missing access_token")
+    let (_, token) =
+        common::create_test_account(server, state, username).await?;
+    Ok(token)
 }
 
 fn content_type(response: &TestResponse) -> Result<String> {
@@ -1198,7 +1180,7 @@ async fn libraries_negotiate_json_rkyv_and_flatbuffers(
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, _tempdir) = build_server(pool).await?;
-    let token = login_test_user(&server, "media_fb_libraries").await?;
+    let token = login_test_user(&server, &state, "media_fb_libraries").await?;
     create_library(&state, make_library("Movies", LibraryType::Movies)).await?;
     create_library(&state, make_library("Shows", LibraryType::Series)).await?;
 
@@ -1259,7 +1241,7 @@ async fn movie_batches_support_flatbuffers_and_preserve_rkyv(
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, _tempdir) = build_server(pool.clone()).await?;
-    let token = login_test_user(&server, "media_fb_movies").await?;
+    let token = login_test_user(&server, &state, "media_fb_movies").await?;
     let (library_id, movie_id, batch_id) = seed_movie(&state, &pool).await?;
 
     let sync_path = replace_param(
@@ -1528,7 +1510,7 @@ async fn series_bundles_support_flatbuffers_and_preserve_rkyv(
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, _tempdir) = build_server(pool.clone()).await?;
-    let token = login_test_user(&server, "media_fb_series").await?;
+    let token = login_test_user(&server, &state, "media_fb_series").await?;
     let (library_id, series_id, _season_id, _episode_id) =
         seed_series(&state, &pool).await?;
 
@@ -1656,7 +1638,8 @@ async fn series_bundle_finalization_emits_once_and_feeds_sync_fetch(
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, _tempdir) = build_server(pool.clone()).await?;
-    let token = login_test_user(&server, "media_fb_series_finalize").await?;
+    let token =
+        login_test_user(&server, &state, "media_fb_series_finalize").await?;
     let library_id = create_library(
         &state,
         make_library("Finalization", LibraryType::Series),
@@ -2048,7 +2031,8 @@ async fn series_bundle_sync_flatbuffers_manifests_are_complete_and_repair_versio
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, _tempdir) = build_server(pool.clone()).await?;
-    let token = login_test_user(&server, "media_fb_series_sync_large").await?;
+    let token =
+        login_test_user(&server, &state, "media_fb_series_sync_large").await?;
     let (library_id, series_ids) =
         seed_large_series_library(&state, &pool, LARGE_SERIES_COUNT).await?;
     let expected_series_ids = sorted_series_uuids(&series_ids);
@@ -2280,7 +2264,7 @@ async fn images_support_flatbuffers_manifest_and_iid_pending(
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, tempdir) = build_server(pool).await?;
-    let token = login_test_user(&server, "media_fb_images").await?;
+    let token = login_test_user(&server, &state, "media_fb_images").await?;
     let iid = Uuid::now_v7();
 
     let manifest = server
