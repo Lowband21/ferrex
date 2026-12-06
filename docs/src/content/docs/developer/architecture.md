@@ -22,6 +22,7 @@ Ferrex is a Rust workspace with these primary crates:
 - `ferrex-player-playback` – Extracted playback/video domain crate that owns Subwave/MPV playback state, controls, and overlay helpers behind explicit UI-shell ports.
 - `ferrex-player-foundation` – Dependency-light player primitives and contracts that must not depend on UI/video/domain crates.
 - `ferrex-core` – Shared domain types, services, and orchestration runtime.
+- `ferrex-api-types` – Serde wire types of the HTTP API (routes, request/response DTOs, query expressions), shared by the server and its clients and re-exported by `ferrex-core`.
 - `ferrex-model` – Shared data models and DTOs.
 - `ferrex-contracts` – API contracts and schema glue.
 

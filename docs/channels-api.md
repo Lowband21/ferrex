@@ -4,7 +4,7 @@ Channels are optional. Reading, previewing and saving do not start playback or w
 
 ## Authoring
 
-Authenticated routes use the normal `ApiResponse<T>` envelope and `ferrex_core::api::types::channels` DTOs. Owner identity comes exclusively from authentication.
+Authenticated routes use the normal `ApiResponse<T>` envelope and `ferrex_api_types::api::types::channels` DTOs. Owner identity comes exclusively from authentication.
 
 - `GET /api/v1/channels/capabilities` describes supported limits. First version supports repeat `stop`, selected-channel-only advancement, one active device, explicit takeover (`takeover_supported: true`), and device-local channel handoff.
 - `GET /api/v1/channels` and `GET /api/v1/channels/{id}` read private definitions.

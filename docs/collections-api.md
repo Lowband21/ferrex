@@ -1,6 +1,6 @@
 # Collections API integration notes
 
-Collections use the shared DTOs in `ferrex_core::api::types::collections` and the route constants in `ferrex_core::api::routes::v1::collections`.
+Collections use the shared DTOs in `ferrex_api_types::api::types::collections` and the route constants in `ferrex_api_types::api::routes::v1::collections`.
 
 ## Auth and routing
 

@@ -11,7 +11,7 @@ Ferrex intelligence is a backend-only safety boundary for local LLM features. Ph
 
 ## Public backend contract
 
-All public payloads are defined in `crates/ferrex-core/src/api/types/intelligence.rs` and routed by `crates/ferrex-server/src/handlers/intelligence.rs` / `crates/ferrex-server/src/routes/v1.rs`.
+All public payloads are defined in `crates/ferrex-api-types/src/api/types/intelligence.rs` and routed by `crates/ferrex-server/src/handlers/intelligence.rs` / `crates/ferrex-server/src/routes/v1.rs`.
 
 | Surface | Purpose |
 | --- | --- |

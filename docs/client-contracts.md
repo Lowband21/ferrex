@@ -38,7 +38,7 @@ sessions, and refresh keeps the device session; a password-only
 `/api/v1/auth/login` session has none and is refused by the remote channel and
 enrolment.
 
-The route constants live in `ferrex-core/src/api/routes.rs`; the remote upgrade
+The route constants live in `ferrex-api-types/src/api/routes.rs`; the remote upgrade
 is registered in the server's v1 router. Media planning lives in
 `ferrex-model/src/playback_plan.rs`. Streaming credential transport is defined
 by the playback-ticket contract, independently of the remote WebSocket.
