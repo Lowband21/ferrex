@@ -149,7 +149,7 @@ class CollectionViewQueryOwnerTest {
     private fun index(binding: CollectionAuthoringBinding, base: CollectionEditableSnapshot, query: LibraryBrowseQuery) =
         CollectionViewQueryIndex(binding.index, query, null,
             LibraryIndexStamp(binding.scope.account, binding.scope.server, binding.index.policy, binding.index.corpus, 8, 9),
-            listOf(LibraryCatalogEntry(base.items.first().media_id!!, uuid(3))), null, true, 9)
+            listOf(LibraryCatalogEntry(base.items.first().media_id!!, uuid(3))), true, 9)
 
     private fun fixture(): Pair<CollectionAuthoringBinding, CollectionEditableSnapshot> {
         val index = LibraryIndexBinding(RouteRestoreBinding(RouteRestoreIdentity("http://localhost:7777", uuid(1), "login", uuid(2)),

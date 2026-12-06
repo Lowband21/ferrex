@@ -9,11 +9,11 @@ import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.api.CurrentUser
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.contentaccess.ContentAccessSnapshot
-import com.ferrex.android.core.home.HomeJsonBounds
 import com.ferrex.android.core.library.*
 import com.ferrex.android.navigation.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -33,23 +33,23 @@ internal fun index039Library(): CachedMovieLibrary {
     val batches = LibraryFlatBuffers.parseMoviePayload(ByteBuffer.wrap(index039Bytes("movie-fetch.fb")).order(ByteOrder.LITTLE_ENDIAN), 1).getOrThrow()
     return CachedMovieLibrary(LibraryInfo(INDEX039_LIBRARY, "039 Phone Movies", LibraryKind.Movies), MovieLibraryAccessor(batches))
 }
-internal fun indexCapabilities() = LibraryIndexCapabilities(1, true, true,
-    listOf("title", "release_date", "date_added", "rating"), listOf("media_type", "rating_range"), 100000)
+internal fun indexCapabilities() = LibraryIndexCapabilities(true, true,
+    listOf(BrowseSortField.Title, BrowseSortField.DateAdded, BrowseSortField.ReleaseDate, BrowseSortField.Rating),
+    listOf(BrowseFilterField.MediaType, BrowseFilterField.Rating), 100000)
+/** What client-core makes of a capabilities answer: [LibraryIndexCapabilitiesWire]'s defaults are [indexCapabilities]. */
+internal fun indexCapabilities(wire: LibraryIndexCapabilitiesWire) =
+    (decodeLibraryIndexCapabilities(200, null, indexBody(wire)) as LibraryIndexResult.Success).value
+internal fun scopedIndexRequest(sort: MovieSortMode = MovieSortMode.TitleAsc, filter: MovieFilterMode = MovieFilterMode.All) =
+    (LibraryCatalogRequest.create(INDEX039_LIBRARY, BrowseMediaType.Movie, LibraryBrowseQuery.from(sort, filter), indexCapabilities())
+        as LibraryIndexResult.Success).value
+/** The server's answer to [request]'s body (see the wire overload). */
 internal fun indexResponse(binding: LibraryIndexBinding, request: LibraryCatalogRequest, ids: List<Int> = listOf(3, 5, 4), total: Int = 3) =
-    LibraryCatalogResponse(1, request.request_id,
-        LibraryIndexStamp(binding.route.identity.accountId, binding.route.identity.serverId, binding.policy, binding.corpus, 4, 2),
-        ids.map { LibraryCatalogEntry(CollectionMediaId("movie", indexMovie(it)), requireNotNull(request.library_id)) },
-        ids.indices.toList(), emptyList(), LibraryPartitionCounts(LibraryPartitionCount(total, ids.size), LibraryPartitionCount(0, 0)), true,
-        buildJsonObject {
-            put("expression", JsonNull); put("search", JsonNull)
-            putJsonObject("filters") {
-                put("media_type", "movie"); putJsonArray("library_ids") { add(request.library_id) }
-                put("genres", JsonArray(emptyList())); put("year_range", JsonNull); put("resolution_range", JsonNull); put("watch_status", JsonNull)
-                put("rating_range", request.filters.rating_range?.let { buildJsonObject { put("min", it.min); put("max", it.max) } } ?: JsonNull)
-            }
-            putJsonObject("sort") { put("primary", request.filters.sort); put("order", request.filters.order); put("secondary", JsonNull) }
-        })
+    indexResponse(binding, request.wire, ids, total)
+/** What client-core admits of [indexResponse]. */
+internal fun indexAdmitted(binding: LibraryIndexBinding, request: LibraryCatalogRequest, ids: List<Int> = listOf(3, 5, 4), total: Int = 3) =
+    indexResponse(binding, request, ids, total).let { LibraryCatalogIndex(it.request_id, it.stamp, it.items, it.counts) }
 
+/** Serves [LibraryCatalogResponse] renderings through client-core's decode, as the OkHttp transport does. */
 internal class FakeScopedIndexTransport(var current: LibraryIndexBinding) : LibraryIndexTransport {
     var capability: LibraryIndexResult<LibraryIndexCapabilities> = LibraryIndexResult.Success(indexCapabilities())
     val requests = mutableListOf<LibraryCatalogRequest>()
@@ -57,9 +57,9 @@ internal class FakeScopedIndexTransport(var current: LibraryIndexBinding) : Libr
     override fun isCurrent(binding: LibraryIndexBinding) = current == binding
     var capabilityCalls = 0
     override suspend fun capabilities(binding: LibraryIndexBinding) = capability.also { capabilityCalls++ }
-    override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogResponse> {
+    override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogIndex> {
         requests += request
-        return read?.invoke(binding, request) ?: LibraryIndexResult.Success(indexResponse(binding, request))
+        return (read?.invoke(binding, request) ?: LibraryIndexResult.Success(indexResponse(binding, request))).decodedFor(request)
     }
 }
 
@@ -152,7 +152,7 @@ class LibraryCatalogIndexTest {
 
     @Test fun advertisedMemberLimitAndCurrentLibraryScopeAreEnforcedBeforeAdoption() = runTest {
         val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding); val owner = controller(transport)
-        transport.capability = LibraryIndexResult.Success(indexCapabilities().copy(max_members = 2))
+        transport.capability = LibraryIndexResult.Success(indexCapabilities().copy(maxMembers = 2))
         assertTrue(owner.load(binding, index039Library(), MovieSortMode.TitleAsc, MovieFilterMode.All, null) is LibraryIndexResult.Failure)
         val reads = transport.requests.size
         val forbidden = binding.copy(route = binding.route.copy(permittedLibraries = emptySet()))
@@ -177,8 +177,9 @@ class LibraryCatalogIndexTest {
 
     @Test fun missingCapabilitiesAndUnsupportedControlsNeverReadLegacyPositions() = runTest {
         val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
-        for (capability in listOf(indexCapabilities().copy(library_scoped_indices_v1 = false), indexCapabilities().copy(schema_version = 2),
-            indexCapabilities().copy(supported_sorts = listOf("title")), indexCapabilities().copy(supported_filter_modes = listOf("media_type")))) {
+        val wire = LibraryIndexCapabilitiesWire()
+        for (capability in listOf(wire.copy(library_scoped_indices_v1 = false), wire.copy(schema_version = 2),
+            wire.copy(supported_sorts = listOf("title")), wire.copy(supported_filter_modes = listOf("media_type"))).map(::indexCapabilities)) {
             transport.capability = LibraryIndexResult.Success(capability)
             // A fresh controller per advertised capability, so no negotiation is reused from the previous iteration.
             assertTrue(controller(transport).load(binding, index039Library(), MovieSortMode.RatingDesc, MovieFilterMode.HighRated, null) is LibraryIndexResult.Unsupported)
@@ -230,12 +231,15 @@ class LibraryCatalogIndexTest {
         assertNull(owner.load(binding, index039Library(), MovieSortMode.TitleAsc, MovieFilterMode.All, null))
     }
 
-    @Test fun scopedArraysMayExceedHomeLimitsWhileDuplicatesAndDepthRemainRejected() {
-        val array = List(2049) { "0" }.joinToString(prefix = "[", postfix = "]")
-        assertThrows(Exception::class.java) { HomeJsonBounds.check(array) }
-        HomeJsonBounds.check(array, maxArray = LIBRARY_INDEX_MAX_MEMBERS)
-        assertThrows(Exception::class.java) { HomeJsonBounds.check("{\"items\":[],\"items\":[]}", maxArray = LIBRARY_INDEX_MAX_MEMBERS) }
-        assertThrows(Exception::class.java) { HomeJsonBounds.check("[".repeat(17) + "0" + "]".repeat(17), maxArray = LIBRARY_INDEX_MAX_MEMBERS) }
+    @Test fun anIndexOfManyWindowsKeepsTheServerOrderAndADuplicateKeyIsRefused() = runTest {
+        // Past one 256-key window and Home's 2,048-element bound, which the index no longer applies.
+        val binding = indexBinding(); val ids = (1..2_600).reversed().toList()
+        val request = scopedIndexRequest()
+        val read = decodeLibraryIndexAnswer(request, 200, null, indexBody(indexResponse(binding, request, ids, ids.size)))
+        assertEquals(ids.map(::indexMovie), (read as LibraryIndexResult.Success).value.items.map { it.media_id.id })
+        val duplicated = indexJson.encodeToString(indexResponse(binding, request)).replaceFirst("\"complete\":true", "\"complete\":true,\"complete\":true")
+        assertEquals(LibraryIndexResult.Failure("Library index response was not understood"),
+            decodeLibraryIndexAnswer(request, 200, null, indexBody(duplicated)))
     }
 
     @Test fun capabilityNegotiationIsReusedPerBindingButNeverPastFailureTtlOrClose() = runTest {

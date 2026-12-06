@@ -62,23 +62,16 @@ internal class CollectionSaveQaFixture(private val activity: ComponentActivity, 
         private val movies = rows.filter { it.getValue("kind").jsonPrimitive.content == "movie" }
         override fun isCurrent(binding: LibraryIndexBinding) = binding == LibraryIndexBinding.current(session, com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.value)
         override suspend fun capabilities(binding: LibraryIndexBinding) = LibraryIndexResult.Success(
-            LibraryIndexCapabilities(1, true, true, listOf("title", "release_date"), listOf("media_type"), 100_000))
-        override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogResponse> {
-            if (!isCurrent(binding) || request.library_id != movieLibrary.id) return LibraryIndexResult.Failure("Fixture authority changed")
-            if (request.filters.rating_range != null || request.filters.sort !in listOf("title", "release_date")) return LibraryIndexResult.Unsupported("Fixture has no rating or addition history")
-            val sorted = movies.sortedWith(if (request.filters.sort == "release_date") compareByDescending { it.getValue("year").jsonPrimitive.int } else compareBy { it.getValue("title").jsonPrimitive.content })
-            val query = buildJsonObject {
-                put("expression", JsonNull); put("search", JsonNull)
-                putJsonObject("filters") {
-                    put("media_type", "movie"); putJsonArray("library_ids") { add(movieLibrary.id) }; put("genres", JsonArray(emptyList()))
-                    put("year_range", JsonNull); put("rating_range", JsonNull); put("resolution_range", JsonNull); put("watch_status", JsonNull)
-                }
-                putJsonObject("sort") { put("primary", request.filters.sort); put("order", request.filters.order); put("secondary", JsonNull) }
-            }
-            return LibraryIndexResult.Success(LibraryCatalogResponse(1, request.request_id,
+            LibraryIndexCapabilities(true, true, listOf(BrowseSortField.Title, BrowseSortField.ReleaseDate), listOf(BrowseFilterField.MediaType), 100_000))
+        override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogIndex> {
+            if (!isCurrent(binding) || request.libraryId != movieLibrary.id) return LibraryIndexResult.Failure("Fixture authority changed")
+            val sort = request.query.sort
+            if (request.query.ratingRange != null || sort !in listOf(BrowseSortField.Title, BrowseSortField.ReleaseDate)) return LibraryIndexResult.Unsupported("Fixture has no rating or addition history")
+            val sorted = movies.sortedWith(if (sort == BrowseSortField.ReleaseDate) compareByDescending { it.getValue("year").jsonPrimitive.int } else compareBy { it.getValue("title").jsonPrimitive.content })
+            return LibraryIndexResult.Success(LibraryCatalogIndex(request.requestId,
                 LibraryIndexStamp(session.user.id, binding.route.identity.serverId, binding.policy, binding.corpus, 1, 0),
-                sorted.map { LibraryCatalogEntry(CollectionSaveQaLibrary.mediaId(it), movieLibrary.id) }, sorted.indices.toList(), emptyList(),
-                LibraryPartitionCounts(LibraryPartitionCount(movies.size, sorted.size), LibraryPartitionCount(0, 0)), true, query))
+                sorted.map { LibraryCatalogEntry(CollectionSaveQaLibrary.mediaId(it), movieLibrary.id) },
+                LibraryPartitionCounts(LibraryPartitionCount(movies.size, sorted.size), LibraryPartitionCount(0, 0))))
         }
     }
     private val imageCache = ImageDiskCache(File(activity.cacheDir, "collection-save-001/images"))

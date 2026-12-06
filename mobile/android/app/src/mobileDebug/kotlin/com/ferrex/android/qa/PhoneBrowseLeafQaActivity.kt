@@ -204,8 +204,8 @@ private fun AuthoredBrowseEditorDialog(legacy: Boolean, record: (Map<String, Jso
     if (!open) return
     val parsed = selection.inputs?.parse(selection.draft)
     val state = LibraryBrowseControlsState(library = LibraryInfo(MOVIE_LIBRARY, "Authored Movies", LibraryKind.Movies),
-        selection = selection, capabilities = LibraryIndexCapabilities(1, true, true,
-            BrowseSortField.entries.map { it.wire }, BrowseFilterField.entries.map { it.capability }, 100000),
+        selection = selection, capabilities = LibraryIndexCapabilities(true, true,
+            BrowseSortField.entries, BrowseFilterField.entries, 100000),
         draftError = parsed?.errors?.values?.firstOrNull(), inputErrors = parsed?.errors.orEmpty())
     val callbacks = LibraryBrowseControlsCallbacks(onDraftChange = { value ->
         val inputs = selection.inputs?.mergeTypedChanges(selection.draft, value)
@@ -285,7 +285,7 @@ private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: L
             val binding = LibraryIndexBinding(com.ferrex.android.navigation.RouteRestoreBinding(
                 com.ferrex.android.navigation.RouteRestoreIdentity(session.serverUrl, session.user.id, "authored-leaf", server),
                 session.sessionKey, "authored-no-authority", 1, setOf(movies.id)), 1, 1)
-            val capabilities = LibraryIndexCapabilities(1, true, true, listOf("title"), listOf("media_type"), 100000)
+            val capabilities = LibraryIndexCapabilities(true, true, listOf(BrowseSortField.Title), listOf(BrowseFilterField.MediaType), 100000)
             val fixture = ResolvedLibraryQueryIndex(binding, movies, query, capabilities,
                 LibraryIndexStamp(session.user.id, server, 1, 1, 1, 1), cards.map {
                     LibraryCatalogEntry(com.ferrex.android.core.collections.CollectionMediaId("movie", it.route.mediaId), movies.id)

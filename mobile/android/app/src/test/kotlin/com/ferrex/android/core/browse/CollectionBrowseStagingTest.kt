@@ -9,7 +9,7 @@ class CollectionBrowseStagingTest {
         var reads = 0
         override fun isCurrent(binding: LibraryIndexBinding) = this.binding == binding
         override suspend fun capabilities(binding: LibraryIndexBinding) = error("Staging must use the existing collection reader")
-        override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogResponse> {
+        override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogIndex> {
             reads++; return LibraryIndexResult.Failure("Unexpected scoped read")
         }
     }
@@ -19,7 +19,7 @@ class CollectionBrowseStagingTest {
         val display = CollectionBrowseDisplayScope(INDEX_SERVER, "Collection fixture", null)
         controls.bindCollection(binding, display)
         assertNull(controls.state.value.library); assertFalse(controls.state.value.canApply)
-        val cap = indexCapabilities().copy(library_scoped_indices_v1 = false)
+        val cap = indexCapabilities().copy(libraryReads = false)
         assertTrue(controls.adoptCollectionCapabilities(binding, display, controls.state.value.generation, cap))
         assertTrue(controls.state.value.canApply) // Saved order has not applied a scalar query yet.
         assertTrue(controls.state.value.allowedSortFields.isNotEmpty())

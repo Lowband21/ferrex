@@ -79,17 +79,16 @@ internal class LibraryIndexController(
         if (!capability.value.supportsAllForCollection(canonical)) {
             forgetCapabilities(); return LibraryIndexResult.Unsupported("This server cannot apply the complete collection view query")
         }
-        val request = LibraryCatalogRequest.forCollection(canonical, mediaType)
+        val request = when (val built = LibraryCatalogRequest.forCollection(canonical, mediaType, binding.route.permittedLibraries, capability.value)) {
+            is LibraryIndexResult.Success -> built.value
+            else -> { forgetCapabilities(); return built.failureOnly() }
+        }
         val read = transport.read(binding, request)
         if (!current()) return changed()
         if (read !is LibraryIndexResult.Success) { forgetCapabilities(); return read.failureOnly() }
-        val result = withContext(dispatcher) {
-            try {
-                read.value.validateAllForCollection(binding, request, capability.value.max_members)
-                LibraryIndexResult.Success(CollectionViewQueryIndex(binding, canonical, mediaType, read.value.stamp,
-                    read.value.items, read.value.normalized_query, read.value.complete, token, capability.value))
-            } catch (_: Exception) { LibraryIndexResult.Failure("Collection view index query, identity, scope or completeness did not match") }
-        }
+        val result = if (read.value.belongsTo(binding)) LibraryIndexResult.Success(CollectionViewQueryIndex(binding, canonical,
+            mediaType, read.value.stamp, read.value.items, true, token, capability.value))
+        else LibraryIndexResult.Failure("Collection view index query, identity, scope or completeness did not match")
         if (result !is LibraryIndexResult.Success) forgetCapabilities()
         return synchronized(lock) { if (current()) result else changed() }
     }
@@ -117,17 +116,17 @@ internal class LibraryIndexController(
         if (!capability.value.supports(canonical)) {
             forgetCapabilities(); return LibraryIndexResult.Unsupported("This server cannot apply the complete library query")
         }
-        val request = LibraryCatalogRequest.create(library.id, kind, canonical)
+        val request = when (val built = LibraryCatalogRequest.create(library.id, kind, canonical, capability.value)) {
+            is LibraryIndexResult.Success -> built.value
+            else -> { forgetCapabilities(); return built.failureOnly() }
+        }
         val read = transport.read(binding, request)
         if (!current()) return null
         if (read !is LibraryIndexResult.Success) { forgetCapabilities(); return read.failureOnly() }
-        val result = withContext(dispatcher) {
-            try {
-                read.value.validate(binding, request, capability.value.max_members)
-                LibraryIndexResult.Success(ResolvedLibraryQueryIndex(binding, library, canonical, capability.value,
-                    read.value.stamp, read.value.items, if (kind == BrowseMediaType.Movie) read.value.counts.movies else read.value.counts.series, token))
-            } catch (_: Exception) { LibraryIndexResult.Failure("Library index query, identity, scope or completeness did not match") }
-        }
+        val result = if (read.value.belongsTo(binding)) LibraryIndexResult.Success(ResolvedLibraryQueryIndex(binding, library, canonical,
+            capability.value, read.value.stamp, read.value.items,
+            if (kind == BrowseMediaType.Movie) read.value.counts.movies else read.value.counts.series, token))
+        else LibraryIndexResult.Failure("Library index query, identity, scope or completeness did not match")
         if (result !is LibraryIndexResult.Success) forgetCapabilities()
         return synchronized(lock) {
             if (!current()) null else result

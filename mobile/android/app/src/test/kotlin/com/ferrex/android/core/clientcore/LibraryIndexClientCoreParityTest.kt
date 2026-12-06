@@ -5,16 +5,16 @@ import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.BrowseSortField
 import com.ferrex.android.core.browse.LIBRARY_INDEX_MAX_MEMBERS
 import com.ferrex.android.core.browse.LibraryBrowseQuery
-import com.ferrex.android.core.browse.LibraryCatalogEntry
+import com.ferrex.android.core.browse.LibraryCatalogEntryWire
+import com.ferrex.android.core.browse.LibraryCatalogIndex
 import com.ferrex.android.core.browse.LibraryCatalogRequest
-import com.ferrex.android.core.browse.LibraryCatalogResponse
 import com.ferrex.android.core.browse.LibraryIndexBinding
 import com.ferrex.android.core.browse.LibraryIndexCapabilities
 import com.ferrex.android.core.browse.LibraryIndexCredentials
 import com.ferrex.android.core.browse.LibraryIndexResult
 import com.ferrex.android.core.browse.LibraryIndexStamp
 import com.ferrex.android.core.browse.OkHttpLibraryIndexTransport
-import com.ferrex.android.core.browse.decodeIndexEnvelope
+import com.ferrex.android.core.browse.decodeLibraryIndexCapabilities
 import com.ferrex.android.core.browse.indexJson
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.collections.collectionCanonicalHash
@@ -44,6 +44,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -62,6 +63,8 @@ private const val INDEX_PATH = "/api/v1/libraries/indices/all"
 private const val CAPABILITIES_PATH = "/api/v1/libraries/indices/capabilities"
 /** decodeAnswer's refusal of a valid index that does not answer its request. */
 private const val MISMATCH = "Mismatch"
+/** LibraryIndexController's refusal, before sending, of a library the session may not read. */
+private const val OUTSIDE_THE_GRANT = "Library is outside the current grant"
 
 /** A client-core sort or filter mode as the capabilities name it: the generated enum's name is the wire name. */
 private val CatalogSort.wire: String get() = name.lowercase()
@@ -69,25 +72,25 @@ private val CatalogFilterMode.wire: String get() = name.lowercase()
 
 /**
  * The library catalog index (`POST /api/v1/libraries/indices/all`) and its capabilities
- * (`GET /api/v1/libraries/indices/capabilities`) through both decoders, on ferrex-client-core's corpus
- * (catalog_index, catalog_index_library, catalog_index_capabilities, and the AppError bodies in errors).
+ * (`GET /api/v1/libraries/indices/capabilities`), on ferrex-client-core's corpus (catalog_index, catalog_index_library,
+ * catalog_index_capabilities, and the AppError bodies in errors), now that Android reads both through client-core.
  *
- * Android's side is production code: [OkHttpLibraryIndexTransport] (byte bound, UTF-8, HomeJsonBounds, envelope,
- * DTOs, error classification) over MockWebServer answering with the corpus bytes, then the check LibraryIndexController
- * applies before it admits an index: [LibraryCatalogResponse.validateAllForCollection] for the all-libraries read and
- * [LibraryCatalogResponse.validate] for one library's, against the request the controller builds (forCollection or
- * create, for the default query, with the answer's request ID) and the max_members of the corpus capabilities. The
- * session is the one the answer is stamped for, reading the libraries its normalized query names.
+ * Android's side is production code: [OkHttpLibraryIndexTransport] (byte bound, client-core's decode, windows, the
+ * mapping into Android's types and messages) over MockWebServer answering with the corpus bytes, for the request
+ * LibraryCatalogRequest builds (forCollection or create, for the default query, with the answer's request ID and the
+ * corpus capabilities), then the checks LibraryIndexController makes before it admits an index: the library is one the
+ * session may read (before sending) and [LibraryCatalogIndex.belongsTo]. The session is the one the answer is stamped
+ * for, reading the libraries its normalized query names.
  *
- * client-core's side runs in Rust through ferrex-connect-ffi's generated bindings:
- * - [indexReadsTheSame]: CatalogIndexHandle.decode, plus the checks CatalogIndex's documentation leaves to a caller of
- *   decode;
+ * client-core's side runs in Rust through ferrex-connect-ffi's generated bindings alone:
  * - [indexAnswersTheSame] and [libraryIndexAnswersTheSame]: CatalogIndexHandle.decodeAnswer against the
  *   CatalogIndexRequest built in Rust for the same read from the same capabilities, plus the authority checks it
  *   leaves to its caller;
- * - [capabilitiesOfferTheSame]: decodeCatalogIndexCapabilities, and the requests it lets a host build.
+ * - [capabilitiesOfferTheSame]: decodeCatalogIndexCapabilities, and the requests it lets a host build, against what
+ *   LibraryIndexCapabilities offers (its supports and supportsAllForCollection restate that rule in Kotlin).
  *
- * [Divergence] names every disagreement.
+ * [Divergence] lists no index entry: Android adopted client-core's behaviour, so a disagreement on these roots is a
+ * mapping fault. Only the refusal mapping Android keeps is recorded (errors).
  */
 class LibraryIndexClientCoreParityTest {
     private data class IndexProjection(val summary: CatalogIndexSummary, val items: List<CatalogIndexItem>)
@@ -104,30 +107,31 @@ class LibraryIndexClientCoreParityTest {
 
     /**
      * [case] read for [session], whose request client-core builds from capabilities offering [maximum] keys (the corpus
-     * capabilities' when null) and Android checks with the same maximum; [coreReads] is decodeAnswer's outcome, a
-     * Mismatch when false.
+     * capabilities' when null), as Android's does; [coreReads] is decodeAnswer's outcome, a Mismatch when false.
      */
     private class AnswerCheck(val case: Case, val session: Session, val coreReads: Boolean, val maximum: Int?)
 
-    /** [case] with what Android and client-core each offer for it (null when that side refuses it). */
-    private class CapabilityCase(val case: Case, val android: Offers?, val core: Offers? = android)
+    /** [case] with what both sides offer for it (null when they refuse it). */
+    private class CapabilityCase(val case: Case, val offers: Offers?)
 
     private class Session(
         val requestId: String, val account: String, val server: String, val policy: Long, val corpus: Long,
         val libraries: Set<String>, val query: LibraryBrowseQuery,
         /** The library of one library's read, and its kind; null for the all-libraries read of both kinds. */
         val library: String?, val kind: BrowseMediaType?,
-        /** The stamp the request sends as `expected`, or null. */
+        /** The stamp an all-libraries request sends as `expected`, or null. */
         val expected: LibraryIndexStamp? = null,
     ) {
         /**
-         * What LibraryIndexController sends for this read and query, with the answer's request ID:
-         * LibraryCatalogRequest.forCollection for both kinds, or create for one library. create takes no `expected`;
-         * [expecting] sets one only to show what validate does with it.
+         * What LibraryIndexController sends for this read and query from [capabilities], with the answer's request ID:
+         * LibraryCatalogRequest.forCollection for both kinds, or create for one library (which never sends `expected`).
          */
-        val request: LibraryCatalogRequest = if (library == null)
-            LibraryCatalogRequest.forCollection(query.canonical(), null, expected).copy(request_id = requestId)
-        else LibraryCatalogRequest.create(library, requireNotNull(kind), query.canonical()).copy(request_id = requestId, expected = expected)
+        fun request(capabilities: LibraryIndexCapabilities): LibraryCatalogRequest = (if (library == null)
+            LibraryCatalogRequest.forCollection(query, null, libraries, capabilities, expected, requestId)
+        else {
+            check(expected == null) { "a library read sends no expected stamp" }
+            LibraryCatalogRequest.create(library, requireNotNull(kind), query, capabilities, requestId)
+        } as LibraryIndexResult.Success).value
 
         /** This read's request built in client-core from [capabilities], for the same query. The caller closes it. */
         fun coreRequest(capabilities: CatalogIndexCapabilities) = CatalogIndexRequest(requestId,
@@ -160,10 +164,6 @@ class LibraryIndexClientCoreParityTest {
                 val query = LibraryBrowseQuery()
                 val library = if (fixture.family == INDEX_LIBRARY) libraries.single() else null
                 val kind = library?.let { BrowseMediaType.fromApi(filters?.getValue("media_type")?.jsonPrimitive?.content) }
-                if (normalized != null) assertEquals("$fixture answers the default query over its libraries; update the " +
-                    "parity test's request if the corpus changed its query",
-                    if (library == null) query.normalizedAllForCollection(libraries, null)
-                    else query.normalizedQuery(library, requireNotNull(kind)), normalized)
                 return Session(data.getValue("request_id").jsonPrimitive.content, stamp.getValue("account_id").jsonPrimitive.content,
                     stamp.getValue("server_id").jsonPrimitive.content, stamp.getValue("policy_revision").jsonPrimitive.long,
                     stamp.getValue("corpus_revision").jsonPrimitive.long, libraries, query, library, kind)
@@ -189,9 +189,9 @@ class LibraryIndexClientCoreParityTest {
         fun binding(session: Session) = LibraryIndexBinding(RouteRestoreBinding(RouteRestoreIdentity(origin, session.account,
             "parity", session.server), "parity", "grant", 1, session.libraries), session.policy, session.corpus)
 
-        fun read(session: Session, case: Case): LibraryIndexResult<LibraryCatalogResponse> {
+        fun read(session: Session, case: Case, capabilities: LibraryIndexCapabilities): LibraryIndexResult<LibraryCatalogIndex> {
             answer = INDEX_PATH to case
-            return runBlocking { withTimeout(15_000) { transport.read(binding(session), session.request) } }
+            return runBlocking { withTimeout(15_000) { transport.read(binding(session), session.request(capabilities)) } }
         }
 
         fun capabilities(session: Session, case: Case): LibraryIndexResult<LibraryIndexCapabilities> {
@@ -208,7 +208,9 @@ class LibraryIndexClientCoreParityTest {
 
         /** The server's capabilities in the corpus (catalog_index_capabilities/current), as each side reads them. */
         private val serverCapabilities by lazy { ClientCoreCorpus.fixture(INDEX_CAPABILITIES, "current") }
-        private val androidCorpusCapabilities by lazy { decodeIndexEnvelope<LibraryIndexCapabilities>(serverCapabilities.bytes.decodeToString()) }
+        private val androidCorpusCapabilities by lazy {
+            (decodeLibraryIndexCapabilities(200, null, serverCapabilities.bytes) as LibraryIndexResult.Success).value
+        }
         private val coreCorpusCapabilities by lazy { decodeCatalogIndexCapabilities(200.toUShort(), null, serverCapabilities.bytes) }
         /** A session to read the capabilities for: the transport binds every request to one. */
         private val anySession by lazy { Session.of(ClientCoreCorpus.fixtures(INDEX).first()) }
@@ -249,23 +251,6 @@ class LibraryIndexClientCoreParityTest {
         else Outcome.Fails("Unusable: ${error?.describe() ?: e}")
     }
 
-    /** The caller's checks CatalogIndex documents for decode, for this request (no `expected`, both kinds) and session. */
-    private fun hosted(outcome: Outcome, session: Session): Outcome {
-        val index = (outcome as? Outcome.Reads)?.projection as? IndexProjection ?: return outcome
-        val summary = index.summary
-        val refusal = when {
-            summary.requestId != session.requestId -> "another request's index"
-            summary.stamp.accountId != session.account || summary.stamp.serverId != session.server ||
-                summary.stamp.policyRevision != session.policy || summary.stamp.corpusRevision != session.corpus -> "another session's stamp"
-            summary.total > LIBRARY_INDEX_MAX_MEMBERS.toUInt() -> "more keys than asked for"
-            !session.query.narrowsMembership && (summary.movies.total != summary.movies.matched ||
-                summary.series.total != summary.series.matched) -> "an unnarrowed query's totals are not its matches"
-            index.items.any { it.libraryId !in session.libraries } -> "a key from a library the session may not read"
-            else -> null
-        }
-        return refusal?.let { Outcome.Fails("host: $it") } ?: outcome
-    }
-
     /**
      * What CatalogIndex documents decodeAnswer leaves to its caller: the stamp's account, server, policy and corpus are
      * the session's, and one library's read is of a library the session may read (checked before sending).
@@ -303,9 +288,9 @@ class LibraryIndexClientCoreParityTest {
 
     // ---- Android
 
-    private fun androidDecoded(session: Session, case: Case): Outcome = decoded(android.read(session, case))
+    private fun androidDecoded(session: Session, case: Case): Outcome = decoded(android.read(session, case, androidCorpusCapabilities))
 
-    private fun decoded(read: LibraryIndexResult<LibraryCatalogResponse>): Outcome = when (read) {
+    private fun decoded(read: LibraryIndexResult<LibraryCatalogIndex>): Outcome = when (read) {
         is LibraryIndexResult.Success -> Outcome.Reads(projection(read.value))
         is LibraryIndexResult.Preparing -> Outcome.Reads(Preparing(read.retryAfterSeconds))
         is LibraryIndexResult.Failure -> Outcome.Fails(read.message)
@@ -314,30 +299,23 @@ class LibraryIndexClientCoreParityTest {
     }
 
     /**
-     * Android's index as LibraryIndexController admits it: the transport's read, then validateAllForCollection (all
-     * libraries) or validate (one library) with [maximum] keys.
+     * Android's index as LibraryIndexController admits it, with capabilities offering [maximum] keys: a library the
+     * session may not read is refused before sending; otherwise the transport's read, then [LibraryCatalogIndex.belongsTo].
      */
-    private fun androidAdmitted(session: Session, case: Case, maximum: Int = androidCorpusCapabilities.max_members): Outcome =
-        when (val read = android.read(session, case)) {
-            is LibraryIndexResult.Success -> {
-                val check = if (session.library == null) "validateAllForCollection" else "validate"
-                try {
-                    if (session.library == null) read.value.validateAllForCollection(android.binding(session), session.request, maximum)
-                    else read.value.validate(android.binding(session), session.request, maximum)
-                    Outcome.Reads(projection(read.value))
-                } catch (e: Exception) {
-                    val line = e.stackTrace.firstOrNull { it.methodName == check }?.lineNumber
-                    Outcome.Fails(check + (line?.let { " line $it" } ?: ""))
-                }
-            }
+    private fun androidAdmitted(session: Session, case: Case, maximum: Int = androidCorpusCapabilities.maxMembers): Outcome {
+        if (session.library != null && session.library !in session.libraries) return Outcome.Fails(OUTSIDE_THE_GRANT)
+        return when (val read = android.read(session, case, androidCorpusCapabilities.copy(maxMembers = maximum))) {
+            is LibraryIndexResult.Success -> if (read.value.belongsTo(android.binding(session))) Outcome.Reads(projection(read.value))
+                else Outcome.Fails("belongsTo")
             else -> decoded(read)
         }
+    }
 
     /** Android's index, restated in client-core's projection types. */
-    private fun projection(index: LibraryCatalogResponse): Any = runCatching {
+    private fun projection(index: LibraryCatalogIndex): Any = runCatching {
         fun count(total: Int, matched: Int) = CatalogIndexCount(total.u64(), matched.u64())
         IndexProjection(
-            CatalogIndexSummary(index.request_id, with(index.stamp) {
+            CatalogIndexSummary(index.requestId, with(index.stamp) {
                 CatalogIndexStamp(account_id, server_id, policy_revision, corpus_revision, catalog_sequence, watch_sequence)
             }, index.items.size.toUInt(), count(index.counts.movies.total, index.counts.movies.matched),
                 count(index.counts.series.total, index.counts.series.matched)),
@@ -356,13 +334,13 @@ class LibraryIndexClientCoreParityTest {
         val all = BrowseSortField.entries.filter { supportsAllForCollection(LibraryBrowseQuery(sort = it)) }.map { it.wire }
         Offers(
             Offer(availableSortFields.map { it.wire }, availableFilterFields.map { it.capability }, library,
-                if (library.isEmpty()) 0 else max_members.toLong()),
+                if (library.isEmpty()) 0 else maxMembers.toLong()),
             Offer(availableCollectionSortFields.map { it.wire }, availableCollectionFilterFields.map { it.capability }, all,
-                if (all.isEmpty()) 0 else max_members.toLong()),
+                if (all.isEmpty()) 0 else maxMembers.toLong()),
         )
     }
 
-    /** Android's capabilities through the production transport (byte bound, 404 and 501 as unsupported, bounds, DTO). */
+    /** Android's capabilities through the production transport (byte bound, 404 and 501 as unsupported, client-core). */
     private fun androidOffers(case: Case): Outcome = when (val read = android.capabilities(anySession, case)) {
         is LibraryIndexResult.Success -> Outcome.Reads(offers(read.value))
         is LibraryIndexResult.Unsupported -> Outcome.Fails("unsupported (${read.message})")
@@ -375,12 +353,12 @@ class LibraryIndexClientCoreParityTest {
 
     private fun rendered(fixture: CorpusFixture) = Case(fixture.family, fixture.name, "", "$", null, fixture.bytes)
 
-    /** [body] with its observation's membership hash recomputed from its keys, as Android computes it. */
+    /** [body] with its observation's membership hash recomputed from its keys, as the server computes it. */
     private fun reproved(body: JsonElement): JsonElement {
         val data = (body as JsonObject).getValue("data").jsonObject
         if (data["observation"] !is JsonObject) return body
         val entries = runCatching {
-            indexJson.decodeFromJsonElement(ListSerializer(LibraryCatalogEntry.serializer()), data.getValue("items"))
+            indexJson.decodeFromJsonElement(ListSerializer(LibraryCatalogEntryWire), data.getValue("items"))
         }.getOrNull() ?: return body
         return body.edited(listOf("data", "observation", "ordered_membership_hash")) {
             JsonPrimitive(collectionCanonicalHash(indexJson.encodeToJsonElement(ListSerializer(CollectionMediaId.serializer()), entries.map { it.media_id })))
@@ -390,7 +368,7 @@ class LibraryIndexClientCoreParityTest {
     /**
      * The structural rules CatalogIndex::decode states it checks (catalog_index.rs `validated`), each broken once, so
      * each one Android refuses (checked by the ledger). An edit to the keys keeps the observation's membership hash true
-     * to the edited keys, so Android refuses for the rule itself, not for the proof.
+     * to the edited keys, so the refusal is for the rule itself, not for the proof.
      */
     private fun indexRules(family: String, fixture: String, base: JsonObject): List<Case> {
         val cases = mutableListOf<Case>()
@@ -430,8 +408,8 @@ class LibraryIndexClientCoreParityTest {
 
     /**
      * Answers decode reads that answer another request, one for each check decodeAnswer makes against its request
-     * (CatalogIndex: request ID and expected stamp, key count, scope, totals, normalized query, proof) and Android's
-     * validate or validateAllForCollection makes too, with the limit a check allows where it has one.
+     * (CatalogIndex: request ID and expected stamp, key count, scope, totals, normalized query, proof), with the limit a
+     * check allows where it has one. Android reads through decodeAnswer, so each is refused, or read, as client-core does.
      */
     private fun answerChecks(fixture: CorpusFixture, session: Session): List<AnswerCheck> {
         val base = fixture.json as JsonObject
@@ -459,7 +437,7 @@ class LibraryIndexClientCoreParityTest {
         val byRating = normalized?.edited(listOf("sort", "primary")) { JsonPrimitive("rating") }
         if (byRating != null) edit("another query's echo (sorted by rating)", "/data/normalized_query") { byRating }
         else {
-            val query = LibraryBrowseQuery().normalizedAllForCollection(setOf(OTHER_ID), null)
+            val query = LibraryBrowseQuery().normalizedQuery(OTHER_ID, BrowseMediaType.Movie).edited(listOf("filters", "media_type")) { JsonNull }
             val authority = data.getValue("stamp").jsonObject.let { stamp ->
                 JsonObject(listOf("server_id", "policy_revision", "corpus_revision").associateWith { stamp.getValue(it) })
             }
@@ -478,11 +456,15 @@ class LibraryIndexClientCoreParityTest {
             edit("max_members ${items.size} for ${items.size} keys", "/data/items", androidReads = true, maximum = items.size) { it }
             if (items.size > 1) edit("max_members ${items.size - 1} for ${items.size} keys", "/data/items", maximum = items.size - 1) { it }
         }
-        val stamp = indexJson.decodeFromJsonElement(LibraryIndexStamp.serializer(), data.getValue("stamp"))
-        val expecting = session.expecting(stamp)
-        edit("the expected stamp", "/data/stamp", androidReads = true, on = expecting) { it }
-        edit("a stamp other than the expected one", "/data/stamp/catalog_sequence", androidReads = scoped, coreReads = false,
-            on = expecting) { JsonPrimitive(stamp.catalog_sequence + 1) }
+        // Android sends `expected` only on the all-libraries read (LibraryCatalogRequest.create takes none).
+        if (!scoped) {
+            val stamp = indexJson.decodeFromJsonElement(LibraryIndexStamp.serializer(), data.getValue("stamp"))
+            val expecting = session.expecting(stamp)
+            edit("the expected stamp", "/data/stamp", androidReads = true, on = expecting) { it }
+            edit("a stamp other than the expected one", "/data/stamp/catalog_sequence", on = expecting) {
+                JsonPrimitive(stamp.catalog_sequence + 1)
+            }
+        }
         if (data["observation"] is JsonObject) {
             if (scoped) edit("a proof that does not hold, which neither checks on one library's read",
                 "/data/observation/member_count", androidReads = true) { JsonPrimitive(number("/data/observation/member_count") + 1) }
@@ -496,7 +478,7 @@ class LibraryIndexClientCoreParityTest {
                 edit("a proof of another query (sorted by rating)", "/data/observation/query_hash") {
                     JsonPrimitive(collectionCanonicalHash(requireNotNull(byRating)))
                 }
-                val ids = indexJson.decodeFromJsonElement(ListSerializer(LibraryCatalogEntry.serializer()), items).map { it.media_id }
+                val ids = indexJson.decodeFromJsonElement(ListSerializer(LibraryCatalogEntryWire), items).map { it.media_id }
                 if (ids.toSet().size > 1) edit("a proof of the keys in reverse order", "/data/observation/ordered_membership_hash") {
                     JsonPrimitive(collectionCanonicalHash(indexJson.encodeToJsonElement(ListSerializer(CollectionMediaId.serializer()), ids.reversed())))
                 }
@@ -521,7 +503,7 @@ class LibraryIndexClientCoreParityTest {
 
     /**
      * The capabilities edges client-core's tests name, each a labelled edit of the server's answer (or its status), with
-     * what each side offers for it. Where they differ, the [Divergence] the ledger names for it says why.
+     * what both sides offer for it: client-core's offer, which Android adopted.
      */
     private fun capabilityCases(fixture: CorpusFixture): List<CapabilityCase> {
         val base = fixture.json as JsonObject
@@ -559,15 +541,12 @@ class LibraryIndexClientCoreParityTest {
             CapabilityCase(case("a number among the sorts", sorts, false, JsonArray(listOf(JsonPrimitive("title"), JsonPrimitive(7)))), null),
             CapabilityCase(case("max_members 0", members, true, JsonPrimitive(0)), both(none)),
             CapabilityCase(case("max_members 1", members, true, JsonPrimitive(1)), both(full.copy(maximum = 1))),
-            CapabilityCase(case("max_members 100,001", members, true, JsonPrimitive(100_001)),
-                Offers(full.copy(maximum = 100_001), none), core = libraryOnly),
-            CapabilityCase(case("max_members Int.MAX_VALUE", members, true, JsonPrimitive(Int.MAX_VALUE)),
-                Offers(full.copy(maximum = Int.MAX_VALUE.toLong()), none), core = libraryOnly),
-            CapabilityCase(case("max_members above Int.MAX_VALUE", members, false, JsonPrimitive(Int.MAX_VALUE.toLong() + 1)), null,
-                core = libraryOnly),
-            CapabilityCase(case("a negative max_members", members, true, JsonPrimitive(-1)), both(none), core = null),
+            CapabilityCase(case("max_members 100,001", members, true, JsonPrimitive(100_001)), libraryOnly),
+            CapabilityCase(case("max_members Int.MAX_VALUE", members, true, JsonPrimitive(Int.MAX_VALUE)), libraryOnly),
+            CapabilityCase(case("max_members above Int.MAX_VALUE", members, true, JsonPrimitive(Int.MAX_VALUE.toLong() + 1)), libraryOnly),
+            CapabilityCase(case("a negative max_members", members, false, JsonPrimitive(-1)), null),
             CapabilityCase(case("schema version 2", "/data/schema_version", true, JsonPrimitive(2)), both(none)),
-            CapabilityCase(case("schema version above u16", "/data/schema_version", true, JsonPrimitive(65_536)), both(none), core = null),
+            CapabilityCase(case("schema version above u16", "/data/schema_version", false, JsonPrimitive(65_536)), null),
             CapabilityCase(case("no all-libraries index", "/data/all_libraries_v1", true, JsonPrimitive(false)), both(none)),
             CapabilityCase(case("no library-scoped index", "/data/library_scoped_indices_v1", true, JsonPrimitive(false)), Offers(none, full)),
             CapabilityCase(sized(65_536, androidReads = true), both(full)),
@@ -579,63 +558,16 @@ class LibraryIndexClientCoreParityTest {
 
     // ---- the comparisons
 
-    /**
-     * catalog_index through decode and the caller's checks: each fixture as rendered decodes to the same projection on
-     * both sides and Android admits it; then the shape probes, the HomeJsonBounds cases, the structural rules and the
-     * caller's checks.
-     */
-    @Test fun indexReadsTheSame() {
-        val ledger = ParityLedger(INDEX)
-        val visited = mutableSetOf<String>()
-        for (fixture in ClientCoreCorpus.fixtures(INDEX)) {
-            val session = Session.of(fixture)
-            fun compare(case: Case) = ledger.compare(case, androidAdmitted(session, case), hosted(core(case), session))
-            val asRendered = rendered(fixture)
-            val decoded = core(asRendered)
-            assertTrue("$asRendered: client-core decodes it", decoded is Outcome.Reads)
-            assertEquals("$asRendered: both decoders project the same index", decoded, androidDecoded(session, asRendered))
-            assertEquals("$asRendered: Android admits it as rendered", decoded, androidAdmitted(session, asRendered))
-            assertEquals("$asRendered: the caller's checks admit it", decoded, hosted(decoded, session))
-            compare(asRendered)
-            val base = fixture.json as JsonObject
-            shapeProbes(fixture.family, fixture.name, base, ClientCoreCorpus.shape(fixture.family), visited).forEach(::compare)
-            boundsProbes(fixture.family, fixture.name, base).forEach(::compare)
-            // Against the decode alone: every rule is one CatalogIndex::decode states, and several (the nil request,
-            // account, server and library ids, a total below matched) would also fail the caller's checks, which
-            // would hide a rule the decode stopped enforcing.
-            indexRules(fixture.family, fixture.name, base).forEach { ledger.compare(it, androidAdmitted(session, it), core(it)) }
-
-            // Valid answers to another request or session: client-core decodes them; the caller's checks refuse them.
-            val data = base.getValue("data").jsonObject
-            val policy = data.getValue("stamp").jsonObject.getValue("policy_revision").jsonPrimitive.long
-            val others = mutableListOf(
-                editedCase(fixture.family, fixture.name, base, "/data/request_id", Probe.HOST_REQUEST_ID) { JsonPrimitive(OTHER_ID) },
-                editedCase(fixture.family, fixture.name, base, "/data/stamp/account_id", Probe.HOST_ACCOUNT) { JsonPrimitive(OTHER_ID) },
-                editedCase(fixture.family, fixture.name, base, "/data/stamp/policy_revision", Probe.HOST_AUTHORITY) { JsonPrimitive(policy + 1) },
-            )
-            if (data.getValue("items").jsonArray.isNotEmpty())
-                others += editedCase(fixture.family, fixture.name, base, "/data/items/0/library_id", Probe.HOST_LIBRARY) { JsonPrimitive(OTHER_ID) }
-            for (other in others) {
-                assertTrue("$other: client-core decodes it", core(other) is Outcome.Reads)
-                assertTrue("$other: the caller's check refuses it", hosted(core(other), session) is Outcome.Fails)
-                compare(other)
-            }
-        }
-        val unreached = ClientCoreCorpus.shape(INDEX).plainPaths - visited
-        assertTrue("the probes reach every path of client-core's catalog_index shape, not $unreached", unreached.isEmpty())
-        ledger.finish()
-    }
-
-    /** catalog_index (the all-libraries read) through decodeAnswer, against validateAllForCollection. */
+    /** catalog_index (the all-libraries read) through decodeAnswer, against Android's all-libraries read. */
     @Test fun indexAnswersTheSame() = answersTheSame(INDEX_ANSWER, INDEX)
 
-    /** catalog_index_library (one library's read) through decodeAnswer, against validate. */
+    /** catalog_index_library (one library's read) through decodeAnswer, against Android's library read. */
     @Test fun libraryIndexAnswersTheSame() = answersTheSame(INDEX_LIBRARY, INDEX_LIBRARY)
 
     /**
      * [family]'s answers through decodeAnswer, against the request client-core builds for the read Android makes from
-     * the same capabilities (checked to be the request Android sends), and through Android's transport and validate or
-     * validateAllForCollection: as rendered, the shape probes, the HomeJsonBounds cases, decode's structural rules
+     * the same capabilities (checked to be the request Android sends), and through Android's transport and the
+     * controller's checks: as rendered, the shape probes, the HomeJsonBounds cases, decode's structural rules
      * (which decodeAnswer must refuse as an unusable index, not as an answer to another request), the checks against
      * the request ([answerChecks]: decode reads each, decodeAnswer finds a Mismatch), and valid answers for another
      * session (another stamp, or one library's read the session may not read), which only the caller's check refuses.
@@ -647,7 +579,7 @@ class LibraryIndexClientCoreParityTest {
             val session = Session.of(fixture)
             session.coreRequest(coreCorpusCapabilities).use { request ->
                 assertEquals("$fixture: client-core builds the request Android sends",
-                    indexJson.encodeToJsonElement(LibraryCatalogRequest.serializer(), session.request),
+                    Json.parseToJsonElement(session.request(androidCorpusCapabilities).body.decodeToString()),
                     Json.parseToJsonElement(request.body().decodeToString()))
                 fun compare(case: Case) = ledger.compare(case, androidAdmitted(session, case), authorized(answered(case, request), session))
                 val asRendered = rendered(fixture)
@@ -686,7 +618,7 @@ class LibraryIndexClientCoreParityTest {
                     compare(other)
                 }
                 // One library's read for a session that may not read that library: the request and the answer are the
-                // same, so only the caller's check can tell, as Android's validate does.
+                // same, so only the caller's check can tell, as Android's controller does before it sends.
                 if (session.library != null) {
                     val outsider = session.reading(setOf(OTHER_ID))
                     val unread = editedBody(fixture.family, fixture.name, base, "/data/items", Probe.HOST_LIBRARY,
@@ -695,21 +627,20 @@ class LibraryIndexClientCoreParityTest {
                     val admitted = androidAdmitted(outsider, unread)
                     assertTrue("$unread: decodeAnswer reads it, not $read", read is Outcome.Reads)
                     assertTrue("$unread: the caller's check refuses it", authorized(read, outsider) is Outcome.Fails)
-                    assertTrue("$unread: Android's validate refuses it, not $admitted",
-                        admitted is Outcome.Fails && admitted.why.startsWith("validate"))
+                    assertEquals("$unread: Android's controller refuses it", Outcome.Fails(OUTSIDE_THE_GRANT), admitted)
                     ledger.compare(unread, admitted, authorized(read, outsider))
                 }
             }
             for (check in answerChecks(fixture, session)) {
-                val maximum = check.maximum ?: androidCorpusCapabilities.max_members
+                val maximum = check.maximum ?: androidCorpusCapabilities.maxMembers
                 check.session.coreRequest(coreCorpusCapabilities.copy(maxMembers = maximum.u32())).use { request ->
                     val answer = answered(check.case, request)
                     val admitted = androidAdmitted(check.session, check.case, maximum)
                     assertTrue("${check.case}: decode reads it, so what refuses it is the request", core(check.case) is Outcome.Reads)
                     if (check.coreReads) assertTrue("${check.case}: decodeAnswer reads it, not $answer", answer is Outcome.Reads)
                     else assertEquals("${check.case}: decodeAnswer finds it answers another request", Outcome.Fails(MISMATCH), answer)
-                    if (admitted is Outcome.Fails) assertTrue("${check.case}: Android's transport reads it and its check refuses it, " +
-                        "not $admitted", admitted.why.startsWith("validate"))
+                    if (admitted is Outcome.Fails) assertTrue("${check.case}: Android's read refuses it as another request's " +
+                        "answer, not $admitted", admitted.why.endsWith("did not match"))
                     ledger.compare(check.case, admitted, authorized(answer, check.session))
                 }
             }
@@ -720,11 +651,11 @@ class LibraryIndexClientCoreParityTest {
     }
 
     /**
-     * The index capabilities through Android's transport and LibraryIndexCapabilities, and through
-     * decodeCatalogIndexCapabilities and the requests client-core then builds: the corpus answers as rendered, the shape
-     * probes, the HomeJsonBounds cases, and [capabilityCases] (unknown and unoffered sorts and filter modes, the limit
-     * of 32 as sent, max_members and schema bounds, the byte bound, no index service), whose offer on each side is
-     * checked.
+     * The index capabilities through Android's transport and LibraryIndexCapabilities (whose supports and
+     * supportsAllForCollection restate client-core's rule), and through decodeCatalogIndexCapabilities and the requests
+     * client-core then builds: the corpus answers as rendered, the shape probes, the HomeJsonBounds cases, and
+     * [capabilityCases] (unknown and unoffered sorts and filter modes, the limit of 32 as sent, max_members and schema
+     * bounds, the byte bound, no index service), whose offer is checked on both sides.
      */
     @Test fun capabilitiesOfferTheSame() {
         assertEquals("client-core offers Android's sorts, in Android's order", allSorts, CatalogSort.entries.map { it.wire })
@@ -747,9 +678,9 @@ class LibraryIndexClientCoreParityTest {
         for (edge in capabilityCases(ClientCoreCorpus.fixture(INDEX_CAPABILITIES, "current"))) {
             val android = androidOffers(edge.case)
             val core = coreOffers(edge.case)
-            assertEquals("${edge.case}: what Android offers (null: it refuses it), not $android", edge.android,
+            assertEquals("${edge.case}: what Android offers (null: it refuses it), not $android", edge.offers,
                 (android as? Outcome.Reads)?.projection)
-            assertEquals("${edge.case}: what client-core offers (null: it refuses it), not $core", edge.core,
+            assertEquals("${edge.case}: what client-core offers (null: it refuses it), not $core", edge.offers,
                 (core as? Outcome.Reads)?.projection)
             ledger.compare(edge.case, android, core)
         }
@@ -760,8 +691,8 @@ class LibraryIndexClientCoreParityTest {
 
     /**
      * The AppError corpus at the index endpoint, as rendered and probed, and the refusals [refusalCases] builds:
-     * Android's classifyIndexError and client-core agree on what is a retry after the preparing delay and what is a
-     * refusal, and the refusal codes and classes only client-core gives are recorded.
+     * Android's transport and client-core agree on what is a retry after the preparing delay and what is a refusal, and
+     * the refusal codes and classes Android does not hand its caller are recorded.
      */
     @Test fun errorBodiesClassifyTheSame() {
         val ledger = ParityLedger("errors")

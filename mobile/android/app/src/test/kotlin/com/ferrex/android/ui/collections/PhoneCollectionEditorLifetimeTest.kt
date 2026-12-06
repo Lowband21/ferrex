@@ -161,7 +161,7 @@ class PhoneCollectionEditorLifetimeTest {
         val index = object : LibraryIndexTransport {
             override fun isCurrent(binding: LibraryIndexBinding) = current.value && binding == this@Rig.binding.value.index
             override suspend fun capabilities(binding: LibraryIndexBinding): LibraryIndexResult<LibraryIndexCapabilities> = error("No query negotiation expected")
-            override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogResponse> = error("No query read expected")
+            override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogIndex> = error("No query read expected")
         }
         private val transport = object : CollectionAuthoringTransport {
             override fun isCurrent(binding: CollectionAuthoringBinding) = current.value && binding == this@Rig.binding.value

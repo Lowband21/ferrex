@@ -29,11 +29,11 @@ internal fun direction(android: Outcome, core: Outcome): Direction? = when {
 }
 
 // The ledger roots: a corpus family, or (INDEX_ANSWER) a family read another way.
-/** catalog_index through CatalogIndexHandle.decode and the checks its documentation leaves to the caller. */
+/** The all-libraries index's corpus family. */
 internal const val INDEX = "catalog_index"
 /** catalog_index through CatalogIndexHandle.decodeAnswer, against the request built in client-core. */
 internal const val INDEX_ANSWER = "catalog_index_answer"
-/** One library's index through decodeAnswer, against Android's validate. */
+/** One library's index through decodeAnswer, against Android's library read. */
 internal const val INDEX_LIBRARY = "catalog_index_library"
 internal const val INDEX_CAPABILITIES = "catalog_index_capabilities"
 private const val CAPABILITIES = "home_capabilities"
@@ -42,10 +42,6 @@ private const val LEGACY = "home_legacy"
 private val HOME = setOf(CAPABILITIES, SOURCES, LEGACY)
 private val HOME_READS = setOf(SOURCES, LEGACY)
 private const val ERRORS = "errors"
-private val INDEX_ANSWERS = setOf(INDEX_ANSWER, INDEX_LIBRARY)
-private val INDEX_READS = setOf(INDEX) + INDEX_ANSWERS
-private val SHAPE_PROBES = setOf(Probe.REMOVE, Probe.NULL, Probe.UNKNOWN_KEY, Probe.UNKNOWN_STRING, Probe.UNKNOWN_VARIANT) +
-    UUID_SPELLING_PROBES
 
 /**
  * Every way Android and ferrex-client-core disagree on Home, the index and its capabilities, grouped by family: Home's
@@ -110,109 +106,21 @@ internal enum class Divergence(
         setOf(Probe.VERSION_ABOVE_U32, Probe.RECOMMENDATIONS_ABOVE_256)),
     /** Not a sweep outcome: the errors test records it for each refusal client-core gives a code. */
     INDEX_REFUSAL_CODES(setOf(ERRORS), setOf(Direction.PROJECTIONS_DIFFER),
-        "client-core gives the index's reason token as a refusal code (Conflict index_changed); Android's " +
-            "classifyIndexError keeps only Preparing and a status message",
-        "The switch can branch on the codes CatalogIndex.decode documents, which Android cannot today.",
+        "client-core gives the index's reason token as a refusal code (Conflict index_changed); Android's index " +
+            "transport keeps only Preparing and maps every other refusal to a message chosen by its HTTP status " +
+            "(LibraryIndexClientCore.kt indexResult), as before the switch",
+        "Kept by mapping: the switch hands Android's callers the messages they had. Branching on the codes " +
+            "CatalogIndex.decode documents is later work.",
         emptySet()),
     /** Not a sweep outcome: the errors test records it for each refusal it builds whose client-core class it checks. */
     INDEX_REFUSAL_CLASSES(setOf(ERRORS), setOf(Direction.PROJECTIONS_DIFFER),
         "client-core classifies a refusal by its status: 401 Unauthorized, 403 Forbidden, and 429 or 503 Busy with " +
-            "Retry-After as delay-seconds (none when absent). Android's index transport returns a Failure message for " +
-            "each (its own message for a JSON 503, and \"not understood\" for an empty body, which HomeJsonBounds " +
-            "refuses before classifyIndexError runs) and reads Retry-After only for the preparing answer",
-        "The switch can tell a busy server, and how long it asks to wait, from a signed-out session or a forbidden " +
-            "read; Android's transport hands its caller only a message for each. The server's rate limiter answers 429 " +
-            "with an empty body and the delay only in Retry-After.",
+            "Retry-After as delay-seconds (none when absent). Android's index transport maps each to a Failure message " +
+            "chosen by the HTTP status (its own message for a 503) and reads Retry-After only for the preparing answer",
+        "Kept by mapping: Android's transport still hands its caller only a message for each, now also for an empty " +
+            "body (the server's rate limiter answers 429 with an empty body and the delay only in Retry-After), which " +
+            "it called \"not understood\" before the switch. Telling a busy server from a signed-out session is later work.",
         emptySet()),
-    // Before INDEX_UUID_SPELLING: a respelled ID inside the normalized query or the observation reads in client-core's
-    // decode because it drops both, whatever the spelling.
-    INDEX_PROOF_UNCHECKED(setOf(INDEX), setOf(Direction.CLIENT_CORE_ONLY),
-        "Android's validateAllForCollection checks that normalized_query is the one its request implies, verifies the " +
-            "observation proof (authority, query_hash, member_count, ordered_membership_hash), and requires both to be " +
-            "absent exactly when no library is readable; CatalogIndexHandle.decode knows no request, so it \"decodes " +
-            "the normalized query and the observation and drops them\" (CatalogIndex). decodeAnswer checks all three " +
-            "against its request: catalog_index_answer agrees on these cases but for INDEX_QUERY_TYPED and UUID_SPELLING",
-        "None if the index switches to decodeAnswer with a request built in client-core; lost if it reads through " +
-            "decode, as iOS's Browse read does today.",
-        SHAPE_PROBES, within = setOf("$.data.normalized_query", "$.data.observation")),
-    INDEX_QUERY_TYPED(INDEX_ANSWERS, setOf(Direction.CLIENT_CORE_ONLY),
-        "decodeAnswer compares normalized_query with the request's once the server's type (CollectionBrowseQuery) has " +
-            "read it, so an echo that leaves out a key whose value is null is the same query; Android's validate and " +
-            "validateAllForCollection compare the JSON and refuse it",
-        "More tolerant. The server always writes those nulls.",
-        setOf(Probe.REMOVE), paths = listOf("expression", "search", "filters.media_type", "filters.watch_status",
-            "filters.year_range", "filters.rating_range", "filters.resolution_range", "sort.secondary")
-            .mapTo(linkedSetOf()) { "$.data.normalized_query.$it" }),
-    INDEX_UUID_SPELLING(INDEX_READS, setOf(Direction.CLIENT_CORE_ONLY, Direction.PROJECTIONS_DIFFER),
-        "client-core reads a UUID in any spelling the uuid crate parses and projects it canonical lowercase; Android's " +
-            "index requires canonical lowercase wherever it checks an ID (CollectionMediaId, the stamp and " +
-            "normalized-query comparisons). decodeAnswer compares the request's IDs, the normalized query's and the " +
-            "proof's authority as UUIDs",
-        "More tolerant, and the IDs arrive lowercased. The server writes canonical lowercase only.",
-        UUID_SPELLING_PROBES),
-    INDEX_STAMP_STRICT(INDEX_READS, setOf(Direction.ANDROID_ONLY),
-        "AllLibraryIndexStamp is deny_unknown_fields because the server reads it back as the next request's `expected`; " +
-            "Android's indexJson ignores unknown keys (LibraryIndexTransport.kt indexJson)",
-        "A stamp key from a newer server makes the index unavailable, so sorting falls back to disabled, where Android " +
-            "ignores the key today (verdict: Index stamp).",
-        setOf(Probe.UNKNOWN_KEY), paths = setOf("$.data.stamp")),
-    /** One library's read only: Android's validate never compares the stamp with the request's `expected`. */
-    INDEX_LIBRARY_EXPECTED_UNCHECKED(setOf(INDEX_LIBRARY), setOf(Direction.ANDROID_ONLY),
-        "decodeAnswer refuses an answer at another stamp than the request's `expected` on either read, as " +
-            "validateAllForCollection does; Android's validate (one library) does not compare them",
-        "None for Android today: LibraryCatalogRequest.create never sends `expected`, so its library reads are never " +
-            "compared. A host that sends one on a library read has it checked.",
-        setOf(Probe.ANSWER), paths = setOf("$.data.stamp.catalog_sequence")),
-    INDEX_OBSERVATION_STRICT(INDEX_READS, setOf(Direction.ANDROID_ONLY),
-        "BrowseCollectionObservation and CollectionAuthoringAuthority are deny_unknown_fields (they are " +
-            "`expected_observation` in collection-authoring requests); Android ignores unknown keys there",
-        "An observation key from a newer server makes the index unavailable.",
-        setOf(Probe.UNKNOWN_KEY), paths = setOf("$.data.observation", "$.data.observation.authority")),
-    /** One library's read only: on the all-libraries read both refuse such a proof. */
-    INDEX_LIBRARY_OBSERVATION_TYPED(setOf(INDEX_LIBRARY), setOf(Direction.ANDROID_ONLY),
-        "Neither checks the proof on one library's read, but client-core still reads the observation as the server's " +
-            "type, whose authority server_id is a UUID; Android's validate never looks at the observation, and its " +
-            "CollectionAuthoringAuthority keeps server_id as a string",
-        "Stricter: an unchecked proof whose server_id is not a UUID makes a library's index unavailable. The server " +
-            "writes a UUID.",
-        setOf(Probe.UNKNOWN_STRING), paths = setOf("$.data.observation.authority.server_id")),
-    INDEX_JSON_BOUNDS(INDEX_READS + INDEX_CAPABILITIES, setOf(Direction.CLIENT_CORE_ONLY),
-        "Android runs HomeJsonBounds before decoding index and index capabilities bodies (depth 16, 64 keys, " +
-            "128-character keys, 32 KiB strings, 64-character scalars, no duplicate key); client-core applies only byte " +
-            "bounds, and a duplicate key in the capabilities' `data` keeps its last value (the index's typed decode " +
-            "refuses one)",
-        "More tolerant. The server's renderings stay inside every bound.",
-        BOUNDS_PROBES),
-    PREPARING_NEEDS_EXACT_BODY(setOf(ERRORS), setOf(Direction.ANDROID_ONLY),
-        "client-core reads the 409 as Preparing only when the body is exactly the server's, including error.status " +
-            "409; Android's classifyIndexError does not look at error.status",
-        "A preparing answer without error.status becomes a Conflict with no code instead of a retry after 1 s. " +
-            "The server always writes error.status.",
-        setOf(Probe.REMOVE, Probe.NULL), paths = setOf("$.error.status")),
-    INDEX_CAPABILITIES_REQUIRED(setOf(INDEX_CAPABILITIES), setOf(Direction.ANDROID_ONLY),
-        "client-core reads the server's type (CatalogIndicesCapabilities): supported_sorts, supported_filter_modes and " +
-            "max_members are required, max_members is unsigned and schema_version a u16; Android's " +
-            "LibraryIndexCapabilities fills in empty lists and 0 and reads any Int, then offers no index read",
-        "Stricter: the capabilities read fails where Android offers no read (without supported_sorts it still lists " +
-            "its filter modes, without supported_filter_modes its sorts). The server writes none of these.",
-        setOf(Probe.REMOVE, Probe.CAPABILITY), paths = setOf("$.data.supported_sorts", "$.data.supported_filter_modes",
-            "$.data.max_members", "$.data.schema_version")),
-    INDEX_CAPABILITIES_UNREAD_FLAGS(setOf(INDEX_CAPABILITIES), setOf(Direction.ANDROID_ONLY),
-        "card_summaries_v1 and home_row_windows_v1 are booleans of the server's type, so a null one fails " +
-            "client-core's read; Android's LibraryIndexCapabilities has no such fields and ignores them",
-        "Stricter: a null flag the index does not use makes the capabilities unreadable, where Android offers every " +
-            "read. The server writes booleans.",
-        setOf(Probe.NULL), paths = setOf("$.data.card_summaries_v1", "$.data.home_row_windows_v1")),
-    INDEX_CAPABILITIES_MEMBERS_ABOVE_INT(setOf(INDEX_CAPABILITIES), setOf(Direction.CLIENT_CORE_ONLY),
-        "max_members is a usize in the server's type, and client-core offers the library read for any positive " +
-            "value, bounded to 100,000 keys; Android's max_members is an Int, so a larger number fails its decode",
-        "More tolerant: the library read is offered where Android has no capabilities. The server sends 100,000.",
-        setOf(Probe.CAPABILITY), paths = setOf("$.data.max_members")),
-    INDEX_CAPABILITIES_MEMBERS_CLAMPED(setOf(INDEX_CAPABILITIES), setOf(Direction.PROJECTIONS_DIFFER),
-        "Above 100,000 only the library read is offered; client-core reports max_members as 100,000, while Android " +
-            "keeps the server's value and its validate bounds an answer by minOf(max_members, LIBRARY_INDEX_MAX_MEMBERS)",
-        "No change for a user: either way a library answer may carry at most 100,000 keys.",
-        setOf(Probe.CAPABILITY), paths = setOf("$.data.max_members")),
     ;
 
     fun matches(case: Case): Boolean = case.probe in probes && (paths == null || case.path in paths) &&

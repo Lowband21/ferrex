@@ -233,8 +233,8 @@ class PhoneBrowseHydrationTest {
             grantKey = requireNotNull(scope.authorizationKey), epoch = scope.authorizationEpoch)) }
         var binding by mutableStateOf<LibraryIndexBinding?>(initial)
         val transport = FakeScopedIndexTransport(initial).apply {
-            capability = LibraryIndexResult.Success(indexCapabilities().copy(supported_sorts = listOf("title", "runtime", "rating"),
-                supported_filter_modes = listOf("media_type", "genres_any", "rating_range")))
+            capability = LibraryIndexResult.Success(indexCapabilities(LibraryIndexCapabilitiesWire(supported_sorts = listOf("title", "runtime", "rating"),
+                supported_filter_modes = listOf("media_type", "genres_any", "rating_range"))))
             read = { b, request -> LibraryIndexResult.Success(response(b, request)) }
         }
         val resolver = RecordingResolver()

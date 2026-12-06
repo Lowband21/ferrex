@@ -14,7 +14,8 @@ class LibraryBrowseQueryTest {
     private val sorts = listOf("title", "date_added", "created_at", "release_date", "last_watched", "rating",
         "runtime", "popularity", "bitrate", "file_size", "content_rating", "resolution")
     private val modes = listOf("media_type", "genres_any", "year_range", "rating_range", "resolution_range", "watch_status", "title_overview_search")
-    private fun capabilities() = indexCapabilities().copy(supported_sorts = sorts, supported_filter_modes = modes)
+    private fun capabilities(modes: List<String> = this.modes) =
+        indexCapabilities(LibraryIndexCapabilitiesWire(supported_sorts = sorts, supported_filter_modes = modes))
     private fun rich() = LibraryBrowseQuery(BrowseSortField.FileSize, BrowseSortDirection.Descending,
         listOf(" Drama ", "SCI-FI", "drama"), ScalarRange(1990, 2020), ScalarRange(35, 85),
         ScalarRange(720, 2160), BrowseWatchStatus.RecentlyWatched(14), " moon ")
@@ -282,7 +283,7 @@ class LibraryBrowseQueryTest {
         val result = controller.load(binding, library, rich()) as LibraryIndexResult.Success
         assertEquals(listOf(indexMovie(4)), result.value.items.map { it.media_id.id })
         assertEquals(listOf("drama", "sci-fi"), result.value.query.genres)
-        val body = indexJson.parseToJsonElement(indexJson.encodeToString(transport.requests.single())).jsonObject
+        val body = transport.requests.single().wire
         val filters = body.getValue("filters").jsonObject
         assertEquals(indexJson.parseToJsonElement("""{"RecentlyWatched":{"days":14}}"""), filters["watch_status"])
         assertEquals(JsonPrimitive("moon"), filters["search"])
@@ -320,7 +321,7 @@ class LibraryBrowseQueryTest {
         val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
         val controller = LibraryIndexController(transport, StandardTestDispatcher(testScheduler))
         for (missing in modes) {
-            transport.capability = LibraryIndexResult.Success(capabilities().copy(supported_filter_modes = modes - missing))
+            transport.capability = LibraryIndexResult.Success(capabilities(modes - missing))
             assertTrue(controller.load(binding, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies), rich()) is LibraryIndexResult.Unsupported)
         }
         assertTrue(transport.requests.isEmpty())

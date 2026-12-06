@@ -11,7 +11,7 @@ class CollectionViewQueryProjectionTest {
         val (binding, base) = fixture()
         val query = LibraryBrowseQuery(sort = BrowseSortField.Title)
         val entries = listOf(LibraryCatalogEntry(base.items[1].media_id!!, uuid(3)), LibraryCatalogEntry(base.items[0].media_id!!, uuid(3)))
-        val index = CollectionViewQueryIndex(binding.index, query, null, stamp(binding), entries, null, true, 9)
+        val index = CollectionViewQueryIndex(binding.index, query, null, stamp(binding), entries, true, 9)
         val viewed = projectCollectionViewQuery(binding, base, index, admitted = true) as CollectionViewProjection.Applied
         assertEquals(listOf(base.items[1].item_key, base.items[0].item_key, base.items[2].item_key), viewed.rows.map { it.source.item_key })
         assertEquals(listOf(base.items[3], base.items[4]), viewed.unresolvedOrUnrepresented)
@@ -29,7 +29,7 @@ class CollectionViewQueryProjectionTest {
     @Test fun staleIncompleteForeignOrUnsupportedIndexCannotSupplyCollectionViewMatches() {
         val (binding, base) = fixture()
         val index = CollectionViewQueryIndex(binding.index, LibraryBrowseQuery(), BrowseMediaType.Movie, stamp(binding),
-            listOf(LibraryCatalogEntry(base.items.first().media_id!!, uuid(3))), null, true, 9)
+            listOf(LibraryCatalogEntry(base.items.first().media_id!!, uuid(3))), true, 9)
         val invalid = listOf(index.copy(complete = false), index.copy(stamp = index.stamp.copy(policy_revision = 99)),
             index.copy(items = index.items + index.items), index.copy(items = listOf(index.items.first().copy(library_id = uuid(99)))),
             index.copy(mediaType = BrowseMediaType.Episode, items = emptyList()))

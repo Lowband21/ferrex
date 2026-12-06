@@ -15,12 +15,18 @@ import java.util.concurrent.atomic.AtomicInteger
 class CollectionViewQueryReaderTest {
     private val secondLibrary = "660a93a4-1098-54e1-a98b-a2a34a4c19be"
     private val query = LibraryBrowseQuery()
-    private fun mixed(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryCatalogResponse {
+    private val allOnly = indexCapabilities().copy(libraryReads = false)
+    private fun collectionRequest(libraries: Set<String>, expected: LibraryIndexStamp? = null) =
+        (LibraryCatalogRequest.forCollection(query, null, libraries, allOnly, expected) as LibraryIndexResult.Success).value
+    private fun admits(request: LibraryCatalogRequest, answer: LibraryCatalogResponse) =
+        decodeLibraryIndexAnswer(request, 200, null, indexBody(answer)) is LibraryIndexResult.Success
+    /** The server's answer to an all-libraries request [requestId] of this binding: two movies and a series. */
+    private fun mixed(binding: LibraryIndexBinding, requestId: String): LibraryCatalogResponse {
         val normalized = indexJson.parseToJsonElement("""{"expression":null,"search":null,"filters":{"media_type":null,"library_ids":["$INDEX039_LIBRARY","$secondLibrary"],"genres":[],"year_range":null,"rating_range":null,"resolution_range":null,"watch_status":null},"sort":{"primary":"title","order":"ascending","secondary":null}}""").jsonObject
         val items = listOf(LibraryCatalogEntry(CollectionMediaId("series", indexMovie(1)), secondLibrary),
             LibraryCatalogEntry(CollectionMediaId("movie", indexMovie(2)), INDEX039_LIBRARY),
             LibraryCatalogEntry(CollectionMediaId("movie", indexMovie(3)), secondLibrary))
-        return LibraryCatalogResponse(1, request.request_id,
+        return LibraryCatalogResponse(1, requestId,
             LibraryIndexStamp(INDEX_ACCOUNT, INDEX_SERVER, binding.policy, binding.corpus, 4, 2), items,
             listOf(1, 2), listOf(0), LibraryPartitionCounts(LibraryPartitionCount(2, 2), LibraryPartitionCount(1, 1)), true,
             normalized, CollectionBrowseObservation(collectionCanonicalHash(normalized),
@@ -32,27 +38,29 @@ class CollectionViewQueryReaderTest {
     }
 
     @Test fun internalMixedCatalogIsSeparateFromScopedBrowseAndRejectsUntrustedScopePartitionsAndProof() {
-        val binding = binding(); val request = LibraryCatalogRequest.forCollection(query, null)
-        val body = indexJson.encodeToJsonElement(request).jsonObject
+        val binding = binding(); val request = collectionRequest(binding.route.permittedLibraries)
+        val body = request.wire
         assertFalse(body.containsKey("library_id")); assertEquals(JsonNull, body.getValue("filters").jsonObject["media_type"])
-        assertEquals(INDEX039_LIBRARY, indexJson.encodeToJsonElement(LibraryCatalogRequest.create(INDEX039_LIBRARY, BrowseMediaType.Movie, query)).jsonObject["library_id"]?.jsonPrimitive?.content)
-        val response = mixed(binding, request)
-        response.validateAllForCollection(binding, request, 100)
-        assertTrue(runCatching { response.validate(binding, request, 100) }.isFailure)
+        assertEquals(INDEX039_LIBRARY, scopedIndexRequest().wire["library_id"]?.jsonPrimitive?.content)
+        val response = mixed(binding, request.requestId)
+        assertTrue(admits(request, response))
+        val scoped = scopedIndexRequest()
+        assertFalse(admits(scoped, mixed(binding, scoped.requestId)))
         val invalid = listOf(response.copy(complete = false), response.copy(movies = listOf(0, 1)),
             response.copy(items = response.items + response.items.first()),
             response.copy(items = response.items.map { it.copy(library_id = INDEX_SERVER) }),
             response.copy(stamp = response.stamp.copy(policy_revision = 9)), response.copy(normalized_query = null),
             response.copy(observation = response.observation!!.copy(query_hash = "v1:wrong")),
             response.copy(observation = requireNotNull(response.observation).copy(ordered_membership_hash = "v1:wrong")))
-        invalid.forEach { assertTrue(runCatching { it.validateAllForCollection(binding, request, 100) }.isFailure) }
-        assertTrue(runCatching { response.validateAllForCollection(binding, request.copy(expected = response.stamp.copy(catalog_sequence = 8)), 100) }.isFailure)
+        invalid.forEach { assertFalse(admits(request, it)) }
+        val expecting = collectionRequest(binding.route.permittedLibraries, response.stamp.copy(catalog_sequence = 8))
+        assertFalse(admits(expecting, mixed(binding, expecting.requestId)))
         val emptyBinding = binding.copy(route = binding.route.copy(permittedLibraries = emptySet()))
-        val empty = response.copy(items = emptyList(), movies = emptyList(), series = emptyList(),
+        val emptyRequest = collectionRequest(emptySet())
+        val empty = mixed(emptyBinding, emptyRequest.requestId).copy(items = emptyList(), movies = emptyList(), series = emptyList(),
             counts = LibraryPartitionCounts(LibraryPartitionCount(0, 0), LibraryPartitionCount(0, 0)), normalized_query = null, observation = null)
-        empty.validateAllForCollection(emptyBinding, request, 100)
-        assertTrue(runCatching { empty.copy(normalized_query = response.normalized_query).validateAllForCollection(emptyBinding, request, 100) }.isFailure)
-        val allOnly = indexCapabilities().copy(library_scoped_indices_v1 = false)
+        assertTrue(admits(emptyRequest, empty))
+        assertFalse(admits(emptyRequest, empty.copy(normalized_query = response.normalized_query)))
         assertTrue(allOnly.supportsAllForCollection(query)); assertFalse(allOnly.supports(query))
     }
 
@@ -62,10 +70,10 @@ class CollectionViewQueryReaderTest {
             val current = AtomicBoolean(true); val posts = AtomicInteger(); val firstPost = CountDownLatch(1); val release = CountDownLatch(1)
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(sent: RecordedRequest): MockResponse {
-                    if (sent.method == "GET") return MockResponse().setBody("""{"status":"success","data":${indexJson.encodeToString(indexCapabilities().copy(library_scoped_indices_v1 = false))}}""")
-                    val request = indexJson.decodeFromString<LibraryCatalogRequest>(sent.body.clone().readUtf8())
+                    if (sent.method == "GET") return MockResponse().setBody(indexBody(LibraryIndexCapabilitiesWire(library_scoped_indices_v1 = false)).decodeToString())
+                    val request = indexJson.parseToJsonElement(sent.body.clone().readUtf8()).jsonObject.getValue("request_id").jsonPrimitive.content
                     if (posts.incrementAndGet() == 1) { firstPost.countDown(); check(release.await(5, TimeUnit.SECONDS)) }
-                    return MockResponse().setBody("""{"status":"success","data":${indexJson.encodeToString(mixed(binding, request))}}""")
+                    return MockResponse().setBody(indexBody(mixed(binding, request)).decodeToString())
                 }
             }
             val transport = OkHttpLibraryIndexTransport { captured ->

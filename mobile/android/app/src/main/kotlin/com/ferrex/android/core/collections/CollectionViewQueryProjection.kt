@@ -1,7 +1,6 @@
 package com.ferrex.android.core.collections
 
 import com.ferrex.android.core.browse.*
-import kotlinx.serialization.json.JsonObject
 
 /** Foundation's existing All Libraries reader supplies this internally, never a Browse chooser. */
 internal data class CollectionViewQueryIndex(
@@ -11,7 +10,6 @@ internal data class CollectionViewQueryIndex(
     val mediaType: BrowseMediaType?,
     val stamp: LibraryIndexStamp,
     val items: List<LibraryCatalogEntry>,
-    val normalizedQuery: JsonObject?,
     val complete: Boolean,
     val generation: Long,
     val capabilities: LibraryIndexCapabilities? = null,

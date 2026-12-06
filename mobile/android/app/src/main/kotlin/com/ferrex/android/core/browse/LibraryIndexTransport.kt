@@ -4,16 +4,11 @@ import com.ferrex.android.core.api.ServerConfig
 
 import com.ferrex.android.core.api.ferrexTransport
 
-import com.ferrex.android.core.home.HomeJsonBounds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.serializer
-import kotlinx.serialization.json.*
+import kotlinx.serialization.json.Json
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -21,7 +16,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.charset.CodingErrorAction
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
@@ -36,7 +30,8 @@ internal sealed interface LibraryIndexResult<out T> {
 internal interface LibraryIndexTransport {
     fun isCurrent(binding: LibraryIndexBinding): Boolean
     suspend fun capabilities(binding: LibraryIndexBinding): LibraryIndexResult<LibraryIndexCapabilities>
-    suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogResponse>
+    /** [request]'s answer, decoded and checked against it by client-core; the session's checks are the caller's. */
+    suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogIndex>
 }
 
 /** A captured bearer/authority owns both capability negotiation and its scoped read. No legacy fallback. */
@@ -47,11 +42,12 @@ internal class OkHttpLibraryIndexTransport(
         .authenticator(Authenticator.NONE).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build()
     override fun isCurrent(binding: LibraryIndexBinding): Boolean = capture(binding)?.stillCurrent?.invoke() == true
     override suspend fun capabilities(binding: LibraryIndexBinding) =
-        execute<LibraryIndexCapabilities>(binding, "/api/v1/libraries/indices/capabilities", null, true)
+        execute(binding, "/api/v1/libraries/indices/capabilities", null, true) { decodeLibraryIndexCapabilities(it.code, it.retryAfter, it.bytes) }
     override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest) =
-        execute<LibraryCatalogResponse>(binding, "/api/v1/libraries/indices/all", indexJson.encodeToString(request), false)
+        execute(binding, request.path, request.body, false) { decodeLibraryIndexAnswer(request, it.code, it.retryAfter, it.bytes) }
 
-    private suspend inline fun <reified T> execute(binding: LibraryIndexBinding, path: String, body: String?, capability: Boolean): LibraryIndexResult<T> {
+    private suspend fun <T> execute(binding: LibraryIndexBinding, path: String, body: ByteArray?, capability: Boolean,
+                                    decode: (Received.Body) -> LibraryIndexResult<T>): LibraryIndexResult<T> {
         val credentials = capture(binding) ?: return LibraryIndexResult.Failure("Library index authority changed; request not submitted")
         return try {
             val origin = ServerConfig.transportUrl(binding.origin).toHttpUrl()
@@ -77,8 +73,14 @@ internal class OkHttpLibraryIndexTransport(
             }
             when (received) {
                 is Received.Early -> received.result
-                // Up to 32 MB of JSON: decode, bound and type it off the OkHttp dispatcher thread.
-                is Received.Body -> withContext(Dispatchers.Default) { decode<T>(received, credentials) }
+                // Up to 32 MB: client-core decodes and checks it off the OkHttp dispatcher thread.
+                is Received.Body -> withContext(Dispatchers.Default) {
+                    if (!credentials.stillCurrent()) LibraryIndexResult.Failure("Library index response belongs to expired authority")
+                    else decode(received).let { result ->
+                        // Decoding a large index takes a while; authority may have ended meanwhile.
+                        if (credentials.stillCurrent()) result else LibraryIndexResult.Failure("Library index response belongs to expired authority")
+                    }
+                }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { LibraryIndexResult.Failure("Library index request was not understood") }
@@ -86,7 +88,7 @@ internal class OkHttpLibraryIndexTransport(
 
     private sealed interface Received {
         class Early(val result: LibraryIndexResult<Nothing>) : Received
-        class Body(val code: Int, val successful: Boolean, val retryAfter: String?, val bytes: ByteArray) : Received
+        class Body(val code: Int, val retryAfter: String?, val bytes: ByteArray) : Received
     }
 
     /** Callback thread: authority and size checks plus the bounded body read only. */
@@ -105,23 +107,9 @@ internal class OkHttpLibraryIndexTransport(
                 }
                 output.toByteArray()
             }
-            Received.Body(response.code, response.isSuccessful, response.header("Retry-After"), bytes)
+            Received.Body(response.code, response.header("Retry-After"), bytes)
         } catch (_: Exception) { Received.Early(LibraryIndexResult.Failure("Library index response was not understood")) }
     }
-
-    private inline fun <reified T> decode(body: Received.Body, credentials: LibraryIndexCredentials): LibraryIndexResult<T> = try {
-        val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(body.bytes)).toString()
-        HomeJsonBounds.check(text, maxArray = LIBRARY_INDEX_MAX_MEMBERS, plainStringFastPath = true)
-        if (!credentials.stillCurrent()) LibraryIndexResult.Failure("Library index response belongs to expired authority")
-        else if (!body.successful) classifyIndexError(body.code, text, body.retryAfter)
-        else {
-            val value = decodeIndexEnvelope<T>(text)
-            // Decoding a large index takes a while; authority may have ended meanwhile.
-            if (!credentials.stillCurrent()) LibraryIndexResult.Failure("Library index response belongs to expired authority")
-            else LibraryIndexResult.Success(value)
-        }
-    } catch (_: Exception) { LibraryIndexResult.Failure("Library index response was not understood") }
 
     companion object {
         /**
@@ -148,31 +136,3 @@ internal class OkHttpLibraryIndexTransport(
 }
 
 internal val indexJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; isLenient = false; coerceInputValues = false }
-
-/**
- * `{"status": ..., "data": T}` in one typed pass instead of a JsonElement tree plus a second decode. status stays a
- * JsonPrimitive so its acceptance matches the former `getValue("status").jsonPrimitive.content == "success"` exactly.
- */
-@Serializable private class IndexEnvelope<T>(val status: JsonPrimitive, val data: T)
-
-internal inline fun <reified T> decodeIndexEnvelope(text: String): T = decodeIndexEnvelope(text, serializer<T>())
-
-internal fun <T> decodeIndexEnvelope(text: String, data: KSerializer<T>): T {
-    val envelope = indexJson.decodeFromString(IndexEnvelope.serializer(data), text)
-    require(envelope.status.content == "success")
-    return envelope.data
-}
-
-internal fun classifyIndexError(status: Int, text: String, retryAfter: String?): LibraryIndexResult<Nothing> {
-    val preparing = runCatching {
-        val error = indexJson.parseToJsonElement(text).jsonObject.getValue("error").jsonObject
-        status == 409 && error["code"]?.jsonPrimitive?.content == "catalog_index_preparing" &&
-            error["message"]?.jsonPrimitive?.content == "catalog_index_preparing" &&
-            error["retry_after_seconds"]?.jsonPrimitive?.long == 1L && retryAfter == "1"
-    }.getOrDefault(false)
-    return when {
-        preparing -> LibraryIndexResult.Preparing(1)
-        status == 503 -> LibraryIndexResult.Failure("Couldn’t load library information. Try again or go back.")
-        else -> LibraryIndexResult.Failure("Library index request returned HTTP $status")
-    }
-}

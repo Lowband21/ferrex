@@ -386,7 +386,7 @@ class TvCompactQaActivity : ComponentActivity() {
                         val fixtureBinding = LibraryIndexBinding(com.ferrex.android.navigation.RouteRestoreBinding(
                             com.ferrex.android.navigation.RouteRestoreIdentity(scope.canonicalServerUrl, "authored-preview", "authored-preview", "authored-server"),
                             "authored-session", "authored-no-authority", 1, setOf(library.id)), 1, 1)
-                        val fixtureCapabilities = LibraryIndexCapabilities(1, true, true, BrowseSortField.entries.map { it.wire }, BrowseFilterField.entries.map { it.capability }, 100000)
+                        val fixtureCapabilities = LibraryIndexCapabilities(true, true, BrowseSortField.entries, BrowseFilterField.entries, 100000)
                         val fixture = ResolvedLibraryQueryIndex(fixtureBinding, library, qaSelection.applied, fixtureCapabilities,
                             LibraryIndexStamp("authored-preview", "authored-server", 1, 1, 1, 1), shownBrowseCards.map {
                                 LibraryCatalogEntry(CollectionMediaId("movie", it.route.mediaId), library.id)

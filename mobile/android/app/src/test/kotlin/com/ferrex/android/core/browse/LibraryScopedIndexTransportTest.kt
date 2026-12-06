@@ -1,7 +1,6 @@
 package com.ferrex.android.core.browse
 
 import kotlinx.coroutines.*
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import okhttp3.mockwebserver.*
@@ -12,9 +11,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-private inline fun <reified T> indexEnvelope(data: T) = MockResponse().setBody(
-    "{\"status\":\"success\",\"data\":" + indexJson.encodeToString(data) + "}")
-private const val PREPARING = "{\"error\":{\"code\":\"catalog_index_preparing\",\"message\":\"catalog_index_preparing\",\"retry_after_seconds\":1}}"
+private fun indexEnvelope(data: LibraryCatalogResponse) = MockResponse().setBody(indexBody(data).decodeToString())
+private fun indexEnvelope(data: LibraryIndexCapabilitiesWire) = MockResponse().setBody(indexBody(data).decodeToString())
+/** The server's preparing answer, exactly (client-core reads Preparing from nothing less). */
+private const val PREPARING = "{\"error\":{\"code\":\"catalog_index_preparing\",\"message\":\"catalog_index_preparing\",\"retry_after_seconds\":1,\"status\":409}}"
 
 class LibraryScopedIndexTransportTest {
     @Test fun negotiatedReadUsesScopedJsonAndCapturedBearerWithNoLegacyPositionRequest() = runBlocking {
@@ -23,9 +23,9 @@ class LibraryScopedIndexTransportTest {
             val binding = indexBinding(server.url("/").toString())
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
-                    "/api/v1/libraries/indices/capabilities" -> indexEnvelope(indexCapabilities())
+                    "/api/v1/libraries/indices/capabilities" -> indexEnvelope(LibraryIndexCapabilitiesWire())
                     "/api/v1/libraries/indices/all" -> {
-                        val query = indexJson.decodeFromString<LibraryCatalogRequest>(request.body.clone().readUtf8())
+                        val query = indexJson.parseToJsonElement(request.body.clone().readUtf8()).jsonObject
                         indexEnvelope(indexResponse(binding, query, listOf(4)))
                     }
                     else -> MockResponse().setResponseCode(500)
@@ -53,7 +53,7 @@ class LibraryScopedIndexTransportTest {
             val owner = LibraryIndexController(transport)
             server.enqueue(MockResponse().setResponseCode(404).setBody("<html>old server</html>"))
             assertTrue(owner.load(binding, index039Library(), MovieSortMode.TitleAsc, MovieFilterMode.All, null) is LibraryIndexResult.Unsupported)
-            server.enqueue(indexEnvelope(indexCapabilities().copy(library_scoped_indices_v1 = false)))
+            server.enqueue(indexEnvelope(LibraryIndexCapabilitiesWire(library_scoped_indices_v1 = false)))
             assertTrue(owner.load(binding, index039Library(), MovieSortMode.TitleAsc, MovieFilterMode.All, null) is LibraryIndexResult.Unsupported)
             assertEquals(2, server.requestCount)
             repeat(2) { assertEquals("/api/v1/libraries/indices/capabilities", server.takeRequest().path) }
@@ -65,7 +65,7 @@ class LibraryScopedIndexTransportTest {
         try {
             val binding = indexBinding(server.url("/").toString())
             val transport = OkHttpLibraryIndexTransport { LibraryIndexCredentials("captured") { true } }
-            val request = LibraryCatalogRequest.create(INDEX039_LIBRARY, MovieSortMode.TitleAsc, MovieFilterMode.All)
+            val request = scopedIndexRequest()
             for (status in listOf(401, 403, 404, 501, 307)) {
                 server.enqueue(MockResponse().setResponseCode(status).setHeader("Location", other.url("/")))
                 assertTrue(transport.read(binding, request) is LibraryIndexResult.Failure)
@@ -82,12 +82,12 @@ class LibraryScopedIndexTransportTest {
             val transport = OkHttpLibraryIndexTransport { b -> if (current.get() != b) null else LibraryIndexCredentials("old") { current.get() == b } }
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
-                    val query = indexJson.decodeFromString<LibraryCatalogRequest>(request.body.readUtf8())
+                    val query = indexJson.parseToJsonElement(request.body.readUtf8()).jsonObject
                     entered.countDown(); check(release.await(3, TimeUnit.SECONDS))
                     return indexEnvelope(indexResponse(old, query))
                 }
             }
-            val query = LibraryCatalogRequest.create(INDEX039_LIBRARY, MovieSortMode.TitleAsc, MovieFilterMode.All)
+            val query = scopedIndexRequest()
             val pending = async(Dispatchers.Default) { transport.read(old, query) }
             assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
             current.set(indexBinding(other.url("/").toString(), login = "new")); release.countDown()
@@ -103,7 +103,7 @@ class LibraryScopedIndexTransportTest {
         try {
             val binding = indexBinding(server.url("/").toString())
             val transport = OkHttpLibraryIndexTransport { LibraryIndexCredentials("captured") { true } }
-            val query = LibraryCatalogRequest.create(INDEX039_LIBRARY, MovieSortMode.TitleAsc, MovieFilterMode.All)
+            val query = scopedIndexRequest()
             server.enqueue(MockResponse().setResponseCode(409).setHeader("Retry-After", "1").setBody(PREPARING))
             assertEquals(LibraryIndexResult.Preparing(1), transport.read(binding, query))
             for ((status, body, header) in listOf(Triple(403, PREPARING, "1"), Triple(409, PREPARING.replace("\"code\":\"catalog_index_preparing\"", "\"code\":\"authority_changed\""), "1"),
@@ -120,7 +120,7 @@ class LibraryScopedIndexTransportTest {
         try {
             val binding = indexBinding(server.url("/").toString())
             val transport = OkHttpLibraryIndexTransport { LibraryIndexCredentials("captured") { true } }
-            val query = LibraryCatalogRequest.create(INDEX039_LIBRARY, MovieSortMode.TitleAsc, MovieFilterMode.All)
+            val query = scopedIndexRequest()
             val malformed = listOf(MockResponse().setBody(Buffer().write(byteArrayOf(0xc3.toByte(), 0x28))),
                 MockResponse().setBody("{\"status\":\"success\",\"status\":\"success\",\"data\":{}}"),
                 MockResponse().setBody("x").setHeader("Content-Length", LIBRARY_INDEX_MAX_BYTES + 1))
@@ -137,8 +137,8 @@ class LibraryScopedIndexTransportTest {
             val binding = indexBinding(server.url("/").toString())
             val current = java.util.concurrent.atomic.AtomicBoolean(true)
             val transport = OkHttpLibraryIndexTransport { LibraryIndexCredentials("captured") { current.get() } }
-            val query = LibraryCatalogRequest.create(INDEX039_LIBRARY, MovieSortMode.TitleAsc, MovieFilterMode.All)
-            val data = indexJson.encodeToString(indexCapabilities())
+            val query = scopedIndexRequest()
+            val data = indexJson.encodeToString(LibraryIndexCapabilitiesWire())
             for (body in listOf("{\"data\":$data}", "{\"status\":\"error\",\"data\":$data}", "{\"status\":null,\"data\":$data}",
                 "{\"status\":{\"value\":\"success\"},\"data\":$data}", "{\"status\":\"success\"}", "{\"status\":\"success\",\"data\":null}",
                 "{\"status\":\"success\",\"data\":{}}", "[\"success\"]", "")) {
@@ -148,11 +148,11 @@ class LibraryScopedIndexTransportTest {
             server.enqueue(MockResponse().setBody("{\"data\":$data,\"extra\":[1],\"status\":\"success\"}"))
             assertEquals(LibraryIndexResult.Success(indexCapabilities()), transport.capabilities(binding))
             server.enqueue(MockResponse().setBody("{\"status\":\"success\",\"data\":${indexJson.encodeToString(indexResponse(binding, query))}}"))
-            assertEquals(LibraryIndexResult.Success(indexResponse(binding, query)), transport.read(binding, query))
+            assertEquals(LibraryIndexResult.Success(indexAdmitted(binding, query)), transport.read(binding, query))
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     current.set(false) // Authority ends while the body is in flight.
-                    return indexEnvelope(indexCapabilities())
+                    return indexEnvelope(LibraryIndexCapabilitiesWire())
                 }
             }
             assertEquals(LibraryIndexResult.Failure("Library index response belongs to expired authority"), transport.capabilities(binding))

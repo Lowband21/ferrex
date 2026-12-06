@@ -98,7 +98,7 @@ class TvBrowseOrderMembershipTest {
             val binding = LibraryIndexBinding(RouteRestoreBinding(RouteRestoreIdentity("http://localhost:7777", uuid(1), "login", uuid(2)),
                 "session", "grant", 3, setOf(LIBRARY)), 4, 5)
             return ResolvedLibraryQueryIndex(binding, LibraryInfo(LIBRARY, "Library", LibraryKind.Movies), LibraryBrowseQuery(),
-                LibraryIndexCapabilities(1), LibraryIndexStamp(uuid(1), uuid(2), 4, 5, 8, 9), items,
+                LibraryIndexCapabilities(false, false, emptyList(), emptyList(), 0), LibraryIndexStamp(uuid(1), uuid(2), 4, 5, 8, 9), items,
                 LibraryPartitionCount(items.size, items.size), 1)
         }
     }

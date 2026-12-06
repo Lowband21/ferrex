@@ -168,7 +168,6 @@ internal data class LibraryBrowseQuery(
     }
 
     fun normalizedQuery(libraryId: String, kind: BrowseMediaType): JsonObject = normalizedForLibraries(listOf(libraryId), kind)
-    fun normalizedAllForCollection(libraries: Set<String>, kind: BrowseMediaType?): JsonObject = normalizedForLibraries(libraries.sorted(), kind)
     private fun normalizedForLibraries(libraries: List<String>, kind: BrowseMediaType?): JsonObject {
         val q = canonical()
         fun ScalarRange?.wireRange(): JsonElement = this?.let { buildJsonObject { put("min", it.min); put("max", it.max) } } ?: JsonNull

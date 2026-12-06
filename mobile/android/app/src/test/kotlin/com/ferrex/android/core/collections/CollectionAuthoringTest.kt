@@ -494,7 +494,7 @@ class CollectionAuthoringTest {
             val query = LibraryBrowseQuery(sort = BrowseSortField.Rating, direction = BrowseSortDirection.Descending, ratingRange = ScalarRange(70, 100))
             val entries = (10..12).map { LibraryCatalogEntry(CollectionMediaId(if (kind == LibraryKind.Movies) "movie" else "series", uuid(it)), uuid(3)) }
             return CollectionBrowseCapture(b, ResolvedLibraryQueryIndex(b.index, LibraryInfo(uuid(3), "Library", kind), query,
-                LibraryIndexCapabilities(1), LibraryIndexStamp(uuid(1), uuid(2), 4, 5, 8, 9), entries, LibraryPartitionCount(10, 3), 1))
+                LibraryIndexCapabilities(false, false, emptyList(), emptyList(), 0), LibraryIndexStamp(uuid(1), uuid(2), 4, 5, 8, 9), entries, LibraryPartitionCount(10, 3), 1))
         }
         private fun preview(capture: CollectionBrowseCapture): CollectionBrowsePreview {
             val query = capture.order.query.normalizedQuery(capture.order.library.id, capture.mediaType)
