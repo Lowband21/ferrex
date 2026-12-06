@@ -1,0 +1,20 @@
+[package]
+name = "ferrex-client-core"
+description = "Sans-IO decoding and projection of Ferrex API responses for the native clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# No transport, runtime, store or UniFFI: hosts pass response bytes in, and
+# ferrex-connect-ffi declares the projections for Swift and Kotlin.
+[dependencies]
+ferrex-api-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

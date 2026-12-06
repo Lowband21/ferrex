@@ -1,0 +1,76 @@
+package com.ferrex.connectivity
+
+import org.junit.Assert.*
+import org.junit.Test
+
+/** ferrex-client-core's catalog index, through the same generated JNA API as Android. */
+class CatalogIndexHandleTest {
+    private fun id(n: Int) = "00000000-0000-4000-8000-%012x".format(n)
+
+    /** `count` keys alternating movie and series, as the server serialises them. */
+    private fun index(count: Int): ByteArray {
+        val items = (0 until count).joinToString(",") {
+            val kind = if (it % 2 == 0) "Movie" else "Series"
+            """{"media_id":{"$kind":"${id(it + 1)}"},"library_id":"${id(0xa1)}"}"""
+        }
+        val movies = (0 until count step 2).toList()
+        val series = (1 until count step 2).toList()
+        return ("""{"status":"success","data":{"schema_version":1,"request_id":"${id(0xbeef)}",""" +
+            """"stamp":{"account_id":"${id(0xacc)}","server_id":"${id(0x5e)}","policy_revision":1,""" +
+            """"corpus_revision":2,"catalog_sequence":3,"watch_sequence":4},"items":[$items],""" +
+            """"movies":[${movies.joinToString(",")}],"series":[${series.joinToString(",")}],""" +
+            """"counts":{"movies":{"total":${movies.size},"matched":${movies.size}},""" +
+            """"series":{"total":${series.size},"matched":${series.size}}},"complete":true,""" +
+            """"normalized_query":null,"observation":null}}""").toByteArray()
+    }
+
+    @Test fun windowsCrossAtMost256Keys() {
+        CatalogIndexHandle.decode(200.toUShort(), null, index(601)).use { handle ->
+            val summary = handle.summary()
+            assertEquals(601u, summary.total)
+            assertEquals(id(0xbeef), summary.requestId)
+            assertEquals(4L, summary.stamp.watchSequence)
+            assertEquals(CatalogIndexCount(300uL, 300uL), summary.series)
+            fun shape(offset: UInt, limit: UInt) = handle.window(offset, limit).let { Triple(it.offset, it.items.size, it.hasMore) }
+            assertEquals(Triple(0u, 0, true), shape(0u, 0u))
+            assertEquals(Triple(0u, 1, true), shape(0u, 1u))
+            assertEquals(Triple(0u, 256, true), shape(0u, 256u))
+            assertEquals(Triple(0u, 256, true), shape(0u, 257u))
+            assertEquals(Triple(0u, 256, true), shape(0u, UInt.MAX_VALUE))
+            assertEquals(Triple(512u, 89, false), shape(512u, 256u))
+            assertEquals(Triple(601u, 0, false), shape(UInt.MAX_VALUE, UInt.MAX_VALUE))
+            val read = generateSequence(handle.window(0u, 256u)) { window ->
+                if (window.hasMore) handle.window(window.offset + window.items.size.toUInt(), 256u) else null
+            }.flatMap { it.items }.toList()
+            assertEquals(601, read.size)
+            assertEquals(CatalogIndexItem(id(1), CatalogMediaKind.MOVIE, id(0xa1)), read.first())
+            assertEquals(CatalogIndexItem(id(601), CatalogMediaKind.MOVIE, id(0xa1)), read.last())
+            assertEquals(CatalogMediaKind.SERIES, read[1].kind)
+        }
+    }
+
+    @Test fun errorEnvelopesArriveTyped() {
+        // The server's bytes, as its infra/errors.rs tests pin them.
+        val preparing = """{"error":{"code":"catalog_index_preparing","message":"catalog_index_preparing","retry_after_seconds":1,"status":409}}""".toByteArray()
+        val retry = assertThrows(ResponseException.Preparing::class.java) {
+            CatalogIndexHandle.decode(409.toUShort(), "1", preparing)
+        }
+        assertEquals(1uL, retry.retryAfterSeconds)
+        // Without the server's Retry-After it is not the preparing answer, and its token does not cross.
+        val unhinted = assertThrows(ResponseException.Conflict::class.java) {
+            CatalogIndexHandle.decode(409.toUShort(), null, preparing)
+        }
+        assertNull(unhinted.code)
+        val changed = assertThrows(ResponseException.Conflict::class.java) {
+            CatalogIndexHandle.decode(409.toUShort(), null, """{"error":{"message":"index_changed","status":409}}""".toByteArray())
+        }
+        assertEquals("index_changed", changed.code)
+        val missing = assertThrows(ResponseException.NotFound::class.java) {
+            CatalogIndexHandle.decode(404.toUShort(), null, "Media not found".toByteArray())
+        }
+        assertNull(missing.code)
+        assertThrows(ResponseException.Malformed::class.java) {
+            CatalogIndexHandle.decode(200.toUShort(), null, index(3).decodeToString().replace("Series", "Season").toByteArray())
+        }
+    }
+}

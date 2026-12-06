@@ -1,6 +1,11 @@
 //! Narrow native bindings. Networking stays in ferrex-connect, independently
 //! of the pure presentation core and of the host's coroutine executor.
+//! Response decoding rides here too (ferrex-client-core, see `client_core`):
+//! this library already carries chrono, which presentation-ffi bans.
 use std::sync::Arc;
+
+mod client_core;
+pub use client_core::CatalogIndexHandle;
 
 use ferrex_connect::{
     BridgeStatus, NativeConnection, ServerProfile,

@@ -2629,6 +2629,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrex-client-core"
+version = "0.1.2-alpha"
+dependencies = [
+ "ferrex-api-types",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "uuid",
+]
+
+[[package]]
 name = "ferrex-connect"
 version = "0.1.2-alpha"
 dependencies = [
@@ -2684,8 +2695,11 @@ dependencies = [
 name = "ferrex-connect-ffi"
 version = "0.1.2-alpha"
 dependencies = [
+ "ferrex-api-types",
+ "ferrex-client-core",
  "ferrex-connect",
  "ferrex-model",
+ "serde_json",
  "thiserror 2.0.18",
  "tokio",
  "uniffi",

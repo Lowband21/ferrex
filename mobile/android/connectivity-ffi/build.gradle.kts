@@ -25,7 +25,9 @@ fun rustCommand(mode: String): List<String> {
 
 fun Exec.rustInputs() {
     // The whole Rust closure: a stale input set would report the task up to date.
-    listOf("crates/ferrex-model", "crates/ferrex-connect", "crates/ferrex-connect-ffi", "crates/ferrex-uniffi-bindgen").forEach { crate ->
+    // scripts/build-rust.py (CLOSURE) lists the same crates; keep the two lists equal.
+    listOf("crates/ferrex-model", "crates/ferrex-api-types", "crates/ferrex-client-core", "crates/ferrex-connect",
+        "crates/ferrex-connect-ffi", "crates/ferrex-uniffi-bindgen").forEach { crate ->
         inputs.files(repoRoot.dir(crate).asFileTree.matching { exclude("target/**") })
     }
     inputs.files(repoRoot.file("Cargo.toml"), repoRoot.file("Cargo.lock"), repoRoot.file("flake.nix"), repoRoot.file("flake.lock"))

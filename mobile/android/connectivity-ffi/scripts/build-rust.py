@@ -28,9 +28,11 @@ ABIS = {
     "x86": ("i686-linux-android", 1, 3),
     "x86_64": ("x86_64-linux-android", 2, 62),
 }
-# Rust closure whose sources must be fresh in the shared target.
-CLOSURE = ["crates/ferrex-model", "crates/ferrex-connect", "crates/ferrex-connect-ffi",
-           "crates/ferrex-uniffi-bindgen", "Cargo.toml", "Cargo.lock"]
+# Rust closure whose sources must be fresh in the shared target. build.gradle.kts
+# (rustInputs) lists the same crates; keep the two lists equal.
+CLOSURE = ["crates/ferrex-model", "crates/ferrex-api-types", "crates/ferrex-client-core",
+           "crates/ferrex-connect", "crates/ferrex-connect-ffi", "crates/ferrex-uniffi-bindgen",
+           "Cargo.toml", "Cargo.lock"]
 
 
 def run(args, **kwargs):

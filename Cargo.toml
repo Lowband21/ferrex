@@ -25,6 +25,7 @@ members = [
   "crates/ferrex-player-user-admin",
   "crates/ferrex-model",
   "crates/ferrex-api-types",
+  "crates/ferrex-client-core",
   "crates/ferrex-presentation",
   "crates/ferrex-presentation-ffi",
   "crates/ferrex-uniffi-bindgen",
