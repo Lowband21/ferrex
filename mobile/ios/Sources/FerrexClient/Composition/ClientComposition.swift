@@ -12,8 +12,9 @@ import FerrexPresentationCore
 /// - Libraries and detail records (report slice 8): `LiveClientData`, library
 ///   sync over the session's request seam, bound to the session. Browse lists
 ///   the libraries and their cache status; its cards wait on the library index.
-/// - Home, Search, watch state, artwork and the shell's restore reads: nil in
-///   the live composition until the client data layer's later changes provide
+/// - Home: `LiveHomeFeed`, decoded by ferrex-client-core over the same seam.
+/// - Search, watch state, artwork and the shell's restore reads: nil in the
+///   live composition until the client data layer's later changes provide
 ///   them, so those screens show the explicit unavailable state. Detail pages
 ///   need watch state too, so they stay unavailable as well.
 /// - Account data (`AccountServiceSource` and the page sources): U4.

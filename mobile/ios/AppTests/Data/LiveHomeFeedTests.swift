@@ -1,0 +1,243 @@
+import Foundation
+import XCTest
+import FerrexFoundation
+import FerrexPresentationCore
+@testable import FerrexClient
+
+/// Live Home over the session's seam: the server's capabilities and Home, as
+/// client-core's fixtures render them, through the real FerrexConnectFfi
+/// export, checked against the session's grant and placed with the library
+/// sync cache.
+final class LiveHomeFeedTests: XCTestCase {
+    private func id(_ n: Int) -> String { LibraryFixtures.id(n) }
+
+    @MainActor
+    private func sourceAware(_ fixture: CorpusDataFixture) {
+        fixture.json.answer(LiveHomeFeed.capabilitiesPath, corpus: ClientCoreCorpus.homeCapabilitiesSourceAware)
+        fixture.json.answer("api/v1/home", corpus: ClientCoreCorpus.homeSourcesEveryRow)
+    }
+
+    @MainActor
+    private func ready(_ outcome: HomeFeedOutcome, file: StaticString = #filePath, line: UInt = #line) -> HomeSnapshot? {
+        guard case .ready(let snapshot) = outcome else {
+            XCTFail("Expected a ready Home, got \(outcome)", file: file, line: line)
+            return nil
+        }
+        return snapshot
+    }
+
+    /// Leaving Home cancels the view's task while the read is in flight; the
+    /// read is the session's and still ends with Home, not with an error that
+    /// nothing reads again.
+    @MainActor
+    func testAViewThatGoesAwayMidReadDoesNotStopTheRead() async throws {
+        let fixture = CorpusDataFixture()
+        sourceAware(fixture)
+        await fixture.ready()
+        fixture.json.held = ["api/v1/home"]
+        let home = LiveHomeFeed(data: fixture.data)
+        let view = Task { await home.home() }
+        await LibraryFixtures.settle { fixture.json.waitingCount == 1 }
+        XCTAssertEqual(fixture.json.waitingCount, 1, "The Home read is in flight")
+        view.cancel()
+        fixture.json.release()
+        let outcome = await view.value
+        XCTAssertEqual(try XCTUnwrap(ready(outcome)).rows.count, 6)
+    }
+
+    /// The capabilities choose the source-aware read; its answer's rows reach
+    /// Browse in the server's order with their states, and a movie the movie
+    /// library holds is placed there while uncached series items stay unplaced.
+    @MainActor
+    func testHomeReadsTheServersRowsThroughTheExport() async throws {
+        let fixture = CorpusDataFixture()
+        sourceAware(fixture)
+        await fixture.ready()
+        let home = LiveHomeFeed(data: fixture.data)
+        let outcome = await home.home()
+        let snapshot = try XCTUnwrap(ready(outcome))
+
+        XCTAssertEqual(fixture.json.paths(), [LiveHomeFeed.capabilitiesPath, "api/v1/home"])
+        let read = try XCTUnwrap(fixture.json.requests.last)
+        XCTAssertEqual(read.method, .get)
+        XCTAssertEqual(read.accept, .json)
+        XCTAssertEqual(read.query, [.init("include_hidden", "true"), .init("limit", "20"), .init("sources_version", "2"),
+                                    .init("channel_resume_version", "1")])
+        XCTAssertEqual(read.evidence, [.reachability, .accessRefusal])
+
+        XCTAssertEqual(snapshot.rows.map(\.key), ["continue_watching", "channels", "recently_added",
+                                                  "collection_000000000000400080000000000000c0", "unwatched_series",
+                                                  "top_rated"])
+        XCTAssertEqual(snapshot.rows.map(\.kind), [.continueWatching, .channels, .collection, .collection, .collection,
+                                                   .collection])
+        XCTAssertEqual(snapshot.rows.map(\.state), [.ready, .ready, .ready, .ready, .hidden, .unavailable])
+        XCTAssertEqual(snapshot.rows.map(\.position), [0, 1, 2, 3, 4, 5])
+        XCTAssertEqual(snapshot.rows[3].collection, BrowseID(id(0xc0)))
+        XCTAssertEqual(snapshot.rows[5].unavailableReason, "home_evaluation_timeout")
+        XCTAssertTrue(snapshot.rows[4].hidden)
+
+        let continuing = snapshot.rows[0].items
+        XCTAssertEqual(continuing.map(\.title), ["Arrival", "Severance"])
+        let arrival = continuing[0]
+        XCTAssertEqual(arrival.id, "movie:" + id(0x101))
+        XCTAssertEqual(arrival.media, BrowseMediaRef(kind: .movie, media: BrowseID(id(0x101))!,
+                                                     library: BrowseID(CorpusSession.movies)))
+        XCTAssertEqual(arrival.poster, BrowseImageKey(iid: id(0x9101), category: .poster))
+        XCTAssertEqual(arrival.backdrop, BrowseImageKey(iid: id(0xb101), category: .backdrop))
+        XCTAssertEqual(arrival.watch?.state, .inProgress)
+        XCTAssertEqual(arrival.watch?.positionSeconds, 1800)
+        XCTAssertEqual(arrival.watch?.durationSeconds, 5400)
+        XCTAssertEqual(try XCTUnwrap(arrival.watch?.progress), 1.0 / 3.0, accuracy: 0.0001)
+        XCTAssertEqual(arrival.playback, HomePlayback(target: arrival.media, hint: .resume))
+        // The series archive is not synced: Severance and its next episode stay unplaced.
+        let severance = continuing[1]
+        XCTAssertEqual(severance.media, BrowseMediaRef(kind: .series, media: BrowseID(id(0x201))!, library: nil))
+        XCTAssertEqual(severance.playback?.hint, .nextEpisode)
+        XCTAssertEqual(severance.playback?.target, BrowseMediaRef(kind: .episode, media: BrowseID(id(0x401))!, library: nil))
+
+        let presented = HomePresentation.project(status: .ready, snapshot: snapshot, error: nil)
+        XCTAssertEqual(presented.rows.map(\.key), ["continue_watching", "recently_added",
+                                                   "collection_000000000000400080000000000000c0", "top_rated"],
+                       "Channels and hidden rows are not shown")
+        let cards = presented.rows[0].cards
+        XCTAssertEqual(cards[0].open, BrowseDetailRoute(kind: .movie, media: BrowseID(id(0x101))!,
+                                                         library: BrowseID(CorpusSession.movies)!))
+        XCTAssertNil(cards[1].open, "An episode the cache cannot place opens nothing")
+    }
+
+    /// Once the series archive is cached, series, seasons and episodes are
+    /// placed in it, with their series.
+    @MainActor
+    func testACachedSeriesArchivePlacesSeriesSeasonsAndEpisodes() async throws {
+        let fixture = CorpusDataFixture()
+        sourceAware(fixture)
+        await fixture.ready()
+        await fixture.syncShows()
+        let outcome = await LiveHomeFeed(data: fixture.data).home()
+        let snapshot = try XCTUnwrap(ready(outcome))
+        let shows = BrowseID(CorpusSession.shows)
+        let series = BrowseID(id(0x201))
+        let severance = snapshot.rows[0].items[1]
+        XCTAssertEqual(severance.media, BrowseMediaRef(kind: .series, media: series!, library: shows))
+        XCTAssertEqual(severance.playback?.target, BrowseMediaRef(kind: .episode, media: BrowseID(id(0x401))!,
+                                                                   series: series, library: shows))
+        let collection = snapshot.rows[3].items
+        XCTAssertEqual(collection.map(\.media.kind), [.season, .episode])
+        XCTAssertEqual(collection[0].media, BrowseMediaRef(kind: .season, media: BrowseID(id(0x301))!, series: series,
+                                                           library: shows))
+        XCTAssertEqual(collection[1].media.route, BrowseDetailRoute(kind: .episode, media: BrowseID(id(0x401))!,
+                                                                    series: series, library: shows!))
+        // Andor is in no cached library.
+        XCTAssertNil(snapshot.rows[2].items[1].media.library)
+    }
+
+    /// A library the grant does not permit places nothing, even when cached.
+    @MainActor
+    func testAnUnpermittedLibraryPlacesNothing() async throws {
+        let fixture = CorpusDataFixture()
+        sourceAware(fixture)
+        await fixture.ready(CorpusSession.identity(permitted: [CorpusSession.shows]))
+        let outcome = await LiveHomeFeed(data: fixture.data).home()
+        let snapshot = try XCTUnwrap(ready(outcome))
+        XCTAssertNil(snapshot.rows[0].items[0].media.library)
+    }
+
+    /// The legacy capabilities choose the legacy read, whose answer decodes;
+    /// capabilities without Home, or of another server, make Home unsupported.
+    @MainActor
+    func testCapabilitiesChooseTheReadOrMakeHomeUnsupported() async throws {
+        let fixture = CorpusDataFixture()
+        fixture.json.answer(LiveHomeFeed.capabilitiesPath, corpus: ClientCoreCorpus.homeCapabilitiesLegacyHome)
+        fixture.json.answer("api/v1/home", corpus: ClientCoreCorpus.homeLegacy)
+        await fixture.ready()
+        let home = LiveHomeFeed(data: fixture.data)
+        let legacyOutcome = await home.home()
+        let legacy = try XCTUnwrap(ready(legacyOutcome))
+        XCTAssertEqual(legacy.rows.count, 4)
+        XCTAssertEqual(fixture.json.requests.last?.query, [.init("include_hidden", "true"), .init("limit", "20")])
+
+        fixture.json.answer(LiveHomeFeed.capabilitiesPath, corpus: ClientCoreCorpus.homeCapabilitiesNoHome)
+        let none = await home.home()
+        XCTAssertEqual(none, .unsupported)
+        XCTAssertEqual(fixture.json.count("api/v1/home"), 1, "No Home read without a Home service")
+
+        let other = CorpusDataFixture()
+        other.json.answer(LiveHomeFeed.capabilitiesPath, corpus: ClientCoreCorpus.homeCapabilitiesSourceAware)
+        await other.ready(CorpusSession.identity(serverID: id(0x5f)))
+        let foreign = await LiveHomeFeed(data: other.data).home()
+        XCTAssertEqual(foreign, .unsupported, "Another server's capabilities")
+        XCTAssertEqual(other.json.paths(), [LiveHomeFeed.capabilitiesPath])
+    }
+
+    /// The answer must name the grant's revisions (the handle leaves this to
+    /// its caller), and must answer the read that was sent.
+    @MainActor
+    func testAnswersOfAnotherGrantOrReadAreRefused() async throws {
+        let fixture = CorpusDataFixture()
+        sourceAware(fixture)
+        await fixture.ready(CorpusSession.identity(policy: 8))
+        let home = LiveHomeFeed(data: fixture.data)
+        let mismatched = await home.home()
+        XCTAssertEqual(mismatched, .failure(ClientCoreReadFailure.mismatch.message))
+
+        let corpus = CorpusDataFixture()
+        corpus.json.answer(LiveHomeFeed.capabilitiesPath, corpus: ClientCoreCorpus.homeCapabilitiesSourceAware)
+        corpus.json.answer("api/v1/home", corpus: ClientCoreCorpus.homeLegacy)
+        await corpus.ready(CorpusSession.identity(corpus: 11))
+        let unanswered = await LiveHomeFeed(data: corpus.data).home()
+        XCTAssertEqual(unanswered, .failure(ClientCoreReadFailure.response(.Malformed).message),
+                       "A legacy answer does not answer the source-aware read")
+    }
+
+    /// Refusals reach Home typed, with the status, token and wait they carry
+    /// and never the server's words.
+    @MainActor
+    func testRefusalsAndOutagesBecomeHomeFailures() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let home = LiveHomeFeed(data: fixture.data)
+        fixture.json.answer(LiveHomeFeed.capabilitiesPath,
+                            NativeResponse(status: 503, headers: ["Retry-After": "5"], body: Data("busy".utf8)))
+        let busy = await home.home()
+        XCTAssertEqual(busy, .failure("The server is busy. Retry in 5 seconds."))
+
+        sourceAware(fixture)
+        fixture.json.answer("api/v1/home", NativeResponse(
+            status: 409, body: Data(#"{"error":{"message":"home_authority_changed","status":409}}"#.utf8)))
+        let changed = await home.home()
+        XCTAssertEqual(changed, .failure(ClientCoreReadFailure.response(.Conflict(code: "home_authority_changed")).message))
+
+        fixture.json.answer("api/v1/home", NativeResponse(
+            status: 422, body: Data(#"{"error":{"message":"A private title","status":422}}"#.utf8)))
+        let refused = await home.home()
+        XCTAssertEqual(refused, .failure("The server refused the request (HTTP 422)."))
+
+        fixture.json.errors["api/v1/home"] = .unreachable
+        let unreachable = await home.home()
+        XCTAssertEqual(unreachable, .failure("The server could not be reached. Retry."))
+
+        fixture.data.follow(.signedOut(server: LibraryFixtures.server, reason: .signedOut))
+        let signedOut = await home.home()
+        XCTAssertEqual(signedOut, .failure("Sign in to load Home."))
+    }
+
+    /// The composed app on live data: Home is the live feed and shows the
+    /// server's rows once the session is ready.
+    @MainActor
+    func testTheComposedAppShowsLiveHome() async throws {
+        let fixture = CorpusDataFixture()
+        sourceAware(fixture)
+        let runtime = FakeSessionRuntime(state: .ready(CorpusSession.identity()))
+        let data = fixture.data
+        let app = ClientAppModel(composition: ClientComposition(
+            kind: .live, makeRuntime: { runtime }, clock: HostPresentationClock(), shellStore: nil, restoreReader: nil,
+            preferences: UserDefaultsPreferenceStore(suiteName: "ferrex.live-home.tests.\(UUID().uuidString)"),
+            makeData: { _ in data.makeClientData() }))
+        app.start()
+        let browse = try XCTUnwrap(app.browse)
+        let home = try XCTUnwrap(browse.home)
+        await home.loadIfNeeded()
+        XCTAssertEqual(home.presentation.status, .ready)
+        XCTAssertEqual(home.presentation.rows.first?.cards.map(\.title), ["Arrival", "Severance"])
+    }
+}

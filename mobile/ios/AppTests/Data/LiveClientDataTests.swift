@@ -223,8 +223,8 @@ final class LiveClientDataTests: XCTestCase {
     }
 
     /// The live composition is inert until a session is ready: building it
-    /// sends nothing, and it supplies a catalog and detail records but no
-    /// watch source, so detail pages stay unavailable.
+    /// sends nothing, and it supplies a catalog, Home and detail records but
+    /// no watch source, so detail pages stay unavailable.
     @MainActor
     func testTheLiveCompositionSuppliesLibraryDataAndStaysInert() async throws {
         let runtime = FakeSessionRuntime()
@@ -232,9 +232,9 @@ final class LiveClientDataTests: XCTestCase {
         XCTAssertEqual(composition.kind, .live)
         let data = composition.makeData(SessionModel(runtime: runtime))
         XCTAssertTrue(data.catalog is LiveLibraryCatalog)
+        XCTAssertTrue(data.home is LiveHomeFeed)
         XCTAssertTrue(data.detailRecords is LiveDetailRecords)
         XCTAssertNil(data.detailWatch)
-        XCTAssertNil(data.home)
         XCTAssertNil(data.search)
         XCTAssertNotNil(data.session)
         for _ in 0..<20 { await Task.yield() }

@@ -11,26 +11,42 @@ struct LibraryScope: Hashable, Sendable {
     let partition: LibraryPartition
     /// Canonical lowercase library ids the grant permits.
     let permitted: Set<String>
+    /// What a JSON answer read under this scope must name.
+    let grant: ContentGrant
 
-    init(authority: Authority, serverID: String, policyRevision: Int64, corpusRevision: Int64, permitted ids: [String]) {
+    init(authority: Authority, serverID: String, policyRevision: Int64, corpusRevision: Int64, permitted ids: [String],
+         accountID: String? = nil) {
         let permitted = ids.compactMap(LibraryIdentity.canonical)
         self.authority = authority
         self.permitted = Set(permitted)
+        self.grant = ContentGrant(accountID: ClientCoreReads.canonical(accountID ?? authority.account),
+                                  serverID: ClientCoreReads.canonical(serverID), policyRevision: policyRevision,
+                                  corpusRevision: corpusRevision)
         // Android `ContentAccessAuthority.cacheKey`.
-        let grant = [serverID, String(policyRevision), String(corpusRevision), permitted.sorted().joined(separator: ",")]
+        let key = [serverID, String(policyRevision), String(corpusRevision), permitted.sorted().joined(separator: ",")]
             .joined(separator: ":")
-        partition = LibraryPartition(server: authority.server, account: authority.account, grant: grant)
+        partition = LibraryPartition(server: authority.server, account: authority.account, grant: key)
     }
 
     init(_ identity: NativeSessionIdentity) {
         self.init(authority: identity.authority, serverID: identity.access.serverId,
                   policyRevision: identity.access.policyRevision, corpusRevision: identity.access.corpusRevision,
-                  permitted: identity.access.permittedLibraryIds)
+                  permitted: identity.access.permittedLibraryIds, accountID: identity.access.accountId)
     }
 
     func permits(_ library: String) -> Bool {
         permitted.contains(library)
     }
+}
+
+/// The content-access grant's identity (canonical lowercase UUIDs where they
+/// are UUIDs): the server, account and revisions every JSON answer read under
+/// a scope is checked against, as Android checks them against its binding.
+struct ContentGrant: Hashable, Sendable {
+    let accountID: String
+    let serverID: String
+    let policyRevision: Int64
+    let corpusRevision: Int64
 }
 
 /// How current the selected library's cache is (Android `LibraryFreshness`).

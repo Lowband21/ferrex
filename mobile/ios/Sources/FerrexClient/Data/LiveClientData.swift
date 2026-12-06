@@ -24,11 +24,17 @@ import FerrexPresentationCore
 /// - Payloads are kept on disk in the bounded `LibraryCacheStore` under Caches:
 ///   after a relaunch the ready account reads its cached library back, shown
 ///   as stale when the server cannot answer, and syncs only what changed.
+/// - JSON families go through the same seam (`send`) and are decoded by
+///   ferrex-client-core; each answer is checked against the bound scope's
+///   grant (`LibraryScope.grant`) and dropped when the scope changed meanwhile.
 ///
 /// Nothing happens before the first ready state, so building it is inert.
 @MainActor
 final class LiveClientData: ClientDataSession {
     let repository: LibraryRepository
+    /// The session's seam for the JSON reads client-core decodes (Home, the
+    /// library index, watch state).
+    let send: ClientRequestSend
     private(set) var scope: LibraryScope?
     private var startup: Task<Void, Never>?
     /// Ends once the startup refresh has published the library list, or stopped.
@@ -44,23 +50,28 @@ final class LiveClientData: ClientDataSession {
         var seriesCached: Bool
     }
 
-    init(transport: any LibrarySyncTransport, store: LibraryCacheStore = LibraryCacheStore()) {
+    init(transport: any LibrarySyncTransport, send: @escaping ClientRequestSend = { _ in throw NativeRequestError.notReady },
+         store: LibraryCacheStore = LibraryCacheStore()) {
         repository = LibraryRepository(transport: transport, store: store)
+        self.send = send
     }
 
     /// The live data over `session`'s request seam, cached on disk.
     static func over(_ session: SessionModel) -> LiveClientData {
-        LiveClientData(transport: NativeLibrarySyncTransport(send: { [weak session] request in
+        let send: ClientRequestSend = { [weak session] request in
             guard let session else { throw NativeRequestError.notReady }
             return try await session.send(request)
-        }), store: LibraryCacheStore(directory: LibraryCacheStore.defaultDirectory))
+        }
+        return LiveClientData(transport: NativeLibrarySyncTransport(send: send), send: send,
+                              store: LibraryCacheStore(directory: LibraryCacheStore.defaultDirectory))
     }
 
-    /// The sources this data supplies; build them once. Home, Search, artwork
-    /// and watch state stay open seams (later lanes), so detail pages stay
+    /// The sources this data supplies; build them once. Search, artwork and
+    /// watch state stay open seams (later lanes), so detail pages stay
     /// unavailable until a watch source exists.
     func makeClientData() -> ClientData {
-        ClientData(catalog: LiveLibraryCatalog(data: self), detailRecords: LiveDetailRecords(data: self), session: self)
+        ClientData(catalog: LiveLibraryCatalog(data: self), home: LiveHomeFeed(data: self),
+                   detailRecords: LiveDetailRecords(data: self), session: self)
     }
 
     // MARK: Session
