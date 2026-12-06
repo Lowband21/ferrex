@@ -102,7 +102,8 @@ extension NativeAuthorityOwner {
     ///
     /// - Every status is returned as a `NativeResponse`; only transport and
     ///   fencing failures throw (`NativeRequestError`).
-    /// - An answer over 32 MiB throws `.tooLarge`. It is refused from its
+    /// - An answer over the request's `maximumResponseBytes` (at most, and by
+    ///   default, 32 MiB) throws `.tooLarge`. It is refused from its
     ///   `Content-Length`, or once more than that has arrived, so the rest of
     ///   it is not downloaded. It is not reachability evidence.
     /// - A 401 on the current token is reported to the shared lifecycle, which
@@ -239,7 +240,7 @@ extension NativeAuthorityOwner {
         let answer: NativeExchange
         do {
             answer = try await connection.exchange(path: prepared.path, query: prepared.urlQuery, method: prepared.method,
-                                                   headers: headers, body: prepared.body)
+                                                   headers: headers, body: prepared.body, limit: prepared.responseLimit)
         } catch {
             try Task.checkCancellation()
             guard sessionGeneration == generation else { throw NativeRequestError.stale }
@@ -252,7 +253,7 @@ extension NativeAuthorityOwner {
         try Task.checkCancellation()
         guard sessionGeneration == generation else { throw NativeRequestError.stale }
         // The host refuses earlier; a port that does not is held to the same limit.
-        guard answer.body.count <= NativePreparedRequest.maximumBodyBytes else { throw NativeRequestError.tooLarge }
+        guard answer.body.count <= prepared.responseLimit else { throw NativeRequestError.tooLarge }
         return NativeResponse(status: answer.status, headers: answer.headers, body: answer.body)
     }
 }

@@ -215,6 +215,18 @@ final class ArtworkTransportTests: XCTestCase {
         XCTAssertEqual(garbage, .failure(.invalid("Image manifest is not a sized image manifest")))
     }
 
+    /// Every request carries its budget as its limit, so the session refuses a
+    /// larger answer before downloading it; that refusal is not an outage.
+    @MainActor
+    func testEveryRequestCarriesItsBudgetAsItsLimit() async throws {
+        let server = FakeArtworkServer()
+        let transport = server.transport(manifestBudget: 64 << 10)
+        _ = try await transport.manifest([F.key(1), F.key(2, .backdrop, .w780)])
+        _ = try await transport.blob(F.token(for: F.key(1)), budget: 4 << 20)
+        XCTAssertEqual(server.requests.map(\.maximumResponseBytes), [64 << 10, 64 << 10, 4 << 20])
+        XCTAssertEqual(NativeArtworkTransport.failure(.tooLarge), .invalid("The server's answer was larger than its budget"))
+    }
+
     @MainActor
     func testABlobMustBeAnImageOfTheTypeItDeclares() async throws {
         let server = FakeArtworkServer()

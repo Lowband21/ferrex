@@ -12,16 +12,21 @@ protocol NativeConnectionPort: AnyObject {
     func connect(input: String) async throws -> ConnectionProfile
     func mediaEndpoint(mediaID: UUID, lifetime: NativeResourceLifetime) throws -> NativeMediaEndpoint
     func request(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> (Data, Int)
-    /// The product request seam's transport: the answer with its headers.
-    func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> NativeExchange
+    /// The product request seam's transport: the answer with its headers. An
+    /// answer over `limit` bytes (at most `NativePreparedRequest.maximumBodyBytes`)
+    /// is refused with `.tooLarge` before the rest of it is downloaded.
+    func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,
+                  limit: Int) async throws -> NativeExchange
     func openWebSocket(path: String, query: [URLQueryItem], headers: [String: String], maximumMessageBytes: Int) throws -> URLSessionWebSocketTask
     func sendToTV(invite: String, progress: (@MainActor (TvSetupUpdate) -> Void)?) async throws -> TvSetupUpdate?
 }
 
 /// Controlled ports that only answer lifecycle requests need not model the
-/// product seam: headers are empty, and sockets and TV setup are unavailable.
+/// product seam: headers are empty, the limit is left to the owner's check of
+/// the answer, and sockets and TV setup are unavailable.
 extension NativeConnectionPort {
-    func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> NativeExchange {
+    func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,
+                  limit: Int) async throws -> NativeExchange {
         let (data, status) = try await request(path: path, query: query, method: method, headers: headers, body: body)
         return NativeExchange(body: data, status: status, headers: [:])
     }

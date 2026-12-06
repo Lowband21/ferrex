@@ -198,6 +198,52 @@ final class NativeSessionAPITests: XCTestCase {
         XCTAssertEqual(owner.session.state.identity?.account, alice)
     }
 
+    /// A request's own limit: an answer announced over it is refused before
+    /// its body, one that streams past it is cut off once it has, and one at
+    /// the limit arrives whole. The port is handed the limit held to 32 MiB.
+    func testARequestsOwnLimitRefusesItsAnswerWithoutDownloadingIt() async throws {
+        let fixture = SessionAPIFixture()
+        let limit = 64 * 1024
+        let announced = ScriptedAnswer(headers: ["Content-Length": String(limit + 1)], bodyBytes: limit + 1,
+                                       bodyDelay: .seconds(2), pause: .milliseconds(100))
+        let streamed = ScriptedAnswer(headers: [:], bodyBytes: 64 * limit, pause: .milliseconds(1))
+        let whole = ScriptedAnswer(headers: ["Content-Length": String(limit)], bodyBytes: limit)
+        fixture.scripted = announced
+        let owner = try started(fixture)
+        defer { owner.stop(); fixture.stop(); announced.unregister(); streamed.unregister(); whole.unregister() }
+        try await signIn(owner, "alice")
+        let probes = fixture.count("api/v1/setup/status")
+        let request = NativeRequest(path: fixture.scriptedPath, evidence: [.reachability, .accessRefusal],
+                                    maximumResponseBytes: limit)
+
+        do { _ = try await owner.send(request); XCTFail("an answer announced over the request's limit was returned") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .tooLarge) }
+        XCTAssertEqual(fixture.limits.last, limit)
+        try await eventually { announced.stopped }
+        XCTAssertLessThanOrEqual(announced.delivered, ScriptedAnswer.piece, "the body was read before the answer was refused")
+
+        fixture.scripted = streamed
+        do { _ = try await owner.send(request); XCTFail("an answer streaming past the request's limit was returned") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .tooLarge) }
+        try await eventually { streamed.stopped }
+        XCTAssertGreaterThan(streamed.delivered, limit, "refused before it passed the limit")
+        XCTAssertLessThan(streamed.delivered, streamed.bodyBytes / 2, "the transfer went on after the refusal")
+
+        fixture.scripted = whole
+        let answered = try await owner.send(request)
+        XCTAssertEqual(answered.body, ScriptedAnswer.body(limit))
+
+        _ = try await owner.send(NativeRequest(path: "api/v1/probe", maximumResponseBytes: .max))
+        XCTAssertEqual(fixture.limits.last, NativePreparedRequest.maximumBodyBytes, "Held to the seam's limit")
+        _ = try await owner.send(NativeRequest(path: "api/v1/probe"))
+        XCTAssertEqual(fixture.limits.last, NativePreparedRequest.maximumBodyBytes, "The seam's limit by default")
+        do { _ = try await owner.send(NativeRequest(path: "api/v1/probe", maximumResponseBytes: 8)); XCTFail("a port's answer over the limit was returned") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .tooLarge, "The owner holds a port that answers whole to the limit") }
+        try await settle()
+        XCTAssertEqual(fixture.count("api/v1/setup/status"), probes, "an answer that arrived is not reachability evidence")
+        XCTAssertEqual(owner.session.state.identity?.account, alice)
+    }
+
     func testAccessRefusalEvidenceVerifiesAccessAgain() async throws {
         let fixture = SessionAPIFixture()
         let owner = try started(fixture)
@@ -449,7 +495,8 @@ final class SessionAPIFixture: NativeConnectionPort {
         let device_key_alg: String?
     }
     let gatePath = "api/v1/slow"
-    /// Answered by the host's request session, at the seam's limit, from `scripted`.
+    /// Answered by the host's request session, at the limit the seam hands the
+    /// port, from `scripted`.
     let scriptedPath = "api/v1/scripted"
     var scripted: ScriptedAnswer?
     private var scriptedSession: BoundedRequestSession?
@@ -462,6 +509,8 @@ final class SessionAPIFixture: NativeConnectionPort {
     }
     var lifecycle: [Sent] = []
     var product: [Sent] = []
+    /// The answer limit the seam handed each product exchange.
+    var limits: [Int] = []
     var deviceNames: [String] = []
     var logins: [DeviceLogin] = []
     var rejected: Set<String> = []
@@ -549,8 +598,10 @@ final class SessionAPIFixture: NativeConnectionPort {
         }
     }
 
-    func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> NativeExchange {
+    func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,
+                  limit: Int) async throws -> NativeExchange {
         product.append(Sent(path: path, method: method, query: query, headers: headers, body: body))
+        limits.append(limit)
         if path == gatePath {
             if gateHonorsCancellation {
                 try await withTaskCancellationHandler {
@@ -572,7 +623,7 @@ final class SessionAPIFixture: NativeConnectionPort {
             return try await DirectConnectionHost.exchange(in: session, route: URL(string: "https://one.example")!,
                                                            path: "api/v1/\(scripted.id)", query: query, method: method,
                                                            headers: headers, body: body,
-                                                           limit: NativePreparedRequest.maximumBodyBytes, isCurrent: { true })
+                                                           limit: limit, isCurrent: { true })
         }
         guard let bearer = headers["Authorization"], !rejected.contains(String(bearer.dropFirst("Bearer ".count))),
               let name = bearerUser(headers) else {

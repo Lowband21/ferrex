@@ -259,9 +259,10 @@ final class HintConnection: NativeConnectionPort {
             return try await api.request(path: path, query: query, method: method, headers: headers, body: body)
         }
     }
-    func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> NativeExchange {
+    func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,
+                  limit: Int) async throws -> NativeExchange {
         guard api.profile != nil else { throw DirectConnectionHost.Failure.unavailable }
-        return try await api.exchange(path: path, query: query, method: method, headers: headers, body: body)
+        return try await api.exchange(path: path, query: query, method: method, headers: headers, body: body, limit: limit)
     }
     private func json(_ value: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: value) }
 }

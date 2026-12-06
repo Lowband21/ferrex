@@ -25,13 +25,15 @@ protocol ArtworkTransport: AnyObject {
 /// - Neither request counts as reachability evidence (`NativeRequest.Evidence`:
 ///   artwork failures say nothing about the server); a 403 is an access refusal,
 ///   since both read content the grant controls.
-/// - A blob must answer 200 within its budget (by `Content-Length` and by the
-///   bytes received), carry exactly the bytes its unencoded `Content-Length`
-///   declares (ImageIO decodes some truncated images partially), declare an
-///   image type the server sends, and start with that type's magic bytes. The
-///   seam refuses an answer over 32 MiB before downloading it; the category's
-///   budget is checked once the answer has arrived, since `NativeRequest`
-///   carries no per-request limit.
+/// - Every request carries its budget as its `maximumResponseBytes` (the
+///   category's for a blob, the manifest's for either manifest leg), so the
+///   session refuses a larger answer from its `Content-Length`, or once more
+///   than the budget has arrived, without downloading the rest.
+/// - A blob must answer 200 within its budget (checked again by
+///   `Content-Length` and by the bytes received), carry exactly the bytes its
+///   unencoded `Content-Length` declares (ImageIO decodes some truncated
+///   images partially), declare an image type the server sends, and start
+///   with that type's magic bytes.
 @MainActor
 final class NativeArtworkTransport: ArtworkTransport {
     typealias Send = @MainActor (NativeRequest) async throws -> NativeResponse
@@ -51,7 +53,7 @@ final class NativeArtworkTransport: ArtworkTransport {
         if !unsized.isEmpty {
             let request = NativeRequest(.post, path: ArtworkWire.manifestPath,
                                         body: .flatBuffers(ArtworkWire.manifestRequest(unsized)), accept: .flatBuffers,
-                                        evidence: [.accessRefusal])
+                                        evidence: [.accessRefusal], maximumResponseBytes: manifestBudget)
             switch try await manifest(request, read: { try ArtworkWire.manifest($0, requested: unsized, budget: $1) }) {
             case .success(let answered): statuses.merge(answered) { first, _ in first }
             case .failure(let failure): return .failure(failure)
@@ -60,7 +62,7 @@ final class NativeArtworkTransport: ArtworkTransport {
         if !sized.isEmpty {
             let request = NativeRequest(.post, path: ArtworkWire.manifestPath,
                                         body: .json(ArtworkSizedWire.request(sized)), accept: .json,
-                                        evidence: [.accessRefusal])
+                                        evidence: [.accessRefusal], maximumResponseBytes: manifestBudget)
             switch try await manifest(request, read: { try ArtworkSizedWire.manifest($0, requested: sized, budget: $1) }) {
             case .success(let answered): statuses.merge(answered) { first, _ in first }
             case .failure(let failure): return .failure(failure)
@@ -90,7 +92,7 @@ final class NativeArtworkTransport: ArtworkTransport {
     func blob(_ token: String, budget: Int) async throws -> Result<ArtworkBlob, ArtworkFailure> {
         guard ArtworkToken.isValid(token) else { return .failure(.invalid("Invalid image token")) }
         let request = NativeRequest(.get, path: ArtworkWire.blobPath(token), accept: .mediaType("image/*"),
-                                    evidence: [.accessRefusal])
+                                    evidence: [.accessRefusal], maximumResponseBytes: budget)
         let response: NativeResponse
         switch try await exchange(request) {
         case .success(let answer): response = answer
@@ -139,7 +141,7 @@ final class NativeArtworkTransport: ArtworkTransport {
         case .notReady: .unavailable("The session is not ready")
         case .stale: .unavailable("The session changed")
         case .unreachable: .unavailable("Network unavailable")
-        case .tooLarge: .invalid("The server's answer was larger than the session accepts")
+        case .tooLarge: .invalid("The server's answer was larger than its budget")
         case .undecodable: .invalid("Invalid image response")
         case .http(let status): .http(status: status)
         case .invalidPath, .forbiddenHeader, .invalidHeader, .closed, .rejected, .unsupportedMessage:

@@ -59,9 +59,16 @@ public struct NativeRequest: Sendable, Equatable {
     public var body: Body?
     public var accept: Format
     public var evidence: Evidence
+    /// The largest answer body this request takes, in bytes; nil takes the
+    /// seam's own limit (32 MiB), and a larger value is held to it. An answer
+    /// over the limit throws `.tooLarge`: the session refuses it from its
+    /// `Content-Length`, or once more than the limit has arrived, without
+    /// downloading the rest. A negative value takes no body at all.
+    public var maximumResponseBytes: Int?
 
     public init(_ method: Method = .get, path: String, query: [QueryItem] = [], headers: [String: String] = [:],
-                body: Body? = nil, accept: Format = .json, evidence: Evidence = .reachability) {
+                body: Body? = nil, accept: Format = .json, evidence: Evidence = .reachability,
+                maximumResponseBytes: Int? = nil) {
         self.method = method
         self.path = path
         self.query = query
@@ -69,6 +76,7 @@ public struct NativeRequest: Sendable, Equatable {
         self.body = body
         self.accept = accept
         self.evidence = evidence
+        self.maximumResponseBytes = maximumResponseBytes
     }
 
     /// A request whose body is `value` encoded as JSON.
@@ -181,6 +189,9 @@ struct NativePreparedRequest: Sendable, Equatable {
     let headers: [String: String]
     let body: Data?
     let evidence: NativeRequest.Evidence
+    /// The largest answer body the host's exchange takes for this request:
+    /// the request's `maximumResponseBytes` within 0...`maximumBodyBytes`.
+    let responseLimit: Int
 
     static let maximumBodyBytes = 32 * 1024 * 1024
     static let flatBuffersMediaType = "application/x-flatbuffers"
@@ -251,6 +262,12 @@ struct NativePreparedRequest: Sendable, Equatable {
         query = request.query
         self.headers = headers
         evidence = request.evidence
+        responseLimit = Self.responseLimit(request.maximumResponseBytes)
+    }
+
+    /// `requested` held to the seam's limit; nil takes the seam's limit.
+    static func responseLimit(_ requested: Int?) -> Int {
+        min(max(requested ?? maximumBodyBytes, 0), maximumBodyBytes)
     }
 
     init(_ request: NativeWebSocketRequest) throws {
@@ -263,6 +280,7 @@ struct NativePreparedRequest: Sendable, Equatable {
         headers = request.headers
         body = nil
         evidence = []
+        responseLimit = Self.maximumBodyBytes
     }
 
     var urlQuery: [URLQueryItem] { query.map { URLQueryItem(name: $0.name, value: $0.value) } }

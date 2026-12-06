@@ -25,6 +25,8 @@ final class LiveArtworkTests: XCTestCase {
         XCTAssertEqual(image.cgImage?.height, 960)
         XCTAssertEqual(harness.server.manifestKeys, [[F.key(1)]])
         XCTAssertEqual(harness.server.blobRequests.map(\.path), ["api/v1/images/blob/" + F.token(for: F.key(1))])
+        XCTAssertEqual(harness.server.requests.map(\.maximumResponseBytes),
+                       [ArtworkBudget.standard.manifestBytes, ArtworkBudget.standard.posterBytes], "Each read's budget is its limit")
         let stored = await harness.disk.measures()
         XCTAssertEqual(stored.files, 1)
 
@@ -251,6 +253,7 @@ final class LiveArtworkTests: XCTestCase {
         XCTAssertEqual(harness.server.manifestKeys, [[sized], [F.key(1, .backdrop, .w1280)], [F.key(1, .backdrop)]])
         XCTAssertEqual(harness.server.manifestRequests.map(\.accept), [.json, .json, .flatBuffers])
         XCTAssertEqual(harness.server.blobRequests.count, 3)
+        XCTAssertEqual(Set(harness.server.blobRequests.map(\.maximumResponseBytes)), [ArtworkBudget.standard.backdropBytes])
         XCTAssertEqual(harness.artwork.memoryMeasures.images, 3)
         XCTAssertEqual(F.storedFiles(directory).count, 3)
     }

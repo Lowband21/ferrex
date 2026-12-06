@@ -175,11 +175,13 @@ public final class DirectConnectionHost {
 
     /// The same request with the answer's headers (names lowercased). The
     /// response URL is never returned: it is the secret route. An answer over
-    /// the product seam's limit (`NativePreparedRequest.maximumBodyBytes`) is
-    /// refused with `.tooLarge` before the rest of it is downloaded.
-    func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> NativeExchange {
+    /// `limit` bytes, held to the product seam's limit
+    /// (`NativePreparedRequest.maximumBodyBytes`), is refused with `.tooLarge`
+    /// before the rest of it is downloaded.
+    func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,
+                  limit: Int) async throws -> NativeExchange {
         try await transfer(path: path, query: query, method: method, headers: headers, body: body,
-                           limit: NativePreparedRequest.maximumBodyBytes)
+                           limit: NativePreparedRequest.responseLimit(limit))
     }
 
     private func transfer(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,

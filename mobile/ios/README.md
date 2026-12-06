@@ -275,9 +275,10 @@ session after `LiveClientData`, with the same scope rules. It ports Android's
   posters and stills, 4 MiB profiles, 24 MiB backdrops), carry the bytes its
   unencoded `Content-Length` declares (ImageIO decodes some truncated images
   partially), declare an image type the server sends and start with that
-  type's magic bytes. The seam refuses an answer over 32 MiB from its
-  Content-Length without downloading it; the category's budget is checked once
-  the answer has arrived, since `NativeRequest` carries no per-request limit.
+  type's magic bytes. Every artwork request carries its budget
+  (`NativeRequest.maximumResponseBytes`; 1 MiB for either manifest leg), so
+  the session refuses a larger answer from its Content-Length, or once more
+  than the budget has arrived, without downloading the rest.
 - **Decode.** ImageIO, off the main actor, one image at a time: sources over
   40 million pixels are refused before decoding, and images are decoded
   downsampled to cover the slot (Detail passes its size; Browse cards use

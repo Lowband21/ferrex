@@ -166,15 +166,14 @@ struct ArtworkBlob: Hashable, Sendable {
 
 /// How much the pipeline reads, decodes and keeps.
 struct ArtworkBudget: Hashable, Sendable {
-    /// The largest blob read per category. A larger answer is refused once it
-    /// has arrived; the session's seam refuses one over 32 MiB before
-    /// downloading it (from its Content-Length), but `NativeRequest` carries
-    /// no smaller per-request limit.
+    /// The largest blob read per category. The session refuses a larger
+    /// answer from its Content-Length, or once more than this has arrived,
+    /// without downloading the rest (`NativeRequest.maximumResponseBytes`).
     var posterBytes: Int
     var profileBytes: Int
     var episodeBytes: Int
     var backdropBytes: Int
-    /// The largest manifest answer read.
+    /// The largest manifest answer read, on either leg (refused as early).
     var manifestBytes: Int
     /// Decoded pixels kept in memory, in bytes (rows times height).
     var memoryBytes: Int
