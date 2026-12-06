@@ -6,7 +6,7 @@ on:
     paths:
       - "mobile/android/**"
       - "fixtures/remote/**"
-      - "scripts/remote/RemoteWireGolden.kt"
+      - "crates/ferrex-remote-core/**"
       - "mobile/shared/codegen/**"
       - "mobile/shared/schemas/**"
       - "crates/ferrex-presentation/**"
@@ -21,7 +21,7 @@ on:
     paths:
       - "mobile/android/**"
       - "fixtures/remote/**"
-      - "scripts/remote/RemoteWireGolden.kt"
+      - "crates/ferrex-remote-core/**"
       - "mobile/shared/codegen/**"
       - "mobile/shared/schemas/**"
       - "crates/ferrex-presentation/**"
