@@ -11,7 +11,8 @@ import FerrexPresentationCore
 ///   `NativeAuthorityOwner`, device-bound sign-in (U3, landed).
 /// - Libraries and detail records (report slice 8): `LiveClientData`, library
 ///   sync over the session's request seam, bound to the session. Browse lists
-///   the libraries and their cache status; its cards wait on the library index.
+///   the libraries and their cache status; its cards are the server's catalog
+///   index order (decoded by ferrex-client-core) joined to that cache.
 /// - Home: `LiveHomeFeed`, decoded by ferrex-client-core over the same seam.
 /// - Search, watch state, artwork and the shell's restore reads: nil in the
 ///   live composition until the client data layer's later changes provide

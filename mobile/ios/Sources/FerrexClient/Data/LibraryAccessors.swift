@@ -32,6 +32,10 @@ final class MovieLibraryAccessor: @unchecked Sendable {
 
     var movieCount: Int { movies.count }
 
+    /// Distinct movie identities (Android `distinctMovieIdentityCount`); less
+    /// than `movieCount` when batches repeat a movie.
+    var distinctMovieCount: Int { identities.count }
+
     /// The last movie with this identity (Android `movieById`).
     func movieById(_ id: String) -> ferrex_media_MovieReference? {
         identities.last(id).map { movies[$0] }
@@ -161,6 +165,9 @@ private struct ReferenceIdentityIndex {
             lastPosition[identity] = position
         }
     }
+
+    /// Distinct identities.
+    var count: Int { lastPosition.count }
 
     func first(_ identity: String) -> Int? {
         LibraryIdentity.canonical(identity).flatMap { firstPosition[$0] }

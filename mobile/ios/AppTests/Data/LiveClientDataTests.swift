@@ -56,11 +56,11 @@ final class LiveClientDataTests: XCTestCase {
         XCTAssertEqual(snapshot.status.health, "Cached 1/1 expected item(s); pending 0; failed 0.")
     }
 
-    /// A movie library's query syncs it and answers unsupported with its
-    /// status: the prepared order needs the library index (a later lane).
-    /// Retry on a series library syncs its archive.
+    /// A movie library's query syncs it, then reads the server's prepared
+    /// order (a server without the index service answers unsupported, with the
+    /// library's status). Retry on a series library syncs its archive.
     @MainActor
-    func testQueryIsUnsupportedUntilTheIndexAndRetrySyncsTheArchive() async throws {
+    func testQuerySyncsThenReadsTheIndexAndRetrySyncsTheArchive() async throws {
         let fixture = LiveDataFixture()
         fixture.data.follow(.ready(fixture.identity()))
         let snapshot = await fixture.catalog.libraries()
@@ -68,9 +68,10 @@ final class LiveClientDataTests: XCTestCase {
         let movies = try XCTUnwrap(snapshot.libraries.first { $0.kind == .movies })
         let response = await fixture.catalog.query(LibraryBrowseQuery(), in: movies)
         XCTAssertNil(response.capabilities)
-        XCTAssertEqual(response.outcome, .unsupported(LiveLibraryCatalog.orderUnavailable))
+        XCTAssertEqual(response.outcome, .unsupported(LiveLibraryIndex.unsupportedServer))
         XCTAssertEqual(response.status?.freshness, .fresh)
         XCTAssertEqual(fixture.server.count(fixture.sync.movieSyncPath), 2)
+        XCTAssertEqual(fixture.json.paths(), [LiveLibraryIndex.capabilitiesPath])
 
         let shows = try XCTUnwrap(snapshot.libraries.first { $0.kind == .series })
         let unsynced = await fixture.catalog.query(LibraryBrowseQuery(), in: shows)
@@ -243,7 +244,7 @@ final class LiveClientDataTests: XCTestCase {
 
     /// The composed app on live data: the session's ready state binds Browse
     /// and the data, Libraries lists the account's libraries and says why no
-    /// cards show, and sign-out unbinds both.
+    /// cards show (this server has no index service), and sign-out unbinds both.
     @MainActor
     func testTheComposedAppBrowsesLiveLibrariesThroughTheSession() async throws {
         let fixture = LiveDataFixture()
@@ -261,7 +262,7 @@ final class LiveClientDataTests: XCTestCase {
         XCTAssertEqual(browse.library.phase, .ready)
         XCTAssertEqual(browse.library.libraries.map(\.name), ["Movies", "Shows"])
         XCTAssertEqual(browse.library.selectedLibrary?.kind, .movies)
-        XCTAssertEqual(browse.library.controls.error, LiveLibraryCatalog.orderUnavailable)
+        XCTAssertEqual(browse.library.controls.error, LiveLibraryIndex.unsupportedServer)
         XCTAssertEqual(browse.library.status.freshness, .fresh)
 
         runtime.publish(.signedOut(server: LibraryFixtures.server, reason: .signedOut))
@@ -282,7 +283,10 @@ private final class SnapshotBox {
 final class LiveDataFixture {
     let sync: LibrarySyncFixture
     let music = LibraryFixtures.id(5)
-    lazy var data = LiveClientData(transport: sync.server.transport(), store: sync.store)
+    /// The JSON reads (Home, the library index): nothing answered, so 404s.
+    let json = FakeJSONServer()
+    lazy var data = LiveClientData(transport: sync.server.transport(),
+                                   send: { [json = self.json] request in try await json.send(request) }, store: sync.store)
     lazy var catalog = LiveLibraryCatalog(data: data)
     lazy var records = LiveDetailRecords(data: data)
     var server: FakeLibraryServer { sync.server }

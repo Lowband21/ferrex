@@ -1,23 +1,20 @@
 import Foundation
 import FerrexPresentationCore
 
-/// Browse's libraries from library sync (LIB-01, LIB-02, LIB-10).
+/// Browse's libraries from library sync (LIB-01, LIB-02, LIB-04, LIB-10).
 ///
 /// - `libraries()` lists the permitted movie and series libraries with the
 ///   cache's status as soon as the list is read (the selected library syncs
 ///   behind it); a kind this client does not know is never listed.
 /// - `query` syncs a movie library (Android syncs the selected movie library
-///   when Libraries shows it; series Browse reads no archive). The server's
-///   prepared order comes from the library index, which a later lane reads, so
-///   until then every query answers unsupported and Browse shows no cards.
+///   when Libraries shows it; series Browse reads no archive), then reads the
+///   server's prepared order from the catalog index and joins it to the cache
+///   (`LiveLibraryIndex`). Browse never sorts or filters cards itself.
 /// - `retrySync` syncs the library again: a series library's whole archive.
 @MainActor
 final class LiveLibraryCatalog: LibraryCatalog {
-    /// Browse's copy while no prepared order can be read (Android shows the same
-    /// when no server order is admitted).
-    static let orderUnavailable = "Browse results not ready"
-
     private weak var data: LiveClientData?
+    private let index = LiveLibraryIndex()
 
     init(data: LiveClientData) {
         self.data = data
@@ -53,7 +50,11 @@ final class LiveLibraryCatalog: LibraryCatalog {
            let info = repository.state.libraries.first(where: { $0.id == library.id.value && $0.kind == .movies }) {
             await repository.syncMovieLibrary(scope, info)
         }
-        return LibraryQueryResponse(capabilities: nil, outcome: .unsupported(Self.orderUnavailable),
+        guard data.scope == scope else {
+            return LibraryQueryResponse(capabilities: nil, outcome: .failure(ClientCoreReadFailure.transport(.stale).message))
+        }
+        let read = await index.read(query, in: library, data: data, scope: scope)
+        return LibraryQueryResponse(capabilities: read.capabilities, outcome: read.outcome,
                                     status: status(of: library, in: scope))
     }
 

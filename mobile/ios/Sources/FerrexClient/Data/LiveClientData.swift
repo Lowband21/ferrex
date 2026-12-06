@@ -35,6 +35,13 @@ final class LiveClientData: ClientDataSession {
     /// The session's seam for the JSON reads client-core decodes (Home, the
     /// library index, watch state).
     let send: ClientRequestSend
+    /// Waits the given seconds before a `preparing` index read is asked
+    /// again; cancellation ends it. Tests replace it.
+    var pause: @Sendable (UInt64) async throws -> Void = { seconds in
+        try await Task.sleep(for: .seconds(min(seconds, 60)))
+    }
+    /// A new request id for the library index (canonical lowercase). Tests replace it.
+    var makeRequestID: @MainActor () -> String = { UUID().uuidString.lowercased() }
     private(set) var scope: LibraryScope?
     private var startup: Task<Void, Never>?
     /// Ends once the startup refresh has published the library list, or stopped.
