@@ -247,6 +247,25 @@ final class LiveLibraryIndexTests: XCTestCase {
         await refused(scoped([id(0x101), id(0x102)]), "more keys than the advertised maximum")
     }
 
+    /// The check that stays in Swift once client-core took an answer
+    /// (`IndexAuthority`): the stamp's account, server, policy and corpus must
+    /// each be the session grant's. The read above refuses another policy
+    /// revision with the same "did not match" text client-core's `Mismatch`
+    /// gives, so each part is checked here on its own.
+    func testTheStampMustNameTheGrantInEveryPart() {
+        let authority = IndexAuthority(grant: LibraryScope(CorpusSession.identity()).grant)
+        func stamp(account: String = CorpusSession.account, server: String = CorpusSession.server,
+                   policy: Int64 = 7, corpus: Int64 = 11) -> CatalogIndexStamp {
+            CatalogIndexStamp(accountId: account, serverId: server, policyRevision: policy, corpusRevision: corpus,
+                              catalogSequence: 42, watchSequence: 9)
+        }
+        XCTAssertTrue(authority.admits(stamp()), "the grant's own stamp")
+        XCTAssertFalse(authority.admits(stamp(account: id(0xacd))), "another account")
+        XCTAssertFalse(authority.admits(stamp(server: id(0x5f))), "another server")
+        XCTAssertFalse(authority.admits(stamp(policy: 8)), "another policy revision")
+        XCTAssertFalse(authority.admits(stamp(corpus: 12)), "another corpus revision")
+    }
+
     /// `preparing` is asked again, unchanged, after its wait, at most three
     /// times; then Browse says the library is preparing.
     @MainActor
