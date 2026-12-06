@@ -291,14 +291,13 @@ class PhoneHomeChannelSelectionOwnerTest {
         private val response = homeFixture(enrollment = HomeEnrollment.Configured).copy(
             schema_version = 2, server_id = binding.route.identity.serverId,
             authority = HomeAuthority(binding.policyRevision, binding.corpusRevision),
-            row_sources = HomeRowSources(1, 34, 16, HomeChannelsCapability(1, 2, 2, 20)),
+            row_sources = HomeRowSources(1, 34, 16, true),
             channels_config_v1 = HomeChannelsConfigState.NotConfigured)
         val home = HomeController(object : HomeTransport {
             override suspend fun capabilities(binding: HomeBinding) = ApiResult.Success(
-                HomeCapabilities(1, response.server_id, HomeServiceVersion(1, response.row_sources)))
-            override suspend fun read(binding: HomeBinding) = ApiResult.Success(response)
-            override suspend fun read(binding: HomeBinding, sourcesVersion: Int): ApiResult<HomeResponse> {
-                assertEquals(2, sourcesVersion); return ApiResult.Success(response)
+                HomeCapabilities(response.server_id, SOURCE_READ.copy(channel_resume_version = null)))
+            override suspend fun read(binding: HomeBinding, read: HomeReadChoice): ApiResult<HomeResponse> {
+                assertEquals(2, read.sources_version); return ApiResult.Success(response)
             }
             override suspend fun mutate(binding: HomeBinding, command: HomeCommand): ApiResult<HomeMutationResult> {
                 homeMutations++; error("A chooser must never persist Home")

@@ -62,7 +62,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
-import java.time.OffsetDateTime
 import java.util.Collections
 
 /** The account the parity sessions sign in as; no corpus answer names it. */
@@ -72,13 +71,14 @@ private const val ACCOUNT = "00000000-0000-4000-8000-0000000000ac"
  * Home through both decoders, on ferrex-client-core's corpus: the capabilities that choose the read
  * (home_capabilities) and the legacy and source-aware answers (home_legacy, home_sources).
  *
- * Android's side is production code end to end: [OkHttpHomeTransport] (byte bound, UTF-8, HomeJsonBounds, envelope,
- * DTOs) and [HomeController.load] (capability choice, the read it sends, and every check before Home is Ready), over
- * MockWebServer answering with the corpus bytes. client-core's side is `decodeHomeCapabilities` and `HomeHandle`
- * through the generated JNA bindings, plus the checks their documentation leaves to the host: the server ID, and the
- * policy and corpus revisions, against the session. Each comparison is of the whole projection: Android's
- * [HomeResponse] restated in client-core's projection types, against the summary, every row window and every channel
- * list. [Divergence] names every disagreement.
+ * Android's side is production code end to end: [OkHttpHomeTransport] (byte bound, client-core's decode, windows, the
+ * mapping into Android's Home types) and [HomeController.load] (the read client-core chose, and the session's checks
+ * before Home is Ready), over MockWebServer answering with the corpus bytes. client-core's side is
+ * `decodeHomeCapabilities` and `HomeHandle` through the generated JNA bindings alone, plus the checks their
+ * documentation leaves to the host: the server ID, and the policy and corpus revisions, against the session. Each
+ * comparison is of the whole projection: Android's [HomeResponse] restated in client-core's projection types, against
+ * the summary, every row window and every channel list. Android reads Home through client-core, so [Divergence] lists
+ * nothing for it: any disagreement is a mapping fault.
  */
 class HomeClientCoreParityTest {
     private data class HomeProjection(
@@ -244,7 +244,7 @@ class HomeClientCoreParityTest {
                 else HomeSuggestions.Unsupported(suggestions.version.u32())
             },
             rowSources = home.row_sources?.let {
-                HomeRowSources(it.version.u32(), it.max_rows.u32(), it.max_attached_collections.u32(), it.version == 1L && it.channels?.supported == true)
+                HomeRowSources(it.version.u32(), it.max_rows.u32(), it.max_attached_collections.u32(), it.channels_supported)
             },
             channelsConfig = when (config) {
                 null -> null
@@ -282,17 +282,17 @@ class HomeClientCoreParityTest {
             HomeRowState.Hidden -> HomeRowStatus.HIDDEN
             HomeRowState.Unavailable -> HomeRowStatus.UNAVAILABLE
         },
-        evaluatedAtMs = row.evaluated_at?.let(::epochMillis),
+        evaluatedAtMs = row.evaluated_at_ms,
         canCopy = row.can_copy,
         unavailableReason = row.unavailable_reason,
         source = row.source?.let { source ->
             when (source) {
-                is HomeSource.Operational -> HomeRowSource.Operational
+                HomeSource.Operational -> HomeRowSource.Operational
                 is HomeSource.Channels -> HomeRowSource.Channels(source.version.u32(), source.channel_ids.size.toUInt())
                 is HomeSource.Catalog -> HomeRowSource.Catalog(source.definition_revision)
                 is HomeSource.Collection -> HomeRowSource.Collection(source.collection_id, source.definition_revision.toULong(),
-                    source.rule_hash, source.window_limit?.u16(), source.membership_fingerprint, epochMillis(source.evaluated_at))
-                is HomeSource.Unsupported -> HomeRowSource.Unsupported
+                    source.rule_hash, source.window_limit?.u16(), source.membership_fingerprint, source.evaluated_at_ms)
+                HomeSource.Unsupported -> HomeRowSource.Unsupported
             }
         },
         items = row.items.map(::item),
@@ -346,9 +346,6 @@ class HomeClientCoreParityTest {
         AndroidEnrollment.Skipped -> HomeEnrollment.SKIPPED
         AndroidEnrollment.Configured -> HomeEnrollment.CONFIGURED
     }
-
-    /** Android keeps `evaluated_at` as the server's string; client-core projects RFC 3339 to milliseconds. */
-    private fun epochMillis(value: String) = OffsetDateTime.parse(value).toInstant().toEpochMilli()
 
     // ---- the comparisons
 

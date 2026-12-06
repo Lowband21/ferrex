@@ -142,7 +142,7 @@ class PhoneHomeContinueChannelsOwnerTest {
         val binding = channelBinding()
         var home by mutableStateOf(HomeState(HomeStatus.Ready, homeFixture().copy(schema_version = 2,
             server_id = binding.route.identity.serverId, authority = HomeAuthority(binding.policyRevision, binding.corpusRevision),
-            row_sources = HomeRowSources(1, 34, 16, HomeChannelsCapability(1, 2, 2, 20)),
+            row_sources = HomeRowSources(1, 34, 16, true),
             channels_config_v1 = HomeChannelsConfigState.NotConfigured,
             continue_channel_ids = listOf(CH_CHANNEL, CH_CHANNEL))))
         val transport = FakeChannelTransport()

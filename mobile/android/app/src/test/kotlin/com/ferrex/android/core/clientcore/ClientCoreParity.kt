@@ -36,11 +36,6 @@ internal const val INDEX_ANSWER = "catalog_index_answer"
 /** One library's index through decodeAnswer, against Android's library read. */
 internal const val INDEX_LIBRARY = "catalog_index_library"
 internal const val INDEX_CAPABILITIES = "catalog_index_capabilities"
-private const val CAPABILITIES = "home_capabilities"
-private const val SOURCES = "home_sources"
-private const val LEGACY = "home_legacy"
-private val HOME = setOf(CAPABILITIES, SOURCES, LEGACY)
-private val HOME_READS = setOf(SOURCES, LEGACY)
 private const val ERRORS = "errors"
 
 /**
@@ -63,47 +58,6 @@ internal enum class Divergence(
     val paths: Set<String>? = null,
     val within: Set<String>? = null,
 ) {
-    UUID_SPELLING(HOME, setOf(Direction.CLIENT_CORE_ONLY, Direction.PROJECTIONS_DIFFER),
-        "client-core reads a UUID in any spelling the uuid crate parses and projects it canonical lowercase; Android's " +
-            "Home requires canonical lowercase wherever it checks an ID (CollectionMediaId, homeUuid, homeChannelIds, the " +
-            "server comparison) and keeps the raw string where it does not",
-        "More tolerant, and IDs Android kept raw arrive lowercased; a saved Channels selection Android reads as " +
-            "Unsupported (not editable) reads as Configured. The server writes canonical lowercase only.",
-        UUID_SPELLING_PROBES),
-    ENVELOPE_STATUS_OPTIONAL(HOME, setOf(Direction.ANDROID_ONLY),
-        "Android's Home transport reads ApiEnvelope, whose status is optional, so a body without a status, or with a " +
-            "null one, reads; client-core requires status \"success\" (the index transport requires it too)",
-        "Stricter. The server always writes status.",
-        setOf(Probe.REMOVE, Probe.NULL), paths = setOf("$.status")),
-    MISSING_FIELD_DEFAULTS(HOME, setOf(Direction.ANDROID_ONLY),
-        "Where Android's DTO fills in a missing field (row sources' max_rows and max_attached_collections as 0, " +
-            "suggestions' recommended_row_keys as empty), client-core requires what the server's type requires",
-        "Stricter: a version-1 row sources without its bounds, or version-1 suggestions without recommended_row_keys, " +
-            "fails the capabilities or Home read. The server writes none of these.",
-        setOf(Probe.REMOVE), paths = setOf("$.data.row_sources.max_rows", "$.data.row_sources.max_attached_collections",
-            "$.data.suggestions.recommended_row_keys", "$.data.home.row_sources.max_rows",
-            "$.data.home.row_sources.max_attached_collections")),
-    RAW_STRINGS(HOME, setOf(Direction.ANDROID_ONLY),
-        "Android keeps these as strings it never parses (HomeItem.poster_iid and backdrop_iid, " +
-            "continue_channel_ids, HomeRow.evaluated_at and collection_id, the Collection source's evaluated_at, and the " +
-            "capabilities' server_id, which it only compares); client-core reads the server's types, UUIDs and RFC 3339 times",
-        "Stricter: a value that is not a UUID or a time fails Home (or the capabilities read) instead of reaching the UI " +
-            "as text; a capabilities server_id that is not a UUID is an error rather than \"Home unsupported\". " +
-            "The server writes none of these.",
-        setOf(Probe.UNKNOWN_STRING), paths = setOf("$.data.continue_channel_ids[]", "$.data.rows[].collection_id",
-            "$.data.rows[].evaluated_at", "$.data.rows[].source.evaluated_at", "$.data.rows[].items[].poster_iid",
-            "$.data.rows[].items[].backdrop_iid", "$.data.server_id")),
-    HOME_JSON_BOUNDS(HOME, setOf(Direction.CLIENT_CORE_ONLY),
-        "Android runs HomeJsonBounds before decoding Home bodies (depth 16, 64 keys, 128-character keys, 2048 " +
-            "elements, 32 KiB strings, 64-character scalars, no duplicate key); client-core applies only byte bounds, " +
-            "and a duplicate key in Home's `data` keeps its last value",
-        "More tolerant. The server's renderings stay inside every bound.",
-        BOUNDS_PROBES),
-    RUST_BOUNDED_VALUES(HOME_READS, setOf(Direction.ANDROID_ONLY),
-        "The server's types bound a suggestions or row-sources version to u32 and client-core allows at most 256 " +
-            "recommended row keys; Android reads a version as Long and any number of keys",
-        "Stricter. The server writes none of these.",
-        setOf(Probe.VERSION_ABOVE_U32, Probe.RECOMMENDATIONS_ABOVE_256)),
     /** Not a sweep outcome: the errors test records it for each refusal client-core gives a code. */
     INDEX_REFUSAL_CODES(setOf(ERRORS), setOf(Direction.PROJECTIONS_DIFFER),
         "client-core gives the index's reason token as a refusal code (Conflict index_changed); Android's index " +

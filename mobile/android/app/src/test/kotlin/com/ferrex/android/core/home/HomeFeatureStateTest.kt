@@ -42,14 +42,14 @@ class HomeFeatureStateTest {
             watch = HomeWatch(HomeWatchState.InProgress, .2f))
         val row = HomeRow("optional", HomeRowKind.Collection, "Same title", 1, false, false, HomeRowState.Ready, listOf(first), true, source = HomeSource.Catalog("1"))
         val response = AtomicReference(homeFixture(rows = listOf(
-            HomeRow("continue_watching", HomeRowKind.ContinueWatching, "Continue", 0, true, false, HomeRowState.Ready, listOf(first), false, source = HomeSource.Operational()),
+            HomeRow("continue_watching", HomeRowKind.ContinueWatching, "Continue", 0, true, false, HomeRowState.Ready, listOf(first), false, source = HomeSource.Operational),
             row,
             row.copy(row_key = "hidden", position = 2, hidden = true, state = HomeRowState.Hidden),
             row.copy(row_key = "empty", position = 3, state = HomeRowState.Empty, items = emptyList()),
             row.copy(row_key = "unavailable", position = 4, state = HomeRowState.Unavailable, items = emptyList(), unavailable_reason = "Source deleted"),
         )))
         server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when {
-            request.path == "/api/v1/native-capabilities" -> homeResponse(HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1)))
+            request.path == "/api/v1/native-capabilities" -> homeResponse(HomeCapabilitiesWire(1, HOME_SERVER, HomeServiceVersion(1)))
             request.path == "/api/v1/home?include_hidden=true&limit=20" -> homeResponse(response.get())
             else -> { commands.incrementAndGet(); MockResponse().setResponseCode(500) }
         } }
@@ -136,9 +136,9 @@ class HomeFeatureStateTest {
             assertNull(HomeFeatureState.openRow(controller, session, "unavailable"))
             assertNull(HomeFeatureState.openRow(controller, session.copy(authority = session.authority.copy(epoch = 99uL)), "optional"))
             val row = response.get().rows.first { it.row_key == "optional" }
-            assertNull(row.copy(source = HomeSource.Unsupported("future")).destination())
+            assertNull(row.copy(source = HomeSource.Unsupported).destination())
             assertNull(row.copy(collection_id = HOME_ACCOUNT,
-                source = HomeSource.Collection(HOME_COLLECTION, 1, Instant.now().toString())).destination())
+                source = HomeSource.Collection(HOME_COLLECTION, 1, Instant.now().toEpochMilli())).destination())
             assertEquals(0, commands.get())
         }
     }

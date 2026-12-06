@@ -30,9 +30,9 @@ private class HomeHarness(val ops: HomeFileOps = HomeFileOps()) {
     @Volatile var sourceHome: HomeResponse? = null
     @Volatile var sourceRead: (() -> MockResponse)? = null
     @Volatile var legacyRead: (() -> MockResponse)? = null
-    @Volatile private var capabilityOverride: HomeCapabilities? = null
-    var capabilities: HomeCapabilities
-        get() = capabilityOverride ?: HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1, home.row_sources))
+    @Volatile private var capabilityOverride: HomeCapabilitiesWire? = null
+    var capabilities: HomeCapabilitiesWire
+        get() = capabilityOverride ?: HomeCapabilitiesWire(1, HOME_SERVER, HomeServiceVersion(1, home.row_sources))
         set(value) { capabilityOverride = value }
     @Volatile var mutation: (RecordedRequest, JsonObject) -> MockResponse = { _, body ->
         home = home.copy(layout_revision = 1, suggestions = HomeSuggestions(1, HomeEnrollment.Configured))
@@ -74,9 +74,9 @@ class HomeControllerTest {
         for (version in listOf(null, 1, 99)) {
             val h = HomeHarness()
             try {
-                h.home = homeFixture().copy(row_sources = HomeRowSources(1, 34, 16, HomeChannelsCapability(1, 2, 2, 20)))
+                h.home = homeFixture().copy(row_sources = HomeRowSources(1, 34, 16, true))
                 h.sourceHome = h.home.copy(schema_version = 2, channels_config_v1 = HomeChannelsConfigState.NotConfigured)
-                h.capabilities = HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1, h.home.row_sources, version))
+                h.capabilities = HomeCapabilitiesWire(1, HOME_SERVER, HomeServiceVersion(1, h.home.row_sources, version))
                 h.ready()
                 assertEquals(listOf("/api/v1/home?include_hidden=true&limit=20&sources_version=2" +
                     if (version == 1) "&channel_resume_version=1" else ""), h.reads.toList())
@@ -88,7 +88,7 @@ class HomeControllerTest {
         val h = HomeHarness()
         try {
             h.home = homeFixture(enrollment = HomeEnrollment.Configured).copy(
-                row_sources = HomeRowSources(1, 34, 16, HomeChannelsCapability(1, 2, 2, 20)))
+                row_sources = HomeRowSources(1, 34, 16, true))
             val channels = HomeRow("channels", HomeRowKind.Channels, "Channels", 2, false, false,
                 HomeRowState.Unavailable, emptyList(), false, source = HomeSource.Channels(1, emptyList()))
             h.sourceHome = h.home.copy(schema_version = 2, rows = h.home.rows + channels,
@@ -151,10 +151,10 @@ class HomeControllerTest {
         val h = HomeHarness()
         try {
             h.ready()
-            h.home = h.home.copy(row_sources = HomeRowSources(1, 33, 16, HomeChannelsCapability(99, 2, 2, 20)))
+            h.home = h.home.copy(row_sources = HomeRowSources(1, 33, 16, false))
             h.ready()
             assertFalse(h.reads.any { "sources_version" in it })
-            h.home = h.home.copy(row_sources = HomeRowSources(1, 34, 16, HomeChannelsCapability(1, 2, 2, 20)))
+            h.home = h.home.copy(row_sources = HomeRowSources(1, 34, 16, true))
             h.sourceHome = h.home.copy(schema_version = 2, server_id = HOME_ACCOUNT)
             assertTrue(h.controller.load().await() is HomeActionResult.Rejected)
             assertTrue(h.reads.last().endsWith("sources_version=2"))
@@ -176,7 +176,7 @@ class HomeControllerTest {
                 "null", "[]", "true",
             )) {
                 h.legacyRead = {
-                    val body = homeJson.encodeToJsonElement(h.home).jsonObject
+                    val body = homeWire(h.home)
                     val sources = JsonObject(body.getValue("row_sources").jsonObject +
                         ("channels" to homeJson.parseToJsonElement(raw)))
                     val data = JsonObject(body + ("row_sources" to sources))
@@ -186,7 +186,7 @@ class HomeControllerTest {
                 val observed = requireNotNull(h.controller.state.value.home)
                 assertEquals(h.home.rows, observed.rows)
                 assertEquals(1, observed.schema_version)
-                assertNull(observed.row_sources?.channels)
+                assertFalse(observed.row_sources?.channels_supported == true)
                 assertNull(observed.channelsManagement)
                 assertFalse(h.reads.any { "sources_version" in it })
                 assertEquals(HomeActionResult.Done, h.controller.beginChoices().await())
@@ -207,7 +207,7 @@ class HomeControllerTest {
         val h = HomeHarness()
         try {
             h.home = homeFixture(enrollment = HomeEnrollment.Configured).copy(
-                row_sources = HomeRowSources(1, 34, 16, HomeChannelsCapability(1, 2, 2, 20)))
+                row_sources = HomeRowSources(1, 34, 16, true))
             h.sourceHome = h.home.copy(schema_version = 2, channels_config_v1 = HomeChannelsConfigState.NotConfigured)
             h.ready(); h.controller.beginChoices().await()
             val first = h.controller.state.value.draft!!
@@ -251,7 +251,7 @@ class HomeControllerTest {
         val h = HomeHarness()
         try {
             h.home = homeFixture(enrollment = HomeEnrollment.Configured).copy(
-                row_sources = HomeRowSources(1, 34, 16, HomeChannelsCapability(1, 2, 2, 20)))
+                row_sources = HomeRowSources(1, 34, 16, true))
             h.sourceHome = h.home.copy(schema_version = 2, rows = h.home.rows +
                 HomeRow("channels", HomeRowKind.Channels, "Channels", 2, false, false, HomeRowState.Ready,
                     emptyList(), false, source = HomeSource.Channels(1, listOf(HOME_SERVER))))
@@ -267,7 +267,7 @@ class HomeControllerTest {
             )
             for (raw in unsupported) {
                 h.sourceRead = {
-                    val data = JsonObject(homeJson.encodeToJsonElement(h.sourceHome!!).jsonObject +
+                    val data = JsonObject(homeWire(h.sourceHome!!) +
                         ("channels_config_v1" to homeJson.parseToJsonElement(raw)))
                     MockResponse().setBody(buildJsonObject { put("status", "success"); put("data", data) }.toString())
                 }
@@ -370,7 +370,7 @@ class HomeControllerTest {
             val expected = HomeSourceExpectation(home.layout_revision, home.catalog_revision)
             val sourceRow = HomeRow(HomeCommand.collectionKey(HOME_COLLECTION), HomeRowKind.Collection, "Saved", home.rows.size,
                 false, false, HomeRowState.Unavailable, emptyList(), false, collection_id = HOME_COLLECTION,
-                source = HomeSource.Collection(HOME_COLLECTION, 3, "2026-10-10T00:00:00Z", window_limit = 20, membership_fingerprint = "bounded"))
+                source = HomeSource.Collection(HOME_COLLECTION, 3, java.time.Instant.parse("2026-10-10T00:00:00Z").toEpochMilli(), window_limit = 20, membership_fingerprint = "bounded"))
             val rows = (home.rows + sourceRow).map { it.preference() }
             h.controller.beginChoices().await()
             val draft = requireNotNull(h.controller.state.value.draft)
@@ -696,9 +696,9 @@ class HomeControllerTest {
     @Test fun unsupportedServiceSourceAndSuggestionsDisableActionsWithoutFabricatedSuccess() = runBlocking {
         val h = HomeHarness()
         try {
-            h.capabilities = HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(2))
+            h.capabilities = HomeCapabilitiesWire(1, HOME_SERVER, HomeServiceVersion(2))
             assertTrue(h.controller.load().await() is HomeActionResult.Rejected); assertEquals(HomeStatus.Unsupported, h.controller.state.value.status)
-            h.capabilities = HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1))
+            h.capabilities = HomeCapabilitiesWire(1, HOME_SERVER, HomeServiceVersion(1))
             h.home = homeFixture().copy(suggestions = HomeSuggestions(77), row_sources = HomeRowSources(77))
             h.ready(); h.controller.beginChoices().await()
             h.controller.attach(HOME_COLLECTION, homeRows().map { it.preference() } + HomePreference(HomeCommand.collectionKey(HOME_COLLECTION), false, false, 2)).await()
@@ -715,7 +715,7 @@ class HomeControllerTest {
             assertEquals(1, h.writes.size)
             val sourceRow = HomeRow(HomeCommand.collectionKey(HOME_COLLECTION), HomeRowKind.Collection, "Saved", 2, false, false,
                 HomeRowState.Unavailable, emptyList(), false, collection_id = HOME_COLLECTION,
-                source = HomeSource.Collection(HOME_COLLECTION, 3, "2026-10-10T00:00:00Z", window_limit = 20, membership_fingerprint = "bounded"))
+                source = HomeSource.Collection(HOME_COLLECTION, 3, java.time.Instant.parse("2026-10-10T00:00:00Z").toEpochMilli(), window_limit = 20, membership_fingerprint = "bounded"))
             h.mutation = { request, body ->
                 val attach = request.path!!.endsWith(":attach")
                 h.home = homeFixture(if (attach) homeRows() + sourceRow else homeRows(), revision = 1, enrollment = HomeEnrollment.Configured)
@@ -760,8 +760,8 @@ class HomeControllerTest {
         assertEquals(0, called.get())
         val b = homeBinding("https://example.test")
         val controller = HomeController(object : HomeTransport {
-            override suspend fun capabilities(binding: HomeBinding) = ApiResult.Success(HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1)))
-            override suspend fun read(binding: HomeBinding) = ApiResult.Success(homeFixture())
+            override suspend fun capabilities(binding: HomeBinding) = ApiResult.Success(HomeCapabilities(HOME_SERVER, LEGACY_READ))
+            override suspend fun read(binding: HomeBinding, read: HomeReadChoice) = ApiResult.Success(homeFixture())
             override suspend fun mutate(binding: HomeBinding, command: HomeCommand): ApiResult<HomeMutationResult> = error("No mutation requested")
         }, store, { it == b })
         try {

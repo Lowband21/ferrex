@@ -7,11 +7,6 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import java.util.UUID
 
-@Serializable internal data class HomeChannelsCapability(val version: Long, val read_version: Long,
-    val layout_version: Long, val summary_window_limit: Int) {
-    val supported get() = version == 1L && read_version == 2L && layout_version == 2L && summary_window_limit == 20
-}
-
 /** A deliberate complete replacement is distinct from preserving unavailable saved references. */
 @Serializable(with = HomeChannelsChangeSerializer::class)
 internal sealed interface HomeChannelsChange {
@@ -106,7 +101,7 @@ internal fun HomeChannelsConfigState.copyForDraft(): HomeChannelsConfigState = w
     val suggestion_action: HomeSuggestionAction? = null, val channels: HomeChannelsChange)
 
 internal val HomeResponse.channelsSupported get() = schema_version == 2 && row_sources?.version == 1L &&
-    row_sources.channels?.supported == true
+    row_sources.channels_supported
 internal val HomeCommand.schemaVersion: Int get() = homeStrictJson.parseToJsonElement(body).jsonObject
     .getValue("schema_version").jsonPrimitive.int
 

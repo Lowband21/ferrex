@@ -20,7 +20,7 @@ internal const val HOME_OPERATION = "40000000-0000-0000-0000-000000000001"
 internal fun homeBinding(origin: String, session: String = "login", account: String = HOME_ACCOUNT) = HomeBinding(
     RouteRestoreBinding(RouteRestoreIdentity(origin.trimEnd('/'), account, session, HOME_SERVER), session, "grant", 1, setOf("library")), 1, 1)
 internal fun homeRows() = listOf(
-    HomeRow("continue_watching", HomeRowKind.ContinueWatching, "Continue", 0, true, false, HomeRowState.Empty, emptyList(), false, source = HomeSource.Operational()),
+    HomeRow("continue_watching", HomeRowKind.ContinueWatching, "Continue", 0, true, false, HomeRowState.Empty, emptyList(), false, source = HomeSource.Operational),
     HomeRow("movies_up_to_90", HomeRowKind.Collection, "Short movies", 1, false, true, HomeRowState.Hidden, emptyList(), true, definition_revision = "rule-v1", source = HomeSource.Catalog("rule-v1")),
 )
 internal fun homeFixture(rows: List<HomeRow> = homeRows(), revision: Long = 0, enrollment: HomeEnrollment = HomeEnrollment.Pending) = HomeResponse(
@@ -37,10 +37,10 @@ class HomeTransportTest {
         try {
             val binding = homeBinding(server.url("/").toString())
             val transport = OkHttpHomeTransport({ HomeCredentials("frozen") { true } })
-            server.enqueue(homeResponse(HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1))))
-            server.enqueue(homeResponse(homeFixture()).setChunkedBody("""{"status":"success","data":${homeJson.encodeToString(homeFixture())}}""", 17))
-            assertTrue(transport.capabilities(binding) is ApiResult.Success)
-            assertTrue(transport.read(binding) is ApiResult.Success)
+            server.enqueue(homeResponse(HomeCapabilitiesWire(1, HOME_SERVER, HomeServiceVersion(1))))
+            server.enqueue(homeResponse(homeFixture()).setChunkedBody("""{"status":"success","data":${homeWire(homeFixture())}}""", 17))
+            assertEquals(ApiResult.Success(HomeCapabilities(HOME_SERVER, LEGACY_READ)), transport.capabilities(binding))
+            assertEquals(ApiResult.Success(homeFixture()), transport.read(binding, LEGACY_READ))
             val requests = listOf(homeLayoutCommand(), HomeCommand.copy("movies_up_to_90", HomeCopyRequest(request_id = HOME_OPERATION, expected_catalog_revision = "catalog-1", title = "Copy")),
                 HomeCommand.attach(HomeAttachRequest(mutation_id = HOME_OPERATION, expected_revision = 0, expected_catalog_revision = "catalog-1", collection_id = HOME_COLLECTION,
                     rows = homeRows().map { it.preference() } + HomePreference(HomeCommand.collectionKey(HOME_COLLECTION), false, false, 2))),
@@ -59,20 +59,34 @@ class HomeTransportTest {
             assertFalse(HomeCommand.layout(HomeLayoutRequest(mutation_id = HOME_OPERATION, expected_revision = 0, expected_catalog_revision = "c", rows = emptyList())).body.contains("suggestion_action"))
         } finally { server.shutdown() }
     }
+    /** client-core's fallbacks reach Android's Home types as its own decoder's did. */
     @Test fun unknownExtensionsDoNotInterpretPayloadAndIdentityStaysSeparate() {
-        val raw = homeJson.encodeToString(homeFixture())
-            .replace("\"suggestions\":{\"version\":1", "\"suggestions\":{\"version\":99")
-            .replace("\"enrollment\":\"pending\"", "\"enrollment\":{\"future\":true}")
-            .replace("\"row_sources\":{\"version\":1", "\"row_sources\":{\"version\":99")
-            .replace("\"max_rows\":33", "\"max_rows\":\"future\"")
-        val home = homeJson.decodeFromString<HomeResponse>(raw)
-        assertNull(home.suggestions!!.enrollment); assertEquals(0, home.row_sources!!.max_rows)
-        val future = homeJson.decodeFromString<HomeResponse>(raw.replace("\"version\":99", "\"version\":4294967295"))
-        assertEquals(4294967295L, future.suggestions!!.version); assertEquals(0, future.row_sources!!.max_rows)
-        assertTrue(homeJson.decodeFromString<HomeSource>("""{"kind":"future","definition_revision":{}}""") is HomeSource.Unsupported)
-        val item = homeJson.decodeFromString<HomeItem>("""{"id":"series:$HOME_COLLECTION","media_id":{"Series":"$HOME_COLLECTION"},"media_type":"series","title":"Series","poster_iid":"$HOME_SERVER","playback":{"target_media_id":"$HOME_OPERATION","target_media_type":"episode","hint":"next_episode"}}""")
-        assertEquals(HOME_COLLECTION, item.media_id.id); assertEquals(HOME_OPERATION, item.playback!!.target_media_id)
-        assertThrows(Exception::class.java) { homeJson.decodeFromString<HomeSource>("""{"kind":"collection","collection_id":"$HOME_COLLECTION","definition_revision":18446744073709551615,"evaluated_at":"now"}""") }
+        val item = HomeItem("series:$HOME_COLLECTION", com.ferrex.android.core.collections.CollectionMediaId("series", HOME_COLLECTION),
+            HomeMediaType.Series, "Series", poster_iid = HOME_SERVER,
+            playback = HomePlayback(HOME_OPERATION, HomeMediaType.Episode, HomePlaybackHint.NextEpisode))
+        val rows = homeRows().mapIndexed { index, row -> if (index == 0) row.copy(state = HomeRowState.Ready, items = listOf(item)) else row }
+        fun read(home: JsonObject) = decodeHomeAnswer(LEGACY_READ, 200, null, "{\"status\":\"success\",\"data\":$home}".encodeToByteArray())
+        val raw = homeWire(homeFixture(rows))
+        assertEquals(ApiResult.Success(homeFixture(rows)), read(raw))
+        val future = JsonObject(raw + mapOf(
+            "suggestions" to buildJsonObject { put("version", 99); putJsonObject("enrollment") { put("future", true) } },
+            "row_sources" to buildJsonObject { put("version", 99) },
+        ))
+        val home = (read(future) as ApiResult.Success).data
+        assertEquals(HomeSuggestions(99), home.suggestions); assertEquals(HomeRowSources(99), home.row_sources)
+        val unknownSource = JsonObject(raw + ("rows" to JsonArray(raw.getValue("rows").jsonArray.mapIndexed { index, row ->
+            if (index != 1) row else JsonObject(row.jsonObject + ("source" to buildJsonObject { put("kind", "future"); putJsonObject("definition_revision") {} }))
+        })))
+        assertEquals(HomeSource.Unsupported, (read(unknownSource) as ApiResult.Success).data.rows[1].source)
+        // A collection row whose definition revision is past Android's Long: refused, as Android's decoder refused it.
+        val evaluated = java.time.Instant.parse("2026-10-10T00:00:00Z").toEpochMilli()
+        val collection = homeRows().mapIndexed { index, row -> if (index != 1) row else HomeRow(HomeCommand.collectionKey(HOME_COLLECTION),
+            HomeRowKind.Collection, "Collection", 1, false, false, HomeRowState.Ready, emptyList(), false, collection_id = HOME_COLLECTION,
+            source = HomeSource.Collection(HOME_COLLECTION, 3, evaluated, window_limit = 20)) }
+        val readable = homeWire(homeFixture(collection))
+        assertEquals(ApiResult.Success(homeFixture(collection)), read(readable))
+        val unreadable = Json.parseToJsonElement(readable.toString().replace("\"definition_revision\":3", "\"definition_revision\":18446744073709551615")).jsonObject
+        assertTrue(read(unreadable) is ApiResult.ParseError)
     }
     @Test fun capturedAuthorityFencesDispatchAndLateAuthCannotBecomeReplacementAuth() = runBlocking {
         val server = MockWebServer(); val other = MockWebServer(); server.start(); other.start()
@@ -83,7 +97,7 @@ class HomeTransportTest {
             server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse {
                 entered.countDown(); check(release.await(3, TimeUnit.SECONDS)); return MockResponse().setResponseCode(401)
             } }
-            val pending = async(Dispatchers.Default) { transport.read(old) }
+            val pending = async(Dispatchers.Default) { transport.read(old, LEGACY_READ) }
             assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
             current.set(homeBinding(other.url("/").toString(), "new")); release.countDown()
             assertTrue(pending.await() is ApiResult.NetworkError)
@@ -120,7 +134,7 @@ class HomeTransportTest {
                 }
                 return homeResponse(homeFixture())
             } }
-            val pending = async(Dispatchers.Default) { transport.read(binding) }
+            val pending = async(Dispatchers.Default) { transport.read(binding, LEGACY_READ) }
             assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
             epoch.incrementAndGet(); release.countDown()
             assertTrue(pending.await() is ApiResult.Success)
@@ -158,7 +172,7 @@ class HomeTransportTest {
             server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse {
                 epoch.incrementAndGet(); return homeResponse(homeFixture())
             } }
-            assertTrue(transport.read(homeBinding(server.url("/").toString())) is ApiResult.NetworkError)
+            assertTrue(transport.read(homeBinding(server.url("/").toString()), LEGACY_READ) is ApiResult.NetworkError)
             assertEquals(2, server.requestCount)
         } finally { server.shutdown() }
     }

@@ -152,59 +152,24 @@ internal class HomeController(
         val cap = transport.capabilities(b)
         if (cap !is ApiResult.Success) return readFailure(b, cap, "capabilities")
         if (!valid(b)) return HomeActionResult.Rejected("Authority changed")
-        if (cap.data.schema_version != 1 || cap.data.home?.version != 1 || cap.data.server_id != b.scope.server) {
-            DiagnosticLog.warn("HomeRead", "stage=capabilities_validation schema=${cap.data.schema_version} " +
-                "home_version=${cap.data.home?.version} server_matches=${cap.data.server_id == b.scope.server} " +
-                "binding_epoch=${b.route.epoch} current=${valid(b)}")
+        // client-core chose the read (or none, for a Home this client does not read); the server ID is the session's check.
+        val read = cap.data.read
+        if (read == null || cap.data.server_id != b.scope.server) {
+            DiagnosticLog.warn("HomeRead", "stage=capabilities_validation read=${read?.sources_version ?: "none"} " +
+                "server_matches=${cap.data.server_id == b.scope.server} binding_epoch=${b.route.epoch} current=${valid(b)}")
             publish(b) { it.copy(status = HomeStatus.Unsupported, home = null, message = "Home service unsupported or server identity changed") }
             return HomeActionResult.Rejected("Unsupported Home service")
         }
-        val sourceAware = cap.data.home?.row_sources?.let { it.version == 1L && it.channels?.supported == true } == true
-        val channelResume = cap.data.home?.channel_resume_version?.takeIf { sourceAware && it == 1 }
-        val response = transport.read(b, if (sourceAware) 2 else 1, channelResume)
+        val response = transport.read(b, read)
         if (response !is ApiResult.Success) return readFailure(b, response, "home")
         val home = response.data
-        var validationStage = "schema"
-        try {
-            require(home.schema_version == if (sourceAware) 2 else 1)
-            require(!sourceAware || home.channelsSupported)
-            validationStage = "server"
-            require(home.server_id == b.scope.server)
-            validationStage = "authority"
-            require(home.authority == HomeAuthority(b.policyRevision, b.corpusRevision))
-            validationStage = "layout_revision"
-            require(home.layout_revision >= 0)
-            validationStage = "catalog_revision"
-            homeBytes(home.catalog_revision, 256)
-            validationStage = "preferences"
-            homePreferences(home.rows.map { it.preference() }, sourceAware)
-            validationStage = "suggestions"
-            require(home.suggestions?.version != 1L || home.suggestions.enrollment != null)
-            home.rows.forEach { row ->
-                validationStage = "channel_source"
-                if (row.kind == HomeRowKind.Channels || row.row_key == "channels" || row.source is HomeSource.Channels) {
-                    val source = row.source as? HomeSource.Channels ?: error("Missing Channels source")
-                    require(sourceAware && source.version == 1 && source.kind == "channels" &&
-                        row.kind == HomeRowKind.Channels && row.row_key == "channels" && row.items.isEmpty() &&
-                        row.collection_id == null && !row.can_copy)
-                    homeChannelIds(source.channel_ids)
-                    require(row.state != HomeRowState.Ready || source.channel_ids.isNotEmpty())
-                }
-                validationStage = "items"
-                require(row.items.size <= 20)
-                row.items.forEach { item ->
-                    validationStage = "item_identity"
-                    require(item.id == item.media_id.itemKey && item.media_type.name.lowercase() == item.media_id.kind)
-                    validationStage = "playback_identity"
-                    item.playback?.let { homeUuid(it.target_media_id) }
-                }
-                validationStage = "collection_source"
-                (row.source as? HomeSource.Collection)?.let { source ->
-                    homeUuid(source.collection_id); require(row.row_key == HomeCommand.collectionKey(source.collection_id))
-                    require(row.collection_id == source.collection_id); require(source.window_limit == null || source.window_limit in 0..40)
-                }
-            }
-        } catch (_: Exception) { return readFailure(b, ApiResult.ParseError("Invalid Home authority or rows"), validationStage, home) }
+        // client-core checked the answer against the read and itself (HomeHandle); what needs the session is checked here.
+        val validationStage = when {
+            home.server_id != b.scope.server -> "server"
+            home.authority != HomeAuthority(b.policyRevision, b.corpusRevision) -> "authority"
+            else -> null
+        }
+        if (validationStage != null) return readFailure(b, ApiResult.ParseError("Invalid Home authority"), validationStage, home)
         diagnoseRead(b, "complete", response, home)
         publish(b) { state -> state.copy(status = HomeStatus.Ready, home = home,
             draft = state.draft?.let { draft -> draft.copy(staleBase = draft.staleBase ||

@@ -24,84 +24,61 @@ internal data class HomeBinding(val route: RouteRestoreBinding, val policyRevisi
 }
 /** [answered] hears each answer's status, so a refusal reaches the connection lifecycle with this credential (D6). */
 internal class HomeCredentials(val bearer: String, val answered: (Int) -> Unit = {}, val stillCurrent: () -> Boolean)
-@Serializable internal data class HomeServiceVersion(val version: Int,
-    @Serializable(with = HomeRowSourcesSerializer::class) val row_sources: HomeRowSources? = null,
-    val channel_resume_version: Int? = null)
-@Serializable internal data class HomeCapabilities(val schema_version: Int, val server_id: String, val home: HomeServiceVersion? = null)
-@Serializable internal data class HomeAuthority(val policy_revision: Long, val corpus_revision: Long)
-@Serializable internal data class HomeTaste(val supported: Boolean, val enabled: Boolean)
-@Serializable internal enum class HomeCatalogStatus { @SerialName("ready") Ready, @SerialName("unconfigured") Unconfigured }
-@Serializable internal enum class HomeRowKind { @SerialName("continue_watching") ContinueWatching, @SerialName("collection") Collection, @SerialName("channels") Channels }
-@Serializable internal enum class HomeRowState { @SerialName("ready") Ready, @SerialName("empty") Empty, @SerialName("hidden") Hidden, @SerialName("unavailable") Unavailable }
+/** The Home read client-core chose from the server's capabilities: the path to GET and what it asks for. */
+internal data class HomeReadChoice(val path: String, val sources_version: Int, val channel_resume_version: Int?, val item_limit: Int)
+/** What the server's capabilities say about Home, as client-core reads them (HomeClientCore.kt). */
+internal data class HomeCapabilities(val server_id: String, val read: HomeReadChoice?)
+internal data class HomeAuthority(val policy_revision: Long, val corpus_revision: Long)
+internal data class HomeTaste(val supported: Boolean, val enabled: Boolean)
+internal enum class HomeCatalogStatus { Ready, Unconfigured }
+internal enum class HomeRowKind { ContinueWatching, Collection, Channels }
+internal enum class HomeRowState { Ready, Empty, Hidden, Unavailable }
 @Serializable internal enum class HomeEnrollment { @SerialName("pending") Pending, @SerialName("skipped") Skipped, @SerialName("configured") Configured }
 @Serializable internal enum class HomeSuggestionAction { @SerialName("save_choices") SaveChoices, @SerialName("skip") Skip }
-@Serializable internal enum class HomeMediaType { @SerialName("movie") Movie, @SerialName("series") Series, @SerialName("season") Season, @SerialName("episode") Episode }
-@Serializable internal enum class HomeWatchState { @SerialName("unwatched") Unwatched, @SerialName("in_progress") InProgress, @SerialName("completed") Completed }
-@Serializable internal enum class HomePlaybackHint { @SerialName("play") Play, @SerialName("resume") Resume, @SerialName("next_episode") NextEpisode }
-@Serializable internal data class HomeRatings(val audience: Float? = null, val critic: Float? = null)
-@Serializable internal data class HomeWatch(val state: HomeWatchState, val progress: Float? = null, val position_seconds: Double? = null, val duration_seconds: Double? = null, val last_watched_epoch_seconds: Long? = null)
-@Serializable internal data class HomePlayback(val target_media_id: String, val target_media_type: HomeMediaType, val hint: HomePlaybackHint)
+internal enum class HomeMediaType { Movie, Series, Season, Episode }
+internal enum class HomeWatchState { Unwatched, InProgress, Completed }
+internal enum class HomePlaybackHint { Play, Resume, NextEpisode }
+internal data class HomeRatings(val audience: Float? = null, val critic: Float? = null)
+internal data class HomeWatch(val state: HomeWatchState, val progress: Float? = null, val position_seconds: Double? = null, val duration_seconds: Double? = null, val last_watched_epoch_seconds: Long? = null)
+internal data class HomePlayback(val target_media_id: String, val target_media_type: HomeMediaType, val hint: HomePlaybackHint)
 /** Display projection only: no library ID, navigation payload, or complete-membership claim. */
-@Serializable internal data class HomeItem(
+internal data class HomeItem(
     val id: String, val media_id: CollectionMediaId, val media_type: HomeMediaType, val title: String,
     val subtitle: String? = null, val poster_iid: String? = null, val backdrop_iid: String? = null,
     val release_date: String? = null, val release_year: Int? = null, val runtime_minutes: Long? = null,
     val ratings: HomeRatings = HomeRatings(), val watch: HomeWatch? = null,
     val playback: HomePlayback? = null, val reason: String? = null,
 )
-@Serializable(with = HomeSourceSerializer::class)
 internal sealed interface HomeSource {
-    @Serializable data class Operational(val kind: String = "operational") : HomeSource
-    @Serializable data class Channels(val version: Int, val channel_ids: List<String>, val kind: String = "channels") : HomeSource
-    @Serializable data class Catalog(val definition_revision: String, val kind: String = "catalog") : HomeSource
-    @Serializable data class Collection(
-        val collection_id: String, val definition_revision: Long, val evaluated_at: String,
+    data object Operational : HomeSource
+    data class Channels(val version: Int, val channel_ids: List<String>) : HomeSource
+    data class Catalog(val definition_revision: String) : HomeSource
+    data class Collection(
+        val collection_id: String, val definition_revision: Long, val evaluated_at_ms: Long,
         val rule_hash: String? = null, val window_limit: Int? = null,
-        val membership_fingerprint: String? = null, val kind: String = "collection",
+        val membership_fingerprint: String? = null,
     ) : HomeSource { init { require(definition_revision >= 0) } }
-    @Serializable data class Unsupported(val kind: String) : HomeSource
+    /** A kind this client does not read. */
+    data object Unsupported : HomeSource
 }
-internal object HomeSourceSerializer : JsonContentPolymorphicSerializer<HomeSource>(HomeSource::class) {
-    override fun selectDeserializer(element: JsonElement): DeserializationStrategy<HomeSource> = when (element.jsonObject["kind"]?.jsonPrimitive?.content) {
-        "operational" -> HomeSource.Operational.serializer()
-        "channels" -> HomeSource.Channels.serializer()
-        "catalog" -> HomeSource.Catalog.serializer()
-        "collection" -> HomeSource.Collection.serializer()
-        else -> HomeSource.Unsupported.serializer()
-    }
-}
-@Serializable internal data class HomeSuggestions(val version: Long, val enrollment: HomeEnrollment? = null, val recommended_row_keys: List<String> = emptyList())
-internal object HomeSuggestionsSerializer : JsonTransformingSerializer<HomeSuggestions>(HomeSuggestions.serializer()) {
-    override fun transformDeserialize(element: JsonElement): JsonElement = if (element.jsonObject.getValue("version").jsonPrimitive.long == 1L) element
-        else buildJsonObject { put("version", element.jsonObject.getValue("version")) }
-}
-@Serializable internal data class HomeRowSources(val version: Long, val max_rows: Int = 0, val max_attached_collections: Int = 0,
-    val channels: HomeChannelsCapability? = null)
-internal object HomeRowSourcesSerializer : JsonTransformingSerializer<HomeRowSources>(HomeRowSources.serializer()) {
-    override fun transformDeserialize(element: JsonElement): JsonElement {
-        val body = element.jsonObject
-        if (body.getValue("version").jsonPrimitive.long != 1L)
-            return buildJsonObject { put("version", body.getValue("version")) }
-        val raw = body["channels"]
-        val capability = runCatching { homeStrictJson.decodeFromJsonElement<HomeChannelsCapability>(raw ?: JsonNull) }.getOrNull()
-        // An additive, unknown descriptor must not make the legacy Home projection unreadable.
-        return if (capability?.supported == true && homeStrictJson.encodeToJsonElement(capability) == raw) element
-            else JsonObject(body - "channels")
-    }
-}
-@Serializable internal data class HomeRow(
+internal data class HomeSuggestions(val version: Long, val enrollment: HomeEnrollment? = null, val recommended_row_keys: List<String> = emptyList())
+/** [channels_supported]: version 1 with the one channels descriptor this client reads. */
+internal data class HomeRowSources(val version: Long, val max_rows: Int = 0, val max_attached_collections: Int = 0,
+    val channels_supported: Boolean = false)
+internal data class HomeRow(
     val row_key: String, val kind: HomeRowKind, val title: String, val position: Int,
     val pinned: Boolean, val hidden: Boolean, val state: HomeRowState, val items: List<HomeItem>,
     val can_copy: Boolean, val reason: String? = null, val collection_id: String? = null,
-    val definition_revision: String? = null, val evaluated_at: String? = null,
+    val definition_revision: String? = null, val evaluated_at_ms: Long? = null,
     val unavailable_reason: String? = null, val source: HomeSource? = null,
 ) { fun preference() = HomePreference(row_key, hidden, pinned, position) }
-@Serializable internal data class HomeResponse(
+/** A Home answer client-core decoded and checked against its read (HomeClientCore.kt). */
+internal data class HomeResponse(
     val schema_version: Int, val server_id: String, val authority: HomeAuthority,
     val catalog_status: HomeCatalogStatus, val catalog_revision: String, val layout_revision: Long,
     val taste: HomeTaste, val rows: List<HomeRow>,
-    @Serializable(with = HomeSuggestionsSerializer::class) val suggestions: HomeSuggestions? = null,
-    @Serializable(with = HomeRowSourcesSerializer::class) val row_sources: HomeRowSources? = null,
+    val suggestions: HomeSuggestions? = null,
+    val row_sources: HomeRowSources? = null,
     val channels_config_v1: HomeChannelsConfigState? = null,
     val continue_channel_ids: List<String> = emptyList(),
 )

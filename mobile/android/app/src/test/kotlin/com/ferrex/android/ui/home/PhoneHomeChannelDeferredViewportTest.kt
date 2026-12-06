@@ -47,7 +47,7 @@ class PhoneHomeChannelDeferredViewportTest {
         }, { _, _, _ -> null }, scope, { 100 })
         val readyHome = HomeState(HomeStatus.Ready, homeFixture().copy(schema_version = 2,
             server_id = binding.route.identity.serverId, authority = HomeAuthority(binding.policyRevision, binding.corpusRevision),
-            row_sources = HomeRowSources(1, 34, 16, HomeChannelsCapability(1, 2, 2, 20)),
+            row_sources = HomeRowSources(1, 34, 16, true),
             rows = listOf(HomeRow("channels", HomeRowKind.Channels, "Channels", 0, false, false,
                 HomeRowState.Ready, emptyList(), false, source = HomeSource.Channels(1, listOf(CH_CHANNEL)))),
             continue_channel_ids = emptyList()))
