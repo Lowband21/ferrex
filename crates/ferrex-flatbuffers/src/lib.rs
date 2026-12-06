@@ -24,6 +24,10 @@
 pub mod conversions;
 /// Generated Rust modules for the Ferrex FlatBuffers namespace tree.
 pub mod generated;
+/// Library answers encoded for the iOS client's tests, checked against the
+/// copy those tests read.
+#[cfg(test)]
+mod ios_library_goldens;
 /// UUID conversion helpers shared by generated-table builders.
 pub mod uuid_helpers;
 
