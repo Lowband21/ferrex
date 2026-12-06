@@ -4,6 +4,7 @@
 mod catalog_index;
 mod errors;
 pub(crate) mod home;
+pub(crate) mod watch;
 
 use super::{Enum, Root, Tagging};
 use ferrex_api_types::types::{
@@ -14,6 +15,7 @@ use uuid::Uuid;
 pub(crate) fn all() -> Vec<Root> {
     let mut roots = vec![catalog_index::root(), errors::root()];
     roots.extend(home::roots());
+    roots.extend(watch::roots());
     roots
 }
 

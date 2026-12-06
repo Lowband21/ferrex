@@ -1,0 +1,10 @@
+Some(
+    NextEpisodeHint {
+        season_number: 1,
+        episode_number: 3,
+        playable_media_id: Some(
+            "00000000-0000-4000-8000-000000000403",
+        ),
+        reason: ResumeInProgress,
+    },
+)

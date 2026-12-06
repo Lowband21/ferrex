@@ -1,0 +1,10 @@
+Some(
+    MediaProgress {
+        position_seconds: 0.0,
+        duration_seconds: 0.0,
+        percentage: Some(
+            100.0,
+        ),
+        is_completed: true,
+    },
+)

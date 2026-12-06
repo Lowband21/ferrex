@@ -1,0 +1,43 @@
+SeriesWatchSummary {
+    tmdb_series_id: 95396,
+    total_episodes: 2,
+    watched: 2,
+    in_progress: 0,
+    next_episode: None,
+    season_count: 1,
+    episode_count: 2,
+}
+SeriesSeasonWindow {
+    offset: 0,
+    total: 1,
+    seasons: [
+        SeriesSeasonWatch {
+            season_number: 1,
+            total: 2,
+            watched: 2,
+            in_progress: 0,
+            is_completed: true,
+            episode_count: 2,
+        },
+    ],
+    has_more: false,
+}
+SeriesEpisodeWindow {
+    offset: 0,
+    total: 2,
+    episodes: [
+        SeriesEpisodeWatch {
+            season_number: 1,
+            episode_number: 1,
+            state: Completed,
+            progress: 1.0,
+        },
+        SeriesEpisodeWatch {
+            season_number: 1,
+            episode_number: 2,
+            state: Completed,
+            progress: 1.0,
+        },
+    ],
+    has_more: false,
+}

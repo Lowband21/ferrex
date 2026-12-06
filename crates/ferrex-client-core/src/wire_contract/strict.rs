@@ -338,6 +338,36 @@ pub(crate) const TABLE: &[Strict] = &[
         class: ENROLLMENT,
         fallback: HOME_FAILS,
     },
+    Strict {
+        root: "series_watch",
+        path: "$.data.seasons{}.episodes{}",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "an unknown episode state reads as unwatched, as Android maps any other state string (EpisodeStatusApi)",
+        ),
+        fallback: "the episode reads as unwatched",
+    },
+    Strict {
+        root: "series_watch",
+        path: "$.data.next_episode.reason",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "an unknown reason reads as Unknown, as Android keeps the string (NextEpisodeApi)",
+        ),
+        fallback: "the next episode's reason reads as Unknown",
+    },
+    Strict {
+        root: "next_episode",
+        path: "$.data.reason",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "an unknown reason reads as Unknown, as Android keeps the string (NextEpisodeApi)",
+        ),
+        fallback: "the next episode's reason reads as Unknown",
+    },
 ];
 
 /// The table's entries for `root`.

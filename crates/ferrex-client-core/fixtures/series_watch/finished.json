@@ -1,0 +1,30 @@
+{
+  "data": {
+    "in_progress": 0,
+    "next_episode": null,
+    "seasons": {
+      "1": {
+        "episodes": {
+          "1": {
+            "state": "completed"
+          },
+          "2": {
+            "state": "completed"
+          }
+        },
+        "in_progress": 0,
+        "is_completed": true,
+        "key": {
+          "season_number": 1,
+          "tmdb_series_id": 95396
+        },
+        "total": 2,
+        "watched": 2
+      }
+    },
+    "tmdb_series_id": 95396,
+    "total_episodes": 2,
+    "watched": 2
+  },
+  "status": "success"
+}

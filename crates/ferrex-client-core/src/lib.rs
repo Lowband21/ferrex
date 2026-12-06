@@ -16,6 +16,7 @@ pub mod home;
 pub mod response;
 #[cfg(test)]
 mod server;
+pub mod watch;
 #[cfg(test)]
 mod wire_contract;
 

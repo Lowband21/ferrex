@@ -17,6 +17,13 @@ use ferrex_client_core::{
         HomeRow, HomeRowSource, HomeRowSources, HomeRowStatus, HomeRowType,
         HomeRowWindow, HomeSuggestions, HomeSummary, HomeWatchStatus,
     },
+    watch::{
+        MediaProgress, NextEpisodeHint, NextEpisodeReason, SeriesEpisodeState,
+        SeriesEpisodeWatch, SeriesEpisodeWindow, SeriesSeasonWatch,
+        SeriesSeasonWindow, SeriesWatch, SeriesWatchSummary,
+        decode_media_progress as media_progress,
+        decode_next_episode as next_episode,
+    },
 };
 
 /// Why a response cannot be used. It never carries the server's message or
@@ -533,10 +540,265 @@ impl HomeHandle {
     }
 }
 
+/// One item's progress.
+#[uniffi::remote(Record)]
+pub struct MediaProgress {
+    /// Seconds watched; 0 for an item completed without stored progress.
+    pub position_seconds: f32,
+    /// The item's length in seconds; 0 for an item completed without stored
+    /// progress.
+    pub duration_seconds: f32,
+    /// `position / duration * 100`, 100 for an item completed without stored
+    /// progress, nil when the server could not compute it (zero duration).
+    pub percentage: Option<f32>,
+    pub is_completed: bool,
+}
+
+/// Decode a response of `GET /api/v1/media/{id}/progress` for
+/// `requested_media_id` from its HTTP status, its `Retry-After` header as
+/// received (or nil), and the whole body. nil is an item with neither
+/// progress nor a completion. `requested_media_id` is the logical movie or
+/// episode ID, never a playable file's: the route answers a file ID with the
+/// item's logical ID, which then matches no request.
+///
+/// It checks the answer names the requested item and that position, duration
+/// and percentage are not negative. A null percentage (the server's answer
+/// for a zero duration) reads as nil. Refusals are plain text, classified by
+/// status: `NotFound` when the item does not exist or the account may not
+/// read it, `Rejected` (400) when the ID names no movie or episode,
+/// `ServerFailure` when the server could not read watch state.
+#[uniffi::export]
+pub fn decode_media_progress(
+    requested_media_id: String,
+    status: u16,
+    retry_after: Option<String>,
+    body: Vec<u8>,
+) -> Result<Option<MediaProgress>, ResponseError> {
+    media_progress(&requested_media_id, status, retry_after.as_deref(), &body)
+}
+
+#[uniffi::remote(Enum)]
+pub enum NextEpisodeReason {
+    ResumeInProgress,
+    FirstUnwatched,
+    /// A reason this client does not know.
+    Unknown,
+}
+
+/// The episode to play next.
+#[uniffi::remote(Record)]
+pub struct NextEpisodeHint {
+    pub season_number: u16,
+    pub episode_number: u16,
+    /// Canonical lowercase UUID of a playable file of the episode.
+    pub playable_media_id: Option<String>,
+    pub reason: NextEpisodeReason,
+}
+
+/// Decode a response of `GET /api/v1/watch/series/{tmdb_id}/next` for
+/// `requested_tmdb_series_id`; nil is a series with no next episode. A next
+/// episode of another series is `Malformed`.
+#[uniffi::export]
+pub fn decode_next_episode(
+    requested_tmdb_series_id: u64,
+    status: u16,
+    retry_after: Option<String>,
+    body: Vec<u8>,
+) -> Result<Option<NextEpisodeHint>, ResponseError> {
+    next_episode(
+        requested_tmdb_series_id,
+        status,
+        retry_after.as_deref(),
+        &body,
+    )
+}
+
+#[uniffi::remote(Enum)]
+pub enum SeriesEpisodeState {
+    /// Not started; also a state this client does not know.
+    Unwatched,
+    InProgress,
+    Completed,
+}
+
+/// One episode's watch state.
+#[uniffi::remote(Record)]
+pub struct SeriesEpisodeWatch {
+    pub season_number: u16,
+    pub episode_number: u16,
+    pub state: SeriesEpisodeState,
+    /// 0 to 1: 0 unwatched, 1 completed.
+    pub progress: f32,
+}
+
+/// One season's watch counts.
+#[uniffi::remote(Record)]
+pub struct SeriesSeasonWatch {
+    pub season_number: u16,
+    pub total: u32,
+    pub watched: u32,
+    pub in_progress: u32,
+    pub is_completed: bool,
+    /// Episodes the status lists for the season.
+    pub episode_count: u32,
+}
+
+/// Everything about a series' watch status except its seasons and episodes.
+#[uniffi::remote(Record)]
+pub struct SeriesWatchSummary {
+    pub tmdb_series_id: u64,
+    pub total_episodes: u32,
+    pub watched: u32,
+    pub in_progress: u32,
+    pub next_episode: Option<NextEpisodeHint>,
+    pub season_count: u32,
+    pub episode_count: u32,
+}
+
+/// At most 256 seasons, in season order.
+#[uniffi::remote(Record)]
+pub struct SeriesSeasonWindow {
+    pub offset: u32,
+    pub total: u32,
+    pub seasons: Vec<SeriesSeasonWatch>,
+    pub has_more: bool,
+}
+
+/// At most 256 episodes, in season and episode order.
+#[uniffi::remote(Record)]
+pub struct SeriesEpisodeWindow {
+    pub offset: u32,
+    pub total: u32,
+    pub episodes: Vec<SeriesEpisodeWatch>,
+    pub has_more: bool,
+}
+
+/// A series' watch status (`GET /api/v1/watch/series/{tmdb_id}`), decoded in
+/// Rust. Seasons and episodes stay here; hosts read them in windows. The
+/// status must name the series asked for; an embedded next episode of
+/// another series reads as none. An unknown episode state reads as
+/// unwatched and an unknown next-episode reason as `unknown`, as Android
+/// reads them.
+#[derive(Debug, uniffi::Object)]
+pub struct SeriesWatchHandle(SeriesWatch);
+
+#[uniffi::export]
+impl SeriesWatchHandle {
+    /// Decode a response for `requested_tmdb_series_id` from its HTTP status,
+    /// its `Retry-After` header as received (or nil), and the whole body.
+    /// Refusals are plain text, classified by status: `NotFound` when the
+    /// account may not read the series, `ServerFailure` when the server could
+    /// not read watch state.
+    #[uniffi::constructor]
+    pub fn decode(
+        requested_tmdb_series_id: u64,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<Self, ResponseError> {
+        SeriesWatch::decode(
+            requested_tmdb_series_id,
+            status,
+            retry_after.as_deref(),
+            &body,
+        )
+        .map(Self)
+    }
+
+    /// Everything except the seasons and episodes.
+    pub fn summary(&self) -> SeriesWatchSummary {
+        self.0.summary()
+    }
+
+    /// At most `min(limit, 256)` seasons from `offset`.
+    pub fn seasons(&self, offset: u32, limit: u32) -> SeriesSeasonWindow {
+        self.0.seasons(offset, limit)
+    }
+
+    /// At most `min(limit, 256)` episodes from `offset`.
+    pub fn episodes(&self, offset: u32, limit: u32) -> SeriesEpisodeWindow {
+        self.0.episodes(offset, limit)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ferrex_api_types::api::types::ApiErrorBody;
+
+    /// The watch reads, through the exports.
+    #[test]
+    fn watch_reads_cross_through_the_exports() {
+        let media = "00000000-0000-4000-8000-000000000401";
+        let progress = format!(
+            r#"{{"status":"success","data":{{"media_id":"{media}","position":30.0,"duration":0.0,"percentage":null,"is_completed":false}}}}"#
+        );
+        let decoded = decode_media_progress(
+            media.into(),
+            200,
+            None,
+            progress.into_bytes(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (decoded.position_seconds, decoded.percentage),
+            (30.0, None)
+        );
+        assert_eq!(
+            decode_media_progress(
+                media.into(),
+                200,
+                None,
+                br#"{"status":"success","data":null}"#.to_vec()
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            decode_media_progress(
+                media.into(),
+                404,
+                None,
+                b"Media not found".to_vec()
+            ),
+            Err(ResponseError::NotFound { code: None })
+        );
+        let episodes: Vec<String> = (1..=300)
+            .map(|n| format!(r#""{n}":{{"state":"unwatched"}}"#))
+            .collect();
+        let status = format!(
+            r#"{{"status":"success","data":{{"tmdb_series_id":7,"total_episodes":300,"watched":0,"in_progress":0,"seasons":{{"1":{{"key":{{"tmdb_series_id":7,"season_number":1}},"total":300,"watched":0,"in_progress":0,"is_completed":false,"episodes":{{{}}}}}}},"next_episode":{{"key":{{"tmdb_series_id":7,"season_number":1,"episode_number":1}},"playable_media_id":null,"reason":"first_unwatched"}}}}}}"#,
+            episodes.join(",")
+        );
+        let handle = SeriesWatchHandle::decode(
+            7,
+            200,
+            None,
+            status.clone().into_bytes(),
+        )
+        .unwrap();
+        assert_eq!(handle.summary().episode_count, 300);
+        assert_eq!(
+            handle.summary().next_episode.unwrap().reason,
+            NextEpisodeReason::FirstUnwatched
+        );
+        let rest = handle.episodes(256, u32::MAX);
+        assert_eq!((rest.episodes.len(), rest.has_more), (44, false));
+        assert_eq!(rest.episodes[43].episode_number, 300);
+        assert!(matches!(
+            SeriesWatchHandle::decode(8, 200, None, status.into_bytes()),
+            Err(ResponseError::Malformed)
+        ));
+        assert_eq!(
+            decode_next_episode(
+                7,
+                200,
+                None,
+                br#"{"status":"success","data":null}"#.to_vec()
+            ),
+            Ok(None)
+        );
+    }
 
     /// A legacy server's capabilities and Home, through the exports.
     #[test]

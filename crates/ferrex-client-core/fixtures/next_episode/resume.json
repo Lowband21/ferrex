@@ -1,0 +1,12 @@
+{
+  "data": {
+    "key": {
+      "episode_number": 3,
+      "season_number": 1,
+      "tmdb_series_id": 95396
+    },
+    "playable_media_id": "00000000-0000-4000-8000-000000000403",
+    "reason": "resume_in_progress"
+  },
+  "status": "success"
+}

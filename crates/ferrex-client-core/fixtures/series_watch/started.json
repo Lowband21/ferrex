@@ -1,0 +1,60 @@
+{
+  "data": {
+    "in_progress": 1,
+    "next_episode": {
+      "key": {
+        "episode_number": 3,
+        "season_number": 1,
+        "tmdb_series_id": 95396
+      },
+      "playable_media_id": "00000000-0000-4000-8000-000000000403",
+      "reason": "resume_in_progress"
+    },
+    "seasons": {
+      "1": {
+        "episodes": {
+          "1": {
+            "state": "completed"
+          },
+          "2": {
+            "state": "completed"
+          },
+          "3": {
+            "progress": 0.4,
+            "state": "in_progress"
+          },
+          "4": {
+            "state": "unwatched"
+          }
+        },
+        "in_progress": 1,
+        "is_completed": false,
+        "key": {
+          "season_number": 1,
+          "tmdb_series_id": 95396
+        },
+        "total": 9,
+        "watched": 2
+      },
+      "2": {
+        "episodes": {
+          "1": {
+            "state": "unwatched"
+          }
+        },
+        "in_progress": 0,
+        "is_completed": false,
+        "key": {
+          "season_number": 2,
+          "tmdb_series_id": 95396
+        },
+        "total": 10,
+        "watched": 0
+      }
+    },
+    "tmdb_series_id": 95396,
+    "total_episodes": 19,
+    "watched": 2
+  },
+  "status": "success"
+}

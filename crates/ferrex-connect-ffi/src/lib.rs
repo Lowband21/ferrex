@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 mod client_core;
-pub use client_core::{CatalogIndexHandle, HomeHandle};
+pub use client_core::{CatalogIndexHandle, HomeHandle, SeriesWatchHandle};
 
 use ferrex_connect::{
     BridgeStatus, NativeConnection, ServerProfile,

@@ -1,0 +1,10 @@
+{
+  "data": {
+    "duration": 0.0,
+    "is_completed": false,
+    "media_id": "00000000-0000-4000-8000-000000000401",
+    "percentage": null,
+    "position": 30.0
+  },
+  "status": "success"
+}

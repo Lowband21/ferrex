@@ -1,0 +1,78 @@
+SeriesWatchSummary {
+    tmdb_series_id: 95396,
+    total_episodes: 19,
+    watched: 2,
+    in_progress: 1,
+    next_episode: Some(
+        NextEpisodeHint {
+            season_number: 1,
+            episode_number: 3,
+            playable_media_id: Some(
+                "00000000-0000-4000-8000-000000000403",
+            ),
+            reason: ResumeInProgress,
+        },
+    ),
+    season_count: 2,
+    episode_count: 5,
+}
+SeriesSeasonWindow {
+    offset: 0,
+    total: 2,
+    seasons: [
+        SeriesSeasonWatch {
+            season_number: 1,
+            total: 9,
+            watched: 2,
+            in_progress: 1,
+            is_completed: false,
+            episode_count: 4,
+        },
+        SeriesSeasonWatch {
+            season_number: 2,
+            total: 10,
+            watched: 0,
+            in_progress: 0,
+            is_completed: false,
+            episode_count: 1,
+        },
+    ],
+    has_more: false,
+}
+SeriesEpisodeWindow {
+    offset: 0,
+    total: 5,
+    episodes: [
+        SeriesEpisodeWatch {
+            season_number: 1,
+            episode_number: 1,
+            state: Completed,
+            progress: 1.0,
+        },
+        SeriesEpisodeWatch {
+            season_number: 1,
+            episode_number: 2,
+            state: Completed,
+            progress: 1.0,
+        },
+        SeriesEpisodeWatch {
+            season_number: 1,
+            episode_number: 3,
+            state: InProgress,
+            progress: 0.4,
+        },
+        SeriesEpisodeWatch {
+            season_number: 1,
+            episode_number: 4,
+            state: Unwatched,
+            progress: 0.0,
+        },
+        SeriesEpisodeWatch {
+            season_number: 2,
+            episode_number: 1,
+            state: Unwatched,
+            progress: 0.0,
+        },
+    ],
+    has_more: false,
+}
