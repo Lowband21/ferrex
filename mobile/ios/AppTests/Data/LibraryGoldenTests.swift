@@ -5,10 +5,11 @@ import FerrexPresentationCore
 @testable import FerrexClient
 
 /// The server's own bytes (`LibraryGoldens`, written by the Rust encoder its
-/// handlers call, from the inputs in LibraryGoldens/library_goldens.rs) read
-/// through the production transport, sync, cache (in memory) and detail
-/// mapping. The other library tests build their answers with the Swift
-/// builders; these pin the client to what the server actually writes.
+/// handlers call, from the inputs in
+/// crates/ferrex-flatbuffers/src/ios_library_goldens.rs) read through the
+/// production transport, sync, cache (in memory) and detail mapping. The
+/// other library tests build their answers with the Swift builders; these pin
+/// the client to what the server actually writes.
 final class LibraryGoldenTests: XCTestCase {
     private let movies = LibraryFixtures.id(0x1)
     private let shows = LibraryFixtures.id(0x2)

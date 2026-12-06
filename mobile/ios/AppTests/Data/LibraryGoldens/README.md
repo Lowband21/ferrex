@@ -14,10 +14,11 @@ cache (in memory, not on disk) and detail mapping.
 | `seriesBundleSync` | `batch_sync::serialize_series_bundle_sync_response` | `handle_series_bundles.rs`, `series-bundles:sync` |
 | `seriesBundleFetch`, `seriesBundleFetchOne` | `batch_data::serialize_series_bundle_fetch_response` | `archive_publication.rs`, `series-bundles:fetch` |
 
-The inputs are fixed in `library_goldens.rs` (fixed UUIDs in the form of
-`LibraryFixtures.id(n)`, fixed timestamps), so the output changes only when
-the encoder or those inputs do. The model values the server decodes from its
-archives before encoding are written out directly. They fill the optional
+The inputs are fixed in the generator,
+`crates/ferrex-flatbuffers/src/ios_library_goldens.rs` (fixed UUIDs in the
+form of `LibraryFixtures.id(n)`, fixed timestamps), so the output changes only
+when the encoder or those inputs do. The model values the server decodes from
+its archives before encoding are written out directly. They fill the optional
 strings the encoder writes even where the client does not read them (the
 verifier still checks them), and give the movie file the parsed movie name and
 the episode files the parsed episode name, both cases of the file's
@@ -25,23 +26,31 @@ the episode files the parsed episode name, both cases of the file's
 
 ## Producing them
 
-`library_goldens.rs` is not part of any crate. From the repository root it is
-run as an integration test of `ferrex-flatbuffers`, and the Swift it prints
-between two marker lines is the file:
+The generator is a test module of `ferrex-flatbuffers`. Its library test
+`ios_library_goldens_match_the_encoder` renders the file from those inputs and
+fails when the committed `LibraryGoldens.swift` differs from it by a byte,
+naming the first line that differs and the command below. The landing queue's
+test gate runs it for every change to that crate or to a crate it builds on,
+such as `ferrex-model`, so an encoder change cannot land while this file is
+stale.
+
+From the repository root, the ignored test `print_ios_library_goldens` prints
+the file between two marker lines, and this writes it here:
 
 ```sh
-T=crates/ferrex-flatbuffers/tests/ios_library_goldens.rs
-cp mobile/ios/AppTests/Data/LibraryGoldens/library_goldens.rs "$T"
-cargo test --locked -p ferrex-flatbuffers --test ios_library_goldens -- --nocapture --exact print_ios_library_goldens \
-  | sed -n '/^BEGIN LibraryGoldens.swift/,/^END LibraryGoldens.swift/{//!p}'
-rm "$T"
+cargo test --locked -p ferrex-flatbuffers --lib -- \
+  --ignored --exact --nocapture ios_library_goldens::print_ios_library_goldens \
+  | sed -n '/^BEGIN LibraryGoldens.swift/,/^END LibraryGoldens.swift/{//!p}' \
+  > mobile/ios/AppTests/Data/LibraryGoldens/LibraryGoldens.swift
 ```
 
-On the workstation the command runs through
-`ferrex-dev check -- bash -c '...'`, whose slot is a copy, so the output is
-taken from the check's log. The committed file was produced that way at main
-`8fff6ec36` (feat(client-core): decode the catalog index in Rust and link it
-into connect-ffi), with this folder added; two runs printed identical output
-(SHA-256 `654a9d94f03a2d1a79597529113f4cbad86f4acd23e99f7efd77098236324c25`).
-No gate runs the generator, so a later encoder change shows only when the
-command is run again and its output differs.
+On the workstation cargo runs only through `ferrex-dev check`, whose slot is
+a copy, so the redirect above would write the slot's file. Run the `cargo test`
+part alone there (`ferrex-dev check -- cargo test ... print_ios_library_goldens`)
+and apply the `sed` to the log the check names, writing its output to
+`LibraryGoldens.swift` here. A regenerated file is a change to these tests and
+lands on a client suite receipt (`build.py client-test --device-build`).
+
+The comparison runs only with that crate's tests: a change to
+`LibraryGoldens.swift` alone goes to the iOS client suite and not to the Rust
+test, so change the file only by regenerating it.
