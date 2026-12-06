@@ -1,4 +1,4 @@
-// Copied from crates/ferrex-client-core/fixtures at 51cd74315369 (see README.md beside this file); do not edit.
+// Generated from crates/ferrex-client-core/fixtures by its wire_contract test (see README.md beside this file); do not edit.
 
 import Foundation
 

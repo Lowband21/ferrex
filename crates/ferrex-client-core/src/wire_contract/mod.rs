@@ -33,6 +33,10 @@
 //!    decode, or changes what it yields, is listed in [`strict::TABLE`] with
 //!    its classification and the host's fallback, and the table lists nothing
 //!    else.
+//! 5. **Copies.** The iOS client test bundle embeds every fixture answer
+//!    (`mobile/ios/AppTests/Data/ClientCoreCorpus/ClientCoreCorpus.swift`,
+//!    which [`copies`] renders); a copy that differs from the fixtures fails.
+//!    Android's parity tests read the fixtures in place.
 //!
 //! It does not catch a change in a handler's behaviour, and it does not ban
 //! dependencies (refutation B12: a unit test cannot read the workspace's
@@ -40,9 +44,11 @@
 //!
 //! Regenerate with
 //! `FERREX_WIRE_CONTRACT_WRITE=1 cargo test -p ferrex-client-core --lib wire_contract -- --nocapture`.
-//! A check slot works on its own copy of the tree, so the writer also prints
-//! each file it writes between `==== WIRE_CONTRACT` marker lines, for copying
-//! back into the workspace.
+//! It rewrites the fixtures, then the copies from them. A check slot works on
+//! its own copy of the tree, so the writer also prints each file it writes
+//! between `==== WIRE_CONTRACT` marker lines (its path from this crate's
+//! directory), for copying back into the workspace.
+mod copies;
 pub(crate) mod roots;
 mod shape;
 mod strict;
@@ -178,9 +184,11 @@ fn wire_contract() {
             ));
         }
     }
+    let mut rendered = Vec::new();
     for root in &roots {
-        check(root, &mut files);
+        rendered.extend(check(root, &mut files));
     }
+    copies::ios(&rendered, &mut files);
     strict::check_classes(strict::TABLE, &mut files.failures);
     assert!(
         files.failures.is_empty(),
@@ -190,7 +198,8 @@ fn wire_contract() {
     );
 }
 
-fn check(root: &Root, files: &mut Files) {
+/// Check one root's files, and hand back its fixtures as rendered.
+fn check(root: &Root, files: &mut Files) -> Vec<copies::Rendered> {
     let dir = Path::new(DIR).join(root.name);
     let fixtures: Vec<Fixture> = (root.fixtures)()
         .into_iter()
@@ -200,8 +209,15 @@ fn check(root: &Root, files: &mut Files) {
         })
         .collect();
     let mut expected = BTreeMap::new();
+    let mut rendered = Vec::new();
     for fixture in &fixtures {
         let json = render(&fixture.body);
+        rendered.push(copies::Rendered {
+            path: format!("{}/{}.json", root.name, fixture.name),
+            status: fixture.status,
+            retry_after: fixture.retry_after,
+            json: json.clone(),
+        });
         let projection = match decode(root, fixture, &json) {
             Ok(projection) => projection,
             Err(error) => {
@@ -270,6 +286,7 @@ fn check(root: &Root, files: &mut Files) {
             files.orphan(&entry);
         }
     }
+    rendered
 }
 
 /// Every archive decodes, and each fixture is a key-and-type superset of its
@@ -511,7 +528,8 @@ impl Files {
     }
 }
 
-/// The path from the crate root, as the markers print it.
+/// The path from the crate root, as the markers print it (`../../mobile/...`
+/// for a copy outside the crate).
 fn relative(path: &Path) -> String {
     path.strip_prefix(env!("CARGO_MANIFEST_DIR"))
         .unwrap_or(path)

@@ -1,12 +1,10 @@
 # ferrex-client-core corpus
 
 `ClientCoreCorpus.swift` holds ferrex-client-core's fixture answers byte for
-byte, copied from `crates/ferrex-client-core/fixtures/` at accepted main
-`51cd74315369e742ed93c18c5b761cc72d7560b3` (0.65.1, "docs: describe the client
-data layer, response tolerance and the drift test"). Those files are rendered
-from the server's own `ferrex-api-types` values by client-core's `wire_contract`
-test, so the client tests decode what the server writes, not bodies written in
-Swift.
+byte: every `*.json` file under `crates/ferrex-client-core/fixtures/<root>/`
+(not the `archive/` folders). Those files are rendered from the server's own
+`ferrex-api-types` values by client-core's `wire_contract` test, so the client
+tests decode what the server writes, not bodies written in Swift.
 
 The client test bundle cannot read `crates/`: it ships only the folders
 `scripts/build.py` stages into `AppTests/Fixtures` (the presentation and remote
@@ -35,15 +33,28 @@ library. Tests of the library-scoped read use both to check that the caller's
 checks refuse them, and build the scoped success in the handler's shape in the
 test itself, saying so.
 
-## Refreshing
+## Regenerating
 
-Nothing fails when client-core's fixtures change and this copy does not, so
-refresh it with the client-core change that moves them. Each constant is the
-file's text without its final newline, in a raw string literal indented eight
-spaces, and its `sha256` is the hash of the whole file. The workstation's
-renderer (`ferrex-local/state/wave2/ios-live-home/render_corpus.py COMMIT OUT`,
-in the local companion repository) reads each file with
-`git show COMMIT:crates/ferrex-client-core/fixtures/...` from accepted main and
-writes this file; update the commit above with it. A refreshed copy is a
-change to the client tests and lands on a client suite receipt
-(`build.py client-test --device-build`).
+`wire_contract` renders this file from the fixtures (its `copies` module, which
+also names each constant) and fails when the file here differs, naming the
+answers that moved. So a change to client-core's fixtures carries this file
+with it. Regenerate both with
+
+```sh
+FERREX_WIRE_CONTRACT_WRITE=1 cargo test -p ferrex-client-core --lib wire_contract -- --nocapture
+```
+
+and review the diff. A check slot keeps its own copy of the tree, so the writer
+also prints every file it writes between `==== WIRE_CONTRACT` marker lines,
+this one as `../../mobile/ios/AppTests/Data/ClientCoreCorpus/ClientCoreCorpus.swift`.
+A fixture without a constant fails until `copies::IOS_ANSWERS` names it. A
+refreshed copy is a change to the client tests and lands on a client suite
+receipt (`build.py client-test --device-build`).
+
+The two checks guard opposite directions, and the landing gate runs them on
+different changes. `wire_contract` runs only on a change under `crates/`: it
+catches fixtures that move without this file. A change to `mobile/ios/AppTests/`
+alone runs only the client suite, where `ClientCoreCorpusTests` compares each
+literal with the hash beside it in this same file. So a hand edit here that
+also updates its hash lands, and the next client-core change fails
+`wire_contract` with a drift it did not cause. Regenerate; never edit by hand.
