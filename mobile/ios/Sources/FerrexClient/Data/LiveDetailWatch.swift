@@ -50,7 +50,7 @@ final class LiveDetailWatch: DetailWatchSource {
         self.data = data
     }
 
-    static func progressPath(_ media: MediaKey) -> String { "api/v1/media/\(media)/progress" }
+    static func progressPath(_ media: MediaKey) -> String { MediaProgressRead.path(media) }
     static func seriesPath(_ tmdb: UInt64) -> String { "api/v1/watch/series/\(tmdb)" }
 
     func snapshot(for record: DetailRecord) async -> DetailWatchSnapshot {
@@ -129,18 +129,7 @@ final class LiveDetailWatch: DetailWatchSource {
     /// One item's progress; nil when it has neither progress nor a completion.
     private func readProgress(_ key: MediaKey, _ data: LiveClientData) async throws
         -> Result<DetailProgress?, ClientCoreReadFailure> {
-        let request = NativeRequest(.get, path: Self.progressPath(key), accept: .json, evidence: [.reachability, .accessRefusal])
-        return try await ClientCoreReads.exchange(data.send, request).flatMap { answer in
-            ClientCoreReads.decoding {
-                try decodeMediaProgress(requestedMediaId: key, status: answer.status, retryAfter: answer.retryAfter,
-                                        body: answer.body)
-            }
-        }.map { progress in
-            progress.map {
-                DetailProgress(positionSeconds: Double($0.positionSeconds), durationSeconds: Double($0.durationSeconds),
-                               completed: $0.isCompleted)
-            }
-        }
+        try await MediaProgressRead.read(key, send: data.send)
     }
 
     /// The series' watch status for the page's `episodes`; the decode runs off
