@@ -1,0 +1,243 @@
+import Foundation
+import XCTest
+import FerrexFoundation
+@testable import FerrexClient
+
+/// The manifest wire and the checks every blob passes before it is decoded.
+final class ArtworkWireTests: XCTestCase {
+    private typealias F = ArtworkFixtures
+
+    func testTheManifestRequestNamesEveryKeyWithItsCategory() throws {
+        let keys = [F.key(1, .poster), F.key(2, .backdrop), F.key(3, .profile), F.key(4, .episode)]
+        XCTAssertEqual(try F.requestedKeys(ArtworkWire.manifestRequest(keys)), keys)
+    }
+
+    /// Entries are matched by image id and category; the first entry for a key
+    /// wins; status and category bytes are read as sent, so a newer server's
+    /// status is a failure (the generated accessor would read it as Ready) and
+    /// its category matches nothing.
+    func testManifestStatusesAreMatchedToTheRequestedKeys() throws {
+        let ready = F.key(1), pending = F.key(2, .backdrop), failed = F.key(3, .profile), tokenless = F.key(4)
+        let badToken = F.key(5), newerStatus = F.key(6), absent = F.key(7), unasked = F.key(8)
+        let token = F.token(for: ready)
+        var newerCategory = F.Entry.ready(ready, token: F.token(for: ready, revision: 9))
+        newerCategory.category = 9
+        var unknownStatus = F.Entry.ready(newerStatus, token: token)
+        unknownStatus.status = 7
+        let body = F.manifest([
+            newerCategory,
+            .ready(ready, token: token),
+            .ready(ready, token: F.token(for: ready, revision: 1)),
+            .entry(pending, .pending(retryAfterMilliseconds: 1_500)),
+            .entry(failed, .failed(reason: "  No profile  ")),
+            F.Entry(iid: tokenless.iid, status: 0),
+            .ready(badToken, token: String(token.uppercased())),
+            unknownStatus,
+            .ready(unasked, token: token),
+        ])
+        let statuses = try ArtworkWire.manifest(body, requested: [ready, pending, failed, tokenless, badToken, newerStatus, absent],
+                                                budget: 1 << 20)
+        XCTAssertEqual(statuses[ready], .ready(token: token))
+        XCTAssertEqual(statuses[pending], .pending(retryAfterMilliseconds: 1_500))
+        XCTAssertEqual(statuses[failed], .failed(reason: "No profile"))
+        XCTAssertEqual(statuses[tokenless], .failed(reason: "Ready manifest entry did not include a valid blob token"))
+        XCTAssertEqual(statuses[badToken], .failed(reason: "Ready manifest entry did not include a valid blob token"))
+        XCTAssertEqual(statuses[newerStatus], .failed(reason: "Unknown image manifest status 7"))
+        XCTAssertNil(statuses[absent], "Not mentioned")
+        XCTAssertNil(statuses[unasked], "Not asked for")
+        XCTAssertEqual(statuses.count, 6)
+    }
+
+    func testAManifestThatDoesNotVerifyOrFitIsRefused() {
+        let keys = [F.key(1)]
+        XCTAssertThrowsError(try ArtworkWire.manifest(Data(repeating: 0xAB, count: 64), requested: keys, budget: 1 << 20)) {
+            guard case ArtworkFailure.invalid = $0 else { return XCTFail("Expected invalid, got \($0)") }
+        }
+        XCTAssertThrowsError(try ArtworkWire.manifest(Data([1, 2, 3]), requested: keys, budget: 1 << 20)) {
+            guard case ArtworkFailure.invalid = $0 else { return XCTFail("Expected invalid, got \($0)") }
+        }
+        let body = F.manifest([.ready(F.key(1), token: F.token(for: F.key(1)))])
+        XCTAssertThrowsError(try ArtworkWire.manifest(body, requested: keys, budget: body.count - 1)) {
+            XCTAssertEqual($0 as? ArtworkFailure, .oversized(bytes: body.count, budget: body.count - 1))
+        }
+    }
+
+    func testKeysAreUUIDsAndCategoriesFollowTheirSlots() {
+        XCTAssertNil(ArtworkKey(BrowseImageKey(iid: "movie-poster", category: .poster)), "Fixture keys are never sent")
+        let id = LibraryFixtures.id(9)
+        XCTAssertEqual(ArtworkKey(BrowseImageKey(iid: id.uppercased(), category: .episode))?.iid, id)
+        XCTAssertEqual(ArtworkKey(BrowseImageKey(iid: id, category: .episode))?.category, .episode)
+        XCTAssertEqual(ArtworkKey(DetailImageRef(key: id, role: .still))?.category, .episode)
+        XCTAssertEqual(ArtworkKey(DetailImageRef(key: id, role: .profile))?.category, .profile)
+        XCTAssertEqual(ArtworkKey(DetailImageRef(key: id, role: .backdrop))?.cacheKey, "\(id)-backdrop")
+        XCTAssertTrue(ArtworkToken.isValid(String(repeating: "0a", count: 32)))
+        XCTAssertFalse(ArtworkToken.isValid(String(repeating: "0A", count: 32)))
+        XCTAssertFalse(ArtworkToken.isValid("../" + String(repeating: "a", count: 61)))
+    }
+
+    func testMagicBytesNameTheFormatsTheServerSends() {
+        XCTAssertEqual(ArtworkFormat.sniff(F.image(width: 8, height: 8, type: .jpeg)), .jpeg)
+        XCTAssertEqual(ArtworkFormat.sniff(F.image(width: 8, height: 8, type: .png)), .png)
+        XCTAssertEqual(ArtworkFormat.sniff(F.image(width: 8, height: 8, type: .gif)), .gif)
+        XCTAssertEqual(ArtworkFormat.sniff(Data("RIFF\u{0}\u{0}\u{0}\u{0}WEBPVP8 ".utf8)), .webp)
+        XCTAssertEqual(ArtworkFormat.sniff(Data([0, 0, 0, 0x1C]) + Data("ftypavif".utf8)), .avif)
+        XCTAssertNil(ArtworkFormat.sniff(Data("<html><body>".utf8)))
+        XCTAssertEqual(ArtworkFormat(mediaType: "IMAGE/JPEG; charset=binary"), .jpeg)
+        XCTAssertNil(ArtworkFormat(mediaType: "application/octet-stream"))
+        XCTAssertNil(ArtworkFormat(mediaType: "image/svg+xml"))
+    }
+}
+
+/// The transport over the fake server: every blob check, every request's
+/// evidence, and what the seam's failures mean.
+final class ArtworkTransportTests: XCTestCase {
+    private typealias F = ArtworkFixtures
+
+    @MainActor
+    func testRequestsAreContentReadsButNeverReachabilityEvidence() async throws {
+        let server = FakeArtworkServer()
+        let transport = server.transport()
+        let key = F.key(1)
+        let manifest = try await transport.manifest([key])
+        XCTAssertEqual(try manifest.get(), [key: .ready(token: F.token(for: key))])
+        let blob = try await transport.blob(F.token(for: key), budget: 8 << 20)
+        XCTAssertEqual(try blob.get().format, .jpeg)
+        XCTAssertEqual(server.requests.map(\.path), [ArtworkWire.manifestPath, "api/v1/images/blob/" + F.token(for: key)])
+        XCTAssertEqual(server.requests.map(\.method), [.post, .get])
+        XCTAssertEqual(server.requests.map(\.accept), [.flatBuffers, .mediaType("image/*")])
+        XCTAssertEqual(server.requests.map(\.evidence), [[.accessRefusal], [.accessRefusal]])
+    }
+
+    @MainActor
+    func testABlobMustBeAnImageOfTheTypeItDeclares() async throws {
+        let server = FakeArtworkServer()
+        let transport = server.transport()
+        let token = F.token(for: F.key(1))
+        func answer(_ response: NativeResponse) async throws -> Result<ArtworkBlob, ArtworkFailure> {
+            server.blobs[token] = response
+            return try await transport.blob(token, budget: 8 << 20)
+        }
+        let png = F.image(width: 8, height: 8, type: .png)
+        let declaredPng = try await answer(F.jpegResponse(png, contentType: "image/png"))
+        XCTAssertEqual(declaredPng, .success(ArtworkBlob(bytes: png, format: .png)))
+        let parameters = try await answer(F.jpegResponse(contentType: "image/jpeg; charset=binary"))
+        XCTAssertEqual(parameters.map(\.format), .success(.jpeg))
+        let html = try await answer(F.jpegResponse(Data("<html>".utf8), contentType: "text/html"))
+        XCTAssertEqual(html, .failure(.unsupportedType("text/html")))
+        let octets = try await answer(F.jpegResponse(contentType: "application/octet-stream"))
+        XCTAssertEqual(octets, .failure(.unsupportedType("application/octet-stream")))
+        let untyped = try await answer(F.jpegResponse(contentType: nil))
+        XCTAssertEqual(untyped, .failure(.unsupportedType("(none)")))
+        let mislabelled = try await answer(F.jpegResponse(contentType: "image/png"))
+        XCTAssertEqual(mislabelled, .failure(.typeMismatch(declared: "image/png", actual: "image/jpeg")))
+        let text = try await answer(F.jpegResponse(Data("not an image".utf8)))
+        XCTAssertEqual(text, .failure(.typeMismatch(declared: "image/jpeg", actual: "unrecognized bytes")))
+        let empty = try await answer(F.jpegResponse(Data()))
+        XCTAssertEqual(empty, .failure(.invalid("Image is empty")))
+    }
+
+    @MainActor
+    func testABlobOverItsBudgetOrNotOkIsRefused() async throws {
+        let server = FakeArtworkServer()
+        let transport = server.transport()
+        let token = F.token(for: F.key(1))
+        let budget = F.poster.count - 1
+        let oversized = try await transport.blob(token, budget: budget)
+        XCTAssertEqual(oversized, .failure(.oversized(bytes: F.poster.count, budget: budget)))
+        server.blobs[token] = F.jpegResponse(headers: ["Content-Length": "999999999"])
+        let declared = try await transport.blob(token, budget: 8 << 20)
+        XCTAssertEqual(declared, .failure(.oversized(bytes: 999_999_999, budget: 8 << 20)))
+        server.blobs[token] = NativeResponse(status: 404)
+        let missing = try await transport.blob(token, budget: 8 << 20)
+        XCTAssertEqual(missing, .failure(.missing("Image not found")))
+        server.blobs[token] = NativeResponse(status: 503)
+        let unavailable = try await transport.blob(token, budget: 8 << 20)
+        XCTAssertEqual(unavailable, .failure(.http(status: 503)))
+        server.blobs[token] = NativeResponse(status: 204, headers: ["Content-Type": "image/jpeg"], body: F.poster)
+        let notOk = try await transport.blob(token, budget: 8 << 20)
+        XCTAssertEqual(notOk, .failure(.http(status: 204)))
+    }
+
+    /// ImageIO decodes half a PNG without complaint, so an answer shorter (or
+    /// longer) than its unencoded `Content-Length` is refused.
+    @MainActor
+    func testABlobMustCarryTheBytesItsLengthDeclares() async throws {
+        let server = FakeArtworkServer()
+        let transport = server.transport()
+        let token = F.token(for: F.key(1))
+        let png = F.image(width: 600, height: 900, type: .png)
+        let half = png.prefix(png.count / 2)
+        server.blobs[token] = F.jpegResponse(half, contentType: "image/png", headers: ["Content-Length": "\(png.count)"])
+        let truncated = try await transport.blob(token, budget: 8 << 20)
+        XCTAssertEqual(truncated, .failure(.invalid("Image answer is incomplete")))
+        server.blobs[token] = F.jpegResponse(png, contentType: "image/png", headers: ["Content-Length": "\(png.count)"])
+        let whole = try await transport.blob(token, budget: 8 << 20)
+        XCTAssertEqual(whole.map(\.format), .success(.png))
+        server.blobs[token] = F.jpegResponse(png, contentType: "image/png",
+                                             headers: ["Content-Length": "100", "Content-Encoding": "gzip"])
+        let encoded = try await transport.blob(token, budget: 8 << 20)
+        XCTAssertEqual(encoded.map(\.format), .success(.png), "An encoded length counts other bytes")
+    }
+
+    @MainActor
+    func testAnInvalidTokenIsNeverRequested() async throws {
+        let server = FakeArtworkServer()
+        let result = try await server.transport().blob("../../api/v1/users/me", budget: 8 << 20)
+        XCTAssertEqual(result, .failure(.invalid("Invalid image token")))
+        XCTAssertEqual(server.requests, [])
+    }
+
+    /// An outage (no answer, a session that is not ready, a 5xx) lets a cached
+    /// copy show; a refusal does not. The inert runtime throws the seam's own
+    /// not-ready error.
+    @MainActor
+    func testSeamFailuresAndRefusalsKeepTheirMeaning() async throws {
+        let runtime = InertSessionRuntime()
+        let inert = NativeArtworkTransport(send: { request in try await runtime.send(request) })
+        let notReady = try await inert.manifest([F.key(1)])
+        XCTAssertEqual(notReady, .failure(.unavailable("The session is not ready")))
+        XCTAssertEqual(NativeArtworkTransport.failure(.stale), .unavailable("The session changed"))
+        XCTAssertEqual(NativeArtworkTransport.failure(.http(status: 403)), .http(status: 403))
+        XCTAssertEqual(NativeArtworkTransport.failure(.tooLarge).isOutage, false)
+
+        let server = FakeArtworkServer()
+        let transport = server.transport()
+        server.failure = .unreachable
+        let unreachable = try await transport.manifest([F.key(1)])
+        XCTAssertEqual(unreachable.failureValue?.isOutage, true)
+        server.failure = nil
+        server.manifestOverride = NativeResponse(status: 403)
+        let refused = try await transport.manifest([F.key(1)])
+        XCTAssertEqual(refused, .failure(.http(status: 403)))
+        XCTAssertEqual(refused.failureValue?.isOutage, false)
+        server.manifestOverride = NativeResponse(status: 503)
+        let outage = try await transport.manifest([F.key(1)])
+        XCTAssertEqual(outage.failureValue?.isOutage, true)
+        server.manifestOverride = NativeResponse(status: 200, body: Data(repeating: 7, count: 32))
+        let garbage = try await transport.manifest([F.key(1)])
+        XCTAssertEqual(garbage, .failure(.invalid("Image manifest failed FlatBuffers verification")))
+    }
+
+    @MainActor
+    func testACancelledReadThrowsCancellation() async throws {
+        let server = FakeArtworkServer()
+        server.holdBlobs = true
+        let transport = server.transport()
+        let token = F.token(for: F.key(1))
+        let read = Task { try await transport.blob(token, budget: 8 << 20) }
+        await F.settle { server.waitingCount == 1 }
+        read.cancel()
+        do {
+            _ = try await read.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertEqual(server.cancelled, ["api/v1/images/blob/" + token])
+    }
+}
+
+private extension Result {
+    var failureValue: Failure? {
+        if case .failure(let failure) = self { return failure }
+        return nil
+    }
+}

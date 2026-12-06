@@ -122,6 +122,8 @@ engineering harness and never changes its scheme, tests or acceptance inventory.
 - `Sources/FerrexClient/Data/`: the client data layer (report slice 8). Today
   library sync: checked FlatBuffers reads of the shared schemas and the
   session-bound library cache.
+- `Sources/FerrexClient/Artwork/`: the artwork pipeline (slice 8): image
+  manifest and blob reads, decoding and the bounded memory and disk caches.
 - `Sources/FerrexClient/Composition/`: the one place the slices are wired
   together (`ClientAppModel`) and the open foundation seams are decided
   (`ClientComposition`), plus the development composition (`Development/`).
@@ -166,14 +168,16 @@ inert because the app hosts the tests.
   `NativeAuthorityOwner` (U2, U3), shell state in Application Support, and
   `LiveClientData` (`Data/`): library sync over the session's request seam,
   bound to the ready account (see "Client data" below). Browse lists the
-  libraries and their cache status; its cards wait on the library index, so
-  Libraries says Browse results are not ready. Home, Search, watch state,
-  artwork, account data and the shell's restore reads stay nil until later
-  client data changes provide them, so those screens show the explicit
-  unavailable state; detail pages need watch state, so they stay unavailable
-  even though detail records are live. Diagnostics export waits on U23;
-  playback on the player slice, so detail pages report no playback substrate
-  and Rust's launch gate keeps Play off.
+  libraries and their cache status, and its cards follow the server's catalog
+  index (decoded by ferrex-client-core) joined to that cache. Home
+  (`LiveHomeFeed`) and detail watch state (`LiveDetailWatch`, read only until
+  the durable write journal exists) are decoded by ferrex-client-core over the
+  same seam. `LiveArtwork` (`Artwork/`) supplies Browse, Home and detail
+  artwork (see "Artwork" below). Search, account data and the shell's restore
+  reads stay unavailable until later client data changes provide them, so
+  those screens show the explicit unavailable state. Diagnostics export waits
+  on U23; playback on the player slice, so detail pages report no playback
+  substrate and Rust's launch gate keeps Play off.
 - **development**, only in a debug build launched with
   `-FerrexDevelopmentComposition` (for example
   `xcrun simctl launch booted app.ferrex.client -FerrexDevelopmentComposition`):
@@ -239,6 +243,53 @@ from a session that ended.
   manifest, a missing file or a payload that no longer verifies is dropped (a
   few small ones are quarantined) and fetched again by the next sync, which
   reads the cache before sending its versions.
+
+### Artwork
+
+`LiveArtwork` implements Browse's and Detail's image sources and follows the
+session after `LiveClientData`, with the same scope rules. It ports Android's
+`core/image` resolution over `SessionModel.send`.
+
+- **Wire.** Slots that ask together share one FlatBuffers
+  `POST /api/v1/images/manifest` (at most 64 keys), verified with
+  `getCheckedRoot` inside 1 MiB; status and category bytes are read as sent, so
+  an unknown status is a failure and an unknown category matches nothing. A
+  Ready token (64 lowercase hex digits) is read from
+  `GET /api/v1/images/blob/{token}`, at most four at once; Pending is asked again
+  after the server's delay (250 ms to 5 s) for as long as the slot is on
+  screen. Neither request is reachability evidence.
+- **Checks.** A blob must answer 200 inside its category's budget (8 MiB
+  posters and stills, 4 MiB profiles, 24 MiB backdrops), carry the bytes its
+  unencoded `Content-Length` declares (ImageIO decodes some truncated images
+  partially), declare an image type the server sends and start with that
+  type's magic bytes. The seam refuses an answer over 32 MiB from its
+  Content-Length without downloading it; the category's budget is checked once
+  the answer has arrived, since `NativeRequest` carries no per-request limit.
+- **Decode.** ImageIO, off the main actor, one image at a time: sources over
+  40 million pixels are refused before decoding, and images are decoded
+  downsampled to cover the slot (Detail passes its size; Browse cards use
+  600 × 900 px for posters and 1280 × 720 px for backdrops and stills).
+- **Caches.** Decoded pixels: at most 64 MiB, least recently used first,
+  cleared on a memory warning. Blobs: `Caches/Ferrex/ArtworkCache/v1/<server>/<account>/<grant>/`,
+  one file per image id and category with its token, at most 200 MiB, least
+  recently used first; only the signed-in account's partition is kept, as in
+  the library cache. A cached blob is reused when the manifest names the same
+  token and shown when the manifest cannot be read.
+- **Demand.** A slot that leaves the screen cancels its task, and with it the
+  manifest wait, Pending retry or blob read it was the last to wait on (a
+  decode already running finishes and is kept). The task's life bounds every
+  retry, as Android retries the keys on screen: after an outage a slot tries
+  again for as long as it is on screen, 1 s later at first and doubling to at
+  most 5 s. Any other failure answers nil, so the slot shows its placeholder,
+  and is not asked for again for 30 s; a token whose blob failed is forgotten,
+  so the manifest is asked again.
+- **Known gaps.** Backdrops are read at the server's original size: Android
+  asks the manifest's JSON leg for a sized tier (`w780`, or one chosen from the
+  card's width) for Browse and Home cards, so Home's Continue Watching cards
+  read several times the bytes Android does. Detail backdrops are unsized on
+  both. A cached copy is shown only once the manifest has failed, so when the
+  network drops while the session still reads as ready, a card waits for the
+  manifest request's timeout before its cached copy shows.
 
 Product checks run on the Apple worker (`ferrex-dev check --runner apple`):
 

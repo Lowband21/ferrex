@@ -128,7 +128,7 @@ public final class ClientAppModel {
     }
 
     /// The owner cleared its resume cache for this scope; the data clears its
-    /// library cache for the same scope. The app keeps no image cache yet.
+    /// library and artwork caches for the same scope.
     private func clearCaches(server: ServerKey, account: AccountKey?) {
         data?.clearCaches(server: server, account: account)
     }

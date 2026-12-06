@@ -16,9 +16,13 @@ import FerrexPresentationCore
 /// - Home: `LiveHomeFeed`, decoded by ferrex-client-core over the same seam.
 /// - Detail watch state: `LiveDetailWatch`, client-core's watch reads. It
 ///   offers no watch command until the durable write journal (U18) exists.
-/// - Search, artwork and the shell's restore reads: nil in the live
-///   composition until the client data layer's later changes provide them,
-///   so those screens show the explicit unavailable state.
+/// - Artwork for Browse cards, Home and detail pages (slice 8): `LiveArtwork`,
+///   image manifest and blob reads over the same seam, with bounded memory and
+///   disk caches scoped to the signed-in account, following the session after
+///   the data.
+/// - Search and the shell's restore reads: nil in the live composition until
+///   the client data layer's later changes provide them, so those screens show
+///   the explicit unavailable state.
 /// - Account data (`AccountServiceSource` and the page sources): U4.
 /// - Diagnostics export: U23. Playback: the player slice (substrate off).
 ///
@@ -59,13 +63,15 @@ struct ClientComposition {
     }
 
     /// A user launch: the product session owner, file-backed shell state, and
-    /// library data bound to the session (see the type's documentation).
-    /// Nothing is read or synced before the session is ready.
+    /// library data and artwork bound to the session (see the type's
+    /// documentation). Nothing is read or synced before the session is ready.
     static func live() -> ClientComposition {
         ClientComposition(kind: .live, makeRuntime: { LiveSessionRuntime.product() }, clock: HostPresentationClock(),
                           shellStore: FileShellStateStore(), restoreReader: nil,
                           preferences: UserDefaultsPreferenceStore(),
-                          makeData: { session in LiveClientData.over(session).makeClientData() })
+                          makeData: { session in
+                              LiveClientData.over(session).makeClientData().withArtwork(LiveArtwork.over(session))
+                          })
     }
 
     /// FerrexApp hosting tests: an inert runtime and nothing stored.
@@ -129,8 +135,8 @@ protocol ClientDataSession: AnyObject {
     func clearCaches(server: ServerKey, account: AccountKey?)
 }
 
-/// Images for Browse cards while no image source is supplied: every card
-/// shows its placeholder (the image pipeline is slice 8).
+/// Images for Browse cards while no image source is supplied (the inert
+/// composition): every card shows its placeholder.
 @MainActor
 final class UnavailableBrowseImages: BrowseImageSource {
     func image(for key: BrowseImageKey) async -> UIImage? { nil }
