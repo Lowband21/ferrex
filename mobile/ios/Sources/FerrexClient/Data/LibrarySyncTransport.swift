@@ -12,8 +12,9 @@ enum LibrarySyncFailure: Error, Hashable, Sendable {
     case http(code: Int, message: String)
     case parse(String)
     case emptyBody
-    /// Larger than the endpoint's budget or the session's limit. An invalid
-    /// response, as Android counts it.
+    /// Larger than the endpoint's budget or the session's limit (an invalid
+    /// response; Android reads an answer of any size). A series sync halves
+    /// its chunk size, and leaves out a series too large on its own.
     case oversized(String)
 
     var message: String {

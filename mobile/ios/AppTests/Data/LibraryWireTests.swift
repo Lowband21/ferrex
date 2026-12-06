@@ -169,7 +169,10 @@ final class LibraryWireTests: XCTestCase {
         XCTAssertEqual(LibrarySyncFailure.emptyBody.classification, .invalidResponse)
         XCTAssertEqual(LibrarySyncFailure.oversized("x").classification, .invalidResponse)
         XCTAssertEqual(NativeLibrarySyncTransport.failure(.stale), .network("The session changed"))
-        XCTAssertEqual(NativeLibrarySyncTransport.failure(.tooLarge).classification, .invalidResponse)
+        // The session's own limit is what halves a series chunk in the
+        // product (the endpoint's budget is the same 32 MiB, checked later).
+        XCTAssertEqual(NativeLibrarySyncTransport.failure(.tooLarge),
+                       .oversized("The server's answer was larger than the session accepts"))
     }
 
     /// An error the seam throws keeps its meaning through the transport's

@@ -95,6 +95,51 @@ final class LibraryRepositoryTests: XCTestCase {
         XCTAssertNil(state.movieAccessor?.movieById(ronin.id))
     }
 
+    /// A chunk whose answer is larger than the session accepts is asked for
+    /// again at half the size, which the rest of the sync keeps, so a library
+    /// of long series completes without an oversized answer for every chunk.
+    /// The answer here is over the endpoint's 32 MiB budget.
+    @MainActor
+    func testAnOversizedSeriesChunkHalvesTheChunkSize() async throws {
+        let fixture = LibrarySyncFixture()
+        let all = (0..<20).map { fixture.series(400 + $0) }
+        fixture.server.series[fixture.shows] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, (version: UInt64(1), series: $0)) })
+        fixture.answerOversized { $0.count > 5 }
+        fixture.repository.bind(fixture.scope)
+
+        let state = await fixture.repository.syncSeriesLibrary(fixture.scope, fixture.showsInfo)
+        XCTAssertEqual(state.freshness, .fresh(itemCount: 20))
+        let requests = try fixture.fetchedSeries()
+        XCTAssertEqual(requests.map(\.count), [16, 8, 4, 4, 4, 4, 4], "Halved until an answer fits, then kept")
+        XCTAssertEqual(requests.filter { $0.count <= 5 }.flatMap { $0 }, all.map(\.id).sorted(), "In series order")
+    }
+
+    /// A series whose answer does not fit even alone is left out: the series
+    /// after it are still fetched (at 16 again, since that series is what
+    /// drove the size down) and the sync ends incomplete as an invalid
+    /// response with it still to fetch.
+    @MainActor
+    func testASeriesTooLargeToFetchAloneIsLeftOut() async throws {
+        let fixture = LibrarySyncFixture()
+        let all = (0..<6).map { fixture.series(500 + $0) }.sorted { $0.id < $1.id }
+        let large = all[1].id
+        fixture.server.series[fixture.shows] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, (version: UInt64(1), series: $0)) })
+        fixture.answerOversized { $0.contains(large) }
+        fixture.repository.bind(fixture.scope)
+
+        let state = await fixture.repository.syncSeriesLibrary(fixture.scope, fixture.showsInfo)
+        guard case .seriesCacheIncomplete(let progress) = state.freshness else {
+            return XCTFail("Expected incomplete, got \(state.freshness)")
+        }
+        XCTAssertEqual(progress.classification, .invalidResponse)
+        XCTAssertEqual(progress.failedBundleCount, 1)
+        XCTAssertEqual(progress.remainingBundleIds, [large])
+        XCTAssertEqual(progress.completedBundles, 5)
+        XCTAssertFalse(progress.syncInProgress)
+        XCTAssertEqual(state.seriesAccessor?.seriesIds, all.map(\.id).filter { $0 != large })
+        XCTAssertEqual(try fixture.fetchedSeries().map(\.count), [6, 3, 1, 1, 4])
+    }
+
     /// 40 series arrive in three chunks of at most 16, in series order, and a
     /// second sync with nothing changed fetches nothing.
     @MainActor
@@ -382,6 +427,19 @@ final class LibrarySyncFixture {
         var versions: [String: UInt64] = [:]
         for entry in request.cachedVersions { versions[entry.seriesId.canonical] = entry.version }
         return versions
+    }
+
+    /// Answers every series fetch whose requested ids `tooLarge` accepts with
+    /// one byte more than the endpoint's budget.
+    func answerOversized(_ tooLarge: @escaping @MainActor ([String]) -> Bool) {
+        let body = Data(count: LibraryEndpoint.seriesBundlesFetch(shows).budget + 1)
+        let path = seriesFetchPath
+        server.override = { request in
+            guard request.path == path, case .flatBuffers(let data)? = request.body,
+                  let parsed = try? FakeLibraryServer.root(data) as ferrex_library_SeriesBundleFetchRequest,
+                  tooLarge(parsed.seriesIds.map(\.canonical)) else { return nil }
+            return NativeResponse(status: 200, body: body)
+        }
     }
 
     /// The batch ids of every movie fetch, in request order.

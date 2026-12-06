@@ -72,8 +72,10 @@ struct LibraryRepositoryState: Sendable {
 ///   one `movie-batches:fetch` per stale batch in batch order; deleted batches
 ///   are pruned first. The server computes the diff.
 /// - Series libraries: `series-bundles:sync`, then `series-bundles:fetch` in
-///   chunks of 16 in series order. Progress is kept per chunk, so an
-///   interrupted sync resumes with the bundles still missing or stale.
+///   chunks of 16 in series order, halving the chunk size while an answer is
+///   too large and leaving out a series too large on its own. Progress is
+///   kept per chunk, so an interrupted sync resumes with the bundles still
+///   missing or stale.
 /// - Every answer is published only while its scope is still the bound one,
 ///   and the cache admits only the bound scope's partition. A job stopped by
 ///   `bind` or `unbind` (even one that binds the same scope again, as a cache
@@ -347,12 +349,30 @@ final class LibraryRepository {
             shown = progress.seriesAccessor
             publish(progress)
         }
+        // An answer larger than the session accepts (32 MiB) is asked for
+        // again at half the chunk size, which the rest of the sync keeps, so a
+        // run of long series neither fails every Retry the same way nor
+        // downloads an oversized answer for every chunk. A series too large on
+        // its own is left out (the sync ends incomplete with it still to
+        // fetch) and the size returns to 16: that series drove it down.
+        var unrequested = remaining[...]
+        var chunkSize = Self.seriesBundleFetchChunkSize
+        var oversized: (message: String, count: Int)?
         var stored = 0
-        for chunk in remaining.chunked(Self.seriesBundleFetchChunkSize) {
+        while !unrequested.isEmpty {
+            let chunk = Array(unrequested.prefix(chunkSize))
             try Task.checkCancellation()
             let fetchedChunk = try await transport.fetchSeriesBundles(library.id, seriesIds: chunk)
             try Task.checkCancellation()
             switch fetchedChunk {
+            case .failure(.oversized) where chunk.count > 1:
+                chunkSize = chunk.count / 2
+                continue
+            case .failure(.oversized(let message)):
+                oversized = (message: message, count: (oversized?.count ?? 0) + 1)
+                unrequested = unrequested.dropFirst()
+                chunkSize = Self.seriesBundleFetchChunkSize
+                continue
             case .failure(let failure):
                 return publish(await seriesIncompleteState(scope, library, known, expected: expected, remaining: remaining,
                                                            message: failure.message, failure.classification,
@@ -363,6 +383,7 @@ final class LibraryRepository {
                                                                   serverVersions: plan.serverVersions, bytes: bytes)
                     fetched.formUnion(kept)
                     remaining = remaining.filter { !kept.contains($0) }
+                    unrequested = unrequested.dropFirst(chunk.count)
                 } catch let error as LibraryCacheError {
                     guard let refusal = Self.refusal(error) else { return state }
                     return publish(await seriesIncompleteState(scope, library, known, expected: expected,
@@ -391,6 +412,12 @@ final class LibraryRepository {
         let finalRemaining = await pendingSeriesBundleIds(scope, library, expected: expected, stale: stale,
                                                           serverVersions: plan.serverVersions, fetched: fetched)
         if !finalRemaining.isEmpty {
+            if let oversized {
+                let failure = LibrarySyncFailure.oversized(oversized.message)
+                return publish(await seriesIncompleteState(scope, library, known, expected: expected,
+                                                           remaining: finalRemaining, message: failure.message,
+                                                           failure.classification, failed: oversized.count))
+            }
             return publish(await seriesIncompleteState(scope, library, known, expected: expected,
                                                        remaining: finalRemaining,
                                                        message: "Series cache sync is incomplete.", .retryable))
@@ -690,12 +717,5 @@ final class LibraryRepository {
         }
         jobs[key] = (token, task)
         return await task.value
-    }
-}
-
-extension Array {
-    /// Consecutive slices of at most `size` elements.
-    func chunked(_ size: Int) -> [[Element]] {
-        stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
     }
 }
