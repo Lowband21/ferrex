@@ -112,6 +112,13 @@ internal enum class Probe(val description: String) {
     HOST_LIBRARY("a key from a library the session may not read"),
 }
 
+/** The two other spellings of a canonical UUID. */
+internal val UUID_SPELLING_PROBES = setOf(Probe.UUID_UPPERCASE, Probe.UUID_UNHYPHENATED)
+
+/** HomeJsonBounds' lexical limits, each exceeded once ([boundsProbes]). */
+internal val BOUNDS_PROBES = setOf(Probe.BOUNDS_DEPTH, Probe.BOUNDS_KEYS, Probe.BOUNDS_ARRAY, Probe.BOUNDS_STRING, Probe.BOUNDS_SCALAR,
+    Probe.BOUNDS_KEY_LENGTH, Probe.DUPLICATE_KEY)
+
 /** One body both decoders read: a corpus fixture as rendered, or with one probe applied at [pointer]. */
 internal class Case(
     val root: String,

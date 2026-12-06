@@ -36,29 +36,26 @@ internal const val INDEX_ANSWER = "catalog_index_answer"
 /** One library's index through decodeAnswer, against Android's validate. */
 internal const val INDEX_LIBRARY = "catalog_index_library"
 internal const val INDEX_CAPABILITIES = "catalog_index_capabilities"
-private const val ERRORS = "errors"
 private const val CAPABILITIES = "home_capabilities"
 private const val SOURCES = "home_sources"
 private const val LEGACY = "home_legacy"
 private val HOME = setOf(CAPABILITIES, SOURCES, LEGACY)
 private val HOME_READS = setOf(SOURCES, LEGACY)
+private const val ERRORS = "errors"
 private val INDEX_ANSWERS = setOf(INDEX_ANSWER, INDEX_LIBRARY)
 private val INDEX_READS = setOf(INDEX) + INDEX_ANSWERS
-private val BOUNDS = setOf(Probe.BOUNDS_DEPTH, Probe.BOUNDS_KEYS, Probe.BOUNDS_ARRAY, Probe.BOUNDS_STRING, Probe.BOUNDS_SCALAR,
-    Probe.BOUNDS_KEY_LENGTH, Probe.DUPLICATE_KEY)
-
-private val UUID_SPELLINGS = setOf(Probe.UUID_UPPERCASE, Probe.UUID_UNHYPHENATED)
 private val SHAPE_PROBES = setOf(Probe.REMOVE, Probe.NULL, Probe.UNKNOWN_KEY, Probe.UNKNOWN_STRING, Probe.UNKNOWN_VARIANT) +
-    UUID_SPELLINGS
+    UUID_SPELLING_PROBES
 
 /**
- * Every way Android's Kotlin decoders and ferrex-client-core disagree today on the index, its capabilities and Home:
- * the Android switch's checklist. Each entry names the ledger roots where the sweep must observe it, the directions it
- * may take,
- * the probes (and, where it is one line per field, the exact paths) that show it, why the two differ, and what the
- * switch changes for a user. The sweep fails on a disagreement no entry explains, on an entry a root no longer
- * observes, and, once every root of an entry has run, on a listed path no root observed. So this list stays exact
- * both ways. The wording follows docs/client-contracts.md ("Known divergences from Android").
+ * Every way Android and ferrex-client-core disagree on Home, the index and its capabilities, grouped by family: Home's
+ * entries, the refusal mapping Android keeps on the index, then the index's. Until a family reads through client-core,
+ * its group is that switch's checklist; the switch deletes the group as it adopts client-core's behaviour. Each entry
+ * names the ledger roots where the sweep must observe it, the directions it may take, the probes (and, where it is one
+ * line per field, the exact paths) that show it, why the two differ, and what the switch changes for a user. The sweep
+ * fails on a disagreement no entry explains, on an entry a root no longer observes, and, once every root of an entry
+ * has run, on a listed path no root observed. So this list stays exact both ways. The wording follows docs/client-
+ * contracts.md ("Known divergences from Android").
  */
 internal enum class Divergence(
     val roots: Set<String>,
@@ -70,7 +67,64 @@ internal enum class Divergence(
     val paths: Set<String>? = null,
     val within: Set<String>? = null,
 ) {
-    // Before UUID_SPELLING: a respelled ID inside the normalized query or the observation reads in client-core's
+    UUID_SPELLING(HOME, setOf(Direction.CLIENT_CORE_ONLY, Direction.PROJECTIONS_DIFFER),
+        "client-core reads a UUID in any spelling the uuid crate parses and projects it canonical lowercase; Android's " +
+            "Home requires canonical lowercase wherever it checks an ID (CollectionMediaId, homeUuid, homeChannelIds, the " +
+            "server comparison) and keeps the raw string where it does not",
+        "More tolerant, and IDs Android kept raw arrive lowercased; a saved Channels selection Android reads as " +
+            "Unsupported (not editable) reads as Configured. The server writes canonical lowercase only.",
+        UUID_SPELLING_PROBES),
+    ENVELOPE_STATUS_OPTIONAL(HOME, setOf(Direction.ANDROID_ONLY),
+        "Android's Home transport reads ApiEnvelope, whose status is optional, so a body without a status, or with a " +
+            "null one, reads; client-core requires status \"success\" (the index transport requires it too)",
+        "Stricter. The server always writes status.",
+        setOf(Probe.REMOVE, Probe.NULL), paths = setOf("$.status")),
+    MISSING_FIELD_DEFAULTS(HOME, setOf(Direction.ANDROID_ONLY),
+        "Where Android's DTO fills in a missing field (row sources' max_rows and max_attached_collections as 0, " +
+            "suggestions' recommended_row_keys as empty), client-core requires what the server's type requires",
+        "Stricter: a version-1 row sources without its bounds, or version-1 suggestions without recommended_row_keys, " +
+            "fails the capabilities or Home read. The server writes none of these.",
+        setOf(Probe.REMOVE), paths = setOf("$.data.row_sources.max_rows", "$.data.row_sources.max_attached_collections",
+            "$.data.suggestions.recommended_row_keys", "$.data.home.row_sources.max_rows",
+            "$.data.home.row_sources.max_attached_collections")),
+    RAW_STRINGS(HOME, setOf(Direction.ANDROID_ONLY),
+        "Android keeps these as strings it never parses (HomeItem.poster_iid and backdrop_iid, " +
+            "continue_channel_ids, HomeRow.evaluated_at and collection_id, the Collection source's evaluated_at, and the " +
+            "capabilities' server_id, which it only compares); client-core reads the server's types, UUIDs and RFC 3339 times",
+        "Stricter: a value that is not a UUID or a time fails Home (or the capabilities read) instead of reaching the UI " +
+            "as text; a capabilities server_id that is not a UUID is an error rather than \"Home unsupported\". " +
+            "The server writes none of these.",
+        setOf(Probe.UNKNOWN_STRING), paths = setOf("$.data.continue_channel_ids[]", "$.data.rows[].collection_id",
+            "$.data.rows[].evaluated_at", "$.data.rows[].source.evaluated_at", "$.data.rows[].items[].poster_iid",
+            "$.data.rows[].items[].backdrop_iid", "$.data.server_id")),
+    HOME_JSON_BOUNDS(HOME, setOf(Direction.CLIENT_CORE_ONLY),
+        "Android runs HomeJsonBounds before decoding Home bodies (depth 16, 64 keys, 128-character keys, 2048 " +
+            "elements, 32 KiB strings, 64-character scalars, no duplicate key); client-core applies only byte bounds, " +
+            "and a duplicate key in Home's `data` keeps its last value",
+        "More tolerant. The server's renderings stay inside every bound.",
+        BOUNDS_PROBES),
+    RUST_BOUNDED_VALUES(HOME_READS, setOf(Direction.ANDROID_ONLY),
+        "The server's types bound a suggestions or row-sources version to u32 and client-core allows at most 256 " +
+            "recommended row keys; Android reads a version as Long and any number of keys",
+        "Stricter. The server writes none of these.",
+        setOf(Probe.VERSION_ABOVE_U32, Probe.RECOMMENDATIONS_ABOVE_256)),
+    /** Not a sweep outcome: the errors test records it for each refusal client-core gives a code. */
+    INDEX_REFUSAL_CODES(setOf(ERRORS), setOf(Direction.PROJECTIONS_DIFFER),
+        "client-core gives the index's reason token as a refusal code (Conflict index_changed); Android's " +
+            "classifyIndexError keeps only Preparing and a status message",
+        "The switch can branch on the codes CatalogIndex.decode documents, which Android cannot today.",
+        emptySet()),
+    /** Not a sweep outcome: the errors test records it for each refusal it builds whose client-core class it checks. */
+    INDEX_REFUSAL_CLASSES(setOf(ERRORS), setOf(Direction.PROJECTIONS_DIFFER),
+        "client-core classifies a refusal by its status: 401 Unauthorized, 403 Forbidden, and 429 or 503 Busy with " +
+            "Retry-After as delay-seconds (none when absent). Android's index transport returns a Failure message for " +
+            "each (its own message for a JSON 503, and \"not understood\" for an empty body, which HomeJsonBounds " +
+            "refuses before classifyIndexError runs) and reads Retry-After only for the preparing answer",
+        "The switch can tell a busy server, and how long it asks to wait, from a signed-out session or a forbidden " +
+            "read; Android's transport hands its caller only a message for each. The server's rate limiter answers 429 " +
+            "with an empty body and the delay only in Retry-After.",
+        emptySet()),
+    // Before INDEX_UUID_SPELLING: a respelled ID inside the normalized query or the observation reads in client-core's
     // decode because it drops both, whatever the spelling.
     INDEX_PROOF_UNCHECKED(setOf(INDEX), setOf(Direction.CLIENT_CORE_ONLY),
         "Android's validateAllForCollection checks that normalized_query is the one its request implies, verifies the " +
@@ -89,14 +143,13 @@ internal enum class Divergence(
         setOf(Probe.REMOVE), paths = listOf("expression", "search", "filters.media_type", "filters.watch_status",
             "filters.year_range", "filters.rating_range", "filters.resolution_range", "sort.secondary")
             .mapTo(linkedSetOf()) { "$.data.normalized_query.$it" }),
-    UUID_SPELLING(INDEX_READS + HOME, setOf(Direction.CLIENT_CORE_ONLY, Direction.PROJECTIONS_DIFFER),
-        "client-core reads a UUID in any spelling the uuid crate parses and projects it canonical lowercase; Android " +
-            "requires canonical lowercase wherever it checks an ID (CollectionMediaId, homeUuid, homeChannelIds, the " +
-            "server, stamp and normalized-query comparisons) and keeps the raw string where it does not. decodeAnswer " +
-            "compares the request's IDs, the normalized query's and the proof's authority as UUIDs",
-        "More tolerant, and IDs Android kept raw arrive lowercased; a saved Channels selection Android reads as " +
-            "Unsupported (not editable) reads as Configured. The server writes canonical lowercase only.",
-        UUID_SPELLINGS),
+    INDEX_UUID_SPELLING(INDEX_READS, setOf(Direction.CLIENT_CORE_ONLY, Direction.PROJECTIONS_DIFFER),
+        "client-core reads a UUID in any spelling the uuid crate parses and projects it canonical lowercase; Android's " +
+            "index requires canonical lowercase wherever it checks an ID (CollectionMediaId, the stamp and " +
+            "normalized-query comparisons). decodeAnswer compares the request's IDs, the normalized query's and the " +
+            "proof's authority as UUIDs",
+        "More tolerant, and the IDs arrive lowercased. The server writes canonical lowercase only.",
+        UUID_SPELLING_PROBES),
     INDEX_STAMP_STRICT(INDEX_READS, setOf(Direction.ANDROID_ONLY),
         "AllLibraryIndexStamp is deny_unknown_fields because the server reads it back as the next request's `expected`; " +
             "Android's indexJson ignores unknown keys (LibraryIndexTransport.kt indexJson)",
@@ -123,63 +176,19 @@ internal enum class Divergence(
         "Stricter: an unchecked proof whose server_id is not a UUID makes a library's index unavailable. The server " +
             "writes a UUID.",
         setOf(Probe.UNKNOWN_STRING), paths = setOf("$.data.observation.authority.server_id")),
-    ENVELOPE_STATUS_OPTIONAL(HOME, setOf(Direction.ANDROID_ONLY),
-        "Android's Home transport reads ApiEnvelope, whose status is optional, so a body without a status, or with a " +
-            "null one, reads; client-core requires status \"success\" (the index transport requires it too)",
-        "Stricter. The server always writes status.",
-        setOf(Probe.REMOVE, Probe.NULL), paths = setOf("$.status")),
-    MISSING_FIELD_DEFAULTS(HOME, setOf(Direction.ANDROID_ONLY),
-        "Where Android's DTO fills in a missing field (row sources' max_rows and max_attached_collections as 0, " +
-            "suggestions' recommended_row_keys as empty), client-core requires what the server's type requires",
-        "Stricter: a version-1 row sources without its bounds, or version-1 suggestions without recommended_row_keys, " +
-            "fails the capabilities or Home read. The server writes none of these.",
-        setOf(Probe.REMOVE), paths = setOf("$.data.row_sources.max_rows", "$.data.row_sources.max_attached_collections",
-            "$.data.suggestions.recommended_row_keys", "$.data.home.row_sources.max_rows",
-            "$.data.home.row_sources.max_attached_collections")),
-    RAW_STRINGS(HOME, setOf(Direction.ANDROID_ONLY),
-        "Android keeps these as strings it never parses (HomeItem.poster_iid and backdrop_iid, " +
-            "continue_channel_ids, HomeRow.evaluated_at and collection_id, the Collection source's evaluated_at, and the " +
-            "capabilities' server_id, which it only compares); client-core reads the server's types, UUIDs and RFC 3339 times",
-        "Stricter: a value that is not a UUID or a time fails Home (or the capabilities read) instead of reaching the UI " +
-            "as text; a capabilities server_id that is not a UUID is an error rather than \"Home unsupported\". " +
-            "The server writes none of these.",
-        setOf(Probe.UNKNOWN_STRING), paths = setOf("$.data.continue_channel_ids[]", "$.data.rows[].collection_id",
-            "$.data.rows[].evaluated_at", "$.data.rows[].source.evaluated_at", "$.data.rows[].items[].poster_iid",
-            "$.data.rows[].items[].backdrop_iid", "$.data.server_id")),
-    HOME_JSON_BOUNDS(INDEX_READS + INDEX_CAPABILITIES + HOME, setOf(Direction.CLIENT_CORE_ONLY),
-        "Android runs HomeJsonBounds before decoding Home, index and index capabilities bodies (depth 16, 64 keys, " +
-            "128-character keys, 2048 elements on Home, 32 KiB strings, 64-character scalars, no duplicate key); " +
-            "client-core applies only byte bounds, and a duplicate key in Home's or the capabilities' `data` keeps its " +
-            "last value (the index's typed decode refuses one)",
+    INDEX_JSON_BOUNDS(INDEX_READS + INDEX_CAPABILITIES, setOf(Direction.CLIENT_CORE_ONLY),
+        "Android runs HomeJsonBounds before decoding index and index capabilities bodies (depth 16, 64 keys, " +
+            "128-character keys, 32 KiB strings, 64-character scalars, no duplicate key); client-core applies only byte " +
+            "bounds, and a duplicate key in the capabilities' `data` keeps its last value (the index's typed decode " +
+            "refuses one)",
         "More tolerant. The server's renderings stay inside every bound.",
-        BOUNDS),
-    RUST_BOUNDED_VALUES(HOME_READS, setOf(Direction.ANDROID_ONLY),
-        "The server's types bound a suggestions or row-sources version to u32 and client-core allows at most 256 " +
-            "recommended row keys; Android reads a version as Long and any number of keys",
-        "Stricter. The server writes none of these.",
-        setOf(Probe.VERSION_ABOVE_U32, Probe.RECOMMENDATIONS_ABOVE_256)),
+        BOUNDS_PROBES),
     PREPARING_NEEDS_EXACT_BODY(setOf(ERRORS), setOf(Direction.ANDROID_ONLY),
         "client-core reads the 409 as Preparing only when the body is exactly the server's, including error.status " +
             "409; Android's classifyIndexError does not look at error.status",
         "A preparing answer without error.status becomes a Conflict with no code instead of a retry after 1 s. " +
             "The server always writes error.status.",
         setOf(Probe.REMOVE, Probe.NULL), paths = setOf("$.error.status")),
-    /** Not a sweep outcome: the errors test records it for each refusal client-core gives a code. */
-    INDEX_REFUSAL_CODES(setOf(ERRORS), setOf(Direction.PROJECTIONS_DIFFER),
-        "client-core gives the index's reason token as a refusal code (Conflict index_changed); Android's " +
-            "classifyIndexError keeps only Preparing and a status message",
-        "The switch can branch on the codes CatalogIndex.decode documents, which Android cannot today.",
-        emptySet()),
-    /** Not a sweep outcome: the errors test records it for each refusal it builds whose client-core class it checks. */
-    INDEX_REFUSAL_CLASSES(setOf(ERRORS), setOf(Direction.PROJECTIONS_DIFFER),
-        "client-core classifies a refusal by its status: 401 Unauthorized, 403 Forbidden, and 429 or 503 Busy with " +
-            "Retry-After as delay-seconds (none when absent). Android's index transport returns a Failure message for " +
-            "each (its own message for a JSON 503, and \"not understood\" for an empty body, which HomeJsonBounds " +
-            "refuses before classifyIndexError runs) and reads Retry-After only for the preparing answer",
-        "The switch can tell a busy server, and how long it asks to wait, from a signed-out session or a forbidden " +
-            "read; Android's transport hands its caller only a message for each. The server's rate limiter answers 429 " +
-            "with an empty body and the delay only in Retry-After.",
-        emptySet()),
     INDEX_CAPABILITIES_REQUIRED(setOf(INDEX_CAPABILITIES), setOf(Direction.ANDROID_ONLY),
         "client-core reads the server's type (CatalogIndicesCapabilities): supported_sorts, supported_filter_modes and " +
             "max_members are required, max_members is unsigned and schema_version a u16; Android's " +
