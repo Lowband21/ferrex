@@ -77,13 +77,18 @@ point or a JavaScript number.
 ## Client data layer
 
 Each browse-data family has one decoder. Where it is `ferrex-client-core`,
-neither app calls its exports yet: iOS adopts them in later changes, and
-Android keeps its Kotlin decoders until it switches (below).
+iOS reads through its exports: Home (the capabilities that choose the read,
+then the rows), library Browse's sorted order (the catalog index) and a detail
+page's watch state. iOS still reads the index capabilities in Swift, builds
+its index request itself and makes the request's checks itself
+(`LiveLibraryIndex`); client-core's capabilities decoder, request and
+request-aware decode exist for it, and only tests call them so far. Android
+keeps its Kotlin decoders until it switches (below).
 
 | Family | Wire | Decoded by |
 | --- | --- | --- |
 | Libraries, batches, bundles, detail records, images, auth token | FlatBuffers from `mobile/shared/schemas` | Each client natively, from the shared schema; the server computes library diffs |
-| Home and the capabilities that choose its read; the library catalog index; a detail page's watch reads (item progress, series watch status, next episode) | JSON | `ferrex-client-core`, exported through `ferrex-connect-ffi` |
+| Home and the capabilities that choose its read; the library catalog index, its capabilities and its request; a detail page's watch reads (item progress, series watch status, next episode) | JSON | `ferrex-client-core`, exported through `ferrex-connect-ffi` |
 | Search, collections, channels, account, administration | JSON | `ferrex-client-core` as each family moves; still decoded per client today |
 | Foundation JSON (the table above: sign-in, refresh, content access, stream ticket, plan and transcode) and `users/me`, media query and reference resolution | JSON | FerrexFoundation's Swift decoders and Android's own, for now; whether they move is undecided |
 | Remote WebSocket | JSON | `ferrex-remote-core` |
@@ -99,16 +104,33 @@ at most 256 items (Home's rows whole, channel IDs, index keys, a series'
 seasons and episodes).
 
 Each decoder takes the request it answers (Home's chosen read, the item or
-series asked for) and checks the answer against it. What needs the session
-(the server ID, the account's authority, the libraries it may read) the caller
-checks; each decoder's documentation lists both halves. A refusal is a typed
-`ResponseError`: its code is the server's reason token from `error.code`, or
-from `error.message` when that is a token, and prose never crosses. Text
-bodies, such as the watch handlers' refusals, are classified by status alone.
+series asked for, the index request built in client-core) and checks the
+answer against it. What needs the session (the server ID, the account's
+authority, the libraries it may read) the caller checks; each decoder's
+documentation lists both halves. The index has two decodes:
+`CatalogIndexHandle.decode_answer` takes the `CatalogIndexRequest` client-core
+built (which carries the libraries the session may read on an all-libraries
+read) and checks the answer as Android's `validate` and
+`validateAllForCollection` do, its normalized query and observation proof
+included. An answer that does not answer its request is
+`CatalogIndexAnswerError.Mismatch`, apart from `Unusable`, which carries the
+`ResponseError` `decode` would give, so a host still tells "did not match"
+from "could not be read", as both apps do today. `CatalogIndexHandle.decode`,
+which iOS's Browse read uses today, knows no request: its caller checks the
+request ID, stamp, totals and libraries. It decodes the normalized query and
+the proof and drops them, so iOS's `LiveLibraryIndex` checks the query from
+the raw bytes, and the proof goes unchecked, as on Android's library read. A
+refusal is a typed `ResponseError`: its code is the server's reason token from
+`error.code`, or from `error.message` when that is a token, and prose never
+crosses. Text bodies, such as the watch handlers' refusals, are classified by
+status alone.
 
 Android moves to a family after iOS: a Kotlin parity test against the corpus
 first, then one revertible commit that switches to Rust and deletes the Kotlin
-decoder.
+decoder. The parity tests for Home and the index
+(`mobile/android/app/src/test/.../core/clientcore`) are in place; each names
+every divergence below in its registry, and fails on a disagreement no entry
+explains or an entry it no longer observes.
 
 ### Response tolerance
 
@@ -119,48 +141,94 @@ these rules:
 
 - **It never loosens what the server accepts.** Every landing deploys the
   server, and the server deserialises some response types too, as request
-  bodies or from its database. Such a shared type stays as strict as the
-  server needs it, and the client documents its fallback. Examples: the index
-  stamp (the next request's `expected`), `MediaID`, the Home suggestion
-  enrollment (read back from the database).
-- **A response-only type is as tolerant as the Android client it replaces.**
+  bodies or from its database. Where it reads a path, that path stays as
+  strict as the server needs it, and the client documents its fallback.
+  Examples: the index stamp (the next request's `expected`), `MediaID`, the
+  Home suggestion enrollment (read back from the database). The rule is per
+  path: a path only responses carry may tolerate an unknown value even when
+  its element type is shared, as the capabilities' `supported_sorts` does
+  with `SortBy`, because the tolerance is a pre-pass in client-core and the
+  type's Deserialize stays as it is.
+- **A response-only path is as tolerant as the Android client it replaces.**
   Unknown keys are ignored. An unknown value Android reads as a string, or
   maps to a fallback, reads the same way: Home's row source and Channels
   configuration as unsupported, an unknown suggestions version as
   unsupported, an episode state as unwatched, a next-episode reason as
-  unknown. An unknown value where Android's enum is strict fails the read:
-  Home's row kind, row state and catalog status, an item's media kind, watch
-  state and playback hint.
-- **Known divergences from Android**, until Android switches. More tolerant:
+  unknown, and an index sort or filter mode as not offered (dropped from the
+  capabilities, as Android's `LibraryIndexCapabilities` drops them: `SortBy`
+  is closed and request bodies share it, so failing the read would disable
+  sorting on every installed client). An unknown value where Android's enum
+  is strict fails the read: Home's row kind, row state and catalog status, an
+  item's media kind, watch state and playback hint.
+- **Known divergences from Android**, until Android switches. Android's
+  parity tests list each one for Home and the index (`Divergence` in
+  `ClientCoreParity.kt`); the index capabilities decoder has no parity test
+  yet. More tolerant:
   - a null progress percentage (the server's answer for a zero duration)
     reads as unknown, where Android's decoder fails; an absent one reads as
     unknown too, where Android reads 0;
   - the UUIDs Android checks are read in any spelling the `uuid` crate
     parses and re-emitted canonical, where Android requires canonical
     lowercase;
-  - Android's lexical bounds on Home-shaped bodies (`HomeJsonBounds`: depth
-    16, 64 keys, 2048 elements, 32 KiB strings, no duplicate key) are not
-    mirrored, so only the byte bounds apply, and a duplicate key inside
-    `data` keeps its last value on the families that read the JSON first.
+  - Android's lexical bounds on Home and index bodies (`HomeJsonBounds`:
+    depth 16, 64 keys, 2048 elements on Home, 32 KiB strings, no duplicate
+    key) are not mirrored, so only the byte bounds apply, and a duplicate key
+    inside `data` keeps its last value on the families that read the JSON
+    first (Home and its capabilities, the index capabilities);
+  - `CatalogIndexHandle.decode` checks neither the normalized query nor the
+    observation proof, nor that both are absent exactly when the session may
+    read no library, where Android's `validateAllForCollection` checks all
+    three. `decode_answer` checks them as Android does. On one library's read
+    Android checks the normalized query and no proof, and so does
+    `decode_answer`;
+  - `decode_answer` compares the normalized query once the server's type
+    has read it, so an echo that leaves out a key whose value is null (an
+    absent filter or range, `expression`, `search`, the secondary sort) is
+    the same query, where Android and iOS compare the JSON and refuse it.
+    The server always writes those nulls;
+  - an index capabilities `max_members` above Android's `Int` range is read,
+    where Android's decode fails.
 
   Stricter: where Android's decoder fills in a missing field (0, false, an
   empty list or map, none) or keeps any string, `ferrex-client-core`
   requires what the server's type requires, and the read fails. Among these:
+  - a Home or Home capabilities body without `status`, or with a null one,
+    which Android's Home transport reads (its envelope's status is optional);
+    every client-core decode requires `"status": "success"`;
   - a progress answer without `position`, `duration` or `is_completed`;
   - a series status without a count, its `seasons` or a season's
     `episodes`, a season without `key` or `is_completed`, an in-progress
     episode without `progress`, or a season or episode map key that is not
     a number (Android drops that entry);
   - a next episode, alone or in a series status, without `reason`;
-  - Home suggestions of version 1 without `enrollment` or
-    `recommended_row_keys`, and row sources of version 1 without their
-    bounds;
-  - an item's `poster_iid` or `backdrop_iid` or a resume channel ID that is
-    not a UUID, and an `evaluated_at` that is not an RFC 3339 time;
+  - Home suggestions of version 1 without `recommended_row_keys`, and row
+    sources of version 1 without their bounds (Android refuses suggestions
+    without `enrollment` too);
+  - an item's `poster_iid` or `backdrop_iid`, a resume channel ID, or a
+    non-collection row's `collection_id` that is not a UUID (Android keeps
+    those as strings it never parses), and an `evaluated_at` that is not an
+    RFC 3339 time;
+  - a Home capabilities `server_id` that is not a UUID: an error, where
+    Android reads Home as unsupported;
   - a suggestions or row-sources version above `u32`, and more than 256
-    recommended row keys.
+    recommended row keys;
+  - an unknown key in the index's stamp, observation or observation
+    authority, which are strict request types the server reads back
+    (`expected`, `expected_observation`); Android ignores it;
+  - a 409 `catalog_index_preparing` whose body lacks `error.status`: a
+    Conflict with no code instead of a retry after 1 s, because Preparing is
+    read only from the server's exact body;
+  - index capabilities without `supported_sorts`, `supported_filter_modes`
+    or `max_members`, or with a negative `max_members`, where Android fills
+    in empty lists or 0 and offers nothing.
 
-  The server writes none of the stricter cases.
+  The server writes none of the stricter cases. Different, not stricter:
+  client-core classifies a refusal by status (`Unauthorized`, `Forbidden`,
+  `Busy` with `Retry-After` as delay-seconds for a 429 or 503 even with an
+  empty body, as the server's rate limiter sends) and gives the server's
+  reason token as its code (`Conflict` `index_changed`), where Android's index
+  transport hands its caller only a failure message ("not understood" for an
+  empty body) and reads `Retry-After` only on the preparing answer.
 - **The tolerance lives in `ferrex-client-core`'s decode**, applied to the JSON
   before the server's type reads it. It is never added to `ferrex-api-types`,
   whose Deserialize impls the server and the desktop player share.
@@ -175,7 +243,7 @@ Each root's `fixtures/<root>/shape.txt` repeats its entries.
 `wire_contract` is a unit test in `ferrex-client-core`, because the landing
 gate runs only library and binary unit tests. Its corpus is
 `crates/ferrex-client-core/fixtures/<root>/`, one directory per decoder entry
-point. It checks four things:
+point. It checks five things:
 
 1. **Fixtures.** Each `<name>.json` is rendered from `ferrex-api-types` values,
    with object keys and set-like arrays sorted so `HashMap` and `HashSet` order
@@ -199,20 +267,42 @@ point. It checks four things:
    every optional field the server can send.
 4. **Strict paths.** The paths where an unknown key or variant fails or
    changes the decode must equal the strict-path table.
+5. **Copies.** The iOS client test bundle cannot read `crates/`, so
+   `mobile/ios/AppTests/Data/ClientCoreCorpus/ClientCoreCorpus.swift` embeds
+   every fixture answer. The test renders that file from the fixtures and
+   fails, naming the answers that moved, when the committed copy differs.
+   The landing gate runs it only on a change under `crates/`. A change to
+   `mobile/ios/AppTests/` alone runs only the client suite, whose
+   `ClientCoreCorpusTests` compares each literal with the hash beside it in
+   the same file, so a hand edit of the copy that also updates its hash
+   lands, and the next client-core change fails here with a drift it did not
+   cause. Android's parity tests read the fixtures in place, so there is no
+   Android copy.
 
 Regenerate with
 `FERREX_WIRE_CONTRACT_WRITE=1 cargo test -p ferrex-client-core --lib wire_contract -- --nocapture`
-and review the diff. A check slot keeps its own copy of the tree, so the writer
-also prints every file between `==== WIRE_CONTRACT` marker lines.
+and review the diff: it rewrites the fixtures, then the iOS copy from them. A
+check slot keeps its own copy of the tree, so the writer also prints every file
+between `==== WIRE_CONTRACT` marker lines, each with its path from the crate's
+directory.
 
 The test does not catch a change in what a handler chooses to send, and it bans
-no dependencies: a unit test cannot see the workspace's resolved features. Two
-ferrex-server tests turn client-core's restatements of the server into checks.
-`infra::errors` classifies the server's own `AppError` refusals and the watch
-handlers' text answers with client-core, and `handlers::native_capabilities`
+no dependencies: a unit test cannot see the workspace's resolved features.
+Three ferrex-server tests turn client-core's restatements of the server into
+checks. `infra::errors` classifies the server's own `AppError` refusals and the
+watch handlers' text answers with client-core; `handlers::native_capabilities`
 parses each Home read client-core chooses from the server's capabilities with
-the Home handler's own query extractor. The landing gate leaves ferrex-server's
-tests out, so run them by hand: `cargo test -p ferrex-server --lib client_core`.
+the Home handler's own query extractor; and `handlers::media::catalog_indices`
+reads the index capabilities handler's answer with client-core (nothing the
+server prepares may be dropped) and compares it with the corpus answer. The
+landing gate leaves ferrex-server's tests out, so run them by hand:
+`cargo test -p ferrex-server --lib client_core`. A fourth, the route test
+`client_core_index_routes`, needs PostgreSQL: it sends client-core's index
+requests to the real handler (every offered sort, both scopes, each kind, every
+filter, a session that may read no library) and checks each answer with
+`decode_answer`, so client-core's restatement of the server's query
+normalization and of the observation's hashes is checked against the server:
+`cargo test -p ferrex-server --test client_core_index_routes`.
 
 ## Versions, optional fields and capabilities
 
@@ -320,10 +410,13 @@ player or storage effects itself.
 
 The existing `fixtures/remote` corpus is used by Rust and Android. The client
 data layer's corpus is `crates/ferrex-client-core/fixtures`, rendered from
-the server's types with serde_json as the handlers render them. Its Swift and
-Kotlin contract tests embed hand-written bodies in the handlers' shape,
-because the iOS test bundle copies only the remote and presentation corpora.
-Foreign
+the server's types with serde_json as the handlers render them. The iOS client
+test bundle embeds it (`AppTests/Data/ClientCoreCorpus`, kept equal to the
+fixtures by `wire_contract`) and decodes it through the exports and the Swift
+reads that use them; Android's parity tests read it in place. The Swift and
+Kotlin contract tests of the exports themselves (`mobile/ios/Tests/ClientContracts`,
+`mobile/android/connectivity-ffi`) embed small hand-written bodies in the
+handlers' shape. Foreign
 bindings and Swift replay must consume that corpus, including omitted/unknown
 fields and failed acquisition traces, rather than generating Swift expectations
 from Swift logic. Source checks, foreign binding compilation, simulator runs,
