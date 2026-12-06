@@ -48,6 +48,15 @@ pub fn select_playback_tracks(
     ferrex_presentation::track_selection::select_tracks(input)
 }
 
+/// Which native engine plays a library file, from the facts the device has:
+/// see `playback_engine::choose_playback_engine`.
+#[uniffi::export]
+pub fn choose_playback_engine(
+    facts: ferrex_presentation::playback_engine::EngineFacts,
+) -> ferrex_presentation::playback_engine::EngineDecision {
+    ferrex_presentation::playback_engine::choose_playback_engine(&facts)
+}
+
 /// Resolve native audio dispositions and an explicit track label with the shared policy.
 #[uniffi::export]
 pub fn resolve_playback_audio_role(
