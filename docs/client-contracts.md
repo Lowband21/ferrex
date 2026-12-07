@@ -79,11 +79,14 @@ point or a JavaScript number.
 Each browse-data family has one decoder. Where it is `ferrex-client-core`,
 iOS reads through its exports: Home (the capabilities that choose the read,
 then the rows), library Browse's sorted order (the catalog index) and a detail
-page's watch state. iOS still reads the index capabilities in Swift, builds
-its index request itself and makes the request's checks itself
-(`LiveLibraryIndex`); client-core's capabilities decoder, request and
-request-aware decode exist for it, and only tests call them so far. Android
-keeps its Kotlin decoders until it switches (below).
+page's watch state. For Browse, `LiveLibraryIndex` reads the index
+capabilities (`decodeCatalogIndexCapabilities`), has client-core build the
+request (`CatalogIndexRequest`) and decodes the answer against it
+(`CatalogIndexHandle.decodeAnswer`). Only the checks that need the session
+stay in Swift: the stamp's account, server, policy and corpus revisions are
+the grant's, and the library is one the grant may read (`LiveLibraryCatalog`,
+before the read). Android keeps its Kotlin decoders until it switches
+(below).
 
 | Family | Wire | Decoded by |
 | --- | --- | --- |
@@ -115,11 +118,12 @@ read) and checks the answer as Android's `validate` and
 included. An answer that does not answer its request is
 `CatalogIndexAnswerError.Mismatch`, apart from `Unusable`, which carries the
 `ResponseError` `decode` would give, so a host still tells "did not match"
-from "could not be read", as both apps do today. `CatalogIndexHandle.decode`,
-which iOS's Browse read uses today, knows no request: its caller checks the
-request ID, stamp, totals and libraries. It decodes the normalized query and
-the proof and drops them, so iOS's `LiveLibraryIndex` checks the query from
-the raw bytes, and the proof goes unchecked, as on Android's library read. A
+from "could not be read", as both apps do today. `CatalogIndexHandle.decode`
+knows no request: its caller checks the request ID, stamp, totals and
+libraries. It decodes the normalized query and the proof and drops them, so
+its caller can check the query only from the raw bytes, and the proof goes
+unchecked. No production code calls it: iOS's Browse read uses
+`decode_answer`, and Android still reads the index in Kotlin. A
 refusal is a typed `ResponseError`: its code is the server's reason token from
 `error.code`, or from `error.message` when that is a token, and prose never
 crosses. Text bodies, such as the watch handlers' refusals, are classified by
@@ -127,10 +131,10 @@ status alone.
 
 Android moves to a family after iOS: a Kotlin parity test against the corpus
 first, then one revertible commit that switches to Rust and deletes the Kotlin
-decoder. The parity tests for Home and the index
-(`mobile/android/app/src/test/.../core/clientcore`) are in place; each names
-every divergence below in its registry, and fails on a disagreement no entry
-explains or an entry it no longer observes.
+decoder. The parity tests for Home, the index and the index capabilities
+(`mobile/android/app/src/test/.../core/clientcore`) are in place; their
+registry names every divergence below on those families, and each test fails
+on a disagreement no entry explains or an entry it no longer observes.
 
 ### Response tolerance
 
@@ -161,20 +165,21 @@ these rules:
   is strict fails the read: Home's row kind, row state and catalog status, an
   item's media kind, watch state and playback hint.
 - **Known divergences from Android**, until Android switches. Android's
-  parity tests list each one for Home and the index (`Divergence` in
-  `ClientCoreParity.kt`); the index capabilities decoder has no parity test
-  yet. More tolerant:
+  parity tests list each one for Home, the index and its capabilities
+  (`Divergence` in `ClientCoreParity.kt`); the watch reads have no parity
+  test yet. More tolerant:
   - a null progress percentage (the server's answer for a zero duration)
     reads as unknown, where Android's decoder fails; an absent one reads as
     unknown too, where Android reads 0;
   - the UUIDs Android checks are read in any spelling the `uuid` crate
     parses and re-emitted canonical, where Android requires canonical
     lowercase;
-  - Android's lexical bounds on Home and index bodies (`HomeJsonBounds`:
-    depth 16, 64 keys, 2048 elements on Home, 32 KiB strings, no duplicate
-    key) are not mirrored, so only the byte bounds apply, and a duplicate key
-    inside `data` keeps its last value on the families that read the JSON
-    first (Home and its capabilities, the index capabilities);
+  - Android's lexical bounds on Home, index and index capabilities bodies
+    (`HomeJsonBounds`: depth 16, 64 keys, 2048 elements on Home, 32 KiB
+    strings, no duplicate key) are not mirrored, so only the byte bounds
+    apply, and a duplicate key inside `data` keeps its last value on the
+    families that read the JSON first (Home and its capabilities, the index
+    capabilities);
   - `CatalogIndexHandle.decode` checks neither the normalized query nor the
     observation proof, nor that both are absent exactly when the session may
     read no library, where Android's `validateAllForCollection` checks all
@@ -184,8 +189,8 @@ these rules:
   - `decode_answer` compares the normalized query once the server's type
     has read it, so an echo that leaves out a key whose value is null (an
     absent filter or range, `expression`, `search`, the secondary sort) is
-    the same query, where Android and iOS compare the JSON and refuse it.
-    The server always writes those nulls;
+    the same query, where Android compares the JSON and refuses it. The
+    server always writes those nulls;
   - an index capabilities `max_members` above Android's `Int` range is read,
     where Android's decode fails.
 
@@ -215,12 +220,26 @@ these rules:
   - an unknown key in the index's stamp, observation or observation
     authority, which are strict request types the server reads back
     (`expected`, `expected_observation`); Android ignores it;
+  - on one library's read, an observation whose authority `server_id` is
+    not a UUID: neither side checks the proof there, but client-core still
+    reads the observation as the server's type, where Android's `validate`
+    never looks at it (and its authority keeps `server_id` as a string);
+  - on one library's read, an answer at another stamp than the request's
+    `expected`: `decode_answer` finds a `Mismatch`, as on the all-libraries
+    read, where Android's `validate` does not compare them. Android's library
+    request (`LibraryCatalogRequest.create`) never sends `expected`, so this
+    changes nothing for it today;
   - a 409 `catalog_index_preparing` whose body lacks `error.status`: a
     Conflict with no code instead of a retry after 1 s, because Preparing is
     read only from the server's exact body;
   - index capabilities without `supported_sorts`, `supported_filter_modes`
-    or `max_members`, or with a negative `max_members`, where Android fills
-    in empty lists or 0 and offers nothing.
+    or `max_members`, with a negative `max_members`, or with a
+    `schema_version` above `u16`, where Android fills in empty lists or 0, or
+    reads the number as an `Int`, and offers no index read;
+  - a null `card_summaries_v1` or `home_row_windows_v1`, flags the index
+    does not use: both are booleans of the server's type, so client-core's
+    capabilities read fails, where Android's `LibraryIndexCapabilities` has
+    neither field, ignores both keys and offers every read the rest allows.
 
   The server writes none of the stricter cases. Different, not stricter:
   client-core classifies a refusal by status (`Unauthorized`, `Forbidden`,
@@ -228,7 +247,11 @@ these rules:
   empty body, as the server's rate limiter sends) and gives the server's
   reason token as its code (`Conflict` `index_changed`), where Android's index
   transport hands its caller only a failure message ("not understood" for an
-  empty body) and reads `Retry-After` only on the preparing answer.
+  empty body) and reads `Retry-After` only on the preparing answer. Above a
+  `max_members` of 100,000 both offer only the library read, and client-core
+  reports `max_members` as 100,000 where Android keeps the server's value;
+  Android's `validate` bounds an answer by the smaller of the two, so either
+  way a library answer carries at most 100,000 keys.
 - **The tolerance lives in `ferrex-client-core`'s decode**, applied to the JSON
   before the server's type reads it. It is never added to `ferrex-api-types`,
   whose Deserialize impls the server and the desktop player share.
