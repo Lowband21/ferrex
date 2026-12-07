@@ -224,8 +224,14 @@ the shell. `AppTests/Integration` drives this model end to end.
   release, and a failure panel in Android's wording (`PlayerFailure`) with
   Retry where it helps and Close.
 - **Close.** Close, the end of the file, and Back or any navigation that stops
-  the layer stop the owner and end the layer; the detail page then reads its
-  watch state again (`PlaybackChanges`).
+  the layer stop the owner and end the layer; once the owner's last progress
+  write is answered (at most 2 s), the detail page reads its watch state again
+  (`PlaybackChanges`), as Android reads again when its write is committed.
+- **Failures.** A file is "can't play" only when an engine read its bytes and
+  refused them. Bytes that could not be read (no answer, a timeout, an error
+  answer) show "Network unavailable" before playback and "Playback stopped"
+  after it, both with Retry, as does an admission a token rotation or a lapsed
+  lease interrupted.
 - **Gate.** Detail's readiness reports the owner's `substrateReady` (native
   permits bound to the verified grant, and a route), so Play is off while the
   session connects or after it ends. While it is off Rust's copy names "the
