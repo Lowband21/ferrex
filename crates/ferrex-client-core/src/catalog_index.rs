@@ -44,8 +44,7 @@ use uuid::Uuid;
 /// read it.
 pub const CATALOG_INDEX_MAX_BYTES: usize = 32 * 1024 * 1024;
 
-/// The most bytes a capabilities response may have, as Android and iOS read
-/// it.
+/// The most bytes a capabilities response may have, as Android reads it.
 pub const CATALOG_INDEX_CAPABILITIES_MAX_BYTES: usize = 64 * 1024;
 
 /// The most sorts, and the most filter modes, a usable capabilities answer
@@ -900,8 +899,8 @@ fn id(text: &str) -> Result<Uuid, CatalogIndexRequestError> {
 /// - `normalized_query` is the one the request implies, compared once the
 ///   server's type has read it: an echo that leaves out a key whose value is
 ///   null (an absent filter or range, `expression`, `search`, the secondary
-///   sort) is the same query here, where Android and iOS compare the JSON
-///   and refuse it. The server always writes those nulls;
+///   sort) is the same query here, where Android compares the JSON and
+///   refuses it. The server always writes those nulls;
 /// - on an all-libraries read, the observation proof: its authority is the
 ///   stamp's, `query_hash` is the canonical hash of the normalized query,
 ///   `member_count` is the key count, and `ordered_membership_hash` is the
@@ -924,8 +923,8 @@ fn id(text: &str) -> Result<Uuid, CatalogIndexRequestError> {
 /// request's checks it can from the summary and windows (`request_id`, the
 /// expected stamp, the key count, the totals, each key's library). It decodes
 /// the normalized query and the observation and drops them, so its caller can
-/// check the query only from the raw bytes, as iOS's `LiveLibraryIndex` does,
-/// and the proof goes unchecked, as on Android's library read.
+/// check the query only from the raw bytes, and the proof goes unchecked, as
+/// on Android's library read.
 #[derive(Debug)]
 pub struct CatalogIndex {
     summary: CatalogIndexSummary,

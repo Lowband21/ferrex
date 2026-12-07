@@ -225,9 +225,9 @@ pub struct CatalogIndexSummary {
 /// and the key count); and, for a session that may read no library, no key,
 /// no totals and neither a query nor a proof. The normalized query is compared
 /// once the server's type has read it, so an echo that leaves out a key whose
-/// value is null is the same query, where Android and iOS compare the JSON. A
-/// failed check is `CatalogIndexAnswerError.Mismatch`, apart from an answer
-/// that is no valid index (`Unusable`).
+/// value is null is the same query, where Android compares the JSON. A failed
+/// check is `CatalogIndexAnswerError.Mismatch`, apart from an answer that is
+/// no valid index (`Unusable`).
 ///
 /// The caller checks what needs the session's authority, from `summary()`:
 /// the stamp's account, server, policy and corpus revisions are the
@@ -237,9 +237,8 @@ pub struct CatalogIndexSummary {
 /// `decode` knows no request: its caller checks the request id, the expected
 /// stamp, the key count, the totals and each key's library from `summary()`
 /// and `window()`. It drops the normalized query and the observation, so its
-/// caller can check the query only from the raw bytes (as iOS's
-/// `LiveLibraryIndex` does), and the proof goes unchecked, as on Android's
-/// library read.
+/// caller can check the query only from the raw bytes, and the proof goes
+/// unchecked, as on Android's library read.
 #[derive(Debug, uniffi::Object)]
 pub struct CatalogIndexHandle(CatalogIndex);
 
