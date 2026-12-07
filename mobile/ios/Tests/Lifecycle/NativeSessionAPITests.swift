@@ -522,6 +522,8 @@ final class SessionAPIFixture: NativeConnectionPort {
     /// Answer refreshes with this device session instead of the login's.
     var refreshDeviceSession: String?
     var refreshCount = 0
+    /// The corpus revision access verification reports (a library scan raises it).
+    var corpusRevision = 1
     var delayLogin = false
     var gateHonorsCancellation = false
     var socketRoute: URL?
@@ -587,7 +589,7 @@ final class SessionAPIFixture: NativeConnectionPort {
             let now = Date()
             return (try json(["status": "success", "data": [
                 "account_id": Self.account(name), "server_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-                "policy_revision": 1, "corpus_revision": 1,
+                "policy_revision": 1, "corpus_revision": corpusRevision,
                 "permitted_library_ids": ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
                 "verified_at": formatter.string(from: now.addingTimeInterval(-1)),
                 "expires_at": formatter.string(from: now.addingTimeInterval(120))],

@@ -973,7 +973,11 @@ public final class NativeAuthorityOwner {
         guard let selected, shared.server == selected.server, shared.account == selected.account,
               deadline > HostClock.sample().continuousUS else { revoke(retireConnection: false); return }
         let lease: NativeResourceLifetime
-        if authority == shared, let current = lifetime, current.extend(until: deadline) {
+        // The same session keeps its permits and its loaded item: the same
+        // server, account and epoch. A library scan's new corpus revision is
+        // the same session (Rust keeps the epoch), so it never rebinds them.
+        if let held = authority, held.server == shared.server, held.account == shared.account,
+           held.epoch == shared.epoch, let current = lifetime, current.extend(until: deadline) {
             lease = current
         } else {
             revoke(retireConnection: false)
