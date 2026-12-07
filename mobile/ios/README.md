@@ -302,21 +302,26 @@ session after `LiveClientData`, with the same scope rules. It ports Android's
   session's requests wait for connectivity, up to its 120 s resource timeout,
   so a slot waiting for the manifest also shows its cached copy as soon as the
   device's network path goes down (`NetworkPathObserver`, watched from the
-  first ready state until sign-out); the request already sent goes on. The
+  first ready state until sign-out; any path status but `.satisfied` counts as
+  down, `.requiresConnection` included); the request already sent goes on. The
   copy keeps the cache's isolation: it is read only from the bound partition
   (server, account and content grant; the disk cache admits no other), once
   the disk has caught up with the session, and shown only while that binding
   is current, exactly as an outage's copy is. The path only says when to stop
   waiting, never what may be shown. When the request that was already on its
-  way answers later, a copy it does not confirm is dropped: from memory for
-  another token (the next ask reads the new blob), from memory and disk for a
-  Failed status. An answer that comes while the copy is still being read or
-  decoded counts as if it had come first: the slot reads another token's blob
-  at once, and a Failed status fails the slot. A copy shown while the path was
-  already down sent no request, so it stays in memory until it is evicted or
-  the account is bound again, as an outage's copy does. Not covered: a server
-  that stops answering while the device keeps its network path still costs
-  the request's timeout before the copy shows.
+  way answers later, a copy it does not confirm (another token, or a Failed
+  status) is dropped from memory; for another token the next ask reads the new
+  blob. An answer that comes while the copy is still being read or decoded
+  counts as if it had come first: the slot reads another token's blob at
+  once, and a Failed status fails the slot. Failed never removes the blob from
+  disk: the server also answers Failed for transient errors (a whole batch
+  whose lookup failed), and isolation does not need it, since a change of
+  access is a new partition and admitting one purges every other partition's
+  blobs. A copy shown while the path was already down sent no request, so it
+  stays in memory until it is evicted or the account is bound again, as an
+  outage's copy does. Not covered: a server that stops answering while the
+  device keeps its network path still costs the request's timeout before the
+  copy shows.
 
 Product checks run on the Apple worker (`ferrex-dev check --runner apple`):
 

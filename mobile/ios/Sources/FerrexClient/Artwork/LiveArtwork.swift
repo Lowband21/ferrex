@@ -40,10 +40,13 @@ import FerrexPresentationCore
 ///   once the disk has caught up with the session, and is shown only while
 ///   the binding that read it is current. A copy shown this way is not
 ///   confirmed: when a manifest answer that was already on its way later
-///   names another token, the copy is dropped from memory, and when it says
-///   Failed, from memory and disk. An answer that comes while the copy is
-///   still being read or decoded counts as if it had come first: another
-///   token reads the new blob, and Failed fails the slot.
+///   names another token or says Failed, the copy is dropped from memory. An
+///   answer that comes while the copy is still being read or decoded counts
+///   as if it had come first: another token reads the new blob, and Failed
+///   fails the slot. Failed never removes the blob from disk: the server also
+///   answers Failed for transient errors, and isolation does not need it,
+///   since a change of access is a new partition, whose admission purges
+///   every other partition's blobs.
 ///
 /// It follows the session as `LiveClientData` does:
 /// - Ready binds the account's partition; a renewal of the same grant changes
@@ -317,8 +320,9 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
                     memory.remove(key)
                     return .superseded
                 case .failed(let reason):
+                    // The slot fails (and is remembered as failed); the blob
+                    // stays on disk, since Failed may be transient.
                     memory.remove(key)
-                    onDisk { await $0.remove(key, in: partition) }
                     return .failed(.missing(reason))
                 }
                 return .loaded(decoded)
@@ -447,11 +451,12 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
                 // so the next ask reads the blob the manifest names.
                 if token != shown { memory.remove(key) }
             case .failed:
-                // Refused: the copy is dropped from memory and disk, so it
-                // does not show offline again either.
+                // Not confirmed: the copy is dropped from memory. Its blob
+                // stays on disk, since the server also answers Failed for
+                // transient errors; a change of access is a new partition,
+                // which purges the others' blobs when admitted.
                 shownOffline[key] = nil
                 memory.remove(key)
-                if let partition { onDisk { await $0.remove(key, in: partition) } }
             case .pending:
                 break
             }

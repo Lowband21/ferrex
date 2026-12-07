@@ -488,7 +488,7 @@ final class LiveArtworkTests: XCTestCase {
 
     /// A manifest answer that arrives after a copy showed offline corrects it:
     /// another token drops the copy so the next ask reads the new blob, and a
-    /// Failed status drops it from memory and disk.
+    /// Failed status drops it from memory, keeping its blob on disk.
     @MainActor
     func testAManifestAnswerAfterACopyShowedOfflineCorrectsIt() async throws {
         let directory = F.temporaryDirectory()
@@ -523,8 +523,8 @@ final class LiveArtworkTests: XCTestCase {
         XCTAssertEqual(artwork.memoryMeasures.images, 1, "Only the copy the manifest confirmed stays")
         await artwork.diskSettled()
         let partition = try XCTUnwrap(artwork.partition)
-        let gone = await harness.disk.entry(for: F.key(2), in: partition)
-        XCTAssertNil(gone, "The image is gone: its blob never shows offline again")
+        let kept = await harness.disk.entry(for: F.key(2), in: partition)
+        XCTAssertNotNil(kept, "Failed may be transient: the blob stays on disk")
         let confirmed = await harness.disk.entry(for: F.key(3), in: partition)
         XCTAssertNotNil(confirmed)
 
@@ -537,8 +537,9 @@ final class LiveArtworkTests: XCTestCase {
     /// A manifest answer that comes while copies are still being read after
     /// the network went down counts as if it had come first: the replaced
     /// copy is not kept and its new blob is read once, the refused copy is
-    /// dropped from memory and disk, and the confirmed copy stays. (Whichever
-    /// of the answer and the reads finishes first, the end state is the same.)
+    /// dropped from memory (its blob stays on disk), and the confirmed copy
+    /// stays. (Whichever of the answer and the reads finishes first, the end
+    /// state is the same.)
     @MainActor
     func testAManifestAnswerWhileOfflineCopiesAreReadIsApplied() async throws {
         let directory = F.temporaryDirectory()
@@ -576,13 +577,55 @@ final class LiveArtworkTests: XCTestCase {
         await artwork.diskSettled()
         let partition = try XCTUnwrap(artwork.partition)
         let refused = await harness.disk.entry(for: F.key(2), in: partition)
-        XCTAssertNil(refused, "The refused copy never shows offline again")
+        XCTAssertNotNil(refused, "Failed may be transient: the blob stays on disk")
         let confirmed = await harness.disk.entry(for: F.key(3), in: partition)
         XCTAssertNotNil(confirmed)
         let stored = await harness.disk.entry(for: F.key(1), in: partition)
         XCTAssertEqual(stored?.token, replaced)
+        // Online, the refused key shows nothing: remembered as failed, or
+        // asked again and still Failed.
+        artwork.networkChanged(available: true)
         let shownAgain = await harness.poster(2)
         XCTAssertNil(shownAgain)
+    }
+
+    /// A Failed answer may be transient (the server answers "Image lookup
+    /// failed" for a whole batch when its query errors): a copy shown offline
+    /// that it does not confirm leaves memory, but its blob stays on disk, so
+    /// the copy shows again the next time the network is down.
+    @MainActor
+    func testATransientFailedAnswerKeepsTheCachedBlob() async throws {
+        let directory = F.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = ArtworkHarness(directory: directory)
+        await first.bind()
+        _ = await first.poster(1)
+
+        let harness = ArtworkHarness(directory: directory)
+        harness.server.statuses[F.key(1)] = .failed(reason: "Image lookup failed")
+        harness.server.holdManifest = true
+        await harness.bind()
+        let artwork = harness.artwork
+        let slot = Task { await artwork.image(for: BrowseImageKey(iid: LibraryFixtures.id(1), category: .poster)) != nil }
+        await F.eventually { harness.server.waitingCount == 1 }
+        artwork.networkChanged(available: false)
+        let shown = await slot.value
+        XCTAssertTrue(shown, "The cached copy shows once the network is down")
+
+        artwork.networkChanged(available: true)
+        harness.server.release()
+        await F.eventually { artwork.memoryMeasures.images == 0 }
+        XCTAssertEqual(artwork.memoryMeasures.images, 0, "Not confirmed: dropped from memory")
+        await artwork.diskSettled()
+        let partition = try XCTUnwrap(artwork.partition)
+        let kept = await harness.disk.entry(for: F.key(1), in: partition)
+        XCTAssertNotNil(kept, "The blob stays on disk")
+
+        artwork.networkChanged(available: false)
+        let again = await harness.poster(1)
+        XCTAssertNotNil(again, "Offline again, the kept copy shows")
+        XCTAssertEqual(harness.server.manifestKeys.count, 1, "Nothing is asked while the network is down")
+        XCTAssertEqual(harness.server.blobRequests.count, 0)
     }
 
     /// Offline, only the bound partition's copy can show: a new grant's slot
