@@ -186,11 +186,34 @@ private fun CompanionTarget.labelFor(state: CompanionState) = if (key.deviceSess
     }
 }
 
-/** Every destination uses the same row and per-press primary action. */
-@Composable internal fun PhoneRemoteDestinationChooser(devices: List<RemoteDeviceUi>, moving: Boolean,
+/** Only an explicit Play on press needs a picker. A move happens inside Now Playing. */
+@Composable internal fun PhoneRemoteDestinationChooser(devices: List<RemoteDeviceUi>,
     onChoose: (RemoteDeviceUi) -> Unit, onDismiss: () -> Unit) {
-    CompanionSheet(if(moving) "Move playback" else "Play on…",onDismiss) {
-        RemoteDeviceList(devices,moving,onChoose)
-        if(devices.isEmpty()) Text("Open Ferrex on another device to play there.",color=T.Muted)
+    CompanionSheet("Play on…", onDismiss) {
+        RemoteDeviceList(devices, DeviceAction.Play, onChoose)
+    }
+}
+
+@Composable
+internal fun PlaybackReplacementDialog(destination: String, replacing: String?, moving: Boolean,
+    onCancel: () -> Unit, onReplace: () -> Unit) {
+    CompanionTheme {
+        AlertDialog(
+            onDismissRequest = onCancel,
+            containerColor = T.Drawer,
+            title = { Text(if (replacing == null) "Playback changed" else "Replace playback?") },
+            text = {
+                Text(if (replacing == null) "Playback on $destination has changed. Choose the device again."
+                    else "This will stop $replacing on $destination.",
+                    modifier = Modifier.verticalScroll(rememberScrollState()))
+            },
+            dismissButton = {
+                if (replacing != null) TextButton(onClick = onCancel) { Text("Cancel") }
+            },
+            confirmButton = {
+                if (replacing == null) TextButton(onClick = onCancel) { Text("Close") }
+                else Button(onClick = onReplace) { Text(if (moving) "Replace and move" else "Replace and play") }
+            },
+        )
     }
 }

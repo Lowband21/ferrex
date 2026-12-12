@@ -1578,7 +1578,7 @@ internal fun PhoneHomeScreen(
                     onSignOut()
                 },
                 onOpenDiagnostics = onOpenDiagnostics,
-                onOpenNowPlaying = companionRoot.openNowPlaying,
+                localDevices = companionRoot.localDevices,
             )
         } else if (detailResult != null && selectedDetailRoute != null) {
             // Saveable detail state is per visit: keyed by the frame, which survives a restore.

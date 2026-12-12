@@ -29,11 +29,12 @@ import androidx.media3.ui.R as Media3R
 /** Phone-only additions to Media3's ordinary controls, including its overflow and hide timer. */
 internal class PhonePlayerView(context: Context) : PlayerView(context) {
     private val actions = findViewById<LinearLayout>(Media3R.id.exo_basic_controls)
-    private val nowPlaying = action(PhonePlayerGlyph.NowPlaying)
     private val orientation = action(PhonePlayerGlyph.Orientation)
     private val display = action(PhonePlayerGlyph.Display)
     private val queueAction = action(PhonePlayerGlyph.Queue)
     private val picture = action(PhonePlayerGlyph.PictureInPicture).apply { visibility = View.GONE }
+    // Media3 moves earlier actions into overflow first. Keep the output switcher within reach.
+    private val nowPlaying = action(PhonePlayerGlyph.NowPlaying)
     private val controls = findViewById<PlayerControlView>(Media3R.id.exo_controller)
     private val footer = findViewById<FrameLayout>(Media3R.id.exo_bottom_bar)
     private val footerLayout = footer.layoutParams as FrameLayout.LayoutParams
@@ -172,7 +173,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
         queueAction.isEnabled = queue != null && onOpenQueue != null
         queueAction.onAction { onOpenQueue?.invoke() }
         nowPlaying.visibility = if (onOpenNowPlaying != null) View.VISIBLE else View.GONE
-        nowPlaying.describe("Open Now Playing controls")
+        nowPlaying.describe("Open Now Playing controls and devices")
         nowPlaying.onAction { onOpenNowPlaying?.invoke() }
         orientation.visibility = if (showsOrientationLock) View.VISIBLE else View.GONE
         orientation.describe(if (orientationLocked) "Unlock player orientation" else "Lock current player orientation")
@@ -242,11 +243,23 @@ private class PhonePlayerIcon(
                 canvas.drawLine(3f, 17f, 13f, 17f, paint)
             }
             PhonePlayerGlyph.NowPlaying -> {
-                canvas.drawLine(3f, 5f, 21f, 5f, paint)
-                canvas.drawLine(3f, 10f, 13f, 10f, paint)
-                canvas.drawLine(3f, 15f, 11f, 15f, paint)
-                val play = Path().apply { moveTo(16f, 11f); lineTo(22f, 15f); lineTo(16f, 19f); close() }
-                canvas.drawPath(play, paint)
+                val screen = Path().apply {
+                    moveTo(12f, 17f)
+                    lineTo(3f, 17f)
+                    quadTo(2f, 17f, 2f, 16f)
+                    lineTo(2f, 5f)
+                    quadTo(2f, 4f, 3f, 4f)
+                    lineTo(18f, 4f)
+                    quadTo(19f, 4f, 19f, 5f)
+                    lineTo(19f, 6f)
+                    moveTo(7f, 8f)
+                    lineTo(11f, 10.5f)
+                    lineTo(7f, 13f)
+                    close()
+                }
+                canvas.drawPath(screen, paint)
+                canvas.drawRoundRect(15f, 9f, 22f, 21f, 1.4f, 1.4f, paint)
+                canvas.drawLine(18f, 18f, 19f, 18f, paint)
             }
             PhonePlayerGlyph.Orientation -> {
                 canvas.drawRoundRect(2f, 6f, 22f, 18f, 2f, 2f, paint)

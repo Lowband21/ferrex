@@ -33,36 +33,6 @@ import com.ferrex.presentation.core.Queue
 import com.ferrex.presentation.core.QueueEntry
 import com.ferrex.presentation.core.QueueSource
 
-/** Local Now Playing uses the same fenced controls and queue as the full player. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun LocalNowPlayingSheet(queue: Queue, playing: Boolean, onDismiss: () -> Unit,
-    onPrevious: () -> Unit, onPlayPause: () -> Unit, onNext: () -> Unit,
-    onOpenQueue: () -> Unit, onDevices: (() -> Unit)?) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("Now Playing", style = MaterialTheme.typography.titleLarge)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(queue.facts.title, style = MaterialTheme.typography.labelLarge)
-                queue.entries.firstOrNull { it.isCurrent }?.let { current ->
-                    Text(current.item.title, style = MaterialTheme.typography.titleMedium)
-                    Text(current.item.subtitle, style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                TextButton(enabled = queue.canPrevious, onClick = onPrevious) { Text("Previous") }
-                TextButton(onClick = onPlayPause) { Text(if (playing) "Pause" else "Play") }
-                TextButton(enabled = queue.canNext, onClick = onNext) { Text("Next") }
-            }
-            OutlinedButton(onClick = onOpenQueue, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-                Text(queue.upNextLabel, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            onDevices?.let { action -> TextButton(onClick = action) { Text("Devices") } }
-            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
-        }
-    }
-}
-
 /** The same occurrence rows serve local playback and followed-session Now Playing. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,7 +56,7 @@ internal fun PlaybackQueueSheet(queue: Queue, tv: Boolean, onDismiss: () -> Unit
     }
 }
 
-private fun QueueEntry.imageKey(): ImageRequestKey? {
+internal fun QueueEntry.imageKey(): ImageRequestKey? {
     val locator = item.poster?.split(':', limit = 2) ?: return null
     if (locator.size != 2) return null
     return ImageRequestKey(locator[1], if (locator[0] == "episode") BrowseImageCategory.Episode else BrowseImageCategory.Poster)

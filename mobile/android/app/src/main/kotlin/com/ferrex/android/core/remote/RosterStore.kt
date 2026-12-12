@@ -10,8 +10,10 @@ internal class RosterStore {
     private val _roster=MutableStateFlow<RosterSnapshot?>(null)
     val roster=_roster.asStateFlow()
     fun replace(value: RosterSnapshot?) { _roster.value=value }
-    fun eligible(device: Device,kind: Kind)=device.presence==Presence.ONLINE && device.state.acceptsRemoteStart && when(kind) { Kind.VIDEO -> device.caps.video; Kind.AUDIO -> device.caps.audio }
 }
+
+internal fun Device.eligibleFor(kind: Kind) = presence == Presence.ONLINE && state.acceptsRemoteStart &&
+    when (kind) { Kind.VIDEO -> caps.video; Kind.AUDIO -> caps.audio }
 
 /** Current owner facts for the followed session, independent of the next Play target. */
 internal fun RosterSnapshot.followedLeader(followed: SessionId?): Device? = devices
@@ -21,7 +23,7 @@ internal fun RosterSnapshot.followedLeader(followed: SessionId?): Device? = devi
 internal fun List<Device>.sortedForChooser(you: DeviceKey?): List<Device> = sortedWith(
     compareBy<Device> { when {
         it.key==you -> 0
-        it.presence==Presence.ONLINE && it.state.acceptsRemoteStart && it.caps.video -> 1
+        it.eligibleFor(Kind.VIDEO) -> 1
         it.presence==Presence.ONLINE -> 2
         it.presence==Presence.RECONNECTING -> 3
         else -> 4

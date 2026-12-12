@@ -323,7 +323,7 @@ fun PlayerScreen(
     chrome: PlayerChrome = PlayerChrome.Phone,
     onOpenDiagnostics: (() -> Unit)? = null,
     tvControlsContent: TvPlayerControlsContent? = null,
-    onOpenNowPlaying: (() -> Unit)? = null,
+    localDevices: (@Composable (current: () -> Boolean) -> Unit)? = null,
 ) {
     val visit = session.presentationVisit ?: return
     val picture = LocalPhonePictureInPicture.current.takeIf { chrome == PlayerChrome.Phone }
@@ -396,7 +396,7 @@ fun PlayerScreen(
                 onBack = ::exitPlayback,
 
                 tvControlsContent = tvControlsContent,
-                onOpenNowPlaying = onOpenNowPlaying?.let { action -> { attachedAction(action) } },
+                localDevices = localDevices,
             )
             is PlaybackPlayerState.Error -> if (!videoOnly) PlaybackErrorPanel(
                 failure = state.failure,
@@ -922,7 +922,7 @@ private fun PlayerContent(
     onPhoneOrientationLockChange: (Boolean) -> Unit,
     onBack: () -> Unit,
     tvControlsContent: TvPlayerControlsContent? = null,
-    onOpenNowPlaying: (() -> Unit)? = null,
+    localDevices: (@Composable (current: () -> Boolean) -> Unit)? = null,
 ) {
     val picture = LocalPhonePictureInPicture.current.takeIf { chrome == PlayerChrome.Phone }
     val videoOnly = picture?.videoOnly == true
@@ -1001,7 +1001,8 @@ private fun PlayerContent(
                     queue = queue,
                     onOpenQueue = { session.host.queueBinding?.opened(); queueOpen = true },
                     onPictureInPicture = picture?.takeIf { it.canEnter }?.let { it::enter },
-                    onOpenNowPlaying = if (channelStatus != null) null else if (queue != null) ({ localNowPlayingOpen = true }) else onOpenNowPlaying,
+                    onOpenNowPlaying = if (channelStatus != null || (queue == null && localDevices == null)) null
+                        else ({ if (attachment?.let(session::attached) == true) localNowPlayingOpen = true }),
                     showsOrientationLock = windowPolicy.showsOrientationLockControl,
                     orientationLocked = phoneOrientationLocked,
                     onToggleOrientation = { onPhoneOrientationLockChange(!phoneOrientationLocked) },
@@ -1034,14 +1035,21 @@ private fun PlayerContent(
             )
         }
 
-        if (!videoOnly && localNowPlayingOpen) queue?.let { currentQueue ->
-            LocalNowPlayingSheet(currentQueue, exoPlayer.playWhenReady,
+        if (!videoOnly && localNowPlayingOpen && channelStatus == null) {
+            LocalNowPlayingSheet(
+                player = exoPlayer,
+                queue = queue,
+                display = session.host.notificationDisplay(),
+                artwork = session.host.queueBinding?.artwork(),
+                current = { attachment?.let(session::attached) == true && session.player === exoPlayer },
                 onDismiss = { localNowPlayingOpen = false },
-                onPrevious = { exoPlayer.seekToPreviousMediaItem() },
-                onPlayPause = { if (exoPlayer.playWhenReady) exoPlayer.pause() else exoPlayer.play() },
-                onNext = { exoPlayer.seekToNextMediaItem() },
-                onOpenQueue = { session.host.queueBinding?.opened(); localNowPlayingOpen = false; queueOpen = true },
-                onDevices = onOpenNowPlaying?.let { action -> { localNowPlayingOpen = false; action() } })
+                onOpenQueue = {
+                    session.host.queueBinding?.opened()
+                    localNowPlayingOpen = false
+                    queueOpen = true
+                },
+                devices = localDevices,
+            )
         }
         if (!videoOnly && queueOpen) queue?.let { currentQueue ->
             PlaybackQueueSheet(currentQueue, chrome == PlayerChrome.Tv,
