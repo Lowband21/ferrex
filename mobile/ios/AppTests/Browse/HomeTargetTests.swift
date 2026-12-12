@@ -167,7 +167,7 @@ final class HomeTargetTests: XCTestCase {
             await Task.yield()
         }
         XCTAssertEqual(feed.requests.count, 1)
-        model.retryDetails(row: "one", card: "card")
+        model.retryDetails(row: "one", card: "card", target: HomeTarget(ref))
         let retried = await BrowseFixture.settle { model.presentation.rows.first?.cards.first?.availability == .unavailable }
         XCTAssertTrue(retried)
         XCTAssertNil(model.route(row: "one", card: "card"), "Missing parent")

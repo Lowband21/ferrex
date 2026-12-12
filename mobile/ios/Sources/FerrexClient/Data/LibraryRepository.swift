@@ -76,6 +76,8 @@ struct SeriesCacheProgress: Hashable, Sendable {
 struct LibraryRepositoryState: Sendable {
     var scope: LibraryScope?
     var libraries: [LibraryInfo] = []
+    /// An empty directory is different from a list that has not arrived yet.
+    var hasLibraryList = false
     var selectedLibraryId: String?
     var movieAccessor: MovieLibraryAccessor?
     var seriesAccessor: SeriesLibraryAccessor?
@@ -104,6 +106,10 @@ final class LibraryRepository {
 
     private(set) var state = LibraryRepositoryState()
     private(set) var bound: LibraryScope?
+    /// A new verified cache view, the library list changing, or withdrawal
+    /// (nil). Progress alone does not cause consumers to rescan a catalog.
+    /// A successful complete sync can also establish an item's deletion.
+    var catalogDidChange: (@MainActor (LibraryRepositoryState?, _ complete: Bool) -> Void)?
     private let transport: any LibrarySyncTransport
     let store: LibraryCacheStore
 
@@ -111,6 +117,12 @@ final class LibraryRepository {
         let scope: LibraryScope
         let library: String
         let kind: LibraryPayloadKind
+
+        func isListed(in state: LibraryRepositoryState) -> Bool {
+            guard state.hasLibraryList else { return true }
+            let expected: LibraryKind = kind == .movieBatches ? .movies : .series
+            return state.libraries.contains { $0.id == library && $0.kind == expected }
+        }
     }
 
     private var jobs: [JobKey: (token: UUID, task: Task<LibraryRepositoryState, Never>)] = [:]
@@ -163,6 +175,7 @@ final class LibraryRepository {
         jobs = [:]
         hydrated = []
         state = LibraryRepositoryState()
+        catalogDidChange?(nil, false)
     }
 
     private func enqueue(_ work: @escaping @Sendable (LibraryCacheStore) async -> Void) {
@@ -230,12 +243,14 @@ final class LibraryRepository {
             var next = state
             next.scope = scope
             next.libraries = list
+            next.hasLibraryList = true
             publish(next)
             libraries = list
         case .cached(let list, let failure):
             var next = state
             next.scope = scope
             next.libraries = list
+            next.hasLibraryList = true
             next.freshness = .staleOffline(message: failure.message, itemCount: 0)
             publish(next)
             libraries = list
@@ -324,7 +339,7 @@ final class LibraryRepository {
                 }
             }
         }
-        return publish(await movieFreshState(scope, library, known))
+        return publish(await movieFreshState(scope, library, known), completedSync: true)
     }
 
     private func syncSeries(_ scope: LibraryScope, _ library: LibraryInfo,
@@ -438,7 +453,7 @@ final class LibraryRepository {
                                                        remaining: finalRemaining,
                                                        message: "Series cache sync is incomplete.", .retryable))
         }
-        return publish(await seriesFreshState(scope, library, known, expected: expected))
+        return publish(await seriesFreshState(scope, library, known, expected: expected), completedSync: true)
     }
 
     // MARK: States
@@ -564,7 +579,9 @@ final class LibraryRepository {
                            _ freshness: LibrarySyncFreshness) -> LibraryRepositoryState {
         var next = state
         next.scope = scope
-        next.libraries = known.isEmpty ? [library] : known
+        // A job can outlive the directory it started with. Publishing
+        // one cache must never replace a newer list with that older one.
+        if !next.hasLibraryList { next.libraries = known.isEmpty ? [library] : known }
         next.selectedLibraryId = library.id
         next.movieAccessor = movie
         next.seriesAccessor = series
@@ -630,10 +647,7 @@ final class LibraryRepository {
         if case .http(let code, _) = failure, [401, 403, 404].contains(code) {
             // The seam already asked the owner to refresh (401) or to verify
             // access again (403); nothing read under this authority stays shown.
-            if scope == bound {
-                hydrated = []
-                state = LibraryRepositoryState()
-            }
+            if scope == bound { reset() }
             return .failed(failure)
         }
         guard let bytes = await store.libraryList(scope.partition) else { return .failed(failure) }
@@ -712,10 +726,25 @@ final class LibraryRepository {
     /// work publishing it was stopped (a job `bind` or `unbind` cancelled, a
     /// refresh its owner replaced).
     @discardableResult
-    private func publish(_ next: LibraryRepositoryState) -> LibraryRepositoryState {
+    private func publish(_ next: LibraryRepositoryState, completedSync: Bool = false) -> LibraryRepositoryState {
         if let scope = next.scope, scope != bound { return state }
         if Task.isCancelled { return state }
+        let complete: Bool = switch next.freshness {
+        case .fresh, .empty: completedSync
+        default: false
+        }
+        let listChanged = state.hasLibraryList != next.hasLibraryList || state.libraries != next.libraries
+        if listChanged {
+            // A withdrawn library cannot deliver even if it is relisted
+            // before the last fetch answers.
+            for (key, job) in jobs where !key.isListed(in: next) {
+                job.task.cancel()
+                jobs[key] = nil
+            }
+        }
+        let changed = listChanged || state.movieAccessor !== next.movieAccessor || state.seriesAccessor !== next.seriesAccessor
         state = next
+        if changed || complete { catalogDidChange?(next, complete) }
         return next
     }
 
@@ -724,6 +753,7 @@ final class LibraryRepository {
     private func coalesced(_ key: JobKey,
                            _ work: @escaping @MainActor (LibraryRepository) async throws -> LibraryRepositoryState)
         async -> LibraryRepositoryState {
+        guard key.isListed(in: state) else { return state }
         if let job = jobs[key] { return await job.task.value }
         let token = UUID()
         let task = Task { @MainActor [weak self] () -> LibraryRepositoryState in

@@ -1,6 +1,7 @@
 import Foundation
 import FerrexFoundation
 import FerrexConnectFfi
+import FerrexPresentationCore
 
 /// The server's Home for the bound account (HOME-01, -02, -04, -11), decoded by
 /// ferrex-client-core and read as Android's `HomeController.refreshBound` reads it:
@@ -13,11 +14,9 @@ import FerrexConnectFfi
 ///   caller: the answer names the grant's server, policy and corpus revisions.
 /// - Rows cross in windows of at most 256 items and keep the server's order,
 ///   states and membership.
-/// - Home items carry no library. Each is placed with the library sync cache
-///   only (Android's `DetailCache.libraryId`): a movie in a cached movie
-///   library, a series, season or episode in a cached series archive, and only
-///   in a library the grant permits. Home never starts a sync; an item the
-///   cache cannot place has no detail route and says so.
+/// - The Home projection has no library. Use only unambiguous, permitted
+///   cache matches. Never start sync or hold Home for the library list.
+///   Subsequent publications update the retained cards independently.
 /// - A refusal or a mismatch is a failure Home shows with Retry; nothing is
 ///   retried on its own.
 /// - The read is the session's, not the view's: leaving Home cancels the
@@ -25,7 +24,7 @@ import FerrexConnectFfi
 ///   nothing reads again. A session change still ends it (the seam answers
 ///   stale, and every await re-checks the scope).
 @MainActor
-final class LiveHomeFeed: HomeFeed {
+final class LiveHomeFeed: HomeUpdateSource {
     static let capabilitiesPath = "api/v1/native-capabilities"
 
     private weak var data: LiveClientData?
@@ -34,8 +33,31 @@ final class LiveHomeFeed: HomeFeed {
         self.data = data
     }
 
+    var homeAuthority: Authority? { canReadHome ? data?.scope?.authority : nil }
+
+    private var canReadHome: Bool {
+        guard let data, let scope = data.scope else { return false }
+        return data.repository.bound == scope
+    }
+
+    func observeHome(_ receive: @escaping @MainActor (HomeChange) -> Void) {
+        data?.repository.catalogDidChange = { [weak self] state, complete in
+            guard let self else { return }
+            guard let state else {
+                receive(.access)
+                return
+            }
+            guard let scope = self.data?.scope, scope == state.scope, self.canReadHome else { return }
+            let publication = HomePlacement(state, scope)
+            let changed = complete || state.movieAccessor != nil || state.seriesAccessor != nil
+            receive(.catalog(HomeCatalogUpdate(libraries: publication.libraries,
+                                               selected: changed ? state.selectedLibraryId : nil, complete: complete,
+                                               match: publication.place)))
+        }
+    }
+
     func home() async -> HomeFeedOutcome {
-        guard let data, let scope = data.scope else { return .failure("Sign in to load Home.") }
+        guard let data, let scope = data.scope, canReadHome else { return .failure("Sign in to load Home.") }
         let work = Task { @MainActor () throws -> HomeFeedOutcome in try await self.read(data, scope) }
         do {
             return try await work.value
@@ -53,10 +75,10 @@ final class LiveHomeFeed: HomeFeed {
                 try decodeHomeCapabilities(status: answer.status, retryAfter: answer.retryAfter, body: answer.body)
             }
         }) {
-        case .failure(let failure): return .failure(failure.message)
+        case .failure(let failure): return failure.homeOutcome
         case .success(let decoded): capabilities = decoded
         }
-        guard data.scope == scope else { return stale }
+        guard data.scope == scope, canReadHome else { return stale }
         guard ClientCoreReads.canonical(capabilities.serverId) == scope.grant.serverID,
               let homeRead = capabilities.read else {
             return .unsupported
@@ -66,28 +88,45 @@ final class LiveHomeFeed: HomeFeed {
         }
         let answer: ClientCoreAnswer
         switch try await ClientCoreReads.exchange(data.send, request) {
-        case .failure(let failure): return .failure(failure.message)
+        case .failure(let failure): return failure.homeOutcome
         case .success(let received): answer = received
         }
-        guard data.scope == scope else { return stale }
+        guard data.scope == scope, canReadHome else { return stale }
         let grant = scope.grant
         let decoded = await Task.detached(priority: .userInitiated) {
             HomeDecoding.rows(read: homeRead, answer: answer, grant: grant)
         }.value
-        guard data.scope == scope else { return stale }
+        guard data.scope == scope, canReadHome else { return stale }
         let rows: [HomeRow]
         switch decoded {
-        case .failure(let failure): return .failure(failure.message)
+        case .failure(let failure): return failure.homeOutcome
         case .success(let decodedRows): rows = decodedRows
         }
-        let placement = await HomePlacement.load(data, scope)
-        guard data.scope == scope else { return stale }
+        var placement = await HomePlacement.load(data, scope)
+        guard data.scope == scope, canReadHome else { return stale }
         var shown: [HomeFeedRow] = []
         for row in rows {
             guard let mapped = placement.row(row) else { return .failure(ClientCoreReadFailure.response(.Malformed).message) }
             shown.append(mapped)
         }
-        return .ready(HomeSnapshot(rows: shown))
+        var snapshot = HomeSnapshot(rows: shown)
+        snapshot.unavailableTargets = placement.unavailable
+        return .ready(snapshot)
+    }
+}
+
+private extension ClientCoreReadFailure {
+    /// Never reuse a retained grant after a refusal, even if the session
+    /// owner has not yet published the updated binding.
+    var homeOutcome: HomeFeedOutcome {
+        switch self {
+        case .mismatch, .transport(.stale), .transport(.notReady),
+             .response(.Unauthorized), .response(.Forbidden), .response(.NotFound), .response(.Conflict):
+            .refused(message)
+        case .transport(.http(let status)) where [401, 403, 404].contains(status):
+            .refused(message)
+        default: .failure(message)
+        }
     }
 }
 
@@ -119,77 +158,129 @@ enum HomeDecoding {
     }
 }
 
-/// Where Home's items live, read from the library sync cache: the permitted
-/// libraries' cached movie batches and series archives at the time of the read.
+private extension LibraryRepositoryState {
+    /// Unknown and repeated library identities cannot validate an action.
+    var homeLibraries: Set<HomeLibrary> {
+        Set(Dictionary(grouping: libraries, by: \.id).compactMap { id, entries in
+            guard entries.count == 1, let info = entries.first else { return nil }
+            switch info.kind {
+            case .movies: return HomeLibrary(id: id, kind: .movies)
+            case .series: return HomeLibrary(id: id, kind: .series)
+            case .unknown: return nil
+            }
+        })
+    }
+}
+
+/// A cache hit must name its actual owner. An ID repeated inside one
+/// library or found in two permitted libraries cannot pick a route by order.
 @MainActor
 struct HomePlacement {
-    let movies: [MovieLibraryAccessor]
-    let series: [SeriesLibraryAccessor]
-    let permitted: Set<String>
+    let libraries: Set<HomeLibrary>
+    private var movies: [String: MovieLibraryAccessor] = [:]
+    private var series: [String: SeriesLibraryAccessor] = [:]
+    private(set) var unavailable = Set<HomeTarget>()
 
-    /// The bound scope's cached libraries. It waits only for the library list,
-    /// never for a sync, and starts none.
+    /// A publication already contains its verified accessor. A progress
+    /// update never causes Home to read another library from disk.
+    init(_ state: LibraryRepositoryState, _ scope: LibraryScope) {
+        libraries = state.homeLibraries
+        guard state.scope == scope, let library = state.selectedLibraryId, scope.permits(library),
+              let info = libraries.first(where: { $0.id == library }) else { return }
+        switch info.kind {
+        case .movies: movies[library] = state.movieAccessor
+        case .series: series[library] = state.seriesAccessor
+        }
+    }
+
     static func load(_ data: LiveClientData, _ scope: LibraryScope) async -> HomePlacement {
-        await data.librariesListed()
         let repository = data.repository
-        guard data.scope == scope, repository.state.scope == scope else {
-            return HomePlacement(movies: [], series: [], permitted: scope.permitted)
-        }
-        var movies: [MovieLibraryAccessor] = []
-        var series: [SeriesLibraryAccessor] = []
-        for library in repository.state.libraries where scope.permits(library.id) {
+        let state = repository.state
+        var cache = HomePlacement(state, scope)
+        guard state.scope == scope else { return cache }
+        for library in cache.libraries where scope.permits(library.id) {
+            guard data.scope == scope, repository.bound == scope else { break }
             switch library.kind {
-            case .movies: if let cached = await repository.movies(scope, library: library.id) { movies.append(cached) }
-            case .series: if let cached = await repository.series(scope, library: library.id) { series.append(cached) }
-            case .unknown: break
-            }
-        }
-        return HomePlacement(movies: movies, series: series, permitted: scope.permitted)
-    }
-
-    /// The library holding `media`, and a season's or episode's series; nil when
-    /// no cached library holds it, or the one that does is not permitted.
-    func place(_ kind: HomeMediaKind, _ media: String) -> (library: BrowseID, series: BrowseID?)? {
-        func permitted(_ library: String, series: String?) -> (library: BrowseID, series: BrowseID?)? {
-            guard self.permitted.contains(library), let id = BrowseID(library) else { return nil }
-            return (id, series.flatMap { BrowseID($0) })
-        }
-        switch kind {
-        case .movie:
-            for cached in movies {
-                if let movie = cached.movieById(media) { return permitted(movie.libraryId.canonical, series: nil) }
-            }
-        case .series:
-            for cached in series {
-                if let found = cached.seriesById(media) { return permitted(found.libraryId.canonical, series: nil) }
-            }
-        case .episode:
-            for cached in series {
-                if let episode = cached.episodeById(media) {
-                    return permitted(episode.libraryId.canonical, series: episode.seriesId.canonical)
+            case .movies:
+                if cache.movies[library.id] == nil {
+                    cache.movies[library.id] = await repository.movies(scope, library: library.id)
                 }
-            }
-        case .season:
-            for cached in series {
-                if let season = cached.seasonById(media) {
-                    let parent = season.seriesId.canonical
-                    guard let owner = cached.seriesById(parent) else { return nil }
-                    return permitted(owner.libraryId.canonical, series: parent)
+            case .series:
+                if cache.series[library.id] == nil {
+                    cache.series[library.id] = await repository.series(scope, library: library.id)
                 }
             }
         }
-        return nil
+        // A publication can race a disk read. Take the latest selected
+        // accessor and discard libraries that left the list during the read.
+        let current = HomePlacement(repository.state, scope)
+        let listed = current.libraries
+        cache.movies = cache.movies.filter { listed.contains(HomeLibrary(id: $0.key, kind: .movies)) }
+        cache.series = cache.series.filter { listed.contains(HomeLibrary(id: $0.key, kind: .series)) }
+        cache.movies.merge(current.movies) { _, new in new }
+        cache.series.merge(current.series) { _, new in new }
+        return cache
     }
 
-    func ref(_ kind: HomeMediaKind, _ media: String) -> BrowseMediaRef? {
+    func place(_ target: HomeTarget) -> HomeAvailability? {
+        let id = target.media.value
+        var result: BrowseDetailRoute?
+        if target.kind == .movie {
+            for (owner, cache) in movies {
+                guard let movie = cache.movieById(id) else { continue }
+                guard result == nil, cache.hasUniqueMovie(id),
+                      movie.libraryId.canonical == owner, let library = BrowseID(owner) else { return .unavailable }
+                result = BrowseDetailRoute(kind: .movie, media: target.media, library: library)
+            }
+        } else {
+            for (owner, cache) in series {
+                let parent: String
+                switch target.kind {
+                case .movie: continue
+                case .series:
+                    guard cache.seriesById(id) != nil else { continue }
+                    parent = id
+                case .season:
+                    guard let season = cache.seasonById(id) else { continue }
+                    guard cache.hasUniqueSeason(id), season.libraryId.canonical == owner else { return .unavailable }
+                    parent = season.seriesId.canonical
+                case .episode:
+                    guard let episode = cache.episodeById(id) else { continue }
+                    guard cache.hasUniqueEpisode(id), episode.libraryId.canonical == owner else { return .unavailable }
+                    parent = episode.seriesId.canonical
+                    let seasonID = episode.seasonId.canonical
+                    if let season = cache.seasonById(seasonID) {
+                        guard cache.hasUniqueSeason(seasonID), season.libraryId.canonical == owner,
+                              season.seriesId.canonical == parent else { return .unavailable }
+                    }
+                }
+                guard result == nil, cache.hasUniqueSeries(parent), let show = cache.seriesById(parent),
+                      show.libraryId.canonical == owner, let library = BrowseID(owner), let series = BrowseID(parent)
+                else { return .unavailable }
+                result = BrowseDetailRoute(kind: target.kind, media: target.media,
+                                           series: target.kind == .series ? nil : series, library: library)
+            }
+        }
+        return result.map(HomeAvailability.placed)
+    }
+
+    private mutating func ref(_ kind: HomeMediaKind, _ media: String) -> BrowseMediaRef? {
         guard let id = BrowseID(media) else { return nil }
-        let placed = place(kind, media)
-        return BrowseMediaRef(kind: kind.browse, media: id, series: placed?.series, library: placed?.library)
+        let ref = BrowseMediaRef(kind: kind.browse, media: id, library: nil)
+        let target = HomeTarget(ref)
+        switch place(target) {
+        case .placed(let route):
+            return BrowseMediaRef(kind: kind.browse, media: id, series: route.series, library: route.library)
+        case .unavailable:
+            unavailable.insert(target)
+        default: break
+        }
+        return ref
     }
 
     /// The row as Browse shows it; nil when an identity is not a UUID (which
     /// client-core's checks already rule out).
-    func row(_ row: HomeRow) -> HomeFeedRow? {
+    mutating func row(_ row: HomeRow) -> HomeFeedRow? {
         var items: [HomeFeedItem] = []
         for item in row.items {
             guard let media = ref(item.mediaKind, item.mediaId) else { return nil }

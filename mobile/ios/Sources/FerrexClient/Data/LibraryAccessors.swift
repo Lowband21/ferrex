@@ -36,6 +36,8 @@ final class MovieLibraryAccessor: @unchecked Sendable {
     /// than `movieCount` when batches repeat a movie.
     var distinctMovieCount: Int { identities.count }
 
+    func hasUniqueMovie(_ id: String) -> Bool { identities.isUnique(id) }
+
     /// The last movie with this identity (Android `movieById`).
     func movieById(_ id: String) -> ferrex_media_MovieReference? {
         identities.last(id).map { movies[$0] }
@@ -53,6 +55,12 @@ final class SeriesLibraryAccessor: @unchecked Sendable {
     private let seriesIdentities: ReferenceIdentityIndex
     private let seasonIdentities: ReferenceIdentityIndex
     private let episodeIdentities: ReferenceIdentityIndex
+    /// The flattened indexes alone cannot tell whether a child was
+    /// delivered in the bundle of the series it names.
+    private enum Member: Hashable {
+        case series(String), season(String), episode(String)
+    }
+    private let misplaced: Set<Member>
 
     init(_ bundles: [ParsedSeriesBundle]) {
         let ordered = bundles.enumerated().sorted { ($0.element.seriesId, $0.offset) < ($1.element.seriesId, $1.offset) }
@@ -63,18 +71,27 @@ final class SeriesLibraryAccessor: @unchecked Sendable {
         var series: [ferrex_media_SeriesReference] = []
         var seasons: [(ferrex_media_SeasonReference, String, Int)] = []
         var episodes: [(ferrex_media_EpisodeReference, String, Int, Int)] = []
+        var misplaced = Set<Member>()
         for bundle in ordered {
             for item in bundle.data.items {
                 switch item.variantType {
                 case .seriesreference:
-                    if let value = item.variant(type: ferrex_media_SeriesReference.self) { series.append(value) }
+                    if let value = item.variant(type: ferrex_media_SeriesReference.self) {
+                        let id = value.id.canonical
+                        if id != bundle.seriesId { misplaced.insert(.series(id)) }
+                        series.append(value)
+                    }
                 case .seasonreference:
                     if let value = item.variant(type: ferrex_media_SeasonReference.self) {
-                        seasons.append((value, value.seriesId.canonical, Int(value.seasonNumber)))
+                        let parent = value.seriesId.canonical
+                        if parent != bundle.seriesId { misplaced.insert(.season(value.id.canonical)) }
+                        seasons.append((value, parent, Int(value.seasonNumber)))
                     }
                 case .episodereference:
                     if let value = item.variant(type: ferrex_media_EpisodeReference.self) {
-                        episodes.append((value, value.seriesId.canonical, Int(value.seasonNumber), Int(value.episodeNumber)))
+                        let parent = value.seriesId.canonical
+                        if parent != bundle.seriesId { misplaced.insert(.episode(value.id.canonical)) }
+                        episodes.append((value, parent, Int(value.seasonNumber), Int(value.episodeNumber)))
                     }
                 default:
                     break
@@ -91,12 +108,17 @@ final class SeriesLibraryAccessor: @unchecked Sendable {
         self.series = series
         self.seasons = orderedSeasons
         self.episodes = orderedEpisodes
+        self.misplaced = misplaced
         seriesIdentities = ReferenceIdentityIndex(series.map { $0.id.canonical })
         seasonIdentities = ReferenceIdentityIndex(orderedSeasons.map { $0.id.canonical })
         episodeIdentities = ReferenceIdentityIndex(orderedEpisodes.map { $0.id.canonical })
     }
 
     var seriesCount: Int { series.count }
+
+    func hasUniqueSeries(_ id: String) -> Bool { seriesIdentities.isUnique(id) && !misplaced.contains(.series(id)) }
+    func hasUniqueSeason(_ id: String) -> Bool { seasonIdentities.isUnique(id) && !misplaced.contains(.season(id)) }
+    func hasUniqueEpisode(_ id: String) -> Bool { episodeIdentities.isUnique(id) && !misplaced.contains(.episode(id)) }
 
     /// The last series with this identity (Android `seriesById`).
     func seriesById(_ id: String) -> ferrex_media_SeriesReference? {
@@ -168,6 +190,11 @@ private struct ReferenceIdentityIndex {
 
     /// Distinct identities.
     var count: Int { lastPosition.count }
+
+    func isUnique(_ canonicalID: String) -> Bool {
+        guard let first = firstPosition[canonicalID] else { return false }
+        return first == lastPosition[canonicalID]
+    }
 
     func first(_ identity: String) -> Int? {
         LibraryIdentity.canonical(identity).flatMap { firstPosition[$0] }

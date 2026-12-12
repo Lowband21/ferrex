@@ -57,6 +57,7 @@ enum LibraryFixtures {
         var id: String
         var number: UInt16
         var name: String? = nil
+        var library: String? = nil
     }
 
     struct Episode {
@@ -65,6 +66,7 @@ enum LibraryFixtures {
         var seasonNumber: UInt16
         var number: UInt16
         var name: String? = nil
+        var series: String? = nil
     }
 
     struct Series {
@@ -213,7 +215,7 @@ enum LibraryFixtures {
             let seasonDetails = ferrex_details_SeasonDetails.createSeasonDetails(
                 &builder, seasonNumber: season.number, nameOffset: seasonName)
             let value = ferrex_media_SeasonReference.createSeasonReference(
-                &builder, id: uuid(season.id), libraryId: uuid(series.library), seasonNumber: season.number,
+                &builder, id: uuid(season.id), libraryId: uuid(season.library ?? series.library), seasonNumber: season.number,
                 seriesId: uuid(series.id), detailsOffset: seasonDetails)
             items.append(ferrex_media_Media.createMedia(&builder, variantType: .seasonreference, variantOffset: value))
         }
@@ -223,7 +225,7 @@ enum LibraryFixtures {
                 &builder, episodeNumber: episode.number, seasonNumber: episode.seasonNumber, nameOffset: episodeName)
             let value = ferrex_media_EpisodeReference.createEpisodeReference(
                 &builder, id: uuid(episode.id), libraryId: uuid(series.library), episodeNumber: episode.number,
-                seasonNumber: episode.seasonNumber, seasonId: uuid(episode.season), seriesId: uuid(series.id),
+                seasonNumber: episode.seasonNumber, seasonId: uuid(episode.season), seriesId: uuid(episode.series ?? series.id),
                 detailsOffset: episodeDetails)
             items.append(ferrex_media_Media.createMedia(&builder, variantType: .episodereference, variantOffset: value))
         }

@@ -8,6 +8,8 @@ import FerrexPresentationCore
 @Observable
 public final class HomeFeedModel {
     public private(set) var presentation = HomePresentation.unbound
+    /// A policy or library grant can change without changing Browse's authority.
+    private(set) var readRevision: UInt64 = 0
 
     @ObservationIgnored private var snapshot: HomeSnapshot?
     @ObservationIgnored private var status = HomeStatus.unbound
@@ -19,8 +21,10 @@ public final class HomeFeedModel {
     @ObservationIgnored private var placements = HomePlacements()
     @ObservationIgnored private var visible = Set<HomeOccurrence>()
     @ObservationIgnored private var batch: Task<Void, Never>?
-    @ObservationIgnored private var resolving = Set<HomeTarget>()
+    @ObservationIgnored private var resolving = HomeTargetBatch()
+    @ObservationIgnored private var pendingCatalog: HomeCatalogUpdate?
     private let source: (any HomeTargetSource)?
+    private let updates: (any HomeUpdateSource)?
     private let coalesce: @MainActor () async -> Void
     private let feed: any HomeFeed
 
@@ -31,24 +35,32 @@ public final class HomeFeedModel {
     init(feed: any HomeFeed, coalesce: @escaping @MainActor () async -> Void) {
         self.feed = feed
         self.source = feed as? any HomeTargetSource
+        self.updates = feed as? any HomeUpdateSource
         self.coalesce = coalesce
         placements.unknown = source == nil ? .unavailable : .checking
+        updates?.observeHome { [weak self] change in self?.receive(change) }
     }
 
     func bind(_ authority: Authority?) {
         guard authority != self.authority else { return }
         self.authority = authority
+        readRevision &+= 1
         generation &+= 1
         cancelBatch()
         stale = true
-        // Not ready right now: the read in flight drops, the rows on screen stay.
-        guard let authority else { return }
+        guard let authority else {
+            if source != nil || updates != nil {
+                discardRows()
+                status = .unbound
+                error = nil
+                publish()
+            }
+            return
+        }
         let next = BrowseOwner(authority)
-        if owner != next || source != nil {
+        if owner != next || source != nil || updates != nil {
             owner = next
-            snapshot = nil
-            placements.answers.removeAll()
-            visible.removeAll()
+            discardRows()
         }
         status = .loading
         error = nil
@@ -61,10 +73,8 @@ public final class HomeFeedModel {
         owner = nil
         generation &+= 1
         cancelBatch()
-        visible.removeAll()
-        placements.answers.removeAll()
+        discardRows()
         stale = true
-        snapshot = nil
         status = .unbound
         error = nil
         publish()
@@ -78,32 +88,38 @@ public final class HomeFeedModel {
 
     /// Reads Home again. Retained rows stay on screen while the read is in flight.
     public func refresh() async {
-        guard let authority else { return }
+        guard let authority, hasAccess else { return }
         cancelBatch()
+        pendingCatalog = nil
         generation &+= 1
         let token = generation
         stale = false
         status = .loading
         publish()
         let outcome = await feed.home()
-        guard self.authority == authority, generation == token else { return }
+        guard self.authority == authority, generation == token, hasAccess else { return }
+        let latest = pendingCatalog
+        pendingCatalog = nil
         switch outcome {
         case .ready(let next):
             placements.answers.removeAll()
+            for target in next.unavailableTargets { placements.answers[target] = .unavailable }
             snapshot = next
             status = .ready
             error = nil
         case .unsupported:
-            placements.answers.removeAll()
-            visible.removeAll()
-            snapshot = nil
+            discardRows()
             status = .unsupported
             error = nil
+        case .refused(let message):
+            discardRows()
+            status = .error
+            error = message
         case .failure(let message):
             status = .error
             error = message
         }
-        publish()
+        publish(reconciling: status == .ready ? latest : nil)
         scheduleTargets()
     }
 
@@ -111,20 +127,22 @@ public final class HomeFeedModel {
     /// appearance reads it again.
     public func invalidate() {
         generation &+= 1
+        pendingCatalog = nil
         stale = true
         cancelBatch()
     }
 
     /// The tapped card's detail route, resolved against the rows on screen.
     public func route(row: String, card: String) -> BrowseDetailRoute? {
-        guard authority != nil else { return nil }
+        guard hasAccess else { return nil }
         return presentedCard(row: row, card: card)?.open
     }
 
     /// The tapped card's Play request, resolved against the rows on screen;
     /// only while Home itself is ready and the row is (Android `capturePlay`).
     public func playRequest(row: String, card: String) -> BrowsePlayRequest? {
-        guard authority != nil, status == .ready, let presented = presentation.rows.first(where: { $0.key == row }),
+        guard hasAccess, status == .ready,
+              let presented = presentation.rows.first(where: { $0.key == row }),
               presented.state == .ready,
               let tapped = presented.cards.first(where: { $0.key == card }),
               let play = tapped.play, let route = play.target.route else { return nil }
@@ -135,17 +153,82 @@ public final class HomeFeedModel {
     /// The collection a row's See all opens, from the server's row only; none
     /// for an unavailable row or while Home is not ready (Android `openRow`).
     public func collection(row: String) -> BrowseID? {
-        guard authority != nil, status == .ready, let presented = presentation.rows.first(where: { $0.key == row }),
+        guard hasAccess, status == .ready,
+              let presented = presentation.rows.first(where: { $0.key == row }),
               presented.state != .unavailable else { return nil }
         return presented.collection
+    }
+
+    private var hasAccess: Bool {
+        guard let authority else { return false }
+        guard let updates else { return true }
+        return updates.homeAuthority == authority
     }
 
     private func presentedCard(row: String, card: String) -> HomeCard? {
         presentation.rows.first(where: { $0.key == row })?.cards.first(where: { $0.key == card })
     }
 
-    private func publish() {
-        presentation = HomePresentation.project(status: status, snapshot: snapshot, error: error, placements: placements)
+    private func publish(reconciling update: HomeCatalogUpdate? = nil) {
+        var next = HomePresentation.project(status: status, snapshot: snapshot, error: error, placements: placements)
+        if let update {
+            let changed = reconcile(update, in: next.rows)
+            if !changed.isEmpty { next.update(changed, using: placements) }
+        }
+        presentation = next
+    }
+
+    private func discardRows() {
+        snapshot = nil
+        pendingCatalog = nil
+        placements.answers.removeAll()
+        visible.removeAll()
+    }
+
+    private func receive(_ change: HomeChange) {
+        switch change {
+        case .access:
+            cancelBatch()
+            generation &+= 1
+            stale = true
+            discardRows()
+            error = nil
+            status = authority == nil ? .unbound : .loading
+            publish()
+            readRevision &+= 1
+        case .catalog(let update):
+            guard hasAccess else { return }
+            // A sync can publish after the feed builds its snapshot but
+            // before this actor receives it. Reconcile both the retained
+            // cards now and the incoming rows before exposing their actions.
+            if status == .loading, !stale {
+                if pendingCatalog == nil { pendingCatalog = update } else { pendingCatalog?.include(update) }
+            }
+            resolving.record(update)
+            let changed = reconcile(update, in: presentation.rows)
+            if !changed.isEmpty { presentation.update(changed, using: placements) }
+        }
+    }
+
+    private func reconcile(_ update: HomeCatalogUpdate, in rows: [HomeRowPresentation]) -> Set<HomeTarget> {
+        var changed = Set<HomeTarget>()
+        var seen = Set<HomeTarget>()
+        func check(_ ref: BrowseMediaRef) {
+            let target = HomeTarget(ref)
+            guard seen.insert(target).inserted, placements.answers[target] != .unavailable else { return }
+            let previous = placements[ref]
+            if let next = update.check(target, previous: previous.route), next != previous {
+                placements.answers[target] = next
+                changed.insert(target)
+            }
+        }
+        for row in rows {
+            for card in row.cards {
+                check(card.item.media)
+                if let action = card.item.playback { check(action.target) }
+            }
+        }
+        return changed
     }
 
     // MARK: Visible targets
@@ -157,15 +240,17 @@ public final class HomeFeedModel {
             guard visible.insert(occurrence).inserted else { return }
         } else {
             guard visible.remove(occurrence) != nil else { return }
-            if visible.isEmpty || (!resolving.isEmpty && resolving.isDisjoint(with: demand())) {
+            if visible.isEmpty || (!resolving.targets.isEmpty && resolving.targets.isDisjoint(with: demand())) {
                 cancelBatch()
             }
         }
         scheduleTargets()
     }
 
-    func retryDetails(row: String, card: String) {
-        guard let tapped = presentedCard(row: row, card: card), tapped.availability == .retryable else { return }
+    func retryDetails(row: String, card: String, target: HomeTarget) {
+        guard hasAccess, status == .ready, !stale,
+              let tapped = presentedCard(row: row, card: card), tapped.target == target,
+              tapped.availability == .retryable else { return }
         apply([tapped.target: .checking])
         scheduleTargets()
     }
@@ -189,11 +274,11 @@ public final class HomeFeedModel {
     private func cancelBatch() {
         batch?.cancel()
         batch = nil
-        resolving.removeAll()
+        resolving = HomeTargetBatch()
     }
 
     private func scheduleTargets() {
-        guard let source, authority != nil, status == .ready, !stale, batch == nil, !visible.isEmpty else { return }
+        guard let source, hasAccess, status == .ready, !stale, batch == nil, !visible.isEmpty else { return }
         let token = generation
         let coalesce = self.coalesce
         batch = Task { [weak self] in
@@ -203,25 +288,34 @@ public final class HomeFeedModel {
             guard !Task.isCancelled, let self, token == self.generation else { return }
             let targets = Array(self.demand().prefix(50))
             guard !targets.isEmpty else { self.batch = nil; return }
-            self.resolving = Set(targets)
+            self.resolving = HomeTargetBatch(targets)
             let routes: [BrowseDetailRoute?]?
             do {
                 routes = try await source.resolveTargets(targets)
             } catch is CancellationError {
                 guard !Task.isCancelled, token == self.generation else { return }
                 self.batch = nil
-                self.resolving.removeAll()
+                self.resolving = HomeTargetBatch()
                 return
             } catch {
                 routes = nil
             }
             guard !Task.isCancelled, token == self.generation else { return }
             self.batch = nil
-            self.resolving.removeAll()
+            let checked = self.resolving
+            self.resolving = HomeTargetBatch()
+            guard self.hasAccess else { return }
             var results: [HomeTarget: HomeAvailability] = [:]
             for (index, target) in targets.enumerated() {
-                guard let routes, routes.count == targets.count else { results[target] = .retryable; continue }
-                if let route = routes[index], target.matches(route) {
+                // A late lookup cannot undo a deletion, or a transient failure
+                // take away a placement independently supplied by sync.
+                guard self.placements.answers[target] != .unavailable else { continue }
+                let previous = self.placements.answers[target]?.route
+                guard let routes, routes.count == targets.count else {
+                    if previous == nil { results[target] = .retryable }
+                    continue
+                }
+                if let route = routes[index], target.matches(route), checked.accepts(route, previous: previous) {
                     results[target] = .placed(route)
                 } else {
                     results[target] = .unavailable

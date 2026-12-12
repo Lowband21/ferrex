@@ -178,7 +178,7 @@ final class LiveHomeFeedTests: XCTestCase {
         await fixture.ready(CorpusSession.identity(policy: 8))
         let home = LiveHomeFeed(data: fixture.data)
         let mismatched = await home.home()
-        XCTAssertEqual(mismatched, .failure(ClientCoreReadFailure.mismatch.message))
+        XCTAssertEqual(mismatched, .refused(ClientCoreReadFailure.mismatch.message))
 
         let corpus = CorpusDataFixture()
         corpus.json.answer(LiveHomeFeed.capabilitiesPath, corpus: ClientCoreCorpus.homeCapabilitiesSourceAware)
@@ -205,7 +205,7 @@ final class LiveHomeFeedTests: XCTestCase {
         fixture.json.answer("api/v1/home", NativeResponse(
             status: 409, body: Data(#"{"error":{"message":"home_authority_changed","status":409}}"#.utf8)))
         let changed = await home.home()
-        XCTAssertEqual(changed, .failure(ClientCoreReadFailure.response(.Conflict(code: "home_authority_changed")).message))
+        XCTAssertEqual(changed, .refused(ClientCoreReadFailure.response(.Conflict(code: "home_authority_changed")).message))
 
         fixture.json.answer("api/v1/home", NativeResponse(
             status: 422, body: Data(#"{"error":{"message":"A private title","status":422}}"#.utf8)))

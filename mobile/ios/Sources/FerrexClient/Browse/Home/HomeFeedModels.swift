@@ -138,6 +138,8 @@ public struct HomeFeedRow: Hashable, Sendable {
 /// The server's Home for the bound account.
 public struct HomeSnapshot: Hashable, Sendable {
     public let rows: [HomeFeedRow]
+    /// Ambiguous cache identities must stay distinct from ordinary misses.
+    var unavailableTargets = Set<HomeTarget>()
     /// A notice from the source (a Home change needing recovery, storage
     /// blocked); shown above the rows.
     public let notice: String?
@@ -153,6 +155,9 @@ public enum HomeFeedOutcome: Hashable, Sendable {
     case ready(HomeSnapshot)
     /// The server offers no supported Home service.
     case unsupported
+    /// The server no longer confirms access to the retained snapshot.
+    case refused(String)
+    /// A transient failure can leave the current rows on screen.
     case failure(String)
 }
 

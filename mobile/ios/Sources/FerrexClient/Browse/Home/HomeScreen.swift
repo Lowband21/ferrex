@@ -47,7 +47,10 @@ struct HomeScreen: View {
             .scrollPosition(id: $scrolledRow, anchor: .top)
             .onChange(of: scrolledRow) { _, key in if restored { record(key) } }
             .onAppear { restore(proxy) }
-            .onChange(of: presentation.rows.map(\.key)) { _, _ in restore(proxy) }
+            .onChange(of: presentation.rows.map(\.key)) { _, keys in
+                if keys.isEmpty { restored = false }
+                restore(proxy)
+            }
             .onChange(of: store.bindingRevision) { _, _ in
                 restored = false
                 restore(proxy)
@@ -55,7 +58,7 @@ struct HomeScreen: View {
             .refreshable { await model.refresh() }
         }
         .background(BrowsePalette.canvas)
-        .task(id: store.bindingRevision) { await model.loadIfNeeded() }
+        .task(id: model.readRevision) { await model.loadIfNeeded() }
     }
 
     private func retryAction(_ status: HomeStatus) -> BrowseBandAction? {
@@ -90,6 +93,7 @@ struct HomeRowView: View {
     let navigator: any BrowseNavigator
 
     var body: some View {
+        let actions = HomeCardActions(row: row.key, store: store, model: model, navigator: navigator)
         VStack(alignment: .leading, spacing: 8) {
             HomeRowHeading(row: row, seeAll: seeAll)
             if row.cards.isEmpty {
@@ -104,10 +108,10 @@ struct HomeRowView: View {
                 HomeRail(row: row, viewports: store.viewports) { (card: HomeCard) in
                     Group {
                         if row.kind == .continueWatching {
-                            HomeContinueCard(card: card, images: store.images, open: openAction(card),
-                                             hasPlayer: store.playback != nil, play: playAction(card))
+                            HomeContinueCard(card: card, images: store.images, open: actions.open(card),
+                                             hasPlayer: store.playback != nil, play: actions.play(card))
                         } else {
-                            HomePosterCard(card: card, images: store.images, open: openAction(card))
+                            HomePosterCard(card: card, images: store.images, open: actions.open(card))
                         }
                     }
                     .onAppear { model.setVisible(true, row: row.key, card: card.key) }
@@ -139,40 +143,13 @@ struct HomeRowView: View {
         let model = self.model
         let store = self.store
         let navigator = self.navigator
+        let caller = navigator.caller
+        let revision = model.readRevision
+        let displayed = row.collection
         return {
-            let caller = navigator.caller
-            guard let collection = model.collection(row: key) else { return }
+            guard navigator.caller == caller, model.readRevision == revision,
+                  let collection = model.collection(row: key), collection == displayed else { return }
             navigator.openCollection(collection, title: title, caller: caller, leaving: store.anchor(for: .home))
-        }
-    }
-
-    /// Opens the card's details, resolved against the rows on screen at tap time.
-    private func openAction(_ card: HomeCard) -> (@MainActor () -> Void)? {
-        guard card.open != nil || card.availability == .retryable else { return nil }
-        let key = row.key
-        let model = self.model
-        let store = self.store
-        let navigator = self.navigator
-        return {
-            let caller = navigator.caller
-            guard let route = model.route(row: key, card: card.key) else {
-                model.retryDetails(row: key, card: card.key)
-                return
-            }
-            navigator.openDetail(route, title: card.title, caller: caller, leaving: store.anchor(for: .home))
-        }
-    }
-
-    /// Plays the card through the injected player owner; nil without one.
-    private func playAction(_ card: HomeCard) -> (@MainActor () -> Void)? {
-        guard let launcher = store.playback, card.play != nil else { return nil }
-        let key = row.key
-        let model = self.model
-        let navigator = self.navigator
-        return {
-            let caller = navigator.caller
-            guard let request = model.playRequest(row: key, card: card.key) else { return }
-            Task { await launcher.play(request, caller: caller) }
         }
     }
 }
