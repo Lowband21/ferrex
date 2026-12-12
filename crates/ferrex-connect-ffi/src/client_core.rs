@@ -5,6 +5,8 @@
 //! mismatch), so the types cross as they are, in this crate's namespace:
 //! `FerrexConnectFfi` in Swift and `com.ferrex.connectivity` in Kotlin.
 mod collections;
+mod feature;
+mod references;
 
 use std::sync::Arc;
 

@@ -3,6 +3,7 @@ import FlatBuffers
 import FerrexFoundation
 import FerrexPresentationCore
 import FerrexPresentationFfi
+import FerrexConnectFfi
 
 /// Detail records from library sync (DET-01 to DET-06), as Android's
 /// `DetailCache.resolve` reads them.
@@ -13,8 +14,8 @@ import FerrexPresentationFfi
 ///   when that archive was synced (Retry on a series library); otherwise its
 ///   series' one bundle is fetched on its own (Android's occurrence
 ///   hydration) and kept apart from the sync cache.
-/// - An item without its library, or a season or episode without its series,
-///   cannot be resolved here: the JSON `references:resolve` family is a later lane.
+/// - A missing library or parent is filled only by a current, authorized
+///   reference. A conflicting hint is never silently redirected.
 @MainActor
 final class LiveDetailRecords: DetailRecordSource {
     private weak var data: LiveClientData?
@@ -28,18 +29,34 @@ final class LiveDetailRecords: DetailRecordSource {
         guard let media = LibraryIdentity.canonical(item.media) else {
             return .loaded(Self.missing("This title's identity is not valid."), freshness: .fresh)
         }
-        guard let library = item.library.flatMap(LibraryIdentity.canonical) else {
-            return .loaded(Self.missing("Details need the title's library. Open it again from its library."),
-                           freshness: .fresh)
+        guard item.shellKeysAreValid,
+              item.library.map({ scope.permits($0.lowercased()) }) ?? true else {
+            return .loaded(Self.missing("This title is outside the libraries this account may browse."), freshness: .fresh)
         }
-        guard scope.permits(library) else {
+        var target = item
+        if item.library == nil || ((item.kind == .season || item.kind == .episode) && item.series == nil) {
+            guard let session = data.featureSession, session.scope == scope else {
+                return .failed(message: "Sign in to resolve this title.")
+            }
+            do {
+                let key = try ContentId(item)
+                let results = try await data.resolve([key], in: session)
+                guard let resolved = results[key], resolved.matches(item), let route = resolved.detailRoute else {
+                    return .loaded(Self.missing("This title is no longer available."), freshness: .fresh)
+                }
+                target = route.item
+            } catch {
+                return .failed(message: "This title could not be checked. Retry.")
+            }
+        }
+        guard let library = target.library.flatMap(LibraryIdentity.canonical), scope.permits(library) else {
             return .loaded(Self.missing("This title is outside the libraries this account may browse."), freshness: .fresh)
         }
         switch item.kind {
         case .movie:
             return await movie(media, library: library, scope: scope, data: data)
         case .series, .season, .episode:
-            let series = item.kind == .series ? media : item.series.flatMap(LibraryIdentity.canonical)
+            let series = item.kind == .series ? media : target.series.flatMap(LibraryIdentity.canonical)
             return await seriesItem(item.kind, media, series: series, library: library, scope: scope, data: data)
         }
     }
@@ -54,7 +71,7 @@ final class LiveDetailRecords: DetailRecordSource {
                 accessor = await repository.movies(scope, library: library)
             }
         }
-        guard data.scope == scope else { return .failed(message: "The session changed. Retry.") }
+        guard data.scope == scope, repository.bound == scope else { return .failed(message: "The session changed. Retry.") }
         guard let movie = accessor?.movieById(media) else {
             return .loaded(Self.missing("Movie not found in the selected repository cache. Retry cache sync or recover the connection."),
                            freshness: freshness(of: library, data: data))
@@ -67,6 +84,10 @@ final class LiveDetailRecords: DetailRecordSource {
         let repository = data.repository
         if let cached = await repository.series(scope, library: library),
            let record = DetailMapping.record(kind, media, in: cached) {
+            guard data.scope == scope, repository.bound == scope, DetailMapping.library(of: record) == library,
+                  DetailMapping.seriesID(of: record) == series else {
+                return .failed(message: "The series no longer matches this title. Retry.")
+            }
             return .loaded(record, freshness: freshness(of: library, data: data))
         }
         guard let series else { return .loaded(Self.missing(Self.notCached(kind)), freshness: .fresh) }
@@ -79,7 +100,8 @@ final class LiveDetailRecords: DetailRecordSource {
             guard let record = DetailMapping.record(kind, media, in: accessor) else {
                 return .loaded(Self.missing(Self.notCached(kind)), freshness: .fresh)
             }
-            guard DetailMapping.library(of: record) == library else {
+            guard data.scope == scope, repository.bound == scope, DetailMapping.library(of: record) == library,
+                  DetailMapping.seriesID(of: record) == series else {
                 return .failed(message: "Series bundle owner did not match")
             }
             return .loaded(record, freshness: .fresh)
@@ -117,6 +139,15 @@ final class LiveDetailRecords: DetailRecordSource {
 /// Required titles are decoded from their bytes (`LibraryWire.text`), never
 /// through the generated force-unwrapped accessor.
 enum DetailMapping {
+    static func seriesID(of record: DetailRecord) -> String? {
+        switch record {
+        case .series(let series, _, _): series.id
+        case .season(_, let series, _): series?.id
+        case .episode(let episode, _, _): episode.series
+        case .movie, .missing: nil
+        }
+    }
+
     static func record(_ kind: ItemKind, _ media: String, in accessor: SeriesLibraryAccessor) -> DetailRecord? {
         switch kind {
         case .movie:

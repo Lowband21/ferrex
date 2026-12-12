@@ -146,13 +146,13 @@ final class LiveClientDataTests: XCTestCase {
 
     /// Items the data cannot place are missing, never guessed.
     @MainActor
-    func testItemsWithoutALibraryOrOutsideTheGrantAreMissing() async throws {
+    func testUnresolvedItemsAreRetryableAndForeignItemsAreMissing() async throws {
         let fixture = LiveDataFixture()
         fixture.data.follow(.ready(fixture.identity()))
         await fixture.data.librariesReady()
         let unplaced = await fixture.records.record(for: ItemKey(kind: .movie, media: fixture.heat.id, series: nil,
                                                                   library: nil))
-        guard case .loaded(.missing, _) = unplaced else { return XCTFail("Expected missing, got \(unplaced)") }
+        guard case .failed = unplaced else { return XCTFail("Expected a retryable lookup failure, got \(unplaced)") }
         let foreign = await fixture.records.record(for: ItemKey(kind: .movie, media: fixture.heat.id, series: nil,
                                                                  library: LibraryFixtures.id(77)))
         guard case .loaded(.missing, _) = foreign else { return XCTFail("Expected missing, got \(foreign)") }

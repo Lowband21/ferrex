@@ -25,6 +25,11 @@ const IOS: &str = concat!(
 /// order. Every fixture has exactly one entry.
 const IOS_ANSWERS: &[(&str, &str, &str)] = &[
     (
+        "media_references/visible_and_missing.json",
+        "mediaReferences",
+        "Missing movie and series plus a visible season and episode.",
+    ),
+    (
         "home_capabilities/source_aware.json",
         "homeCapabilitiesSourceAware",
         "Capabilities choosing the source-aware read with channel resume cards.",

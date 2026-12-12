@@ -8,13 +8,6 @@ use ferrex_client_core::{
     feature::FeatureRequestError,
 };
 
-#[uniffi::remote(Error)]
-pub enum FeatureRequestError {
-    Invalid,
-    Unsupported,
-    Stale,
-}
-
 /// Exact command fields for storage, with no credential or origin.
 #[uniffi::remote(Record)]
 pub struct CollectionWrite {

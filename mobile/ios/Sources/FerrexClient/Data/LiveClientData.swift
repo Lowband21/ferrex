@@ -49,6 +49,11 @@ final class LiveClientData: ClientDataSession {
         guard let binding = repository.binding, binding.scope == scope else { return nil }
         return binding
     }
+    /// New requests require a verified session. A temporarily retained
+    /// library cache is never authority to send a request.
+    private(set) var featureSession: FeatureSession?
+    private(set) var verifiedIdentity: NativeSessionIdentity?
+    private var generation: UInt64 = 0
     private var startup: Task<Void, Never>?
     /// Ends once the startup refresh has published the library list, or stopped.
     private var listing: Task<Void, Never>?
@@ -90,6 +95,16 @@ final class LiveClientData: ClientDataSession {
     // MARK: Session
 
     func follow(_ state: NativeSessionState) {
+        if let identity = state.identity {
+            let next = LibraryScope(identity)
+            if featureSession?.scope != next || verifiedIdentity?.deviceSessionID != identity.deviceSessionID {
+                generation &+= 1
+                featureSession = FeatureSession(scope: next, generation: generation)
+            }
+        } else {
+            featureSession = nil
+        }
+        verifiedIdentity = state.identity
         switch state {
         case .ready(let identity):
             bind(LibraryScope(identity))

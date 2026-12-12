@@ -18,6 +18,163 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
+    /// `media_references/visible_and_missing.json`: Missing movie and series plus a visible season and episode. (4825 bytes)
+    static let mediaReferences = Answer(path: "media_references/visible_and_missing.json", status: 200, retryAfter: nil,
+        sha256: "473cc04c8619c1e191f33535a77972976803bb0b79dc1ff9e3e07803629e39f4", text: #"""
+        {
+          "data": {
+            "authority": {
+              "account_id": "00000000-0000-4000-8000-000000000acc",
+              "corpus_revision": 11,
+              "policy_revision": 7,
+              "server_id": "00000000-0000-4000-8000-00000000005e"
+            },
+            "items": [
+              {
+                "library_id": null,
+                "media_id": {
+                  "Movie": "00000000-0000-4000-8000-000000000101"
+                },
+                "reference": null
+              },
+              {
+                "library_id": null,
+                "media_id": {
+                  "Series": "00000000-0000-4000-8000-000000000202"
+                },
+                "reference": null
+              },
+              {
+                "library_id": "00000000-0000-4000-8000-0000000000a2",
+                "media_id": {
+                  "Season": "00000000-0000-4000-8000-000000000301"
+                },
+                "reference": {
+                  "Season": {
+                    "created_at": "2023-11-14T22:13:20Z",
+                    "details": {
+                      "air_date": null,
+                      "episode_count": 0,
+                      "external_ids": {
+                        "facebook_id": null,
+                        "freebase_id": null,
+                        "freebase_mid": null,
+                        "imdb_id": null,
+                        "instagram_id": null,
+                        "tiktok_id": null,
+                        "tvdb_id": null,
+                        "twitter_id": null,
+                        "wikidata_id": null,
+                        "youtube_id": null
+                      },
+                      "id": 0,
+                      "images": {
+                        "backdrops": [],
+                        "logos": [],
+                        "posters": [],
+                        "stills": []
+                      },
+                      "keywords": [],
+                      "name": "",
+                      "overview": null,
+                      "poster_path": null,
+                      "primary_poster_iid": null,
+                      "runtime": null,
+                      "season_number": 0,
+                      "translations": [],
+                      "videos": []
+                    },
+                    "discovered_at": "2023-11-14T22:13:20Z",
+                    "endpoint": "/seasons/1",
+                    "id": "00000000-0000-4000-8000-000000000301",
+                    "library_id": "00000000-0000-4000-8000-0000000000a2",
+                    "season_number": 1,
+                    "series_id": "00000000-0000-4000-8000-000000000201",
+                    "tmdb_series_id": 400
+                  }
+                }
+              },
+              {
+                "library_id": "00000000-0000-4000-8000-0000000000a2",
+                "media_id": {
+                  "Episode": "00000000-0000-4000-8000-000000000401"
+                },
+                "reference": {
+                  "Episode": {
+                    "created_at": "2023-11-14T22:13:20Z",
+                    "details": {
+                      "air_date": null,
+                      "cast": [],
+                      "content_ratings": [],
+                      "crew": [],
+                      "episode_number": 0,
+                      "external_ids": {
+                        "facebook_id": null,
+                        "freebase_id": null,
+                        "freebase_mid": null,
+                        "imdb_id": null,
+                        "instagram_id": null,
+                        "tiktok_id": null,
+                        "tvdb_id": null,
+                        "twitter_id": null,
+                        "wikidata_id": null,
+                        "youtube_id": null
+                      },
+                      "guest_stars": [],
+                      "id": 0,
+                      "images": {
+                        "backdrops": [],
+                        "logos": [],
+                        "posters": [],
+                        "stills": []
+                      },
+                      "keywords": [],
+                      "metadata_coverage": [],
+                      "name": "",
+                      "overview": null,
+                      "primary_still_iid": null,
+                      "production_code": null,
+                      "runtime": null,
+                      "season_number": 0,
+                      "still_path": null,
+                      "translations": [],
+                      "videos": [],
+                      "vote_average": null,
+                      "vote_count": null
+                    },
+                    "discovered_at": "2023-11-14T22:13:20Z",
+                    "endpoint": "/episodes/1",
+                    "episode_number": 1,
+                    "file": {
+                      "created_at": "2023-11-14T22:13:20Z",
+                      "discovered_at": "2023-11-14T22:13:20Z",
+                      "filename": "sample.mkv",
+                      "id": "00000000-0000-4000-8000-0000000000f1",
+                      "library_id": "00000000-0000-4000-8000-0000000000a2",
+                      "media_file_metadata": null,
+                      "media_id": {
+                        "Episode": "00000000-0000-4000-8000-000000000401"
+                      },
+                      "path": "sample.mkv",
+                      "size": 8192
+                    },
+                    "id": "00000000-0000-4000-8000-000000000401",
+                    "library_id": "00000000-0000-4000-8000-0000000000a2",
+                    "season_id": "00000000-0000-4000-8000-000000000301",
+                    "season_number": 1,
+                    "series_id": "00000000-0000-4000-8000-000000000201",
+                    "tmdb_series_id": 400
+                  }
+                }
+              }
+            ],
+            "request_id": "00000000-0000-4000-8000-00000000beef",
+            "schema_version": 1
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `home_capabilities/source_aware.json`: Capabilities choosing the source-aware read with channel resume cards. (651 bytes)
     static let homeCapabilitiesSourceAware = Answer(path: "home_capabilities/source_aware.json", status: 200, retryAfter: nil,
         sha256: "b592c7d8a6b91ab0738118d073b920964fc34b43f47b55efd95b8b1814cbaa38", text: #"""
@@ -1392,6 +1549,7 @@ enum ClientCoreCorpus {
 
     /// Every answer above, for the byte check.
     static let all: [Answer] = [
+        mediaReferences,
         homeCapabilitiesSourceAware,
         homeCapabilitiesLegacyHome,
         homeCapabilitiesNewerRowSources,

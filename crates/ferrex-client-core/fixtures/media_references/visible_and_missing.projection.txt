@@ -1,0 +1,56 @@
+[
+    ContentResolution {
+        item: ContentId {
+            kind: Movie,
+            media_id: "00000000-0000-4000-8000-000000000101",
+        },
+        route: None,
+    },
+    ContentResolution {
+        item: ContentId {
+            kind: Series,
+            media_id: "00000000-0000-4000-8000-000000000202",
+        },
+        route: None,
+    },
+    ContentResolution {
+        item: ContentId {
+            kind: Season,
+            media_id: "00000000-0000-4000-8000-000000000301",
+        },
+        route: Some(
+            ContentRoute {
+                item: ContentId {
+                    kind: Season,
+                    media_id: "00000000-0000-4000-8000-000000000301",
+                },
+                library_id: "00000000-0000-4000-8000-0000000000a2",
+                series_id: Some(
+                    "00000000-0000-4000-8000-000000000201",
+                ),
+                season_id: None,
+            },
+        ),
+    },
+    ContentResolution {
+        item: ContentId {
+            kind: Episode,
+            media_id: "00000000-0000-4000-8000-000000000401",
+        },
+        route: Some(
+            ContentRoute {
+                item: ContentId {
+                    kind: Episode,
+                    media_id: "00000000-0000-4000-8000-000000000401",
+                },
+                library_id: "00000000-0000-4000-8000-0000000000a2",
+                series_id: Some(
+                    "00000000-0000-4000-8000-000000000201",
+                ),
+                season_id: Some(
+                    "00000000-0000-4000-8000-000000000301",
+                ),
+            },
+        ),
+    },
+]

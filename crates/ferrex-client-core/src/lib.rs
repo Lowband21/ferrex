@@ -15,6 +15,7 @@ pub mod catalog_index;
 pub mod collections;
 pub mod feature;
 pub mod home;
+pub mod references;
 pub mod response;
 #[cfg(test)]
 mod server;
