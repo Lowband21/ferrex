@@ -12,6 +12,8 @@
 //! for UniFFI; its library carries this crate on Android and iOS.
 
 pub mod catalog_index;
+pub mod collections;
+pub mod feature;
 pub mod home;
 pub mod response;
 #[cfg(test)]
