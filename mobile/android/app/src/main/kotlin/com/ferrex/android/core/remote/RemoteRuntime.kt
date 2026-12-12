@@ -48,6 +48,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private val reconnect = RemoteReconnect()
     private var connecting=false
     private var welcomed=false
+    private var helloState: DeviceState? = null
     private var identity: Triple<String,String,String>?=null
     private var lastPing=0L
     /** A session the visible bar adopted on its own; it never holds the link open. */
@@ -93,6 +94,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 when(val event=envelope.event) {
                 RemoteLink.Event.Open -> {
                     connecting=false; link.opened()
+                    helloState=adapter.state
                     link.send(ClientFrame.Hello(Hello(remoteProtocol(),run,listOf(LinkRole.CONTROLLER,LinkRole.OUTPUT),if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "android-tv" else "android-phone",Caps(true,false),adapter.state)))
                 }
                 RemoteLink.Event.Lost -> lost()
@@ -132,10 +134,13 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                     if(link.connected || connecting) { if(welcomed) link.send(ClientFrame.Bye); lost() }
                     reconnect.reset()
                 }
-                adapter.availability(device!=null && visible,!visible)
+                // The server checks expiry before processing each frame. On
+                // resume, ping under the 45s background deadline before State
+                // shortens it to 15s, or a valid socket can expire mid-wake.
                 // A Follow pings quickly so the clock mapping is tight while it acquires.
                 val pingEvery=if(adapter.following) 250L else if(visible) 5000L else 15_000L
                 if(welcomed && now-lastPing>=pingEvery) { lastPing=now; link.send(ClientFrame.Ping(nowUs().toULongUs(),clock?.rttUs())) }
+                adapter.availability(device!=null && visible,!visible)
                 intents.tick(roster.roster.value)
                 adapter.tick()
                 }
@@ -160,6 +165,10 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 roster.replace(null); intents.reconnect(fence)
                 trace("welcome","device" to update.you.clientDeviceId,"boot" to boot)
                 lastPing=now(); link.send(ClientFrame.Ping(nowUs().toULongUs(),clock?.rttUs()))
+                // A visibility change while waiting for Welcome was only
+                // applied locally. Align the peer's deadline with our cadence.
+                if(helloState != null && helloState != adapter.state) link.send(ClientFrame.State(adapter.state))
+                helloState=null
             }
             is RemoteUpdate.RosterChanged -> {
                 val value=snapshot ?: return
@@ -230,6 +239,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         lost(); false
     }
     private fun lost() {
+        helloState=null
         welcomed=false; connecting=false; link.close(); roster.replace(null); reconnect.lost(now())
         // A native callback failure must not kill the connection owner itself.
         try { adapter.cancelUnpromoted() }

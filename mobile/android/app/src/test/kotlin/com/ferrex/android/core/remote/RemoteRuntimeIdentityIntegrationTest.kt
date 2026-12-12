@@ -60,6 +60,30 @@ class RemoteRuntimeIdentityIntegrationTest {
     @Before fun main() { Dispatchers.setMain(dispatcher) }
     @After fun reset() { ContentAccessAuthority.publish(null, null, null, 0); Dispatchers.resetMain() }
 
+    @Test fun wakeRefreshesPresenceBeforeSwitchingToTheShorterForegroundDeadline() = runTest(dispatcher) {
+        Fixture(backgroundScope).use { f ->
+            f.holdWelcome = true
+            f.connect()
+            until("foreground Hello") { f.delayedWelcome != null }
+            // Go into the background between Hello and Welcome. The hub
+            // needs the new cadence even though it missed the transition.
+            f.runtime.visible = false
+            until("local background state") { f.runtime.state.value?.background == true }
+            requireNotNull(f.delayedWelcome).invoke()
+            until("published background state") { "background" in f.received }
+            f.received.clear()
+
+            // Still within the 45s background lease and the local 30s
+            // watchdog, but already beyond the 15s foreground limit.
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(17))
+            f.runtime.visible = true
+            until("foreground update") { "foreground" in f.received && "ping" in f.received }
+            val frames = f.received.toList()
+            assertTrue(frames.indexOf("ping") < frames.indexOf("foreground"))
+            assertEquals(1, f.connections.get())
+        }
+    }
+
     @Test fun nativeFailureAndHalfOpenIdleRecoverRosterWithoutReplacingRuntimeOrPlayer() = runTest(dispatcher) {
         Fixture(backgroundScope).use { f ->
             f.start(this)
@@ -273,6 +297,9 @@ class RemoteRuntimeIdentityIntegrationTest {
         var definiteLoss = false
         val connections = java.util.concurrent.atomic.AtomicInteger()
         @Volatile var respondToPings = true
+        @Volatile var holdWelcome = false
+        @Volatile var delayedWelcome: (() -> Unit)? = null
+        val received = java.util.concurrent.ConcurrentLinkedQueue<String>()
 
         init {
             check(storage.commitSession(AuthSessionRecord(origin, "fixture-token", "fixture-refresh", "Fixture", user.id,
@@ -282,6 +309,9 @@ class RemoteRuntimeIdentityIntegrationTest {
                     "/api/v1/remote" -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
                             connections.incrementAndGet()
+                            if (!holdWelcome) welcome(webSocket)
+                        }
+                        private fun welcome(webSocket: WebSocket) {
                             val key = { id: String -> "{\"account_id\":\"${you.accountId}\",\"client_device_id\":\"$id\"}" }
                             webSocket.send("{\"Welcome\":{\"you\":${key(you.clientDeviceId)},\"boot_id\":\"$boot\",\"server_us\":0}}")
                             webSocket.send("{\"Roster\":{\"boot_id\":\"$boot\",\"rev\":1,\"devices\":[{\"key\":${key(uuid(80))},\"presence\":\"Online\"," +
@@ -290,6 +320,14 @@ class RemoteRuntimeIdentityIntegrationTest {
                         }
                         override fun onMessage(webSocket: WebSocket, text: String) {
                             val frame = decodeRemoteClient(text.encodeToByteArray())
+                            if (holdWelcome) {
+                                if (frame is ClientFrame.Hello) delayedWelcome = { welcome(webSocket) }
+                                if (frame is ClientFrame.Ping) received.add("ping")
+                                if (frame is ClientFrame.State) {
+                                    val state = org.json.JSONObject(text).getJSONObject("State")
+                                    received.add(if (state.getBoolean("background")) "background" else "foreground")
+                                }
+                            }
                             if (respondToPings && frame is ClientFrame.Ping) webSocket.send("{\"Pong\":{\"c0\":${frame.c0},\"s1\":${frame.c0},\"s2\":${frame.c0}}}")
                         }
                     })
@@ -306,7 +344,7 @@ class RemoteRuntimeIdentityIntegrationTest {
                 ContentAccessSnapshot(session.user.id, uuid(10), epoch, epoch, listOf(library),
                     Instant.now().minusSeconds(1).toString(), Instant.now().plusSeconds(300).toString()), epoch)
         }
-        suspend fun start(test: TestScope, role: Role = Role.LEADER) {
+        suspend fun connect() {
             assertEquals(origin to user.id, auth.readStoredSession())
             assertNotNull(auth.authenticatedDeviceIdentity())
             publishGrant(1)
@@ -322,6 +360,9 @@ class RemoteRuntimeIdentityIntegrationTest {
                     }
                 }, definiteIdentityLoss = { definiteLoss })
             runtime.visible = true
+        }
+        suspend fun start(test: TestScope, role: Role = Role.LEADER) {
+            connect()
             with(test) {
                 // Await the actual loop and local WebSocket Welcome before installing a
                 // received session; no private Adapter or identity fields are replaced.
