@@ -21,6 +21,69 @@ class RemoteLinkTest {
     private val welcome=buildJsonObject { put("Welcome",buildJsonObject { put("you",key(me)); put("boot_id",boot); put("server_us",0) }) }.toString()
     private val pong="""{"Pong":{"c0":0,"s1":0,"s2":0}}"""
 
+    @Test fun synchronousUpgradeAndFailureCannotStrandOrRetireTheNextSocket() {
+        class Socket(private val request: Request) : WebSocket {
+            override fun request() = request
+            override fun queueSize() = 0L
+            override fun send(text: String) = true
+            override fun send(bytes: okio.ByteString) = false
+            override fun close(code: Int, reason: String?) = true
+            override fun cancel() = Unit
+        }
+        val attempts = mutableListOf<Pair<Socket, WebSocketListener>>()
+        val factory = object : WebSocket.Factory {
+            override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+                val socket = Socket(request)
+                attempts += socket to listener
+                if (attempts.size == 1) {
+                    listener.onFailure(socket, java.io.IOException("refused"), null)
+                } else {
+                    val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                        .code(101).message("upgrade").build()
+                    listener.onOpen(socket, response)
+                    listener.onMessage(socket, welcome)
+                }
+                return socket
+            }
+        }
+        val link = RemoteLink(factory) { 0L }
+        try {
+            link.connect("http://localhost", "synthetic", context(), me)
+            assertTrue(link.terminated)
+            val stale = link.events.tryReceive().getOrThrow()
+            assertEquals(RemoteLink.Event.Lost, stale.event)
+            link.connect("http://localhost", "synthetic", context(), me)
+            assertEquals(RemoteLink.Event.Open, link.events.tryReceive().getOrThrow().event)
+            link.opened()
+            assertTrue((link.events.tryReceive().getOrThrow().event as RemoteLink.Event.Update).update is RemoteUpdate.Welcome)
+            val (old, callback) = attempts.first()
+            callback.onFailure(old, java.io.IOException("late"), null)
+            assertFalse(link.current(stale))
+            assertTrue(link.connected)
+            assertFalse(link.terminated)
+            assertTrue(link.events.tryReceive().isFailure)
+        } finally { link.close() }
+    }
+
+    @Test fun failingUpgradesBackOffAndConnectivityRestoresTheFastRetry() {
+        val backoff = RemoteReconnect()
+        var now = 10_000L
+        fun delayUntilRetry(): Long {
+            backoff.lost(now)
+            val delay = (0L..8_000L).first { backoff.ready(now + it) }
+            now += delay
+            return delay
+        }
+        assertEquals(250L, delayUntilRetry())
+        repeat(6) { delayUntilRetry() }
+        assertTrue(delayUntilRetry() in 4_000L..8_000L)
+        backoff.lost(now)
+        assertFalse(backoff.ready(now))
+        backoff.reset()
+        assertTrue(backoff.ready(now))
+        assertEquals(250L, delayUntilRetry())
+    }
+
     @Test fun halfOpenSocketExpiresDespiteAcceptedWritesAndReconnects()=runBlocking {
         val server=MockWebServer(); val http=OkHttpClient(); var now=0L
         val link=RemoteLink(http,{now})

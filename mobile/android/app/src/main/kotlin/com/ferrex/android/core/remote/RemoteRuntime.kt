@@ -45,7 +45,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     var qaNativeSampling=false
     var visible=false
     private var lastActive=0L
-    private var retryAt=0L
+    private val reconnect = RemoteReconnect()
     private var connecting=false
     private var welcomed=false
     private var identity: Triple<String,String,String>?=null
@@ -78,7 +78,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     private val network=object:ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) { scope.launch {
         link.checkLiveness()
         if(link.terminated) lost()
-        if(!link.connected) retryAt=0L
+        if(!link.connected) reconnect.reset()
     } } }
     init {
         host.onOrdinarySourceSelection=adapter::localSelection
@@ -108,7 +108,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 val next=device?.let { Triple(it.serverUrl,it.accountId,it.loginGeneration) }
                 val definite=definiteIdentityLoss()
                 if(identity!=next && (next!=null || definite)) {
-                    link.close(); welcomed=false; connecting=false; if(identity!=null || definite) adapter.identityChanged() else adapter.reset(); roster.replace(null); _you.value=null; controller=null; intents.clear(); identity=next; retryAt=0L
+                    link.close(); welcomed=false; connecting=false; if(identity!=null || definite) adapter.identityChanged() else adapter.reset(); roster.replace(null); _you.value=null; controller=null; intents.clear(); identity=next; reconnect.reset()
                     epoch++; linkContext=null; linkDevice=null; clock?.close(); clock=null
                 }
                 val now=now()
@@ -119,16 +119,19 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 val active=device!=null && (visible || foreground || (intents.followed!=null && intents.followed!=adopted))
                 if(active) lastActive=now
                 val retained=device!=null && (active || now-lastActive<30_000)
-                if(retained && !connecting && !link.connected && now>=retryAt) {
+                if(retained && !connecting && !link.connected && reconnect.ready(now)) {
                     credentials.accessToken?.let { token ->
-                        connecting=true; retryAt=now+1000
+                        connecting=true
                         // Rust fences this socket: Welcome must name this device, and stale callbacks drop.
                         val fence=RemoteContext(device!!.serverUrl,device.accountId,epoch,++connection)
                         val key=DeviceKey(device.accountId,device.clientDeviceId)
                         linkContext=fence; linkDevice=key
                         link.connect(device.serverUrl,token,fence,key)
                     }
-                } else if(!retained && (link.connected || connecting)) { if(welcomed) link.send(ClientFrame.Bye); link.close(); lost() }
+                } else if(!retained) {
+                    if(link.connected || connecting) { if(welcomed) link.send(ClientFrame.Bye); lost() }
+                    reconnect.reset()
+                }
                 adapter.availability(device!=null && visible,!visible)
                 // A Follow pings quickly so the clock mapping is tight while it acquires.
                 val pingEvery=if(adapter.following) 250L else if(visible) 5000L else 15_000L
@@ -180,7 +183,10 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 }
             }
             is RemoteUpdate.Command -> adapter.command(update.command)
-            is RemoteUpdate.Pong -> clock?.observe(update.c0,update.s1,update.s2,receivedUs)
+            is RemoteUpdate.Pong -> {
+                reconnect.reset()
+                clock?.observe(update.c0,update.s1,update.s2,receivedUs)
+            }
             is RemoteUpdate.IntentStatus -> {
                 intents.status(update.id,update.status)
                 trace("intent_status","id" to update.id,"status" to when(update.status) {
@@ -224,7 +230,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         lost(); false
     }
     private fun lost() {
-        welcomed=false; connecting=false; link.close(); roster.replace(null); retryAt=now()+250
+        welcomed=false; connecting=false; link.close(); roster.replace(null); reconnect.lost(now())
         // A native callback failure must not kill the connection owner itself.
         try { adapter.cancelUnpromoted() }
         catch(cancelled: CancellationException) { throw cancelled }
