@@ -1,4 +1,5 @@
 //! Credential-at-upgrade transport. Credential refresh does not touch an open link.
+use crate::live_reader::LiveReader;
 use crate::{ApiClient, api_client::StreamEnd};
 use ferrex_remote_core::wire::{ClientFrame, ServerFrame};
 use futures_util::{
@@ -12,7 +13,7 @@ use tokio_tungstenite::{
 };
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 pub struct Sender(SplitSink<Socket, Message>);
-pub struct Receiver(SplitStream<Socket>);
+pub struct Receiver(LiveReader<SplitStream<Socket>>);
 /// Open the link once. A failure says what the connection lifecycle can
 /// check (D6): no answer or a transient status is `Unreachable`, a 401 on the
 /// token still current `Unauthorized`, anything else `Refused`.
@@ -82,7 +83,12 @@ pub async fn connect(api: &ApiClient) -> Result<(Sender, Receiver), StreamEnd> {
         Err(_) => return Err(StreamEnd::Refused),
     };
     let (tx, rx) = socket.split();
-    Ok((Sender(tx), Receiver(rx)))
+    // The foreground device pings every five seconds. Three missed
+    // intervals match the remote service's own presence limit.
+    Ok((
+        Sender(tx),
+        Receiver(LiveReader::new(rx, Duration::from_secs(15))),
+    ))
 }
 impl Sender {
     pub async fn send(&mut self, frame: &ClientFrame) -> Result<(), ()> {

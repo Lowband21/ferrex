@@ -63,4 +63,5 @@ pub mod artwork;
 /// Login-scoped administration with explicit readback and no write replay.
 pub mod admin;
 
+mod live_reader;
 pub mod remote;

@@ -1,6 +1,7 @@
 //! Connection-bound live transport. Reconnection is owned by the application;
 //! this transport never replays an input or retains an execution request.
 use super::{CompanionError, CompanionSession, Delivery, Failure, Result};
+use crate::live_reader::LiveReader;
 use ferrex_core::api::types::companion::live::{
     ClientMessage, PATH, ServerMessage,
 };
@@ -25,7 +26,7 @@ pub enum ReceiverEvent {
 
 pub struct Receiver {
     session: CompanionSession,
-    socket: SplitStream<Socket>,
+    socket: LiveReader<SplitStream<Socket>>,
 }
 fn transport() -> CompanionError {
     CompanionError::new(Failure::Transport, Delivery::Uncertain)
@@ -78,7 +79,10 @@ pub async fn connect(session: CompanionSession) -> Result<(Sender, Receiver)> {
         },
         Receiver {
             session,
-            socket: receiver,
+            socket: LiveReader::new(
+                receiver,
+                std::time::Duration::from_secs(30),
+            ),
         },
     ))
 }
@@ -111,13 +115,7 @@ impl Receiver {
     pub async fn next_event(&mut self) -> Result<ReceiverEvent> {
         loop {
             self.session.check_current()?;
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                self.socket.next(),
-            )
-            .await
-            .map_err(|_| transport())?
-            {
+            match self.socket.next().await {
                 Some(Ok(Message::Text(text))) => {
                     self.session.check_current()?;
                     return serde_json::from_str(&text)

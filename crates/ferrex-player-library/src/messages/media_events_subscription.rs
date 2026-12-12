@@ -103,6 +103,11 @@ where
                 None => {
                     let bearer = api.get_token().await.map(|t| t.access_token);
                     let builder = reqwest::Client::builder()
+                        // Scan, media and image SSE producers send a comment
+                        // every 15 s. Watch bytes, since comments do not
+                        // appear as events and healthy libraries can be quiet.
+                        .connect_timeout(std::time::Duration::from_secs(15))
+                        .read_timeout(std::time::Duration::from_secs(45))
                         .redirect(reqwest::redirect::Policy::none());
                     let builder =
                         if api.scope_key().starts_with("ferrex://server/") {
