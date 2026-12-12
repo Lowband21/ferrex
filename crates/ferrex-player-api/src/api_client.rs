@@ -144,6 +144,9 @@ type ContentAccessReceipt = crate::content_access::ContentAccessReceipt;
 #[derive(Clone)]
 pub struct ApiClient {
     pub(crate) client: Client,
+    /// Reuse the endpoint's no-redirect pool for media cards, home and
+    /// catalog reads. Each capture still fences its own login generation.
+    native_http: Client,
     /// Shared by every captured personal lineage, so reads reuse one pool.
     /// The lineage's generation/owner fence, not this client, gates sends.
     personal_http: Client,
@@ -208,6 +211,11 @@ impl std::fmt::Debug for ApiClient {
 impl ApiClient {
     /// Create a new API client
     pub fn new(base_url: String) -> Self {
+        Self::build_for_route(base_url, false)
+            .expect("Failed to create HTTP client")
+    }
+
+    fn build_for_route(base_url: String, direct: bool) -> Result<Self> {
         // Normalize the provided base URL so we don't trip over missing schemes
         // Rationale: many users will provide "localhost:3000" which reqwest rejects.
         // We add http:// if missing and trim a trailing slash to prevent double slashes.
@@ -243,32 +251,38 @@ impl ApiClient {
         }
 
         let base_url = normalize(base_url);
-        let client = Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            // In development, don't follow redirects to avoid HTTP->HTTPS issues
-            .redirect(if cfg!(debug_assertions) {
-                reqwest::redirect::Policy::none()
+        let builder = || {
+            let client = Client::builder().timeout(Duration::from_secs(30));
+            if direct {
+                // Keep the process-owned loopback route off system proxies.
+                // Playback and control sockets share this listener.
+                client.no_proxy().pool_max_idle_per_host(8)
             } else {
-                reqwest::redirect::Policy::default()
-            })
-            .danger_accept_invalid_certs(cfg!(debug_assertions)) // Accept self-signed certs in dev
-            .build()
-            .expect("Failed to create HTTP client");
-        let personal_http = Client::builder()
-            .timeout(Duration::from_secs(30))
+                client.danger_accept_invalid_certs(cfg!(debug_assertions))
+            }
+        };
+        let native_http = builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        // Only ordinary, non-development API requests follow redirects.
+        let client = if direct || cfg!(debug_assertions) {
+            native_http.clone()
+        } else {
+            builder().build()?
+        };
+        let personal_http = builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .danger_accept_invalid_certs(cfg!(debug_assertions))
-            .build()
-            .expect("Failed to create personal HTTP client");
+            .build()?;
 
         info!(
             "[ApiClient] Creating new API client with base URL: {}",
             diagnostic_endpoint(&base_url)
         );
 
-        Self {
+        Ok(Self {
             client,
+            native_http,
             personal_http,
             scope_key: Self::normalize_scope(&base_url)
                 .unwrap_or_else(|_| base_url.clone()),
@@ -286,7 +300,7 @@ impl ApiClient {
             companion_epoch: Arc::new(AtomicU64::new(0)),
             retired: Arc::new(AtomicBool::new(false)),
             index_capabilities: Default::default(),
-        }
+        })
     }
 
     /// Bind immutable HTTP routing to a durable profile. The direct connector
@@ -321,28 +335,12 @@ impl ApiClient {
                 );
             }
         }
-        let mut client = Self::new(route);
+        let mut client = Self::build_for_route(
+            route,
+            profile.expected_server_id().is_some(),
+        )?;
         client.scope_key = scope;
         client.expected_server_id = profile.expected_server_id();
-        if client.expected_server_id.is_some() {
-            // A process-owned bridge must never be sent through an HTTP proxy,
-            // even when the machine has a global proxy configured.
-            // These pools share the loopback listener with native playback
-            // and control sockets. Leave room for them after a gallery burst.
-            client.client = Client::builder()
-                .no_proxy()
-                .pool_max_idle_per_host(8)
-                .timeout(Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?;
-            client.personal_http = Client::builder()
-                .no_proxy()
-                .pool_max_idle_per_host(8)
-                .timeout(Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .build()?;
-        }
         Ok(client)
     }
 
@@ -415,25 +413,10 @@ impl ApiClient {
     pub(crate) fn capture_native_lineage(
         &self,
     ) -> std::result::Result<NativeLineage, crate::history::HistoryError> {
-        let generation = self.session_generation.load(Ordering::SeqCst);
-        let builder = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .danger_accept_invalid_certs(cfg!(debug_assertions));
-        let builder = if self.expected_server_id.is_some() {
-            builder.no_proxy()
-        } else {
-            builder
-        };
-        let client = builder.build().map_err(|_| {
-            crate::history::HistoryError::local(
-                crate::history::HistoryFailure::Unavailable,
-            )
-        })?;
         Ok(NativeLineage {
-            generation,
+            generation: self.session_generation.load(Ordering::SeqCst),
             owner: self.session_generation.clone(),
-            client,
+            client: self.native_http.clone(),
         })
     }
 
@@ -2609,6 +2592,113 @@ mod tests {
             user_id: None,
             scope: Default::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn independent_native_reads_reuse_one_socket_without_reusing_a_login()
+    {
+        for direct in [true, false] {
+            native_reads_on_one_socket(direct).await;
+        }
+    }
+
+    async fn native_reads_on_one_socket(direct: bool) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        // Only accept once. The four reads use different captures and the
+        // credential changes twice while the socket remains connected.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let client = if direct {
+            let profile = crate::ServerProfile::Direct {
+                descriptor: crate::ConnectionDescriptor {
+                    version: 1,
+                    server_id: Uuid::new_v4(),
+                    endpoint_key: "ab".repeat(32),
+                    addresses: vec!["media.example:33111".into()],
+                    directory_url: None,
+                    relay_url: None,
+                },
+            };
+            ApiClient::for_profile(
+                &profile,
+                format!("{url}/__ferrex_connect/{}", "a".repeat(43)),
+            )
+            .unwrap()
+        } else {
+            ApiClient::new(url)
+        };
+        let server = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(socket);
+            for expected in ["one", "one", "rotated", "two"] {
+                let mut auth = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(
+                        io.read_line(&mut line).await.unwrap(),
+                        0,
+                        "native read closed its pool"
+                    );
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("authorization")
+                    {
+                        auth.push(value.trim().to_owned());
+                    }
+                }
+                assert_eq!(auth, [format!("Bearer {expected}")]);
+                io.get_mut()
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        let read = async |lineage: &NativeLineage| {
+            client
+                .native_request_bytes(
+                    lineage,
+                    reqwest::Method::GET,
+                    "/api/v1/native/capabilities",
+                    &[],
+                    None,
+                    false,
+                    32,
+                    "application/json",
+                    &[],
+                )
+                .await
+        };
+        let consumer = async {
+            client.set_token(Some(fake_token("one"))).await;
+            let old = client.capture_native_lineage().unwrap();
+            assert_eq!(read(&old).await.unwrap(), b"ok");
+            assert_eq!(
+                read(&client.clone().capture_native_lineage().unwrap())
+                    .await
+                    .unwrap(),
+                b"ok"
+            );
+            client.set_refreshed_token(fake_token("rotated")).await;
+            assert_eq!(read(&old).await.unwrap(), b"ok");
+            client.set_token(Some(fake_token("two"))).await;
+            assert!(read(&old).await.is_err());
+            assert_eq!(
+                read(&client.capture_native_lineage().unwrap())
+                    .await
+                    .unwrap(),
+                b"ok"
+            );
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, consumer);
+        })
+        .await
+        .expect("native reads opened another socket");
     }
 
     // Real loopback HTTP exercises reqwest's header replacement and body replay.
