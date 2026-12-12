@@ -273,6 +273,7 @@ pub async fn start(
             server_id,
             key,
             listener.endpoint.clone(),
+            listener.mapping.clone(),
             listener.cancel.clone(),
             &listener.tasks,
         );

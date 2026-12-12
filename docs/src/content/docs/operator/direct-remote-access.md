@@ -152,7 +152,9 @@ FERREX_DIRECT_PUBLISH=true
 
 NixOS equivalents are `services.ferrex.direct.directory.url` and `.publish`. Publication requires direct access plus explicit advertised addresses or requested mapping. Owner DNS candidates are resolved to globally routable IP literals for signed publication. Private, loopback, link-local, carrier-grade NAT, multicast, documentation, and transition ranges are excluded; explicit owner descriptors can still contain LAN addresses for local use.
 
-The server refreshes a five-minute record approximately every two minutes. Records bind the UUID, public key, sequence, addresses, and expiry with the transport key's signature. The directory durably remembers the sequence, and a saved client checks every update against its pinned identity. Address discovery cannot replace that pin. Clients try a saved route first, then a bounded directory lookup when needed; total direct dialing is bounded.
+The server refreshes a five-minute record approximately every two minutes. A gateway lease change wakes the publisher early. If no public address is ready at startup, the server checks again after two seconds and backs off on repeated failures. It spaces publication requests at least 11 seconds apart to stay within the directory limit.
+
+Records bind the UUID, public key, sequence, addresses, and expiry with the transport key's signature. The directory durably remembers the sequence, and a saved client checks every update against its pinned identity. Address discovery cannot replace that pin. Clients try a saved route first, then a bounded directory lookup when needed. Total direct dialing is bounded.
 
 Once a fresh publication exists:
 
