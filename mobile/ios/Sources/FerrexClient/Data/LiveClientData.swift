@@ -43,6 +43,8 @@ final class LiveClientData: ClientDataSession {
     /// A new request id for the library index (canonical lowercase). Tests replace it.
     var makeRequestID: @MainActor () -> String = { UUID().uuidString.lowercased() }
     private(set) var scope: LibraryScope?
+    /// Home also follows changes of ready interval that keep the same library grant.
+    var homeSessionDidChange: (@MainActor () -> Void)?
     /// A refusal keeps the scope for recovery while it withdraws access.
     /// Check the repository binding as well before timing or continuing a read.
     var readBinding: LibraryRepository.Binding? {
@@ -97,6 +99,7 @@ final class LiveClientData: ClientDataSession {
     // MARK: Session
 
     func follow(_ state: NativeSessionState) {
+        defer { homeSessionDidChange?() }
         defer { features.follow() }
         if let identity = state.identity {
             let next = LibraryScope(identity)

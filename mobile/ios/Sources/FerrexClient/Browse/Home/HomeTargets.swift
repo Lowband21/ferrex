@@ -53,6 +53,12 @@ struct HomePlacements {
     }
 }
 
+/// The current grant was rejected. Home must also withdraw the cards
+/// that already have local placements, even before the session changes.
+struct HomeAccessRefusal: Error {
+    let message: String
+}
+
 /// Optional for feeds that already supply complete routes. The live source
 /// returns one answer per target, in order. An explicit nil is terminal for
 /// this snapshot. A failed read may be retried by the person using Home.

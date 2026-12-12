@@ -112,9 +112,7 @@ public final class HomeFeedModel {
             status = .unsupported
             error = nil
         case .refused(let message):
-            discardRows()
-            status = .error
-            error = message
+            refuse(message)
         case .failure(let message):
             status = .error
             error = message
@@ -183,6 +181,15 @@ public final class HomeFeedModel {
         pendingCatalog = nil
         placements.answers.removeAll()
         visible.removeAll()
+    }
+
+    private func refuse(_ message: String) {
+        discardRows()
+        status = .error
+        error = message
+        // Invalidate old buttons without starting another read. A new
+        // binding or an explicit Retry can load Home again.
+        readRevision &+= 1
     }
 
     private func receive(_ change: HomeChange) {
@@ -292,6 +299,12 @@ public final class HomeFeedModel {
             let routes: [BrowseDetailRoute?]?
             do {
                 routes = try await source.resolveTargets(targets)
+            } catch let refusal as HomeAccessRefusal {
+                guard !Task.isCancelled, token == self.generation else { return }
+                self.cancelBatch()
+                self.refuse(refusal.message)
+                self.publish()
+                return
             } catch is CancellationError {
                 guard !Task.isCancelled, token == self.generation else { return }
                 self.batch = nil

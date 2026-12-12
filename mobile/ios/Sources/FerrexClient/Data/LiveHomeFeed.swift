@@ -17,6 +17,8 @@ import FerrexPresentationCore
 /// - The Home projection has no library. Use only unambiguous, permitted
 ///   cache matches. Never start sync or hold Home for the library list.
 ///   Subsequent publications update the retained cards independently.
+/// - Missing visible targets go to the shared batch resolver under the
+///   original read's FeatureSession. Detail owns single-bundle hydration.
 /// - A refusal or a mismatch is a failure Home shows with Retry; nothing is
 ///   retried on its own.
 /// - The read is the session's, not the view's: leaving Home cancels the
@@ -24,26 +26,45 @@ import FerrexPresentationCore
 ///   nothing reads again. A session change still ends it (the seam answers
 ///   stale, and every await re-checks the scope).
 @MainActor
-final class LiveHomeFeed: HomeUpdateSource {
+final class LiveHomeFeed: HomeUpdateSource, HomeTargetSource {
     static let capabilitiesPath = "api/v1/native-capabilities"
 
     private weak var data: LiveClientData?
+    private var access: HomeAccess?
+    typealias Lookup = @MainActor (LiveClientData, [ContentId], FeatureSession) async throws -> [ContentId: ContentRoute]
+    private let lookup: Lookup
 
-    init(data: LiveClientData) {
+    init(data: LiveClientData, lookup: @escaping Lookup = { data, items, session in
+        try await data.resolve(items, in: session)
+    }) {
         self.data = data
+        self.lookup = lookup
     }
 
-    var homeAuthority: Authority? { data?.readBinding?.scope.authority }
+    var homeAuthority: Authority? {
+        guard let access, data?.homeAccess == access else { return nil }
+        return access.session.scope.authority
+    }
 
     func observeHome(_ receive: @escaping @MainActor (HomeChange) -> Void) {
+        // The session can become ready between creating the feed and
+        // attaching a Browse store. Subscribe to the current interval too.
+        access = data?.homeAccess
+        data?.homeSessionDidChange = { [weak self] in
+            guard let self, self.access != self.data?.homeAccess else { return }
+            self.access = self.data?.homeAccess
+            receive(.access)
+        }
         data?.repository.catalogDidChange = { [weak self] state, complete in
             guard let self else { return }
             guard let state else {
+                self.access = self.data?.homeAccess
                 receive(.access)
                 return
             }
-            guard let scope = self.data?.readBinding?.scope, scope == state.scope else { return }
-            let publication = HomePlacement(state, scope)
+            guard let access = self.access, self.data?.permitsHome(access) == true,
+                  access.session.scope == state.scope else { return }
+            let publication = HomePlacement(state, access.session.scope)
             let changed = complete || state.movieAccessor != nil || state.seriesAccessor != nil
             receive(.catalog(HomeCatalogUpdate(libraries: publication.libraries,
                                                selected: changed ? state.selectedLibraryId : nil, complete: complete,
@@ -52,17 +73,21 @@ final class LiveHomeFeed: HomeUpdateSource {
     }
 
     func home() async -> HomeFeedOutcome {
-        guard let data, let binding = data.readBinding else { return .failure("Sign in to load Home.") }
+        guard let data, let access = data.homeAccess else { return .failure("Sign in to load Home.") }
+        self.access = access
+        guard !data.repository.state.libraryAccessRefused else {
+            return .refused(ClientCoreReadFailure.response(.Forbidden).message)
+        }
         // This work belongs to the session. The view leaving Home does not
         // cancel the shared read or turn a completed read into a cancellation.
         let work = Task { @MainActor () throws -> HomeFeedOutcome in
             // The session can end before this work first runs. A departing
             // view alone still leaves the session's shared read intact.
-            guard data.readBinding == binding else { return .failure(ClientCoreReadFailure.transport(.stale).message) }
+            guard data.permitsHome(access) else { return .failure(ClientCoreReadFailure.transport(.stale).message) }
             let probe = PlaybackDiagnostics.shared.begin(.home, classifyUse: true)
             do {
-                let result = try await self.read(data, binding)
-                guard data.readBinding == binding else {
+                let result = try await self.read(data, access)
+                guard data.permitsHome(access) else {
                     probe?.finish(.cancelled)
                     return .failure(ClientCoreReadFailure.transport(.stale).message)
                 }
@@ -73,24 +98,68 @@ final class LiveHomeFeed: HomeUpdateSource {
                 }
                 return result
             } catch {
-                probe?.finish(error is CancellationError || data.readBinding != binding ? .cancelled : .failed)
+                probe?.finish(error is CancellationError || !data.permitsHome(access) ? .cancelled : .failed)
                 throw error
             }
         }
         do {
             return try await work.value
+        } catch let failure as NativeRequestError {
+            return ClientCoreReadFailure.transport(failure).homeOutcome
         } catch {
             return .failure("The Home read stopped. Retry.")
         }
     }
 
-    private func read(_ data: LiveClientData, _ binding: LibraryRepository.Binding) async throws -> HomeFeedOutcome {
-        let scope = binding.scope
+    func resolveTargets(_ targets: [HomeTarget]) async throws -> [BrowseDetailRoute?] {
+        guard let data, let access, data.homeAccess == access else { throw CancellationError() }
+        let session = access.session
+        try Task.checkCancellation()
+        guard !data.repository.state.libraryAccessRefused else {
+            throw HomeAccessRefusal(message: ClientCoreReadFailure.response(.Forbidden).message)
+        }
+        let ids = targets.map(\.contentID)
+        let routes: [ContentId: ContentRoute]
+        do {
+            routes = try await lookup(data, ids, session)
+        } catch {
+            try Task.checkCancellation()
+            guard self.access == access, data.permitsHome(access) else { throw CancellationError() }
+            let failure: ClientCoreReadFailure
+            switch error {
+            case let response as ResponseError: failure = .response(response)
+            case let transport as NativeRequestError: failure = .transport(transport)
+            default: throw error
+            }
+            // An older server may lack the reference endpoint. Its 404
+            // says nothing about access to the Home rows already on screen.
+            guard failure.withdrawsHomeAccess else { throw error }
+            throw HomeAccessRefusal(message: failure.message)
+        }
+        try Task.checkCancellation()
+        try data.requireCurrent(session)
+        guard self.access == access, data.permitsHome(access) else { throw CancellationError() }
+        // Before the first list, rely on the shared answer and current grant.
+        // Once a directory exists, it also has to confirm the library's kind.
+        let state = data.repository.state
+        let listed = state.hasLibraryList ? state.homeLibraries : nil
+        return zip(targets, ids).map { target, id in
+            guard let resolved = routes[id], resolved.item == id, let route = resolved.detailRoute,
+                  session.scope.permits(route.library.value), target.matches(route),
+                  listed?.contains(.owner(of: route)) != false else { return nil }
+            return route
+        }
+    }
+
+    private func read(_ data: LiveClientData, _ access: HomeAccess) async throws -> HomeFeedOutcome {
+        let scope = access.session.scope
         let stale = HomeFeedOutcome.failure(ClientCoreReadFailure.transport(.stale).message)
+        // Warm cards use the same verified grant as reference requests.
+        try data.requireCurrent(access.session)
         let ask = NativeRequest(.get, path: Self.capabilitiesPath, accept: .json, evidence: [.reachability])
         var phase = PlaybackDiagnostics.shared.begin(.homeCapabilities)
         var outcome: PlaybackDiagnostic.Outcome = .failed
-        defer { phase?.finish(data.readBinding == binding ? outcome : .cancelled) }
+        defer { phase?.finish(data.permitsHome(access) ? outcome : .cancelled) }
         let capabilities: HomeCapabilities
         switch try await ClientCoreReads.exchange(data.send, ask).flatMap({ answer in
             ClientCoreReads.decoding {
@@ -100,7 +169,7 @@ final class LiveHomeFeed: HomeUpdateSource {
         case .failure(let failure): return failure.homeOutcome
         case .success(let decoded): capabilities = decoded
         }
-        guard data.readBinding == binding else { return stale }
+        guard data.permitsHome(access) else { return stale }
         phase?.finish()
         phase = nil
         guard ClientCoreReads.canonical(capabilities.serverId) == scope.grant.serverID,
@@ -116,12 +185,12 @@ final class LiveHomeFeed: HomeUpdateSource {
         case .failure(let failure): return failure.homeOutcome
         case .success(let received): answer = received
         }
-        guard data.readBinding == binding else { return stale }
+        guard data.permitsHome(access) else { return stale }
         let grant = scope.grant
         let decoded = await Task.detached(priority: .userInitiated) {
             HomeDecoding.rows(read: homeRead, answer: answer, grant: grant)
         }.value
-        guard data.readBinding == binding else { return stale }
+        guard data.permitsHome(access) else { return stale }
         let rows: [HomeRow]
         switch decoded {
         case .failure(let failure): return failure.homeOutcome
@@ -129,8 +198,8 @@ final class LiveHomeFeed: HomeUpdateSource {
         }
         phase?.finish()
         phase = PlaybackDiagnostics.shared.begin(.homePlacement)
-        var placement = await HomePlacement.load(data, binding)
-        guard data.readBinding == binding else { return stale }
+        var placement = await HomePlacement.load(data, access)
+        guard data.permitsHome(access) else { return stale }
         var shown: [HomeFeedRow] = []
         for row in rows {
             guard let mapped = placement.row(row) else { return .failure(ClientCoreReadFailure.response(.Malformed).message) }
@@ -143,17 +212,41 @@ final class LiveHomeFeed: HomeUpdateSource {
     }
 }
 
+/// The shared session changes on a new login. A cache clear can also
+/// replace the repository binding during the same login. Retain both.
+private struct HomeAccess: Equatable {
+    let session: FeatureSession
+    let binding: LibraryRepository.Binding
+}
+
+private extension LiveClientData {
+    var homeAccess: HomeAccess? {
+        guard let session = featureSession, let binding = readBinding, binding.scope == session.scope else { return nil }
+        return HomeAccess(session: session, binding: binding)
+    }
+
+    func permitsHome(_ access: HomeAccess) -> Bool {
+        homeAccess == access && !repository.state.libraryAccessRefused
+    }
+}
+
 private extension ClientCoreReadFailure {
     /// Never reuse a retained grant after a refusal, even if the session
     /// owner has not yet published the updated binding.
-    var homeOutcome: HomeFeedOutcome {
+    var withdrawsHomeAccess: Bool {
         switch self {
         case .mismatch, .transport(.stale), .transport(.notReady),
-             .response(.Unauthorized), .response(.Forbidden), .response(.NotFound), .response(.Conflict):
-            .refused(message)
-        case .transport(.http(let status)) where [401, 403, 404].contains(status):
-            .refused(message)
-        default: .failure(message)
+             .response(.Unauthorized), .response(.Forbidden), .response(.Conflict):
+            true
+        case .transport(.http(let status)): [401, 403, 409].contains(status)
+        default: false
+        }
+    }
+
+    var homeOutcome: HomeFeedOutcome {
+        switch self {
+        case .response(.NotFound), .transport(.http(404)): .refused(message)
+        default: withdrawsHomeAccess ? .refused(message) : .failure(message)
         }
     }
 }
@@ -221,14 +314,14 @@ struct HomePlacement {
         }
     }
 
-    static func load(_ data: LiveClientData, _ binding: LibraryRepository.Binding) async -> HomePlacement {
-        let scope = binding.scope
+    fileprivate static func load(_ data: LiveClientData, _ access: HomeAccess) async -> HomePlacement {
+        let scope = access.session.scope
         let repository = data.repository
         let state = repository.state
         var cache = HomePlacement(state, scope)
         guard state.scope == scope else { return cache }
         for library in cache.libraries where scope.permits(library.id) {
-            guard data.readBinding == binding else { break }
+            guard data.permitsHome(access) else { break }
             switch library.kind {
             case .movies:
                 if cache.movies[library.id] == nil {
@@ -333,6 +426,18 @@ struct HomePlacement {
                            pinned: row.pinned, hidden: row.hidden, state: row.status.browse, items: items,
                            reason: row.reason, unavailableReason: row.unavailableReason,
                            collection: row.collectionId.flatMap { BrowseID($0) })
+    }
+}
+
+private extension HomeTarget {
+    var contentID: ContentId {
+        let type: HomeMediaKind = switch kind {
+        case .movie: .movie
+        case .series: .series
+        case .season: .season
+        case .episode: .episode
+        }
+        return type.contentId(media.value)
     }
 }
 

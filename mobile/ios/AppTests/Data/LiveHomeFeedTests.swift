@@ -326,12 +326,20 @@ final class LiveHomeFeedTests: XCTestCase {
         XCTAssertEqual(signedOut, .failure("Sign in to load Home."))
     }
 
-    /// The composed app on live data: Home is the live feed and shows the
-    /// server's rows once the session is ready.
+    /// The composed app uses the shared resolver for cold Home demand. This
+    /// fixture has two unavailable targets and a season and episode in Shows.
     @MainActor
     func testTheComposedAppShowsLiveHome() async throws {
         let fixture = CorpusDataFixture()
         sourceAware(fixture)
+        let path = "api/v1/media/references:resolve"
+        fixture.json.answer(path, corpus: ClientCoreCorpus.mediaReferences)
+        fixture.data.makeRequestID = { LibraryFixtures.id(0xbeef) }
+        fixture.library.held = ["api/v1/libraries/" + CorpusSession.movies + "/movie-batches:fetch"]
+        defer {
+            fixture.library.held.removeAll()
+            fixture.library.release()
+        }
         let runtime = FakeSessionRuntime(state: .ready(CorpusSession.identity()))
         let data = fixture.data
         let app = ClientAppModel(composition: ClientComposition(
@@ -344,5 +352,58 @@ final class LiveHomeFeedTests: XCTestCase {
         await home.loadIfNeeded()
         XCTAssertEqual(home.presentation.status, .ready)
         XCTAssertEqual(home.presentation.rows.first?.cards.map(\.title), ["Arrival", "Severance"])
+        let shelf = "collection_000000000000400080000000000000c0"
+        let movie = "movie:" + id(0x101)
+        let show = "series:" + id(0x201)
+        let episode = "episode:" + id(0x401)
+        home.setVisible(true, row: "continue_watching", card: movie)
+        home.setVisible(true, row: "recently_added", card: "series:" + id(0x202))
+        home.setVisible(true, row: shelf, card: "season:" + id(0x301))
+        home.setVisible(true, row: shelf, card: episode)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while home.route(row: shelf, card: episode) == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let route = try XCTUnwrap(home.route(row: shelf, card: episode))
+        XCTAssertEqual(route.library.value, CorpusSession.shows)
+        XCTAssertEqual(route.series?.value, id(0x201))
+        XCTAssertEqual(home.route(row: "continue_watching", card: show), route)
+        XCTAssertEqual(home.playRequest(row: "continue_watching", card: show)?.hint, .nextEpisode)
+        XCTAssertNil(home.route(row: "continue_watching", card: movie))
+        XCTAssertEqual(fixture.json.requests.last?.method, .post)
+        XCTAssertEqual(fixture.json.requests.last?.evidence, [.reachability, .accessRefusal])
+        fixture.library.held.removeAll()
+        fixture.library.release()
+        await data.librariesReady()
+        await home.loadIfNeeded()
+        XCTAssertNil(home.route(row: "continue_watching", card: movie), "The explicit unavailable answer wins")
+        XCTAssertEqual(fixture.json.paths(), [LiveHomeFeed.capabilitiesPath, "api/v1/home", path])
+        XCTAssertFalse(fixture.library.paths().contains { $0.contains("series-bundles") })
+
+        // Tap the series card. Its action names a specific episode. Navigation
+        // and detail should use that placement without resolving it again.
+        let shell = app.shell
+        let records = try XCTUnwrap(app.detail?.services.records)
+        let rail = try XCTUnwrap(home.presentation.rows.first { $0.kind == .continueWatching })
+        let card = try XCTUnwrap(rail.cards.first { $0.key == show })
+        let actions = HomeCardActions(row: rail.key, store: browse, model: home,
+                                      navigator: PhoneShellBrowseNavigator(shell: shell))
+        let open = try XCTUnwrap(actions.open(card))
+        let root = shell.view.top.id
+        browse.viewports.record(BrowseViewport(item: rail.key, index: 0), for: HomeScreen.viewportKey)
+        open()
+        XCTAssertEqual(shell.view.top.surface, .detail(item: route.item))
+        guard case .loaded(.episode(let selected, _, _), _) = await records.record(for: route.item) else {
+            return XCTFail("The cold Home action did not open its next episode")
+        }
+        XCTAssertEqual(selected.id, id(0x401))
+        XCTAssertEqual(fixture.library.paths().filter { $0.contains("series-bundles") },
+                       ["api/v1/libraries/" + CorpusSession.shows + "/series-bundles:fetch"])
+        shell.back(.explicit)
+        XCTAssertEqual(shell.view.top.id, root)
+        XCTAssertEqual(shell.takeAnchor(for: root), ViewportAnchor(item: rail.key, index: 0, offset: 0))
+        await home.loadIfNeeded()
+        XCTAssertEqual(fixture.json.count(path), 1)
+        XCTAssertEqual(fixture.json.count("api/v1/home"), 1)
     }
 }

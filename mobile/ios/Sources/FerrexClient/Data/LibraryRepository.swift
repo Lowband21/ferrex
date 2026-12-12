@@ -82,6 +82,14 @@ struct LibraryRepositoryState: Sendable {
     var movieAccessor: MovieLibraryAccessor?
     var seriesAccessor: SeriesLibraryAccessor?
     var freshness: LibrarySyncFreshness = .empty
+
+    /// A refused directory admits no actions. A pending first read and a
+    /// failed sync of one library do not withdraw the whole catalog.
+    var libraryAccessRefused: Bool {
+        guard !hasLibraryList, selectedLibraryId == nil,
+              case .errorRetryable(_, let reason) = freshness else { return false }
+        return reason == .authRequired || reason == .notFound
+    }
 }
 
 /// Library sync for the bound account (Android `LibraryRepository`).
@@ -115,8 +123,8 @@ final class LibraryRepository {
     }
     private(set) var binding: Binding?
     var bound: LibraryScope? { binding?.scope }
-    /// A new verified cache view, the library list changing, or withdrawal
-    /// (nil). Progress alone does not cause consumers to rescan a catalog.
+    /// A new verified cache view, the library list changing, or an access
+    /// change (nil). Progress alone does not cause consumers to rescan a catalog.
     /// A successful complete sync can also establish an item's deletion.
     var catalogDidChange: (@MainActor (LibraryRepositoryState?, _ complete: Bool) -> Void)?
     private let transport: any LibrarySyncTransport
@@ -128,6 +136,7 @@ final class LibraryRepository {
         let kind: LibraryPayloadKind
 
         func isListed(in state: LibraryRepositoryState) -> Bool {
+            guard !state.libraryAccessRefused else { return false }
             guard state.hasLibraryList else { return true }
             let expected: LibraryKind = kind == .movieBatches ? .movies : .series
             return state.libraries.contains { $0.id == library && $0.kind == expected }
@@ -135,6 +144,9 @@ final class LibraryRepository {
     }
 
     private var jobs: [JobKey: (token: UUID, task: Task<LibraryRepositoryState, Never>)] = [:]
+    /// Startup and a manual retry may both ask for the directory. Only the
+    /// most recent read may cache a list, withdraw access or restore it.
+    private var listRequest: UUID?
     /// The tail of admission and purge work on the store. Every read and write
     /// waits for the tail it saw first, so the bound partition is admitted
     /// before anything of it is read or written.
@@ -152,6 +164,7 @@ final class LibraryRepository {
     /// scope stays, and the cache admits only this scope's partition.
     func bind(_ scope: LibraryScope) {
         guard scope != bound else { return }
+        listRequest = nil
         binding = Binding(scope)
         reset()
         enqueue { await $0.admit(scope.partition) }
@@ -160,6 +173,7 @@ final class LibraryRepository {
     /// No scope is bound (signed out): nothing stays published or admitted.
     func unbind() {
         guard bound != nil else { return }
+        listRequest = nil
         binding = nil
         reset()
         enqueue { await $0.revoke() }
@@ -244,26 +258,35 @@ final class LibraryRepository {
     private func refresh(_ scope: LibraryScope, selectedLibraryId: String?, syncSelected: Bool,
                          syncSeriesSelected: Bool, listed: (@MainActor () -> Void)?) async throws
         -> LibraryRepositoryState {
+        let request = UUID()
+        listRequest = request
         await admitted()
-        try Task.checkCancellation()
+        try checkListRequest(request)
         guard scope == bound else { return LibraryRepositoryState() }
-        var syncing = state
-        syncing.scope = scope
-        syncing.freshness = .syncing
-        publish(syncing)
+        // Only a successful directory read can lift a refusal. In particular,
+        // starting a retry and finding an old list on disk cannot lift it.
+        if !state.libraryAccessRefused {
+            var syncing = state
+            syncing.scope = scope
+            syncing.freshness = .syncing
+            publish(syncing)
+        }
 
         let libraries: [LibraryInfo]
         var probe = PlaybackDiagnostics.shared.begin(.libraryList, classifyUse: true)
         var listResult: PlaybackDiagnostic.Outcome = .failed
         defer { probe?.finish(bound == scope ? listResult : .cancelled) }
         let load: LibraryLoad
-        do { load = try await loadLibraries(scope) }
-        catch {
+        do {
+            load = try await loadLibraries(scope, request: request)
+            try checkListRequest(request)
+        } catch {
             if error is CancellationError { listResult = .cancelled }
             throw error
         }
-        // A refresh its owner replaced or stopped goes no further.
-        try Task.checkCancellation()
+        if state.libraryAccessRefused {
+            guard case .online = load else { return state }
+        }
         switch load {
         case .online(let list):
             listResult = .completed
@@ -650,10 +673,16 @@ final class LibraryRepository {
         case corrupt(String, Int)
     }
 
-    private func loadLibraries(_ scope: LibraryScope) async throws -> LibraryLoad {
-        switch try await transport.fetchLibraries() {
+    private func checkListRequest(_ request: UUID) throws {
+        try Task.checkCancellation()
+        guard request == listRequest else { throw CancellationError() }
+    }
+
+    private func loadLibraries(_ scope: LibraryScope, request: UUID) async throws -> LibraryLoad {
+        let response = try await transport.fetchLibraries()
+        try checkListRequest(request)
+        switch response {
         case .success(let bytes):
-            guard scope == bound else { return .failed(.parse("Content access changed during library retrieval")) }
             let libraries: [LibraryInfo]
             do {
                 libraries = try LibraryWire.libraries(bytes).filter { scope.permits($0.id) }
@@ -772,8 +801,10 @@ final class LibraryRepository {
                 jobs[key] = nil
             }
         }
+        let restored = state.libraryAccessRefused && next.hasLibraryList
         let changed = listChanged || state.movieAccessor !== next.movieAccessor || state.seriesAccessor !== next.seriesAccessor
         state = next
+        if restored { catalogDidChange?(nil, false) }
         if changed || complete { catalogDidChange?(next, complete) }
         return next
     }
