@@ -51,9 +51,23 @@ public struct NativeClientIdentity: Sendable, Equatable {
 
     static let fallbackDeviceName = "iPhone"
 
+    /// A user-facing label only. Never feed it back into a device or storage key.
+    public static func displayName(_ input: String) -> String? {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.unicodeScalars.count <= 128,
+              name.unicodeScalars.contains(where: {
+                  !$0.properties.isWhitespace && !$0.properties.isDefaultIgnorableCodePoint
+              }),
+              !name.unicodeScalars.contains(where: {
+                  $0.properties.generalCategory == .control || $0.properties.isBidiControl ||
+                  $0.properties.generalCategory == .lineSeparator || $0.properties.generalCategory == .paragraphSeparator
+              }) else { return nil }
+        return name
+    }
+
     static func normalized(deviceName: String) -> String {
         let name = trimmed(deviceName, limit: 128)
-        return name.isEmpty ? fallbackDeviceName : name
+        return displayName(name) ?? fallbackDeviceName
     }
 
     private static func trimmed(_ value: String, limit: Int) -> String {

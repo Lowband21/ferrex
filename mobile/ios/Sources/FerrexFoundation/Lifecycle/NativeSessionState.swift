@@ -145,6 +145,7 @@ public enum NativeConnectionFailure: Error, Equatable, Sendable {
 
 /// Why `login` or `rememberDevice` did not sign in.
 public enum NativeSignInFailure: Error, Equatable, Sendable {
+    case invalidDeviceName
     /// The server refused it: 401 for wrong credentials, 403 for a disabled
     /// account or a device the server will not accept, 404 for an unknown
     /// account, 429 when rate limited.

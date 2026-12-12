@@ -13,8 +13,7 @@ import UIKit
 ///
 /// The signed-in content stays mounted, keyed by server and account, through
 /// its session's reconnects; Change server opens over it and Cancel returns to
-/// it. Sign-in is device-bound (U3, in FerrexFoundation); a chosen device name,
-/// PIN flows (U10) and TV authorization are typed seams (`SessionPendingFeature`).
+/// it. Sign-in is device-bound and offers the current server's device name.
 struct SessionGate<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @State private var holder = SessionModelHolder()

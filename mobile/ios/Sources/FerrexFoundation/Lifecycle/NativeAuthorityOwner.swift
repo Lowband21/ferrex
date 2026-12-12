@@ -185,6 +185,12 @@ public final class NativeAuthorityOwner {
         let input: String
         let server: String
         var account: String?
+        // Optional for selections saved before editable names.
+        var deviceName: String?
+    }
+
+    public var proposedDeviceName: String {
+        selected?.deviceName.flatMap(NativeClientIdentity.displayName) ?? identity.deviceName
     }
     private struct Checkpoint: Codable {
         let positionMS: UInt64
@@ -1058,7 +1064,8 @@ public final class NativeAuthorityOwner {
         try require(expected)
         deviceID = stableID
         let account = previous?.server == profile.identity ? previous?.account : nil
-        let selection = Selection(input: profile.savedEndpoint, server: profile.identity, account: account)
+        let selection = Selection(input: profile.savedEndpoint, server: profile.identity, account: account,
+                                  deviceName: previous?.server == profile.identity ? previous?.deviceName : nil)
         try store.replace(JSONEncoder().encode(selection), for: self.identity.selectionKey)
         selected = selection
         candidate = nil
@@ -1092,11 +1099,14 @@ public final class NativeAuthorityOwner {
     }
 
     /// Signs in on the connected server with a device-bound session: device
-    /// login as `identity.deviceName` with this device's stable ID, as Android's
+    /// login under the chosen name with this device's stable ID, as Android's
     /// phone does (the device is not remembered and no key is sent; see
     /// `rememberDevice(password:)`). After a sign-out it reconnects first. A
     /// refusal throws `NativeSignInFailure`.
-    public func login(username: String, password: String) async throws {
+    public func login(username: String, password: String, deviceName: String? = nil) async throws {
+        guard let name = NativeClientIdentity.displayName(deviceName ?? proposedDeviceName) else {
+            throw NativeSignInFailure.invalidDeviceName
+        }
         if driver == nil, let selection = selected {
             // Sign-out retires the lifecycle; bring the same server back first.
             try await connect(input: requestedInput ?? selection.input, reconnecting: true)
@@ -1128,7 +1138,8 @@ public final class NativeAuthorityOwner {
         try require(expected)
         ticket = pending
         let login = try await deviceLogin(username: username, password: password, server: selection.server,
-                                          remember: false, expected: expected)
+                                          name: name, remember: false, expected: expected)
+        selected?.deviceName = name
         try await adopt(login, server: selection.server, expected: expected)
     }
 
@@ -1161,7 +1172,7 @@ public final class NativeAuthorityOwner {
         let login: NativeSessionCredential
         do {
             login = try await deviceLogin(username: username, password: password, server: selection.server,
-                                          remember: true, expected: operation)
+                                          name: proposedDeviceName, remember: true, expected: operation)
         } catch PlaybackTransportError.staleAuthority { throw NativeRequestError.stale }
         guard sessionGeneration == generation else { throw NativeRequestError.stale }
         guard login.account == generation.account else { throw NativeSignInFailure.accountMismatch }
@@ -1187,7 +1198,7 @@ public final class NativeAuthorityOwner {
     /// `POST api/v1/auth/device/login` as this device: its stable ID, name,
     /// platform and app version, plus its Ed25519 public key when `remember`
     /// is set. Refusals and unusable answers throw `NativeSignInFailure`.
-    private func deviceLogin(username: String, password: String, server: String, remember: Bool,
+    private func deviceLogin(username: String, password: String, server: String, name: String, remember: Bool,
                              expected: UUID) async throws -> NativeSessionCredential {
         let signer = DeviceSigningIdentity(store: store, serverIdentity: server)
         let device = try await signer.deviceID()
@@ -1196,7 +1207,7 @@ public final class NativeAuthorityOwner {
         try require(expected)
         let body = DeviceLoginWire(
             username: username, password: password,
-            device_info: .init(device_id: device.uuidString.lowercased(), device_name: identity.deviceName,
+            device_info: .init(device_id: device.uuidString.lowercased(), device_name: name,
                                platform: NativeDeviceLogin.platform, app_version: identity.appVersion),
             remember_device: remember, device_public_key: key,
             device_key_alg: key == nil ? nil : NativeDeviceLogin.keyAlgorithm)

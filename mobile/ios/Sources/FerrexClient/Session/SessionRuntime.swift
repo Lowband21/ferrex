@@ -28,9 +28,7 @@ public protocol SessionRuntime: AnyObject {
     var onChange: (@MainActor () -> Void)? { get set }
     /// Work only the app can do, for the recovery actions it advertised.
     var onHostRequest: (@MainActor (NativeHostRequest) -> Void)? { get set }
-    /// Device-bound sign-in under a name the user chooses (Android's "Name
-    /// this device"). Nil while FerrexFoundation signs in only as the
-    /// composition's fixed `NativeClientIdentity.deviceName`.
+    /// User-selected display name for device login, when supported.
     var deviceSignIn: (any SessionDeviceSignIn)? { get }
 
     /// Starts platform observation and publishes the remembered server.
@@ -61,12 +59,7 @@ public protocol SessionRuntime: AnyObject {
     func openWebSocket(_ request: NativeWebSocketRequest) throws -> NativeWebSocket
 }
 
-/// Seam: device-bound sign-in under a device name the user chooses, as
-/// Android's "Name this device" does. FerrexFoundation's device login (U3,
-/// landed) signs in as the `NativeClientIdentity.deviceName` fixed when the
-/// owner is built, so the live runtime has none and sign-in asks only for a
-/// username and password. A per-sign-in name needs a FerrexFoundation API
-/// (no readiness-report item yet; a follow-up to U3).
+/// User-visible label proposed and sent at password sign-in.
 @MainActor
 public protocol SessionDeviceSignIn: AnyObject {
     /// The device name offered by default.
@@ -80,9 +73,6 @@ public protocol SessionDeviceSignIn: AnyObject {
 /// report item that closes it (nil where the report has none). None is
 /// presented in the app until it lands.
 public enum SessionPendingFeature: CaseIterable, Sendable {
-    /// A device name chosen at sign-in (`SessionDeviceSignIn`): needs a
-    /// per-sign-in name in FerrexFoundation's device login.
-    case chosenDeviceName
     /// PIN sign-in and PIN setup: the Argon2id proof is not exported over FFI.
     case pinSignIn
     /// Approving or setting up a TV from this phone: the PIN proof and the
@@ -99,7 +89,6 @@ public enum SessionPendingFeature: CaseIterable, Sendable {
 
     public var reportItems: [String] {
         switch self {
-        case .chosenDeviceName: return []
         case .pinSignIn: return ["U10"]
         case .tvAuthorization: return ["U10", "U22"]
         case .diagnosticsExport: return ["U23"]

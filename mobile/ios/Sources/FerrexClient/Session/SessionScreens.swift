@@ -143,8 +143,9 @@ struct SessionSignInView: View {
             }
             VStack(spacing: 0) {
                 if model.offersDeviceName {
-                    SessionField(symbol: "iphone", focused: field == .deviceName, invalid: false) {
+                    SessionField(symbol: "iphone", focused: field == .deviceName, invalid: model.signInProblem == .invalidDeviceName) {
                         TextField("Name this device", text: $model.deviceNameDraft)
+                            .accessibilityHint("This name is visible on your server.")
                             .textInputAutocapitalization(.words)
                             .submitLabel(.next)
                             .focused($field, equals: .deviceName)

@@ -255,8 +255,16 @@ final class SessionModelTests: XCTestCase {
         await model.signIn(password: "secret")
         XCTAssertEqual(device.logins.map { $0.deviceName }, ["Living Room iPhone", "Kitchen"])
         XCTAssertEqual(runtime.calls, [], "the fixed-name login is not used when the seam exists")
-        XCTAssertEqual(SessionPendingFeature.chosenDeviceName.reportItems, [])
-        XCTAssertEqual(SessionPendingFeature.tvAuthorization.reportItems, ["U10", "U22"])
+        for name in ["Invalid\nname", "Left\u{202e}Right", "\u{2060}\u{FE0F}", String(repeating: "a", count: 129)] {
+            model.deviceNameDraft = name
+            await model.signIn(password: "secret")
+            XCTAssertEqual(model.signInProblem, .invalidDeviceName)
+        }
+        XCTAssertEqual(device.logins.count, 2)
+        runtime.publish(.signedOut(server: "https://other.example", reason: .changedServer))
+        XCTAssertEqual(model.deviceNameDraft, device.proposedDeviceName)
+        XCTAssertEqual(model.usernameDraft, "")
+        XCTAssertNil(model.signInProblem)
     }
 
     /// Content survives the same session's background round trip and access

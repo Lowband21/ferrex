@@ -9,6 +9,7 @@ import FerrexFoundation
 public enum SessionSignInProblem: Error, Equatable, Sendable {
     /// Username or password is empty; nothing was sent.
     case missingCredentials
+    case invalidDeviceName
     /// The server refused the sign-in with this HTTP status.
     case refused(status: Int)
     /// No answer arrived.
@@ -27,6 +28,7 @@ public enum SessionSignInProblem: Error, Equatable, Sendable {
     /// A refusal `login` or `rememberDevice` threw.
     public init(_ failure: NativeSignInFailure) {
         switch failure {
+        case .invalidDeviceName: self = .invalidDeviceName
         case .refused(let status): self = .refused(status: status)
         case .unreachable: self = .unreachable
         case .invalidResponse: self = .invalidResponse
@@ -59,6 +61,7 @@ public enum SessionSignInProblem: Error, Equatable, Sendable {
 
     public var message: String {
         switch self {
+        case .invalidDeviceName: return "Use a device name up to 128 characters on one line."
         case .missingCredentials: return "Enter a username and password."
         case .refused(401): return "The username or password was not accepted."
         case .refused(403): return "This device is not eligible for authentication on that server."

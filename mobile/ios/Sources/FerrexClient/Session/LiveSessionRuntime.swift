@@ -8,7 +8,7 @@ import FerrexPresentationCore
 /// The session model installs `onChange` and `onHostRequest`; nothing else in
 /// the app may replace them on this owner.
 @MainActor
-public final class LiveSessionRuntime: SessionRuntime {
+public final class LiveSessionRuntime: SessionRuntime, SessionDeviceSignIn {
     /// The wrapped owner, for integration that needs more than the session
     /// (playback). Product screens use the runtime and the session model.
     public let owner: NativeAuthorityOwner
@@ -18,11 +18,11 @@ public final class LiveSessionRuntime: SessionRuntime {
     }
 
     /// The product composition: this app's own Keychain service and selection
-    /// key, this device's name and the phone's recovery capabilities. Building
+    /// key, a generic default label and the phone's recovery capabilities. Building
     /// it starts nothing; `start()` does.
     public static func product() -> LiveSessionRuntime {
         LiveSessionRuntime(owner: NativeAuthorityOwner(
-            identity: productIdentity(deviceName: UIDevice.current.name),
+            identity: productIdentity(deviceName: UIDevice.current.model),
             cacheDirectory: URL.cachesDirectory.appendingPathComponent("FerrexClient", isDirectory: true)))
     }
 
@@ -43,9 +43,8 @@ public final class LiveSessionRuntime: SessionRuntime {
         get { owner.onHostRequest }
         set { owner.onHostRequest = newValue }
     }
-    /// FerrexFoundation's device login signs in as the composition's fixed
-    /// device name; there is no per-sign-in name to offer yet.
-    public var deviceSignIn: (any SessionDeviceSignIn)? { nil }
+    public var deviceSignIn: (any SessionDeviceSignIn)? { self }
+    public var proposedDeviceName: String { owner.proposedDeviceName }
 
     public func start() throws { try owner.start() }
     public func stop() { owner.stop() }
@@ -56,7 +55,10 @@ public final class LiveSessionRuntime: SessionRuntime {
         do { try await owner.reconnect() } catch { throw SessionConnectionProblem(connectError: error) }
     }
     public func login(username: String, password: String) async throws {
-        do { try await owner.login(username: username, password: password) }
+        try await login(username: username, password: password, deviceName: proposedDeviceName)
+    }
+    public func login(username: String, password: String, deviceName: String) async throws {
+        do { try await owner.login(username: username, password: password, deviceName: deviceName) }
         catch { throw SessionSignInProblem(signInError: error) }
     }
     public func rememberDevice(password: String) async throws {

@@ -51,6 +51,43 @@ final class NativeDeviceLoginTests: XCTestCase {
         XCTAssertEqual(relaunched.session.state.identity?.deviceID, deviceID)
     }
 
+    func testDisplayNameSurvivesRememberAndRelaunchWithoutBecomingIdentity() async throws {
+        let fixture = SessionAPIFixture()
+        let store = MemorySecretStore()
+        let first = try started(fixture, store: store)
+        try await first.connect(input: "https://one.example")
+        let initial = try XCTUnwrap(first.deviceID)
+        try await first.login(username: "alice", password: "fixture", deviceName: "  Desk 📱 ")
+        try await eventually { first.session.state.identity != nil }
+        try await first.rememberDevice(password: "fixture")
+        try await eventually { first.session.state.identity != nil }
+        XCTAssertEqual(fixture.deviceNames, ["Desk 📱", "Desk 📱"])
+        let key = try XCTUnwrap(fixture.logins.last?.device_public_key)
+        first.stop()
+
+        let owner = try started(fixture, store: store)
+        defer { owner.stop() }
+        XCTAssertEqual(owner.proposedDeviceName, "Desk 📱")
+        try await owner.connect(input: "https://one.example")
+        try await eventually { owner.session.state.identity != nil }
+        do {
+            try await owner.login(username: "alice", password: "fixture", deviceName: "Bad\nname")
+            XCTFail("invalid name sent")
+        } catch { XCTAssertEqual(error as? NativeSignInFailure, .invalidDeviceName) }
+        XCTAssertEqual(owner.session.state.identity?.deviceID, initial)
+        XCTAssertEqual(fixture.logins.count, 2)
+        try await owner.login(username: "alice", password: "fixture", deviceName: "Kitchen")
+        try await eventually { owner.session.state.identity != nil }
+        try await owner.rememberDevice(password: "fixture")
+        try await eventually { owner.session.state.identity != nil }
+        XCTAssertEqual(fixture.logins.last?.device_public_key, key)
+        XCTAssertEqual(fixture.deviceNames.suffix(2), ["Kitchen", "Kitchen"])
+        XCTAssertEqual(Set(fixture.logins.map { $0.device_info.device_id }), [initial.uuidString.lowercased()])
+        try await owner.connect(input: "https://two.example")
+        XCTAssertEqual(owner.proposedDeviceName, "Test iPhone")
+        XCTAssertNotEqual(owner.deviceID, initial)
+    }
+
     func testRefreshKeepsTheDeviceSession() async throws {
         let fixture = SessionAPIFixture()
         let owner = try started(fixture)

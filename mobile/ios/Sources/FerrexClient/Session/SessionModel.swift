@@ -332,8 +332,12 @@ public final class SessionModel {
         do {
             if let device = runtime.deviceSignIn {
                 let name = deviceNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                try await device.login(username: username, password: password,
-                                       deviceName: name.isEmpty ? device.proposedDeviceName : name)
+                guard let label = NativeClientIdentity.displayName(name.isEmpty ? device.proposedDeviceName : name) else {
+                    signInProblem = .invalidDeviceName
+                    return
+                }
+                deviceNameDraft = label
+                try await device.login(username: username, password: password, deviceName: label)
             } else {
                 try await runtime.login(username: username, password: password)
             }
@@ -464,9 +468,14 @@ public final class SessionModel {
             endedBySignOut = false
         }
         if let server = next.server {
-            if rememberedServer != server { rememberedServer = server }
+            if rememberedServer != server {
+                rememberedServer = server
+                deviceNameDraft = runtime.deviceSignIn?.proposedDeviceName ?? ""
+            }
         } else if case .noServer = next {
             rememberedServer = nil
+            deviceNameDraft = runtime.deviceSignIn?.proposedDeviceName ?? ""
+            usernameDraft = ""
             returnServer = nil
         }
         if state != next {
