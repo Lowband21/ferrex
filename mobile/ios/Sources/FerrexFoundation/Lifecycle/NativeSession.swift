@@ -24,7 +24,7 @@ public final class NativeSession {
 /// bound to. A token refresh, re-verification, library scan, background,
 /// lock, path change or route redial keeps it; a new login, sign-out, another
 /// server or an access change replaces it.
-struct NativeSessionGeneration: Equatable, Sendable {
+struct NativeSessionGeneration: Hashable, Sendable {
     let operation: UUID
     let server: String
     let account: String
