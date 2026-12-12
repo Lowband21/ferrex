@@ -35,26 +35,53 @@ class ChannelRecoveryRegressionTest {
         assertNull(controller.admittedState().pending)
     }
 
-    @Test fun restoredUncertainRecordWithNewCorpusIsResolvedWithoutResending() = runTest {
+    @Test fun newCorpusRequiresAnExactReceiptWithoutRestoringPlaybackIntent() = runTest {
         val old = channelBinding(); val binding = old.copy(corpusRevision = old.corpusRevision + 1)
         val transport = FakeChannelTransport(); val store = MemoryChannelStore()
         val mutation = ChannelMutation.personal(CH_CHANNEL, PersonalCommandRequest(CH_OPERATION, 3, 2, 1, CH_DEVICE, PersonalCommand.SkipTurn(personalTicket())), channelCapabilities().negotiation())
         store.write(ChannelPendingRecord(ChannelJournalScope.from(old), old.policyRevision, old.corpusRevision, mutation, true))
+        val receipt = CompletableDeferred<Unit>()
+        transport.binding = binding
+        transport.answer = {
+            receipt.await()
+            transport.acknowledge(it, directive = true)
+        }
         val effects = RecordingChannelEffects()
         val controller = ChannelController(transport, store, backgroundScope, { true }, effects)
         controller.bind(binding); runCurrent()
+        // Only the original receipt can settle this Skip command.
+        assertEquals(mutation.operationId, transport.mutations.single().operationId)
+        assertEquals(mutation.body, transport.mutations.single().body)
+        assertEquals(mutation.operationId, store.records.values.single().mutation.operationId)
+        assertNotNull(controller.admittedState().pending)
+        assertTrue(effects.playback.isEmpty())
+        receipt.complete(Unit); runCurrent()
         assertNull(controller.admittedState().pending); assertTrue(store.records.isEmpty())
-        assertTrue(transport.mutations.isEmpty()); assertTrue(effects.playback.isEmpty())
-        assertEquals(3, controller.admittedState().mode!!.revision)
+        assertEquals(1, transport.mutations.size); assertTrue(effects.playback.isEmpty())
+        assertEquals(4, controller.admittedState().mode!!.revision)
     }
 
-    @Test fun processRestartReadsPastCommittedRevisionAndDropsOldRecord() = runTest {
+    @Test fun restartRequiresTheOriginalLoginsCompletionReceiptDespiteANewerMode() = runTest {
         val binding = channelBinding(); val transport = FakeChannelTransport(); val store = MemoryChannelStore()
         val mutation = ChannelMutation.personal(CH_CHANNEL, PersonalCommandRequest(CH_OPERATION, 2, 1, 1, CH_DEVICE, PersonalCommand.CompleteItem(personalTicket(), PersonalObservation(personalTicket(), 7, 9, 1000, 1000))), channelCapabilities().negotiation())
         store.write(ChannelPendingRecord(ChannelJournalScope.from(binding), binding.policyRevision, binding.corpusRevision, mutation, true))
-        val controller = ChannelController(transport, store, backgroundScope, { true }, RecordingChannelEffects())
+        val effects = RecordingChannelEffects()
+        val controller = ChannelController(transport, store, backgroundScope, { true }, effects)
+        controller.bind(channelBinding(login = "another-login")); runCurrent()
+        assertNull(controller.admittedState().pending)
+        assertEquals(mutation.operationId, store.records.values.single().mutation.operationId)
+        assertTrue(transport.mutations.isEmpty())
+        val receipt = CompletableDeferred<Unit>()
+        transport.answer = { receipt.await(); transport.acknowledge(it) }
         controller.bind(binding); runCurrent()
-        assertNull(controller.admittedState().pending); assertTrue(store.records.isEmpty()); assertTrue(transport.mutations.isEmpty())
+        assertEquals(3, controller.admittedState().mode!!.revision)
+        assertEquals(mutation.operationId, transport.mutations.single().operationId)
+        assertEquals(mutation.body, transport.mutations.single().body)
+        assertEquals(mutation.body, store.records.values.single().mutation.body)
+        receipt.complete(Unit); runCurrent()
+        assertNull(controller.admittedState().pending); assertTrue(store.records.isEmpty())
+        assertEquals(1, transport.mutations.size)
+        assertTrue(effects.playback.isEmpty())
         assertNotNull(controller.retainedSession(CH_CHANNEL))
     }
 

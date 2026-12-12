@@ -90,7 +90,10 @@ class MediaSearchRepositoryTest {
         assertEquals(SearchDetailTarget(SearchMediaType.Episode, episodeId.id, libraryId(3)), rows[0].target)
         assertEquals("The Expanse • S01 E04 • Episode", rows[0].subtitle)
         assertEquals("The Expanse", rows[0].seriesTitle)
-        assertEquals(SearchDetailTarget(SearchMediaType.Series, parentSeriesId, libraryId(3)), rows[1].target)
+        assertEquals(
+            SearchDetailTarget(SearchMediaType.Series, parentSeriesId, libraryId(3), selectedSeasonId = seasonId.id),
+            rows[1].target,
+        )
         assertEquals("Season 1 • Opens series detail", rows[1].subtitle)
     }
 
