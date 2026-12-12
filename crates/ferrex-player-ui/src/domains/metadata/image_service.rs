@@ -71,6 +71,7 @@ pub struct UnifiedImageService {
 
     // Maximum concurrent loads
     max_concurrent: Arc<AtomicUsize>,
+    concurrency_ceiling: usize,
 
     // Cancellation handles for in-flight downloads
     inflight_cancellers: Arc<DashMap<ImageRequest, oneshot::Sender<()>>>,
@@ -101,6 +102,18 @@ pub struct UnifiedImageService {
     profiling::all_functions
 )]
 impl UnifiedImageService {
+    /// Direct ingress runs 64 handlers per peer. Keep 16 available for
+    /// playback, navigation, control streams and session verification even
+    /// on a fast LAN where the adaptive loader would climb back to 128.
+    pub(crate) fn for_route(
+        direct: bool,
+    ) -> (Self, mpsc::UnboundedReceiver<()>) {
+        let ceiling = if direct { 48 } else { Self::MAX_CONCURRENT };
+        let (mut service, receiver) = Self::new(ceiling);
+        service.concurrency_ceiling = ceiling;
+        (service, receiver)
+    }
+
     pub fn new(max_concurrent: usize) -> (Self, mpsc::UnboundedReceiver<()>) {
         let (load_sender, load_receiver) = mpsc::unbounded_channel();
 
@@ -112,6 +125,7 @@ impl UnifiedImageService {
             loading: Arc::new(DashMap::new()),
             load_sender,
             max_concurrent: Arc::new(AtomicUsize::new(max_concurrent)),
+            concurrency_ceiling: Self::MAX_CONCURRENT,
             inflight_cancellers: Arc::new(DashMap::new()),
             telemetry: Arc::new(Telemetry::default()),
             retry_slot_counter: Arc::new(AtomicUsize::new(0)),
@@ -1072,7 +1086,8 @@ impl UnifiedImageService {
 
     /// Adjust maximum concurrent loads.
     pub fn set_max_concurrent(&self, n: usize) {
-        self.max_concurrent.store(n.max(1), Ordering::SeqCst);
+        self.max_concurrent
+            .store(n.clamp(1, self.concurrency_ceiling), Ordering::SeqCst);
     }
 
     /// Outer bounds for adaptive image loading concurrency.
@@ -1097,7 +1112,7 @@ impl UnifiedImageService {
         if queue_depth > 100 && current > Self::MIN_CONCURRENT {
             let reduced = (current / 2).max(Self::MIN_CONCURRENT);
 
-            if reduced < (Self::MAX_CONCURRENT - Self::MIN_CONCURRENT) / 4 {
+            if reduced < (self.concurrency_ceiling - Self::MIN_CONCURRENT) / 4 {
                 log::warn!(
                     "Setting poster concurrency below 25% maximum due to queue backup: {} → {} (queue backup: {} items)",
                     current,
@@ -1121,7 +1136,7 @@ impl UnifiedImageService {
         let new_concurrent = if median_ms < TARGET_LOW_MS {
             // Well below target - increase, faster if very low latency
             let step = if median_ms < TARGET_LOW_MS / 2 { 2 } else { 1 };
-            (current + step).min(Self::MAX_CONCURRENT)
+            (current + step).min(self.concurrency_ceiling)
         } else if median_ms > TARGET_HIGH_MS {
             // Well above target - decrease, faster if very high latency
             let step = if median_ms > TARGET_HIGH_MS * 2 { 2 } else { 1 };
@@ -1265,6 +1280,33 @@ mod tests {
     fn rgba_handle(width: u32, height: u32) -> Handle {
         let bytes = vec![0u8; (width * height * 4) as usize];
         Handle::from_rgba(width, height, bytes)
+    }
+
+    #[test]
+    fn a_fast_direct_library_keeps_capacity_for_playback_after_adaptation() {
+        for direct in [true, false] {
+            let (service, _receiver) = UnifiedImageService::for_route(direct);
+            service.set_max_concurrent(8);
+            for _ in 0..100 {
+                service
+                    .telemetry
+                    .record_load_duration(Duration::from_millis(5));
+                service.adapt_concurrency();
+            }
+            for _ in 0..128 {
+                service.request_image(ImageRequest::new(
+                    Uuid::new_v4(),
+                    ImageSize::Poster(PosterSize::W185),
+                ));
+            }
+            let mut admitted = 0;
+            while let Some(next) = service.get_next_request() {
+                service.mark_loading(&next);
+                admitted += 1;
+            }
+            assert_eq!(admitted, if direct { 48 } else { 128 });
+            assert_eq!(service.queue_len(), 128 - admitted);
+        }
     }
 
     #[test]

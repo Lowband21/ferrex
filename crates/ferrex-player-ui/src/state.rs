@@ -274,7 +274,8 @@ impl State {
         // frame containing a poster does not pay for it (process-global).
         crate::infra::shader_widgets::poster::font_atlas::prewarm_shared_font_atlas();
 
-        let (image_service, receiver) = UnifiedImageService::new(128);
+        let (image_service, receiver) =
+            UnifiedImageService::for_route(direct_connection.is_some());
         let image_service_arc = Arc::new(image_service);
 
         let disk_image_cache = match PlayerDiskImageCache::try_new_for_server(

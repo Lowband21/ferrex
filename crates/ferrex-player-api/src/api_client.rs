@@ -327,13 +327,17 @@ impl ApiClient {
         if client.expected_server_id.is_some() {
             // A process-owned bridge must never be sent through an HTTP proxy,
             // even when the machine has a global proxy configured.
+            // These pools share the loopback listener with native playback
+            // and control sockets. Leave room for them after a gallery burst.
             client.client = Client::builder()
                 .no_proxy()
+                .pool_max_idle_per_host(8)
                 .timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?;
             client.personal_http = Client::builder()
                 .no_proxy()
+                .pool_max_idle_per_host(8)
                 .timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
