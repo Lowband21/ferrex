@@ -74,6 +74,59 @@ integer milliseconds, and rates are integer parts per million. Keep 64-bit
 integers intact across languages; do not round-trip revisions through floating
 point or a JavaScript number.
 
+### Phone trust, PIN sessions and TV consent
+
+The stable device UUID and key belong to the client. The server's
+`device_session_id` belongs to the account's record of that device. Keep
+both separate from `device_name`. The latter is a proposed display label
+on registration. Subsequent logins preserve a rename, and the server may
+disambiguate names. An explicit account rename uses
+`PATCH /api/v1/auth/device/list` with the server's device ID and the new
+name. It changes neither the stable UUID nor the signing key.
+
+The following phone operations use JSON. Paths in the table are relative
+to `/api/v1/auth/`. Check both the HTTP result and the response envelope.
+
+| Method and path | Purpose | Binding |
+| --- | --- | --- |
+| `GET device/enrollment` | Read trust, PIN policy, remaining attempts and optional operation status | Verified password login, `device_id` and optional `challenge_id` |
+| `POST device/enrollment/challenge` | Choose `create_if_absent` or `verify_existing` | Same login, same device and unchanged PIN state |
+| `POST device/enrollment` | Submit a single proof for that challenge | Remembered key and current password session |
+| `POST device/pin/challenge` | Ask for a fresh sign-in challenge | Previously enrolled server device ID |
+| `POST device/pin` | Authenticate for viewing | Same device, account, key and challenge |
+| `GET tv/capabilities` | Check server identity, availability and proof version | Public information only |
+| `POST tv/review` | Look up the eight-character code | Authorized phone session on the TV's server |
+| `POST tv/requests/{id}/decision` | Approve or deny the reviewed sign-in | Same login, challenge, revision, request digest and review handle |
+| `GET tv/requests/{id}/decision` | Read back an uncertain decision | Same authorized phone session |
+
+Phone enrolment and PIN sign-in send `device_id`, `challenge_id`,
+`client_proof` and `device_signature`. The PHC string uses Argon2id v19
+with 65,536 KiB, three iterations, parallelism one and 32 output bytes.
+Append the decoded salt to the UTF-8 PIN and also use it as the Argon2 salt.
+The Ed25519 signature covers the ASCII prefix `Ferrex-PIN-v1`, the challenge
+UUID's 16 bytes, the decoded nonce and the account UUID's 16 bytes, in order.
+Use standard base64 for the signature. Keep all proofs and challenge material
+out of logs and persistent recovery records. Persist only the enrolment
+binding, purpose and challenge ID before sending a consuming request.
+
+A PIN login returns `scope: playback`. Validate the account, device session,
+server and scope before publishing access and retain the scope on refresh
+and restore. The server's
+[PIN policy](../crates/ferrex-server/src/handlers/users/auth/pin_session_policy.rs)
+defines the viewing routes. A PIN session cannot manage the account, change
+collections or approve a TV.
+
+A TV setup invite offers to transfer connection information. Approval is
+a separate action. A TV sign-in link supplies a code and expected server ID
+only. Require explicit review and show the current account, code, TV-supplied
+name and remember choice before accepting a decision. Send one decision ID
+(UUIDv7) per choice. When an answer is lost, use the corresponding status
+read. Never automatically repeat an enrolment or decision POST. Cancellation
+can stop local work while the server may already have committed the request.
+Discard late answers on expiry, sign-out, a different server or a changed
+authorization. Exclude invite contents, codes, account labels, device names,
+identifiers, raw URLs and transport details from diagnostics and shares.
+
 ## Client data layer
 
 Each browse-data family has one decoder. Where it is `ferrex-client-core`,
