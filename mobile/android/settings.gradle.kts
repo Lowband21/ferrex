@@ -1,14 +1,24 @@
 pluginManagement {
     repositories {
-        google {
-            content {
-                includeGroupByRegex("com\\.android.*")
-                includeGroupByRegex("com\\.google.*")
-                includeGroupByRegex("androidx.*")
+        val cache = providers.environmentVariable("FERREX_ANDROID_TEST_CACHE").orNull
+        if (cache != null) {
+            maven(File(cache, "maven")) {
+                metadataSources {
+                    gradleMetadata()
+                    mavenPom()
+                }
             }
+        } else {
+            google {
+                content {
+                    includeGroupByRegex("com\\.android.*")
+                    includeGroupByRegex("com\\.google.*")
+                    includeGroupByRegex("androidx.*")
+                }
+            }
+            mavenCentral()
+            gradlePluginPortal()
         }
-        mavenCentral()
-        gradlePluginPortal()
     }
 }
 
@@ -16,8 +26,20 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
-        mavenCentral()
+        val cache = providers.environmentVariable("FERREX_ANDROID_TEST_CACHE").orNull
+        if (cache != null) {
+            // The lock contains the metadata Gradle selected. For modules
+            // publishing Gradle metadata that can be just the .module file.
+            maven(File(cache, "maven")) {
+                metadataSources {
+                    gradleMetadata()
+                    mavenPom()
+                }
+            }
+        } else {
+            google()
+            mavenCentral()
+        }
     }
 }
 

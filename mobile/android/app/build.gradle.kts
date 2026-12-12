@@ -113,6 +113,12 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
+            // Robolectric resolves framework jars in the test JVM, independently of Gradle.
+            providers.environmentVariable("FERREX_ANDROID_TEST_CACHE").orNull?.let { cache ->
+                val sdks = File(cache, "sdks")
+                test.inputs.dir(sdks).withPathSensitivity(PathSensitivity.RELATIVE)
+                test.systemProperty("robolectric.dependency.dir", sdks.absolutePath)
+            }
             // JVM unit tests cannot load Android .so files; JNA loads the host cdylib.
             test.dependsOn(":presentation-ffi:buildPresentationHost", ":connectivity-ffi:buildConnectivityHost")
             test.systemProperty(

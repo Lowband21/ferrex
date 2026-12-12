@@ -89,8 +89,11 @@ def main():
         raise SystemExit("GNU make is required for native compilation; use decoder-ffmpeg/shell.nix.")
     downloads.mkdir(parents=True, exist_ok=True)
     archive = downloads / f"ffmpeg-{CONFIG['ffmpeg']}.tar.xz"
+    test_cache = os.environ.get("FERREX_ANDROID_TEST_CACHE")
+    if test_cache:
+        archive = Path(test_cache) / archive.name
     if not archive.exists():
-        if args.offline:
+        if args.offline or test_cache:
             raise SystemExit(f"Missing {archive}; run once online to populate the verified source cache.")
         temporary = archive.with_suffix(".download")
         with urllib.request.urlopen(f"https://ffmpeg.org/releases/{archive.name}", timeout=120) as response:
