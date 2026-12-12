@@ -1,9 +1,7 @@
 import Foundation
 
-/// A media identity from the server's Home projection, with the library the
-/// client's cache resolved for it. The Home projection itself carries no
-/// library (Android `HomeItem`); until the source resolves one, details stay
-/// unavailable rather than guessed.
+/// A Home identity and its placement, when known. The Home projection
+/// itself carries no library.
 public struct BrowseMediaRef: Hashable, Sendable {
     public let kind: BrowseMediaKind
     public let media: BrowseID
@@ -17,9 +15,10 @@ public struct BrowseMediaRef: Hashable, Sendable {
         self.library = library
     }
 
-    /// The detail route, once the library is known.
+    /// Episodes and seasons also need a parent for a cold detail read.
     public var route: BrowseDetailRoute? {
-        library.map { BrowseDetailRoute(kind: kind, media: media, series: series, library: $0) }
+        guard let library, (kind != .episode && kind != .season) || series != nil else { return nil }
+        return BrowseDetailRoute(kind: kind, media: media, series: series, library: library)
     }
 }
 
@@ -164,13 +163,17 @@ public enum HomeStatus: Hashable, Sendable {
 
 /// One card of a projected Home row.
 public struct HomeCard: Hashable, Sendable, Identifiable {
-    public let key: String
-    public let title: String
+    let item: HomeFeedItem
+    let target: HomeTarget
+    let availability: HomeAvailability
+
+    public var key: String { item.id }
+    public var title: String { item.title }
     public let subtitle: String
-    public let poster: BrowseImageKey?
-    public let backdrop: BrowseImageKey?
+    public var poster: BrowseImageKey? { item.poster }
+    public var backdrop: BrowseImageKey? { item.backdrop }
     /// The detail route; nil while details are unavailable.
-    public let open: BrowseDetailRoute?
+    public var open: BrowseDetailRoute? { availability.route }
     /// What Play starts, with the server's hint.
     public let play: HomePlayback?
     public let playLabel: String?
@@ -178,7 +181,7 @@ public struct HomeCard: Hashable, Sendable, Identifiable {
     /// Share watched, 0...1, when the server reports a usable one.
     public let progress: Double?
     public let progressLabel: String
-    public let watch: HomeWatchState?
+    public var watch: HomeWatchState? { item.watch?.state }
 
     public var id: String { key }
 }
@@ -191,7 +194,7 @@ public struct HomeRowPresentation: Hashable, Sendable, Identifiable {
     public let subtitle: String
     public let kind: HomeRowKind
     public let state: HomeRowState
-    public let cards: [HomeCard]
+    public fileprivate(set) var cards: [HomeCard]
     public let collection: BrowseID?
 
     public var id: String { key }
@@ -206,11 +209,12 @@ public struct HomePresentation: Hashable, Sendable {
     public let status: HomeStatus
     public let title: String
     public let message: String
-    public let rows: [HomeRowPresentation]
+    public private(set) var rows: [HomeRowPresentation]
 
     static let unbound = HomePresentation.project(status: .unbound, snapshot: nil, error: nil)
 
-    static func project(status raw: HomeStatus, snapshot: HomeSnapshot?, error: String?) -> HomePresentation {
+    static func project(status raw: HomeStatus, snapshot: HomeSnapshot?, error: String?,
+                        placements: HomePlacements = HomePlacements()) -> HomePresentation {
         // Refreshing a retained Home never inserts a loading band that shifts its rows.
         let status: HomeStatus = raw == .loading && snapshot != nil ? .ready : raw
         let visible = (snapshot?.rows ?? []).filter { row in
@@ -221,7 +225,7 @@ public struct HomePresentation: Hashable, Sendable {
             if left.pinned != right.pinned { return left.pinned }
             if left.position != right.position { return left.position < right.position }
             return left.key < right.key
-        }.map { HomePresentation.projectRow($0) }
+        }.map { HomePresentation.projectRow($0, placements) }
         let title: String = switch status {
         case .unbound, .loading: "Loading Home"
         case .unsupported: "Home service unavailable"
@@ -247,8 +251,8 @@ public struct HomePresentation: Hashable, Sendable {
         return HomePresentation(status: status, title: title, message: message, rows: rows)
     }
 
-    private static func projectRow(_ row: HomeFeedRow) -> HomeRowPresentation {
-        let cards = row.state == .ready ? row.items.map { projectItem($0, in: row) } : []
+    private static func projectRow(_ row: HomeFeedRow, _ placements: HomePlacements) -> HomeRowPresentation {
+        let cards = row.state == .ready ? row.items.map { projectItem($0, in: row.kind, placements) } : []
         let subtitle: String = switch row.state {
         case .unavailable: row.unavailableReason ?? "This Home row is unavailable"
         case .empty: "No items in this row"
@@ -260,22 +264,37 @@ public struct HomePresentation: Hashable, Sendable {
                                    state: row.state, cards: cards, collection: row.collection)
     }
 
-    private static func projectItem(_ item: HomeFeedItem, in row: HomeFeedRow) -> HomeCard {
+    /// Keep the row order and occurrence keys that both scroll views use.
+    mutating func update(_ changed: Set<HomeTarget>, using placements: HomePlacements) {
+        for r in rows.indices {
+            for c in rows[r].cards.indices {
+                let card = rows[r].cards[c]
+                guard changed.contains(card.target) ||
+                        card.item.playback.map({ changed.contains(HomeTarget($0.target)) }) == true else { continue }
+                rows[r].cards[c] = Self.projectItem(card.item, in: rows[r].kind, placements)
+            }
+        }
+    }
+
+    private static func projectItem(_ item: HomeFeedItem, in kind: HomeRowKind, _ placements: HomePlacements) -> HomeCard {
         // Continue Watching opens the server's action target; other rows open the item itself.
-        let target = row.kind == .continueWatching ? (item.playback?.target ?? item.media) : item.media
-        let open = target.route
-        let unavailable = open == nil ? "Details unavailable until the authorized library cache is ready" : nil
-        let subtitle = [item.subtitle, unavailable].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let target = kind == .continueWatching ? (item.playback?.target ?? item.media) : item.media
+        let availability = placements[target]
+        let play = item.playback.flatMap { action -> HomePlayback? in
+            guard let route = placements[action.target].route else { return nil }
+            let ref = BrowseMediaRef(kind: route.kind, media: route.media, series: route.series, library: route.library)
+            return HomePlayback(target: ref, hint: action.hint)
+        }
+        let subtitle = [availability.message, item.subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         let progress = item.watch?.progress.flatMap { $0.isFinite && (0...1).contains($0) ? $0 : nil }
         let resumeLabel: String? = {
             guard item.playback?.hint == .resume, let seconds = item.watch?.positionSeconds,
                   seconds.isFinite, seconds >= 0, seconds < Double(Int64.max) else { return nil }
             return "Resume · " + HomePresentation.clock(Int64(seconds))
         }()
-        return HomeCard(key: item.id, title: item.title, subtitle: subtitle, poster: item.poster, backdrop: item.backdrop,
-                        open: open, play: item.playback?.target.route == nil ? nil : item.playback,
+        return HomeCard(item: item, target: HomeTarget(target), availability: availability, subtitle: subtitle, play: play,
                         playLabel: item.playback?.hint.label, resumeLabel: resumeLabel, progress: progress,
-                        progressLabel: progress.map { "\(Int($0 * 100))% watched" } ?? "", watch: item.watch?.state)
+                        progressLabel: progress.map { "\(Int($0 * 100))% watched" } ?? "")
     }
 
     /// "1:02:03", or "4:05" under an hour.

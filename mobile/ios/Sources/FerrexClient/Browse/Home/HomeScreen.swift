@@ -102,11 +102,16 @@ struct HomeRowView: View {
                     .padding(.horizontal, 16)
             } else {
                 HomeRail(row: row, viewports: store.viewports) { (card: HomeCard) in
-                    if row.kind == .continueWatching {
-                        HomeContinueCard(card: card, images: store.images, open: openAction(card), play: playAction(card))
-                    } else {
-                        HomePosterCard(card: card, images: store.images, open: openAction(card))
+                    Group {
+                        if row.kind == .continueWatching {
+                            HomeContinueCard(card: card, images: store.images, open: openAction(card),
+                                             hasPlayer: store.playback != nil, play: playAction(card))
+                        } else {
+                            HomePosterCard(card: card, images: store.images, open: openAction(card))
+                        }
                     }
+                    .onAppear { model.setVisible(true, row: row.key, card: card.key) }
+                    .onDisappear { model.setVisible(false, row: row.key, card: card.key) }
                 }
             }
         }
@@ -143,14 +148,17 @@ struct HomeRowView: View {
 
     /// Opens the card's details, resolved against the rows on screen at tap time.
     private func openAction(_ card: HomeCard) -> (@MainActor () -> Void)? {
-        guard card.open != nil else { return nil }
+        guard card.open != nil || card.availability == .retryable else { return nil }
         let key = row.key
         let model = self.model
         let store = self.store
         let navigator = self.navigator
         return {
             let caller = navigator.caller
-            guard let route = model.route(row: key, card: card.key) else { return }
+            guard let route = model.route(row: key, card: card.key) else {
+                model.retryDetails(row: key, card: card.key)
+                return
+            }
             navigator.openDetail(route, title: card.title, caller: caller, leaving: store.anchor(for: .home))
         }
     }
@@ -252,6 +260,7 @@ struct HomeContinueCard: View {
     let card: HomeCard
     let images: any BrowseImageSource
     let open: (@MainActor () -> Void)?
+    let hasPlayer: Bool
     let play: (@MainActor () -> Void)?
     /// Grows with Dynamic Type (to twice its size) so titles keep their lines.
     @ScaledMetric(relativeTo: .subheadline) private var width: CGFloat = 248
@@ -278,7 +287,7 @@ struct HomeContinueCard: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(BrowsePalette.text)
                         .lineLimit(1)
-                    Text(card.resumeLabel ?? card.subtitle)
+                    Text(card.open == nil ? card.subtitle : card.resumeLabel ?? card.subtitle)
                         .font(.caption)
                         .foregroundStyle(BrowsePalette.muted)
                         .lineLimit(2, reservesSpace: true)
@@ -287,15 +296,15 @@ struct HomeContinueCard: View {
             }
             .buttonStyle(.plain)
             .disabled(open == nil)
-            .opacity(open == nil ? 0.55 : 1)
+            .opacity(card.availability == .unavailable ? 0.55 : 1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(card.title)
             .accessibilityValue([card.subtitle, card.progressLabel, card.resumeLabel ?? ""]
                 .filter { !$0.isEmpty }.joined(separator: ", "))
-            .accessibilityHint(open == nil ? "Details are unavailable until the library cache is ready" : "Opens details")
+            .accessibilityHint(card.availability.message ?? "Opens details")
             .accessibilityAddTraits(.isButton)
-            if let play, let label = card.playLabel {
-                Button(action: play) {
+            if hasPlayer, let label = card.playLabel {
+                Button { play?() } label: {
                     Label(label, systemImage: "play.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(BrowsePalette.play)
@@ -303,6 +312,9 @@ struct HomeContinueCard: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(play == nil)
+                .opacity(play == nil ? 0 : 1)
+                .accessibilityHidden(play == nil)
                 .accessibilityLabel("\(label) \(card.title)")
             }
         }
@@ -330,18 +342,18 @@ struct HomePosterCard: View {
                 Text(card.subtitle)
                     .font(.caption)
                     .foregroundStyle(BrowsePalette.muted)
-                    .lineLimit(1)
+                    .lineLimit(1, reservesSpace: true)
             }
             .frame(width: min(width, 248))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(open == nil)
-        .opacity(open == nil ? 0.55 : 1)
+        .opacity(card.availability == .unavailable ? 0.55 : 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(card.title)
         .accessibilityValue(card.subtitle)
-        .accessibilityHint(open == nil ? "Details are unavailable until the library cache is ready" : "Opens details")
+        .accessibilityHint(card.availability.message ?? "Opens details")
         .accessibilityAddTraits(.isButton)
     }
 }

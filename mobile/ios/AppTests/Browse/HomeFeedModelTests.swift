@@ -54,7 +54,7 @@ final class HomeFeedModelTests: XCTestCase {
         let heat = try XCTUnwrap(row.cards.last)
         XCTAssertNil(heat.open)
         XCTAssertNil(heat.play, "A target the cache has not resolved cannot play")
-        XCTAssertEqual(heat.subtitle, "Details unavailable until the authorized library cache is ready")
+        XCTAssertEqual(heat.subtitle, "Details unavailable")
         XCTAssertEqual(heat.resumeLabel, "Resume · 10:00")
         XCTAssertNil(home.playRequest(row: row.key, card: heat.key))
 
@@ -120,6 +120,26 @@ final class HomeFeedModelTests: XCTestCase {
         feed.outcome = .ready(HomeSnapshot(rows: [BrowseFixture.pickedRow]))
         await home.loadIfNeeded()
         XCTAssertEqual(home.presentation.rows.map(\.key), ["collection_abc"])
+    }
+
+    @MainActor
+    func testInvalidationSupersedesAnEarlierReadEvenIfTheBindingDidNotChange() async throws {
+        let feed = BrowseFixtureHome()
+        let store = await loadedStore(feed)
+        let home = try XCTUnwrap(store.home)
+        let before = home.presentation.rows
+        feed.holdNext = true
+        let earlier = Task { await home.refresh() }
+        let held = await BrowseFixture.settle { feed.heldCount == 1 }
+        XCTAssertTrue(held)
+        home.invalidate()
+        feed.outcome = .ready(HomeSnapshot(rows: [BrowseFixture.pickedRow]))
+        feed.releaseHeld()
+        await earlier.value
+        XCTAssertEqual(home.presentation.rows, before)
+        await home.loadIfNeeded()
+        XCTAssertEqual(home.presentation.rows.map(\.key), ["collection_abc"])
+        XCTAssertEqual(feed.reads, 3)
     }
 
     @MainActor
