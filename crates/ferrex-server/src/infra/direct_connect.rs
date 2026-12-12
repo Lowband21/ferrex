@@ -129,8 +129,20 @@ impl DirectListener {
                         .layer(axum::Extension(ConnectInfo(address)));
                     let stream_capacity = Arc::new(Semaphore::new(64));
                     loop {
+                        // Leave requests queued in QUIC when all handlers are
+                        // busy. Accepting and immediately dropping the stream
+                        // resets a healthy client's next request, even a user
+                        // action that the bridge must never replay.
+                        let permit = tokio::select! {
+                            biased;
+                            _ = stop.cancelled() => break,
+                            _ = connection.closed() => break,
+                            permit = stream_capacity.clone().acquire_owned() => match permit {
+                                Ok(permit) => permit,
+                                Err(_) => break,
+                            },
+                        };
                         let stream = tokio::select! {biased; _ = stop.cancelled() => break, stream = route.accept_bi() => match stream {Ok(s) => s,Err(_) => break} };
-                        let Ok(permit) = stream_capacity.clone().try_acquire_owned() else { drop(stream); continue; };
                         let app = app.clone();
                         let stop = stop.clone();
                         streams.spawn(async move {
@@ -139,6 +151,8 @@ impl DirectListener {
                                 biased;
                                 _ = stop.cancelled() => {},
                                 result = hyper::server::conn::http1::Builder::new()
+                                    .timer(hyper_util::rt::TokioTimer::new())
+                                    .header_read_timeout(std::time::Duration::from_secs(30))
                                     .max_buf_size(64 * 1024)
                                     .serve_connection(TokioIo::new(tokio::io::join(stream.1, stream.0)), TowerToHyperService::new(app))
                                     .with_upgrades() => { if let Err(error) = result {tracing::debug!(%error, "direct HTTP stream closed");} },
@@ -314,4 +328,91 @@ pub fn configured_descriptor(
     );
     descriptor.validate()?;
     Ok(descriptor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::{task::JoinSet, time::timeout};
+
+    #[tokio::test]
+    async fn direct_burst_waits_for_a_handler_without_resetting_a_request()
+    -> anyhow::Result<()> {
+        // Hold all workers on a single real QUIC connection, then enqueue
+        // more requests. The bound still applies while the burst drains.
+        let entered = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let ready = entered.clone();
+        let hold = release.clone();
+        let router = Router::new().route(
+            "/busy",
+            axum::routing::post(move || {
+                let ready = ready.clone();
+                let hold = hold.clone();
+                async move {
+                    ready.add_permits(1);
+                    let _permit = hold.acquire().await.unwrap();
+                    "stored"
+                }
+            }),
+        );
+        let bind = "127.0.0.1:0".parse()?;
+        let listener = DirectListener::bind(
+            SecretKey::generate(),
+            bind,
+            false,
+            None,
+            router,
+            Uuid::new_v4(),
+        )
+        .await?;
+        let client =
+            direct_endpoint(SecretKey::generate(), bind, false, None).await?;
+        let connection = client
+            .connect(listener.endpoint.addr(), ferrex_connect::ALPN)
+            .await?;
+        let mut requests = JoinSet::new();
+        for _ in 0..80 {
+            let connection = connection.clone();
+            requests.spawn(async move {
+                let (mut send, mut recv) = connection.open_bi().await?;
+                send.write_all(b"POST /busy HTTP/1.1\r\nHost: ferrex\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await?;
+                let response = recv.read_to_end(2048).await?;
+                anyhow::Ok(response)
+            });
+        }
+        let deadline = Duration::from_secs(8);
+        timeout(deadline, entered.acquire_many(64)).await??.forget();
+        assert!(
+            timeout(Duration::from_millis(100), requests.join_next())
+                .await
+                .is_err(),
+            "a queued request was reset while all handlers were busy"
+        );
+        assert_eq!(
+            entered.available_permits(),
+            0,
+            "handler bound was bypassed"
+        );
+        release.add_permits(64);
+        timeout(deadline, async {
+            while let Some(result) = requests.join_next().await {
+                let response = result??;
+                assert!(response.starts_with(b"HTTP/1.1 200 OK"));
+                assert!(response.ends_with(b"stored"));
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        assert_eq!(
+            entered.available_permits(),
+            16,
+            "each POST ran exactly once"
+        );
+        connection.close(0u32.into(), b"done");
+        client.close().await;
+        listener.close().await;
+        Ok(())
+    }
 }
