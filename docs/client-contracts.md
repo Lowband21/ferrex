@@ -569,6 +569,15 @@ A changed delivery, revision or engine generation cannot be repaired by
 minting a new observation ID. Stop and EOF close the delivery. Marking
 unwatched clears ordinary state while preserving past completion counts.
 
+A library rescan can change the canonical movie or episode behind a logical
+ID without changing the displayed revision. Before sending a queued mark,
+use the global query to verify the original canonical key. Keep the reviewed
+revision even if the new read shows a higher one. The ledger looks up the
+original command receipt before comparing revisions. If the key changes
+after possible delivery, keep the result unresolved until the original
+title can be verified. The command has no canonical key condition, so a
+mapping change between verification and commit remains possible.
+
 Identified writes require initialized watch state and a canonical key.
 Keep an initialization refusal pending. A legacy progress POST has no
 equivalent receipt. The [PIN route policy](../crates/ferrex-server/src/handlers/users/auth/pin_session_policy.rs)
