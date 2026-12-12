@@ -127,6 +127,63 @@ Discard late answers on expiry, sign-out, a different server or a changed
 authorization. Exclude invite contents, codes, account labels, device names,
 identifiers, raw URLs and transport details from diagnostics and shares.
 
+### Native phone link intake
+
+A link is a request to review a connection or look up a destination. Never
+use it to select an account, supply credentials, grant access, auto-approve
+a TV or start playback. A link arriving before login may wait in memory
+for at most two minutes. Drop it on cancellation, expiry, explicit sign-out
+or a change of server or bound login.
+
+| Input | Allowed effect |
+| --- | --- |
+| `ferrex://connect/v1/<encoded-endpoint>` | Validate with the shared connection parser and offer it to the connection screen. Require an explicit Connect action. |
+| `ferrex://tv-setup/v1/<invite>` | Validate the one-use invitation. Ask before sharing private connection details. Review any resulting sign-in separately. |
+| `ferrex://tv-authorize?version=1&server_id=<uuid>&code=<code>` | Prefill the matching server's eight-character TV code for review under a full login. |
+| `ferrex://media?version=1&server_id=<uuid>&kind=<kind>&media_id=<uuid>` | Request media detail. Accept an optional `library_id` and, for a season or episode, `series_id`. |
+| `ferrex://collection?version=1&server_id=<uuid>&collection_id=<uuid>` | Request the collection's member list. |
+
+The last two forms specify the iOS handoff to the shared authenticated
+resolver. Other platforms may implement their own senders. The three
+query forms use canonical lowercase nonzero UUIDs and plain ASCII
+fields, with no duplicates, unknown keys, percent escapes or fragments.
+TV codes in links use uppercase Crockford Base32. Media kinds are `movie`,
+`series`, `season` and `episode`. Match the server UUID
+to verified content access. Wait for authenticated restoration, then ask
+the resolver under that identity. Recheck the grant, shell caller and
+destination before navigating. If the lookup is unavailable, denied, stale
+or ambiguous, keep the current screen.
+
+For iOS, use a [custom URL scheme](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app)
+and treat deliveries as untrusted. Manual connection and TV code entry
+remain available. The design needs no camera, user-assigned device name,
+fixed signing team or verified domain, and keeps the
+[Personal Team](https://developer.apple.com/help/account/basics/about-your-developer-account)
+development path open within Apple's provisioning limits. Optional HTTPS
+universal links require a controlled host, provisioning that supports
+[Associated Domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains),
+an `applinks:` entry for that host and an HTTPS
+`/.well-known/apple-app-site-association` matching the signed app ID and
+allowed paths. Paste supported HTTPS connection links in the server field
+when there is no association.
+
+### Private iOS diagnostics
+
+Record only reviewed categories, bounded counts and numeric release
+information. A playback measurement may add fixed state and outcome enums,
+elapsed milliseconds, size buckets and audio flags. Never ingest arbitrary
+text, a transport error description, a raw URL, a request or response body,
+a crash report, a credential, local network details, a device identifier,
+an account or library fact, a filename or a wall clock. This applies to the
+on-screen summary, recorder and archive, including error and retry paths.
+
+Retain at most 500 app events and 3,600 playback events in memory, and
+clear the history on login changes. Prepare a new ZIP only at the user's
+request and present it to the system share sheet. Retire the temporary file
+on completion, cancellation, replacement, clearing or sign-out. Expire any
+remaining file after 15 minutes. Prune abandoned shares on the next launch.
+A copy the user sends to another app is outside this cleanup.
+
 ## Client data layer
 
 Each browse-data family has one decoder. Where it is `ferrex-client-core`,
