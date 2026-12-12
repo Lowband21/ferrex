@@ -1004,19 +1004,33 @@ async fn run_direct_command(command: DirectCommand) -> anyhow::Result<()> {
         direct_connect, direct_publication, direct_status,
     };
     if let DirectCommand::Probe { connection } = command {
+        let began = std::time::Instant::now();
         let descriptor =
             ferrex_connect::discovery::resolve_connection_link(&connection)
                 .await?;
+        let link_ms = began.elapsed().as_millis();
         let server_id = descriptor.server_id;
         let relay_enabled = descriptor.relay_url.is_some();
         let bridge = ferrex_connect::Bridge::start(descriptor).await?;
-        let began = std::time::Instant::now();
+        let dial = std::time::Instant::now();
         let result = bridge.connect().await;
+        // Endpoint shutdown includes QUIC draining, which the viewer does
+        // not wait for before using an authenticated route.
+        let elapsed_ms = dial.elapsed().as_millis();
+        let total_ms = began.elapsed().as_millis();
         let status = bridge.status();
         bridge.close().await;
         println!(
             "{}",
-            serde_json::json!({"server_id":server_id,"status":status,"elapsed_ms":began.elapsed().as_millis(),"observation":"from_this_machine","relay_enabled":relay_enabled})
+            serde_json::json!({
+                "server_id": server_id,
+                "status": status,
+                "elapsed_ms": elapsed_ms,
+                "link_ms": link_ms,
+                "total_ms": total_ms,
+                "observation": "from_this_machine",
+                "relay_enabled": relay_enabled,
+            })
         );
         return result.context(
             "The pinned server could not be reached from this machine",

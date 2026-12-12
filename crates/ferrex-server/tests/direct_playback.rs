@@ -226,6 +226,13 @@ async fn ticketed_ranges_and_account_permissions_cross_the_direct_ingress(
     assert_eq!(probe["relay_enabled"], false);
     assert_eq!(probe["observation"], "from_this_machine");
     assert_eq!(probe["server_id"], server_id.to_string());
+    let link = probe["link_ms"].as_u64().expect("link resolution time");
+    let dial = probe["elapsed_ms"].as_u64().expect("direct handshake time");
+    let total = probe["total_ms"].as_u64().expect("time to result");
+    assert!(total >= link + dial);
+    println!(
+        "direct probe on loopback took {total} ms including {dial} ms to verify"
+    );
     assert_eq!(
         client
             .post(format!("{}{}", bridge.base_url(), v1::setup::CREATE_ADMIN))

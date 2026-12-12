@@ -113,7 +113,14 @@ On a machine on the viewer's network with the server CLI available:
 ferrex-server direct probe 'ferrex://connect/v1/PASTE_THE_FULL_DESCRIPTOR'
 ```
 
-The probe also accepts a directory code link. It performs the pinned key/UUID handshake and reports its result, elapsed time, and whether the link names a relay (`relay_enabled`). A `no_direct_route` status means the relay reached the server but no direct path formed from that network. It reports an observation **from that machine**, not a global guarantee. It needs no viewer credentials or database configuration. It does not establish that login, authorization, or sustained playback will succeed.
+The probe also accepts a directory code link. It verifies the endpoint key and server UUID without viewer credentials or database configuration. The result applies **from that machine**. Login, content access and sustained playback need separate checks.
+
+| Field | What it measures |
+| --- | --- |
+| `link_ms` | Time to parse the link and resolve a directory code, if present. |
+| `elapsed_ms` | Time from dialing through direct path selection and server identity verification, or to failure. |
+| `total_ms` | Time from reading the link until the result, including local endpoint setup. Both connection timings exclude shutdown. |
+| `relay_enabled` | Whether the link names a relay. A `no_direct_route` result means the relay reached the server but a direct path could not form. |
 
 Finish acceptance in the actual client: sign in, browse artwork, start authorized media, seek forward/back, pause/resume, stop, and reconnect. For a useful streaming trial, watch at least 30 minutes of representative high-bitrate media on desktop and TV and complete a film on one client. Record the network, bitrate, stalls, and seek results. Loopback or synthetic fault tests do not qualify an ISP path or a physical Android device.
 
