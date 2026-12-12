@@ -9,12 +9,12 @@
 //! what an authority change means natively (sign-in and sign-out cleanup, the
 //! access-loss path, the content-access receipt the caches check).
 //!
-//! **Time.** One 1 s ticker reads `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC`
+//! **Time.** One ticker reads `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC`
 //! together. It delivers `Tick` once the boot clock reaches the last step's
 //! `wake_at_us`, and `Resumed` when the gap between the clocks grew by
 //! [`RESUME_GAP_US`] or more since the last sample: the device was
-//! suspended. No deadline is ever turned into a sleep, so a lapse or an
-//! immediate recheck is never late by a suspend.
+//! suspended. Sample at least once per second to detect suspend, waking
+//! earlier when the lifecycle schedules a nearer deadline.
 //!
 //! **Signals.** Requests outside the lifecycle report a 401 on the current
 //! token and a request that got no answer through the API client's signal
@@ -70,7 +70,7 @@ pub use ferrex_presentation as presentation;
 pub const RESUME_GAP_US: u64 = 2_000_000;
 /// The longest any lifecycle request may take; it then reports `Network`.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-/// The ticker's period.
+/// The longest interval between samples while awake.
 const TICK: Duration = Duration::from_secs(1);
 
 /// A server stream outside the lifecycle (D6).
@@ -90,10 +90,10 @@ pub enum Stream {
 }
 
 /// One stream's run. An outage removes every stream, and Ready starts them
-/// fresh. One that failed alone runs again on the next server answer (the
-/// probe its report causes); restarted that way and ending again before the
-/// next periodic verification, it waits for that verification. So a stream
-/// the server keeps refusing costs one attempt per verification interval.
+/// fresh. A transient failure joins the lifecycle's reachability check and
+/// runs again when the server answers. The lifecycle backs off repeated
+/// checks. A stream the server keeps refusing still costs at most one
+/// restart per periodic verification.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Run {
     /// The subscription's identity: a new token runs the stream again.
@@ -454,6 +454,8 @@ fn stream_ended(
     let epoch = state.connection.epoch();
     match end {
         StreamEnd::Unreachable => {
+            // Success on the next backed-off check is enough to recover.
+            state.connection.run_mut(stream).restarted = false;
             step(state, ConnectionEvent::Unreachable { epoch })
         }
         StreamEnd::Unauthorized => {
@@ -463,9 +465,8 @@ fn stream_ended(
     }
 }
 
-/// The server answered one of the lifecycle's requests: an ended stream runs
-/// again, unless it already did since the last periodic verification. That
-/// verification lets every stream run again once more.
+/// The server answered a lifecycle request. Reopen interrupted streams
+/// together, keeping the periodic limit for refusals.
 fn answered(host: &mut ConnectionHost, periodic: bool) {
     for run in host.runs() {
         run.restarted &= !periodic;
@@ -1266,15 +1267,36 @@ pub fn server_chosen(state: &mut State) -> DomainUpdateResult {
     )
 }
 
-/// The ticker and the outside signals: one subscription each, whatever the
-/// lifecycle's state.
+fn clock_samples(
+    wake: Option<u64>,
+) -> impl futures::Stream<Item = DomainMessage> {
+    use ferrex_player_foundation::host_clock::{
+        monotonic_us, suspend_inclusive_us,
+    };
+
+    futures::stream::unfold(wake, |wake| async move {
+        let wait = wake.map_or(TICK, |at| {
+            TICK.min(Duration::from_micros(
+                at.saturating_sub(suspend_inclusive_us()),
+            ))
+        });
+        tokio::time::sleep(wait).await;
+        let boot_us = suspend_inclusive_us();
+        let sample = message(Message::Clock {
+            boot_us,
+            mono_us: monotonic_us(),
+        });
+        // Deliver a due deadline once. The next lifecycle deadline changes
+        // the subscription key, even if the last timer is still sleeping.
+        Some((sample, wake.filter(|at| *at > boot_us)))
+    })
+}
+
+/// The ticker and the outside signals, one subscription each.
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     Subscription::batch([
-        iced::time::every(TICK).map(|_| {
-            message(Message::Clock {
-                boot_us: ferrex_player_foundation::host_clock::suspend_inclusive_us(),
-                mono_us: ferrex_player_foundation::host_clock::monotonic_us(),
-            })
+        Subscription::run_with(state.connection.wake_at_us, |wake| {
+            clock_samples(*wake)
         }),
         signals(state),
         Subscription::run(network),
@@ -1605,24 +1627,20 @@ mod tests {
         assert!(state.content_access.is_none());
     }
 
-    /// D6: a server stream never retries on its own timer. One that fails
-    /// alone runs again on the next server answer; failing again before the
-    /// next periodic verification, it waits for that verification, so it
-    /// cannot loop against the server. An outage removes every stream and
-    /// Ready brings them back.
+    /// D6: streams share the lifecycle's backoff. Repeated interruptions
+    /// recover on the next probe even when verification is still far away.
     #[tokio::test]
-    async fn a_failed_stream_runs_again_on_the_next_answer_then_waits_for_the_periodic_verification()
-     {
+    async fn interrupted_streams_recover_together_on_the_next_backed_off_probe()
+    {
         let mut state = State::new("http://127.0.0.1:9".into());
         testing::sign_in(&mut state);
-        // The session's access, on a grant checked again 0.6 s after each
-        // verification.
+        // The session's access, on a grant checked again in 30 s.
         let base = state.content_access.as_deref().cloned().unwrap();
-        let short = || {
+        let grant = || {
             let mut snapshot = base.clone();
             snapshot.verified_at = chrono::Utc::now();
             snapshot.expires_at =
-                snapshot.verified_at + chrono::Duration::milliseconds(10_600);
+                snapshot.verified_at + chrono::Duration::seconds(60);
             snapshot
         };
         let verified = |state: &State| {
@@ -1631,7 +1649,7 @@ mod tests {
             else {
                 panic!("a verification: {:?}", testing::requested(state));
             };
-            let snapshot = short();
+            let snapshot = grant();
             Outcome::Verified(Box::new(VerifyReply {
                 lease: ferrex_presentation::access_lease::LeaseReply::Lease {
                     version: 2,
@@ -1678,37 +1696,52 @@ mod tests {
         assert_eq!(state.connection.stream(Stream::MediaEvents), None);
         assert!(state.connection.stream(Stream::ImageEvents).is_some());
 
-        // The held-back check may come first: a probe, then a verification
-        // it does not run again on. The periodic verification runs it again.
-        let mut wakes = 0;
-        let third = loop {
-            wakes += 1;
-            assert!(wakes <= 3, "no periodic verification");
-            let wake = state.connection.wake_at_us().unwrap();
-            let wait = wake.saturating_sub(crate::host_now().mono_us);
-            tokio::time::sleep(Duration::from_micros(wait + 50_000)).await;
-            let sample = clock(
-                &mut state,
-                crate::host_now().mono_us,
-                ferrex_player_foundation::host_clock::monotonic_us(),
-            );
-            drop(settle(&mut state, sample));
-            if testing::requested(&state) == Some("probe") {
-                deliver(&mut state, reachable());
-            }
-            let periodic = state.connection.periodic.is_some();
-            let outcome = verified(&state);
-            deliver(&mut state, outcome);
-            assert!(state.connection.network_actions());
-            match state.connection.stream(Stream::MediaEvents) {
-                Some(token) => {
-                    assert!(periodic, "ran again on a held-back check");
-                    break token;
-                }
-                None => assert!(!periodic),
-            }
+        let wake = state.connection.wake_at_us().unwrap();
+        assert!(wake <= crate::host_now().mono_us + 1_000_000);
+        let image = state.connection.stream(Stream::ImageEvents).unwrap();
+        drop(stream_ended(
+            &mut state,
+            Stream::ImageEvents,
+            StreamEnd::Unreachable,
+        ));
+        assert_eq!(state.connection.wake_at_us(), Some(wake));
+        assert_eq!(testing::requested(&state), None);
+        // Drive the real ticker. A held report cannot wait for the regular
+        // verification or run before the scheduled backoff.
+        use futures::StreamExt;
+        let mut samples = Box::pin(clock_samples(Some(wake)));
+        let event =
+            tokio::time::timeout(Duration::from_secs(2), samples.next())
+                .await
+                .unwrap()
+                .unwrap();
+        let DomainMessage::Connection(Message::Clock { boot_us, mono_us }) =
+            event
+        else {
+            panic!("expected a clock sample");
         };
+        assert!(boot_us >= wake);
+        let sample = clock(&mut state, boot_us, mono_us);
+        drop(settle(&mut state, sample));
+        assert_eq!(testing::requested(&state), Some("probe"));
+        deliver(&mut state, reachable());
+        let third = state.connection.stream(Stream::MediaEvents).unwrap();
         assert_ne!(third, second);
+        assert_ne!(
+            state.connection.stream(Stream::ImageEvents).unwrap(),
+            image
+        );
+        // A refusal on this run must not reopen on the same check's verify.
+        drop(stream_ended(
+            &mut state,
+            Stream::ImageEvents,
+            StreamEnd::Refused,
+        ));
+        let outcome = verified(&state);
+        deliver(&mut state, outcome);
+        assert_eq!(state.connection.stream(Stream::ImageEvents), None);
+        assert_eq!(testing::requested(&state), None);
+        assert_eq!(state.connection.stream(Stream::MediaEvents), Some(third));
 
         // An outage removes every stream; Ready starts them fresh.
         drop(testing::reverify(
@@ -1721,7 +1754,7 @@ mod tests {
         {
             assert_eq!(state.connection.stream(stream), None);
         }
-        drop(testing::reverify(&mut state, Ok(short())));
+        drop(testing::reverify(&mut state, Ok(grant())));
         assert!(state.connection.network_actions());
         assert!(
             state
