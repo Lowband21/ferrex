@@ -482,6 +482,61 @@ checks before execution. Persisted recovery belongs to the identity/lifecycle
 host port. The shared boundary does not write secrets or execute network,
 player or storage effects itself.
 
+### Watch history, progress and collection edits
+
+Keep recoverable writes under the verified server identity and UUID,
+account, device, login scope and access grant. Recheck live authority before
+each send and before showing an answer. Token renewal and a library scan
+can preserve a grant. A different account, server, policy or permitted
+library set cannot inherit it. Store no credentials in the journal.
+Serialize dependent actions on the same title, including manual changes
+and playback. A deferred retry on one title need not stop another.
+
+The [watch API](../crates/ferrex-api-types/src/domain/watch/mod.rs) and
+[watch handlers](../crates/ferrex-server/src/handlers/users/watch_status_handlers.rs)
+use these paths under `/api/v1/`.
+
+| Action | Request | Recovery rule |
+| --- | --- | --- |
+| Begin ordinary playback | `POST watch/viewings` | Keep the logical movie or episode, command UUID and resume or replay intent. Retain the returned device, canonical media and delivery binding intact. |
+| Report a confirmed sample | `POST watch/viewings/{viewing_id}/observations` | Give each observation a command UUID. Match its receipt to that UUID, viewing and event sequence. Advance the expected viewing revision from the receipt. |
+| Read a global badge | `POST watch/global/query` | Request version 2. Keep the item's revision with the reviewed state. Read ordinary progress separately for Resume. |
+| Mark watched or unwatched | `POST watch/commands` | Send a version 1 command with the reviewed item revision. Require a committed receipt matching the action and item. A revision conflict requires a fresh review. |
+| Check ordinary progress | `GET media/{id}/progress` | A successful response with `data: null` confirms absence. An ordinary completion can instead have zero position and duration. |
+| Clear progress | `DELETE watch/progress/{media_id}` | Compare a fresh read with the reviewed row before sending. A 204 confirms success. After possible delivery, read back and ask for review if a row remains. |
+
+The [watch ledger](../crates/ferrex-core/src/database/repositories/watch_status/ledger.rs)
+can return a remembered result for the original command. Reuse the entire
+request after a lost reply. A superseded Begin can require reconciliation.
+A changed delivery, revision or engine generation cannot be repaired by
+minting a new observation ID. Stop and EOF close the delivery. Marking
+unwatched clears ordinary state while preserving past completion counts.
+
+Identified writes require initialized watch state and a canonical key.
+Keep an initialization refusal pending. A legacy progress POST has no
+equivalent receipt. The [PIN route policy](../crates/ferrex-server/src/handlers/users/auth/pin_session_policy.rs)
+allows ordinary progress reads and clear, but omits the identified viewing,
+global query and command routes and collection edits.
+
+Clear can remove ordinary completion. It has no command ID, revision
+condition or receipt. A shelf refresh can fail after the deletion commits.
+A preflight read cannot exclude concurrent changes before DELETE, and a
+readback cannot distinguish two identical rows or establish who removed one.
+
+For [collection authoring](../crates/ferrex-server/src/handlers/collection_authoring.rs),
+retain the operation UUID, kind, optional collection UUID and exact JSON
+bytes for `create_browse`, `update_browse` or `save_edits`. Let the shared
+codec correlate the payload hash and result. After an uncertain submission
+use `GET collections/authoring-capabilities`. By default, look for a receipt
+with `GET collections/authoring-operations/{operation_id}`. A missing
+receipt can leave the edit unresolved indefinitely. Only when
+`terminal_operation_resolution_v1` is advertised can the client read
+`GET collections/authoring-operations/{operation_id}/outcome` and offer
+`POST collections/authoring-operations/{operation_id}/resolve`. The latter
+can commit the original edit or record a terminal rejection. Require a
+fresh user decision for that POST. Never infer consent from reconnect,
+relaunch or a status check.
+
 ## Evidence boundaries
 
 The existing `fixtures/remote` corpus is used by Rust and Android. The client
