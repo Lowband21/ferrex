@@ -122,6 +122,9 @@ final class LibraryRepository {
         fileprivate init(_ scope: LibraryScope) { self.scope = scope }
     }
     private(set) var binding: Binding?
+    /// A directory refusal clears the catalog even if the same grant remains
+    /// bound for a retry. Earlier reads and user reviews cannot survive it.
+    private(set) var reviewInterval = UUID()
     var bound: LibraryScope? { binding?.scope }
     /// A new verified cache view, the library list changing, or an access
     /// change (nil). Progress alone does not cause consumers to rescan a catalog.
@@ -194,6 +197,7 @@ final class LibraryRepository {
     }
 
     private func reset() {
+        reviewInterval = UUID()
         for job in jobs.values { job.task.cancel() }
         jobs = [:]
         hydrated = []

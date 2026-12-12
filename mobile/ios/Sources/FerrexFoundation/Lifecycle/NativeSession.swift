@@ -15,6 +15,9 @@ public final class NativeSession {
     /// copy (`view.status`) and recovery actions (`view.actions`), which the app
     /// takes with `NativeAuthorityOwner.perform(_:)`.
     public internal(set) var view: ConnectionView?
+    /// Settled manual writes and final playback samples, including recovery.
+    public internal(set) var watchRevision: UInt64 = 0
+    public internal(set) var writeIssue: NativeWriteIssue?
 
     init() {}
 }
@@ -115,6 +118,13 @@ extension NativeAuthorityOwner {
     /// - If the session ends or is replaced first, it throws `.stale` and no
     ///   answer from the old session is ever returned.
     public func send(_ request: NativeRequest) async throws -> NativeResponse {
+        try await send(request, retryAfterRotation: true)
+    }
+
+    /// Journaled mutations own their retry protocol. Still report a 401 to
+    /// the shared lifecycle, but do not repeat a DELETE or submission inside
+    /// the session transport before its journal has checked the outcome.
+    func send(_ request: NativeRequest, retryAfterRotation: Bool) async throws -> NativeResponse {
         let prepared = try NativePreparedRequest(request)
         guard let fence = readyFence() else { throw NativeRequestError.notReady }
         if try NativeSessionCredential(fence.credentials.bytes).scope == .playback, !NativeViewingPolicy.permits(request) {
@@ -123,7 +133,14 @@ extension NativeAuthorityOwner {
         let id = UUID()
         let work = Task { @MainActor [weak self] in
             guard let self else { throw NativeRequestError.stale }
-            return try await self.deliver(prepared, generation: fence.generation, credentials: fence.credentials)
+            // The journal checkpoint precedes this task. A rotation or
+            // withdrawal while it was queued invalidates that admission.
+            if !retryAfterRotation {
+                guard let current = self.readyFence(), current.generation == fence.generation,
+                      current.credentials == fence.credentials else { throw NativeRequestError.stale }
+            }
+            return try await self.deliver(prepared, generation: fence.generation, credentials: fence.credentials,
+                                          retryAfterRotation: retryAfterRotation)
         }
         traffic.track(id, generation: fence.generation, cancel: { work.cancel() })
         defer { traffic.finish(id) }
@@ -238,7 +255,7 @@ extension NativeAuthorityOwner {
     }
 
     private func deliver(_ prepared: NativePreparedRequest, generation: NativeSessionGeneration,
-                         credentials: SessionVault.Credentials) async throws -> NativeResponse {
+                         credentials: SessionVault.Credentials, retryAfterRotation: Bool) async throws -> NativeResponse {
         var sent = credentials
         var response = try await exchange(prepared, generation: generation, credentials: sent)
         if response.status == 401 {
@@ -248,7 +265,7 @@ extension NativeAuthorityOwner {
                 driver?.send(.unauthorized(epoch: generation.epoch))
                 try await awaitRotation(of: sent, generation: generation)
             }
-            guard let rotated = candidate, rotated != sent else { return response }
+            guard retryAfterRotation, let rotated = candidate, rotated != sent else { return response }
             guard sessionGeneration == generation, nativelyVerified else { throw NativeRequestError.stale }
             sent = rotated
             response = try await exchange(prepared, generation: generation, credentials: sent)
@@ -271,6 +288,10 @@ extension NativeAuthorityOwner {
 
     private func exchange(_ prepared: NativePreparedRequest, generation: NativeSessionGeneration,
                           credentials: SessionVault.Credentials, authenticated: Bool = true) async throws -> NativeResponse {
+        // Work is scheduled separately from the initial readyFence(). The
+        // account or route can already have changed before the first send.
+        try Task.checkCancellation()
+        guard sessionGeneration == generation else { throw NativeRequestError.stale }
         var headers = prepared.headers
         if authenticated { headers["Authorization"] = "Bearer \(try NativeSessionCredential(credentials.bytes).access)" }
         let answer: NativeExchange

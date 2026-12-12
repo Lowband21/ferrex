@@ -7,7 +7,7 @@ import FerrexPresentationCore
 /// Detail pages' watch state over the session's seam: client-core's fixture
 /// answers for an item's progress and a series' watch status, through the
 /// real FerrexConnectFfi export, mapped to the page's own episodes by season
-/// and episode number. Reads only: no watch command is offered or written.
+/// and episode number. Fixtures without a verified writer stay read-only.
 final class LiveDetailWatchTests: XCTestCase {
     private func id(_ n: Int) -> String { LibraryFixtures.id(n) }
 
@@ -204,7 +204,112 @@ final class LiveDetailWatchTests: XCTestCase {
         XCTAssertEqual(Set(reads.dropFirst()), everyEpisode)
     }
 
-    /// No write path exists yet: a command reads the state again and sends
+    @MainActor
+    func testHeldWatchReadCannotRestoreProgressAfterCacheOrGrantReplacement() async throws {
+        for replaceCache in [true, false] {
+            let (fixture, watch) = await fixture()
+            let identity = CorpusSession.identity()
+            let path = LiveDetailWatch.progressPath(item)
+            let movie = DetailRecord.movie(DetailMovie(id: item, title: "Arrival"))
+            fixture.json.answer(path, corpus: ClientCoreCorpus.mediaProgressInProgress, ClientCoreCorpus.mediaProgressNone)
+            fixture.json.held = [path]
+            let pending = Task { await watch.snapshot(for: movie) }
+            await fixture.json.waitForHeldRequest()
+            XCTAssertEqual(fixture.json.waitingCount, 1)
+
+            if replaceCache {
+                fixture.data.clearCaches(server: identity.server, account: identity.account)
+            } else {
+                fixture.data.follow(.failed(.accessRejected(server: identity.server, refusal: .forbidden)))
+                fixture.data.follow(.ready(identity))
+            }
+            await fixture.data.librariesReady()
+            fixture.json.release()
+            let stale = await pending.value
+            guard case .unavailable = stale.availability else { return XCTFail("Published retired progress") }
+            XCTAssertTrue(stale.progress.isEmpty)
+            XCTAssertNil(stale.reviewed)
+            let fresh = await watch.snapshot(for: movie)
+            XCTAssertEqual(fresh, readOnly())
+            XCTAssertEqual(fixture.json.paths().filter { $0 == path }, [path, path])
+        }
+    }
+
+    @MainActor
+    func testDirectoryRefusalBlocksWatchReadsAndRetiresHeldProgressEvenAfterRecovery() async throws {
+        let (fixture, watch) = await fixture()
+        let scope = try XCTUnwrap(fixture.data.scope)
+        let movie = DetailRecord.movie(DetailMovie(id: item, title: "Arrival"))
+        let path = LiveDetailWatch.progressPath(item)
+        let list = "api/v1/libraries"
+        fixture.json.answer(path, corpus: ClientCoreCorpus.mediaProgressInProgress, ClientCoreCorpus.mediaProgressNone)
+        fixture.json.held = [path]
+        let pending = Task { await watch.snapshot(for: movie) }
+        await fixture.json.waitForHeldRequest()
+        XCTAssertEqual(fixture.json.waitingCount, 1)
+
+        fixture.library.statuses[list] = 403
+        await fixture.data.repository.refreshLibraries(scope, syncSelected: false)
+        let refused = await watch.snapshot(for: movie)
+        guard case .unavailable = refused.availability else {
+            fixture.json.release()
+            return XCTFail("Read through a refusal")
+        }
+        XCTAssertEqual(fixture.json.paths(), [path])
+
+        fixture.library.statuses[list] = nil
+        await fixture.data.repository.refreshLibraries(scope, syncSelected: false)
+        fixture.json.release()
+        let late = await pending.value
+        guard case .unavailable = late.availability else { return XCTFail("Reused progress after a refusal") }
+        XCTAssertTrue(late.progress.isEmpty)
+        XCTAssertNil(late.reviewed)
+        let fresh = await watch.snapshot(for: movie)
+        XCTAssertEqual(fresh, readOnly())
+        XCTAssertEqual(fixture.json.paths(), [path, path])
+    }
+
+    @MainActor
+    func testDelayedProgressCannotSupplyANewLoginOrAWithdrawnGrantWithAnAction() async throws {
+        let original = CorpusSession.identity()
+        func replacement(deviceSession: UUID, generation: UUID?, scope: NativeSessionScope) -> NativeSessionIdentity {
+            NativeSessionIdentity(authority: original.authority, access: original.access,
+                                  deviceID: original.deviceID, deviceSessionID: deviceSession,
+                                  loginGeneration: generation, scope: scope)
+        }
+        let changes: [NativeSessionIdentity?] = [
+            nil,
+            replacement(deviceSession: UUID(), generation: original.loginGeneration, scope: .full),
+            replacement(deviceSession: original.deviceSessionID, generation: UUID(), scope: .full),
+            replacement(deviceSession: original.deviceSessionID, generation: original.loginGeneration, scope: .playback)
+        ]
+        for login in changes {
+            let (fixture, watch) = await fixture()
+            let path = LiveDetailWatch.progressPath(item)
+            fixture.json.answer(path, corpus: ClientCoreCorpus.mediaProgressInProgress)
+            fixture.json.held = [path]
+            let record = DetailRecord.movie(DetailMovie(id: item, title: "Arrival"))
+            let pending = Task { await watch.snapshot(for: record) }
+            await fixture.json.waitForHeldRequest()
+            XCTAssertEqual(fixture.json.waitingCount, 1)
+            if let login {
+                fixture.data.follow(.ready(login))
+            } else {
+                fixture.data.follow(.failed(.accessRejected(server: LibraryFixtures.server, refusal: .forbidden)))
+            }
+            XCTAssertEqual(fixture.data.scope, LibraryScope(login ?? original))
+            fixture.json.held = []
+            fixture.json.release()
+            let after = await pending.value
+            guard case .unavailable = after.availability else { return XCTFail("Accepted an old answer") }
+            XCTAssertTrue(after.progress.isEmpty)
+            XCTAssertNil(after.reviewed)
+            XCTAssertFalse(after.manual || after.clear)
+            XCTAssertEqual(fixture.json.paths(), [path])
+        }
+    }
+
+    /// A command without a reviewed target reads the state again and sends
     /// no write, and nothing is read for a signed-out session.
     @MainActor
     func testCommandsWriteNothingAndSignedOutReadsNothing() async throws {

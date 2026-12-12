@@ -37,9 +37,9 @@ import FerrexPresentationFfi
 /// - A failed read makes the snapshot unavailable with its reason; what was
 ///   read stays in it. An answer that arrives after the scope changed is dropped.
 ///
-/// Writes: none. Watch commands need the durable write journal (U18), which
-/// does not exist yet, so the snapshot offers no manual, clear or bulk
-/// command, and `perform` writes nothing: it reads the state again.
+/// Movie and episode actions use the owner's journal and the global watch
+/// revision captured on this page. Resume still uses ordinary progress.
+/// Without a verified owner this stays a read-only source.
 @MainActor
 final class LiveDetailWatch: DetailWatchSource {
     static let progressChunk = 4
@@ -54,31 +54,85 @@ final class LiveDetailWatch: DetailWatchSource {
     static func seriesPath(_ tmdb: UInt64) -> String { "api/v1/watch/series/\(tmdb)" }
 
     func snapshot(for record: DetailRecord) async -> DetailWatchSnapshot {
-        guard let data, let scope = data.scope else { return Self.unavailable("Sign in to read watch state.") }
+        guard let data, let identity = data.writeIdentity else {
+            return Self.unavailable("Sign in to read watch state.")
+        }
+        guard let interval = Self.reviewInterval(data) else { return Self.stale }
         do {
-            return try await read(record, data, scope)
+            return try await read(record, data, interval, identity)
         } catch {
             return Self.unavailable("The watch read stopped. Retry.")
         }
     }
 
     func perform(_ command: WatchCommand, on target: DetailWatchTarget, for record: DetailRecord) async -> DetailWatchSnapshot {
-        await snapshot(for: record)
+        guard case .reviewed(let reviewed) = target else { return await snapshot(for: record) }
+        guard reviewed.target.media == WatchReadPlan(record).media,
+              let data, Self.reviewInterval(data) == reviewed.interval, let owner = data.writeOwner,
+              let identity = data.writeIdentity, LibraryScope(identity) == data.scope else { return Self.stale }
+        let change: NativeWatchChange
+        switch command {
+        case .markWatched: change = .markWatched
+        case .markUnwatched: change = .markUnwatched
+        case .clearProgress: change = .clearProgress
+        case .retryWrite: change = .retry
+        case .reload, .undo: return await snapshot(for: record)
+        }
+        var notice: String?
+        var waiting = false
+        do {
+            switch try await owner.enqueueWatch(change, on: reviewed.target, for: identity) {
+            case .committed: break
+            case .pending: waiting = true
+            case .conflict: notice = "Watch history changed. Review the latest state before trying again."
+            case .rejected: notice = "The server declined this change. Check watch history before trying again."
+            }
+        } catch NativeRequestError.stale {
+            // The rejected tap still belongs to the retired page. A reload
+            // here would hand that page a target for the new account.
+            return Self.stale
+        } catch {
+            notice = "Couldn’t confirm this change. Reload watch history before trying again."
+        }
+        guard Self.current(data, reviewed.interval, identity) else { return Self.stale }
+        var result = await snapshot(for: record)
+        if waiting, result.reviewed == nil { result.writeNotice = Self.pendingNotice }
+        if let notice { result.writeNotice = notice }
+        return result
     }
+
+    private static let pendingNotice = "Saved on this device. Watch history will update when the server confirms."
 
     private static func unavailable(_ message: String) -> DetailWatchSnapshot {
         DetailWatchSnapshot(availability: .unavailable(message: message), manual: false, clear: false, bulk: false)
     }
 
-    private func read(_ record: DetailRecord, _ data: LiveClientData, _ scope: LibraryScope) async throws
-        -> DetailWatchSnapshot {
+    private static var stale: DetailWatchSnapshot {
+        unavailable(ClientCoreReadFailure.transport(.stale).message)
+    }
+
+    private static func reviewInterval(_ data: LiveClientData) -> UUID? {
+        guard !Task.isCancelled, data.readBinding != nil, !data.repository.state.libraryAccessRefused else { return nil }
+        return data.repository.reviewInterval
+    }
+
+    /// A new login can have exactly the same catalog and content grant.
+    /// Renewal of the existing login can change the grant timestamps.
+    private static func current(_ data: LiveClientData, _ interval: UUID, _ identity: NativeSessionIdentity) -> Bool {
+        guard reviewInterval(data) == interval, let live = data.writeIdentity else { return false }
+        return live.deviceID == identity.deviceID && live.deviceSessionID == identity.deviceSessionID
+            && live.scope == identity.scope && live.loginGeneration == identity.loginGeneration
+    }
+
+    private func read(_ record: DetailRecord, _ data: LiveClientData, _ interval: UUID,
+                      _ identity: NativeSessionIdentity) async throws -> DetailWatchSnapshot {
         let plan = WatchReadPlan(record)
         var snapshot = DetailWatchSnapshot(availability: .ready, manual: false, clear: false, bulk: false)
         var keys = plan.own
         var failure: ClientCoreReadFailure?
         if let tmdb = plan.tmdb {
             let status = try await readSeries(tmdb, episodes: plan.episodes, data)
-            guard data.scope == scope else { return Self.unavailable(ClientCoreReadFailure.transport(.stale).message) }
+            guard Self.current(data, interval, identity) else { return Self.stale }
             switch status {
             case .success(let read):
                 snapshot.series = read.watch
@@ -97,7 +151,7 @@ final class LiveDetailWatch: DetailWatchSource {
             let chunk = Array(unique[start..<min(start + Self.progressChunk, unique.count)])
             start += chunk.count
             let answers = try await readProgress(chunk, data)
-            guard data.scope == scope else { return Self.unavailable(ClientCoreReadFailure.transport(.stale).message) }
+            guard Self.current(data, interval, identity) else { return Self.stale }
             for (key, answer) in zip(chunk, answers) {
                 switch answer {
                 case .failure(let refused): if failure == nil { failure = refused }
@@ -106,7 +160,40 @@ final class LiveDetailWatch: DetailWatchSource {
                 }
             }
         }
-        if let failure { snapshot.availability = .unavailable(message: failure.message) }
+        if let failure {
+            snapshot.availability = .unavailable(message: failure.message)
+        } else if let media = plan.media, let key = plan.own.first,
+                  let owner = data.writeOwner, owner.session.state.identity != nil {
+            let saved = snapshot.progress[key].map {
+                NativeSavedProgress(position: $0.positionSeconds, duration: $0.durationSeconds, completed: $0.completed)
+            }
+            do {
+                let target = try await owner.watchTarget(media, progress: saved, for: identity)
+                snapshot.reviewed = DetailWatchReview(target: target, interval: interval)
+                snapshot.pending = target.pending && !target.deferred
+                snapshot.failedWrite = target.deferred
+                snapshot.manual = target.isWatched != nil && !target.deferred
+                snapshot.clear = target.hasProgress && !target.deferred
+                if target.pending && target.needsReview {
+                    snapshot.writeNotice = "The previous change is saved. Its original title still needs verification."
+                } else if target.pending {
+                    snapshot.writeNotice = Self.pendingNotice
+                } else if target.needsReview {
+                    snapshot.writeNotice = "The last change did not apply. Review the latest watch history."
+                } else if owner.session.writeIssue == .storageUnavailable {
+                    snapshot.writeNotice = "Some playback progress couldn’t be saved on this device."
+                } else if target.playbackPending {
+                    snapshot.writeNotice = "Playback progress is waiting for server confirmation."
+                } else if target.playbackNeedsReview {
+                    snapshot.writeNotice = "The server declined a playback update. Check the resume position before playing."
+                }
+            } catch NativeRequestError.stale {
+                return Self.stale
+            } catch {
+                snapshot.writeNotice = "Watch changes are unavailable. Reload to try again."
+            }
+            guard Self.current(data, interval, identity) else { return Self.stale }
+        }
         return snapshot
     }
 
@@ -159,6 +246,7 @@ final class LiveDetailWatch: DetailWatchSource {
 private struct WatchReadPlan {
     /// The page's own item (a movie or an episode), read whatever the status answers.
     var own: [MediaKey] = []
+    var media: NativeWatchMedia?
     /// The series' TMDB id, when the page reads its status.
     var tmdb: UInt64?
     /// The page's episodes, which the status is matched to.
@@ -176,8 +264,10 @@ private struct WatchReadPlan {
         switch record {
         case .movie(let movie):
             own = DetailKey.canonical(movie.id).map { [$0] } ?? []
+            media = UUID(uuidString: movie.id).map { NativeWatchMedia(logical: $0, kind: .movie) }
         case .episode(let episode, let owner, let siblings):
             own = DetailKey.canonical(episode.id).map { [$0] } ?? []
+            media = UUID(uuidString: episode.id).map { NativeWatchMedia(logical: $0, kind: .episode) }
             tmdb = tmdbID(owner)
             episodes = siblings + [episode]
         case .season(_, let owner, let list):

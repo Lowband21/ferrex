@@ -75,6 +75,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         self.send = send
         self.clock = clock
         self.layers = layers
+        changes.session = (owner as? LivePlaybackOwner)?.owner.session
         watchOwner()
     }
 
@@ -272,7 +273,8 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
             title: request.title, startMS: decision.startMs,
             facts: EngineFacts(fileExtension: subject.file.fileName.map { ($0 as NSString).pathExtension },
                                videoCodec: subject.file.videoCodec, audioCodec: subject.file.audioCodec,
-                               colorTransfer: subject.file.colorTransfer, localEngine: true, primaryRefused: false))
+                               colorTransfer: subject.file.colorTransfer, localEngine: true, primaryRefused: false),
+            intent: decision.intent)
         launched = native
         awaitingAdmission = true
         lastSeconds = nil

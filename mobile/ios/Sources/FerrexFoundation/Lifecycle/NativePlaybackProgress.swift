@@ -1,95 +1,83 @@
 #if os(iOS)
 import Foundation
 
-/// The body of `POST api/v1/watch/progress`, the legacy route Android's
-/// remote-admitted playback writes (`OkHttpPlaybackProgressReporter`). The
-/// server upserts the account's progress row for `media_id`, the same row
-/// Android's ordinary viewings write and `GET api/v1/media/{id}/progress`
-/// reads; at 95 % it records the item as watched.
-///
-/// Encoded here rather than in client-core for now (a recorded divergence,
-/// `mobile/ios/README.md`).
-struct WatchProgressWire: Encodable, Equatable, Sendable {
-    /// The movie or episode (the logical item), lowercased.
-    let media_id: String
-    /// `Movie` or `Episode`.
-    let media_type: String
-    /// Seconds, within `[0, duration]`.
-    let position: Double
-    /// Seconds.
-    let duration: Double
-    /// The media file that played, lowercased.
-    let last_media_uuid: String
-
-    /// The sample for `request` at `positionUS`, or nil when it must not be
-    /// sent: without a known duration, or at a position of zero or less, which
-    /// the server takes as "clear" and answers by deleting the progress row.
-    init?(request: NativePlaybackRequest, positionUS: UInt64, durationUS: UInt64?) {
-        guard let durationUS, durationUS > 0 else { return nil }
-        let duration = Double(durationUS) / 1_000_000
-        let position = min(Double(positionUS) / 1_000_000, duration)
-        guard position > 0 else { return nil }
-        media_id = request.logical.uuidString.lowercased()
-        media_type = request.kind.rawValue
-        self.position = position
-        self.duration = duration
-        last_media_uuid = request.file.uuidString.lowercased()
-    }
-}
-
-/// Server progress for the owner's playback: writes are sent one at a time,
-/// in the order they were taken, and while one is in flight only the latest
-/// waiting sample is kept. A progress sample is a last-writer-wins position
-/// with no operation identity, so a dropped or repeated one only costs
-/// staleness (no journal; a durable final flush is a later slice).
+/// One local viewing spans pause, park, credential rotation and fallback.
+/// Only confirmed engine samples enter the journal. Playback never awaits
+/// Begin or an observation and never uses a progress POST as a fallback.
 @MainActor
 final class NativePlaybackProgress {
-    struct Sample: Equatable, Sendable {
-        let body: WatchProgressWire
-        /// The session the sample was taken under; it is never sent under another.
-        let generation: NativeSessionGeneration?
-    }
-    static let path = "api/v1/watch/progress"
-    private let send: @MainActor (Sample) async -> Void
-    private var waiting: Sample?
-    private var inFlight: Task<Void, Never>?
-    private var epoch = UUID()
+    struct Sample: Equatable {
+        let positionMS: Int64
+        let durationMS: Int64?
 
-    init(send: @escaping @MainActor (Sample) async -> Void) {
-        self.send = send
-    }
-
-    /// Sends `sample` after every earlier one; replaces a sample still waiting.
-    func report(_ sample: Sample) {
-        waiting = sample
-        if inFlight == nil { next() }
-    }
-
-    /// Drops the waiting sample. A write already in flight belongs to its own
-    /// session and is fenced there.
-    func reset() {
-        epoch = UUID()
-        waiting = nil
-        inFlight = nil
-    }
-
-    /// Returns once every sample reported so far was sent or dropped.
-    func written() async {
-        while let task = inFlight { await task.value }
-    }
-
-    private func next() {
-        guard let sample = waiting else {
-            inFlight = nil
-            return
-        }
-        waiting = nil
-        let epoch = self.epoch
-        inFlight = Task { @MainActor [weak self] in
-            await self?.send(sample)
-            guard let self, self.epoch == epoch else { return }
-            self.next()
+        init?(positionUS: UInt64, durationUS: UInt64?, terminal: ViewingTerminal) {
+            let duration = durationUS.map { Int64($0 / 1_000) }.flatMap { $0 > 0 ? $0 : nil }
+            let position = Int64(positionUS / 1_000)
+            // A seek/replacement clock can transiently read zero. The server
+            // treats this as clear. An actual EOF is completion even when the
+            // decoder has reset its clock or never learned the duration.
+            if terminal == .eof {
+                positionMS = duration ?? position
+            } else {
+                guard let duration, position > 0 else { return nil }
+                positionMS = min(position, duration)
+            }
+            durationMS = duration
         }
     }
+
+    private struct Viewing {
+        let binding: WriteBinding
+        let media: NativeWatchMedia
+        let replay: Bool
+        let begin = UUID()
+        let generation = Int64.random(in: 1...Int64.max)
+        var sequence: Int64 = 0
+        var previous: UUID?
+        var last: Sample?
+    }
+
+    private var viewing: Viewing?
+    private var startedPlaying = false
+    private let persist: (JournalOperation, WriteBinding) throws -> Void
+
+    init(persist: @escaping (JournalOperation, WriteBinding) throws -> Void) {
+        self.persist = persist
+    }
+
+    func start(_ media: NativeWatchMedia, binding: WriteBinding?, replay: Bool, continuing: Bool) {
+        startedPlaying = false
+        guard let binding else { viewing = nil; return }
+        if continuing, viewing?.binding == binding, viewing?.media == media { return }
+        viewing = Viewing(binding: binding, media: media, replay: replay)
+    }
+
+    /// A successful resume seek can expose a completion-sized position
+    /// before the player has run. Require the active engine to report
+    /// playback before accepting that clock, even after a parked reload.
+    func observedPlaying() { startedPlaying = true }
+
+    /// Commit a small event synchronously before the caller releases the
+    /// engine. Only a successful commit may become a successor's predecessor.
+    @discardableResult
+    func report(_ sample: Sample?, terminal: ViewingTerminal) throws -> Bool {
+        guard var current = viewing else { return false }
+        defer { if terminal != .heartbeat { viewing = nil } }
+        let confirmed = startedPlaying || terminal == .eof ? sample : nil
+        guard let sample = confirmed ?? (terminal == .stop ? current.last : nil) else { return false }
+        let event = ViewingEvent(media: current.media, beginID: current.begin, replayFromBeginning: current.replay,
+                                 generation: current.generation, sequence: current.sequence + 1,
+                                 positionMS: sample.positionMS, durationMS: sample.durationMS, terminal: terminal)
+        let operation = try event.operation(id: UUID(), previous: current.previous)
+        try persist(operation, current.binding)
+        current.previous = operation.id
+        current.sequence = event.sequence
+        current.last = sample
+        viewing = current
+        return true
+    }
+
+    /// Retiring a grant cannot discard any operation already committed.
+    func reset() { viewing = nil }
 }
 #endif

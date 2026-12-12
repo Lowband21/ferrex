@@ -98,7 +98,10 @@ final class NativeAuthorityPlaybackTests: XCTestCase {
         owner.stopPlayback()
         await owner.progressWritten()
         await owner.checkpointsWritten()
+        XCTAssertTrue(fixture.begins.isEmpty)
         XCTAssertTrue(fixture.progressWrites.isEmpty)
+        let scope = try WriteScope(identity)
+        XCTAssertTrue(try owner.writes.store.pending(OrdinaryViewing.name, in: scope).isEmpty)
         XCTAssertEqual(fixture.tickets, 1)
         try await owner.play(item)
         XCTAssertEqual(owner.playback.request?.startMS, 0)
@@ -135,7 +138,7 @@ final class NativeAuthorityPlaybackTests: XCTestCase {
         XCTAssertEqual(fixture.tickets, 1)
         owner.stopPlayback()
         await owner.progressWritten()
-        XCTAssertGreaterThan(fixture.progressWrites.last?.position ?? 0, 0)
+        XCTAssertGreaterThan(fixture.progressWrites.last?.position_ms ?? 0, 0)
         XCTAssertNil(owner.playback.sound)
     }
 

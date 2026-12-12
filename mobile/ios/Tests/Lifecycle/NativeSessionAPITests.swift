@@ -117,6 +117,23 @@ final class NativeSessionAPITests: XCTestCase {
         XCTAssertEqual(fixture.product.last?.headers["Authorization"], "Bearer access-alice-2")
     }
 
+    func testJournaledMutationRotatesTheTokenWithoutResendingInsideTheTransport() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        fixture.rejected = ["access-alice-1"]
+        let request = NativeRequest(.delete, path: "api/v1/watch/progress/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        let answer = try await owner.send(request, retryAfterRotation: false)
+        XCTAssertEqual(answer.status, 401)
+        XCTAssertEqual(fixture.refreshCount, 1)
+        XCTAssertEqual(fixture.product.filter { $0.path == request.path }.count, 1)
+        try await eventually { owner.session.state.identity?.account == self.alice }
+        let next = try await owner.send(NativeRequest(path: "api/v1/probe"))
+        XCTAssertEqual(next.status, 200)
+        XCTAssertEqual(fixture.product.last?.headers["Authorization"], "Bearer access-alice-2")
+    }
+
     func testRefusedRefreshExpiresSessionAndFencesTheWaitingRequest() async throws {
         let fixture = SessionAPIFixture()
         let owner = try started(fixture)

@@ -92,6 +92,9 @@ struct DetailShownActions: Hashable, Sendable {
     /// episode behind a Play is host-side, so it can change while Rust's
     /// revision does not; a tap plays what it showed.
     var targets = DetailPlayTargets()
+    /// A refresh can replace the reviewed grant or revision without
+    /// changing the enabled action labels Rust projected.
+    var watchTarget: DetailWatchTarget? = nil
 
     static let none = DetailShownActions(revision: 0, layout: .empty)
 }

@@ -90,6 +90,59 @@ final class DetailPlayAndWatchTests: XCTestCase {
         XCTAssertEqual(third.badge, watchBadge(watched: 0, total: 1, inProgress: 1))
     }
 
+    @MainActor
+    func testIdenticalActionLabelsCannotRetargetAnEarlierWatchTap() async throws {
+        let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh)], watch: F.movieInProgress)
+        let model = harness.model(F.movieItem)
+        await model.load()
+        let action = try XCTUnwrap(model.actions.layout.watchToggle)
+        var stale = model.actions
+        // Rust projects the same facts for these items. Only the reviewed
+        // host target distinguishes the old tap from the current one.
+        stale.watchTarget = .media(F.episodeKey(1, 2), kind: .episode)
+        await model.activate(action, in: stale)
+        XCTAssertTrue(harness.watch.performed.isEmpty)
+        await model.activate(action, in: model.actions)
+        XCTAssertEqual(harness.watch.performed.map(\.target), [.media(F.movieKey, kind: .movie)])
+    }
+
+    @MainActor
+    func testAnEarlierReadCannotReinstateTheReviewedRevisionAfterAWriteSettles() async throws {
+        for startReadFirst in [true, false] {
+            let harness = DetailHarness([.loaded(.movie(F.movie), freshness: .fresh),
+                                         .loaded(.movie(F.movie), freshness: .fresh)], watch: F.movieInProgress)
+            let gated = DetailGatedWatch(F.movieInProgress)
+            let services = DetailServices(records: harness.records, watch: gated, playback: harness.playback,
+                                          navigator: harness.navigator, readiness: harness.readiness, clock: FixedClock())
+            let model = DetailPageModel(item: F.movieItem, services: services)
+            await model.load()
+            let mark = try XCTUnwrap(model.actions.layout.watchToggle)
+            let shown = model.actions
+            gated.holdNextRead = true
+            var read: Task<Void, Never>?
+            if startReadFirst {
+                read = Task { await model.load() }
+                for _ in 0..<1_000 where !gated.readWaiting { await Task.yield() }
+            }
+            let write = Task { await model.activate(mark, in: shown) }
+            for _ in 0..<1_000 where !gated.isWaiting { await Task.yield() }
+            XCTAssertTrue(gated.isWaiting)
+            if !startReadFirst {
+                read = Task { await model.load() }
+                for _ in 0..<1_000 where !gated.readWaiting { await Task.yield() }
+            }
+            XCTAssertTrue(gated.readWaiting)
+            var watched = F.movieInProgress
+            watched.progress[F.movieKey]?.completed = true
+            gated.settle(with: watched)
+            await write.value
+            gated.releaseRead()
+            await read?.value
+            XCTAssertEqual(model.actions.layout.watchToggle?.kind, .markUnwatched)
+            XCTAssertEqual(model.actions.layout.watchToggle?.isEnabled, true)
+        }
+    }
+
     /// A watch write's settled state applies even when a record reload ran
     /// (and failed) while it was in flight, so the page never stays "Updating…".
     @MainActor
@@ -141,7 +194,24 @@ final class DetailGatedWatch: DetailWatchSource {
 
     var isWaiting: Bool { pending != nil }
 
-    func snapshot(for record: DetailRecord) async -> DetailWatchSnapshot { current }
+    var holdNextRead = false
+    private var heldRead: CheckedContinuation<Void, Never>?
+    var readWaiting: Bool { heldRead != nil }
+
+    func snapshot(for record: DetailRecord) async -> DetailWatchSnapshot {
+        let snapshot = current
+        if holdNextRead {
+            holdNextRead = false
+            await withCheckedContinuation { heldRead = $0 }
+        }
+        return snapshot
+    }
+
+    func releaseRead() {
+        holdNextRead = false
+        heldRead?.resume()
+        heldRead = nil
+    }
 
     func perform(_ command: WatchCommand, on target: DetailWatchTarget, for record: DetailRecord) async -> DetailWatchSnapshot {
         await withCheckedContinuation { continuation in

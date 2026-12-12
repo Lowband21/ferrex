@@ -64,17 +64,20 @@ public struct NativePlaybackRequest: Equatable, Sendable {
     public var title: String
     /// Where it starts, from Rust's start decision (`LaunchDecision.startMs`).
     public var startMS: UInt64
+    /// Rust's launch intent. Starting at zero alone does not mean replay.
+    public var intent: ServerIntent
     /// What library sync knows of the file, for `choosePlaybackEngine`.
     public var facts: EngineFacts
 
     public init(authority: Authority, file: UUID, logical: UUID, kind: NativePlaybackKind, title: String,
-                startMS: UInt64, facts: EngineFacts) {
+                startMS: UInt64, facts: EngineFacts, intent: ServerIntent = .resume) {
         self.authority = authority
         self.file = file
         self.logical = logical
         self.kind = kind
         self.title = title
         self.startMS = startMS
+        self.intent = intent
         self.facts = facts
     }
 }

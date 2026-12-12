@@ -35,6 +35,11 @@ final class LiveClientData: ClientDataSession {
     /// The session's seam for the JSON reads client-core decodes (Home, the
     /// library index, watch state).
     let send: ClientRequestSend
+    private(set) weak var writeOwner: NativeAuthorityOwner?
+    /// Keep only the last confirmed identity for a tap on an already
+    /// visible page during an outage. The owner still checks the live
+    /// permit before storing it. Only a ready session can send it.
+    private(set) var writeIdentity: NativeSessionIdentity?
     /// Waits the given seconds before a `preparing` index read is asked
     /// again; cancellation ends it. Tests replace it.
     var pause: @Sendable (UInt64) async throws -> Void = { seconds in
@@ -85,6 +90,7 @@ final class LiveClientData: ClientDataSession {
         }
         let live = LiveClientData(transport: NativeLibrarySyncTransport(send: send), send: send,
                                   store: LibraryCacheStore(directory: LibraryCacheStore.defaultDirectory))
+        live.writeOwner = session.writeOwner
         live.features.collectionWriter = collectionWriter
         return live
     }
@@ -115,6 +121,7 @@ final class LiveClientData: ClientDataSession {
         verifiedIdentity = state.identity
         switch state {
         case .ready(let identity):
+            writeIdentity = identity
             bind(LibraryScope(identity))
         case .signedOut(let server, _), .expired(let server):
             signOut(purging: server)
@@ -204,6 +211,7 @@ final class LiveClientData: ClientDataSession {
     /// Nothing read under the bound scope is served until it is ready again;
     /// its payloads stay cached for then.
     private func withdraw() {
+        writeIdentity = nil
         guard scope != nil, withdrawn == nil else { return }
         withdrawn = Selection(library: repository.state.selectedLibraryId,
                               seriesCached: repository.state.seriesAccessor != nil)
@@ -217,6 +225,7 @@ final class LiveClientData: ClientDataSession {
     /// Nothing stays bound; the bound account's payloads are purged, and with
     /// `server`, every account's on that server.
     private func signOut(purging server: ServerKey?) {
+        writeIdentity = nil
         startup?.cancel()
         startup = nil
         listing = nil

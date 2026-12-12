@@ -115,7 +115,9 @@ public final class NativeAuthorityOwner {
     /// on pause, park, the end of the paused grace, close and the end of the file.
     var progressCadenceUS: UInt64 = 10_000_000
     private var lastProgressUS: UInt64 = 0
-    private lazy var progress = NativePlaybackProgress { [weak self] sample in await self?.sendProgress(sample) }
+    private lazy var progress = NativePlaybackProgress { [writes] operation, binding in
+        try writes.capture(operation, binding: binding)
+    }
     private let itemEnds = NativeNotificationSubscriptions()
     private let timeline = PlaybackStartupProbe()
     private var timeStatus: NSKeyValueObservation?
@@ -174,6 +176,7 @@ public final class NativeAuthorityOwner {
     // Session publication: identity, typed-state inputs and product traffic.
     let identity: NativeClientIdentity
     let traffic: NativeSessionTraffic
+    let writes: NativeWrites
     var pendingServerChoice: OpId?
     private var lifecycleView: ConnectionView?
     private var boundAuthority: Authority?
@@ -270,12 +273,14 @@ public final class NativeAuthorityOwner {
     }
     init(store: any SecretStore, cacheDirectory: URL, player: AVPlayer,
          connection: any NativeConnectionPort, platformEvents: Bool, identity: NativeClientIdentity = .engineering,
-         audioSession: any NativeAudioSessionPort = SystemAudioSession()) {
+         audioSession: any NativeAudioSessionPort = SystemAudioSession(), journalDirectory: URL? = nil) {
         self.audioSession = audioSession
         self.identity = identity
         self.session = NativeSession()
         self.playback = NativePlaybackState()
         self.traffic = NativeSessionTraffic()
+        let base = platformEvents ? URL.applicationSupportDirectory : cacheDirectory
+        self.writes = NativeWrites(directory: journalDirectory ?? base.appendingPathComponent("FerrexWrites", isDirectory: true))
         self.connection = connection
         self.platformEvents = platformEvents
         self.store = store
@@ -284,6 +289,7 @@ public final class NativeAuthorityOwner {
         self.player = player
         self.transport = CookiePlaybackTransport(player: player)
         self.local = LocalPlaybackTransport(engine: LocalPlaybackEngine())
+        self.writes.owner = self
         connection.beforeInvalidate = { [weak self] in self?.revoke(retireConnection: false) }
         transport.onAuthorityLoss = { [weak self] error in self?.primaryLost(error) }
         transport.onItemReady = { [weak self] in self?.primaryReady() }
@@ -394,6 +400,7 @@ public final class NativeAuthorityOwner {
         if session.state != next { session.state = next }
         if session.view != lifecycleView { session.view = lifecycleView }
         traffic.retire(keeping: sessionGeneration)
+        writes.followSession()
     }
 
     private func projectedState() -> NativeSessionState {
@@ -476,6 +483,7 @@ public final class NativeAuthorityOwner {
     /// bound again. `keepingItem` is false when the session itself ends.
     private func revoke(retireConnection: Bool, keepingItem: Bool = true) {
         let interrupted = keepingItem && !endingSession ? interruptedItem() : nil
+        if interrupted != nil { reportProgress() }
         lifetime?.revoke()
         mediaAttempt = UUID()
         cacheActivation = UUID()
@@ -533,7 +541,9 @@ public final class NativeAuthorityOwner {
     }
     /// Ends what belongs to the playback of a session that is ending.
     private func endPlaybackSession() {
+        reportProgress(.stop)
         progress.reset()
+        writes.pump.bind(nil)
         parked = nil
         playbackStop = nil
         requested = nil
@@ -554,6 +564,7 @@ public final class NativeAuthorityOwner {
             wake() // a suspension is noticed while still marked as background
             foreground = true
             stopHeartbeat()
+            writes.pump.wake()
             pausedSinceUS = nil
             redialIfPending()
             if let driver {
@@ -564,10 +575,12 @@ public final class NativeAuthorityOwner {
                 reloadAndRecover()
             }
         case .backgrounded:
+            reportProgress()
             foreground = false
             startHeartbeat()
             notePlayback()
         case .protectedDataAvailable:
+            writes.pump.wake()
             if driver == nil, foreground, failure == .secureStorageUnavailable { reloadAndRecover() }
         case .protectedDataUnavailable:
             break // the lock screen keeps playing; storage failures surface where they happen
@@ -632,6 +645,7 @@ public final class NativeAuthorityOwner {
             checkpoint()
             mediaStopped(.pausedTooLong)
         } else if parked != nil {
+            reportProgress(.stop)
             parked = nil
             media.clearPresentation()
             playbackStop = .pausedTooLong
@@ -708,13 +722,14 @@ public final class NativeAuthorityOwner {
             var request = parked.request
             request.authority = shared
             if let position = parked.positionUS { request.startMS = position / 1000 }
-            do { try await self.load(request) }
+            do { try await self.load(request, continuing: true) }
             catch PlaybackTransportError.staleAuthority {
                 return // superseded by another play, or the session changed
             } catch {
                 guard self.operation == expected, self.currentMedia == nil,
                       self.parked?.request == parked.request else { return }
                 // It could not be loaded again: release it and say so.
+                self.reportProgress(.stop)
                 self.parked = nil
                 self.media.clearPresentation()
                 self.playbackStop = .grantLapsed
@@ -726,6 +741,7 @@ public final class NativeAuthorityOwner {
     /// Releases a parked item that may not be loaded again: it is no longer
     /// offered, and the stop says it could not be offered again.
     private func dropParked() {
+        progress.reset()
         parked = nil
         media.clearPresentation()
         if playbackStop == .parked { playbackStop = .grantLapsed }
@@ -802,6 +818,7 @@ public final class NativeAuthorityOwner {
         case .changed:
             connection.networkChanged()
             guard signingOut != operation else { return }
+            writes.pump.wake()
             if failure == .networkUnavailable || failure == .localNetworkDenied {
                 failure = nil
                 notify()
@@ -821,7 +838,7 @@ public final class NativeAuthorityOwner {
     /// alone and keep the session, route and caches. Its last checkpoint stays,
     /// so playing it again resumes there.
     func mediaStopped(_ reason: NativePlaybackStop) {
-        if currentMedia != nil { reportProgress() }
+        if currentMedia != nil { reportProgress(.stop) }
         mediaAttempt = UUID()
         transport.invalidate()
         local.invalidate()
@@ -877,7 +894,7 @@ public final class NativeAuthorityOwner {
         let expected = operation
         Task { @MainActor [weak self] in
             guard let self, self.operation == expected, self.mediaAttempt == attempt else { return }
-            do { try await self.load(request, primaryRefused: true, tap: tap) }
+            do { try await self.load(request, primaryRefused: true, continuing: true, tap: tap) }
             catch {
                 guard self.operation == expected else { return }
                 // `load` refused before it admitted anything (its grant lapsed
@@ -969,7 +986,7 @@ public final class NativeAuthorityOwner {
     private func mediaEnded() {
         guard currentMedia != nil, lifetime?.isCurrent == true else { return }
         checkpoint()
-        reportProgress(endOfFile: true)
+        reportProgress(.eof)
         mediaAttempt = UUID()
         transport.invalidate()
         local.invalidate()
@@ -988,7 +1005,7 @@ public final class NativeAuthorityOwner {
     /// checkpoint, and the session, its route and caches stay.
     public func stopPlayback() {
         checkpoint()
-        reportProgress()
+        reportProgress(.stop)
         parkedResume?.cancel()
         parkedResume = nil
         parkedResumeID = nil
@@ -1717,7 +1734,8 @@ public final class NativeAuthorityOwner {
         guard let shared = authority, items.contains(where: { $0.id == item.id }) || parked?.request.file == item.id
         else { throw PlaybackTransportError.staleAuthority }
         let request = NativePlaybackRequest(authority: shared, file: item.id, logical: item.movie, kind: .movie,
-                                            title: item.title, startMS: 0, facts: item.facts)
+                                            title: item.title, startMS: 0, facts: item.facts,
+                                            intent: resume ? .resume : .replayFromBeginning)
         let cache = self.cache
         try await load(request, replacement: .userRequested) { permit in
             var fact: ProgressFact = .absent
@@ -1754,7 +1772,7 @@ public final class NativeAuthorityOwner {
     /// decides the start once the previous item's checkpoints are written.
     /// Rust picks the engine from the request's facts (`choosePlaybackEngine`);
     /// `primaryRefused` asks it again after AVPlayer refused the file.
-    private func load(_ request: NativePlaybackRequest, primaryRefused: Bool = false,
+    private func load(_ request: NativePlaybackRequest, primaryRefused: Bool = false, continuing: Bool = false,
                       replacement: NativeMediaSession.Replacement = .automatic, tap: PlaybackDiagnostics.Span? = nil,
                       resolveStart: (@MainActor (ScopedContentCache.Permit) async throws -> UInt64)? = nil) async throws {
         guard let lease = lifetime, let permit = cachePermit, let deadline = verifiedDeadline, let shared = authority,
@@ -1766,6 +1784,7 @@ public final class NativeAuthorityOwner {
             // Refused before anything loads; the session is untouched.
             throw PlaybackTransportError.proxyIsolationUnavailable
         }
+        if !continuing { reportProgress(.stop) }
         let attempt = UUID()
         mediaAttempt = attempt
         timeline.start(tap)
@@ -1886,11 +1905,13 @@ public final class NativeAuthorityOwner {
                 transport.invalidate()
                 let original = timeline.origin
                 timeline.stop(.failed)
-                return try await load(request, primaryRefused: true, tap: original)
+                return try await load(request, primaryRefused: true, continuing: continuing, tap: original)
             }
         }
         currentMedia = request.file
         currentRequest = request
+        progress.start(NativeWatchMedia(logical: request.logical, kind: request.kind), binding: writes.viewingBinding,
+                       replay: request.intent == .replayFromBeginning, continuing: continuing)
         currentTitle = request.title
         lastProgressUS = HostClock.sample().continuousUS
         activeEngine = engine
@@ -2147,6 +2168,7 @@ public final class NativeAuthorityOwner {
         guard lifetime?.isCurrent == true, currentMedia != nil else { return }
         observation = value
         sampleSound(.sound, periodic: true)
+        if issuedPlay, value.playing { progress.observedPlaying() }
         if value.playing, activeEngine == .primary { passedFallbackThreshold = true }
         notePlayback()
         publishPlayback()
@@ -2155,48 +2177,45 @@ public final class NativeAuthorityOwner {
         if value.playing, value.observedAtContinuousUS >= lastProgressUS + progressCadenceUS { reportProgress() }
     }
 
-    /// The loaded item's position as server watch progress. Never while an
-    /// item replacement or an unconfirmed local start shows a stray position,
-    /// never without a duration, and never at zero (which deletes the row).
-    private func reportProgress(endOfFile: Bool = false) {
-        guard issuedPlay, let request = currentRequest, lifetime?.isCurrent == true, !transport.replacingItem,
-              pendingStartUS == nil else { return }
-        var positionUS: UInt64
-        let durationUS: UInt64?
-        if activeEngine == .local {
-            guard let observation else { return }
-            positionUS = observation.positionUS
-            durationUS = observation.durationUS
-        } else {
-            let position = player.currentTime().seconds
-            let duration = player.currentItem?.duration.seconds ?? .nan
-            guard position.isFinite, position >= 0, position < Double(UInt64.max) / 1_000_000 else { return }
-            positionUS = UInt64(position * 1_000_000)
-            durationUS = duration.isFinite && duration > 0 && duration < Double(UInt64.max) / 1_000_000
-                ? UInt64(duration * 1_000_000) : nil
+    private func reportProgress(_ terminal: ViewingTerminal = .heartbeat) {
+        do {
+            if try progress.report(progressSample(terminal), terminal: terminal) {
+                lastProgressUS = HostClock.sample().continuousUS
+            }
+        } catch NativeRequestError.stale {
+            // A retired grant cannot be used for a new observation.
+            progress.reset()
+        } catch {
+            // Do not advance the viewing sequence or send uncommitted work.
+            // Bound repeated failures to the normal playback cadence.
+            lastProgressUS = HostClock.sample().continuousUS
+            session.writeIssue = .storageUnavailable
         }
-        // The end of the file is its whole duration (a decoder's last clock can read zero).
-        if endOfFile, let durationUS { positionUS = durationUS }
-        guard let body = WatchProgressWire(request: request, positionUS: positionUS, durationUS: durationUS) else { return }
-        lastProgressUS = HostClock.sample().continuousUS
-        progress.report(.init(body: body, generation: sessionGeneration))
     }
 
-    /// One progress write through the session's request seam, under the
-    /// session its sample was taken in. A failure never stops playback: a 401
-    /// refreshes and a 403 verifies access again through the seam's evidence.
-    private func sendProgress(_ sample: NativePlaybackProgress.Sample) async {
-        guard let generation = sample.generation, sessionGeneration == generation,
-              let body = try? JSONEncoder().encode(sample.body) else { return }
-        _ = try? await send(NativeRequest(.post, path: NativePlaybackProgress.path, body: .json(body),
-                                          evidence: [.reachability, .accessRefusal], maximumResponseBytes: 64 * 1024))
+    /// Ignore replacement clocks and decoder observations before a start
+    /// seek lands. A parked close can use the last confirmed sample.
+    private func progressSample(_ terminal: ViewingTerminal) -> NativePlaybackProgress.Sample? {
+        guard issuedPlay, currentRequest != nil, lifetime?.isCurrent == true, !transport.replacingItem,
+              pendingStartUS == nil else { return nil }
+        if activeEngine == .local {
+            guard observation != nil || terminal == .eof else { return nil }
+            return .init(positionUS: observation?.positionUS ?? localLatest?.positionUS ?? 0,
+                         durationUS: observation?.durationUS ?? localLatest?.durationUS, terminal: terminal)
+        }
+        let position = player.currentTime().seconds
+        let duration = player.currentItem?.duration.seconds ?? .nan
+        let limit = Double(UInt64.max) / 1_000_000
+        let positionUS = position.isFinite && position >= 0 && position < limit ? UInt64(position * 1_000_000) : nil
+        let durationUS = duration.isFinite && duration > 0 && duration < limit ? UInt64(duration * 1_000_000) : nil
+        guard positionUS != nil || terminal == .eof else { return nil }
+        return .init(positionUS: positionUS ?? 0, durationUS: durationUS ?? observation?.durationUS, terminal: terminal)
     }
 
-    /// Returns once every progress write taken so far was answered or
-    /// dropped: a screen that reads watch state again after a close waits for
-    /// it, as Android's player reads again once its write is committed.
+    /// Wait for the current drain, including a terminal sample's receipt
+    /// when reachable. Deferred work remains durable across close and restart.
     public func progressWritten() async {
-        await progress.written()
+        await writes.pump.drained()
     }
     private func checkpoint() {
         guard issuedPlay, let lease = lifetime, lease.isCurrent, let permit = cachePermit, let media = currentMedia,

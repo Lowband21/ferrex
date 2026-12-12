@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Observation
 import UIKit
 import FerrexFoundation
 import FerrexPresentationCore
@@ -32,7 +33,7 @@ protocol PlaybackOwnerPort: AnyObject {
     var localSurface: UIView { get }
     func play(_ request: NativePlaybackRequest, tap: PlaybackDiagnostics.Span?) async throws
     func stopPlayback()
-    /// Returns once every progress write taken so far was answered or dropped.
+    /// Waits for eligible progress attempts. Offline work remains queued.
     func progressWritten() async
     func pause()
     func resume()
@@ -88,7 +89,9 @@ extension PhoneShellModel: PlaybackLayerHost {}
 @MainActor
 @Observable
 final class PlaybackChanges: DetailChangeSignal {
-    private(set) var revision: UInt64 = 0
+    @ObservationIgnored weak var session: NativeSession?
+    private var closes: UInt64 = 0
+    var revision: UInt64 { closes &+ (session?.watchRevision ?? 0) }
 
-    func bump() { revision &+= 1 }
+    func bump() { closes &+= 1 }
 }

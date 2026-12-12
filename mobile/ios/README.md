@@ -172,16 +172,13 @@ inert because the app hosts the tests.
   bound to the ready account (see "Client data" below). Browse lists the
   libraries and their cache status, and its cards follow the server's catalog
   index (decoded by ferrex-client-core) joined to that cache. Home
-  (`LiveHomeFeed`) and detail watch state (`LiveDetailWatch`, read only until
-  the durable write journal exists) are decoded by ferrex-client-core over the
-  same seam. `LiveArtwork` (`Artwork/`) supplies Browse, Home and detail
-  artwork (see "Artwork" below). Search, account data and the shell's restore
-  reads stay unavailable until later client data changes provide them, so
-  those screens show the explicit unavailable state. Diagnostics export waits
-  on U23. Play from Detail goes to the player (see "Player" below), which
-  drives the session's own owner; detail pages report that owner's playback
-  substrate, so Rust's launch gate opens Play only while the owner can admit
-  playback.
+  (`LiveHomeFeed`), Search, Discover and ordinary progress
+  (`LiveDetailWatch`) use shared client-core decoders. The same owner
+  [journals watch actions and player observations](#durable-writes).
+  `LiveArtwork` supplies Browse, Home and detail artwork.
+  The [player](#player) uses the same verified session. Detail pages
+  report engine readiness so Rust only enables Play when the owner can
+  admit playback.
 - **development**, only in a debug build launched with
   `-FerrexDevelopmentComposition` (for example
   `xcrun simctl launch booted app.ferrex.client -FerrexDevelopmentComposition`):
@@ -213,7 +210,7 @@ the shell. `AppTests/Integration` drives this model end to end.
 - **Launch.** The launch opens the shell's playback layer over the page Play
   was pressed on (`PhoneShellModel.playStarted`), or is abandoned when that
   page is no longer on top. The owner (`NativeAuthorityOwner.play`) then loads
-  the item's file and writes watch progress against the movie or episode.
+  the item's file and records progress against the logical movie or episode.
   Rust's `choosePlaybackEngine` uses library sync's facts to select AVPlayer
   for compatible MP4-family files and VLCKit for Matroska, AVI, MPEG-TS, DTS
   and TrueHD. An early AVPlayer refusal can trigger a VLCKit attempt.
@@ -234,10 +231,10 @@ the shell. `AppTests/Integration` drives this model end to end.
   play and pause, back 10 s and forward 30 s, a scrubber that seeks on
   release, and a failure panel in Android's wording (`PlayerFailure`) with
   Retry where it helps and Close.
-- **Close.** Close, the end of the file, and Back or any navigation that stops
-  the layer stop the owner and end the layer; once the owner's last progress
-  write is answered (at most 2 s), the detail page reads its watch state again
-  (`PlaybackChanges`), as Android reads again when its write is committed.
+- **Close.** Reaching the end of the file, choosing Close or leaving the
+  playback layer stops the player. `PlaybackChanges` refreshes the detail
+  page when eligible attempts finish or two seconds elapse. A later
+  acknowledgement also refreshes the page.
 - **Failures.** A file is "can't play" only when an engine read its bytes and
   refused them. Bytes that could not be read (no answer, a timeout, an error
   answer) show "Network unavailable" before playback and "Playback stopped"
@@ -452,24 +449,100 @@ verification and packaging on synthetic archives and runs on Linux:
 ferrex-dev check -- python3 -m unittest discover -s mobile/ios/scripts -p 'test_*.py'
 ```
 
-## Playback progress
+## Durable writes
 
-`NativeAuthorityOwner` writes the server's watch progress for `play(_:)`
-requests to `POST api/v1/watch/progress` (`Lifecycle/NativePlaybackProgress.swift`),
-the legacy route Android's remote-admitted playback uses: every 10 s while
-playing, and at once on pause, park, the end of the paused grace, close and the
-end of the file (with position = duration). Writes go through the session's
-request seam in the order they were taken; while one is in flight only the
-latest sample waits, and a sample is never sent under another session. Nothing
-is written without a duration or at position zero (the server deletes the row
-for zero), nor while an item replacement or an unconfirmed local start shows a
-stray position. A progress sample is last-writer-wins, so slice A keeps no
-journal; an app kill loses up to 10 s.
+`NativeAuthorityOwner` stores each accepted change before sending it. The
+app keeps `Application Support/FerrexWrites/operations.sqlite` outside its
+content caches, excludes it from backups and protects it until first unlock.
+SQLite uses a rollback journal, synchronous commits and full fsync. A storage
+error stops delivery of the unsaved event and surfaces through the session.
+Playback can continue. Never delete the journal to recover an interrupted send.
 
-Divergence: the five-field body is encoded in Swift, as Android's reporter
-does, not by ferrex-client-core (the data-layer verdict's home for request
-building). Android's local Play writes ordinary viewings instead
-(`POST api/v1/watch/viewings`); both upsert the same progress row.
+The partition binds the server identity and UUID, account UUID, device UUID,
+login scope, policy revision and permitted libraries. The owner checks the
+live session, device registration and login generation separately. A new
+sign-in invalidates the previous editor and its reviewed actions. Signing out
+pauses replay. A new verification with the same grant can recover the original
+intents after relaunch, token rotation or a library scan. A changed grant,
+account, device or server cannot read or deliver that work. An outage with
+a still-valid grant allows local capture. Sending requires a verified
+session. The journal holds no bearer, credential or resolved connection URL.
+
+A viewing-only PIN login can play and clear its own reviewed progress.
+It cannot open an identified viewing, read a global badge, send a manual
+watch command or recover a collection edit. Signing back in with a password
+and the original grant resumes that grant’s pending work. A library directory
+refusal invalidates earlier detail reads and actions even if access returns.
+
+### Producers
+
+| Producer | Entry point | Recovery |
+| --- | --- | --- |
+| Player | Pass Rust’s launch intent and the logical item to `play(_:tap:)`. | The first confirmed sample opens a viewing. Later observations use revisioned receipts. |
+| Detail | Retain `watchTarget(_:progress:for:)` with the displayed item and call `enqueueWatch(_:on:for:)`. | A retry wakes the saved command. A conflict needs a new review. |
+| Collection editor | Capture the verified identity and a single shared `CollectionWrite`. Call `SessionModel.enqueueCollection(_:for:)`. | Use `pendingCollectionWrites(for:)` and `collectionStatus(_:for:)` after a restart. Only an explicit decision can call `resolveCollection(_:for:)`. |
+
+Keep each operation's lowercase UUID and exact bytes. Pending or unresolved
+work can already have reached the server. A generic success or a missing
+receipt cannot establish a commit. The session may refresh credentials on
+401, but the journal controls any subsequent mutation.
+
+For a new operation, implement a versioned `JournalFamily` in
+`Sources/FerrexFoundation/Writes`, register it in `NativeWrites` and expose
+a typed method on the owner. Verify the captured identity, choose a stream
+for dependent edits and persist a credential-free intent with `capture`.
+In `prepare`, provide a bounded request, a checkpoint safe on either side of
+delivery and a receipt validator. Keep one-shot user authorization in memory.
+An older client leaves unknown operations and their successors on disk.
+
+The owner sends one request at a time. A deferred head blocks only its own
+stream. A late reply must match the stored version of the attempt. Durable
+backoff starts at 2 seconds and grows to 5 minutes. Integer `Retry-After`
+values can extend it to one hour. Each intent has a 2 MiB limit. Admission
+checks a 64 MiB pending budget and never evicts pending work. Each family
+retains 128 recent terminal records per partition, including the newest
+admission, plus predecessors still needed by pending events. Never reuse an
+ID after a receipt ages out.
+
+### Playback and server limits
+
+- `NativePlaybackProgress` samples every ten seconds during playback, on
+  pause, on backgrounding and parking, and at release or EOF. Resume seeks
+  and refused audio activations alone cannot publish progress. A parked
+  resume or fallback keeps the same viewing. Idle zero positions and
+  unknown durations cannot erase saved progress. EOF can complete even
+  without a known duration. An abrupt exit can lose time since the last
+  local commit.
+- `POST api/v1/watch/viewings` returns an immutable delivery binding.
+  `POST api/v1/watch/viewings/{viewing_id}/observations` uses that binding,
+  event sequence and expected revision. A missing watch-state setup or
+  unreadable reply keeps the original command pending. A definite refusal
+  cannot silently start another viewing. There is no legacy progress POST.
+- The badge comes from `POST api/v1/watch/global/query`. Before each
+  `POST api/v1/watch/commands`, the journal verifies the canonical key.
+  A retry retains the reviewed revision. A key change after possible delivery
+  leaves the outcome unresolved until the original title can be verified.
+  The server cannot atomically compare the reviewed key, so a remap between
+  verification and dispatch remains possible. Ordinary progress controls
+  Resume. Marking unwatched preserves the historical completion count.
+- `DELETE api/v1/watch/progress/{media_id}` can also clear ordinary
+  completion. It has no command ID, revision guard or durable receipt.
+  The journal compares a fresh GET with the reviewed row. After uncertain
+  delivery it only reads back. A remaining row requires a new decision.
+  The server cannot exclude a race between GET and DELETE or distinguish
+  two identical rows.
+- The shared codec validates `create_browse`, `update_browse` and `save_edits`
+  and correlates the payload hash and receipt. A committed collection can
+  later be unavailable. An uncertain submission blocks another edit while
+  recovery reads capabilities and the outcome or receipt. Without
+  `terminal_operation_resolution_v1`, a missing receipt can leave the edit
+  unresolved indefinitely. Automatic replay never calls the resolver.
+
+See [the server contracts](../../docs/client-contracts.md#watch-history-progress-and-collection-edits).
+The Apple client suite covers the displayed action target and Rust's launch
+intent. The engineering suite covers the SQLite journal, owner, account
+changes and player engines. The full media archive and physical playback
+are separate checks.
 
 ## Ownership and concurrency
 

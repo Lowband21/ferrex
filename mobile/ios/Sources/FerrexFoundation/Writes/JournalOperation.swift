@@ -10,6 +10,7 @@ struct WriteScope: Equatable, Hashable, Sendable {
     let account: UUID
     let device: UUID
     let partition: Data
+    let fullLogin: Bool
 
     init(_ identity: NativeSessionIdentity) throws {
         guard let server = UUID(uuidString: identity.access.serverId),
@@ -24,10 +25,11 @@ struct WriteScope: Equatable, Hashable, Sendable {
         device = identity.deviceID
         // Length-delimited by JSON. Never persist an entered URL, a route
         // capability, a token, the user's name or the list of libraries.
-        // NativeSessionCredential accepts only full sessions today. Reserve
-        // the login scope in this first format so a later PIN partition
-        // cannot inherit full-session work or strand existing full logins.
-        let fields = ["full", identity.server, server.uuidString, account.uuidString, device.uuidString,
+        switch identity.scope {
+        case .full: fullLogin = true
+        case .playback: fullLogin = false
+        }
+        let fields = [fullLogin ? "full" : "playback", identity.server, server.uuidString, account.uuidString, device.uuidString,
                       String(identity.access.policyRevision)]
             + identity.access.permittedLibraryIds.map { $0.lowercased() }.sorted()
         partition = Data(SHA256.hash(data: try JournalOperation.encode(fields)))

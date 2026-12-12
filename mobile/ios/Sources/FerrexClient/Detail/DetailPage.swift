@@ -12,7 +12,7 @@ import FerrexPresentationCore
 ///   request seam have landed (U2, `NativeSession`); the record wire format
 ///   waits on the detail family's DTO decision (U4) and the client data layer
 ///   (slice 8), so only fakes and fixtures conform today;
-/// - watch state and writes: `DetailWatchSource` (U4, U18 before writes ship);
+/// - watch state and journaled item commands through `DetailWatchSource`
 /// - artwork: `DetailImageSource` (slice 8 image pipeline);
 /// - playback: `DetailPlaybackRequesting`, the typed `DetailPlayRequest` seam
 ///   for the player slice (slice 10);

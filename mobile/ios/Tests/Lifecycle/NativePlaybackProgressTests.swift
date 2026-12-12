@@ -6,61 +6,10 @@ import UIKit
 import XCTest
 @testable import FerrexFoundation
 
-/// Server watch progress (`POST api/v1/watch/progress`): the body, its order
-/// and coalescing with a fake sender, then the production owner over the
-/// controlled account API with a real authenticated media origin on both
-/// engines. A position of zero is never sent: the server deletes the row.
+/// The real player and both engines over the controlled session and
+/// authenticated media origin. No alternate legacy progress path exists.
 @MainActor
 final class NativePlaybackProgressTests: XCTestCase {
-    private let authority = Authority(account: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                                      server: "server", epoch: 1, corpusRevision: 1)
-
-    func testABodyNamesTheItemAndFileInSecondsAndNeverAZeroPosition() throws {
-        let request = productRequest(file: UUID(), kind: .episode, authority: authority, startMS: 0, extension: "mp4")
-        let body = try XCTUnwrap(WatchProgressWire(request: request, positionUS: 61_500_000, durationUS: 120_000_000))
-        XCTAssertEqual(body.media_id, request.logical.uuidString.lowercased())
-        XCTAssertEqual(body.media_type, "Episode")
-        XCTAssertEqual(body.last_media_uuid, request.file.uuidString.lowercased())
-        XCTAssertEqual(body.position, 61.5)
-        XCTAssertEqual(body.duration, 120)
-        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(body)) as? [String: Any])
-        XCTAssertEqual(Set(json.keys), ["media_id", "media_type", "position", "duration", "last_media_uuid"])
-        XCTAssertEqual(WatchProgressWire(request: request, positionUS: 130_000_000, durationUS: 120_000_000)?.position, 120,
-                       "a position past the end is clamped to the duration")
-        XCTAssertNil(WatchProgressWire(request: request, positionUS: 0, durationUS: 120_000_000), "zero clears the row")
-        XCTAssertNil(WatchProgressWire(request: request, positionUS: 10_000_000, durationUS: nil))
-        XCTAssertNil(WatchProgressWire(request: request, positionUS: 10_000_000, durationUS: 0))
-        let movie = productRequest(file: UUID(), kind: .movie, authority: authority, startMS: 0, extension: "mp4")
-        XCTAssertEqual(WatchProgressWire(request: movie, positionUS: 1, durationUS: 2)?.media_type, "Movie")
-    }
-
-    func testWritesGoOutInOrderAndOnlyTheLatestWaitingSampleIsKept() async throws {
-        final class Recorder {
-            var sent: [Double] = []
-            var gate: CheckedContinuation<Void, Never>?
-        }
-        let recorder = Recorder()
-        let progress = NativePlaybackProgress { sample in
-            recorder.sent.append(sample.body.position)
-            if recorder.sent.count == 1 { await withCheckedContinuation { recorder.gate = $0 } }
-        }
-        let request = productRequest(file: UUID(), kind: .movie, authority: authority, startMS: 0, extension: "mp4")
-        func sample(_ seconds: UInt64) throws -> NativePlaybackProgress.Sample {
-            .init(body: try XCTUnwrap(WatchProgressWire(request: request, positionUS: seconds * 1_000_000, durationUS: 100_000_000)),
-                  generation: nil)
-        }
-        progress.report(try sample(1))
-        try await eventually { recorder.gate != nil }
-        progress.report(try sample(2))
-        progress.report(try sample(3)) // replaces 2 while 1 is slow
-        recorder.gate?.resume()
-        await progress.written()
-        XCTAssertEqual(recorder.sent, [1, 3], "a late, earlier write overtook a later one, or a stale sample was sent")
-        progress.report(try sample(4))
-        await progress.written()
-        XCTAssertEqual(recorder.sent, [1, 3, 4])
-    }
-
     func testThePlayerWritesWhilePlayingOnPauseAndOnCloseWithTheRequestsIdentity() async throws {
         let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 120))
         defer { origin.stop() }
@@ -73,13 +22,15 @@ final class NativePlaybackProgressTests: XCTestCase {
         try await owner.play(request)
         try await eventually(seconds: 10) { fixture.progressWrites.count >= 2 }
         for write in fixture.progressWrites {
-            XCTAssertEqual(write.media_id, request.logical.uuidString.lowercased())
-            XCTAssertEqual(write.media_type, "Movie")
-            XCTAssertEqual(write.last_media_uuid, origin.mediaID.uuidString.lowercased())
+            XCTAssertEqual(write.binding.media_id, NativeWatchMedia(logical: request.logical, kind: .movie))
+            XCTAssertEqual(write.binding.device_id, identity.deviceID.uuidString.lowercased())
+            XCTAssertEqual(write.terminal, .heartbeat)
             XCTAssertGreaterThanOrEqual(write.position, 39.5)
             XCTAssertLessThan(write.position, 120)
             XCTAssertEqual(write.duration, 120, accuracy: 0.5)
         }
+        XCTAssertEqual(fixture.begins.count, 1)
+        XCTAssertEqual(fixture.begins.first?.intent, "resume")
         let positions = fixture.progressWrites.map(\.position)
         XCTAssertEqual(positions, positions.sorted(), "progress went backwards")
         let beforePause = fixture.progressWrites.count
@@ -93,6 +44,8 @@ final class NativePlaybackProgressTests: XCTestCase {
         owner.stopPlayback() // closing writes too
         await owner.progressWritten()
         XCTAssertEqual(fixture.progressWrites.count, afterPause + 1, "closing wrote nothing")
+        XCTAssertEqual(fixture.progressWrites.last?.terminal, .stop)
+        XCTAssertEqual(fixture.progressWrites.map(\.event_sequence), (1...fixture.progressWrites.count).map { Int64($0) })
         XCTAssertEqual(try XCTUnwrap(fixture.progressWrites.last).position, paused.position, accuracy: 0.3)
         XCTAssertEqual(owner.session.state.identity, identity)
     }
@@ -108,6 +61,7 @@ final class NativePlaybackProgressTests: XCTestCase {
         try await eventually(seconds: 20) { owner.playback.phase == .ended }
         await owner.progressWritten()
         let last = try XCTUnwrap(fixture.progressWrites.last)
+        XCTAssertEqual(last.terminal, .eof)
         XCTAssertEqual(last.position, last.duration, "the end of the file is its whole duration")
         XCTAssertEqual(last.duration, 16, accuracy: 0.5)
     }
@@ -126,6 +80,7 @@ final class NativePlaybackProgressTests: XCTestCase {
         owner.stopPlayback()
         await owner.progressWritten()
         try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(fixture.begins.isEmpty, "an unplayed file opened a viewing")
         XCTAssertTrue(fixture.progressWrites.isEmpty, "a zero position was written")
         try await owner.play(request)
         try await eventually(seconds: 10) { fixture.progressWrites.count >= 2 }
@@ -151,6 +106,46 @@ final class NativePlaybackProgressTests: XCTestCase {
         XCTAssertEqual(owner.playback.phase, .idle)
     }
 
+    func testInterruptedObservationAndCloseResumeInOrderOnlyAfterVerifiedRelaunch() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 120))
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin)
+        defer { owner.stop(); fixture.releaseProgress() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        let scope = try WriteScope(identity)
+        let journal = owner.writes.store
+        fixture.holdProgress = true
+        owner.progressCadenceUS = 1_000_000
+        try await owner.play(productRequest(file: origin.mediaID, kind: .movie, authority: identity.authority,
+                                            startMS: 30_000, extension: "mp4"))
+        try await eventually(seconds: 10) { fixture.progressWrites.count == 1 }
+        let sent = try XCTUnwrap(fixture.progressWrites.first)
+        owner.pause()
+        owner.stopPlayback()
+        owner.stop()
+        fixture.releaseProgress()
+        let rows = try journal.pending(OrdinaryViewing.name, in: scope)
+        XCTAssertGreaterThanOrEqual(rows.count, 3)
+        XCTAssertEqual(rows.first?.operation.id.journalID, sent.command_id)
+
+        let restored = NativeAuthorityOwner(store: fixture.store,
+            cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+            player: AVPlayer(), connection: fixture, platformEvents: false, journalDirectory: journal.directory)
+        defer { restored.stop() }
+        try restored.start()
+        XCTAssertNil(restored.session.state.identity)
+        XCTAssertEqual(fixture.progressWrites, [sent])
+        try await restored.reconnect()
+        try await eventually { restored.session.state.identity != nil && restored.canBrowse }
+        await restored.progressWritten()
+        XCTAssertEqual(fixture.begins.count, 1)
+        XCTAssertEqual(fixture.progressWrites.dropFirst().first, sent)
+        XCTAssertEqual(fixture.progressWrites.dropFirst().map(\.command_id), rows.map { $0.operation.id.journalID })
+        XCTAssertEqual(fixture.progressWrites.last?.terminal, .stop)
+        XCTAssertTrue(try journal.pending(OrdinaryViewing.name, in: scope).isEmpty)
+        XCTAssertGreaterThan(restored.session.watchRevision, 0)
+    }
+
     func testARefusedWriteKeepsPlayingWhileTheLifecycleVerifiesAccess() async throws {
         let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 120))
         defer { origin.stop() }
@@ -170,6 +165,7 @@ final class NativePlaybackProgressTests: XCTestCase {
         XCTAssertNotNil(owner.player.currentItem, "a refused progress write stopped playback")
         XCTAssertNil(owner.playbackStop)
         try await eventually { owner.playback.phase == .playing }
+        XCTAssertLessThan(fixture.progressWrites.count, 8, "a refusal caused a tight re-verification loop")
     }
 
     func testLocalPlaybackWritesFromItsDecoderAndNeverBeforeItsStart() async throws {
@@ -194,6 +190,48 @@ final class NativePlaybackProgressTests: XCTestCase {
         }
     }
 
+    /// Use the same AAC Matroska control as the decoder duration test.
+    /// An empty successful response still lacks the receipt for this EOF.
+    func testLocalReplayRecoversAMissingEOFReceiptAfterCloseWithoutStartingAnotherViewing() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await MatchedAudioFixture.load().mkv)
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        let host = try window(containing: owner.localSurface)
+        defer { host.isHidden = true }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        let scope = try WriteScope(identity)
+        var request = productRequest(file: origin.mediaID, kind: .episode, authority: identity.authority,
+                                     startMS: 0, extension: "mkv")
+        request.intent = .replayFromBeginning
+        var attempts = [Data]()
+        fixture.journalAnswer = { path, method, body in
+            guard method == "POST", path.hasSuffix("/observations") else { return nil }
+            let bytes = try XCTUnwrap(body)
+            let observation = try JSONDecoder().decode(ViewingObservation.self, from: bytes)
+            guard observation.terminal == .eof else { return nil }
+            attempts.append(bytes)
+            return attempts.count == 1 ? NativeResponse(status: 200) : nil
+        }
+
+        try await owner.play(request)
+        XCTAssertEqual(owner.playback.engine, .local)
+        try await eventually(seconds: 35) { owner.playback.phase == .ended && !attempts.isEmpty }
+        owner.stopPlayback()
+        try await eventually(seconds: 10) { fixture.progressWrites.last?.terminal == .eof }
+        await owner.progressWritten()
+
+        XCTAssertEqual(fixture.begins.map(\.intent), ["replay_from_beginning"])
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertEqual(attempts.first, attempts.last)
+        XCTAssertEqual(fixture.progressWrites.filter { $0.terminal != .heartbeat }.map(\.terminal), [.eof])
+        let final = try XCTUnwrap(fixture.progressWrites.last)
+        XCTAssertEqual(final.binding.media_id, NativeWatchMedia(logical: request.logical, kind: .episode))
+        XCTAssertEqual(final.position, final.duration)
+        XCTAssertEqual(final.duration, 18, accuracy: 0.5)
+        XCTAssertTrue(try owner.writes.store.pending(OrdinaryViewing.name, in: scope).isEmpty)
+    }
+
     func testLocalEndOfFileWritesItsWholeDuration() async throws {
         let origin = try AuthenticatedPlaybackFixture(bytes: await MatchedAudioFixture.load().mkv)
         defer { origin.stop() }
@@ -208,7 +246,8 @@ final class NativePlaybackProgressTests: XCTestCase {
         try await eventually(seconds: 25) { owner.playback.phase == .ended }
         await owner.progressWritten()
         let last = try XCTUnwrap(fixture.progressWrites.last)
-        XCTAssertEqual(last.media_type, "Episode")
+        XCTAssertEqual(last.terminal, .eof)
+        XCTAssertEqual(last.binding.media_id.kind, .episode)
         XCTAssertEqual(last.position, last.duration, "the decoder's last clock replaced the duration")
         XCTAssertEqual(last.duration, 18, accuracy: 0.5)
     }
@@ -255,5 +294,10 @@ final class NativePlaybackProgressTests: XCTestCase {
         XCTFail("Controlled playback transition did not complete")
         throw NativeRequestError.stale
     }
+}
+
+private extension ViewingObservation {
+    var position: Double { Double(position_ms) / 1_000 }
+    var duration: Double { Double(duration_ms ?? 0) / 1_000 }
 }
 #endif

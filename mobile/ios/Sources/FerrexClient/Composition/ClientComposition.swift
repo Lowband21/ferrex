@@ -14,8 +14,8 @@ import FerrexPresentationCore
 ///   the libraries and their cache status; its cards are the server's catalog
 ///   index order (decoded by ferrex-client-core) joined to that cache.
 /// - Home: `LiveHomeFeed`, decoded by ferrex-client-core over the same seam.
-/// - Detail watch state: `LiveDetailWatch`, client-core's watch reads. It
-///   offers no watch command until the durable write journal (U18) exists.
+/// - Detail watch state uses client-core reads and the verified owner's
+///   journal for movie and episode actions.
 /// - Artwork for Browse cards, Home and detail pages (slice 8): `LiveArtwork`,
 ///   image manifest and blob reads over the same seam, with bounded memory and
 ///   disk caches scoped to the signed-in account, following the session after

@@ -6,7 +6,13 @@ import Foundation
 /// needed on disk. Install the same family before resuming after relaunch.
 protocol JournalFamily: Sendable {
     var name: String { get }
+    func supports(_ scope: WriteScope) -> Bool
     func prepare(_ record: JournalRecord, previous: JournalStatus?, scope: WriteScope) throws -> JournalAction
+}
+
+extension JournalFamily {
+    /// Each new write family requires full login until explicitly allowed.
+    func supports(_ scope: WriteScope) -> Bool { scope.fullLogin }
 }
 
 enum JournalAction: Sendable {
@@ -67,8 +73,13 @@ actor JournalReplay {
         self.families = Dictionary(uniqueKeysWithValues: families.map { ($0.name, $0) })
     }
 
+    nonisolated func supports(_ family: String, in scope: WriteScope) -> Bool {
+        families[family]?.supports(scope) == true
+    }
+
     func next(in scope: WriteScope, now: Date) throws -> JournalStep {
-        guard let record = try store.head(in: scope, now: now, families: Array(families.keys)) else {
+        let allowed = families.values.filter { $0.supports(scope) }.map(\.name)
+        guard let record = try store.head(in: scope, now: now, families: allowed) else {
             return .idle(until: nil)
         }
         if let due = record.retryAt, due > now, due.timeIntervalSince(now) <= Self.maxDelay {
@@ -88,7 +99,8 @@ actor JournalReplay {
     /// A one-shot action supplied by a user must still win the same CAS.
     /// Its recovery checkpoint is read-only even if interrupted before send.
     func explicit(_ action: JournalAttempt, in scope: WriteScope) throws -> JournalStep {
-        guard action.scope == scope, action.record.status == .unresolved else { throw JournalError.superseded }
+        guard action.scope == scope, action.record.status == .unresolved,
+              supports(action.record.operation.family, in: scope) else { throw JournalError.superseded }
         return try prepare(action.exchange, record: action.record, in: scope)
     }
 

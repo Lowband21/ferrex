@@ -137,9 +137,11 @@ final class PlayerControllerTests: XCTestCase {
         harness.controller.play(H.request(start: .fromBeginning))
         try await playerEventually { harness.owner.plays.count == 1 }
         XCTAssertEqual(harness.owner.plays.last?.startMS, 0)
+        XCTAssertEqual(harness.owner.plays.last?.intent, .replayFromBeginning)
         harness.controller.play(H.request(start: .at(seconds: 754)))
         try await playerEventually { harness.owner.plays.count == 2 }
         XCTAssertEqual(harness.owner.plays.last?.startMS, 754_000)
+        XCTAssertEqual(harness.owner.plays.last?.intent, .resume)
         XCTAssertTrue(harness.server.requests.isEmpty)
         XCTAssertEqual(harness.owner.stops, 1, "the second Play replaced the first")
         XCTAssertEqual(harness.layers.ended.count, 1)

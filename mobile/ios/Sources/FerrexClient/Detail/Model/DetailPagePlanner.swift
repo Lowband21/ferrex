@@ -78,7 +78,7 @@ enum DetailPagePlanner {
                             factItem("File", movie.fileName), factItem("TMDB", movie.tmdbID.map(String.init))]),
             rails: rails, parents: [], seasons: nil, notices: notices(input), aggregateWatch: nil, missingMessage: nil)
         return DetailPlan(content: content, facts: facts, targets: targets,
-                          watchTarget: key.map { DetailWatchTarget.media($0, kind: .movie) })
+                          watchTarget: input.watch.reviewed.map(DetailWatchTarget.reviewed) ?? key.map { .media($0, kind: .movie) })
     }
 
     // MARK: Series
@@ -378,7 +378,8 @@ enum DetailPagePlanner {
             facts: compact([factItem("Air date", episode.airDate), factItem("File", episode.fileName),
                             factItem("TMDB series", series?.tmdbID.map(String.init))]),
             rails: rails, parents: parents, seasons: nil, notices: notices(input), aggregateWatch: nil, missingMessage: nil)
-        return DetailPlan(content: content, facts: facts, targets: targets, watchTarget: key.map { DetailWatchTarget.media($0, kind: .episode) })
+        return DetailPlan(content: content, facts: facts, targets: targets,
+                          watchTarget: snapshot.reviewed.map(DetailWatchTarget.reviewed) ?? key.map { .media($0, kind: .episode) })
     }
 
     // MARK: Missing
@@ -466,6 +467,8 @@ enum DetailPagePlanner {
 
     /// Movie and episode watch facts (D11). The toggle needs a settled record.
     private static func mediaWatch(_ progress: DetailProgress?, watched: Bool?, _ snapshot: DetailWatchSnapshot) -> WatchFacts {
+        // A global manual mark is independent of ordinary resume progress.
+        let watched = snapshot.reviewed?.target.isWatched ?? watched
         let knowledge: WatchKnowledge
         if let progress {
             knowledge = .known(watched: watched ?? progress.completed, serverProgress: progress.serverState)
@@ -595,6 +598,9 @@ enum DetailPagePlanner {
 
     private static func notices(_ input: DetailPlanInput, episodes: String? = nil) -> [DetailNotice] {
         var notices: [DetailNotice] = []
+        if let message = input.watch.writeNotice {
+            notices.append(DetailNotice(id: "watch-write", title: "Watch history", message: message, retriesDetails: true))
+        }
         switch input.freshness {
         case .fresh:
             break

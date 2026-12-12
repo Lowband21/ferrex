@@ -234,16 +234,12 @@ final class HintConnection: NativeConnectionPort {
     /// bridge does with no network.
     var failingDials = 0
     var dialFailure: NativeConnectionFailure = .directUnavailable
-    /// `POST api/v1/watch/progress` bodies, in arrival order.
-    struct ProgressWrite: Decodable, Equatable {
-        let media_id: String
-        let media_type: String
-        let position: Double
-        let duration: Double
-        let last_media_uuid: String
-    }
-    private(set) var progressWrites: [ProgressWrite] = []
-    /// Answer progress writes with this status instead of the server's 204.
+    /// Issued delivery bindings and exact observations, in arrival order.
+    var journalAnswer: ((String, String, Data?) throws -> NativeResponse?)?
+    private(set) var begins: [ViewingBegin] = []
+    private var bindings: [String: ViewingBinding] = [:]
+    private(set) var progressWrites: [ViewingObservation] = []
+    /// Refuse an observation while leaving Begin available.
     var progressStatus: Int?
     /// Hold every progress write until `releaseProgress()`.
     var holdProgress = false
@@ -342,10 +338,28 @@ final class HintConnection: NativeConnectionPort {
     func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,
                   limit: Int) async throws -> NativeExchange {
         guard api.profile != nil else { throw DirectConnectionHost.Failure.unavailable }
-        if path == "api/v1/watch/progress", method == "POST", headers["Authorization"]?.hasPrefix("Bearer access-") == true {
-            progressWrites.append(try JSONDecoder().decode(ProgressWrite.self, from: XCTUnwrap(body)))
-            if holdProgress { await withCheckedContinuation { progressGates.append($0) } }
-            return NativeExchange(body: Data(), status: progressStatus ?? 204, headers: [:])
+        if headers["Authorization"]?.hasPrefix("Bearer access-") == true,
+           let answer = try journalAnswer?(path, method, body) {
+            return NativeExchange(body: answer.body, status: answer.status, headers: answer.headers)
+        }
+        if method == "POST", headers["Authorization"]?.hasPrefix("Bearer access-") == true {
+            if path == "api/v1/watch/viewings" {
+                let begin = try JSONDecoder().decode(ViewingBegin.self, from: XCTUnwrap(body))
+                begins.append(begin)
+                let device = try XCTUnwrap(UUID(uuidString: XCTUnwrap(api.logins.last?.device_info.device_id)))
+                let binding = bindings[begin.command_id] ?? WatchFixture.binding(begin.media_id, device: device)
+                bindings[begin.command_id] = binding
+                return NativeExchange(body: try WatchFixture.success(binding).body, status: 200, headers: [:])
+            }
+            if path.hasPrefix("api/v1/watch/viewings/"), path.hasSuffix("/observations") {
+                let sent = try JSONDecoder().decode(ViewingObservation.self, from: XCTUnwrap(body))
+                XCTAssertEqual(path, "api/v1/watch/viewings/\(sent.binding.viewing_id)/observations")
+                XCTAssertTrue(bindings.values.contains(sent.binding))
+                progressWrites.append(sent)
+                if holdProgress { await withCheckedContinuation { progressGates.append($0) } }
+                if let progressStatus { return NativeExchange(body: Data(), status: progressStatus, headers: [:]) }
+                return NativeExchange(body: try WatchFixture.success(WatchFixture.receipt(sent)).body, status: 200, headers: [:])
+            }
         }
         return try await api.exchange(path: path, query: query, method: method, headers: headers, body: body, limit: limit)
     }

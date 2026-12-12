@@ -67,6 +67,10 @@ public final class SessionModel {
         didSet { onStateChange?(state) }
     }
 
+    /// Durable mutations must pass through the owner of this session.
+    /// An inert or development runtime never gains a live writer.
+    var writeOwner: NativeAuthorityOwner? { (runtime as? LiveSessionRuntime)?.owner }
+
     private let runtime: any SessionRuntime
     private let resolveLink: @MainActor (String) async throws -> ConnectionProfile
     @ObservationIgnored private var started = false

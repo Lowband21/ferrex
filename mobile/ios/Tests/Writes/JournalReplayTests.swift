@@ -24,6 +24,60 @@ private struct FixtureFamily: JournalFamily {
 
 @MainActor
 final class JournalReplayTests: XCTestCase {
+    func testPlaybackOnlyLoginRecoversJustItsOwnClearAndCannotAuthorizeOtherWrites() async throws {
+        let journal = JournalFixture.store(self)
+        let account = JournalFixture.identity()
+        func login(_ type: NativeSessionScope) -> NativeSessionIdentity {
+            NativeSessionIdentity(authority: account.authority, access: account.access,
+                                  deviceID: account.deviceID, deviceSessionID: account.deviceSessionID,
+                                  loginGeneration: UUID(), scope: type)
+        }
+        let first = login(.full)
+        let second = login(.full)
+        let full = try WriteScope(first)
+        let limited = try WriteScope(login(.playback))
+        XCTAssertNotEqual(first.loginGeneration, second.loginGeneration)
+        XCTAssertEqual(try WriteScope(second), full)
+        XCTAssertNotEqual(limited, full)
+        let original = try WatchFixture.event().operation(id: UUID(), previous: nil)
+        try journal.enqueue(original, in: full)
+        let clear = try ClearProgress.operation(id: UUID(), media: WatchFixture.movie,
+                                                expected: .init(position: 15, duration: 120, completed: false))
+        try journal.enqueue(clear, in: limited)
+
+        // A future or downgraded client may leave work this login cannot
+        // send, even within the same partition. Refuse dispatch and explicit
+        // resolution. Do not skip a denied head to reach its successor.
+        let other = try journal.enqueue(JournalFixture.operation(WatchFixture.episode.stream), in: limited)
+        let unresolved = try journal.replace(other, in: limited) { $0.status = .unresolved }
+        let blocked = try ClearProgress.operation(id: UUID(), media: WatchFixture.episode,
+                                                  expected: .init(position: 32, duration: 90, completed: false))
+        try journal.enqueue(blocked, in: limited)
+        let exchange = JournalExchange(request: NativeRequest(.post, path: "api/v1/fixture"),
+                                       checkpoint: nil) { _ in .conflict }
+        let action = JournalAttempt(scope: limited, record: unresolved, exchange: exchange)
+        let replay = JournalReplay(store: journal, families: [FixtureFamily(), OrdinaryViewing(),
+                                                              ManualWatch(), ClearProgress(), CollectionAuthoring.shared])
+        for name in [OrdinaryViewing.name, ManualWatch.name, CollectionAuthoring.name, "test"] {
+            XCTAssertTrue(replay.supports(name, in: full))
+            XCTAssertFalse(replay.supports(name, in: limited))
+        }
+        do {
+            _ = try await replay.explicit(action, in: limited)
+            XCTFail("A playback-only login authorized a full-login operation")
+        } catch { XCTAssertEqual(error as? JournalError, .superseded) }
+        let firstRead = try await WatchFixture.dispatch(replay, limited)
+        XCTAssertEqual(firstRead.record.operation, clear)
+        let missing = try WatchFixture.json(["status": "success", "data": NSNull()])
+        let settled = try await replay.complete(firstRead, response: missing, now: Date())
+        XCTAssertEqual(settled.status, .committed(Data()))
+        guard case .idle(nil) = try await replay.next(in: limited, now: Date()) else { return XCTFail() }
+        XCTAssertEqual(try journal.record(other.operation.id, in: limited), unresolved)
+        XCTAssertEqual(try journal.pending(ClearProgress.name, in: limited).map(\.operation), [blocked])
+        let restored = try await WatchFixture.dispatch(replay, WriteScope(second))
+        XCTAssertEqual(restored.record.operation, original)
+    }
+
     func testKillBeforeSendAndLostAcknowledgementUseOriginalBytesAndDurableBackoff() async throws {
         let store = JournalFixture.store(self)
         let scope = try WriteScope(JournalFixture.identity())

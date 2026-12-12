@@ -172,10 +172,12 @@ final class LiveClientDataTests: XCTestCase {
 
         fixture.data.follow(.failed(.unavailable(server: LibraryFixtures.server, cause: .unreachable, cachedContent: true,
                                                  retryAtUS: nil)))
+        XCTAssertEqual(fixture.data.writeIdentity?.account, fixture.identity().account)
         let covered = await fixture.records.record(for: heat)
         guard case .loaded(.movie, _) = covered else { return XCTFail("The grant still covers the cache, got \(covered)") }
 
         fixture.data.follow(.failed(.accessRejected(server: LibraryFixtures.server, refusal: .forbidden)))
+        XCTAssertNil(fixture.data.writeIdentity)
         XCTAssertNil(fixture.data.repository.bound)
         XCTAssertEqual(fixture.data.repository.state.libraries, [])
         let refused = await fixture.records.record(for: heat)
@@ -203,6 +205,7 @@ final class LiveClientDataTests: XCTestCase {
 
         fixture.data.follow(.signedOut(server: LibraryFixtures.server, reason: .signedOut))
         XCTAssertNil(fixture.data.scope)
+        XCTAssertNil(fixture.data.writeIdentity)
         let signedOut = await fixture.catalog.libraries()
         XCTAssertEqual(signedOut.libraries, [])
         XCTAssertNotNil(signedOut.error)
@@ -211,6 +214,7 @@ final class LiveClientDataTests: XCTestCase {
         XCTAssertEqual(try fixture.sync.cachedVersions(movieSync: 1), [:], "Signed out: nothing was kept")
 
         fixture.data.follow(.ready(fixture.identity(account: "bob")))
+        XCTAssertEqual(fixture.data.writeIdentity?.account, "bob")
         await fixture.data.librariesReady()
         fixture.data.follow(.ready(fixture.identity()))
         await fixture.data.librariesReady()

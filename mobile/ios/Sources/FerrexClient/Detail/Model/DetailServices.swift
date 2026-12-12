@@ -1,4 +1,5 @@
 import Observation
+import FerrexFoundation
 import FerrexPresentationCore
 
 // The detail slice's dependencies, as protocols. Integration supplies them
@@ -19,6 +20,8 @@ protocol DetailRecordSource: AnyObject {
 enum DetailWatchTarget: Hashable, Sendable {
     /// A movie or an episode.
     case media(MediaKey, kind: ItemKind)
+    /// The exact grant and item revision a live page showed.
+    case reviewed(DetailWatchReview)
     /// A season (bulk scope).
     case season(MediaKey, series: MediaKey)
     /// A series (bulk scope).
@@ -27,10 +30,9 @@ enum DetailWatchTarget: Hashable, Sendable {
 
 /// Reads watch state and carries out watch commands.
 ///
-/// Seam: U4 (watch DTOs), U18 (durable prepared-operation journal before any
-/// mutating write ships), WATCH-03 (bulk confirmation through
-/// `SelectionHandle`/`bulkWatchConfirmation`). `perform` returns the state
-/// after the write settles; the page shows Rust's "Updating…" meanwhile.
+/// Live item commands enter the owner's journal. `perform` returns after
+/// the initial attempt. A delayed acknowledgement triggers a page refresh.
+/// Bulk actions require a separate confirmed selection.
 @MainActor
 protocol DetailWatchSource: AnyObject {
     func snapshot(for record: DetailRecord) async -> DetailWatchSnapshot

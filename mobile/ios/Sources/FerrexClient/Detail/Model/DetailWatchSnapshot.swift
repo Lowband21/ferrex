@@ -1,11 +1,13 @@
+import Foundation
+import FerrexFoundation
 import FerrexPresentationCore
 import FerrexPresentationFfi
 
 // What the host knows about a page's watch state.
 //
-// Seam (U4 for the watch DTOs, U18 for the durable write journal): a
-// `DetailWatchSource` fills these values. Every decision made from them
-// (resume, watched, next episode, labels) is Rust's; these are inputs only.
+// A `DetailWatchSource` supplies progress, watch history and the reviewed
+// target for durable actions. Rust uses these facts to project Resume,
+// watched state, the next episode and action labels.
 
 /// One item's saved progress, in host seconds.
 struct DetailProgress: Hashable, Sendable {
@@ -63,6 +65,12 @@ enum DetailWatchAvailability: Hashable, Sendable {
     case unavailable(message: String?)
 }
 
+/// A review is tied to the uninterrupted catalog in which the page obtained it.
+struct DetailWatchReview: Hashable, Sendable {
+    let target: NativeWatchTarget
+    let interval: UUID
+}
+
 /// Everything the host knows about one page's watch state.
 struct DetailWatchSnapshot: Hashable, Sendable {
     var availability: DetailWatchAvailability = .loading
@@ -70,6 +78,9 @@ struct DetailWatchSnapshot: Hashable, Sendable {
     /// for an item means it has none.
     var progress: [MediaKey: DetailProgress] = [:]
     var series: DetailSeriesWatch? = nil
+    /// The live user's reviewed global revision and ordinary progress.
+    var reviewed: DetailWatchReview? = nil
+    var writeNotice: String? = nil
     /// A watch write is in flight.
     var pending: Bool = false
     /// The last write failed and can be retried.

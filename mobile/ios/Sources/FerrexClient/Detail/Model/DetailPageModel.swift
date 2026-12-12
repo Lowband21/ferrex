@@ -98,8 +98,12 @@ final class DetailPageModel {
 
     private func reloadWatch(_ current: Int) async {
         guard let record else { return }
+        // A read started before a command, or while it was pending, may
+        // return the old revision after the command has already settled.
+        let write = writeSequence
+        let updating = writeInFlight
         let snapshot = await services.watch.snapshot(for: record)
-        guard current == generation else { return }
+        guard current == generation, write == writeSequence, updating == writeInFlight else { return }
         watch = snapshot
         // A write still running holds further writes (D11) until it settles.
         if writeInFlight { watch.pending = true }
@@ -122,7 +126,8 @@ final class DetailPageModel {
         page.show(plan.facts)
         let view = page.view
         actions = DetailShownActions(revision: page.revision, layout: DetailActionLayout(
-            actions: (view?.actions ?? []).map { Self.labeled($0, plan.targets) }), targets: plan.targets)
+            actions: (view?.actions ?? []).map { Self.labeled($0, plan.targets) }), targets: plan.targets,
+            watchTarget: plan.watchTarget)
         recovery = view?.recovery ?? []
         status = Self.statusNote(view, plan.facts)
         watchSummary = view?.itemNote.map { Self.summary($0, plan.targets.item) } ?? plan.content.aggregateWatch
@@ -149,7 +154,7 @@ final class DetailPageModel {
     /// episode `shown` named.
     func activate(_ action: DetailAction, in shown: DetailShownActions) async {
         for effect in page.activate(action.kind, shownAt: shown.revision) {
-            await perform(effect, targets: shown.targets)
+            await perform(effect, shown: shown)
         }
     }
 
@@ -163,7 +168,7 @@ final class DetailPageModel {
     /// A tap on the season picker's Play as rendered (`shown`).
     func activateSeason(_ action: DetailAction, in shown: DetailShownActions) async {
         for effect in season.activate(action.kind, shownAt: shown.revision) {
-            await perform(effect, targets: shown.targets)
+            await perform(effect, shown: shown)
         }
     }
 
@@ -234,28 +239,28 @@ final class DetailPageModel {
 
     // MARK: Effects
 
-    private func perform(_ effect: DetailEffect, targets: DetailPlayTargets) async {
+    private func perform(_ effect: DetailEffect, shown: DetailShownActions) async {
         switch effect {
         case .play(let subject, let start, let mpv):
-            guard let playable = targets[subject] else { return }
+            guard let playable = shown.targets[subject] else { return }
             services.playback.play(DetailPlayRequest(target: playable.target, subject: playable.subject, start: start,
                                                      mpv: mpv, caller: token, title: playable.title))
         case .openSave:
             services.saving?.openSave(for: item, title: content?.title ?? "")
         case .watch(let command):
-            await performWatch(command)
+            await performWatch(command, on: shown.watchTarget)
         case .recover(let kind):
             await recover(kind)
         }
     }
 
-    private func performWatch(_ command: WatchCommand) async {
+    private func performWatch(_ command: WatchCommand, on target: DetailWatchTarget?) async {
         guard let record else { return }
         if command == .reload {
             await reloadWatch(generation)
             return
         }
-        guard let target = plan?.watchTarget else { return }
+        guard let target, target == plan?.watchTarget else { return }
         writeSequence += 1
         let write = writeSequence
         writeInFlight = true

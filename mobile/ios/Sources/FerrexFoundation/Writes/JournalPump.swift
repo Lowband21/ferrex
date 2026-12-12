@@ -6,6 +6,13 @@ import Foundation
 struct WriteBinding: Hashable, Sendable {
     let scope: WriteScope
     let generation: NativeSessionGeneration
+    let loginGeneration: UUID?
+
+    init(scope: WriteScope, generation: NativeSessionGeneration, loginGeneration: UUID? = nil) {
+        self.scope = scope
+        self.generation = generation
+        self.loginGeneration = loginGeneration
+    }
 }
 
 /// One drain per live owner. New work can be admitted while the current
@@ -19,6 +26,7 @@ final class JournalPump {
     private let send: Send
     private(set) var binding: WriteBinding?
     var didSettle: ((JournalRecord, WriteBinding) -> Void)?
+    var didDefer: ((JournalRecord, WriteBinding) -> Void)?
     var storageFailed: (() -> Void)?
     private var drain: Task<Void, Never>?
     private var timer: Task<Void, Never>?
@@ -162,7 +170,14 @@ final class JournalPump {
                     guard self.generation == generation, !Task.isCancelled else { return }
                     let record = try await replay.complete(attempt, response: response, now: Date())
                     guard self.generation == generation, !Task.isCancelled else { return }
-                    if record.status.settled { didSettle?(record, binding) }
+                    if record.status.settled {
+                        didSettle?(record, binding)
+                    } else if record.retryAt != nil,
+                              attempt.record.failures == 0 || attempt.record.status != record.status {
+                        // Report the first delay and a changed outcome, never
+                        // every identical retry while a server is offline.
+                        didDefer?(record, binding)
+                    }
                     if record.status.settled || record.retryAt != nil { finishWaiters(for: record.operation.id) }
                 }
             } catch JournalError.superseded {
