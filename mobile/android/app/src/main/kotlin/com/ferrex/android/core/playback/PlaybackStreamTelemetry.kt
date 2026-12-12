@@ -49,8 +49,24 @@ internal class PlaybackStreamTelemetry(private val clock: () -> Long) : Transfer
 internal class PlaybackLoadErrorPolicy(private val telemetry: PlaybackStreamTelemetry) : DefaultLoadErrorHandlingPolicy(6) {
     override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         telemetry.loadFailure(info.exception, info.errorCount)
-        val status = info.exception.playbackCause<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()?.responseCode
-        return if (status in listOf(401, 403, 404, 410) || info.errorCount > 6) C.TIME_UNSET else super.getRetryDelayMsFor(info)
+        val response = info.exception.playbackCause<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+        if (response?.responseCode in listOf(401, 403, 404, 410) || info.errorCount > 6) return C.TIME_UNSET
+        val delay = super.getRetryDelayMsFor(info)
+        // Keep Media3's immediate first retry, fatal verdicts and backoff on
+        // extended outages. A brief route change should fit in the buffer.
+        if (delay <= 0L || info.errorCount !in 2..3) return delay
+        val transient = if (response != null) {
+            val uri = response.dataSpec.uri
+            response.responseCode == 502 && uri.host == "127.0.0.1" &&
+                uri.pathSegments.firstOrNull() == "__ferrex_connect" &&
+                response.headerFields.keys.none { it.equals("Retry-After", ignoreCase = true) }
+        } else {
+            info.exception.playbackCause<java.net.SocketException>() != null ||
+                info.exception.playbackCause<java.net.SocketTimeoutException>() != null ||
+                info.exception.playbackCause<java.io.EOFException>() != null
+        }
+        if (!transient) return delay
+        return minOf(delay, if (info.errorCount == 2) 250L else 750L)
     }
 }
 

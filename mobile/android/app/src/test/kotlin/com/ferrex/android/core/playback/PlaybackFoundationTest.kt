@@ -468,6 +468,37 @@ class PlaybackFoundationTest {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun interruptedStreamRecoversAtItsPositionAndChecksOwnershipBeforeTheNextTicket() = runTest {
+        var current = true
+        val transport = FakeTicketTransport { ApiResult.Success(PlaybackTicket("ticket", 60)) }
+        val controller = PlaybackController(
+            route = playbackRoute(startOver = true),
+            ticketTransport = transport,
+            streamUrlFactory = PlaybackStreamUrlFactory(ServerConfig().apply { setUrl("https://ferrex.example") }),
+            progressReporter = null,
+            scope = this,
+            isCurrent = { current },
+            onSessionInvalidated = { error("network interruption ended the session") },
+        )
+        controller.prepare()
+        advanceUntilIdle()
+        val start = testScheduler.currentTime
+        controller.onPlayerError(PlaybackFailureMapper.network(), 9_500L)
+        advanceUntilIdle()
+        assertEquals(250L, testScheduler.currentTime - start)
+        assertEquals(9_500L, (controller.state.value as PlaybackPlayerState.Ready).prepared.startPositionMs)
+        assertEquals(2, transport.fetchCount)
+
+        controller.onPlayerError(PlaybackFailureMapper.timeout(), 12_500L)
+        testScheduler.runCurrent()
+        current = false
+        advanceUntilIdle()
+        assertEquals(2, transport.fetchCount)
+        controller.close()
+    }
+
+    @Test
     fun diagnosticsRedactPlaybackTicketsAndSessionTokens() {
         val raw = "GET http://ferrex.local/api/v1/stream/media?access_token=playback-ticket-secret&range=1 Authorization: Bearer full-session-secret {\"refresh_token\":\"refresh-secret\"}"
 

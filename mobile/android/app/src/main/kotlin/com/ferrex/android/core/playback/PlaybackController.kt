@@ -78,7 +78,7 @@ class PlaybackController(
             PLAYBACK_CONTROLLER_TAG,
             "Playback error kind=${failure.kind} http=${failure.httpStatusCode ?: "none"} positionMs=$lastKnownPositionMs attempt=$autoRetryCount/${retryPolicy.maxAutoRetries}: ${failure.message}",
         )
-        handleFailure(failure)
+        handleFailure(failure, interruptedPlayback = true)
     }
 
     fun reportProgress(positionMs: Long, durationMs: Long) {
@@ -254,7 +254,7 @@ class PlaybackController(
         }
     }
 
-    private fun handleFailure(failure: PlaybackFailure) {
+    private fun handleFailure(failure: PlaybackFailure, interruptedPlayback: Boolean = false) {
         if (closed || !isCurrent()) return
         if (failure.isAuthFailure) {
             if (!authRetryUsed) {
@@ -264,17 +264,23 @@ class PlaybackController(
             return
         }
         if (failure.autoRetryable && autoRetryCount < retryPolicy.maxAutoRetries) {
-            scheduleRetry(failure)
+            scheduleRetry(failure, interruptedPlayback)
             return
         }
 
         _state.value = PlaybackPlayerState.Error(failure)
     }
 
-    private fun scheduleRetry(failure: PlaybackFailure) {
+    private fun scheduleRetry(failure: PlaybackFailure, interruptedPlayback: Boolean = false) {
         autoRetryCount += 1
         val attempt = autoRetryCount
-        val delayMs = retryPolicy.backoffMillis(attempt).coerceAtLeast(0L)
+        // A dropped stream can use the route the bridge has just recovered.
+        // Leave ticket preparation, HTTP replies and later retries on the
+        // normal policy, with the same retry budget for the item.
+        val quick = interruptedPlayback && attempt == 1 && failure.httpStatusCode == null &&
+            (failure.kind == PlaybackFailureKind.Network || failure.kind == PlaybackFailureKind.Timeout)
+        val configured = retryPolicy.backoffMillis(attempt).coerceAtLeast(0L)
+        val delayMs = if (quick) minOf(250L, configured) else configured
         PlaybackDiagnosticLog.info(
             PLAYBACK_CONTROLLER_TAG,
             "Retrying playback after ${failure.kind} in ${delayMs}ms attempt=$attempt/${retryPolicy.maxAutoRetries}",
@@ -286,6 +292,7 @@ class PlaybackController(
                 maxRetryAttempts = retryPolicy.maxAutoRetries,
             )
             delay(delayMs)
+            if (closed || !isCurrent()) return@launch
             if (preparationSource != null) prepareAuthoritative(lastKnownPositionMs)
             else fetchTicketAndPublish(lastKnownPositionMs)
         }
