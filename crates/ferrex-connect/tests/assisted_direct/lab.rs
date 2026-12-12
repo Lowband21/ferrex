@@ -147,6 +147,23 @@ impl Network {
         device: &Device,
         name: &str,
     ) -> Result<Endpoint> {
+        self.build_endpoint(device, name, false).await
+    }
+
+    pub async fn product_endpoint(
+        &self,
+        device: &Device,
+        name: &str,
+    ) -> Result<Endpoint> {
+        self.build_endpoint(device, name, true).await
+    }
+
+    async fn build_endpoint(
+        &self,
+        device: &Device,
+        name: &str,
+        product: bool,
+    ) -> Result<Endpoint> {
         let relay_map = self.relay_map.clone();
         let output = self.output.clone();
         let key = if name == "client" {
@@ -157,29 +174,39 @@ impl Network {
         let name = name.to_owned();
         device
             .spawn(async move |_| {
-                let config = QuicTransportConfig::builder()
-                    .max_idle_timeout(Some(Duration::from_secs(10).try_into()?))
-                    .default_path_max_idle_timeout(Duration::from_secs(3))
-                    .default_path_keep_alive_interval(Duration::from_millis(
-                        300,
-                    ))
-                    .keep_alive_interval(Duration::from_millis(300))
-                    .send_window(256 * 1024)
-                    .max_concurrent_uni_streams(0u32.into())
-                    .datagram_receive_buffer_size(None)
-                    .datagram_send_buffer_size(0)
-                    .qlog_factory(super::qlog::factory(&output, &name))
-                    .build();
-                let endpoint = Endpoint::builder(presets::Minimal)
-                    .secret_key(key)
-                    .alpns(vec![ALPN.to_vec()])
-                    .relay_mode(RelayMode::Custom(relay_map))
+                let qlog = super::qlog::factory(&output, &name);
+                let builder = if product {
+                    ferrex_connect::assisted_builder_for_lab(
+                        key, relay_map, qlog,
+                    )?
+                } else {
+                    let config = QuicTransportConfig::builder()
+                        .max_idle_timeout(Some(
+                            Duration::from_secs(10).try_into()?,
+                        ))
+                        .default_path_max_idle_timeout(Duration::from_secs(3))
+                        .default_path_keep_alive_interval(
+                            Duration::from_millis(300),
+                        )
+                        .keep_alive_interval(Duration::from_millis(300))
+                        .send_window(256 * 1024)
+                        .max_concurrent_uni_streams(0u32.into())
+                        .datagram_receive_buffer_size(None)
+                        .datagram_send_buffer_size(0)
+                        .qlog_factory(qlog)
+                        .build();
+                    Endpoint::builder(presets::Minimal)
+                        .secret_key(key)
+                        .alpns(vec![ALPN.to_vec()])
+                        .relay_mode(RelayMode::Custom(relay_map))
+                        .transport_config(config)
+                };
+                let endpoint = builder
                     // Only the private lab's throwaway self-signed relay certificate.
                     .ca_tls_config(CaTlsConfig::insecure_skip_verify())
                     .clear_address_lookup()
                     .clear_ip_transports()
                     .bind_addr((Ipv4Addr::UNSPECIFIED, 0))?
-                    .transport_config(config)
                     .bind()
                     .await?;
                 tokio::time::timeout(WAIT, endpoint.online()).await?;

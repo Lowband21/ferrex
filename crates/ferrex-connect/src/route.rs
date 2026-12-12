@@ -6,19 +6,52 @@
 //! that path before its first byte. Noq keeps queued and retransmitted data on
 //! the pinned path, and the server accepts these connections with passive
 //! migration disabled, so the path cannot change class underneath a stream.
-//! When the pinned path closes, the whole connection closes and the next request
-//! establishes a new one.
+//! When the pinned path closes, the connection closes. A bridge that was in
+//! use immediately prepares one authenticated replacement.
 //!
 //! Without a relay, the endpoint has no relay transport, so this module adds no
 //! restriction and connections behave as they did before relays existed.
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context, ensure};
+use iroh::endpoint::transports::{
+    PathSelection, PathSelectionContext, PathSelector,
+};
 use iroh::{
     Endpoint, TransportAddr,
     endpoint::{Connection, PathId, RecvStream, SendStream, ServerConfig},
 };
 use noq::StreamAffinity;
+
+/// With a relay, each application stream is permanently pinned to an IP path.
+/// Iroh closes redundant IP paths on the client, so selecting another IP for
+/// a small RTT improvement would retire the pin and disconnect every stream.
+/// Prefer a live direct path over the relay immediately, then keep that path
+/// until it goes away. Ignore paths that closed during selection.
+#[derive(Debug)]
+pub(crate) struct KeepDirect;
+
+impl PathSelector for KeepDirect {
+    fn select(&self, ctx: &PathSelectionContext<'_>) -> PathSelection {
+        let mut selected = PathSelection::none();
+        let best = ctx
+            .paths()
+            .filter_map(|path| {
+                let address = path.network_path();
+                let key = (
+                    !address.is_ip(),
+                    Some(address) != ctx.current(),
+                    path.stats()?.rtt,
+                );
+                Some((key, path))
+            })
+            .min_by_key(|(key, _)| *key);
+        if let Some((_, path)) = best {
+            selected.set(&path);
+        }
+        selected
+    }
+}
 
 /// How long a relay-assisted connection may take to find a direct path.
 pub const DIRECT_PATH_WAIT: Duration = Duration::from_secs(8);
@@ -58,14 +91,27 @@ impl DirectRoute {
         }
         let path = {
             let mut paths = connection.paths_stream();
-            tokio::time::timeout(
+            let direct = tokio::time::timeout(
                 wait,
                 paths.wait_any(|path| path.is_ip() && path.is_selected()),
             )
             .await
-            .map_err(|_| NoDirectPath)?
-            .context("connection closed before a direct path formed")?
-            .id()
+            .map_err(|_| NoDirectPath)?;
+            // The server has the same deadline. Its explicit refusal can
+            // arrive just before our timer and must mean the same thing.
+            if direct.is_none()
+                && matches!(
+                    connection.close_reason(),
+                    Some(iroh::endpoint::ConnectionError::ApplicationClosed(close))
+                        if close.error_code == 1u32.into()
+                            && close.reason.as_ref() == b"no direct path"
+                )
+            {
+                return Err(NoDirectPath.into());
+            }
+            direct
+                .context("connection closed before a direct path formed")?
+                .id()
         };
         Ok(Self {
             connection,
@@ -75,6 +121,22 @@ impl DirectRoute {
 
     pub fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    /// Check the pin as well as the connection. A relay can keep the latter
+    /// open between path loss and the observer closing the connection.
+    pub(crate) fn is_open(&self) -> bool {
+        self.connection.close_reason().is_none()
+            && self.path.is_none_or(|id| {
+                self.connection
+                    .paths()
+                    .get(id)
+                    .is_some_and(|path| path.is_ip())
+            })
+    }
+
+    pub(crate) fn same_connection(&self, other: &Self) -> bool {
+        self.connection.stable_id() == other.connection.stable_id()
     }
 
     /// The peer's socket address on the direct path, for rate limiting and logs.

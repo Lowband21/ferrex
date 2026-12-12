@@ -26,11 +26,21 @@ use tokio::net::UdpSocket;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
+#[path = "direct_http/playback.rs"]
+mod playback;
+
 #[derive(Clone, Default)]
 struct StateData {
     revoked: Arc<AtomicBool>,
     requests: Arc<AtomicUsize>,
     streams: Arc<AtomicUsize>,
+    audio_resumes: Arc<AtomicUsize>,
+    identities: Arc<AtomicUsize>,
+    refuse: Arc<AtomicUsize>,
+    hold_identity: Arc<AtomicBool>,
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    current: Arc<std::sync::Mutex<Option<ferrex_connect::Connection>>>,
 }
 
 struct Server {
@@ -79,38 +89,24 @@ impl Server {
         let app = Router::new()
             .route(
                 "/.well-known/ferrex-connect",
-                get(move || {
+                get(move |State(state): State<StateData>| {
                     let identity = identity.clone();
-                    async move { axum::Json(identity) }
+                    async move {
+                        state.identities.fetch_add(1, Ordering::SeqCst);
+                        if state.hold_identity.load(Ordering::SeqCst) {
+                            state.entered.notify_one();
+                            state.release.notified().await;
+                        }
+                        axum::Json(identity)
+                    }
                 }),
             )
             .route("/file", get(file))
+            .route("/api/v1/stream/{id}", get(playback::stream))
+            .route("/api/v1/stream/{id}/ticket", get(interrupted))
             .route(
-                "/probe",
-                get(|State(state): State<StateData>| async move {
-                    state.requests.fetch_add(1, Ordering::SeqCst);
-                    "native engine probe"
-                }),
-            )
-            .route(
-                "/audio",
-                get(|State(state): State<StateData>| async move {
-                    state.requests.fetch_add(1, Ordering::SeqCst);
-                    let mut wav = b"RIFF".to_vec();
-                    wav.extend(1636u32.to_le_bytes());
-                    wav.extend(b"WAVEfmt ");
-                    wav.extend(16u32.to_le_bytes());
-                    wav.extend(1u16.to_le_bytes());
-                    wav.extend(1u16.to_le_bytes());
-                    wav.extend(8000u32.to_le_bytes());
-                    wav.extend(16000u32.to_le_bytes());
-                    wav.extend(2u16.to_le_bytes());
-                    wav.extend(16u16.to_le_bytes());
-                    wav.extend(b"data");
-                    wav.extend(1600u32.to_le_bytes());
-                    wav.resize(1644, 0);
-                    ([("content-type", "audio/wav")], wav)
-                }),
+                "/interrupted",
+                get(interrupted).head(interrupted).post(interrupted),
             )
             .route("/slow", get(slow))
             .route("/socket", get(socket))
@@ -118,16 +114,24 @@ impl Server {
         let cancel = CancellationToken::new();
         let tasks = TaskTracker::new();
         let ep = endpoint.clone();
+        let current = state.current.clone();
+        let refuse = state.refuse.clone();
         let stop = cancel.clone();
         let tracker = tasks.clone();
         tasks.spawn(async move {
             loop {
                 let incoming = tokio::select! { biased; _ = stop.cancelled() => break, incoming = ep.accept() => match incoming {Some(i) => i,None => break} };
+                if refuse.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                    incoming.refuse();
+                    continue;
+                }
                 let app = app.clone();
+                let current = current.clone();
                 let stop = stop.clone();
                 let children = tracker.clone();
                 tracker.spawn(async move {
                     let connection = tokio::select! { _ = stop.cancelled() => return, c = incoming => match c {Ok(c) => c,Err(_) => return} };
+                    *current.lock().unwrap() = Some(connection.clone());
                     loop {
                         let stream = tokio::select! { _ = stop.cancelled() => break, s = connection.accept_bi() => match s {Ok(s) => s,Err(_) => break} };
                         let app = app.clone();
@@ -158,6 +162,21 @@ impl Server {
         self.tasks.close();
         self.tasks.wait().await;
     }
+}
+
+async fn interrupted(State(state): State<StateData>) -> &'static str {
+    if state.requests.fetch_add(1, Ordering::SeqCst) == 0 {
+        state
+            .current
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap()
+            .close(0u32.into(), b"before headers");
+        // No response can race the injected connection loss.
+        return std::future::pending().await;
+    }
+    "recovered"
 }
 
 async fn file(
@@ -269,6 +288,264 @@ async fn concurrent_callers_share_one_dial_and_the_rest_reuse_it() {
     assert_eq!(count(PathAcquisition::Dial), 1);
     assert_eq!(count(PathAcquisition::Reuse), 2);
     assert_eq!(server.state.requests.load(Ordering::SeqCst), 0);
+    bridge.close().await;
+    server.close().await;
+}
+
+/// The desktop artwork loader can issue a page of 128 concurrent requests.
+/// Its HTTP pool can retain all the idle local sockets while other pools
+/// still need a route for playback, controls and access checks.
+#[tokio::test]
+async fn a_busy_library_does_not_reset_requests_or_starve_a_separate_player_pool()
+ {
+    let server = Server::start().await;
+    let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
+    let client = || {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(8))
+            .retry(reqwest::retry::never())
+            .build()
+            .unwrap()
+    };
+    let art = client();
+    let player = client();
+    let url = format!("{}/file", bridge.base_url());
+    let fetch = |pool: &reqwest::Client| {
+        let get = pool
+            .get(&url)
+            .bearer_auth("fixture")
+            .header("range", "bytes=4-7");
+        async move {
+            let response = get.send().await?.error_for_status()?;
+            response.bytes().await
+        }
+    };
+    let reads =
+        futures_util::future::join_all((0..128).map(|_| fetch(&art))).await;
+    let handled = reads
+        .iter()
+        .filter(|result| result.as_deref().ok() == Some(b"4567"))
+        .count();
+    let playback = fetch(&player).await;
+    println!(
+        "library burst finished {handled}/128, independent playback succeeded = {}",
+        playback.is_ok()
+    );
+    assert_eq!(handled, 128);
+    assert_eq!(playback.unwrap().as_ref(), b"4567");
+    // The last sockets may be ineligible for reuse, but HTTP upgrades
+    // must still work while the artwork pool holds on to its own sockets.
+    let url =
+        format!("{}/socket", bridge.base_url()).replacen("http:", "ws:", 1);
+    let (mut socket, _) = tokio::time::timeout(
+        Duration::from_secs(4),
+        tokio_tungstenite::connect_async(url),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let ping = tokio_tungstenite::tungstenite::Message::Text("playing".into());
+    socket.send(ping.clone()).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(4), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        ping
+    );
+    drop(socket);
+    assert_eq!(server.state.identities.load(Ordering::SeqCst), 1);
+    assert_eq!(server.state.requests.load(Ordering::SeqCst), 129);
+    bridge.close().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn an_interrupted_read_recovers_without_replaying_a_write_or_body() {
+    let server = Server::start().await;
+    let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .retry(reqwest::retry::never())
+        .build()
+        .unwrap();
+    let url = format!("{}/interrupted", bridge.base_url());
+    let restored = client.get(&url).send().await.unwrap();
+    assert_eq!(restored.status(), StatusCode::OK);
+    assert_eq!(restored.text().await.unwrap(), "recovered");
+    assert_eq!(server.state.requests.load(Ordering::SeqCst), 2);
+    for request in [
+        client.get(format!(
+            "{}/api/v1/stream/{}/ticket",
+            bridge.base_url(),
+            Uuid::new_v4()
+        )),
+        client.post(&url).body("change"),
+        client.get(&url).body("input"),
+        client
+            .get(&url)
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket"),
+    ] {
+        server.state.requests.store(0, Ordering::SeqCst);
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(server.state.requests.load(Ordering::SeqCst), 1);
+    }
+    bridge.close().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn an_interrupted_identity_exchange_gets_one_fresh_handshake_before_dispatch()
+ {
+    for interrupt_twice in [false, true] {
+        let server = Server::start().await;
+        server.state.hold_identity.store(true, Ordering::SeqCst);
+        let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let request = client
+            .get(format!("{}/file", bridge.base_url()))
+            .bearer_auth("fixture")
+            .send();
+        tokio::pin!(request);
+        for cut in 0..=usize::from(interrupt_twice) {
+            tokio::select! {
+                _ = server.state.entered.notified() => {},
+                _ = &mut request => panic!("request ended before identity check"),
+            }
+            assert_eq!(server.state.requests.load(Ordering::SeqCst), 0);
+            if cut == 0 && !interrupt_twice {
+                server.state.hold_identity.store(false, Ordering::SeqCst);
+            }
+            let old = server.state.current.lock().unwrap().take().unwrap();
+            old.close(0u32.into(), b"interrupted verification");
+        }
+        let response = request.await.unwrap();
+        assert_eq!(server.state.identities.load(Ordering::SeqCst), 2);
+        if interrupt_twice {
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            assert_eq!(bridge.status(), BridgeStatus::Unavailable);
+            assert_eq!(server.state.requests.load(Ordering::SeqCst), 0);
+        } else {
+            assert_eq!(
+                response.bytes().await.unwrap().as_ref(),
+                b"0123456789abcdef"
+            );
+            assert_eq!(bridge.status(), BridgeStatus::Direct);
+            assert_eq!(server.state.requests.load(Ordering::SeqCst), 1);
+        }
+        bridge.close().await;
+        server.close().await;
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_failures_share_one_identity_result() {
+    let server = Server::start().await;
+    let mut descriptor = server.descriptor.clone();
+    descriptor.server_id = Uuid::new_v4();
+    let bridge = Bridge::start(descriptor).await.unwrap();
+    let results =
+        futures_util::future::join_all((0..24).map(|_| bridge.connect())).await;
+    for result in results {
+        assert!(result.unwrap_err().is::<ferrex_connect::IdentityMismatch>());
+    }
+    assert_eq!(server.state.identities.load(Ordering::SeqCst), 1);
+    assert_eq!(bridge.status(), BridgeStatus::IdentityMismatch);
+    bridge.close().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn a_cancelled_waiter_does_not_abandon_a_shared_attempt() {
+    let server = Server::start().await;
+    server.state.hold_identity.store(true, Ordering::SeqCst);
+    let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
+    let mut status = bridge.subscribe();
+    tokio::select! {
+        _ = server.state.entered.notified() => {},
+        result = bridge.connect() => panic!("premature completion: {result:?}"),
+        _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("identity did not start"),
+    }
+    server.state.release.notify_one();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        status.wait_for(|s| *s == BridgeStatus::Direct),
+    )
+    .await
+    .expect("cancelled dial left the bridge stuck")
+    .unwrap();
+    bridge.connect().await.unwrap();
+    assert_eq!(server.state.identities.load(Ordering::SeqCst), 1);
+    bridge.close().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn loss_warms_one_verified_replacement_until_the_next_request() {
+    let server = Server::start().await;
+    let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
+    let timings = observe_paths(&bridge);
+    bridge.connect().await.unwrap();
+    let close_peer = || {
+        server
+            .state
+            .current
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap()
+            .close(0u32.into(), b"fixture disconnect");
+    };
+    let mut status = bridge.subscribe();
+    server.state.hold_identity.store(true, Ordering::SeqCst);
+    close_peer();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        server.state.entered.notified(),
+    )
+    .await
+    .expect("recovery depended on another HTTP request");
+    server.state.hold_identity.store(false, Ordering::SeqCst);
+    server.state.release.notify_one();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        status.wait_for(|s| *s == BridgeStatus::Direct),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    close_peer();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        status.wait_for(|s| *s == BridgeStatus::Unavailable),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(server.state.identities.load(Ordering::SeqCst), 2);
+    bridge.connect().await.unwrap();
+    assert_eq!(server.state.identities.load(Ordering::SeqCst), 3);
+    // A failed or unused warm route must not make a later acquisition
+    // appear to be a cold start.
+    use PathAcquisition::{Dial, Redial};
+    assert_eq!(
+        timings
+            .try_iter()
+            .map(|t| t.acquisition)
+            .collect::<Vec<_>>(),
+        [Dial, Redial, Redial]
+    );
     bridge.close().await;
     server.close().await;
 }
@@ -417,7 +694,7 @@ async fn wrong_peer_key_never_receives_an_http_request() {
 }
 
 #[tokio::test]
-async fn cutting_the_only_udp_route_stops_delivery_and_allows_a_direct_reconnect()
+async fn losing_the_active_udp_route_stops_delivery_and_allows_a_direct_reconnect()
  {
     let server = Server::start().await;
     let target: SocketAddr = server.descriptor.addresses[0].parse().unwrap();
@@ -449,22 +726,59 @@ async fn cutting_the_only_udp_route_stops_delivery_and_allows_a_direct_reconnect
     descriptor.addresses = vec![proxy_address.to_string()];
     let bridge = Bridge::start(descriptor).await.unwrap();
     let timings = observe_paths(&bridge);
-    let response = reqwest::get(format!("{}/slow", bridge.base_url()))
+    // A short disruption should leave a live upgrade on its original session.
+    let url =
+        format!("{}/socket", bridge.base_url()).replacen("http:", "ws:", 1);
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    forwarding.store(false, Ordering::SeqCst);
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            "still here".into(),
+        ))
         .await
         .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(350), socket.next())
+            .await
+            .is_err()
+    );
+    forwarding.store(true, Ordering::SeqCst);
+    let echo = tokio::time::timeout(Duration::from_secs(3), socket.next())
+        .await
+        .expect("brief loss broke the session")
+        .unwrap()
+        .unwrap();
+    assert_eq!(echo.to_text().unwrap(), "still here");
+    assert_eq!(server.state.identities.load(Ordering::SeqCst), 1);
+    drop(socket);
+    let mut response = reqwest::get(format!("{}/slow", bridge.base_url()))
+        .await
+        .unwrap();
+    // A warm replacement can use another IP learned from the peer. Hold
+    // its identity reply so we cannot miss a sub-millisecond change in status.
+    server.state.hold_identity.store(true, Ordering::SeqCst);
+    let mut status = bridge.subscribe();
+    let cut = std::time::Instant::now();
     forwarding.store(false, Ordering::SeqCst);
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while bridge.status() == BridgeStatus::Direct {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+    // Include scheduling slack, but catch a regression to the old 13 s.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        status
+            .wait_for(|s| *s == BridgeStatus::Unavailable)
+            .await
+            .unwrap();
+        while let Ok(Some(_)) = response.chunk().await {}
     })
     .await
     .expect("direct path loss did not terminate the connection");
+    let detection = cut.elapsed();
     drop(response);
     let stopped = bridge.transferred().received;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(bridge.transferred().received, stopped);
+    let restored = std::time::Instant::now();
     forwarding.store(true, Ordering::SeqCst);
+    server.state.hold_identity.store(false, Ordering::SeqCst);
+    server.state.release.notify_one();
     let response = reqwest::Client::new()
         .get(format!("{}/file", bridge.base_url()))
         .bearer_auth("fixture")
@@ -474,12 +788,20 @@ async fn cutting_the_only_udp_route_stops_delivery_and_allows_a_direct_reconnect
         .unwrap();
     assert_eq!(response.status(), 206);
     assert_eq!(response.text().await.unwrap(), "4567");
-    let first = timings.try_recv().unwrap();
-    let second = timings.try_recv().unwrap();
-    assert_eq!(first.acquisition, PathAcquisition::Dial);
-    assert_eq!(second.acquisition, PathAcquisition::Redial);
-    assert!(first.succeeded && second.succeeded);
-    assert!(timings.try_recv().is_err());
+    // The WebSocket dial, a reused stream, the automatic replacement and
+    // the range request that joined or reused it each record one sample.
+    let samples: Vec<_> = timings.try_iter().collect();
+    assert!(samples.iter().all(|sample| sample.succeeded));
+    use PathAcquisition::{Dial, Redial, Reuse};
+    assert_eq!(
+        samples.iter().map(|t| t.acquisition).collect::<Vec<_>>(),
+        [Dial, Reuse, Redial, Reuse]
+    );
+    println!(
+        "UDP loss detected in {detection:?}, restored to verified range in {:?}",
+        restored.elapsed()
+    );
+    assert_eq!(server.state.identities.load(Ordering::SeqCst), 2);
     bridge.close().await;
     cancel.cancel();
     proxy_task.await.unwrap();
@@ -608,85 +930,17 @@ async fn native_runtime_closes_captured_requests_and_local_proxy_cannot_escape()
     );
     let mut response = client.get(format!("{base}/slow")).send().await.unwrap();
     assert!(response.chunk().await.unwrap().is_some());
+    for _ in 0..8 {
+        connection.network_changed();
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    connection.connect().await.unwrap();
+    assert_eq!(server.state.identities.load(Ordering::SeqCst), 1);
+    assert!(response.chunk().await.unwrap().is_some());
     connection.close().await.unwrap();
+    connection.network_changed();
     assert_eq!(connection.status(), BridgeStatus::Closed);
     assert!(client.get(format!("{base}/file")).send().await.is_err());
     connection.close().await.unwrap();
-    server.close().await;
-}
-
-/// Exercises the real libsoup HTTP engine with an explicit process-local proxy.
-#[tokio::test]
-#[ignore = "requires gst-launch-1.0 in the queue check environment"]
-async fn native_gstreamer_http_reaches_only_the_pinned_bridge() {
-    let server = Server::start().await;
-    let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
-    let proxy = url::Url::parse(bridge.base_url())
-        .unwrap()
-        .origin()
-        .ascii_serialization();
-    let output = tokio::process::Command::new("gst-launch-1.0")
-        .args([
-            "-q",
-            "souphttpsrc",
-            &format!("location={}/probe", bridge.base_url()),
-            &format!("proxy={proxy}"),
-            "automatic-redirect=false",
-            "!",
-            "fakesink",
-        ])
-        .env("http_proxy", "http://127.0.0.1:1")
-        .env("HTTP_PROXY", "http://127.0.0.1:1")
-        .env("no_proxy", "")
-        .env("NO_PROXY", "")
-        .kill_on_drop(true)
-        .output();
-    let output = tokio::time::timeout(Duration::from_secs(20), output)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(server.state.requests.load(Ordering::SeqCst), 1);
-    bridge.close().await;
-    server.close().await;
-}
-
-#[tokio::test]
-#[ignore = "requires mpv in the queue check environment"]
-async fn native_mpv_plays_direct_bytes_with_system_proxy_disabled() {
-    let server = Server::start().await;
-    let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
-    let output = tokio::process::Command::new("mpv")
-        .args([
-            "--no-config",
-            "--vo=null",
-            "--ao=null",
-            "--terminal=no",
-            "--ytdl=no",
-            "--stream-lavf-o=http_proxy=",
-            &format!("{}/audio", bridge.base_url()),
-        ])
-        .env("http_proxy", "http://127.0.0.1:1")
-        .env("HTTP_PROXY", "http://127.0.0.1:1")
-        .env("no_proxy", "")
-        .env("NO_PROXY", "")
-        .kill_on_drop(true)
-        .output();
-    let output = tokio::time::timeout(Duration::from_secs(20), output)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(server.state.requests.load(Ordering::SeqCst) > 0);
-    assert!(bridge.transferred().received > 1600);
-    bridge.close().await;
     server.close().await;
 }

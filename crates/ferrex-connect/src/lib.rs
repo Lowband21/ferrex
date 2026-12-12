@@ -68,26 +68,55 @@ fn direct_builder(
     map_port: bool,
     relay: Option<RelayUrl>,
 ) -> anyhow::Result<Builder> {
-    let mut transport = QuicTransportConfig::builder()
-        .max_idle_timeout(Some(Duration::from_secs(10).try_into()?))
-        .keep_alive_interval(Duration::from_secs(3));
+    configured_builder(key, map_port, relay.map(Into::into), |config| config)
+}
+
+/// Exercise the production path selector and timeouts in the private relay lab.
+#[doc(hidden)]
+#[cfg(feature = "assisted-direct-prototype")]
+pub fn assisted_builder_for_lab(
+    key: SecretKey,
+    relay: iroh::RelayMap,
+    qlog: std::sync::Arc<dyn iroh::endpoint::QlogFactory>,
+) -> anyhow::Result<Builder> {
+    configured_builder(key, false, Some(relay), |config| {
+        config.qlog_factory(qlog)
+    })
+}
+
+fn configured_builder(
+    key: SecretKey,
+    map_port: bool,
+    relay: Option<iroh::RelayMap>,
+    customize: impl FnOnce(
+        iroh::endpoint::QuicTransportConfigBuilder,
+    ) -> iroh::endpoint::QuicTransportConfigBuilder,
+) -> anyhow::Result<Builder> {
+    let mut endpoint = Endpoint::builder(presets::Minimal);
+    // QUIC restarts the idle timer on the first ack-eliciting send after
+    // receiving a packet. Budget for that keepalive as well as three lost
+    // heartbeat intervals. A live relay must not hide loss of the IP path.
+    const HEARTBEAT: Duration = Duration::from_millis(1_500);
+    const IDLE: Duration = Duration::from_secs(5);
+    let transport = QuicTransportConfig::builder()
+        .max_idle_timeout(Some(IDLE.try_into()?))
+        .keep_alive_interval(HEARTBEAT)
+        .default_path_keep_alive_interval(HEARTBEAT)
+        .default_path_max_idle_timeout(IDLE);
     if relay.is_some() {
-        // The relay keeps a connection alive after its direct path dies, so the
-        // path's own timeout decides how soon a lost route turns into a redial.
-        transport = transport
-            .default_path_keep_alive_interval(Duration::from_secs(2))
-            .default_path_max_idle_timeout(Duration::from_secs(6));
+        endpoint =
+            endpoint.path_selector(std::sync::Arc::new(route::KeepDirect));
     }
-    Ok(Endpoint::builder(presets::Minimal)
+    Ok(endpoint
         .secret_key(key)
         .alpns(vec![ALPN.to_vec()])
         .relay_mode(match relay {
-            Some(url) => RelayMode::Custom(url.into()),
+            Some(map) => RelayMode::Custom(map),
             None => RelayMode::Disabled,
         })
         .clear_address_lookup()
         .clear_ip_transports()
-        .transport_config(transport.build())
+        .transport_config(customize(transport).build())
         .portmapper_config(if map_port {
             PortmapperConfig::default()
         } else {

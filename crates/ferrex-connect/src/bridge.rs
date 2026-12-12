@@ -4,7 +4,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll},
     time::{Duration, Instant},
@@ -31,6 +31,11 @@ use crate::{
     ALPN, ConnectionDescriptor, client_endpoint,
     route::{DIRECT_PATH_WAIT, DirectRoute, NoDirectPath},
 };
+
+mod pool;
+mod request;
+mod resume;
+use pool::RouteState;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type Body = UnsyncBoxBody<Bytes, BoxError>;
@@ -71,7 +76,7 @@ pub enum PathAcquisition {
     Dial,
     /// The bridge found a closed connection and had to dial again.
     Redial,
-    /// An existing direct connection was still open.
+    /// Used a live connection or joined an attempt already in progress.
     Reuse,
 }
 
@@ -96,10 +101,11 @@ struct Shared {
     descriptor: ConnectionDescriptor,
     /// The endpoint has a relay transport, so streams need a pinned direct path.
     relayed: bool,
-    connection: Mutex<Option<DirectRoute>>,
+    connection: Mutex<RouteState>,
     path_observer: OnceLock<PathObserver>,
     discovered: Mutex<Option<crate::discovery::SignedAddressRecord>>,
     cancel: CancellationToken,
+    network_changed: tokio::sync::Notify,
     tasks: TaskTracker,
     status: watch::Sender<BridgeStatus>,
     received: AtomicU64,
@@ -166,10 +172,11 @@ impl Bridge {
             endpoint,
             descriptor,
             relayed,
-            connection: Mutex::new(None),
+            connection: Mutex::new(RouteState::Idle),
             path_observer: OnceLock::new(),
             discovered: Mutex::new(None),
             cancel: CancellationToken::new(),
+            network_changed: tokio::sync::Notify::new(),
             tasks: TaskTracker::new(),
             status,
             received: AtomicU64::new(0),
@@ -178,24 +185,55 @@ impl Bridge {
             prefix,
         });
         let state = shared.clone();
+        // A UI or OS callback can run on a thread without a Tokio runtime.
+        // Coalesce bursts and leave rechecking interfaces to the endpoint.
         shared.tasks.spawn(async move {
+            tokio::select! {
+                biased;
+                _ = state.cancel.cancelled() => {},
+                _ = async {
+                    loop {
+                        state.network_changed.notified().await;
+                        state.endpoint.network_change().await;
+                    }
+                } => {},
+            }
+        });
+        let state = shared.clone();
+        shared.tasks.spawn(async move {
+            // Match the peer's handler budget. An artwork burst may exceed
+            // it. Backpressure new local requests in the listener backlog
+            // instead of accepting and resetting their sockets.
             let capacity = Arc::new(Semaphore::new(64));
             loop {
+                let permit = tokio::select! {
+                    biased;
+                    _ = state.cancel.cancelled() => break,
+                    permit = capacity.clone().acquire_owned() => match permit {
+                        Ok(permit) => permit,
+                        Err(_) => break,
+                    },
+                };
                 let socket = tokio::select! {
                     biased;
                     _ = state.cancel.cancelled() => break,
                     result = listener.accept() => match result { Ok((s, _)) => s, Err(_) => break },
                 };
-                let Ok(permit) = capacity.clone().try_acquire_owned() else { continue; };
+                // Separate HTTP pools (e.g. artwork and the player) cannot
+                // reuse each other's sockets. Keep the last 16 permits
+                // turning over after each response, even under load.
+                let keep_alive = capacity.available_permits() >= 16;
                 let connection_state = state.clone();
                 state.tasks.spawn(async move {
                     let _permit = permit;
                     let cancel = connection_state.cancel.clone();
-                    let service = service_fn(move |request| forward(request, connection_state.clone()));
+                    let service = service_fn(move |request| forward(request, connection_state.clone(), keep_alive));
                     tokio::select! {
                         biased;
                         _ = cancel.cancelled() => {},
                         _ = hyper::server::conn::http1::Builder::new()
+                            .timer(hyper_util::rt::TokioTimer::new())
+                            .header_read_timeout(Duration::from_secs(30))
                             .max_buf_size(64 * 1024)
                             .serve_connection(TokioIo::new(socket), service).with_upgrades() => {},
                     }
@@ -236,6 +274,12 @@ impl Bridge {
             report: Box::new(report),
         };
         self.shared.path_observer.set(observer).is_ok()
+    }
+
+    /// Ask iroh to refresh local routes without replacing a healthy stream,
+    /// opening a connection, or changing the authenticated peer.
+    pub fn network_changed(&self) {
+        self.shared.network_changed.notify_one();
     }
 
     /// Snapshot direct stream transfer counters.
@@ -279,6 +323,25 @@ impl Drop for Bridge {
     "The server identity does not match this connection. Import a fresh link from its owner."
 )]
 pub struct IdentityMismatch;
+
+// A shutting-down QUIC listener can refuse incoming handshakes until its
+// socket is released. An application close or a refusal during peer
+// verification is a different result and must not take this path.
+fn listener_refused(error: &anyhow::Error) -> bool {
+    use iroh::endpoint::{
+        ConnectError, ConnectingError, ConnectionError, TransportErrorCode,
+    };
+    let source = match error.downcast_ref::<ConnectError>() {
+        Some(ConnectError::Connecting {
+            source: ConnectingError::ConnectionError { source, .. },
+            ..
+        })
+        | Some(ConnectError::Connection { source, .. }) => source,
+        _ => return false,
+    };
+    matches!(source, ConnectionError::ConnectionClosed(close)
+        if close.error_code == TransportErrorCode::CONNECTION_REFUSED)
+}
 
 impl Shared {
     // Closed is terminal even when a dial completion races teardown on another
@@ -328,7 +391,15 @@ impl Shared {
         let body = http_body_util::Limited::new(response.into_body(), 4096)
             .collect()
             .await
-            .map_err(|_| IdentityMismatch)?
+            .map_err(|error| {
+                // A cut inside the HTTP body is not evidence that the
+                // owner changed the server identity.
+                if error.is::<http_body_util::LengthLimitError>() {
+                    anyhow::Error::new(IdentityMismatch)
+                } else {
+                    anyhow::anyhow!("interrupted identity response")
+                }
+            })?
             .to_bytes();
         let identity: Identity =
             serde_json::from_slice(&body).map_err(|_| IdentityMismatch)?;
@@ -341,139 +412,137 @@ impl Shared {
         }
         Ok(())
     }
-    async fn connection(self: &Arc<Self>) -> anyhow::Result<DirectRoute> {
-        ensure!(!self.cancel.is_cancelled(), "connection closed");
+
+    // Sample before locking, and call the native recorder only after releasing
+    // the lock. A background replacement has its own timing even if the next
+    // request only needs to wait for the tail of that attempt.
+    fn measure_path(&self) -> impl FnOnce(PathAcquisition, bool) + '_ {
         let timing = self.path_observer.get().and_then(|observer| {
             let revision = (observer.revision)();
             (revision != 0).then(|| (observer, revision, Instant::now()))
         });
-        let mut acquisition = PathAcquisition::Reuse;
-        let result = self.acquire(&mut acquisition).await;
-        if let Some((observer, revision, start)) = timing
-            && !self.cancel.is_cancelled()
-        {
-            let timing = PathTiming {
-                acquisition,
-                elapsed_ms: start.elapsed().as_millis().min(600_000) as u32,
-                succeeded: result.is_ok(),
-            };
-            (observer.report)(revision, timing);
+        move |acquisition, succeeded| {
+            if let Some((observer, revision, start)) = timing
+                && !self.cancel.is_cancelled()
+            {
+                let timing = PathTiming {
+                    acquisition,
+                    elapsed_ms: start.elapsed().as_millis().min(600_000) as u32,
+                    succeeded,
+                };
+                (observer.report)(revision, timing);
+            }
         }
-        result
     }
 
-    async fn acquire(
-        self: &Arc<Self>,
-        acquisition: &mut PathAcquisition,
-    ) -> anyhow::Result<DirectRoute> {
-        let mut current = self.connection.lock().await;
+    async fn connection(self: &Arc<Self>) -> anyhow::Result<DirectRoute> {
         ensure!(!self.cancel.is_cancelled(), "connection closed");
-        if let Some(route) = current
-            .as_ref()
-            .filter(|r| r.connection().close_reason().is_none())
-        {
-            return Ok(route.clone());
-        }
-        *acquisition = if current.is_some() {
-            PathAcquisition::Redial
-        } else {
-            PathAcquisition::Dial
-        };
-        self.set_status(BridgeStatus::Connecting);
-        let attempt = async {
-            let mut discovered = self.discovered.lock().await;
-            crate::discovery::connect_with_discovery(
-                &self.descriptor,
-                &mut discovered,
-                |descriptor| async move { self.dial(&descriptor).await },
-                || async {
-                    crate::discovery::DirectoryClient::new(
-                        self.descriptor.directory_url.as_deref().ok_or_else(
-                            || anyhow::anyhow!("directory not configured"),
-                        )?,
-                    )?
-                    .lookup(&self.descriptor.endpoint_key)
-                    .await
-                },
-            )
-            .await
-        };
-        let result = tokio::select! {
-            biased;
-            _ = self.cancel.cancelled() => Err(anyhow::anyhow!("connection closed")),
-            result = tokio::time::timeout(Duration::from_secs(12), attempt) =>
-                result.map_err(|_| anyhow::anyhow!("direct connection timed out")).and_then(|r| r),
-        };
-        match result {
-            Ok(route) => {
-                ensure!(!self.cancel.is_cancelled(), "connection closed");
-                self.set_status(BridgeStatus::Direct);
-                *current = Some(route.clone());
-                let state = self.clone();
-                let observed = route.clone();
-                self.tasks.spawn(async move {
-                    tokio::select! {
-                        biased;
-                        _ = state.cancel.cancelled() => {},
-                        // Also closes a relayed connection whose direct path died.
-                        _ = observed.close_when_path_lost() => {
-                            // Do not let a retired connection overwrite a newer route's state.
-                            let current = state.connection.lock().await;
-                            let id = observed.connection().stable_id();
-                            if current.as_ref().is_some_and(|c| c.connection().stable_id() == id) {
-                                state.set_status(BridgeStatus::Unavailable);
-                            }
-                        },
-                    }
-                });
-                Ok(route)
-            }
-            Err(error) => {
-                self.set_status(if self.cancel.is_cancelled() {
-                    BridgeStatus::Closed
-                } else if error.is::<IdentityMismatch>() {
-                    BridgeStatus::IdentityMismatch
-                } else if error.is::<NoDirectPath>() {
-                    BridgeStatus::NoDirectRoute
-                } else {
-                    BridgeStatus::Unavailable
-                });
-                Err(error)
-            }
-        }
+        let finish = self.measure_path();
+        let mut acquisition = PathAcquisition::Reuse;
+        let result = self.acquire(&mut acquisition).await;
+        finish(acquisition, result.is_ok());
+        result
     }
 
     async fn dial(
         self: &Arc<Self>,
         descriptor: &ConnectionDescriptor,
+        retry_refusal: &AtomicBool,
     ) -> anyhow::Result<DirectRoute> {
-        let address = crate::descriptor::resolve(descriptor).await?;
-        let connection = self.endpoint.connect(address, ALPN).await?;
-        let route = match DirectRoute::establish(
-            connection.clone(),
-            self.relayed,
-            DIRECT_PATH_WAIT,
-        )
+        crate::descriptor::connect(&self.descriptor, descriptor, |address| {
+            self.dial_address(address, retry_refusal)
+        })
         .await
-        {
-            Ok(route) => route,
-            Err(error) => {
-                connection.close(1u32.into(), b"no direct path");
-                return Err(error);
+    }
+
+    async fn dial_address(
+        self: &Arc<Self>,
+        address: iroh::EndpointAddr,
+        retry_refusal: &AtomicBool,
+    ) -> anyhow::Result<DirectRoute> {
+        match self.try_address(address.clone()).await {
+            Ok(Some(route)) => return Ok(route),
+            Err(error)
+                if listener_refused(&error)
+                    && retry_refusal.swap(false, Ordering::Relaxed) =>
+            {
+                // Give the old listener time to let go of its port. Spread
+                // reconnects after a server restart across the same deadline.
+                let delay = rand::random_range(125..=250);
+                tracing::debug!(
+                    delay_ms = delay,
+                    "direct replacement temporarily refused"
+                );
+                tokio::time::sleep(Duration::from_millis(delay)).await;
             }
-        };
-        // Identity is the first application request, so it is pinned too.
-        if let Err(error) = self.verify_identity(&route).await {
-            connection.close(1u32.into(), b"identity verification failed");
-            return Err(error);
+            Err(error) => return Err(error),
+            Ok(None) => tracing::debug!(
+                "direct identity exchange interrupted, reconnecting"
+            ),
         }
-        Ok(route)
+        // A path can disappear between the QUIC handshake and the first
+        // response. Retry only this credential-free exchange, at most once
+        // per candidate and inside the original deadline. No HTTP request
+        // from the caller has been dispatched yet.
+        self.try_address(address).await?.ok_or_else(|| {
+            anyhow::anyhow!("direct verification interrupted again")
+        })
+    }
+
+    /// None means a direct route formed but the identity exchange was
+    /// interrupted. A returned identity refusal always stops the dial.
+    async fn try_address(
+        self: &Arc<Self>,
+        address: iroh::EndpointAddr,
+    ) -> anyhow::Result<Option<DirectRoute>> {
+        let began = tokio::time::Instant::now();
+        let connection = self.endpoint.connect(address, ALPN).await?;
+        let connected = tokio::time::Instant::now();
+        // A faster candidate, timeout or caller cancellation can drop this
+        // future partway through path selection or the identity exchange.
+        let mut pending = PendingConnection(Some(connection.clone()));
+        let route =
+            DirectRoute::establish(connection, self.relayed, DIRECT_PATH_WAIT)
+                .await?;
+        let direct = tokio::time::Instant::now();
+        // Identity is the first application request, so it is pinned too.
+        // A relay can keep QUIC open after the IP path disappears, even
+        // before the verified route has an observer in the pool.
+        tokio::select! {
+            biased;
+            result = self.verify_identity(&route) => match result {
+                Err(error) if error.is::<IdentityMismatch>() => return Err(error),
+                Err(_) => return Ok(None),
+                Ok(()) if !route.is_open() => return Ok(None),
+                Ok(()) => {}
+            },
+            _ = route.close_when_path_lost() => return Ok(None),
+        }
+        pending.0 = None;
+        tracing::debug!(
+            quic_ms = (connected - began).as_millis() as u64,
+            path_ms = (direct - connected).as_millis() as u64,
+            identity_ms = direct.elapsed().as_millis() as u64,
+            "direct peer verified"
+        );
+        Ok(Some(route))
+    }
+}
+
+struct PendingConnection(Option<iroh::endpoint::Connection>);
+
+impl Drop for PendingConnection {
+    fn drop(&mut self) {
+        if let Some(connection) = &self.0 {
+            connection.close(1u32.into(), b"direct dial abandoned");
+        }
     }
 }
 
 async fn forward(
     mut request: Request<Incoming>,
     state: Arc<Shared>,
+    keep_alive: bool,
 ) -> Result<Response<Body>, Infallible> {
     let result = async {
         ensure!(!request.headers().contains_key(header::ORIGIN), "browser request refused");
@@ -494,19 +563,8 @@ async fn forward(
         }
         request.headers_mut().insert(header::HOST, hyper::header::HeaderValue::from_static("ferrex"));
         let client_upgrade = hyper::upgrade::on(&mut request);
-        let route = state.connection().await?;
-        let (send, recv) = route.open_bi().await?;
-        let io = Metered { inner: tokio::io::join(recv, send), state: state.clone() };
-        let (mut sender, http) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
-        let cancel = state.cancel.clone();
-        state.tasks.spawn(async move {
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {},
-                _ = http.with_upgrades() => {},
-            }
-        });
-        let mut response = sender.send_request(request).await?;
+        let mut read = request::Read::capture(&request);
+        let (route, mut response) = state.send(request, &mut read).await?;
         if response.status() == StatusCode::SWITCHING_PROTOCOLS {
             let peer_upgrade = hyper::upgrade::on(&mut response);
             let cancel = state.cancel.clone();
@@ -525,9 +583,9 @@ async fn forward(
         if response.status().is_redirection() && response.headers().contains_key(header::LOCATION) {
             anyhow::bail!("redirect outside the direct transport refused");
         }
-        Ok::<_, anyhow::Error>(response.map(|body| body.map_err(|e| -> BoxError { Box::new(e) }).boxed_unsync()))
+        Ok::<_, anyhow::Error>(resume::response(state, route, response, read))
     }.await;
-    Ok(result.unwrap_or_else(|_| {
+    let mut response = result.unwrap_or_else(|_| {
         Response::builder()
             .status(StatusCode::BAD_GATEWAY)
             .body(
@@ -538,7 +596,16 @@ async fn forward(
                 .boxed_unsync(),
             )
             .unwrap()
-    }))
+    });
+    // Disabling keep-alive on the whole connection would change the
+    // Connection header on a 101 response and break the WebSocket handshake.
+    if !keep_alive && response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        response.headers_mut().insert(
+            header::CONNECTION,
+            header::HeaderValue::from_static("close"),
+        );
+    }
+    Ok(response)
 }
 
 struct Metered<T> {

@@ -210,12 +210,24 @@ impl DirectConnection {
     }
 
     pub async fn connect(&self) -> Result<(), ConnectError> {
-        self.0.connect().await.map_err(|_| match self.0.status() {
-            BridgeStatus::IdentityMismatch => ConnectError::IdentityMismatch,
-            BridgeStatus::NoDirectRoute => ConnectError::NoDirectRoute,
-            BridgeStatus::Closed => ConnectError::Closed,
-            _ => ConnectError::Unavailable,
+        self.0.connect().await.map_err(|error| {
+            // A new caller can start another dial before a waiter wakes. Only
+            // terminal closure applies across attempts.
+            if self.0.status() == BridgeStatus::Closed {
+                ConnectError::Closed
+            } else if error.is::<ferrex_connect::IdentityMismatch>() {
+                ConnectError::IdentityMismatch
+            } else if error.is::<ferrex_connect::NoDirectPath>() {
+                ConnectError::NoDirectRoute
+            } else {
+                ConnectError::Unavailable
+            }
         })
+    }
+
+    /// Refresh network interfaces on the existing endpoint. Safe on a UI thread.
+    pub fn network_changed(&self) {
+        self.0.network_changed();
     }
 
     /// Revoke captured HTTP requests synchronously before changing authority.

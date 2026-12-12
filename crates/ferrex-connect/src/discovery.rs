@@ -11,7 +11,7 @@ use iroh::{EndpointId, SecretKey, Signature};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
-use crate::{ConnectionDescriptor, IdentityMismatch};
+use crate::{ConnectionDescriptor, IdentityMismatch, NoDirectPath};
 
 /// Maximum directory request or response, including JSON framing.
 pub const MAX_RECORD_BYTES: usize = 16 * 1024;
@@ -400,6 +400,34 @@ async fn bounded_json<T: DeserializeOwned>(
     Ok(serde_json::from_slice(&bytes).context("invalid directory response")?)
 }
 
+/// Race two routes to the same pinned peer. The first success wins. An
+/// identity refusal is final, and a failed helper cannot cancel a live dial.
+pub(crate) async fn race_routes<T>(
+    first: impl Future<Output = anyhow::Result<T>>,
+    second: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    use futures_util::future::Either;
+    tokio::pin!(first, second);
+    let (result, remaining) = tokio::select! {
+        biased;
+        result = &mut first => (result, Either::Left(second)),
+        result = &mut second => (result, Either::Right(first)),
+    };
+    let Err(error) = result else { return result };
+    if error.is::<IdentityMismatch>() {
+        return Err(error);
+    }
+    match remaining.await {
+        Err(other)
+            if error.is::<NoDirectPath>()
+                && !other.is::<IdentityMismatch>() =>
+        {
+            Err(error)
+        }
+        other => other,
+    }
+}
+
 /// Used by the bridge under its overall twelve-second cancellation deadline.
 /// Closures keep test-owned routing out of the production network adapters.
 pub(crate) async fn connect_with_discovery<T, D, DF, L, LF>(
@@ -424,21 +452,43 @@ where
     {
         route.addresses = record.record.addresses.clone();
     }
-    match tokio::time::timeout(Duration::from_secs(5), dial(route)).await {
-        Ok(Ok(connection)) => return Ok(connection),
-        Ok(Err(error)) if error.is::<IdentityMismatch>() => return Err(error),
-        _ => {}
-    }
-    let record = tokio::time::timeout(Duration::from_secs(2), lookup())
-        .await
-        .context("directory lookup timed out")??;
-    record.verify_for(saved, previous.as_ref(), unix_now()?)?;
-    let mut route = saved.clone();
-    route.addresses = record.record.addresses.clone();
-    *previous = Some(record);
-    tokio::time::timeout(Duration::from_secs(5), dial(route))
-        .await
-        .context("updated direct address timed out")?
+    // Give a healthy saved route a head start without serializing an entire
+    // QUIC timeout ahead of discovery. A quick failure bypasses the delay.
+    let mut original = std::pin::pin!(dial(route.clone()));
+    let failed = tokio::select! {
+        biased;
+        result = &mut original => match result {
+            Err(error) if !error.is::<IdentityMismatch>() => Some(error),
+            other => return other,
+        },
+        _ = tokio::time::sleep(Duration::from_millis(500)) => None,
+    };
+    let refresh = async {
+        let record = tokio::time::timeout(Duration::from_secs(2), lookup())
+            .await
+            .context("directory lookup timed out")??;
+        record.verify_for(saved, previous.as_ref(), unix_now()?)?;
+        let changed = record.record.addresses.iter().any(|address| {
+            !route.addresses.contains(address)
+                && !saved.addresses.contains(address)
+        });
+        route.addresses = record.record.addresses.clone();
+        *previous = Some(record);
+        ensure!(changed, "directory returned the same route");
+        dial(route).await
+    };
+    // A pending assisted dial still gets its full direct-path budget, even
+    // when the directory is unavailable or only confirms the saved address.
+    race_routes(
+        async {
+            match failed {
+                Some(error) => Err(error),
+                None => original.await,
+            }
+        },
+        refresh,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -617,6 +667,122 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn returning_to_lan_keeps_local_hints_beside_a_cached_public_record()
+    {
+        let key = SecretKey::generate();
+        let record = signed(&key, Uuid::new_v4(), 2, unix_now().unwrap());
+        let mut saved = record.descriptor("https://directory.invalid".into());
+        saved.addresses = vec!["192.168.1.10:33111".into()];
+        let original = &saved;
+        let mut previous = Some(record);
+        connect_with_discovery(
+            original,
+            &mut previous,
+            |route| async move {
+                crate::descriptor::connect(
+                    original,
+                    &route,
+                    |candidate| async move {
+                        let hints: Vec<_> =
+                            candidate.ip_addrs().copied().collect();
+                        assert!(
+                            hints.contains(
+                                &"192.168.1.10:33111".parse().unwrap()
+                            )
+                        );
+                        assert!(
+                            hints.contains(&"8.8.8.8:33111".parse().unwrap())
+                        );
+                        Ok(())
+                    },
+                )
+                .await
+            },
+            || async {
+                panic!("LAN recovery should not require the directory")
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_directory_confirmation_keeps_the_pending_dial_and_its_path_budget()
+     {
+        let key = SecretKey::generate();
+        let record = signed(&key, Uuid::new_v4(), 2, unix_now().unwrap());
+        let saved = record.descriptor("https://directory.invalid".into());
+        let mut previous = None;
+        let looked_up = tokio::sync::Notify::new();
+        let mut attempts = 0;
+        let connect = connect_with_discovery(
+            &saved,
+            &mut previous,
+            |_| {
+                attempts += 1;
+                async {
+                    looked_up.notified().await;
+                    Ok(42)
+                }
+            },
+            || async {
+                looked_up.notify_one();
+                Ok(record.clone())
+            },
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), connect)
+                .await
+                .unwrap()
+                .unwrap(),
+            42
+        );
+        assert_eq!(attempts, 1);
+        assert_eq!(previous.unwrap(), record);
+    }
+
+    #[tokio::test]
+    async fn identity_refusal_cancels_discovery_and_is_never_retried() {
+        let key = SecretKey::generate();
+        let record = signed(&key, Uuid::new_v4(), 1, unix_now().unwrap());
+        let saved = record.descriptor("https://directory.invalid".into());
+        let error = connect_with_discovery::<(), _, _, _, _>(
+            &saved,
+            &mut None,
+            |_| async { Err(IdentityMismatch.into()) },
+            || async { panic!("identity refusal must stop here") },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.is::<IdentityMismatch>());
+        let error = race_routes::<()>(std::future::pending(), async {
+            Err(IdentityMismatch.into())
+        })
+        .await
+        .unwrap_err();
+        assert!(error.is::<IdentityMismatch>());
+    }
+
+    #[tokio::test]
+    async fn failed_helpers_do_not_mask_a_direct_path_or_identity_refusal() {
+        let error =
+            race_routes::<()>(async { Err(NoDirectPath.into()) }, async {
+                anyhow::bail!("directory offline")
+            })
+            .await
+            .unwrap_err();
+        assert!(error.is::<NoDirectPath>());
+
+        let error =
+            race_routes::<()>(async { Err(NoDirectPath.into()) }, async {
+                Err(IdentityMismatch.into())
+            })
+            .await
+            .unwrap_err();
+        assert!(error.is::<IdentityMismatch>());
+    }
+
+    #[tokio::test]
     async fn changed_signed_address_reconnects_real_quic_without_a_relay() {
         let key = SecretKey::generate();
         let now = unix_now().unwrap();
@@ -640,34 +806,32 @@ mod tests {
             );
         let client = crate::client_endpoint(None).await.unwrap();
         let mut previous = None;
-        let connection = connect_with_discovery(
+        let original = &saved;
+        let connect = connect_with_discovery(
             &saved,
             &mut previous,
-            |route| {
+            |mut route| {
                 let client = client.clone();
                 async move {
                     // Test-owned translation of the signed public candidate to our
                     // isolated peer. Production has no candidate-translation hook.
-                    let target = if route.addresses[0] == "8.8.8.8:33111" {
-                        actual
-                    } else {
-                        route.addresses[0].parse().unwrap()
-                    };
-                    Ok(client
-                        .connect(
-                            iroh::EndpointAddr::from_parts(
-                                route.endpoint_key.parse().unwrap(),
-                                [iroh::TransportAddr::Ip(target)],
-                            ),
-                            crate::ALPN,
-                        )
-                        .await?)
+                    if route.addresses[0] == "8.8.8.8:33111" {
+                        route.addresses[0] = actual.to_string();
+                    }
+                    crate::descriptor::connect(original, &route, |target| {
+                        let client = client.clone();
+                        async move { Ok(client.connect(target, crate::ALPN).await?) }
+                    }).await
                 }
             },
             || async { Ok(record.clone()) },
-        )
-        .await
-        .unwrap();
+        );
+        let start = std::time::Instant::now();
+        let connection = tokio::time::timeout(Duration::from_secs(3), connect)
+            .await
+            .expect("stale direct hint held up the replacement")
+            .unwrap();
+        println!("stale address to connected peer in {:?}", start.elapsed());
         let inbound = accepted.await.unwrap();
         assert_eq!(connection.remote_id(), server.id());
         assert!(connection.paths().iter().all(|path| !path.is_relay()));

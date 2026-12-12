@@ -75,6 +75,11 @@ impl NativeConnection {
         self.bridge.observe_paths(revision, report)
     }
 
+    /// Non-blocking hint from the host's connectivity monitor.
+    pub fn network_changed(&self) {
+        self.bridge.network_changed();
+    }
+
     pub async fn connect(&self) -> anyhow::Result<()> {
         let bridge = self.bridge.clone();
         runtime()?
