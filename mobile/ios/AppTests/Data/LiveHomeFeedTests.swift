@@ -26,23 +26,122 @@ final class LiveHomeFeedTests: XCTestCase {
         return snapshot
     }
 
+    @MainActor
+    func testCancelledStartupCannotClaimTheNextSessionsFirstLibraryTiming() async throws {
+        let fixture = CorpusDataFixture()
+        let data = fixture.data
+        let identity = CorpusSession.identity()
+        data.follow(.ready(identity))
+        // Both transitions happen on this actor before startup gets its turn.
+        data.follow(.signedOut(server: identity.authority.server, reason: .signedOut))
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
+        await data.repository.settled()
+        await fixture.ready(identity)
+        let ready = capture.events.filter { $0.phase == .libraryReady }
+        XCTAssertEqual(ready.map(\.use), [.first])
+        XCTAssertFalse(ready.contains { $0.outcome == .cancelled })
+    }
+
+    @MainActor
+    func testHomeWorkWithdrawnBeforeSendingDoesNotReachTheNextSession() async throws {
+        let fixture = CorpusDataFixture()
+        sourceAware(fixture)
+        await fixture.ready()
+        let home = LiveHomeFeed(data: fixture.data)
+        fixture.json.held = [LiveHomeFeed.capabilitiesPath]
+        let capture = PlaybackProbeCapture()
+        defer { capture.stop() }
+        let withdrawal = Task { @MainActor in
+            fixture.data.follow(.signedOut(server: LibraryFixtures.server, reason: .signedOut))
+            let sent = fixture.json.paths().count
+            capture.start()
+            fixture.json.held = []
+            fixture.json.release()
+            return sent
+        }
+        _ = await home.home()
+        let sent = await withdrawal.value
+        XCTAssertEqual(fixture.json.paths().count, sent)
+        XCTAssertFalse(capture.events.contains { $0.phase == .home || $0.phase == .homeCapabilities })
+    }
+
+    @MainActor
+    func testHomeReadCannotResumeAfterWithdrawalAndRebindingTheSameGrant() async throws {
+        let fixture = CorpusDataFixture()
+        sourceAware(fixture)
+        await fixture.ready()
+        let home = LiveHomeFeed(data: fixture.data)
+        fixture.json.held = [LiveHomeFeed.capabilitiesPath]
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
+        let work = Task { await home.home() }
+        await fixture.json.waitForHeldRequest()
+        XCTAssertEqual(fixture.json.waitingCount, 1)
+        fixture.data.follow(.failed(.accessRejected(server: LibraryFixtures.server, refusal: .forbidden)))
+        fixture.data.follow(.ready(CorpusSession.identity()))
+        fixture.json.release()
+        let result = await work.value
+        if case .ready = result { XCTFail("A withdrawn read cannot publish in a new access interval") }
+        XCTAssertEqual(fixture.json.paths(), [LiveHomeFeed.capabilitiesPath])
+        let events = capture.events.filter { [.homeCapabilities, .homeRows, .homePlacement, .home].contains($0.phase) }
+        XCTAssertEqual(events.map(\.phase), [.homeCapabilities, .home])
+        XCTAssertTrue(events.allSatisfy { $0.outcome == .cancelled })
+        await fixture.data.librariesReady()
+        let current = await home.home()
+        XCTAssertNotNil(ready(current))
+    }
+
+
+    @MainActor
+    func testHomeCannotReportCompletionOrStartRowsAfterAccessWithdrawal() async throws {
+        let fixture = CorpusDataFixture()
+        sourceAware(fixture)
+        await fixture.ready()
+        let home = LiveHomeFeed(data: fixture.data)
+        fixture.json.held = [LiveHomeFeed.capabilitiesPath]
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
+        let work = Task { await home.home() }
+        await fixture.json.waitForHeldRequest()
+        XCTAssertEqual(fixture.json.waitingCount, 1)
+        fixture.data.follow(.failed(.accessRejected(server: LibraryFixtures.server, refusal: .forbidden)))
+        XCTAssertNotNil(fixture.data.scope, "The grant is remembered for recovery")
+        fixture.json.release()
+        let result = await work.value
+        if case .ready = result { XCTFail("A withdrawn read cannot publish a Home snapshot") }
+        XCTAssertEqual(fixture.json.paths(), [LiveHomeFeed.capabilitiesPath])
+        XCTAssertEqual(capture.events.map(\.phase), [.homeCapabilities, .home])
+        XCTAssertTrue(capture.events.allSatisfy { $0.outcome == .cancelled })
+    }
+
     /// Leaving Home cancels the view's task while the read is in flight; the
     /// read is the session's and still ends with Home, not with an error that
     /// nothing reads again.
     @MainActor
     func testAViewThatGoesAwayMidReadDoesNotStopTheRead() async throws {
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
         let fixture = CorpusDataFixture()
         sourceAware(fixture)
         await fixture.ready()
         fixture.json.held = ["api/v1/home"]
         let home = LiveHomeFeed(data: fixture.data)
         let view = Task { await home.home() }
-        await LibraryFixtures.settle { fixture.json.waitingCount == 1 }
+        await fixture.json.waitForHeldRequest()
         XCTAssertEqual(fixture.json.waitingCount, 1, "The Home read is in flight")
         view.cancel()
         fixture.json.release()
         let outcome = await view.value
         XCTAssertEqual(try XCTUnwrap(ready(outcome)).rows.count, 6)
+        let feed = capture.events.filter { [.homeCapabilities, .homeRows, .homePlacement, .home].contains($0.phase) }
+        XCTAssertEqual(feed.map(\.phase), [.homeCapabilities, .homeRows, .homePlacement, .home])
+        XCTAssertTrue(feed.allSatisfy { $0.outcome == .completed && $0.elapsedMS != nil })
+        XCTAssertEqual(feed.last?.use, .first)
     }
 
     /// The capabilities choose the source-aware read; its answer's rows reach
@@ -177,8 +276,14 @@ final class LiveHomeFeedTests: XCTestCase {
         sourceAware(fixture)
         await fixture.ready(CorpusSession.identity(policy: 8))
         let home = LiveHomeFeed(data: fixture.data)
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
         let mismatched = await home.home()
         XCTAssertEqual(mismatched, .refused(ClientCoreReadFailure.mismatch.message))
+        let feed = capture.events.filter { [.homeCapabilities, .homeRows, .homePlacement, .home].contains($0.phase) }
+        XCTAssertEqual(feed.map(\.phase), [.homeCapabilities, .homeRows, .home])
+        XCTAssertEqual(feed.map(\.outcome), [.completed, .failed, .failed])
 
         let corpus = CorpusDataFixture()
         corpus.json.answer(LiveHomeFeed.capabilitiesPath, corpus: ClientCoreCorpus.homeCapabilitiesSourceAware)

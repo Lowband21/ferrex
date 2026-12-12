@@ -41,6 +41,106 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
         Clip(name: "styled-subtitles.mkv", video: "h264", audio: "aac", transfer: nil, engine: .local),
     ]
 
+    /// A short comparison using the same AAC packets, with no live account.
+    /// Keep the output and level constant. The listener separately records
+    /// heard, silent or uncertain for AVPlayer first, then VLCKit.
+    func testMatchedAudioComparisonAcrossBothPlayers() async throws {
+        let pair = try await MatchedAudioFixture.load()
+        for (name, expected) in [("direct-aac.mp4", NativePlaybackEngine.primary), ("remux-aac.mkv", .local)] {
+            let origin = try AuthenticatedPlaybackFixture(bytes: expected == .primary ? pair.mp4 : pair.mkv)
+            defer { origin.stop() }
+            let (owner, fixture) = try await signedInOwner(origin)
+            defer { owner.stop() }
+            let host = try window(containing: owner.localSurface)
+            defer { host.isHidden = true }
+            let layer = AVPlayerLayer()
+            if expected == .primary {
+                layer.player = owner.player
+                layer.frame = host.bounds
+                host.layer.addSublayer(layer)
+            }
+            defer { layer.removeFromSuperlayer(); layer.player = nil }
+
+            let input = DiagnosticInput()
+            PlaybackDiagnostics.install { input.accept($0) }
+            defer { PlaybackDiagnostics.install(nil) }
+            let identity = try XCTUnwrap(owner.session.state.identity)
+            try await owner.play(request(file: origin.mediaID, authority: identity.authority, extension: name,
+                                         video: "h264", audio: "aac", transfer: nil, startMS: 0))
+            guard owner.playback.engine == expected else { return XCTFail("The comparison needs two distinct players") }
+            if expected == .primary {
+                let item = try XCTUnwrap(owner.player.currentItem)
+                try await eventually("display-ready AVPlayer layer", seconds: 15) { layer.isReadyForDisplay }
+                owner.primaryDisplayReady(item)
+            }
+            try await frame(owner, name)
+            // Allow an observation window. The clock bounds the interval only.
+            try await eventually("eight-second listening interval", seconds: 25) {
+                (owner.playback.observation?.positionUS ?? 0) >= 8_000_000
+            }
+            owner.pause()
+            XCTAssertEqual(owner.playback.phase, .paused, "a stale playing tick must not keep the Pause control")
+            XCTAssertEqual(owner.playback.engine, expected)
+            XCTAssertEqual(fixture.tickets, 1)
+            let requests = origin.snapshot()
+            XCTAssertGreaterThan(requests.mediaRequests, 0)
+            XCTAssertEqual(requests.leakedAccountHeaders, 0)
+            XCTAssertEqual(requests.foreignCookies, 0)
+            XCTAssertEqual(requests.cookiesOutsideMediaPath, 0)
+            XCTAssertEqual(requests.cookiesToOtherHostName, 0)
+            let events = input.events
+            let measured = events.filter { $0.engine == expected && $0.outcome == .completed && $0.elapsedMS != nil }
+            let phases = Set(measured.map(\.phase))
+            XCTAssertTrue(phases.isSuperset(of: [.ticket, .audioActivation, .admission, .playerReady, .playing]))
+            let sound = events.filter { $0.engine == expected }.compactMap(\.sound)
+            XCTAssertTrue(sound.contains { $0.session == .activated && $0.selection == .selected })
+            if expected == .local {
+                XCTAssertTrue(phases.isSuperset(of: [.rangeHeaders, .firstMediaData, .firstRangeBody, .preflight,
+                                                      .localPreroll, .displayedPicture]))
+                XCTAssertTrue(sound.contains { $0.decoded == .advancing && $0.playedBuffers == .advancing })
+            } else {
+                XCTAssertTrue(phases.isSuperset(of: [.audioInspection, .displayReadyProxy]))
+                XCTAssertFalse(phases.contains(.firstMediaData))
+                XCTAssertTrue(sound.allSatisfy { $0.decoded == .unknown && $0.playedBuffers == .unknown })
+            }
+            let encoded = String(decoding: try JSONEncoder().encode(events), as: UTF8.self)
+            for secret in [name, origin.mediaID.uuidString, "://", "Cookie", "Bearer", "alice", "127.0.0.1"] {
+                XCTAssertFalse(encoded.localizedCaseInsensitiveContains(secret), "An unapproved value crossed the probe")
+            }
+        }
+    }
+
+    func testLocalActivationRefusalLeavesPausedPrerollForExplicitPlay() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await MatchedAudioFixture.load().mkv)
+        defer { origin.stop() }
+        let audio = RefusingPlaybackAudio()
+        let (owner, fixture) = try await signedInOwner(origin, audio: audio)
+        defer { owner.stop() }
+        let host = try window(containing: owner.localSurface)
+        defer { host.isHidden = true }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        try await owner.play(request(file: origin.mediaID, authority: identity.authority, extension: "remux-aac.mkv",
+                                     video: "h264", audio: "aac", transfer: nil, startMS: 0))
+        XCTAssertEqual(owner.playback.engine, .local)
+        XCTAssertEqual(owner.playback.phase, .paused)
+        XCTAssertEqual(owner.playback.sound?.session, .activationFailed)
+        XCTAssertNotNil(owner.playback.readiness.readyMS)
+        XCTAssertNil(owner.playback.readiness.playingMS)
+        XCTAssertFalse(owner.localLatest?.playing == true)
+        audio.refused = false
+        owner.resume()
+        try await eventually("local player resumes the retained grant") {
+            owner.playback.phase == .playing && owner.playback.sound?.session == .activated
+        }
+        try await frame(owner, "remux-aac.mkv")
+        XCTAssertNotNil(owner.playback.readiness.playingMS)
+        XCTAssertNotNil(owner.playback.readiness.displayMS)
+        XCTAssertEqual(fixture.tickets, 1)
+        owner.stopPlayback()
+        XCTAssertNil(owner.playback.sound)
+        XCTAssertNil(owner.playback.readiness.displayMS)
+    }
+
     func testEveryMatrixClipPlaysThroughTheOwnerOnTheEngineRustPicks() async throws {
         let root = try corpus()
         for clip in matrix {
@@ -62,6 +162,40 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
             try await eventually("\(clip.name): the observed position advances", seconds: 10) {
                 (owner.playback.observation?.positionUS ?? 0) > first + 1_000_000
             }
+            if clip.engine == .local {
+                XCTAssertNotNil(owner.playback.readiness.displayMS)
+            } else {
+                // This test renders through AVPlayerItemVideoOutput. No
+                // player layer has yet supplied a display-ready signal.
+                XCTAssertNil(owner.playback.readiness.displayMS)
+            }
+            XCTAssertNotNil(owner.playback.readiness.readyMS)
+            XCTAssertNotNil(owner.playback.readiness.playingMS)
+            if clip.name == "video.mp4" {
+                try await eventually("video-only control reports absent audio") {
+                    owner.playback.sound?.tracks == .absent
+                }
+            } else if clip.name == "direct-aac.mp4" || clip.name == "remux-aac.mkv" {
+                try await eventually("matched AAC selects an actual track") {
+                    owner.playback.sound?.session == .activated && owner.playback.sound?.selection == .selected
+                }
+                if clip.engine == .local {
+                    try await eventually("decoded audio and played buffers advance past preroll") {
+                        owner.playback.sound?.decoded == .advancing && owner.playback.sound?.playedBuffers == .advancing
+                    }
+                } else {
+                    XCTAssertEqual(owner.playback.sound?.decoded, .unknown)
+                    XCTAssertEqual(owner.playback.sound?.playedBuffers, .unknown)
+                    let item = try XCTUnwrap(owner.player.currentItem)
+                    let layer = AVPlayerLayer(player: owner.player)
+                    layer.frame = host.bounds
+                    host.layer.addSublayer(layer)
+                    defer { layer.removeFromSuperlayer(); layer.player = nil }
+                    try await eventually("the AVPlayer layer has a displayable frame") { layer.isReadyForDisplay }
+                    owner.primaryDisplayReady(item)
+                    XCTAssertNotNil(owner.playback.readiness.displayMS)
+                }
+            }
             owner.pause()
             try await eventually("\(clip.name): paused") { owner.playback.phase == .paused }
             owner.resume()
@@ -75,6 +209,9 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
             XCTAssertEqual(owner.session.state.identity, identity, "\(clip.name): the session changed")
             XCTAssertTrue(owner.localSurface.subviews.isEmpty, "\(clip.name): the decoder surface outlived the item")
             XCTAssertNil(owner.player.currentItem)
+            XCTAssertNil(owner.playback.readiness.readyMS)
+            XCTAssertNil(owner.playback.readiness.displayMS)
+            XCTAssertNil(owner.playback.sound)
             let evidence = origin.snapshot()
             XCTAssertEqual(fixture.tickets, 1, "\(clip.name): one ticket, no fallback")
             XCTAssertGreaterThan(evidence.mediaRequests, 0)
@@ -92,8 +229,7 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
     }
 
     func testMatroskaReportedAsMP4FallsBackToTheLocalEngineWithoutRevokingAnything() async throws {
-        let root = try corpus()
-        let bytes = try Data(contentsOf: root.appendingPathComponent("remux-aac.mkv"))
+        let bytes = try await MatchedAudioFixture.load().mkv
         for start: UInt64 in [0, 5_000] {
             let origin = try AuthenticatedPlaybackFixture(bytes: bytes)
             defer { origin.stop() }
@@ -123,8 +259,7 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
     }
 
     func testSignOutDuringLocalPlaybackClearsTheSurfaceBeforeTheSessionEnds() async throws {
-        let root = try corpus()
-        let origin = try AuthenticatedPlaybackFixture(bytes: Data(contentsOf: root.appendingPathComponent("remux-aac.mkv")))
+        let origin = try AuthenticatedPlaybackFixture(bytes: await MatchedAudioFixture.load().mkv)
         defer { origin.stop() }
         let (owner, _) = try await signedInOwner(origin)
         defer { owner.stop() }
@@ -150,11 +285,10 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
     }
 
     func testLocalPlaybackKeepsDecodingAcrossAnInPlaceRenewalAskedForAgain() async throws {
-        let root = try corpus()
         // A 12 s window: the transport renews about 6 s in, and the server
         // renews the live grant in place. The first renewal goes unanswered
         // (a network handover); it is asked for again before the cutoff.
-        let origin = try AuthenticatedPlaybackFixture(bytes: Data(contentsOf: root.appendingPathComponent("remux-aac.mkv")),
+        let origin = try AuthenticatedPlaybackFixture(bytes: await MatchedAudioFixture.load().mkv,
                                                       renewsInPlace: true, ticketLifetime: 12)
         defer { origin.stop() }
         let (owner, fixture) = try await signedInOwner(origin)
@@ -180,8 +314,7 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
     }
 
     func testAnAccessReverificationDuringLocalPlaybackKeepsTheDecodersClock() async throws {
-        let root = try corpus()
-        let origin = try AuthenticatedPlaybackFixture(bytes: Data(contentsOf: root.appendingPathComponent("remux-aac.mkv")))
+        let origin = try AuthenticatedPlaybackFixture(bytes: await MatchedAudioFixture.load().mkv)
         defer { origin.stop() }
         let (owner, fixture) = try await signedInOwner(origin)
         defer { owner.stop() }
@@ -247,12 +380,13 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
         return root.appendingPathComponent("matrix")
     }
 
-    private func signedInOwner(_ origin: AuthenticatedPlaybackFixture) async throws -> (NativeAuthorityOwner, HintConnection) {
+    private func signedInOwner(_ origin: AuthenticatedPlaybackFixture, audio: any NativeAudioSessionPort = SystemAudioSession())
+        async throws -> (NativeAuthorityOwner, HintConnection) {
         let fixture = HintConnection()
         fixture.playback = (origin, try await origin.start())
         let owner = NativeAuthorityOwner(store: fixture.store,
             cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
-            player: AVPlayer(), connection: fixture, platformEvents: false)
+            player: AVPlayer(), connection: fixture, platformEvents: false, audioSession: audio)
         try owner.start()
         try await owner.connect(input: "https://one.example")
         try await owner.login(username: "alice", password: "fixture")

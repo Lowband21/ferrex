@@ -17,6 +17,9 @@ final class LiveArtworkTests: XCTestCase {
     /// Browse's poster size, kept in memory and on disk; asking again reads nothing.
     @MainActor
     func testAPosterIsResolvedReadDecodedAndKept() async throws {
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
         let harness = ArtworkHarness()
         await harness.bind()
         let loaded = await harness.poster(1)
@@ -33,6 +36,14 @@ final class LiveArtworkTests: XCTestCase {
         let again = await harness.poster(1)
         XCTAssertTrue(again?.cgImage === image.cgImage, "Served from memory")
         XCTAssertEqual(harness.server.requests.count, 2)
+        XCTAssertEqual(capture.events.map(\.phase), [.artworkManifest, .artworkResolve, .artworkDiskRead,
+                                                    .artworkQueue, .artworkFetch, .artworkDecode,
+                                                    .artworkDiskWrite, .artworkMemory])
+        XCTAssertEqual(capture.events.last?.outcome, .cached)
+        let json = String(decoding: try JSONEncoder().encode(capture.events), as: UTF8.self)
+        for value in [F.token(for: F.key(1)), LibraryFixtures.id(1), "api/v1", "blob/"] {
+            XCTAssertFalse(json.localizedCaseInsensitiveContains(value))
+        }
     }
 
     /// A detail slot passes its size: the backdrop is decoded for it at the
@@ -285,6 +296,9 @@ final class LiveArtworkTests: XCTestCase {
     /// A slot that leaves the screen cancels its read when no other slot waits on it.
     @MainActor
     func testAnOffScreenSlotCancelsItsBlobRead() async throws {
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
         let harness = ArtworkHarness()
         harness.server.holdBlobs = true
         await harness.bind()
@@ -296,9 +310,42 @@ final class LiveArtworkTests: XCTestCase {
         XCTAssertFalse(shown)
         await F.eventually { harness.server.cancelled.count == 1 }
         XCTAssertEqual(harness.server.cancelled, ["api/v1/images/blob/" + F.token(for: F.key(1))])
+        await F.eventually { capture.events.contains { $0.phase == .artworkFetch } }
+        XCTAssertEqual(capture.events.filter { $0.phase == .artworkFetch }.map(\.outcome), [.cancelled])
+        XCTAssertFalse(capture.events.contains { $0.phase == .artworkDecode })
         await F.eventually { artwork.runningLoads == 0 }
         XCTAssertEqual(artwork.runningLoads, 0)
         XCTAssertEqual(artwork.memoryMeasures.images, 0)
+    }
+
+    /// A queued read can receive its permit in the same actor turn that
+    /// withdraws access. The task has not resumed to consume it yet.
+    @MainActor
+    func testSignOutAfterPermitHandoffCancelsTheBlobBeforeSending() async throws {
+        let server = FakeArtworkServer()
+        let policy = ArtworkHarness.testPolicy
+        let disk = ArtworkDiskCache(directory: nil, budget: policy.budget.diskBytes)
+        let gate = ArtworkGate(limit: 1)
+        let artwork = LiveArtwork(transport: server.transport(), disk: disk, policy: policy, fetchGate: gate)
+        artwork.follow(.ready(F.identity()))
+        await artwork.diskSettled()
+        let reserved = await gate.enter()
+        XCTAssertTrue(reserved)
+        let slot = Task { await artwork.image(for: BrowseImageKey(iid: LibraryFixtures.id(1), category: .poster)) != nil }
+        await F.eventually { gate.waitingCount == 1 }
+        XCTAssertEqual(gate.waitingCount, 1)
+
+        gate.leave()
+        artwork.follow(.noServer(nil))
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
+        let shown = await slot.value
+        XCTAssertFalse(shown)
+        await F.eventually { gate.running == 0 }
+        XCTAssertEqual(gate.running, 0)
+        XCTAssertTrue(server.blobRequests.isEmpty)
+        XCTAssertTrue(capture.events.isEmpty)
     }
 
     /// Another slot still waiting keeps the shared read alive.

@@ -441,6 +441,63 @@ final class LiveLibraryIndexTests: XCTestCase {
         XCTAssertEqual(model.status.freshness, .fresh)
     }
 
+    @MainActor
+    func testLibraryPageCannotResumeAfterWithdrawalAndRebindingTheSameGrant() async throws {
+        let (fixture, catalog) = await fixture()
+        fixture.json.answer(indexPath, scoped([id(0x201)], kind: "Series", library: CorpusSession.shows))
+        fixture.json.held = [LiveLibraryIndex.capabilitiesPath]
+        let target = shows
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
+        let work = Task { await catalog.query(LibraryBrowseQuery(), in: target) }
+        await fixture.json.waitForHeldRequest()
+        XCTAssertEqual(fixture.json.waitingCount, 1)
+        fixture.data.follow(.failed(.accessRejected(server: LibraryFixtures.server, refusal: .forbidden)))
+        fixture.data.follow(.ready(CorpusSession.identity()))
+        fixture.json.release()
+        let page = await work.value
+        if case .success = page.outcome { XCTFail("A withdrawn page cannot reach a new access interval") }
+        XCTAssertEqual(fixture.json.paths(), [LiveLibraryIndex.capabilitiesPath])
+        XCTAssertEqual(capture.events.filter { $0.phase == .libraryPage }.map(\.outcome), [.cancelled])
+        await fixture.data.librariesReady()
+        _ = await catalog.query(LibraryBrowseQuery(), in: target)
+        XCTAssertEqual(fixture.json.count(LiveLibraryIndex.capabilitiesPath), 2)
+        XCTAssertEqual(fixture.json.count(indexPath), 1)
+    }
+
+
+    @MainActor
+    func testLibraryWithdrawalCancelsThePageWithoutMeasuringASecondRead() async throws {
+        let (fixture, catalog) = await fixture()
+        fixture.json.answer(indexPath, scoped([id(0x201)], kind: "Series", library: CorpusSession.shows))
+        fixture.json.held = [LiveLibraryIndex.capabilitiesPath]
+        let target = shows
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
+        let work = Task { await catalog.query(LibraryBrowseQuery(), in: target) }
+        await fixture.json.waitForHeldRequest()
+        XCTAssertEqual(fixture.json.waitingCount, 1)
+        fixture.data.follow(.failed(.accessRejected(server: LibraryFixtures.server, refusal: .forbidden)))
+        fixture.json.release()
+        let page = await work.value
+        if case .success = page.outcome { XCTFail("A withdrawn index cannot report success") }
+        _ = await catalog.libraries()
+        _ = await catalog.query(LibraryBrowseQuery(), in: target)
+        XCTAssertEqual(fixture.json.paths(), [LiveLibraryIndex.capabilitiesPath])
+        XCTAssertEqual(capture.events.map(\.phase), [.libraryPage])
+        XCTAssertEqual(capture.events.first?.outcome, .cancelled)
+
+        // The catalog remains available while the existing grant covers an outage.
+        await fixture.ready()
+        fixture.data.follow(.failed(.unavailable(server: LibraryFixtures.server, cause: .unreachable,
+                                                 cachedContent: true, retryAtUS: nil)))
+        let visible = await catalog.libraries()
+        XCTAssertFalse(visible.libraries.isEmpty)
+        XCTAssertEqual(capture.events.filter { $0.phase == .libraryVisible }.map(\.use), [.first])
+    }
+
     /// Leaving Libraries cancels the view's task while the order is read; the
     /// read is the session's and still ends with the order, not with an
     /// error that nothing reads again.
@@ -449,14 +506,18 @@ final class LiveLibraryIndexTests: XCTestCase {
         let (fixture, catalog) = await fixture()
         fixture.json.answer(indexPath, scoped([id(0x101)]))
         fixture.json.held = [indexPath]
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
         let library = movies
         let view = Task { await catalog.query(LibraryBrowseQuery(), in: library) }
-        await LibraryFixtures.settle { fixture.json.waitingCount == 1 }
+        await fixture.json.waitForHeldRequest()
         XCTAssertEqual(fixture.json.waitingCount, 1, "The index read is in flight")
         view.cancel()
         fixture.json.release()
         let response = await view.value
         XCTAssertEqual(try XCTUnwrap(page(response.outcome)).cards.map(\.title), ["Arrival"])
+        XCTAssertEqual(capture.events.filter { $0.phase == .libraryPage }.map(\.outcome), [.completed])
     }
 
     /// The largest index the server answers (100,000 keys) is decoded and

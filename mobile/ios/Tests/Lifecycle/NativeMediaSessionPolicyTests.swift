@@ -23,10 +23,202 @@ final class NativeMediaSessionPolicyTests: XCTestCase {
         media.activateForPlayback()
         media.activateForPlayback()
         XCTAssertEqual(audio.calls, ["activate"])
-        media.clearPresentation(releasingAudio: false) // one item replacing another
+        media.clearPresentation(for: .userRequested)
         XCTAssertEqual(audio.calls, ["activate"])
         media.clearPresentation()
         XCTAssertEqual(audio.calls, ["activate", "deactivate"])
+    }
+
+    func testActivationFailureDoesNotBecomeActiveAndCanBeRetriedOnBothEngines() throws {
+        for source: NativeMediaSession.ObservationSource in [.avPlayer, .localDecoder] {
+            let audio = RecordingAudioSession()
+            let media = NativeMediaSession(player: AVPlayer(), audio: audio, command: { _ in }, observation: { _ in })
+            try media.start(observeSystemEvents: false)
+            defer { media.stop() }
+            XCTAssertFalse(media.activateForPlayback())
+            XCTAssertTrue(audio.calls.isEmpty)
+            media.authorize(title: "Fixture", validUntilContinuousUS: HostClock.sample().continuousUS + 60_000_000,
+                            observationSource: source)
+            audio.refused = true
+            XCTAssertFalse(media.activateForPlayback())
+            var facts = PlaybackSound()
+            media.sampleAudio(into: &facts)
+            XCTAssertEqual(facts.session, .activationFailed)
+            audio.refused = false
+            XCTAssertTrue(media.activateForPlayback())
+            media.sampleAudio(into: &facts)
+            XCTAssertEqual(facts.session, .activated)
+            media.revoke()
+            XCTAssertFalse(media.activateForPlayback())
+            XCTAssertEqual(audio.calls, ["activate", "activate", "deactivate"])
+        }
+    }
+
+    func testManualPauseOrLostOutputDuringInterruptionPreventsAutomaticRestart() throws {
+        var commands: [NativeMediaSession.Command] = []
+        let media = NativeMediaSession(player: AVPlayer(), audio: RecordingAudioSession(),
+                                       command: { commands.append($0) }, observation: { _ in })
+        try media.start(observeSystemEvents: false)
+        defer { media.stop() }
+        authorize(media)
+        for lostOutput in [false, true] {
+            report(media, playing: true)
+            media.interruption(began: true, shouldResume: false)
+            if lostOutput { media.routeChanged(.oldDeviceUnavailable) } else { media.perform(.pause) }
+            media.interruption(began: false, shouldResume: true)
+        }
+        XCTAssertEqual(commands, [.pause, .pause, .pause, .pause])
+    }
+
+    func testPauseOrOutputLossBeforeAnInterruptionBeatsALatePlayingObservation() throws {
+        for lostOutput in [false, true] {
+            var commands: [NativeMediaSession.Command] = []
+            let media = NativeMediaSession(player: AVPlayer(), audio: RecordingAudioSession(),
+                                           command: { commands.append($0) }, observation: { _ in })
+            try media.start(observeSystemEvents: false)
+            defer { media.stop() }
+            authorize(media)
+            XCTAssertTrue(media.activateForPlayback())
+            report(media, playing: true)
+            if lostOutput { media.routeChanged(.oldDeviceUnavailable) } else { media.perform(.pause) }
+            // The decoder's last tick can arrive while its pause takes effect.
+            report(media, playing: true)
+            media.interruption(began: true, shouldResume: false)
+            media.interruption(began: false, shouldResume: true)
+            XCTAssertEqual(commands, [.pause, .pause], "a stale tick restarted paused media")
+            commands.removeAll()
+
+            media.perform(lostOutput ? .play : .toggle)
+            XCTAssertTrue(media.activateForPlayback())
+            report(media, playing: true)
+            media.interruption(began: true, shouldResume: false)
+            media.interruption(began: false, shouldResume: true)
+            XCTAssertEqual(commands, [.play, .pause, .play], "explicit playback should restore normal recovery")
+        }
+    }
+
+    func testARefusedOrUnrequestedResumeStaysPausedUntilExplicitPlay() throws {
+        for shouldResume in [false, true] {
+            let audio = RecordingAudioSession()
+            var commands: [NativeMediaSession.Command] = []
+            let media = NativeMediaSession(player: AVPlayer(), audio: audio,
+                                           command: { commands.append($0) }, observation: { _ in })
+            try media.start(observeSystemEvents: false)
+            defer { media.stop() }
+            authorize(media)
+            XCTAssertTrue(media.activateForPlayback())
+            report(media, playing: true)
+            media.interruption(began: true, shouldResume: false)
+            let paused = try XCTUnwrap(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+            XCTAssertEqual(paused[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+            media.interruption(began: false, shouldResume: shouldResume)
+            if shouldResume {
+                XCTAssertEqual(commands, [.pause, .play])
+                audio.refused = true
+                XCTAssertFalse(media.activateForPlayback())
+            } else {
+                XCTAssertEqual(commands, [.pause])
+            }
+            commands.removeAll()
+            // No paused tick yet. Late evidence from the previous play
+            // cannot authorize a second system resume or change a toggle.
+            report(media, playing: true)
+            let late = try XCTUnwrap(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+            XCTAssertEqual(late[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+            media.interruption(began: true, shouldResume: false)
+            media.interruption(began: false, shouldResume: true)
+            XCTAssertEqual(commands, [.pause])
+            audio.refused = false
+            media.perform(.toggle)
+            XCTAssertEqual(commands.last, .play)
+            XCTAssertTrue(media.activateForPlayback())
+            report(media, playing: true)
+            let resumed = try XCTUnwrap(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+            XCTAssertEqual(resumed[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 1)
+        }
+    }
+
+    func testExplicitPlayReacquiresAfterUnpairedInterruptionWithoutLateAutoResume() throws {
+        let audio = RecordingAudioSession()
+        var commands: [NativeMediaSession.Command] = []
+        let media = NativeMediaSession(player: AVPlayer(), audio: audio,
+                                       command: { commands.append($0) }, observation: { _ in })
+        try media.start(observeSystemEvents: false)
+        defer { media.stop() }
+        media.interruption(began: true, shouldResume: false) // no item
+        authorize(media)
+        XCTAssertTrue(media.activateForPlayback())
+        report(media, playing: true)
+        media.interruption(began: true, shouldResume: false)
+        XCTAssertFalse(media.activateForPlayback())
+        media.perform(.play)
+        XCTAssertTrue(media.activateForPlayback())
+        media.interruption(began: false, shouldResume: true)
+        XCTAssertEqual(commands, [.pause, .play])
+        XCTAssertEqual(audio.calls, ["activate", "activate"])
+    }
+
+    func testAutomaticReplacementCannotUndoPauseOrRetryARefusal() throws {
+        enum Cause: CaseIterable { case pause, lostOutput, refused, pauseWhileLoading, lossWhileLoading }
+        for cause in Cause.allCases {
+            let audio = RecordingAudioSession()
+            let media = NativeMediaSession(player: AVPlayer(), audio: audio, command: { _ in }, observation: { _ in })
+            try media.start(observeSystemEvents: false)
+            defer { media.stop() }
+            authorize(media)
+            audio.refused = cause == .refused
+            XCTAssertEqual(media.activateForPlayback(startingItem: true), !audio.refused)
+            if cause == .pause { media.perform(.pause) }
+            if cause == .lostOutput { media.routeChanged(.oldDeviceUnavailable) }
+            media.clearPresentation(for: .automatic)
+            if cause == .pauseWhileLoading { media.cancelAutomaticResume() }
+            if cause == .lossWhileLoading { media.routeChanged(.oldDeviceUnavailable) }
+            audio.refused = false
+            authorize(media)
+            XCTAssertFalse(media.activateForPlayback(startingItem: true))
+            XCTAssertEqual(audio.calls, ["activate"])
+            media.userRequestedPlayback()
+            XCTAssertTrue(media.activateForPlayback())
+        }
+    }
+
+    func testAutomaticReplacementWithoutPauseKeepsActiveAudio() throws {
+        let audio = RecordingAudioSession()
+        let media = NativeMediaSession(player: AVPlayer(), audio: audio, command: { _ in }, observation: { _ in })
+        try media.start(observeSystemEvents: false)
+        defer { media.stop() }
+        authorize(media)
+        XCTAssertTrue(media.activateForPlayback(startingItem: true))
+        media.clearPresentation(for: .automatic)
+        authorize(media)
+        XCTAssertTrue(media.activateForPlayback(startingItem: true))
+        XCTAssertEqual(audio.calls, ["activate"])
+    }
+
+    func testOnlyAnExplicitReplacementMayRetryAnInterruptedSession() throws {
+        let audio = RecordingAudioSession()
+        var commands: [NativeMediaSession.Command] = []
+        let media = NativeMediaSession(player: AVPlayer(), audio: audio,
+                                       command: { commands.append($0) }, observation: { _ in })
+        try media.start(observeSystemEvents: false)
+        defer { media.stop() }
+        authorize(media)
+        XCTAssertTrue(media.activateForPlayback())
+        report(media, playing: true)
+        media.interruption(began: true, shouldResume: false)
+
+        media.clearPresentation(for: .automatic)
+        authorize(media)
+        XCTAssertFalse(media.activateForPlayback(startingItem: true))
+        XCTAssertEqual(audio.calls, ["activate"])
+
+        media.clearPresentation(for: .userRequested)
+        XCTAssertFalse(media.activateForPlayback(startingItem: true), "a new request still needs its own lease")
+        authorize(media)
+        XCTAssertTrue(media.activateForPlayback(startingItem: true))
+        media.interruption(began: false, shouldResume: true)
+        XCTAssertEqual(commands, [.pause], "the old interruption cannot start a new item")
+        XCTAssertEqual(audio.calls, ["activate", "activate"])
     }
 
     func testInterruptionPausesAndResumesOnlyWhenTheSystemSaysSo() throws {
@@ -172,7 +364,12 @@ final class NativeMediaSessionPolicyTests: XCTestCase {
 @MainActor
 private final class RecordingAudioSession: NativeAudioSessionPort {
     var calls: [String] = []
-    func activatePlayback() throws { calls.append("activate") }
+    var refused = false
+    let output = AudioOutput(present: true, volumeZero: false)
+    func activatePlayback() throws {
+        calls.append("activate")
+        if refused { throw AudioSessionFailure.activation }
+    }
     func deactivate() { calls.append("deactivate") }
 }
 #endif

@@ -13,10 +13,31 @@ public final class AVPlaybackTrackAdapter {
     private var item: AVPlayerItem?
     private var audible: AVMediaSelectionGroup?
     private var legible: AVMediaSelectionGroup?
+    private var plainAudio: PlaybackSound.Tracks = .unknown
+    private var recovery = AudioSelectionRecovery()
     private var authorization: (@Sendable () -> Bool)?
     public init() {}
 
     public func prepare(item: AVPlayerItem, authorization: @escaping @Sendable () -> Bool) async throws {
+        try await prepareAudio(item: item, authorization: authorization, inspectPlain: false)
+        let attempt = generation
+        do {
+            let subtitles = try await item.asset.loadMediaSelectionGroup(for: .legible)
+            try Task.checkCancellation()
+            guard generation == attempt, authorization() else { throw LocalMediaError.revoked }
+            legible = subtitles
+        } catch {
+            let revoked = generation != attempt || !authorization()
+            if generation == attempt { invalidate() }
+            if error is CancellationError { throw CancellationError() }
+            throw revoked ? LocalMediaError.revoked : LocalMediaError.invalidResponse
+        }
+    }
+
+    /// Run only after readyToPlay. This never holds up startup. A single
+    /// soundtrack need not have an alternate media selection group.
+    func prepareAudio(item: AVPlayerItem, authorization: @escaping @Sendable () -> Bool,
+                      inspectPlain: Bool = true) async throws {
         invalidate()
         let attempt = generation
         self.item = item; self.authorization = authorization
@@ -25,10 +46,22 @@ public final class AVPlaybackTrackAdapter {
             let audio = try await item.asset.loadMediaSelectionGroup(for: .audible)
             try Task.checkCancellation()
             guard generation == attempt, authorization() else { throw LocalMediaError.revoked }
-            let subtitles = try await item.asset.loadMediaSelectionGroup(for: .legible)
-            try Task.checkCancellation()
-            guard generation == attempt, authorization() else { throw LocalMediaError.revoked }
-            audible = audio; legible = subtitles
+            if inspectPlain, audio?.options.isEmpty != false {
+                let tracks = try await item.asset.loadTracks(withMediaType: .audio)
+                try Task.checkCancellation()
+                guard generation == attempt, authorization() else { throw LocalMediaError.revoked }
+                var evidence: PlaybackSound.Tracks = tracks.isEmpty ? .absent : .unsupported
+                // Bound asynchronous capability probes even on pathological input.
+                if tracks.count > 16 { evidence = .present }
+                for track in tracks.prefix(16) {
+                    let playable = try await track.load(.isPlayable)
+                    try Task.checkCancellation()
+                    guard generation == attempt, authorization() else { throw LocalMediaError.revoked }
+                    if playable { evidence = .playable; break }
+                }
+                plainAudio = evidence
+            }
+            audible = audio
         } catch {
             let revoked = generation != attempt || !authorization()
             if generation == attempt { invalidate() }
@@ -39,6 +72,8 @@ public final class AVPlaybackTrackAdapter {
     }
     public func invalidate() {
         generation = UUID(); item = nil; audible = nil; legible = nil; authorization = nil
+        plainAudio = .unknown
+        recovery = AudioSelectionRecovery()
     }
     private func requireCurrent() throws -> AVPlayerItem {
         guard authorization?() == true, let item else { invalidate(); throw LocalMediaError.revoked }
@@ -51,7 +86,7 @@ public final class AVPlaybackTrackAdapter {
         guard authorization?() == true, let item, let group else { return [] }
         let selected = item.currentMediaSelection.selectedMediaOption(in: group)
         return group.options.enumerated().map { index, option in
-            Track(id: id(index, audio: audio), name: option.displayName, selected: option === selected,
+            Track(id: id(index, audio: audio), name: option.displayName, selected: option == selected,
                   language: option.extendedLanguageTag ?? option.locale?.identifier, channels: nil)
         }
     }
@@ -76,18 +111,49 @@ public final class AVPlaybackTrackAdapter {
         }
         item.select(option, in: group)
     }
-    public func applyTrackPolicy(_ preferences: TrackSelectionInput) throws -> TrackSelectionDecision {
-        _ = try requireCurrent()
-        let audio = (audible?.options ?? []).enumerated().map { index, option in
+    func sampleAudio(for current: AVPlayerItem, into sound: inout PlaybackSound) {
+        guard authorization?() == true, item === current, current.status == .readyToPlay else { return }
+        let itemTracks = current.tracks.filter { $0.assetTrack?.mediaType == .audio }
+        sound.itemTrackEnabled = itemTracks.isEmpty ? nil : itemTracks.contains { $0.isEnabled }
+        guard let audible, !audible.options.isEmpty else {
+            sound.tracks = plainAudio
+            switch sound.itemTrackEnabled {
+            case true?: sound.selection = .selected
+            case false?: sound.selection = .disabled
+            case nil: sound.selection = .unknown
+            }
+            return
+        }
+        let selected = current.currentMediaSelection.selectedMediaOption(in: audible)
+        sound.tracks = audible.options.contains { $0.isPlayable } ? .playable : .unsupported
+        sound.selection = selected.map { $0.isPlayable ? .selected : .unsupported } ?? .unselected
+        let selectedID = selected.flatMap { audible.options.firstIndex(of: $0) }.map { id($0, audio: true) }
+        let attempt = generation
+        var next = recovery
+        next.inspect(tracks: sound.tracks, selection: sound.selection, selectedID: selectedID, now: .now,
+                     candidate: { fallbackAudioID(self.selectionAudio([])) },
+                     select: { try self.selectAudio(id: $0) })
+        guard generation == attempt else { return }
+        recovery = next
+        sound.recovery = next.status
+    }
+
+    private func selectionAudio(_ preferences: [SelectionAudioTrack]) -> [SelectionAudioTrack] {
+        (audible?.options ?? []).enumerated().map { index, option in
             let identifier = id(index, audio: true)
-            let evidence = preferences.audio.first { $0.id == identifier }
+            let evidence = preferences.first { $0.id == identifier }
             let reported: AudioTrackRole = option.hasMediaCharacteristic(.describesVideoForAccessibility) ? .description : evidence?.role ?? .unknown
             return SelectionAudioTrack(id: identifier, language: option.extendedLanguageTag ?? option.locale?.identifier,
-                channels: evidence?.channels, isDefault: option === audible?.defaultOption,
+                channels: evidence?.channels, isDefault: option == audible?.defaultOption,
                 playable: option.isPlayable && (evidence?.playable ?? true),
                 role: resolvePlaybackAudioRole(reported: reported, title: option.displayName),
                 outputFit: evidence?.outputFit ?? .unknown)
         }
+    }
+
+    public func applyTrackPolicy(_ preferences: TrackSelectionInput) throws -> TrackSelectionDecision {
+        _ = try requireCurrent()
+        let audio = selectionAudio(preferences.audio)
         let subtitles = (legible?.options ?? []).enumerated().map { index, option in
             SelectionSubtitleTrack(id: id(index, audio: false), language: option.extendedLanguageTag ?? option.locale?.identifier,
                 isDefault: option === legible?.defaultOption,

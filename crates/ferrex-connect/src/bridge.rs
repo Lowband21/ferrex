@@ -3,11 +3,11 @@ use std::{
     fmt, io,
     pin::Pin,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::ensure;
@@ -63,12 +63,41 @@ pub struct TransferBytes {
     pub sent: u64,
 }
 
+/// How the bridge obtained the path for a stream. Reuse can include
+/// waiting behind a concurrent dial, but performs no dial of its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PathAcquisition {
+    /// First dial on a bridge, including retries before any path worked.
+    Dial,
+    /// The bridge found a closed connection and had to dial again.
+    Redial,
+    /// An existing direct connection was still open.
+    Reuse,
+}
+
+/// One monotonic path acquisition. Contains no peer, request or error data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PathTiming {
+    /// Decision made after acquiring the shared connection lock.
+    pub acquisition: PathAcquisition,
+    /// Total wait for the path, bounded to ten minutes.
+    pub elapsed_ms: u32,
+    /// The direct path was available, independent of HTTP authorization.
+    pub succeeded: bool,
+}
+
+struct PathObserver {
+    revision: Box<dyn Fn() -> u64 + Send + Sync>,
+    report: Box<dyn Fn(u64, PathTiming) + Send + Sync>,
+}
+
 struct Shared {
     endpoint: Endpoint,
     descriptor: ConnectionDescriptor,
     /// The endpoint has a relay transport, so streams need a pinned direct path.
     relayed: bool,
     connection: Mutex<Option<DirectRoute>>,
+    path_observer: OnceLock<PathObserver>,
     discovered: Mutex<Option<crate::discovery::SignedAddressRecord>>,
     cancel: CancellationToken,
     tasks: TaskTracker,
@@ -138,6 +167,7 @@ impl Bridge {
             descriptor,
             relayed,
             connection: Mutex::new(None),
+            path_observer: OnceLock::new(),
             discovered: Mutex::new(None),
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
@@ -188,6 +218,24 @@ impl Bridge {
     /// Subscribe to connection state changes without polling.
     pub fn subscribe(&self) -> watch::Receiver<BridgeStatus> {
         self.shared.status.subscribe()
+    }
+
+    /// Attach one passive observer before connecting. The recorder can be
+    /// cleared without closing the bridge. Read its revision before each
+    /// acquisition (zero disables sampling) and return it only for checking
+    /// that the same receiver is still installed. Neither callback runs
+    /// under the path lock. Both must be synchronous, non-blocking and
+    /// must not retain the bridge.
+    pub fn observe_paths(
+        &self,
+        revision: impl Fn() -> u64 + Send + Sync + 'static,
+        report: impl Fn(u64, PathTiming) + Send + Sync + 'static,
+    ) -> bool {
+        let observer = PathObserver {
+            revision: Box::new(revision),
+            report: Box::new(report),
+        };
+        self.shared.path_observer.set(observer).is_ok()
     }
 
     /// Snapshot direct stream transfer counters.
@@ -295,6 +343,29 @@ impl Shared {
     }
     async fn connection(self: &Arc<Self>) -> anyhow::Result<DirectRoute> {
         ensure!(!self.cancel.is_cancelled(), "connection closed");
+        let timing = self.path_observer.get().and_then(|observer| {
+            let revision = (observer.revision)();
+            (revision != 0).then(|| (observer, revision, Instant::now()))
+        });
+        let mut acquisition = PathAcquisition::Reuse;
+        let result = self.acquire(&mut acquisition).await;
+        if let Some((observer, revision, start)) = timing
+            && !self.cancel.is_cancelled()
+        {
+            let timing = PathTiming {
+                acquisition,
+                elapsed_ms: start.elapsed().as_millis().min(600_000) as u32,
+                succeeded: result.is_ok(),
+            };
+            (observer.report)(revision, timing);
+        }
+        result
+    }
+
+    async fn acquire(
+        self: &Arc<Self>,
+        acquisition: &mut PathAcquisition,
+    ) -> anyhow::Result<DirectRoute> {
         let mut current = self.connection.lock().await;
         ensure!(!self.cancel.is_cancelled(), "connection closed");
         if let Some(route) = current
@@ -303,6 +374,11 @@ impl Shared {
         {
             return Ok(route.clone());
         }
+        *acquisition = if current.is_some() {
+            PathAcquisition::Redial
+        } else {
+            PathAcquisition::Dial
+        };
         self.set_status(BridgeStatus::Connecting);
         let attempt = async {
             let mut discovered = self.discovered.lock().await;

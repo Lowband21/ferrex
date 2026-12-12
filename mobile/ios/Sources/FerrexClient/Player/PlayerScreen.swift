@@ -12,11 +12,12 @@ struct PlayerScreen: View {
     let controller: PlayerController
     @State private var controlsVisible = true
     @State private var scrub: Double?
+    @State private var showsEvidence = false
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            PlayerSurface(engine: controller.engine, player: controller.owner.player, local: controller.owner.localSurface)
+            PlayerSurface(engine: controller.engine, owner: controller.owner)
                 .ignoresSafeArea()
                 .accessibilityHidden(true)
             content
@@ -24,6 +25,7 @@ struct PlayerScreen: View {
         .contentShape(Rectangle())
         .onTapGesture { controlsVisible.toggle() }
         .statusBarHidden(!controlsVisible)
+        .sheet(isPresented: $showsEvidence) { PlaybackEvidenceView(owner: controller.owner) }
         .task(id: hideKey) {
             guard controlsVisible, controller.status == .playing, scrub == nil else { return }
             try? await Task.sleep(for: .seconds(4))
@@ -55,9 +57,27 @@ struct PlayerScreen: View {
                     ProgressView().controlSize(.large).tint(.white)
                         .accessibilityLabel("Loading")
                 }
-                if controlsVisible { controls }
+                if controlsVisible || needsAudioRetry { controls }
+                if needsAudioRetry {
+                    VStack {
+                        Text("Audio could not start. Tap Play to retry.")
+                            .multilineTextAlignment(.center)
+                            .padding(10)
+                            .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
+                            .foregroundStyle(.white)
+                            .padding(.top, 80)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                }
             }
         }
+    }
+
+    // The controls may have hidden before an automatic resume was refused.
+    private var needsAudioRetry: Bool {
+        guard controller.status == .paused, let session = controller.owner.sound?.session else { return false }
+        return session == .configurationFailed || session == .activationFailed
     }
 
     private var header: some View {
@@ -73,6 +93,14 @@ struct PlayerScreen: View {
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
+            if controller.engine != nil {
+                Button { showsEvidence = true } label: {
+                    Image(systemName: "waveform.circle")
+                        .font(.title2)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Playback details")
+            }
         }
         .foregroundStyle(.white)
     }
@@ -176,19 +204,25 @@ struct PlayerFailurePanel: View {
 /// decoder's view (its CoreMedia sample-buffer output), never both.
 struct PlayerSurface: UIViewRepresentable {
     let engine: NativePlaybackEngine?
-    let player: AVPlayer
-    let local: UIView
+    let owner: any PlaybackOwnerPort
 
     func makeUIView(context: Context) -> PlayerSurfaceView { PlayerSurfaceView() }
 
     func updateUIView(_ view: PlayerSurfaceView, context: Context) {
-        view.show(engine: engine, player: player, local: local)
+        view.show(engine: engine, owner: owner)
+    }
+
+    static func dismantleUIView(_ view: PlayerSurfaceView, coordinator: ()) {
+        view.detach()
     }
 }
 
 final class PlayerSurfaceView: UIView {
     private let playerLayer = AVPlayerLayer()
     private weak var hosted: UIView?
+    private weak var owner: (any PlaybackOwnerPort)?
+    private var displayObservation: NSKeyValueObservation?
+    private var binding = UUID()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -207,9 +241,20 @@ final class PlayerSurfaceView: UIView {
         hosted?.frame = bounds
     }
 
-    func show(engine: NativePlaybackEngine?, player: AVPlayer, local: UIView) {
+    func detach() {
+        binding = UUID()
+        displayObservation?.invalidate()
+        displayObservation = nil
+        playerLayer.player = nil
+        owner = nil
+        if let hosted, hosted.superview === self { hosted.removeFromSuperview() }
+        hosted = nil
+    }
+
+    func show(engine: NativePlaybackEngine?, owner: any PlaybackOwnerPort) {
         if engine == .local {
-            playerLayer.player = nil
+            if playerLayer.player != nil { detach() }
+            let local = owner.localSurface
             if local.superview !== self {
                 local.removeFromSuperview()
                 local.frame = bounds
@@ -217,10 +262,22 @@ final class PlayerSurfaceView: UIView {
                 addSubview(local)
             }
             hosted = local
+        } else if engine == .primary {
+            guard self.owner !== owner || playerLayer.player !== owner.player else { return }
+            detach()
+            self.owner = owner
+            playerLayer.player = owner.player
+            let active = binding
+            displayObservation = playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.binding == active, self.playerLayer.isReadyForDisplay,
+                          let owner = self.owner, self.playerLayer.player === owner.player,
+                          let item = owner.player.currentItem else { return }
+                    owner.primaryDisplayReady(item)
+                }
+            }
         } else {
-            if let hosted, hosted.superview === self { hosted.removeFromSuperview() }
-            hosted = nil
-            if playerLayer.player !== player { playerLayer.player = player }
+            detach()
         }
     }
 }

@@ -10,7 +10,7 @@ import Network
 /// It also records where a playback cookie arrives: on another path, under
 /// another host name, or (on this media path) one this origin never issued.
 final class AuthenticatedPlaybackFixture: @unchecked Sendable {
-    enum Failure: Error { case setup, encoding, protocolViolation }
+    enum Failure: Error { case setup, encoding, audioInput, audioTimeout, audioAppend, protocolViolation }
     struct Snapshot {
         let tickets: Int
         let mediaRequests: Int
@@ -305,15 +305,18 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     /// Changing H.264 frames, 10 per second. 16 s by default; the owner's
     /// resume cases need 120 s (30 s played and 60 s left to resume).
     @MainActor
-    static func movie(durationSeconds: Int = 16) async throws -> Data {
+    static func movie(durationSeconds: Int = 16, withTones: Bool = false) async throws -> Data {
         guard (1...300).contains(durationSeconds) else { throw Failure.encoding }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: file) }
         let writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
+        var compression: [String: Any] = [AVVideoMaxKeyFrameIntervalKey: 10]
+        // The small test remuxer interleaves the packets in presentation order.
+        if withTones { compression[AVVideoAllowFrameReorderingKey] = false }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 180,
-            AVVideoCompressionPropertiesKey: [AVVideoMaxKeyFrameIntervalKey: 10]
+            AVVideoCompressionPropertiesKey: compression
         ])
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -321,6 +324,16 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
         ])
         guard writer.canAdd(input) else { throw Failure.encoding }
         writer.add(input)
+        var sound: AVAssetWriterInput?
+        if withTones {
+            let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 160_000
+            ])
+            guard writer.canAdd(audio) else { throw Failure.audioInput }
+            writer.add(audio)
+            sound = audio
+        }
         guard writer.startWriting() else { throw Failure.encoding }
         writer.startSession(atSourceTime: .zero)
         let deadline = ContinuousClock.now.advanced(by: .seconds(max(30, durationSeconds)))
@@ -345,7 +358,15 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
             } }
             CVPixelBufferUnlockBaseAddress(buffer, [])
             guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 10)) else { throw Failure.encoding }
+            if let sound {
+                while !sound.isReadyForMoreMediaData {
+                    guard writer.status == .writing, ContinuousClock.now < deadline else { throw Failure.audioTimeout }
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                guard sound.append(try MatchedAudioFixture.tones(frame: frame)) else { throw Failure.audioAppend }
+            }
         }
+        sound?.markAsFinished()
         input.markAsFinished()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             writer.finishWriting { continuation.resume() }

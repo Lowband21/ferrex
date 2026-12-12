@@ -17,6 +17,7 @@ public final class LocalPlaybackEngine {
         public let durationUS: UInt64?
         public let playing: Bool
         public let decodedVideo: UInt64
+        public let hasStatistics: Bool
         public let decodedAudio: UInt64
         public let playedAudioBuffers: UInt64
         public let readBytes: UInt64
@@ -39,6 +40,9 @@ public final class LocalPlaybackEngine {
     private var authorization: (@Sendable () -> Bool)?
     private let clock = ContinuousClock()
     private var didPlay = false
+    private var recovery = AudioSelectionRecovery()
+    private var priorAudio: AudioCounterSample?
+    private var explicitAudioChoice = false
 
     public init() { view.backgroundColor = .black }
 
@@ -100,6 +104,10 @@ public final class LocalPlaybackEngine {
                 try await Task.sleep(for: .milliseconds(20))
             }
             guard authorization(), clock.now < authorityDeadline, generation == attempt else { throw LocalMediaError.revoked }
+            // Inspect after paused discovery, before normal playback. No
+            // subtitle change and no replacement of the decoder's selection.
+            var initial = PlaybackSound()
+            sampleTracks(native, into: &initial)
         } catch {
             if generation == attempt { invalidate() }
             source.invalidate()
@@ -116,15 +124,56 @@ public final class LocalPlaybackEngine {
     }
     public func play() throws {
         guard authorized, let player else { invalidate(); throw LocalMediaError.revoked }
+        rebaseAudio(player)
         player.play()
     }
-    public func pause() { player?.pause() }
+    public func pause() {
+        priorAudio = nil
+        player?.pause()
+    }
     public func seek(seconds: Double) throws {
         guard authorized, let player else { invalidate(); throw LocalMediaError.revoked }
         guard seconds.isFinite, seconds >= 0, seconds < Double(Int64.max) / 1000 else { throw LocalMediaError.invalidRange }
         guard player.isSeekable else { throw LocalMediaError.notSeekable }
+        priorAudio = nil
         player.time = VLCTime(number: NSNumber(value: Int64(seconds * 1000)))
     }
+    private func rebaseAudio(_ player: VLCMediaPlayer) {
+        let stats = player.media?.statistics
+        priorAudio = AudioCounterSample(decoded: stats?.decodedAudio, played: stats?.playedAudioBuffers)
+    }
+
+    private func sampleTracks(_ player: VLCMediaPlayer, into sound: inout PlaybackSound) {
+        let tracks = player.audioTracks
+        sound.tracks = tracks.isEmpty ? .absent : .present
+        let selected = tracks.first { $0.isSelected }
+        sound.selection = selected == nil ? .unselected : .selected
+        if !explicitAudioChoice, !tracks.isEmpty {
+            let attempt = generation
+            var next = recovery
+            next.inspect(tracks: sound.tracks, selection: sound.selection,
+                         selectedID: selected.map(trackID), now: clock.now,
+                         candidate: { fallbackAudioID(self.selectionAudio([])) },
+                         select: { try self.select(id: $0, audio: true) })
+            guard generation == attempt else { return }
+            recovery = next
+        }
+        sound.recovery = recovery.status
+    }
+
+    func sampleOutput(into sound: inout PlaybackSound, counters: Observation?) {
+        guard authorized, let player else { return }
+        sampleTracks(player, into: &sound)
+        if let counters {
+            let sample = AudioCounterSample(decoded: counters.hasStatistics ? counters.decodedAudio : nil,
+                                            played: counters.hasStatistics ? counters.playedAudioBuffers : nil)
+            sample.apply(after: counters.playing ? priorAudio : nil, to: &sound)
+            priorAudio = counters.playing ? sample : nil
+        }
+        let output: VLCAudio? = player.audio
+        sound.sampleLocalLevel(volume: output.map { Int($0.volume) }, isMuted: output?.isMuted)
+    }
+
     public var audioTracks: [Track] { tracks(player?.audioTracks ?? []) }
     public var subtitleTracks: [Track] { tracks(player?.textTracks ?? []) }
     private func tracks(_ tracks: [VLCMediaPlayer.Track]) -> [Track] {
@@ -137,16 +186,20 @@ public final class LocalPlaybackEngine {
     /// Feed actual native identities and metadata through the shared locale,
     /// commentary and subtitle policy. Output fit stays unknown until the host
     /// supplies physical route evidence; codec support is not speaker evidence.
-    public func applyTrackPolicy(_ preferences: TrackSelectionInput) throws -> TrackSelectionDecision {
-        guard authorized else { invalidate(); throw LocalMediaError.revoked }
-        let audio = audioTracks.map { track in
-            let evidence = preferences.audio.first(where: { $0.id == track.id })
+    private func selectionAudio(_ preferences: [SelectionAudioTrack]) -> [SelectionAudioTrack] {
+        audioTracks.map { track in
+            let evidence = preferences.first(where: { $0.id == track.id })
             return SelectionAudioTrack(id: track.id, language: track.language ?? evidence?.language,
                                        channels: track.channels ?? evidence?.channels,
                                        isDefault: evidence?.isDefault ?? false, playable: evidence?.playable ?? true,
                                        role: resolvePlaybackAudioRole(reported: evidence?.role ?? .unknown, title: track.name),
                                        outputFit: evidence?.outputFit ?? .unknown)
         }
+    }
+
+    public func applyTrackPolicy(_ preferences: TrackSelectionInput) throws -> TrackSelectionDecision {
+        guard authorized else { invalidate(); throw LocalMediaError.revoked }
+        let audio = selectionAudio(preferences.audio)
         let subtitles = subtitleTracks.map { track in
             let evidence = preferences.subtitles.first(where: { $0.id == track.id })
             return SelectionSubtitleTrack(id: track.id, language: track.language ?? evidence?.language,
@@ -168,7 +221,12 @@ public final class LocalPlaybackEngine {
         try selectSubtitle(id: decision.subtitleId)
         return decision
     }
-    public func selectAudio(id: String?) throws { try select(id: id, audio: true) }
+    public func selectAudio(id: String?) throws {
+        try select(id: id, audio: true)
+        explicitAudioChoice = true
+        recovery = AudioSelectionRecovery()
+        priorAudio = nil
+    }
     public func selectSubtitle(id: String?) throws { try select(id: id, audio: false) }
     private func select(id: String?, audio: Bool) throws {
         guard authorized, let player else { invalidate(); throw LocalMediaError.revoked }
@@ -183,6 +241,9 @@ public final class LocalPlaybackEngine {
     /// synchronously denies reads, clears the visible frame and detaches output.
     public func invalidate() {
         generation = UUID()
+        recovery = AudioSelectionRecovery()
+        priorAudio = nil
+        explicitAudioChoice = false
         deadline = nil
         authorization = nil
         timer?.invalidate(); timer = nil
@@ -216,7 +277,8 @@ public final class LocalPlaybackEngine {
         let observedGeneration = generation
         onObservation?(Observation(positionUS: milliseconds.isFinite && milliseconds >= 0 && milliseconds < Double(UInt64.max) / 1000 ? UInt64(milliseconds * 1000) : 0,
                                    durationUS: durationUS, playing: player.isPlaying,
-                                   decodedVideo: stats?.decodedVideo ?? 0, decodedAudio: stats?.decodedAudio ?? 0,
+                                   decodedVideo: stats?.decodedVideo ?? 0, hasStatistics: stats != nil,
+                                   decodedAudio: stats?.decodedAudio ?? 0,
                                    playedAudioBuffers: stats?.playedAudioBuffers ?? 0, readBytes: stats?.readBytes ?? 0,
                                    displayedPictures: stats?.displayedPictures ?? 0, lostPictures: stats?.lostPictures ?? 0,
                                    ended: ended))

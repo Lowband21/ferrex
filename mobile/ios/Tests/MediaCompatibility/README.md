@@ -7,12 +7,12 @@ acceptance. None establishes full library coverage by itself.
 
 ## Reproduce the synthetic matrix
 
-From a queue workspace, using the queue's pinned FFmpeg environment:
+Run this payload through the assigned `legion-queue check` in the pinned
+FFmpeg environment. The output belongs in the queue's temporary workspace.
 
 ```sh
-/home/lowband/dev/ferrex-local/bin/ferrex-dev check -- python3 \
-  mobile/ios/Tests/MediaCompatibility/Fixtures/generate.py \
-  --output /tmp/ferrex-media-matrix
+python3 mobile/ios/Tests/MediaCompatibility/Fixtures/generate.py \
+  --output "$(mktemp -d)/matrix"
 ```
 
 The output directory must be new. For an Apple runner use its queue-supported
@@ -31,6 +31,47 @@ use 440 and 880 Hz. Subtitle cues span segment boundaries. HDR patterns verify
 signaling only, not correct display luminance or grading. Add licensed reference
 media for the formats in `external_media_required`, including bitmap subtitles,
 Dolby Vision, dynamic HDR metadata and lossless/object audio.
+
+## Matched audio on the simulator
+
+The regular engineering suite runs `testMatchedAudioComparisonAcrossBothPlayers`
+against a synthetic authenticated loopback server. When the full matrix is
+staged, it uses the two AAC files above. On a run without the archive,
+`MatchedAudioFixture` generates an 18-second MP4 with moving H.264 video and
+440 Hz left and 880 Hz right. It copies the compressed packets to Matroska.
+A separate test decodes two seconds of the generated AAC to verify the level
+and frequency of each channel. The clips exist only in the test host.
+The same pair exercises recovery after
+activation refusal, fallback, access checks, end-of-file progress and sign-out.
+
+The matched test requires AVPlayer and VLCKit to play for eight seconds each.
+It checks selection, decoded frames, display evidence, local buffer activity
+and the scope of the playback cookie on the loopback server.
+The three full-matrix tests still require the hash-pinned archive. The short
+comparison establishes neither full format coverage nor audible output.
+
+## Two-player listening comparison
+
+This iPhone sound check needs a build that shows the active engine or a fixture
+test that checks it. Use only the synthetic fixtures. The generator
+copies the same AAC packets into both containers, with a 440 Hz tone on the
+left and 880 Hz on the right. Keep the same output and comfortable volume.
+
+1. From Home, open Libraries and start `direct-aac.mp4` from the beginning.
+   Confirm that AVPlayer is active.
+   Listen from 2 to 8 seconds and record **heard**, **silent** or **uncertain**.
+2. Close the player and repeat with `remux-aac.mkv`. Confirm VLCKit. If the
+   engine is unknown or both clips used the same player, the comparison is
+   incomplete.
+3. Repeat the pair without relaunching to compare first and repeated loads.
+   Optionally check `video.mp4` as the control with no audio track.
+
+Keep the listener's result separate from starting, displaying video, selecting
+an audio track and advancing decoder or output counters. Even a stream of
+encoded silence can advance counters. Report only the engine, bounded timings,
+sound facts and listening result. Omit raw logs, screenshots, media names,
+identifiers, addresses, credentials and device or route details. The separate
+lab acceptance record below does not belong in a playback diagnostic.
 
 ## Physical run protocol
 

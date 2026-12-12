@@ -22,11 +22,15 @@ protocol PlaybackOwnerPort: AnyObject {
     /// local decoder's `localSurface`.
     var engine: NativePlaybackEngine? { get }
     var position: PlaybackPosition? { get }
+    var sound: PlaybackSound? { get }
+    var readiness: PlaybackReadiness? { get }
+    func primaryDisplayReady(_ item: AVPlayerItem)
+    func refreshPlaybackSound()
     /// Playback can be admitted now (permits bound to a verified grant, a route).
     var substrateReady: Bool { get }
     var player: AVPlayer { get }
     var localSurface: UIView { get }
-    func play(_ request: NativePlaybackRequest) async throws
+    func play(_ request: NativePlaybackRequest, tap: PlaybackDiagnostics.Span?) async throws
     func stopPlayback()
     /// Returns once every progress write taken so far was answered or dropped.
     func progressWritten() async
@@ -46,6 +50,10 @@ final class LivePlaybackOwner: PlaybackOwnerPort {
 
     var phase: NativePlaybackState.Phase { owner.playback.phase }
     var engine: NativePlaybackEngine? { owner.playback.engine }
+    var sound: PlaybackSound? { owner.playback.sound }
+    var readiness: PlaybackReadiness? { owner.playback.readiness }
+    func primaryDisplayReady(_ item: AVPlayerItem) { owner.primaryDisplayReady(item) }
+    func refreshPlaybackSound() { owner.refreshPlaybackSound() }
     var position: PlaybackPosition? {
         owner.playback.observation.map {
             PlaybackPosition(seconds: Double($0.positionUS) / 1_000_000,
@@ -55,7 +63,7 @@ final class LivePlaybackOwner: PlaybackOwnerPort {
     var substrateReady: Bool { owner.playback.substrateReady }
     var player: AVPlayer { owner.player }
     var localSurface: UIView { owner.localSurface }
-    func play(_ request: NativePlaybackRequest) async throws { try await owner.play(request) }
+    func play(_ request: NativePlaybackRequest, tap: PlaybackDiagnostics.Span?) async throws { try await owner.play(request, tap: tap) }
     func stopPlayback() { owner.stopPlayback() }
     func progressWritten() async { await owner.progressWritten() }
     func pause() { owner.pause() }

@@ -80,15 +80,27 @@ public final class LocalPlaybackTransport {
             let actualContainer: LocalMediaContainer
             if let container { actualContainer = container }
             else {
-                let task = Task.detached { try LocalMediaContainer.detect(bytes.read(offset: 0, count: 4096)) }
+                let task = Task.detached { try await LocalMediaContainer.sniff(bytes) }
                 preflight = task
                 actualContainer = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+                try Task.checkCancellation()
                 guard generation == attempt, authorization() else { throw PlaybackTransportError.staleAuthority }
                 preflight = nil
             }
-            try await engine.prepare(source: bytes, container: actualContainer, validFor: clock.now.duration(to: deadline),
-                                     authorization: authorization)
-            guard generation == attempt, authorization() else { throw PlaybackTransportError.staleAuthority }
+            let preroll = PlaybackDiagnostics.shared.begin(.localPreroll, engine: .local)
+            do {
+                try await engine.prepare(source: bytes, container: actualContainer, validFor: clock.now.duration(to: deadline),
+                                         authorization: authorization)
+                guard generation == attempt, authorization() else { throw PlaybackTransportError.staleAuthority }
+                preroll?.finish()
+            } catch {
+                if generation != attempt || !authorization() || error is CancellationError {
+                    preroll?.finish(.cancelled)
+                } else {
+                    preroll?.finish((error as? LocalMediaError) == .timedOut ? .timedOut : .failed)
+                }
+                throw error
+            }
             arm(deadline, attempt)
             return attempt
         } catch {

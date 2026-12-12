@@ -56,6 +56,8 @@ public final class CookiePlaybackTransport {
     public typealias TicketSource = @MainActor () async throws -> PlaybackCookieTicket
     public let player: AVPlayer
     public var onAuthorityLoss: (@MainActor (PlaybackTransportError) -> Void)?
+    var onItemInstalled: (@MainActor () -> Void)?
+    var onItemReady: (@MainActor () -> Void)?
     /// The transient zero clock during renewal is not a playback checkpoint.
     private(set) var replacingItem = false
     private var generation: UInt64 = 0
@@ -148,7 +150,7 @@ public final class CookiePlaybackTransport {
                 // overlapping replacement still in progress is completed by
                 // the replacement path instead, which also clears its flag.
                 self.leased = (lease, leased.item)
-                observeFailure(of: leased.item, generation: expected)
+                observeStatus(of: leased.item, generation: expected)
                 armDeadlines(deadline: started.advanced(by: .seconds(ticket.expiresIn)), item: leased.item, generation: expected)
                 return
             }
@@ -166,7 +168,8 @@ public final class CookiePlaybackTransport {
             itemStatus?.invalidate()
             player.replaceCurrentItem(with: item)
             leased = (lease, item)
-            observeFailure(of: item, generation: expected)
+            onItemInstalled?()
+            observeStatus(of: item, generation: expected)
             armDeadlines(deadline: started.advanced(by: .seconds(ticket.expiresIn)), item: item, generation: expected)
             if previous != nil && position.isNumeric && position.seconds >= 0 {
                 let sought = await player.seek(to: position, toleranceBefore: .zero, toleranceAfter: .zero)
@@ -195,14 +198,21 @@ public final class CookiePlaybackTransport {
         }
     }
 
-    private func observeFailure(of item: AVPlayerItem, generation expected: UInt64) {
+    private func observeStatus(of item: AVPlayerItem, generation expected: UInt64) {
         itemStatus?.invalidate()
         itemStatus = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
             // Transfer only a Boolean and the operation fence between KVO's
             // callback executor and the main actor, never a raw AV error.
-            guard observed.status == .failed else { return }
+            let status = observed.status
+            guard status == .failed || status == .readyToPlay else { return }
+            let ready = status == .readyToPlay
             Task { @MainActor [weak self] in
                 guard let self, self.generation == expected else { return }
+                if ready {
+                    guard self.player.currentItem?.status == .readyToPlay else { return }
+                    self.onItemReady?()
+                    return
+                }
                 self.invalidate()
                 self.onAuthorityLoss?(.streamFailed)
             }

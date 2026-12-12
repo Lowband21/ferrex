@@ -2,7 +2,7 @@ import XCTest
 import FerrexConnectFfi
 import FerrexPresentationCore
 import FerrexPresentationFfi
-import FerrexFoundation
+@testable import FerrexFoundation
 
 final class BindingSmokeTests: XCTestCase {
     @MainActor
@@ -45,6 +45,11 @@ extension BindingSmokeTests {
         weak var released: DirectConnection?
         do {
             let connection = try DirectConnection(input: link)
+            let input = DiagnosticInput()
+            let probes = PlaybackDiagnostics(sink: { input.accept($0) })
+            let observer = PlaybackDirectPaths(probes: probes, reconnecting: false)
+            XCTAssertTrue(connection.observePaths(observer: observer))
+            XCTAssertFalse(connection.observePaths(observer: observer))
             released = connection
             let pending = Task { try await connection.connect() }
             pending.cancel()
@@ -59,6 +64,7 @@ extension BindingSmokeTests {
             catch { XCTFail("Closed connection returned the wrong error") }
             await connection.shutdown()
             await connection.shutdown()
+            XCTAssertTrue(input.events.isEmpty, "retired bridge delivered a path")
         }
         XCTAssertNil(released, "Swift wrapper must not be retained by a finished Rust future")
         let replacement = try DirectConnection(input: link)

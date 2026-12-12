@@ -33,12 +33,7 @@ final class LiveHomeFeed: HomeUpdateSource {
         self.data = data
     }
 
-    var homeAuthority: Authority? { canReadHome ? data?.scope?.authority : nil }
-
-    private var canReadHome: Bool {
-        guard let data, let scope = data.scope else { return false }
-        return data.repository.bound == scope
-    }
+    var homeAuthority: Authority? { data?.readBinding?.scope.authority }
 
     func observeHome(_ receive: @escaping @MainActor (HomeChange) -> Void) {
         data?.repository.catalogDidChange = { [weak self] state, complete in
@@ -47,7 +42,7 @@ final class LiveHomeFeed: HomeUpdateSource {
                 receive(.access)
                 return
             }
-            guard let scope = self.data?.scope, scope == state.scope, self.canReadHome else { return }
+            guard let scope = self.data?.readBinding?.scope, scope == state.scope else { return }
             let publication = HomePlacement(state, scope)
             let changed = complete || state.movieAccessor != nil || state.seriesAccessor != nil
             receive(.catalog(HomeCatalogUpdate(libraries: publication.libraries,
@@ -57,8 +52,31 @@ final class LiveHomeFeed: HomeUpdateSource {
     }
 
     func home() async -> HomeFeedOutcome {
-        guard let data, let scope = data.scope, canReadHome else { return .failure("Sign in to load Home.") }
-        let work = Task { @MainActor () throws -> HomeFeedOutcome in try await self.read(data, scope) }
+        guard let data, let binding = data.readBinding else { return .failure("Sign in to load Home.") }
+        // This work belongs to the session. The view leaving Home does not
+        // cancel the shared read or turn a completed read into a cancellation.
+        let work = Task { @MainActor () throws -> HomeFeedOutcome in
+            // The session can end before this work first runs. A departing
+            // view alone still leaves the session's shared read intact.
+            guard data.readBinding == binding else { return .failure(ClientCoreReadFailure.transport(.stale).message) }
+            let probe = PlaybackDiagnostics.shared.begin(.home, classifyUse: true)
+            do {
+                let result = try await self.read(data, binding)
+                guard data.readBinding == binding else {
+                    probe?.finish(.cancelled)
+                    return .failure(ClientCoreReadFailure.transport(.stale).message)
+                }
+                switch result {
+                case .ready: probe?.finish()
+                case .unsupported: probe?.finish(.unsupported)
+                case .refused, .failure: probe?.finish(.failed)
+                }
+                return result
+            } catch {
+                probe?.finish(error is CancellationError || data.readBinding != binding ? .cancelled : .failed)
+                throw error
+            }
+        }
         do {
             return try await work.value
         } catch {
@@ -66,9 +84,13 @@ final class LiveHomeFeed: HomeUpdateSource {
         }
     }
 
-    private func read(_ data: LiveClientData, _ scope: LibraryScope) async throws -> HomeFeedOutcome {
+    private func read(_ data: LiveClientData, _ binding: LibraryRepository.Binding) async throws -> HomeFeedOutcome {
+        let scope = binding.scope
         let stale = HomeFeedOutcome.failure(ClientCoreReadFailure.transport(.stale).message)
         let ask = NativeRequest(.get, path: Self.capabilitiesPath, accept: .json, evidence: [.reachability])
+        var phase = PlaybackDiagnostics.shared.begin(.homeCapabilities)
+        var outcome: PlaybackDiagnostic.Outcome = .failed
+        defer { phase?.finish(data.readBinding == binding ? outcome : .cancelled) }
         let capabilities: HomeCapabilities
         switch try await ClientCoreReads.exchange(data.send, ask).flatMap({ answer in
             ClientCoreReads.decoding {
@@ -78,7 +100,9 @@ final class LiveHomeFeed: HomeUpdateSource {
         case .failure(let failure): return failure.homeOutcome
         case .success(let decoded): capabilities = decoded
         }
-        guard data.scope == scope, canReadHome else { return stale }
+        guard data.readBinding == binding else { return stale }
+        phase?.finish()
+        phase = nil
         guard ClientCoreReads.canonical(capabilities.serverId) == scope.grant.serverID,
               let homeRead = capabilities.read else {
             return .unsupported
@@ -86,24 +110,27 @@ final class LiveHomeFeed: HomeUpdateSource {
         guard let request = ClientCoreReads.get(homeRead.path, evidence: [.reachability, .accessRefusal]) else {
             return .failure(ClientCoreReadFailure.response(.Malformed).message)
         }
+        phase = PlaybackDiagnostics.shared.begin(.homeRows)
         let answer: ClientCoreAnswer
         switch try await ClientCoreReads.exchange(data.send, request) {
         case .failure(let failure): return failure.homeOutcome
         case .success(let received): answer = received
         }
-        guard data.scope == scope, canReadHome else { return stale }
+        guard data.readBinding == binding else { return stale }
         let grant = scope.grant
         let decoded = await Task.detached(priority: .userInitiated) {
             HomeDecoding.rows(read: homeRead, answer: answer, grant: grant)
         }.value
-        guard data.scope == scope, canReadHome else { return stale }
+        guard data.readBinding == binding else { return stale }
         let rows: [HomeRow]
         switch decoded {
         case .failure(let failure): return failure.homeOutcome
         case .success(let decodedRows): rows = decodedRows
         }
-        var placement = await HomePlacement.load(data, scope)
-        guard data.scope == scope, canReadHome else { return stale }
+        phase?.finish()
+        phase = PlaybackDiagnostics.shared.begin(.homePlacement)
+        var placement = await HomePlacement.load(data, binding)
+        guard data.readBinding == binding else { return stale }
         var shown: [HomeFeedRow] = []
         for row in rows {
             guard let mapped = placement.row(row) else { return .failure(ClientCoreReadFailure.response(.Malformed).message) }
@@ -111,6 +138,7 @@ final class LiveHomeFeed: HomeUpdateSource {
         }
         var snapshot = HomeSnapshot(rows: shown)
         snapshot.unavailableTargets = placement.unavailable
+        outcome = .completed
         return .ready(snapshot)
     }
 }
@@ -193,13 +221,14 @@ struct HomePlacement {
         }
     }
 
-    static func load(_ data: LiveClientData, _ scope: LibraryScope) async -> HomePlacement {
+    static func load(_ data: LiveClientData, _ binding: LibraryRepository.Binding) async -> HomePlacement {
+        let scope = binding.scope
         let repository = data.repository
         let state = repository.state
         var cache = HomePlacement(state, scope)
         guard state.scope == scope else { return cache }
         for library in cache.libraries where scope.permits(library.id) {
-            guard data.scope == scope, repository.bound == scope else { break }
+            guard data.readBinding == binding else { break }
             switch library.kind {
             case .movies:
                 if cache.movies[library.id] == nil {

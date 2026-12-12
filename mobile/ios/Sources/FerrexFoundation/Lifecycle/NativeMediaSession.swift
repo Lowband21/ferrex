@@ -4,23 +4,18 @@ import Foundation
 import AVFoundation
 import MediaPlayer
 
-/// The app's shared audio session, behind a port so that when it is activated
-/// is observable in tests.
-@MainActor
-protocol NativeAudioSessionPort: AnyObject {
-    /// `.playback` for movies, active: audio continues in the background and
-    /// Picture in Picture is possible. It interrupts other apps' audio.
-    func activatePlayback() throws
-    /// Inactive, letting other apps' audio resume.
-    func deactivate()
-}
-
 @MainActor
 final class SystemAudioSession: NativeAudioSessionPort {
     func activatePlayback() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .moviePlayback)
-        try session.setActive(true)
+        do { try session.setCategory(.playback, mode: .moviePlayback) }
+        catch { throw AudioSessionFailure.configuration }
+        do { try session.setActive(true) }
+        catch { throw AudioSessionFailure.activation }
+    }
+    var output: AudioOutput {
+        let session = AVAudioSession.sharedInstance()
+        return AudioOutput(present: !session.currentRoute.outputs.isEmpty, volumeZero: session.outputVolume == 0)
     }
     func deactivate() {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -71,8 +66,9 @@ public final class NativeMediaSession {
     /// session's authority is untouched.
     var onMediaServicesReset: (@MainActor () -> Void)?
     private var revoking = false
-    private var audioActive = false
-    private let audio: any NativeAudioSessionPort
+    private let audio: PlaybackAudioSession
+    var onAudioChange: (@MainActor (PlaybackDiagnostic.Phase) -> Void)?
+    func sampleAudio(into sound: inout PlaybackSound) { audio.sample(into: &sound) }
     private let player: AVPlayer
     private let command: @MainActor (Command) -> Void
     private let observation: @MainActor (Observation) -> Void
@@ -92,6 +88,9 @@ public final class NativeMediaSession {
     private var lastPositionUS: UInt64?
     private var lastDurationUS: UInt64?
     private var resumeAfterInterruption = false
+    /// The engine can report its old rate after a pause, interruption or
+    /// activation failure. Keep the controls paused until playback is allowed.
+    private var pauseInEffect = false
     /// The owner released the item but still offers it, paused, until it
     /// resumes or clears it. Play is the only command that means anything.
     private(set) var parked = false
@@ -104,7 +103,7 @@ public final class NativeMediaSession {
     init(player: AVPlayer, audio: any NativeAudioSessionPort,
          command: @escaping @MainActor (Command) -> Void,
          observation: @escaping @MainActor (Observation) -> Void) {
-        self.player = player; self.audio = audio; self.command = command; self.observation = observation
+        self.player = player; self.audio = PlaybackAudioSession(audio); self.command = command; self.observation = observation
     }
     public func start() throws { try start(observeSystemEvents: true) }
 
@@ -189,9 +188,20 @@ public final class NativeMediaSession {
     func perform(_ remote: RemoteCommand) {
         guard hasAuthority else { return }
         switch remote {
-        case .play: command(.play)
-        case .pause: if !parked { command(.pause) }
-        case .toggle: command(lastPlaying && !parked ? .pause : .play)
+        case .play:
+            userRequestedPlayback()
+            command(.play)
+        case .pause:
+            cancelAutomaticResume()
+            if !parked { command(.pause) }
+        case .toggle:
+            if lastPlaying && !parked && !pauseInEffect {
+                cancelAutomaticResume()
+                command(.pause)
+            } else {
+                userRequestedPlayback()
+                command(.play)
+            }
         case .skip(let seconds):
             guard !parked, let position = lastPositionUS else { return }
             var target = max(0, Double(position) / 1_000_000 + seconds)
@@ -205,11 +215,15 @@ public final class NativeMediaSession {
     /// The system interrupted the audio session (a call, Siri, an alarm,
     /// another app's audio), or ended that interruption.
     func interruption(began: Bool, shouldResume: Bool) {
+        if began, deadline == nil, audio.state != .activated { return }
+        audio.interruption(began: began)
+        if deadline != nil, !parked { onAudioChange?(.interruption) }
         if began {
             // The system has deactivated the session and paused the audio. The
             // owner pauses too (and checkpoints); remember whether it played.
-            audioActive = false
-            resumeAfterInterruption = deadline != nil && !parked && (lastPlaying || player.rate > 0)
+            resumeAfterInterruption = deadline != nil && !parked && !pauseInEffect
+                && (lastPlaying || player.rate > 0)
+            holdPause()
             if deadline != nil, !parked { command(.pause) }
         } else {
             let resume = resumeAfterInterruption && shouldResume && hasAuthority && !parked
@@ -218,39 +232,59 @@ public final class NativeMediaSession {
         }
     }
 
+    private func holdPause() {
+        guard !pauseInEffect else { return }
+        pauseInEffect = true
+        guard hasAuthority, !parked, let lastPositionUS else { return }
+        publishNowPlaying(positionUS: lastPositionUS, durationUS: lastDurationUS, rate: 0)
+    }
+
+    func cancelAutomaticResume() {
+        resumeAfterInterruption = false
+        holdPause()
+    }
+
+    func userRequestedPlayback() {
+        resumeAfterInterruption = false
+        pauseInEffect = false
+        audio.userRequestedPlayback()
+    }
+
     /// Output loss pauses rather than continuing aloud on the speaker. Any
     /// other route change keeps playing on the new route.
     func routeChanged(_ reason: AVAudioSession.RouteChangeReason) {
-        guard reason == .oldDeviceUnavailable, deadline != nil, !parked else { return }
-        resumeAfterInterruption = false
-        command(.pause)
+        // An engine switch can be waiting for a ticket with no loaded item.
+        // Remember an output loss there too, without commanding a retired item.
+        if reason == .oldDeviceUnavailable { cancelAutomaticResume() }
+        guard deadline != nil, !parked else { return }
+        onAudioChange?(.outputChange)
+        if reason == .oldDeviceUnavailable { command(.pause) }
     }
 
     /// Every player item and the audio session's configuration are gone. The
     /// owner releases the item (not the session); the next playback configures
     /// and activates the audio session again.
     func mediaServicesReset() {
-        audioActive = false
+        audio.reset()
+        if deadline != nil, !parked { onAudioChange?(.mediaReset) }
         resumeAfterInterruption = false
         onMediaServicesReset?()
     }
 
-    /// Call right before the player starts. Starting playback is the only
-    /// thing that activates the audio session. A refusal (an ongoing call)
-    /// leaves the outcome to the system: AVPlayer activates the session itself
-    /// when it can, and an interruption reports what happened.
-    func activateForPlayback() {
-        guard !audioActive else { return }
-        do {
-            try audio.activatePlayback()
-            audioActive = true
-        } catch {}
+    /// Both engines must honor a refusal. Keep the current item paused so
+    /// an explicit Play can retry within the same verified lease.
+    @discardableResult
+    func activateForPlayback(startingItem: Bool = false) -> Bool {
+        guard hasAuthority, !parked else { return false }
+        defer { onAudioChange?(.sound) }
+        // A new decoder can finish loading after Pause, output loss or a
+        // refused activation. Admission alone cannot undo any of them.
+        guard !startingItem || !pauseInEffect else { return false }
+        let activated = audio.activate(engine: observationSource == .avPlayer ? .primary : .local)
+        if activated { pauseInEffect = false } else { holdPause() }
+        return activated
     }
-    private func releaseAudio() {
-        guard audioActive else { return }
-        audioActive = false
-        audio.deactivate()
-    }
+    private func releaseAudio() { audio.release() }
 
     /// Media authority is the owner's verified lease alone. The app's state is
     /// not part of it: the owner decides what the app's lifecycle releases.
@@ -302,15 +336,17 @@ public final class NativeMediaSession {
         beforeRevoke?()
         clearPresentation()
     }
-    /// Owner-only media replacement after all transports have been invalidated.
-    /// Account authority may remain current while one chosen item replaces
-    /// another; such a replacement keeps the audio session (`releasingAudio`
-    /// false), so other apps' audio does not resume in between.
-    func clearPresentation(releasingAudio: Bool = true) {
+    enum Replacement { case automatic, userRequested }
+
+    /// Replacements keep the audio session so other apps' audio does not
+    /// resume between items. Only a fresh Play can retry after an interruption
+    /// without an end notification. A fallback or redial has no such intent.
+    func clearPresentation(for replacement: Replacement? = nil) {
         deadline = nil
         leaseID = UUID()
         parked = false
         resumeAfterInterruption = false
+        if replacement != .automatic { pauseInEffect = false }
         lastPlaying = false
         lastPositionUS = nil
         lastDurationUS = nil
@@ -322,7 +358,11 @@ public final class NativeMediaSession {
         player.replaceCurrentItem(with: nil)
         for (command, _) in commands { command.isEnabled = false }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        if releasingAudio { releaseAudio() }
+        switch replacement {
+        case .userRequested?: audio.userRequestedPlayback()
+        case .automatic?: break
+        case nil: releaseAudio()
+        }
     }
     private func emitObservation() {
         guard observationSource == .avPlayer, deadline != nil, !parked else { return }
@@ -352,7 +392,8 @@ public final class NativeMediaSession {
         // The owner may revoke, park or replace the item while it consumes the
         // observation; never put the retired item back on the lock screen.
         guard leaseID == lease, deadline != nil, !parked else { return }
-        publishNowPlaying(positionUS: value.positionUS, durationUS: value.durationUS, rate: value.playing ? value.rate : 0)
+        publishNowPlaying(positionUS: value.positionUS, durationUS: value.durationUS,
+                          rate: value.playing && !pauseInEffect ? value.rate : 0)
     }
     private func publishNowPlaying(positionUS: UInt64, durationUS: UInt64?, rate: Double) {
         var info: [String: Any] = [

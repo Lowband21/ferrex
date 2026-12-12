@@ -1,7 +1,9 @@
 //! Process-owned runtime for native shells whose constructors are synchronous.
 use std::sync::{Arc, OnceLock};
 
-use crate::{Bridge, BridgeStatus, ConnectionDescriptor, TransferBytes};
+use crate::{
+    Bridge, BridgeStatus, ConnectionDescriptor, PathTiming, TransferBytes,
+};
 
 pub(crate) fn runtime() -> anyhow::Result<&'static tokio::runtime::Runtime> {
     static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, std::io::Error>> =
@@ -62,6 +64,15 @@ impl NativeConnection {
     }
     pub fn transferred(&self) -> TransferBytes {
         self.bridge.transferred()
+    }
+
+    /// Attach the same bounded observer as [Bridge::observe_paths].
+    pub fn observe_paths(
+        &self,
+        revision: impl Fn() -> u64 + Send + Sync + 'static,
+        report: impl Fn(u64, PathTiming) + Send + Sync + 'static,
+    ) -> bool {
+        self.bridge.observe_paths(revision, report)
     }
 
     pub async fn connect(&self) -> anyhow::Result<()> {

@@ -62,6 +62,26 @@ final class NativeConnectivityHintTests: XCTestCase {
         owner.networkChanged(.changed)
         try await eventually { owner.session.state.identity?.account == SessionAPIFixture.account("alice") }
         XCTAssertEqual(fixture.connects, 2)
+        XCTAssertEqual(fixture.reconnects, 1)
+    }
+
+    func testOnlyRememberedDialsUseTheReconnectLabel() async throws {
+        let fixture = HintConnection()
+        let owner = try await signedIn(fixture)
+        defer { owner.stop() }
+        XCTAssertEqual(fixture.connects, 1)
+        XCTAssertEqual(fixture.reconnects, 0)
+        try await owner.reconnect()
+        try await eventually { owner.session.state.identity != nil && owner.canBrowse }
+        XCTAssertEqual(fixture.connects, 2)
+        XCTAssertEqual(fixture.reconnects, 1)
+        try await owner.logout()
+        XCTAssertEqual(fixture.connects, 3)
+        XCTAssertEqual(fixture.reconnects, 2)
+        try await owner.login(username: "alice", password: "fixture")
+        try await eventually { owner.session.state.identity != nil && owner.canBrowse }
+        XCTAssertEqual(fixture.connects, 4)
+        XCTAssertEqual(fixture.reconnects, 3)
     }
 
     func testUnansweredVerificationIsAnOutageTheLifecycleRetriesWithoutTeardown() async throws {
@@ -232,6 +252,7 @@ final class HintConnection: NativeConnectionPort {
         for gate in gates { gate.resume() }
     }
     private(set) var connects = 0
+    private(set) var reconnects = 0
     private(set) var invalidations = 0
     private(set) var tickets = 0
     private var movie: String { playback?.origin.mediaID.uuidString.lowercased() ?? "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" }
@@ -250,6 +271,10 @@ final class HintConnection: NativeConnectionPort {
     func invalidate() {
         invalidations += 1
         api.invalidate()
+    }
+    func reconnect(input: String) async throws -> ConnectionProfile {
+        reconnects += 1
+        return try await connect(input: input)
     }
     func connect(input: String) async throws -> ConnectionProfile {
         connects += 1

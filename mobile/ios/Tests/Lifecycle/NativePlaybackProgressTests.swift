@@ -195,8 +195,7 @@ final class NativePlaybackProgressTests: XCTestCase {
     }
 
     func testLocalEndOfFileWritesItsWholeDuration() async throws {
-        let root = try corpus()
-        let origin = try AuthenticatedPlaybackFixture(bytes: Data(contentsOf: root.appendingPathComponent("remux-aac.mkv")))
+        let origin = try AuthenticatedPlaybackFixture(bytes: await MatchedAudioFixture.load().mkv)
         defer { origin.stop() }
         let (owner, fixture) = try await signedInOwner(origin)
         defer { owner.stop() }
@@ -236,17 +235,6 @@ final class NativePlaybackProgressTests: XCTestCase {
         NativePlaybackRequest(authority: authority, file: file, logical: UUID(), kind: kind, title: "Fixture movie",
                               startMS: startMS, facts: EngineFacts(fileExtension: name, videoCodec: "h264", audioCodec: nil,
                                                                    colorTransfer: nil, localEngine: true, primaryRefused: false))
-    }
-    private func corpus() throws -> URL {
-        #if SWIFT_PACKAGE
-        let bundle = Bundle.module
-        #else
-        let bundle = Bundle(for: Self.self)
-        #endif
-        guard let root = bundle.url(forResource: "GeneratedCorpus", withExtension: nil) else {
-            throw XCTSkip("Mandatory media matrix not staged: run apple-test with --media-fixtures and --media-fixtures-sha256; this skip is NOT media acceptance")
-        }
-        return root.appendingPathComponent("matrix")
     }
     private func window(containing view: UIView) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

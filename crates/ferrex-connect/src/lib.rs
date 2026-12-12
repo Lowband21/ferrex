@@ -21,7 +21,10 @@ pub mod route;
 pub mod tv_setup;
 pub use native::NativeConnection;
 
-pub use bridge::{Bridge, BridgeStatus, IdentityMismatch, TransferBytes};
+pub use bridge::{
+    Bridge, BridgeStatus, IdentityMismatch, PathAcquisition, PathTiming,
+    TransferBytes,
+};
 pub use ferrex_model::connection::{ConnectionDescriptor, ServerProfile};
 pub use iroh::{
     Endpoint, EndpointId, RelayUrl, SecretKey, TransportAddr,

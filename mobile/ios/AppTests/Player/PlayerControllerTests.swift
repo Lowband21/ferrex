@@ -16,6 +16,69 @@ final class PlayerControllerTests: XCTestCase {
     private typealias H = PlayerHarness
 
     @MainActor
+    func testTimingTheReadLeavesExplicitStartsAndClosedLookupsAlone() async throws {
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
+        let harness = PlayerHarness()
+        let path = MediaProgressRead.path(H.item)
+        harness.server.answer(path, corpus: ClientCoreCorpus.mediaProgressInProgress)
+        harness.server.held = [path]
+        harness.controller.play(H.request())
+        try await playerEventually { harness.server.waitingCount == 1 }
+        harness.controller.close()
+        harness.server.release()
+        try await playerEventually { capture.events.contains { $0.phase == .progressLookup } }
+        XCTAssertTrue(harness.owner.plays.isEmpty)
+        XCTAssertEqual(capture.events.map(\.outcome), [.cancelled, .cancelled])
+
+        harness.controller.play(H.request(start: .at(seconds: 754)))
+        try await playerEventually { harness.owner.plays.count == 1 }
+        XCTAssertEqual(harness.owner.plays.first?.startMS, 754_000)
+        XCTAssertTrue(harness.owner.receivedTap)
+        XCTAssertEqual(harness.server.paths(), [path])
+        let events = capture.events
+        XCTAssertEqual(events.map(\.phase), [.playRequest, .progressLookup, .playRequest])
+        XCTAssertEqual(events.map(\.use), [.first, .first, .repeatUse])
+        XCTAssertEqual(events.last?.outcome, .completed)
+        let json = String(decoding: try JSONEncoder().encode(events), as: UTF8.self)
+        for value in [path, H.item, H.file, "In Perpetuity", "754000", "progress/"] {
+            XCTAssertFalse(json.localizedCaseInsensitiveContains(value))
+        }
+        harness.controller.close()
+        // Close synchronously before the MainActor task can hand off to
+        // the owner. A stale task must neither open a file nor report launch.
+        harness.controller.play(H.request(start: .fromBeginning))
+        harness.controller.close()
+        try await playerEventually { capture.events.count == 4 }
+        XCTAssertEqual(harness.owner.plays.count, 1)
+        XCTAssertEqual(capture.events.last?.outcome, .cancelled)
+    }
+
+    @MainActor
+    func testCloseBeforeProgressTaskStartsDoesNotRequestOrTimeAReadInTheNextSession() async throws {
+        let harness = PlayerHarness()
+        let first = PlaybackProbeCapture()
+        first.start()
+        defer { first.stop() }
+        harness.controller.play(H.request())
+        harness.controller.close()
+        // Replace the sink before either MainActor task gets a turn.
+        let next = PlaybackProbeCapture()
+        next.start()
+        defer { next.stop() }
+        harness.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.owner.plays.count == 1 }
+        await Task.yield()
+        XCTAssertTrue(harness.server.paths().isEmpty)
+        XCTAssertEqual(first.events.map(\.phase), [.playRequest])
+        XCTAssertEqual(first.events.map(\.outcome), [.cancelled])
+        XCTAssertEqual(next.events.map(\.phase), [.playRequest])
+        XCTAssertEqual(next.events.map(\.outcome), [.completed])
+        harness.controller.close()
+    }
+
+    @MainActor
     func testABlockedGateShowsRustsCopyAndNeverReachesTheOwner() async throws {
         let harness = PlayerHarness()
         harness.readiness.readiness = Readiness(networkActions: true, networkMessage: nil, substrate: false)

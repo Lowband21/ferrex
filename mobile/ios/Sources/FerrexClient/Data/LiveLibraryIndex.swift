@@ -59,36 +59,50 @@ final class LiveLibraryIndex {
     nonisolated static let mismatch = "Library index query, identity, scope or completeness did not match"
     nonisolated static let invalidQuery = "Library query bounds are invalid; request not submitted"
 
-    private var negotiated: (scope: LibraryScope, value: CatalogIndexCapabilities, at: ContinuousClock.Instant)?
+    private var negotiated: (binding: LibraryRepository.Binding, value: CatalogIndexCapabilities, at: ContinuousClock.Instant)?
     private let clock = ContinuousClock()
 
     /// The server's order for `query` in `library`, with what the
     /// capabilities offer Browse (when they were read).
-    func read(_ query: LibraryBrowseQuery, in library: BrowseLibrary, data: LiveClientData, scope: LibraryScope) async
+    func read(_ query: LibraryBrowseQuery, in library: BrowseLibrary, data: LiveClientData,
+              binding: LibraryRepository.Binding, timing: PlaybackDiagnostics.Span?) async
         -> (capabilities: LibraryIndexCapabilities?, outcome: LibraryQueryOutcome) {
-        let work = Task { @MainActor () throws -> (capabilities: LibraryIndexCapabilities?, outcome: LibraryQueryOutcome) in
-            try await self.fetch(query, in: library, data: data, scope: scope)
+        // The session owns the read even when the view's task is cancelled.
+        // End its timing here so leaving the screen cannot relabel a completed page.
+        let work = Task { @MainActor () -> (capabilities: LibraryIndexCapabilities?, outcome: LibraryQueryOutcome) in
+            do {
+                let result = try await self.fetch(query, in: library, data: data, binding: binding)
+                let outcome: PlaybackDiagnostic.Outcome = switch result.outcome {
+                case .success: .completed
+                case .unsupported: .unsupported
+                case .preparing, .incomplete: .pending
+                case .failure: .failed
+                }
+                timing?.finish(data.readBinding == binding ? outcome : .cancelled)
+                return result
+            } catch {
+                timing?.finish(error is CancellationError || data.readBinding != binding ? .cancelled : .failed)
+                return (nil, .failure("The library read stopped. Retry."))
+            }
         }
-        do {
-            return try await work.value
-        } catch {
-            return (nil, .failure("The library read stopped. Retry."))
-        }
+        return await work.value
     }
 
     private func fetch(_ query: LibraryBrowseQuery, in library: BrowseLibrary, data: LiveClientData,
-                       scope: LibraryScope) async throws
+                       binding: LibraryRepository.Binding) async throws
         -> (capabilities: LibraryIndexCapabilities?, outcome: LibraryQueryOutcome) {
+        let scope = binding.scope
         let stale = LibraryQueryOutcome.failure(ClientCoreReadFailure.transport(.stale).message)
+        guard data.readBinding == binding else { return (nil, stale) }
         guard let canonical = query.canonical(), let wanted = canonical.catalogIndexQuery else {
             return (nil, .failure(Self.invalidQuery))
         }
         let offered: CatalogIndexCapabilities
-        switch try await negotiate(data, scope) {
+        switch try await negotiate(data, binding) {
         case .read(let value): offered = value
         case .refused(let outcome): return (nil, outcome)
         }
-        guard data.scope == scope else { return (nil, stale) }
+        guard data.readBinding == binding else { return (nil, stale) }
         let capabilities = LibraryIndexCapabilities(offered)
         let target = IndexTarget(library: library.id.value, kind: library.kind == .movies ? .movie : .series,
                                  query: canonical)
@@ -114,19 +128,20 @@ final class LiveLibraryIndex {
         let cache = await IndexCache.load(target, data: data, scope: scope)
         var asked = 0
         while true {
-            guard data.scope == scope else { return (nil, stale) }
+            guard data.readBinding == binding else { return (nil, stale) }
             let answer: ClientCoreAnswer
-            switch try await ClientCoreReads.exchange(data.send, native) {
+            let response = try await ClientCoreReads.exchange(data.send, native)
+            guard data.readBinding == binding else { return (nil, stale) }
+            switch response {
             case .failure(let failure):
                 negotiated = nil
                 return (capabilities, .failure(failure.message))
             case .success(let received): answer = received
             }
-            guard data.scope == scope else { return (nil, stale) }
             let read = await Task.detached(priority: .userInitiated) {
                 LibraryIndexReading.read(answer, request: request, target: target, authority: authority, cache: cache)
             }.value
-            guard data.scope == scope else { return (nil, stale) }
+            guard data.readBinding == binding else { return (nil, stale) }
             switch read {
             case .preparing(let seconds) where asked < Self.preparingRetries:
                 asked += 1
@@ -143,8 +158,8 @@ final class LiveLibraryIndex {
         }
     }
 
-    private func negotiate(_ data: LiveClientData, _ scope: LibraryScope) async throws -> IndexCapabilitiesRead {
-        if let negotiated, negotiated.scope == scope, clock.now - negotiated.at < Self.capabilitiesLifetime {
+    private func negotiate(_ data: LiveClientData, _ binding: LibraryRepository.Binding) async throws -> IndexCapabilitiesRead {
+        if let negotiated, negotiated.binding == binding, clock.now - negotiated.at < Self.capabilitiesLifetime {
             return .read(negotiated.value)
         }
         negotiated = nil
@@ -154,7 +169,7 @@ final class LiveLibraryIndex {
             return .refused(.failure(failure.message))
         case .success(let answer):
             let read = IndexCapabilitiesRead(answer)
-            if case .read(let capabilities) = read, data.scope == scope { negotiated = (scope, capabilities, clock.now) }
+            if case .read(let capabilities) = read, data.readBinding == binding { negotiated = (binding, capabilities, clock.now) }
             return read
         }
     }

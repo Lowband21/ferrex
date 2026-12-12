@@ -20,6 +20,7 @@ public final class DirectConnectionHost {
     public private(set) var profile: ConnectionProfile?
     private var generation = UUID()
     private var bridge: DirectConnection?
+    private var pathObserver: PlaybackDirectPaths?
     private var route: URL?
     private var session: BoundedRequestSession?
     /// Long-lived sockets get their own session: the request session's
@@ -40,6 +41,8 @@ public final class DirectConnectionHost {
         generation = UUID()
         setup?.cancel()
         setup = nil
+        pathObserver?.invalidate()
+        pathObserver = nil
         bridge?.stop()
         bridge = nil
         session?.invalidateAndCancel()
@@ -51,6 +54,17 @@ public final class DirectConnectionHost {
     }
 
     public func connect(input: String) async throws -> ConnectionProfile {
+        try await open(input: input, reconnecting: false)
+    }
+
+    func reconnect(input: String) async throws -> ConnectionProfile {
+        try await open(input: input, reconnecting: true)
+    }
+
+    private func open(input: String, reconnecting: Bool) async throws -> ConnectionProfile {
+        let probe = PlaybackDiagnostics.shared.begin(.connection, classifyUse: true)
+        var outcome: PlaybackDiagnostic.Outcome = .failed
+        defer { probe?.finish(outcome) }
         invalidate()
         let attempt = generation
         let candidate: ConnectionProfile
@@ -61,16 +75,21 @@ public final class DirectConnectionHost {
                 candidate = try connectionProfile(input: input)
             }
         } catch {
+            if generation != attempt || error is CancellationError { outcome = .cancelled }
             if error is CancellationError { throw CancellationError() }
             throw Failure.refused(Self.classify(error))
         }
         try Task.checkCancellation()
-        guard generation == attempt else { throw Failure.stale }
+        guard generation == attempt else { outcome = .cancelled; throw Failure.stale }
         do {
             let address: String
             if candidate.direct {
                 let handle = try DirectConnection(input: candidate.savedEndpoint)
                 bridge = handle // registered BEFORE any suspension
+                if probe != nil {
+                    let observer = PlaybackDirectPaths(reconnecting: reconnecting)
+                    if handle.observePaths(observer: observer) { pathObserver = observer }
+                }
                 try await withTaskCancellationHandler {
                     try await handle.connect()
                 } onCancel: {
@@ -108,8 +127,10 @@ public final class DirectConnectionHost {
             socketSession = URLSession(configuration: sockets, delegate: redirects, delegateQueue: nil)
             route = url
             profile = candidate
+            outcome = .completed
             return candidate
         } catch {
+            if generation != attempt || error is CancellationError { outcome = .cancelled }
             if generation == attempt { invalidate() }
             // URL errors can embed the secret route; expose only typed failure.
             if error is CancellationError { throw CancellationError() }

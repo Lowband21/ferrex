@@ -20,10 +20,9 @@ public enum NativePlaybackStop: Equatable, Sendable {
     case parked
     /// The item's media grant lapsed and it could not be offered again.
     case grantLapsed
-    /// The player lost the stream after it had shown frames: unreadable or lost.
+    /// The stream failed after primary playback began or local playback showed pictures.
     case streamFailed
-    /// The engine could not play the file at all: it failed before its first
-    /// frame. Retrying the same file on the same engine fails again.
+    /// The engine failed before reaching its playback fallback threshold.
     case unplayable(engine: NativePlaybackEngine)
     /// Paused in the background for longer than the paused grace (ten minutes,
     /// as Android's playback service): released for good.
@@ -37,7 +36,7 @@ public enum NativePlaybackStop: Equatable, Sendable {
 
 /// The engine that plays an item: the platform player (AVPlayer), or the
 /// bundled local decoder over the original source bytes.
-public enum NativePlaybackEngine: Equatable, Sendable {
+public enum NativePlaybackEngine: String, Equatable, Encodable, Sendable {
     case primary
     case local
 }
@@ -107,6 +106,9 @@ public final class NativePlaybackState {
     public internal(set) var engine: NativePlaybackEngine?
     /// The active engine's last observation (position, duration, rate).
     public internal(set) var observation: NativeMediaSession.Observation?
+    /// The active item only. Empty when it is released or replaced.
+    public internal(set) var sound: PlaybackSound?
+    public internal(set) var readiness = PlaybackReadiness()
     /// Playback can be admitted now: native permits are bound to the verified
     /// grant and a route exists. False while the session connects, after it
     /// ends, and while an outage keeps it from verifying again.

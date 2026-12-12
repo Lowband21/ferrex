@@ -43,6 +43,12 @@ final class LiveClientData: ClientDataSession {
     /// A new request id for the library index (canonical lowercase). Tests replace it.
     var makeRequestID: @MainActor () -> String = { UUID().uuidString.lowercased() }
     private(set) var scope: LibraryScope?
+    /// A refusal keeps the scope for recovery while it withdraws access.
+    /// Check the repository binding as well before timing or continuing a read.
+    var readBinding: LibraryRepository.Binding? {
+        guard let binding = repository.binding, binding.scope == scope else { return nil }
+        return binding
+    }
     private var startup: Task<Void, Never>?
     /// Ends once the startup refresh has published the library list, or stopped.
     private var listing: Task<Void, Never>?

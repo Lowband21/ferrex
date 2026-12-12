@@ -1,4 +1,5 @@
 import Foundation
+import FerrexFoundation
 import FerrexPresentationCore
 
 /// Browse's libraries from library sync (LIB-01, LIB-02, LIB-04, LIB-10).
@@ -25,9 +26,13 @@ final class LiveLibraryCatalog: LibraryCatalog {
             return LibraryCatalogSnapshot(libraries: [], status: LibraryCacheStatus(freshness: .empty),
                                           error: "Sign in to browse libraries.")
         }
+        let binding = data.readBinding
+        let probe = binding != nil
+            ? PlaybackDiagnostics.shared.begin(.libraryVisible, classifyUse: true) : nil
         await data.librariesListed()
         let state = data.repository.state
-        guard data.scope == scope, state.scope == scope else {
+        guard let binding, data.readBinding == binding, state.scope == scope else {
+            probe?.finish(.cancelled)
             return LibraryCatalogSnapshot(libraries: [], status: LibraryCacheStatus(freshness: .syncing))
         }
         let libraries = state.libraries.compactMap(Self.browseLibrary)
@@ -38,22 +43,29 @@ final class LiveLibraryCatalog: LibraryCatalog {
             default: break
             }
         }
+        probe?.finish(error == nil ? .completed : .failed)
         return LibraryCatalogSnapshot(libraries: libraries, status: state.freshness.cacheStatus, error: error)
     }
 
     func query(_ query: LibraryBrowseQuery, in library: BrowseLibrary) async -> LibraryQueryResponse {
-        guard let data, let scope = data.scope, scope.permits(library.id.value) else {
+        guard let data, let binding = data.readBinding, binding.scope.permits(library.id.value) else {
             return LibraryQueryResponse(capabilities: nil, outcome: .failure("This library is not available to this account."))
         }
+        let scope = binding.scope
+        let probe = PlaybackDiagnostics.shared.begin(.libraryPage, classifyUse: true)
         let repository = data.repository
         if library.kind == .movies,
            let info = repository.state.libraries.first(where: { $0.id == library.id.value && $0.kind == .movies }) {
             await repository.syncMovieLibrary(scope, info)
         }
-        guard data.scope == scope else {
+        guard data.readBinding == binding else {
+            probe?.finish(.cancelled)
             return LibraryQueryResponse(capabilities: nil, outcome: .failure(ClientCoreReadFailure.transport(.stale).message))
         }
-        let read = await index.read(query, in: library, data: data, scope: scope)
+        let read = await index.read(query, in: library, data: data, binding: binding, timing: probe)
+        guard data.readBinding == binding else {
+            return LibraryQueryResponse(capabilities: nil, outcome: .failure(ClientCoreReadFailure.transport(.stale).message))
+        }
         return LibraryQueryResponse(capabilities: read.capabilities, outcome: read.outcome,
                                     status: status(of: library, in: scope))
     }

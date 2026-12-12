@@ -144,18 +144,36 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
     }
 
     init(transport: any ArtworkTransport, disk: ArtworkDiskCache, policy: Policy = .standard,
+         fetchGate: ArtworkGate? = nil,
          now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }) {
         self.transport = transport
         self.disk = disk
         self.policy = policy
         self.now = now
         memory = ArtworkMemoryCache(costLimit: policy.budget.memoryBytes)
-        fetchGate = ArtworkGate(limit: policy.fetchLimit)
+        self.fetchGate = fetchGate ?? ArtworkGate(limit: policy.fetchLimit)
         batcher = ArtworkManifestBatcher(
             window: policy.manifestWindow,
             fetch: { [weak self] keys in
                 guard let self else { return .failure(.unavailable("Artwork is not available")) }
-                return try await self.transport.manifest(keys)
+                try Task.checkCancellation()
+                let generation = self.generation
+                let probe = PlaybackDiagnostics.shared.begin(.artworkManifest, classifyUse: true)
+                do {
+                    let result = try await self.transport.manifest(keys)
+                    if let probe, self.current(generation) {
+                        switch result {
+                        case .failure: probe.finish(.failed)
+                        case .success(let statuses):
+                            let pending = statuses.values.contains { if case .pending = $0 { true } else { false } }
+                            probe.finish(pending ? .pending : .completed)
+                        }
+                    } else { probe?.finish(.cancelled) }
+                    return result
+                } catch {
+                    probe?.finish(error is CancellationError || !self.current(generation) ? .cancelled : .failed)
+                    throw error
+                }
             },
             deliver: { [weak self] key, status in self?.remember(status, for: key) })
         warning = MemoryWarningObserver { [weak self] in self?.memory.removeAll() }
@@ -194,7 +212,11 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
     /// `key` decoded to cover `target`, or nil (the slot's placeholder).
     func image(_ key: ArtworkKey, covering target: ArtworkTarget, scale: CGFloat) async -> UIImage? {
         guard partition != nil, !withdrawn else { return nil }
-        if let hit = memory.image(for: key, covering: target) { return Self.image(hit, scale: scale) }
+        let memoryRead = PlaybackDiagnostics.shared.begin(.artworkMemory)
+        if let hit = memory.image(for: key, covering: target) {
+            memoryRead?.finish(.cached)
+            return Self.image(hit, scale: scale)
+        }
         if let until = failures[key] {
             guard now() >= until else { return nil }
             failures[key] = nil
@@ -278,10 +300,14 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
         var cached: ArtworkDiskCache.Entry?
         // The outage a cached copy stands in for, when it shows unconfirmed.
         var offline: ArtworkFailure?
+        let resolving = PlaybackDiagnostics.shared.begin(.artworkResolve)
+        let remembered = listener == nil
         switch await resolveUnlessOffline(key, generation: generation, partition: partition) {
         case .token(let resolved):
+            resolving?.finish(remembered ? .cached : .completed)
             token = resolved
         case .outage(let failure):
+            resolving?.finish(.failed)
             // Offline: what this account cached under this grant still shows.
             guard let entry = await cachedCopy(of: key, in: partition, generation: generation) else {
                 return current(generation) ? .failed(failure) : .cancelled
@@ -290,20 +316,25 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
             token = entry.token
             offline = failure
         case .offline(let entry):
+            resolving?.finish(.cached)
             cached = entry
             token = entry.token
             offline = .unavailable("Network unavailable")
         case .failed(let failure):
+            resolving?.finish(.failed)
             return .failed(failure)
         case .cancelled:
+            resolving?.finish(.cancelled)
             return .cancelled
         }
         guard current(generation) else { return .cancelled }
 
         if cached == nil {
+            let diskRead = PlaybackDiagnostics.shared.begin(.artworkDiskRead)
             await diskOrder?.value
-            guard current(generation) else { return .cancelled }
+            guard current(generation) else { diskRead?.finish(.cancelled); return .cancelled }
             if let entry = await disk.entry(for: key, in: partition), entry.token == token { cached = entry }
+            diskRead?.finish(current(generation) ? (cached == nil ? .completed : .cached) : .cancelled)
         }
         if let cached {
             guard current(generation) else { return .cancelled }
@@ -338,7 +369,7 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
         let blobKey = BlobKey(generation: generation, token: token, category: key.category)
         let budget = policy.budget.blobBytes(for: key.category)
         guard let fetched = await blobs.value(for: blobKey, work: { [weak self] in
-            await self?.fetch(token, budget: budget) ?? nil
+            await self?.fetch(token, budget: budget, generation: generation) ?? nil
         }) ?? nil, current(generation) else { return .cancelled }
         let blob: ArtworkBlob
         switch fetched {
@@ -349,7 +380,9 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
             return current(generation) ? .failed(.invalid("Image could not be decoded")) : .cancelled
         }
         guard current(generation) else { return .cancelled }
-        await disk.store(blob.bytes, token: token, for: key, in: partition)
+        let write = PlaybackDiagnostics.shared.begin(.artworkDiskWrite)
+        let stored = await disk.store(blob.bytes, token: token, for: key, in: partition)
+        write?.finish(current(generation) ? (stored ? .completed : .failed) : .cancelled)
         return .loaded(decoded)
     }
 
@@ -416,18 +449,39 @@ final class LiveArtwork: BrowseImageSource, DetailImageSource, ClientDataSession
         }
     }
 
-    private func fetch(_ token: String, budget: Int) async -> Result<ArtworkBlob, ArtworkFailure>? {
-        guard await fetchGate.enter() else { return nil }
+    private func fetch(_ token: String, budget: Int, generation: UInt64) async -> Result<ArtworkBlob, ArtworkFailure>? {
+        guard current(generation), !Task.isCancelled else { return nil }
+        let queue = PlaybackDiagnostics.shared.begin(.artworkQueue)
+        guard await fetchGate.enter() else { queue?.finish(.cancelled); return nil }
         defer { fetchGate.leave() }
-        do { return try await transport.blob(token, budget: budget) } catch { return nil }
+        // A slot can be handed off just before the binding changes, while
+        // this task is still waiting for its turn on the main actor.
+        guard current(generation), !Task.isCancelled else { queue?.finish(.cancelled); return nil }
+        queue?.finish()
+        let fetch = PlaybackDiagnostics.shared.begin(.artworkFetch, classifyUse: true)
+        do {
+            let result = try await transport.blob(token, budget: budget)
+            if !current(generation) { fetch?.finish(.cancelled) }
+            else if case .success = result { fetch?.finish() }
+            else { fetch?.finish(.failed) }
+            return result
+        } catch {
+            fetch?.finish(error is CancellationError || !current(generation) ? .cancelled : .failed)
+            return nil
+        }
     }
 
     /// Decodes off the main actor and keeps the pixels when still current.
     private func decode(_ bytes: Data, for key: ArtworkKey, covering target: ArtworkTarget,
                         generation: UInt64) async -> ArtworkDecoded? {
+        let probe = PlaybackDiagnostics.shared.begin(.artworkDecode, classifyUse: true)
         guard ArtworkFormat.sniff(bytes) != nil,
               let decoded = try? await decoder.decode(bytes, covering: target, maximumPixels: policy.budget.sourcePixels),
-              current(generation) else { return nil }
+              current(generation) else {
+            probe?.finish(current(generation) ? .failed : .cancelled)
+            return nil
+        }
+        probe?.finish()
         memory.insert(decoded, for: key)
         return decoded
     }

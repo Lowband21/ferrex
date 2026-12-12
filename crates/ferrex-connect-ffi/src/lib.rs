@@ -8,7 +8,7 @@ mod client_core;
 pub use client_core::{CatalogIndexHandle, HomeHandle, SeriesWatchHandle};
 
 use ferrex_connect::{
-    BridgeStatus, NativeConnection, ServerProfile,
+    BridgeStatus, NativeConnection, PathAcquisition, ServerProfile,
     tv_setup::{
         self, SetupError, SetupListener, SetupRequest, SetupSession,
         SetupUpdate, on_runtime,
@@ -104,6 +104,35 @@ pub enum DirectConnectionStatus {
     Closed,
 }
 
+/// What the bridge did when asked for a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DirectPathUse {
+    /// Made an initial connection attempt.
+    Dial,
+    /// Replaced a closed connection.
+    Redial,
+    /// Used an open connection.
+    Reuse,
+}
+
+/// Called from an arbitrary worker. The host must return promptly and must
+/// never hold the connection. No URLs, errors or transfer details cross here.
+#[uniffi::export(callback_interface)]
+pub trait DirectPathObserver: Send + Sync {
+    /// The in-memory receiver revision before the wait. Zero skips it.
+    /// Only compare this value for cancellation. Never record or export it.
+    fn recording_revision(&self) -> u64;
+
+    /// The wait includes contention for the shared path.
+    fn observed(
+        &self,
+        revision: u64,
+        usage: DirectPathUse,
+        millis: u32,
+        succeeded: bool,
+    );
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct DirectTransfer {
     pub received: u64,
@@ -148,6 +177,28 @@ impl DirectConnection {
             }
             BridgeStatus::Closed => DirectConnectionStatus::Closed,
         }
+    }
+
+    /// Install once, before connect. No callback when the bridge is closed.
+    pub fn observe_paths(&self, observer: Box<dyn DirectPathObserver>) -> bool {
+        let observer: Arc<dyn DirectPathObserver> = observer.into();
+        let begin = observer.clone();
+        self.0.observe_paths(
+            move || begin.recording_revision(),
+            move |revision, timing| {
+                let usage = match timing.acquisition {
+                    PathAcquisition::Dial => DirectPathUse::Dial,
+                    PathAcquisition::Redial => DirectPathUse::Redial,
+                    PathAcquisition::Reuse => DirectPathUse::Reuse,
+                };
+                observer.observed(
+                    revision,
+                    usage,
+                    timing.elapsed_ms,
+                    timing.succeeded,
+                );
+            },
+        )
     }
 
     pub fn transferred(&self) -> DirectTransfer {

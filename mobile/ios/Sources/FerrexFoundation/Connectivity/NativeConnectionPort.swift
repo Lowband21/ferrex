@@ -10,6 +10,8 @@ protocol NativeConnectionPort: AnyObject {
     var beforeInvalidate: (@MainActor () -> Void)? { get set }
     func invalidate()
     func connect(input: String) async throws -> ConnectionProfile
+    /// Same dial for a remembered endpoint. Only the diagnostics label differs.
+    func reconnect(input: String) async throws -> ConnectionProfile
     func mediaEndpoint(mediaID: UUID, lifetime: NativeResourceLifetime) throws -> NativeMediaEndpoint
     func request(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?) async throws -> (Data, Int)
     /// The product request seam's transport: the answer with its headers. An
@@ -25,6 +27,10 @@ protocol NativeConnectionPort: AnyObject {
 /// product seam: headers are empty, the limit is left to the owner's check of
 /// the answer, and sockets and TV setup are unavailable.
 extension NativeConnectionPort {
+    func reconnect(input: String) async throws -> ConnectionProfile {
+        try await connect(input: input)
+    }
+
     func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,
                   limit: Int) async throws -> NativeExchange {
         let (data, status) = try await request(path: path, query: query, method: method, headers: headers, body: body)

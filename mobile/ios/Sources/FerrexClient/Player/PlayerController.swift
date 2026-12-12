@@ -59,6 +59,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     @ObservationIgnored private var awaitingAdmission = false
     @ObservationIgnored private var lastSeconds: Double?
     @ObservationIgnored private var reads: [OpId: Task<Void, Never>] = [:]
+    @ObservationIgnored private var tap: PlaybackDiagnostics.Span?
     @ObservationIgnored private var playTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
     /// How long a closed playback's last progress write may hold the page's
@@ -122,7 +123,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     func play(_ request: DetailPlayRequest) {
         guard let authority else { return }
+        let tap = PlaybackDiagnostics.shared.playStart()
         replaceCurrent()
+        self.tap = tap
         self.request = request
         title = request.title
         presented = true
@@ -213,9 +216,18 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         switch effect {
         case .readProgress(let op, _, let media):
             let send = self.send
+            let current = generation
             reads[op] = Task { @MainActor [weak self] in
+                // Closing or switching sessions can win before the task
+                // starts. Neither the old read nor a new probe belongs there.
+                guard !Task.isCancelled, self?.generation == current else { return }
+                let probe = PlaybackDiagnostics.shared.begin(.progressLookup, classifyUse: true)
                 let answer = try? await MediaProgressRead.read(media, send: send)
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.generation == current else {
+                    probe?.finish(.cancelled)
+                    return
+                }
+                if case .success? = answer { probe?.finish() } else { probe?.finish(.failed) }
                 self.reads[op] = nil
                 self.step(.effect(op: op, result: Self.progressResult(answer)))
             }
@@ -269,9 +281,13 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         let current = generation
         let owner = self.owner
         let detail = self.detail
+        let tap = self.tap
+        self.tap = nil
         playTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, self?.generation == current else { tap?.finish(.cancelled); return }
+            tap?.finish()
             do {
-                try await owner.play(native)
+                try await owner.play(native, tap: tap)
                 guard let self, self.generation == current else { return }
                 self.awaitingAdmission = false
                 self.ownerChanged()
@@ -352,6 +368,8 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     private func fail(_ failure: PlayerFailure) {
+        tap?.finish(.failed)
+        tap = nil
         let played = launched != nil
         stopFollowing()
         endLayer()
@@ -395,6 +413,8 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     private func stopFollowing() {
+        tap?.finish(.cancelled)
+        tap = nil
         for read in reads.values { read.cancel() }
         reads.removeAll()
         playTask?.cancel()

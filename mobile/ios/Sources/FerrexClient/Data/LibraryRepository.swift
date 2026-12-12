@@ -105,7 +105,16 @@ final class LibraryRepository {
     static let hydratedBundleLimit = 8
 
     private(set) var state = LibraryRepositoryState()
-    private(set) var bound: LibraryScope?
+    /// Two equal grants can straddle a withdrawal. Old read tasks must
+    /// not resume in the later binding. This token never leaves the app.
+    struct Binding: Equatable {
+        let scope: LibraryScope
+        private let interval = UUID()
+
+        fileprivate init(_ scope: LibraryScope) { self.scope = scope }
+    }
+    private(set) var binding: Binding?
+    var bound: LibraryScope? { binding?.scope }
     /// A new verified cache view, the library list changing, or withdrawal
     /// (nil). Progress alone does not cause consumers to rescan a catalog.
     /// A successful complete sync can also establish an item's deletion.
@@ -143,7 +152,7 @@ final class LibraryRepository {
     /// scope stays, and the cache admits only this scope's partition.
     func bind(_ scope: LibraryScope) {
         guard scope != bound else { return }
-        bound = scope
+        binding = Binding(scope)
         reset()
         enqueue { await $0.admit(scope.partition) }
     }
@@ -151,7 +160,7 @@ final class LibraryRepository {
     /// No scope is bound (signed out): nothing stays published or admitted.
     func unbind() {
         guard bound != nil else { return }
-        bound = nil
+        binding = nil
         reset()
         enqueue { await $0.revoke() }
     }
@@ -198,10 +207,18 @@ final class LibraryRepository {
     func refreshLibraries(_ scope: LibraryScope, selectedLibraryId: String? = nil, syncSelected: Bool = true,
                           syncSeriesSelected: Bool = true,
                           listed: (@MainActor () -> Void)? = nil) async -> LibraryRepositoryState {
+        // A replaced startup task must not consume the new session's
+        // first-use marker or start a list read when it finally runs.
+        guard bound == scope else { return LibraryRepositoryState() }
+        guard !Task.isCancelled else { return state }
+        let probe = PlaybackDiagnostics.shared.begin(.libraryReady, classifyUse: true)
         do {
-            return try await refresh(scope, selectedLibraryId: selectedLibraryId, syncSelected: syncSelected,
-                                     syncSeriesSelected: syncSeriesSelected, listed: listed)
+            let result = try await refresh(scope, selectedLibraryId: selectedLibraryId, syncSelected: syncSelected,
+                                           syncSeriesSelected: syncSeriesSelected, listed: listed)
+            probe?.finish(bound == scope && result.scope == scope ? result.freshness.diagnosticOutcome : .cancelled)
+            return result
         } catch {
+            probe?.finish(error is CancellationError || bound != scope ? .cancelled : .failed)
             return state
         }
     }
@@ -227,19 +244,29 @@ final class LibraryRepository {
     private func refresh(_ scope: LibraryScope, selectedLibraryId: String?, syncSelected: Bool,
                          syncSeriesSelected: Bool, listed: (@MainActor () -> Void)?) async throws
         -> LibraryRepositoryState {
-        guard scope == bound else { return LibraryRepositoryState() }
         await admitted()
+        try Task.checkCancellation()
+        guard scope == bound else { return LibraryRepositoryState() }
         var syncing = state
         syncing.scope = scope
         syncing.freshness = .syncing
         publish(syncing)
 
         let libraries: [LibraryInfo]
-        let load = try await loadLibraries(scope)
+        var probe = PlaybackDiagnostics.shared.begin(.libraryList, classifyUse: true)
+        var listResult: PlaybackDiagnostic.Outcome = .failed
+        defer { probe?.finish(bound == scope ? listResult : .cancelled) }
+        let load: LibraryLoad
+        do { load = try await loadLibraries(scope) }
+        catch {
+            if error is CancellationError { listResult = .cancelled }
+            throw error
+        }
         // A refresh its owner replaced or stopped goes no further.
         try Task.checkCancellation()
         switch load {
         case .online(let list):
+            listResult = .completed
             var next = state
             next.scope = scope
             next.libraries = list
@@ -247,6 +274,7 @@ final class LibraryRepository {
             publish(next)
             libraries = list
         case .cached(let list, let failure):
+            listResult = .cached
             var next = state
             next.scope = scope
             next.libraries = list
@@ -265,6 +293,8 @@ final class LibraryRepository {
             next.freshness = .errorRetryable(message: failure.message, classification: failure.classification)
             return publish(next)
         }
+        probe?.finish(bound == scope ? listResult : .cancelled)
+        probe = nil
         listed?()
 
         guard let first = libraries.first else {
@@ -759,9 +789,32 @@ final class LibraryRepository {
         let task = Task { @MainActor [weak self] () -> LibraryRepositoryState in
             guard let self else { return LibraryRepositoryState() }
             defer { if self.jobs[key]?.token == token { self.jobs[key] = nil } }
-            do { return try await work(self) } catch { return self.state }
+            guard !Task.isCancelled, self.bound == key.scope, self.jobs[key]?.token == token else {
+                return LibraryRepositoryState()
+            }
+            let probe = PlaybackDiagnostics.shared.begin(.librarySync, classifyUse: true)
+            do {
+                let result = try await work(self)
+                let current = self.bound == key.scope && self.jobs[key]?.token == token && result.scope == key.scope
+                probe?.finish(current ? result.freshness.diagnosticOutcome : .cancelled)
+                return result
+            } catch {
+                probe?.finish(error is CancellationError || self.bound != key.scope ? .cancelled : .failed)
+                return self.state
+            }
         }
         jobs[key] = (token, task)
         return await task.value
+    }
+}
+
+private extension LibrarySyncFreshness {
+    var diagnosticOutcome: PlaybackDiagnostic.Outcome {
+        switch self {
+        case .fresh, .empty: .completed
+        case .syncing, .seriesCacheIncomplete: .pending
+        case .staleOffline: .cached
+        case .corruptRebuilding, .errorRetryable: .failed
+        }
     }
 }

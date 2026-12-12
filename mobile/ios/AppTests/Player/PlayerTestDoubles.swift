@@ -14,9 +14,14 @@ final class FakePlaybackOwner: PlaybackOwnerPort {
     var phase: NativePlaybackState.Phase = .idle
     var engine: NativePlaybackEngine?
     var position: PlaybackPosition?
+    var sound: PlaybackSound?
+    var readiness: PlaybackReadiness?
+    func primaryDisplayReady(_ item: AVPlayerItem) {}
+    func refreshPlaybackSound() {}
     var substrateReady = true
     let player = AVPlayer()
     let localSurface = UIView()
+    @ObservationIgnored private(set) var receivedTap = false
     @ObservationIgnored private(set) var plays: [NativePlaybackRequest] = []
     @ObservationIgnored var playError: (any Error)?
     @ObservationIgnored private(set) var stops = 0
@@ -24,7 +29,8 @@ final class FakePlaybackOwner: PlaybackOwnerPort {
     @ObservationIgnored private(set) var resumes = 0
     @ObservationIgnored private(set) var seeks: [Double] = []
 
-    func play(_ request: NativePlaybackRequest) async throws {
+    func play(_ request: NativePlaybackRequest, tap: PlaybackDiagnostics.Span?) async throws {
+        receivedTap = tap != nil
         plays.append(request)
         if let playError { throw playError }
         engine = .primary

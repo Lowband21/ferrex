@@ -41,6 +41,17 @@ final class FakeJSONServer {
 
     var waitingCount: Int { waiting.count }
 
+    /// Wait for the first held send, allowing off-actor cache work to finish.
+    /// Only that send stays held for release(). After a timeout even the
+    /// first send must pass through so the test can report a missed request.
+    func waitForHeldRequest() async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while waiting.isEmpty, ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        held.removeAll()
+    }
+
     func release() {
         let resumed = waiting
         waiting = []

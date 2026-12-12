@@ -269,6 +269,9 @@ final class LibraryRepositoryTests: XCTestCase {
     /// a 401, 403 or 404 drops everything shown for the authority.
     @MainActor
     func testTheLibraryListIsPermittedCachedAndDroppedOnRefusal() async throws {
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
         let fixture = LibrarySyncFixture()
         let hidden = LibraryFixtures.id(3), music = LibraryFixtures.id(4)
         let scope = LibraryFixtures.scope(permitted: [fixture.movies, fixture.shows, music])
@@ -290,11 +293,21 @@ final class LibraryRepositoryTests: XCTestCase {
         let refused = await fixture.repository.refreshLibraries(scope, syncSelected: false)
         XCTAssertEqual(refused.libraries, [])
         XCTAssertEqual(refused.freshness, .errorRetryable(message: "HTTP 403", classification: .authRequired))
+        let lists = capture.events.filter { $0.phase == .libraryList }
+        XCTAssertEqual(lists.map(\.outcome), [.completed, .cached, .failed])
+        XCTAssertEqual(lists.map(\.use), [.first, .repeatUse, .repeatUse])
+        let json = String(decoding: try JSONEncoder().encode(capture.events), as: UTF8.self)
+        for value in [hidden, fixture.movies, "Private", "Music", "api/v1", "HTTP 403"] {
+            XCTAssertFalse(json.localizedCaseInsensitiveContains(value))
+        }
     }
 
     /// Two syncs of one library share one job: one sync request.
     @MainActor
     func testConcurrentSyncsOfOneLibraryCoalesce() async throws {
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
         let fixture = LibrarySyncFixture()
         fixture.server.movies[fixture.movies] = [1: (1, [fixture.movie(10, "Heat")])]
         fixture.server.held = [fixture.movieSyncPath]
@@ -309,6 +322,23 @@ final class LibraryRepositoryTests: XCTestCase {
         XCTAssertEqual(a.freshness, .fresh(itemCount: 1))
         XCTAssertEqual(b.freshness, .fresh(itemCount: 1))
         XCTAssertEqual(fixture.server.count(fixture.movieSyncPath), 1)
+        XCTAssertEqual(capture.events.map(\.phase), [.librarySync])
+        XCTAssertEqual(capture.events.first?.outcome, .completed)
+    }
+
+    @MainActor
+    func testAnOldSyncQueuedAtSignOutDoesNotConsumeTheNextSessionsTiming() async throws {
+        let fixture = LibrarySyncFixture()
+        let repository = fixture.repository, scope = fixture.scope, info = fixture.moviesInfo
+        repository.bind(scope)
+        let pending = Task { await repository.syncMovieLibrary(scope, info) }
+        repository.unbind()
+        let capture = PlaybackProbeCapture()
+        capture.start()
+        defer { capture.stop() }
+        _ = await pending.value
+        XCTAssertEqual(fixture.server.count(fixture.movieSyncPath), 0)
+        XCTAssertTrue(capture.events.isEmpty)
     }
 
     /// Signing out while a batch is in flight: its answer is never kept or

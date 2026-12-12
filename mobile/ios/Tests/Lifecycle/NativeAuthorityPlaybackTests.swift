@@ -80,6 +80,95 @@ final class NativeAuthorityPlaybackTests: XCTestCase {
         XCTAssertEqual(evidence.leakedAccountHeaders, 0)
     }
 
+    func testRefusedActivationDoesNotSaveTheUnplayedResumeSeek() async throws {
+        // A 45 s checkpoint here would be a resumable position on next open.
+        let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 120))
+        defer { origin.stop() }
+        let audio = RefusingPlaybackAudio()
+        let (owner, fixture) = try await signedInOwner(origin, audio: audio)
+        defer { owner.stop() }
+        let item = try await chosenItem(owner)
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        try await owner.play(productRequest(file: item.id, authority: identity.authority, startMS: 45_000))
+        XCTAssertEqual(owner.playback.sound?.session, .activationFailed)
+        XCTAssertEqual(owner.player.currentTime().seconds, 45, accuracy: 0.25)
+        owner.pause()
+        owner.resume() // the session is still refusing activation
+        XCTAssertEqual(owner.playback.phase, .paused)
+        owner.stopPlayback()
+        await owner.progressWritten()
+        await owner.checkpointsWritten()
+        XCTAssertTrue(fixture.progressWrites.isEmpty)
+        XCTAssertEqual(fixture.tickets, 1)
+        try await owner.play(item)
+        XCTAssertEqual(owner.playback.request?.startMS, 0)
+    }
+
+    func testRefusedAudioLeavesItemPausedAndRetryKeepsTicketStartAndUserMute() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 16))
+        defer { origin.stop() }
+        let audio = RefusingPlaybackAudio()
+        let (owner, fixture) = try await signedInOwner(origin, audio: audio)
+        defer { owner.stop() }
+        owner.player.isMuted = true
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        try await owner.play(productRequest(file: origin.mediaID, authority: identity.authority, startMS: 2_000))
+        let item = try XCTUnwrap(owner.player.currentItem)
+        XCTAssertEqual(owner.playback.phase, .paused)
+        XCTAssertEqual(owner.playback.sound?.session, .activationFailed)
+        XCTAssertEqual(owner.playback.sound?.muted, true)
+        XCTAssertEqual(owner.player.rate, 0)
+        audio.output = AudioOutput(present: false, volumeZero: true)
+        owner.refreshPlaybackSound()
+        XCTAssertEqual(owner.playback.sound?.outputPresent, false)
+        XCTAssertEqual(owner.playback.sound?.outputVolumeZero, true)
+        XCTAssertEqual(owner.playback.sound?.session, .activationFailed)
+        XCTAssertTrue(owner.player.isMuted)
+        audio.output = AudioOutput(present: true, volumeZero: false)
+        XCTAssertEqual(owner.player.currentTime().seconds, 2, accuracy: 0.2)
+        audio.refused = false
+        owner.resume()
+        try await eventually { owner.playback.phase == .playing }
+        XCTAssertTrue(owner.player.currentItem === item)
+        XCTAssertEqual(owner.playback.sound?.session, .activated)
+        XCTAssertTrue(owner.player.isMuted)
+        XCTAssertEqual(fixture.tickets, 1)
+        owner.stopPlayback()
+        await owner.progressWritten()
+        XCTAssertGreaterThan(fixture.progressWrites.last?.position ?? 0, 0)
+        XCTAssertNil(owner.playback.sound)
+    }
+
+    func testPausedGrantReplacementClearsTrackEvidenceAndRejectsOldDisplayReadiness() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie())
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin, audio: RefusingPlaybackAudio())
+        defer { owner.stop() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        try await owner.play(productRequest(file: origin.mediaID, authority: identity.authority, startMS: 2_000))
+        let original = try XCTUnwrap(owner.player.currentItem)
+        try await eventually { owner.playback.sound?.tracks == .absent }
+        let installed = try XCTUnwrap(owner.transport.onItemInstalled)
+        var replacement: PlaybackSound?
+        owner.transport.onItemInstalled = { [weak owner] in
+            installed()
+            replacement = owner?.playback.sound
+        }
+        defer { owner.transport.onItemInstalled = installed }
+        try await owner.transport.renew()
+        XCTAssertFalse(original === owner.player.currentItem)
+        XCTAssertEqual(replacement?.session, .activationFailed)
+        XCTAssertEqual(replacement?.tracks, .unknown)
+        XCTAssertEqual(replacement?.selection, .unknown)
+        XCTAssertNil(replacement?.itemTrackEnabled)
+        owner.primaryDisplayReady(original)
+        XCTAssertNil(owner.playback.readiness.displayMS)
+        try await eventually { owner.playback.sound?.tracks == .absent }
+        XCTAssertEqual(owner.playback.phase, .paused)
+        XCTAssertEqual(owner.player.rate, 0)
+        XCTAssertEqual(fixture.tickets, 2)
+    }
+
     func testAProductRequestPlaysFromItsStartWithoutBrowseAndClosesKeepingTheSession() async throws {
         let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 120))
         defer { origin.stop() }
@@ -98,7 +187,7 @@ final class NativeAuthorityPlaybackTests: XCTestCase {
         XCTAssertEqual(owner.playback.engine, .primary)
         XCTAssertGreaterThanOrEqual(owner.playback.observation?.positionUS ?? 0, 45_000_000)
         owner.pause()
-        try await eventually { owner.playback.phase == .paused }
+        XCTAssertEqual(owner.playback.phase, .paused, "Play must be available without another clock callback")
         owner.stopPlayback()
         XCTAssertEqual(owner.playback.phase, .idle)
         XCTAssertNil(owner.playback.request)
@@ -200,12 +289,13 @@ final class NativeAuthorityPlaybackTests: XCTestCase {
         try await decoded(owner.player, after: 40)
     }
 
-    private func signedInOwner(_ origin: AuthenticatedPlaybackFixture?) async throws -> (NativeAuthorityOwner, HintConnection) {
+    private func signedInOwner(_ origin: AuthenticatedPlaybackFixture?, audio: any NativeAudioSessionPort = SystemAudioSession())
+        async throws -> (NativeAuthorityOwner, HintConnection) {
         let fixture = HintConnection()
         if let origin { fixture.playback = (origin, try await origin.start()) }
         let owner = NativeAuthorityOwner(store: fixture.store,
             cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
-            player: AVPlayer(), connection: fixture, platformEvents: false)
+            player: AVPlayer(), connection: fixture, platformEvents: false, audioSession: audio)
         try owner.start()
         try await owner.connect(input: "https://one.example")
         try await signIn(owner, as: "alice")
@@ -257,5 +347,15 @@ final class NativeAuthorityPlaybackTests: XCTestCase {
         XCTFail("Controlled authority transition did not complete")
         throw NativeRequestError.stale
     }
+}
+
+@MainActor
+final class RefusingPlaybackAudio: NativeAudioSessionPort {
+    var refused = true
+    var output = AudioOutput(present: true, volumeZero: false)
+    func activatePlayback() throws {
+        if refused { throw AudioSessionFailure.activation }
+    }
+    func deactivate() {}
 }
 #endif

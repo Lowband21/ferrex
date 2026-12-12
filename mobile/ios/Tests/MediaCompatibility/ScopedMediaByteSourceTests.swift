@@ -8,14 +8,17 @@ import XCTest
 final class ScopedMediaByteSourceTests: XCTestCase {
     private var server: Process!
     private var port = 0
+    private var release: Pipe!
     private let media = UUID()
     override func setUpWithError() throws {
         let pipe = Pipe()
         server = Process()
+        release = Pipe()
+        server.standardInput = release
         server.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         server.arguments = ["python3", "-u", "-c", #"""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import re,time
+import re,time,sys
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args): pass
  def do_GET(self):
@@ -27,12 +30,35 @@ class Handler(BaseHTTPRequestHandler):
   if mode=='slow': time.sleep(3)
   first,last=map(int,re.fullmatch(r'bytes=(\d+)-(\d+)',self.headers['Range']).groups())
   size=3*1024*1024;last=min(last,size-1)
+  if mode=='replacement' and first:
+   if self.headers.get('If-Range')!='"fixed"':
+    self.send_error(412);return
+   if first>=2*1024*1024:
+    # A same-sized replacement no longer satisfies the old strong tag.
+    self.send_response(200)
+    self.send_header('Content-Length',str(size))
+    self.send_header('ETag','"replacement"')
+    self.end_headers()
+    try: self.wfile.write(bytes([222])*size)
+    except (BrokenPipeError,ConnectionResetError):pass
+    return
   self.send_response(200 if mode=='full' else 206)
   self.send_header('Content-Range',f'bytes {first}-{last}/{size}')
   self.send_header('Content-Length',str(last-first+1))
   self.send_header('ETag','"changed"' if mode=='changed' and first else '"fixed"')
   self.end_headers()
-  try:self.wfile.write(bytes(i%251 for i in range(first,last+1)))
+  try:
+   if mode == 'cut':
+    self.wfile.write(bytes.fromhex('1a45dfa3')+bytes(4092))
+    self.wfile.flush()
+    return
+   if mode == 'sniff':
+    if first != 0 or last != 1024*1024-1: return
+    self.wfile.write(bytes.fromhex('1a45dfa3')+bytes(4092))
+    self.wfile.flush()
+    sys.stdin.buffer.read(1)
+    self.wfile.write(bytes([42])*(last+1-4096))
+   else: self.wfile.write(bytes(i%251 for i in range(first,last+1)))
   except (BrokenPipeError,ConnectionResetError):pass
 server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
 print(server.server_port,flush=True)
@@ -65,6 +91,147 @@ server.serve_forever()
         source.invalidate()
         XCTAssertThrowsError(try source.read(offset: 3, count: 2))
     }
+
+    /// The server can answer If-Range with the full object when a replacement
+    /// has the same length. Never join those bytes to a prior generation.
+    func testLaterRangesRequireTheSameStrongValidatorAndKeepItOutOfMeasurements() throws {
+        let input = DiagnosticInput()
+        let probes = PlaybackDiagnostics(sink: { input.accept($0) })
+        let source = try ScopedMediaByteSource(lease: lease("replacement"), validUntil: .now.advanced(by: .seconds(60)),
+                                               diagnostics: probes, authorization: { true })
+        defer { source.invalidate() }
+        let block = 1_048_576
+        XCTAssertEqual(try source.read(offset: 0, count: 4), Data([0, 1, 2, 3]))
+        let initial = input.events
+        XCTAssertEqual(initial.map(\.phase), [.rangeHeaders, .firstMediaData, .firstRangeBody])
+        // The second range only succeeds if it carries the original tag.
+        let next = try source.read(offset: UInt64(block), count: 4)
+        XCTAssertEqual(next, Data((block..<(block + 4)).map { UInt8($0 % 251) }))
+        XCTAssertThrowsError(try source.read(offset: UInt64(2 * block), count: 4)) {
+            XCTAssertEqual($0 as? LocalMediaError, .unreachable)
+        }
+        XCTAssertEqual(input.events, initial)
+        let encoded = String(decoding: try JSONEncoder().encode(input.events), as: UTF8.self)
+        for token in ["fixed", "replacement", "If-Range", "ETag"] { XCTAssertFalse(encoded.contains(token)) }
+    }
+
+    func testSniffWaitsForTheWholeBoundedRangeAndReusesItWithoutExposingMedia() throws {
+        let first = expectation(description: "accepted the first 4 KiB")
+        let finished = expectation(description: "preflight complete")
+        let input = DiagnosticInput()
+        let probes = PlaybackDiagnostics(now: { input.instant }, sink: { event in
+            input.accept(event)
+            if event.phase == .firstMediaData { first.fulfill() }
+        })
+        let source = try ScopedMediaByteSource(lease: lease("sniff"), validUntil: .now.advanced(by: .seconds(60)),
+                                               diagnostics: probes, authorization: { true })
+        defer { source.invalidate() }
+        Task.detached {
+            defer { finished.fulfill() }
+            do {
+                let result = try await LocalMediaContainer.sniff(source, diagnostics: probes)
+                XCTAssertEqual(result, .matroska)
+            } catch { XCTFail("synthetic sniff failed") }
+        }
+        wait(for: [first], timeout: 3)
+        XCTAssertEqual(input.events.map(\.phase), [.rangeHeaders, .firstMediaData])
+        input.advance(by: .milliseconds(400))
+        release.fileHandleForWriting.write(Data([1]))
+        wait(for: [finished], timeout: 3)
+        XCTAssertEqual(input.events.map(\.phase), [.rangeHeaders, .firstMediaData, .firstRangeBody, .preflight])
+        XCTAssertEqual(input.events.map(\.elapsedMS), [0, 0, 400, 400])
+        XCTAssertEqual(input.events.compactMap(\.rangeBody), [.oneMiB])
+        XCTAssertEqual(try source.read(offset: 4096, count: 8), Data(repeating: 42, count: 8))
+        XCTAssertEqual(input.events.count, 4)
+        let encoded = String(decoding: try JSONEncoder().encode(input.events), as: UTF8.self)
+        for forbidden in [media.uuidString.lowercased(), "sniff", "127.0.0.1", "http", "Cookie", "fp1.", "fixed"] {
+            XCTAssertFalse(encoded.contains(forbidden))
+        }
+    }
+
+    func testCancellingSniffInterruptsBodyWaitAndInvalidatesOnlyItsOwnSource() throws {
+        let first = expectation(description: "first bytes")
+        let finished = expectation(description: "waiter cancelled")
+        let input = DiagnosticInput()
+        let probes = PlaybackDiagnostics(sink: { event in
+            input.accept(event)
+            if event.phase == .firstMediaData { first.fulfill() }
+        })
+        let source = try ScopedMediaByteSource(lease: lease("sniff"), validUntil: .now.advanced(by: .seconds(60)),
+                                               diagnostics: probes, authorization: { true })
+        defer { source.invalidate() }
+        let task = Task.detached {
+            defer { finished.fulfill() }
+            do {
+                _ = try await LocalMediaContainer.sniff(source, diagnostics: probes)
+                XCTFail("cancelled preflight succeeded")
+            } catch { XCTAssertTrue(error is CancellationError || (error as? LocalMediaError) == .revoked) }
+        }
+        wait(for: [first], timeout: 3)
+        task.cancel()
+        wait(for: [finished], timeout: 1)
+        XCTAssertEqual(input.events.suffix(2).map(\.outcome), [.cancelled, .cancelled])
+        XCTAssertThrowsError(try source.read(offset: 0, count: 1))
+        let replacement = try ScopedMediaByteSource(lease: lease("good"), validUntil: .now.advanced(by: .seconds(60)),
+                                                    authorization: { true })
+        defer { replacement.invalidate() }
+        XCTAssertEqual(try replacement.read(offset: 0, count: 4), Data(0..<4))
+    }
+
+    func testRangeRefusalTruncationAndUnrecognizedContainerRemainDistinct() throws {
+        for mode in ["full", "redirect", "cut", "good"] {
+            let input = DiagnosticInput()
+            let probes = PlaybackDiagnostics(sink: { input.accept($0) })
+            let source = try ScopedMediaByteSource(lease: lease(mode), validUntil: .now.advanced(by: .seconds(60)),
+                                                   diagnostics: probes, authorization: { true })
+            defer { source.invalidate() }
+            let finished = expectation(description: "failed preflight")
+            Task.detached {
+                defer { finished.fulfill() }
+                do {
+                    _ = try await LocalMediaContainer.sniff(source, diagnostics: probes)
+                    XCTFail("invalid media passed preflight")
+                } catch {
+                    XCTAssertEqual(error as? LocalMediaError, mode == "good" ? .invalidResponse : .unreachable)
+                }
+            }
+            wait(for: [finished], timeout: 3)
+            let events = input.events
+            let body = try XCTUnwrap(events.first { $0.phase == .firstRangeBody })
+            XCTAssertEqual(body.outcome, mode == "good" ? .completed : .failed)
+            XCTAssertEqual(body.rangeBody, mode == "good" ? .oneMiB : nil)
+            XCTAssertEqual(events.last?.phase, .preflight)
+            XCTAssertEqual(events.last?.outcome, .failed)
+            if mode == "full" || mode == "redirect" {
+                XCTAssertEqual(events.map(\.phase), [.firstRangeBody, .preflight])
+            } else {
+                XCTAssertEqual(events.first?.phase, .rangeHeaders)
+            }
+            let encoded = String(decoding: try JSONEncoder().encode(events), as: UTF8.self)
+            for value in [media.uuidString.lowercased(), "stolen", "127.0.0.1", "http", "Cookie", "fp1."] {
+                XCTAssertFalse(encoded.contains(value))
+            }
+        }
+    }
+
+    func testAuthorityWithdrawnAfterHeadersPreventsLateDataMilestone() throws {
+        let fence = Fence()
+        let input = DiagnosticInput()
+        let probes = PlaybackDiagnostics(sink: { event in
+            input.accept(event)
+            if event.phase == .rangeHeaders { fence.revoke() }
+        })
+        let source = try ScopedMediaByteSource(lease: lease("good"), validUntil: .now.advanced(by: .seconds(60)),
+                                               diagnostics: probes, authorization: { fence.valid })
+        defer { source.invalidate() }
+        XCTAssertThrowsError(try source.read(offset: 0, count: 4096)) {
+            XCTAssertEqual($0 as? LocalMediaError, .revoked)
+        }
+        XCTAssertEqual(input.events.map(\.phase), [.rangeHeaders, .firstRangeBody])
+        XCTAssertEqual(input.events.map(\.outcome), [.completed, .cancelled])
+        XCTAssertTrue(input.events.allSatisfy { $0.rangeBody == nil })
+    }
+
     func testNoFullResponseRedirectOrChangedObjectCanEnterDecoder() throws {
         for mode in ["full", "redirect"] {
             let source = try ScopedMediaByteSource(lease: lease(mode), validUntil: ContinuousClock.now.advanced(by: .seconds(60)), authorization: { true })
@@ -76,13 +243,14 @@ server.serve_forever()
         XCTAssertEqual(try source.read(offset: 0, count: 4), Data([0, 1, 2, 3]))
         XCTAssertThrowsError(try source.read(offset: 2_000_000, count: 4))
     }
+    private final class Fence: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current = true
+        var valid: Bool { lock.withLock { current } }
+        func revoke() { lock.withLock { current = false } }
+    }
+
     func testOwnerFenceDeniesCachedBytesBeforeTransportTeardown() throws {
-        final class Fence: @unchecked Sendable {
-            private let lock = NSLock()
-            private var current = true
-            var valid: Bool { lock.withLock { current } }
-            func revoke() { lock.withLock { current = false } }
-        }
         let fence = Fence()
         let source = try ScopedMediaByteSource(lease: lease("good"), validUntil: ContinuousClock.now.advanced(by: .seconds(60)), authorization: { fence.valid })
         defer { source.invalidate() }

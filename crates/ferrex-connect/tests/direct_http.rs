@@ -16,7 +16,8 @@ use axum::{
     routing::get,
 };
 use ferrex_connect::{
-    Bridge, BridgeStatus, ConnectionDescriptor, direct_endpoint,
+    Bridge, BridgeStatus, ConnectionDescriptor, PathAcquisition, PathTiming,
+    direct_endpoint,
 };
 use futures_util::{SinkExt, StreamExt};
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
@@ -215,10 +216,68 @@ async fn socket(ws: WebSocketUpgrade) -> axum::response::Response {
     })
 }
 
+fn observe_paths(bridge: &Bridge) -> std::sync::mpsc::Receiver<PathTiming> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(bridge.observe_paths(
+        || 1,
+        move |_, value| {
+            let _ = tx.send(value);
+        }
+    ));
+    assert!(!bridge.observe_paths(|| 1, |_, _| panic!("observer replaced")));
+    rx
+}
+
+#[tokio::test]
+async fn a_live_bridge_samples_each_wait_under_its_own_recording() {
+    let server = Server::start().await;
+    let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let calls = AtomicUsize::new(0);
+    assert!(bridge.observe_paths(
+        move || [1, 0, 2][calls.fetch_add(1, Ordering::SeqCst)],
+        move |revision, timing| {
+            let _ = tx.send((revision, timing.acquisition));
+        }
+    ));
+    for _ in 0..3 {
+        bridge.connect().await.unwrap();
+    }
+    assert_eq!(
+        rx.try_iter().collect::<Vec<_>>(),
+        vec![(1, PathAcquisition::Dial), (2, PathAcquisition::Reuse)]
+    );
+    bridge.close().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn concurrent_callers_share_one_dial_and_the_rest_reuse_it() {
+    let server = Server::start().await;
+    let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
+    let timings = observe_paths(&bridge);
+    let (a, b, c) =
+        tokio::join!(bridge.connect(), bridge.connect(), bridge.connect());
+    a.unwrap();
+    b.unwrap();
+    c.unwrap();
+    let observed: Vec<_> = timings.try_iter().collect();
+    assert_eq!(observed.len(), 3);
+    assert!(observed.iter().all(|t| t.succeeded));
+    let count =
+        |kind| observed.iter().filter(|t| t.acquisition == kind).count();
+    assert_eq!(count(PathAcquisition::Dial), 1);
+    assert_eq!(count(PathAcquisition::Reuse), 2);
+    assert_eq!(server.state.requests.load(Ordering::SeqCst), 0);
+    bridge.close().await;
+    server.close().await;
+}
+
 #[tokio::test]
 async fn range_authentication_and_revocation_survive_the_bridge() {
     let server = Server::start().await;
     let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
+    let timings = observe_paths(&bridge);
     let client = reqwest::Client::new();
     let url = format!("{}/file", bridge.base_url());
     assert_eq!(client.get(&url).send().await.unwrap().status(), 401);
@@ -246,6 +305,19 @@ async fn range_authentication_and_revocation_survive_the_bridge() {
         401
     );
     bridge.close().await;
+    assert!(bridge.connect().await.is_err());
+    let observed: Vec<_> = timings.try_iter().collect();
+    // Transport success carries no fact about server authorization.
+    assert!(
+        observed
+            .iter()
+            .all(|t| t.succeeded && t.elapsed_ms <= 600_000)
+    );
+    use PathAcquisition::{Dial, Reuse};
+    assert_eq!(
+        observed.iter().map(|t| t.acquisition).collect::<Vec<_>>(),
+        [Dial, Reuse, Reuse]
+    );
     server.close().await;
 }
 
@@ -327,6 +399,7 @@ async fn wrong_peer_key_never_receives_an_http_request() {
     let mut descriptor = server.descriptor.clone();
     descriptor.endpoint_key = SecretKey::generate().public().to_string();
     let bridge = Bridge::start(descriptor).await.unwrap();
+    let timings = observe_paths(&bridge);
     assert!(
         tokio::time::timeout(Duration::from_secs(15), bridge.connect())
             .await
@@ -335,6 +408,10 @@ async fn wrong_peer_key_never_receives_an_http_request() {
     );
     assert_eq!(server.state.requests.load(Ordering::SeqCst), 0);
     assert_eq!(bridge.transferred().sent, 0);
+    let result = timings.try_recv().unwrap();
+    assert_eq!(result.acquisition, PathAcquisition::Dial);
+    assert!(!result.succeeded);
+    assert!(timings.try_recv().is_err());
     bridge.close().await;
     server.close().await;
 }
@@ -371,6 +448,7 @@ async fn cutting_the_only_udp_route_stops_delivery_and_allows_a_direct_reconnect
     let mut descriptor = server.descriptor.clone();
     descriptor.addresses = vec![proxy_address.to_string()];
     let bridge = Bridge::start(descriptor).await.unwrap();
+    let timings = observe_paths(&bridge);
     let response = reqwest::get(format!("{}/slow", bridge.base_url()))
         .await
         .unwrap();
@@ -396,6 +474,12 @@ async fn cutting_the_only_udp_route_stops_delivery_and_allows_a_direct_reconnect
         .unwrap();
     assert_eq!(response.status(), 206);
     assert_eq!(response.text().await.unwrap(), "4567");
+    let first = timings.try_recv().unwrap();
+    let second = timings.try_recv().unwrap();
+    assert_eq!(first.acquisition, PathAcquisition::Dial);
+    assert_eq!(second.acquisition, PathAcquisition::Redial);
+    assert!(first.succeeded && second.succeeded);
+    assert!(timings.try_recv().is_err());
     bridge.close().await;
     cancel.cancel();
     proxy_task.await.unwrap();

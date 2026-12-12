@@ -213,11 +213,22 @@ the shell. `AppTests/Integration` drives this model end to end.
 - **Launch.** The launch opens the shell's playback layer over the page Play
   was pressed on (`PhoneShellModel.playStarted`), or is abandoned when that
   page is no longer on top. The owner (`NativeAuthorityOwner.play`) then loads
-  the item's file (not its movie or episode identity) on the engine Rust picks
-  from library sync's facts (`choosePlaybackEngine`: AVPlayer for MP4-family
-  files it decodes, VLCKit for Matroska, AVI, MPEG-TS, DTS and TrueHD, and
-  VLCKit again when AVPlayer fails before its first frame), and writes the
-  server's watch progress.
+  the item's file and writes watch progress against the movie or episode.
+  Rust's `choosePlaybackEngine` uses library sync's facts to select AVPlayer
+  for compatible MP4-family files and VLCKit for Matroska, AVI, MPEG-TS, DTS
+  and TrueHD. An early AVPlayer refusal can trigger a VLCKit attempt.
+- **Local preflight.** To identify the container, the local decoder path
+  requests 4 KiB. On a cache miss, `ScopedMediaByteSource` waits for a
+  complete validated range of up to 1 MiB before returning that prefix.
+  An adjacent read can reuse the block. AVPlayer loads media separately.
+- **Playback evidence.** The AVPlayer fallback cutoff is the owner's first
+  observation of playback at a positive rate. The layer's
+  [display readiness](https://developer.apple.com/documentation/AVFoundation/AVPlayerLayer/isReadyForDisplay)
+  says when a frame is available for display. VLCKit reports separate counts
+  for decoded and displayed pictures. A selected track, advancing clock or
+  increasing played-buffer count cannot confirm that a listener heard sound.
+  The [listening comparison](Tests/MediaCompatibility/README.md#two-player-listening-comparison)
+  uses the same AAC soundtrack in two containers.
 - **Screen.** `PlayerScreen` shows the engine's own surface (an
   `AVPlayerLayer`, or the local decoder's view), Rust's resolving copy,
   play and pause, back 10 s and forward 30 s, a scrubber that seeks on
@@ -238,7 +249,7 @@ the shell. `AppTests/Integration` drives this model end to end.
   ticketed Media3 substrate", which is Android's wording; making it
   platform-neutral needs the shared play-intent fixtures.
 
-Simulator evidence only until the app can be signed and installed (U7).
+Simulator results alone cannot establish audible playback on an iPhone.
 
 ### Client data
 

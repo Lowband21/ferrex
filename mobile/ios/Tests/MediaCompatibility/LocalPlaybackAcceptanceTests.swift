@@ -99,6 +99,11 @@ final class LocalPlaybackAcceptanceTests: XCTestCase {
             if !["video.mp4", "hdr10.mp4", "hlg.mp4"].contains(name) {
                 XCTAssertGreaterThan(latest?.decodedAudio ?? 0, 0, "\(name): real audio decoding")
             }
+            if name == "remux-aac.mkv" {
+                XCTAssertEqual(latest?.hasStatistics, true)
+                XCTAssertGreaterThan(latest?.decodedAudio ?? 0, first.decodedAudio)
+                XCTAssertGreaterThan(latest?.playedAudioBuffers ?? 0, first.playedAudioBuffers)
+            }
             try await waitFor("\(name): complete clip reaches natural end", seconds: 35) { latest?.ended == true }
             XCTAssertEqual(endedCount, 1, "natural EOF retires transport renewal without authority failure")
             XCTAssertGreaterThan(furthestPosition, 17_000_000, "\(name): sustained playback covers the complete synthetic clip")

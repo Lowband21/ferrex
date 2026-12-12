@@ -12,6 +12,7 @@ public final class ScopedMediaByteSource: MediaByteSource, @unchecked Sendable {
     private let endpoint: URL
     private let mediaID: UUID
     private let authorization: @Sendable () -> Bool
+    private let diagnostics: PlaybackDiagnostics
     private var cookie: String
     private var deadline: ContinuousClock.Instant
     private var revoked = false
@@ -21,7 +22,10 @@ public final class ScopedMediaByteSource: MediaByteSource, @unchecked Sendable {
     private var total: UInt64?
     private var validator: String?
 
-    public init(lease: PlaybackCookieLease, validUntil: ContinuousClock.Instant, authorization: @escaping @Sendable () -> Bool) throws {
+    public init(lease: PlaybackCookieLease, validUntil: ContinuousClock.Instant,
+                diagnostics: PlaybackDiagnostics = .shared,
+                authorization: @escaping @Sendable () -> Bool) throws {
+        self.diagnostics = diagnostics
         guard authorization(), clock.now < validUntil, Date() < lease.expiresAt else { throw LocalMediaError.revoked }
         self.authorization = authorization
         // HLS/remote playlists are not fed to the generic local decoder. It gets
@@ -43,6 +47,12 @@ public final class ScopedMediaByteSource: MediaByteSource, @unchecked Sendable {
             deadline = min(validUntil, clock.now.advanced(by: lease.lifetime))
         }
     }
+    /// A delegate callback can already be enqueued when the owner withdraws
+    /// the lease. Only report milestones for our still-current initial read.
+    fileprivate func mayReport(_ request: MediaRangeRequest) -> Bool {
+        lock.withLock { pending === request && !revoked && authorization() && clock.now < deadline }
+    }
+
     public func invalidate() {
         let request = lock.withLock {
             revoked = true
@@ -75,7 +85,10 @@ public final class ScopedMediaByteSource: MediaByteSource, @unchecked Sendable {
             let remaining = clock.now.duration(to: deadline).components
             let seconds = Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18
             request.timeoutInterval = min(15, max(0.001, seconds))
-            let operation = MediaRangeRequest(request: request, offset: offset, limit: Int(size), expectedTotal: total, validator: validator)
+            let operation = MediaRangeRequest(request: request, offset: offset, limit: Int(size), expectedTotal: total,
+                                              validator: validator, owner: self,
+                                              probe: total == nil ? diagnostics.begin(.firstRangeBody, engine: .local,
+                                                                                     classifyUse: true) : nil)
             pending = operation
             return (nil, operation)
         }
@@ -83,7 +96,7 @@ public final class ScopedMediaByteSource: MediaByteSource, @unchecked Sendable {
         guard let operation = prepared.1 else { throw LocalMediaError.invalidResponse }
         do {
             let result = try operation.execute()
-            return try lock.withLock {
+            let prefix = try lock.withLock {
                 if pending === operation { pending = nil }
                 guard !revoked, authorization(), clock.now < deadline else { throw LocalMediaError.revoked }
                 total = result.total
@@ -92,8 +105,11 @@ public final class ScopedMediaByteSource: MediaByteSource, @unchecked Sendable {
                 cache = result.bytes
                 return Data(cache.prefix(count))
             }
+            operation.probe?.finish(body: .init(result.bytes.count))
+            return prefix
         } catch {
             lock.withLock { if pending === operation { pending = nil } }
+            operation.probe?.finish((error as? LocalMediaError) == .revoked ? .cancelled : .failed)
             throw error
         }
     }
@@ -115,7 +131,12 @@ private final class MediaRangeRequest: NSObject, URLSessionDataDelegate, @unchec
     private var failure: Error?
     private var finished = false
     private var session: URLSession?
-    init(request: URLRequest, offset: UInt64, limit: Int, expectedTotal: UInt64?, validator: String?) {
+    let probe: PlaybackDiagnostics.Span?
+    private weak var owner: ScopedMediaByteSource?
+    init(request: URLRequest, offset: UInt64, limit: Int, expectedTotal: UInt64?, validator: String?,
+         owner: ScopedMediaByteSource, probe: PlaybackDiagnostics.Span?) {
+        self.owner = owner
+        self.probe = probe
         self.request = request; self.offset = offset; self.limit = limit
         self.expectedTotal = expectedTotal; self.validator = validator
     }
@@ -183,15 +204,18 @@ private final class MediaRangeRequest: NSObject, URLSessionDataDelegate, @unchec
             total = size; responseValidator = tag; expectedBytes = Int(last - first + 1)
             return true
         }
+        if allowed, let probe, owner?.mayReport(self) == true { probe.mark(.rangeHeaders) }
         completionHandler(allowed ? .allow : .cancel)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let valid = lock.withLock { () -> Bool in
-            guard !finished, let expectedBytes, data.count <= expectedBytes - bytes.count else { return false }
+        let first = lock.withLock { () -> Bool? in
+            guard !finished, let expectedBytes, data.count <= expectedBytes - bytes.count else { return nil }
+            let first = bytes.isEmpty && !data.isEmpty
             bytes.append(data)
-            return true
+            return first
         }
-        if !valid { cancel(because: .unreachable) }
+        guard let first else { cancel(because: .unreachable); return }
+        if first, let probe, owner?.mayReport(self) == true { probe.mark(.firstMediaData) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.withLock {
