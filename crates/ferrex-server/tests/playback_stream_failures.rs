@@ -398,6 +398,72 @@ async fn playback_stream_is_sized_from_the_file_not_the_scanned_size(
             "bytes 8-9/10",
             "{scanned_size}"
         );
+
+        // A resume is safe only for the same open-file generation. Replace
+        // it with a different inode of the same length, without rescanning.
+        #[cfg(unix)]
+        {
+            let etag = full
+                .maybe_header(header::ETAG)
+                .context("missing file validator")?
+                .to_str()?
+                .to_owned();
+            assert_eq!(
+                tail.maybe_header(header::ETAG)
+                    .context("missing range validator")?
+                    .to_str()?,
+                etag
+            );
+            let resume = || {
+                server
+                    .get(&playback_stream_path(file_id))
+                    .add_header("Authorization", bearer(&access_token))
+                    .add_header("Range", "bytes=7-9")
+                    .add_header("If-Range", etag.clone())
+            };
+            let same = resume().await;
+            same.assert_status(StatusCode::PARTIAL_CONTENT);
+            assert_eq!(same.as_bytes().as_ref(), b"789");
+
+            // A weak validator, a date (there is no Last-Modified), or an
+            // ambiguous condition must never authorize splicing a range.
+            for condition in [
+                format!("W/{etag}"),
+                "Wed, 21 Oct 2015 07:28:00 GMT".to_owned(),
+                format!("{etag}, {etag}"),
+            ] {
+                let unconfirmed = server
+                    .get(&playback_stream_path(file_id))
+                    .add_header("Authorization", bearer(&access_token))
+                    .add_header("Range", "bytes=7-9")
+                    .add_header("If-Range", condition)
+                    .await;
+                unconfirmed.assert_status_ok();
+                assert_eq!(unconfirmed.as_bytes().as_ref(), media_bytes);
+            }
+
+            let replacement = media_path.with_extension("new");
+            tokio::fs::write(&replacement, b"abcdefghij").await?;
+            tokio::fs::rename(replacement, &media_path).await?;
+            let changed = resume().await;
+            changed.assert_status_ok();
+            assert!(changed.maybe_header(header::CONTENT_RANGE).is_none());
+            assert_ne!(
+                changed
+                    .maybe_header(header::ETAG)
+                    .context("missing replacement validator")?
+                    .to_str()?,
+                etag
+            );
+            assert_eq!(changed.as_bytes().as_ref(), b"abcdefghij");
+            let unauthenticated = server
+                .get(&playback_stream_path(file_id))
+                .add_header("Range", "bytes=7-9")
+                .add_header("If-Range", etag.clone())
+                .await;
+            unauthenticated.assert_status(StatusCode::UNAUTHORIZED);
+            assert!(unauthenticated.maybe_header(header::ETAG).is_none());
+        }
     }
 
     Ok(())
@@ -914,6 +980,21 @@ async fn native_cookie_is_media_login_bound_and_revocable(
     let validated = state.auth_service().validate_session_token(token).await?;
     sqlx::query("UPDATE auth_sessions SET created_at = NOW() - interval '2 seconds', expires_at = NOW() - interval '1 second' WHERE id = $1")
         .bind(validated.session_id).execute(&pool).await?;
+    #[cfg(unix)]
+    {
+        let tag = seek
+            .maybe_header(header::ETAG)
+            .context("missing seek validator")?;
+        let denied = server
+            .get(&stream)
+            .add_header("Cookie", &cookie)
+            .add_header("Range", "bytes=6-9")
+            .add_header("If-Range", tag.to_str()?.to_owned())
+            .await;
+        denied.assert_status(StatusCode::UNAUTHORIZED);
+        assert!(denied.maybe_header(header::ETAG).is_none());
+        assert!(denied.maybe_header(header::CONTENT_RANGE).is_none());
+    }
     server
         .get(&stream)
         .add_header("Cookie", &cookie)

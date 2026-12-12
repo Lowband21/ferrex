@@ -31,6 +31,51 @@ const MEDIA_ERROR_HEADER: HeaderName = HeaderName::from_static("x-media-error");
 const CACHE_CONTROL_PRIVATE_NO_STORE: HeaderValue =
     HeaderValue::from_static("private, no-store");
 
+/// Identify the generation of the open file, even after a same-sized
+/// replacement between scans. No path, inode or timestamps go on the wire.
+/// Without a file identity and high-resolution change times, omit the
+/// validator so interrupted reads cannot be joined across generations.
+#[cfg(unix)]
+fn file_etag(
+    media_id: Uuid,
+    metadata: &std::fs::Metadata,
+) -> Option<HeaderValue> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::MetadataExt;
+
+    if !metadata.is_file()
+        || metadata.ino() == 0
+        || (metadata.ctime_nsec() == 0 && metadata.mtime_nsec() == 0)
+    {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update(media_id.as_bytes());
+    hash.update(metadata.dev().to_le_bytes());
+    hash.update(metadata.ino().to_le_bytes());
+    hash.update(metadata.len().to_le_bytes());
+    hash.update(metadata.mtime().to_le_bytes());
+    hash.update(metadata.mtime_nsec().to_le_bytes());
+    hash.update(metadata.ctime().to_le_bytes());
+    hash.update(metadata.ctime_nsec().to_le_bytes());
+    HeaderValue::from_str(&format!("\"{:x}\"", hash.finalize())).ok()
+}
+
+#[cfg(not(unix))]
+fn file_etag(_: Uuid, _: &std::fs::Metadata) -> Option<HeaderValue> {
+    None
+}
+
+/// Only an exact, single strong tag can satisfy If-Range. We do not issue
+/// Last-Modified, so dates and weak validators fall back to the full body.
+fn range_allowed(headers: &HeaderMap, tag: Option<&HeaderValue>) -> bool {
+    let mut conditions = headers.get_all(header::IF_RANGE).iter();
+    let Some(condition) = conditions.next() else {
+        return true;
+    };
+    conditions.next().is_none() && tag == Some(condition)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaybackHttpError {
     status: StatusCode,
@@ -375,14 +420,12 @@ pub async fn stream_with_progress_handler(
 
     // Size the response from the handle that supplies the body: the scanned
     // size is stale once a file is replaced in place or still being written.
-    let file_size = file
-        .metadata()
-        .await
-        .map_err(|e| {
-            warn!("Failed to stat file {:?}: {}", media_file.path, e);
-            PlaybackHttpError::from_open_error(&e)
-        })?
-        .len();
+    let metadata = file.metadata().await.map_err(|e| {
+        warn!("Failed to stat file {:?}: {}", media_file.path, e);
+        PlaybackHttpError::from_open_error(&e)
+    })?;
+    let file_size = metadata.len();
+    let tag = file_etag(media_id, &metadata);
     if file_size != media_file.size {
         debug!(%media_id, scanned = media_file.size, actual = file_size,
             "media file size changed since the last scan");
@@ -390,6 +433,7 @@ pub async fn stream_with_progress_handler(
 
     let range_request = headers
         .get(header::RANGE)
+        .filter(|_| range_allowed(&headers, tag.as_ref()))
         .and_then(|value| value.to_str().ok())
         .map_or(RangeRequest::Ignored, |range_str| {
             parse_range_header(range_str, file_size)
@@ -406,6 +450,14 @@ pub async fn stream_with_progress_handler(
             .expect("failed to build RANGE_NOT_SATISFIABLE response"));
     }
 
+    let mut builder = Response::builder()
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, CACHE_CONTROL_PRIVATE_NO_STORE)
+        .header(header::CONNECTION, "keep-alive");
+    if let Some(tag) = tag {
+        builder = builder.header(header::ETAG, tag);
+    }
     if let RangeRequest::Satisfiable(range) = range_request {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -426,17 +478,13 @@ pub async fn stream_with_progress_handler(
             content_length,
         );
 
-        return Ok(Response::builder()
+        return Ok(builder
             .status(StatusCode::PARTIAL_CONTENT)
-            .header(header::CONTENT_TYPE, content_type)
             .header(header::CONTENT_LENGTH, content_length.to_string())
             .header(
                 header::CONTENT_RANGE,
                 format!("bytes {}-{}/{}", range.start, range.end, file_size),
             )
-            .header(header::ACCEPT_RANGES, "bytes")
-            .header("Cache-Control", "private, no-store")
-            .header("Connection", "keep-alive")
             .body(guard(body))
             .expect("failed to build PARTIAL_CONTENT response"));
     }
@@ -450,13 +498,9 @@ pub async fn stream_with_progress_handler(
         0,
         file_size,
     );
-    Ok(Response::builder()
+    Ok(builder
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, content_type)
         .header(header::CONTENT_LENGTH, file_size.to_string())
-        .header(header::ACCEPT_RANGES, "bytes")
-        .header("Cache-Control", "private, no-store")
-        .header("Connection", "keep-alive")
         .body(guard(body))
         .expect("failed to build OK response"))
 }
