@@ -6,7 +6,7 @@ use axum::{Router, body::Bytes, http::header};
 use axum_test::TestServer;
 use ferrex_client_core::{
     ResponseError,
-    account::{AccountClient, SubtitlePreference},
+    account::{AccountClient, DeviceAction, SubtitlePreference},
     catalog_index::CatalogMediaKind,
     feature::{FeatureGrant, FeatureMethod, FeatureRequest},
     references::{ContentId, ContentKind, ReferenceRequest},
@@ -154,6 +154,7 @@ async fn shared_reads_observe_the_current_identity_and_policy(
     assert_eq!(grant.account_id, owner.to_string());
     assert_eq!(grant.permitted_libraries.len(), 2);
     check_account(&server, &auth, &other, &grant).await?;
+    check_devices(&pool, &server, &auth, &other, &grant).await?;
 
     let search = SearchRequest::new(
         grant.clone(),
@@ -274,6 +275,17 @@ async fn check_account(
         .decode_profile(a.status, a.retry.as_deref(), &a.body)
         .context("current profile")?;
     assert_eq!(profile.username, "feature_owner");
+    let name = "Feature owner";
+    let a = send(server, auth, account.edit_profile(name, None, None)?).await;
+    let updated = account
+        .edited_profile(name, a.status, a.retry.as_deref(), &a.body)
+        .context("self-service edit")?;
+    assert_eq!(updated.username, profile.username);
+    let a = send(server, auth, account.profile()).await;
+    assert_eq!(
+        account.decode_profile(a.status, a.retry.as_deref(), &a.body)?,
+        updated
+    );
     let foreign = send(server, other, account.profile()).await;
     assert_eq!(
         account.decode_profile(
@@ -303,6 +315,97 @@ async fn check_account(
     Ok(())
 }
 
+/// Revoke one of two owned devices, then collide with the other device's
+/// label. A rename never restores access or changes another registration.
+async fn check_devices(
+    pool: &PgPool,
+    server: &TestServer,
+    auth: &str,
+    other: &str,
+    grant: &FeatureGrant,
+) -> Result<()> {
+    let owner = Uuid::parse_str(&grant.account_id)?;
+    let first = Uuid::now_v7();
+    let second = Uuid::now_v7();
+    for (device, name) in [(first, "Living room"), (second, "Office")] {
+        sqlx::query(
+            "INSERT INTO auth_device_sessions
+                (id,user_id,device_fingerprint,device_name,status,first_authenticated_by,trusted_until)
+             VALUES($1,$2,$3,$4,'trusted',$2,now()+interval '1 day')",
+        )
+        .bind(device)
+        .bind(owner)
+        .bind(device.simple().to_string().repeat(2))
+        .bind(name)
+        .execute(pool)
+        .await?;
+    }
+    let account = AccountClient::new(grant, &first.to_string(), true)?;
+    let target = second.to_string();
+    let trusted = send(server, auth, account.trusted()?).await;
+    let ids = account.decode_trusted(
+        trusted.status,
+        trusted.retry.as_deref(),
+        &trusted.body,
+    )?;
+    assert!(ids.contains(&target));
+    let revoke = DeviceAction::Revoke;
+    let a =
+        send(server, auth, account.change_device(revoke, &target, None)?).await;
+    assert_eq!(
+        account.changed_device(
+            revoke,
+            &target,
+            None,
+            a.status,
+            a.retry.as_deref(),
+            &a.body
+        )?,
+        None
+    );
+    let rename = DeviceAction::Rename;
+    let proposed = Some("Living room");
+    let request = account.change_device(rename, &target, proposed)?;
+    let foreign = send(server, other, request.clone()).await;
+    assert_eq!(foreign.status, 403);
+    let a = send(server, auth, request).await;
+    let label = account
+        .changed_device(
+            rename,
+            &target,
+            proposed,
+            a.status,
+            a.retry.as_deref(),
+            &a.body,
+        )?
+        .context("allocated device name")?;
+    assert_eq!(label, "Living room (2)");
+
+    let trusted = send(server, auth, account.trusted()?).await;
+    let ids = account.decode_trusted(
+        trusted.status,
+        trusted.retry.as_deref(),
+        &trusted.body,
+    )?;
+    assert!(!ids.contains(&target));
+    let a = send(server, auth, account.devices()?).await;
+    let rows =
+        account.decode_devices(&ids, a.status, a.retry.as_deref(), &a.body)?;
+    let renamed = rows
+        .iter()
+        .find(|r| r.id == target)
+        .context("revoked device")?;
+    assert_eq!(renamed.name, label);
+    assert!(renamed.revoked && !renamed.remembered && !renamed.current);
+    let unchanged = rows
+        .iter()
+        .find(|r| r.current)
+        .context("other registration")?;
+    assert_eq!(unchanged.name, "Living room");
+    assert!(unchanged.remembered && !unchanged.revoked);
+    Ok(())
+}
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_saved_library_survives_receipt_recovery_and_feeds_a_channel(
     pool: PgPool,
@@ -317,7 +420,10 @@ async fn a_saved_library_survives_receipt_recovery_and_feeds_a_channel(
             authoring::{
                 CollectionAuthoring, collection_authoring_capabilities,
             },
-            read::{CollectionDirectory, CollectionItems},
+            read::{
+                CollectionDirectory, CollectionItems, collection_detail,
+                decode_collection_detail,
+            },
             write::CollectionWriteState,
         },
     };
@@ -488,6 +594,19 @@ async fn a_saved_library_survives_receipt_recovery_and_feeds_a_channel(
     assert_eq!(header.title, "Small library");
     assert_eq!(Some(header.revision), receipt.result_revision);
     assert!(header.owned);
+    let detail = collection_detail(&collection)?;
+    let a = send(&server, &auth, detail.clone()).await;
+    let opened = decode_collection_detail(
+        &grant,
+        &collection,
+        a.status,
+        a.retry.as_deref(),
+        &a.body,
+    )
+    .context("saved collection can reopen from its ID")?;
+    assert_eq!(opened.as_ref(), Some(header));
+    let a = send(&server, &other, detail).await;
+    assert!(matches!(a.status, 403 | 404));
     let mut members = CollectionItems::new(&collection, header.revision)?;
     let a = send(&server, &auth, members.request()?).await;
     let items = members.decode(a.status, a.retry.as_deref(), &a.body)?;
@@ -569,6 +688,240 @@ async fn check_channel(
         archive
             .decode(a.status, a.retry.as_deref(), &a.body)?
             .archived
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn administration_reads_and_policy_changes_stay_with_their_accounts(
+    pool: PgPool,
+) -> Result<()> {
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let router: Router<()> = router.with_state(state.clone());
+    let server = TestServer::builder()
+        .http_transport()
+        .build(router.into_make_service_with_connect_info::<SocketAddr>())
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (operator, token) =
+        common::create_test_account(&server, &state, "feature_operator")
+            .await?;
+    let (member, member_token) =
+        common::create_test_account(&server, &state, "feature_member").await?;
+    let role = state
+        .unit_of_work()
+        .rbac
+        .get_all_roles()
+        .await?
+        .into_iter()
+        .find(|r| r.name == "admin")
+        .context("seeded admin role")?;
+    state
+        .unit_of_work()
+        .rbac
+        .assign_user_role(operator, role.id, operator)
+        .await?;
+    let library = Uuid::new_v4();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths,auto_scan,watch_for_changes)
+        VALUES($1,'Family','movies',ARRAY['/media/family'],false,false)")
+        .bind(library).execute(&pool).await?;
+    let auth = format!("Bearer {token}");
+    let limited = format!("Bearer {member_token}");
+    let grant = access(&server, &auth).await?;
+    let account =
+        AccountClient::new(&grant, &Uuid::new_v4().to_string(), true)?;
+    let a = send(&server, &auth, account.permissions()).await;
+    let admin = account
+        .administration(a.status, a.retry.as_deref(), &a.body)
+        .context("operator permissions")?;
+    assert!(admin.rights().administrator);
+    let user = member.to_string();
+    let mut directory = admin.users()?;
+    let a = send(&server, &auth, directory.request()?).await;
+    let page = directory
+        .accept(a.status, a.retry.as_deref(), &a.body)
+        .context("user directory")?;
+    assert!(page.complete);
+    assert!(
+        page.users
+            .iter()
+            .any(|row| row.id == user && row.username == "feature_member")
+    );
+    let a = send(&server, &auth, admin.roles()?).await;
+    let roles = admin
+        .decode_roles(a.status, a.retry.as_deref(), &a.body)
+        .context("available roles")?;
+    assert!(roles.iter().any(|row| row.id == role.id.to_string()));
+    let a = send(&server, &auth, admin.catalog()?).await;
+    let catalog = admin
+        .decode_catalog(a.status, a.retry.as_deref(), &a.body)
+        .context("permission catalog")?;
+    assert!(catalog.iter().any(|p| p.name == "users:read"));
+    let a = send(&server, &auth, admin.access(&user)?).await;
+    let own = admin
+        .decode_access(&user, a.status, a.retry.as_deref(), &a.body)
+        .context("member rights")?;
+    assert_eq!(own.user, user);
+    assert!(!own.roles.contains(&role.id.to_string()));
+    let a = send(&server, &auth, admin.sign_ins(&user)?).await;
+    let sessions = admin
+        .decode_sign_ins(&user, a.status, a.retry.as_deref(), &a.body)
+        .context("member sign-ins")?;
+    assert!(!sessions.is_empty());
+    let a = send(&server, &auth, admin.security()?).await;
+    admin
+        .decode_security(None, a.status, a.retry.as_deref(), &a.body)
+        .context("security settings")?;
+    let a = send(&server, &auth, admin.libraries()?).await;
+    let rows = admin
+        .decode_libraries(a.status, a.retry.as_deref(), &a.body)
+        .context("library settings")?;
+    let key = library.to_string();
+    assert!(
+        rows.iter()
+            .any(|row| row.id == key && row.settings.name == "Family")
+    );
+
+    // The target's policy has its own revision. The member must not be
+    // able to use the operator's plan, nor accept it under a different ID.
+    let a = send(&server, &auth, admin.policy(&user)?).await;
+    let mut policy = admin
+        .decode_policy(&user, a.status, a.retry.as_deref(), &a.body)
+        .context("member policy")?;
+    assert_eq!(
+        admin.decode_policy(
+            &operator.to_string(),
+            a.status,
+            a.retry.as_deref(),
+            &a.body
+        ),
+        Err(ResponseError::Forbidden)
+    );
+    let revision = policy.revision;
+    policy.all = false;
+    policy.libraries = vec![key.clone()];
+    let action = admin.set_policy(policy)?;
+    let a = send(&server, &limited, action.request()).await;
+    assert_eq!(a.status, 403);
+    assert!(matches!(
+        action.acknowledge(a.status, a.retry.as_deref(), &a.body),
+        Err(ResponseError::Forbidden)
+    ));
+    let a = send(&server, &auth, action.request()).await;
+    assert_eq!(
+        action
+            .acknowledge(a.status, a.retry.as_deref(), &a.body)
+            .context("policy write")?,
+        user
+    );
+    let updated = access(&server, &limited).await?;
+    assert_eq!(updated.policy_revision, revision + 1);
+    assert_eq!(updated.permitted_libraries, [key]);
+    let a = send(&server, &auth, action.request()).await;
+    assert_eq!(a.status, 409);
+    assert!(matches!(
+        action.acknowledge(a.status, a.retry.as_deref(), &a.body),
+        Err(ResponseError::Conflict { .. })
+    ));
+    assert_eq!(
+        access(&server, &auth).await?.policy_revision,
+        grant.policy_revision
+    );
+    let ordinary = roles
+        .iter()
+        .find(|row| row.name != "admin")
+        .context("non-administrator role")?;
+    check_user_actions(&server, &auth, &admin, &ordinary.id).await
+}
+
+/// Confirm the receipts and the subsequent reads used by Settings. The
+/// operator and the account being edited have different permissions.
+async fn check_user_actions(
+    server: &TestServer,
+    auth: &str,
+    admin: &ferrex_client_core::account::administration::Administration,
+    ordinary_role: &str,
+) -> Result<()> {
+    use ferrex_client_core::account::administration::UserFields;
+    let mut fields = UserFields {
+        display_name: "Family member".into(),
+        email: None,
+        avatar_url: None,
+        active: true,
+    };
+    let creation = admin.create_user(
+        "feature_relative",
+        fields.clone(),
+        &[],
+        &format!("Fixture!9-{}", Uuid::new_v4()),
+    )?;
+    let a = send(server, auth, creation.request()).await;
+    let user = creation
+        .acknowledge(a.status, a.retry.as_deref(), &a.body)
+        .context("user creation")?;
+    fields.display_name = "Family reviewer".into();
+    let roles = [ordinary_role.to_string()];
+    for action in [
+        admin.assign(&user, &roles)?,
+        admin.edit_user(&user, fields.clone(), None)?,
+    ] {
+        let a = send(server, auth, action.request()).await;
+        assert_eq!(
+            action.acknowledge(a.status, a.retry.as_deref(), &a.body)?,
+            user
+        );
+    }
+    let key = "users:read";
+    for allowed in [true, false] {
+        let change = admin.set_permission(&user, key, allowed, None)?;
+        let a = send(server, auth, change.request()).await;
+        assert_eq!(
+            change.acknowledge(a.status, a.retry.as_deref(), &a.body)?,
+            user
+        );
+        let a = send(server, auth, admin.access(&user)?).await;
+        let latest = admin.decode_access(
+            &user,
+            a.status,
+            a.retry.as_deref(),
+            &a.body,
+        )?;
+        assert_eq!(
+            latest.roles, roles,
+            "a profile edit must preserve assigned roles"
+        );
+        assert_eq!(latest.granted.iter().any(|p| p == key), allowed);
+        assert_eq!(latest.denied.iter().any(|p| p == key), !allowed);
+    }
+    let mut before = admin.users()?;
+    let a = send(server, auth, before.request()?).await;
+    let page = before.accept(a.status, a.retry.as_deref(), &a.body)?;
+    assert!(page.complete);
+    assert!(
+        page.users
+            .iter()
+            .any(|u| u.id == user && u.display_name == fields.display_name)
+    );
+
+    let change = admin.delete_user(&user)?;
+    let a = send(server, auth, change.request()).await;
+    assert_eq!(
+        change.acknowledge(a.status, a.retry.as_deref(), &a.body)?,
+        user
+    );
+    let mut after = admin.users()?;
+    let a = send(server, auth, after.request()?).await;
+    let page = after.accept(a.status, a.retry.as_deref(), &a.body)?;
+    assert!(page.complete);
+    assert!(!page.users.iter().any(|u| u.id == user));
+    let a = send(server, auth, admin.access(&user)?).await;
+    assert_eq!(a.status, 404);
+    assert!(
+        admin
+            .decode_access(&user, a.status, a.retry.as_deref(), &a.body)
+            .is_err()
     );
     Ok(())
 }
