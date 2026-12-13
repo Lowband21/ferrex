@@ -354,4 +354,25 @@ class FeatureContractTest {
             }
         }
     }
+
+    @Test fun scanRunMatchesAndroidDurableState() {
+        val caps = """{"status":"success","data":{"version":1,"durable_run_status":true,"durable_start_commands":true,"start_command_replay":false,"library_active_runs":true}}"""
+        val rights = ClientCoreCorpus.fixture("account_permissions", "operator").bytes.decodeToString()
+            .replace("libraries:read", "libraries:scan").encodeToByteArray()
+        val scans = ClientCoreCorpus.fixture("admin_scans", "manual")
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val expected = json.decodeFromString<com.ferrex.android.core.admin.AdminActiveRuns>(scans.data.toString()).runs.single()
+        expected.validate(id(0xa1))
+        AccountClientHandle(grant, id(0xd2), true).use { client ->
+            client.administration(200u, null, rights).use { admin ->
+                admin.scans(id(0xa1), 200u, null, caps.encodeToByteArray()).use { scan ->
+                    val run = scan.decodeActive(200u, null, scans.bytes).single()
+                    assertEquals(expected.scan_id, run.id)
+                    assertEquals(expected.correlation_id, run.correlation)
+                    assertEquals(expected.completed_items, run.completed.toLong())
+                    assertEquals(false, scan.supportsReplay())
+                }
+            }
+        }
+    }
 }

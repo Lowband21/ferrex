@@ -41,6 +41,7 @@ literal plus its final newline against that hash, so an edit here fails.
 | `accountDevices`, `accountPermissions`, `accountPreferences` | `account_devices/`, `account_permissions/`, `account_preferences/` | `AccountClientHandle` |
 | `adminUsers`, `adminRoles`, `adminPolicy` | `admin_users/`, `admin_roles/`, `admin_policy/` | `AdministrationHandle`, `UserDirectoryHandle` |
 | `adminLibraries`, `adminSecurity` | `admin_libraries/`, `admin_security/` | `AdministrationHandle` |
+| `adminScans` | `admin_scans/` | `ScanClientHandle.decodeActive` |
 | `mediaReferences` | `media_references/` | `ReferenceRequestHandle.decode` |
 | `movieReference` | `movie_reference/` | `ReferenceRequestHandle.decodeMovie` |
 

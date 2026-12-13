@@ -279,4 +279,23 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertFalse(settings.deviceTrustPolicy.adminPinUnlockEnabled)
         XCTAssertEqual(try admin.setSecurity(original: settings, current: settings, desired: settings).method, .put)
     }
+
+    func testScanControlsAreBoundToThePermittedLibraryAndRun() throws {
+        let client = try AccountClientHandle(grant: grant, deviceSession: id(0xd2), full: true)
+        let rights = ClientCoreCorpus.accountPermissions.body
+        let ordinary = try client.administration(status: 200, retryAfter: nil, body: rights)
+        XCTAssertThrowsError(try ordinary.scanCapabilities(library: id(0xa1)))
+        let full = String(decoding: rights, as: UTF8.self).replacingOccurrences(of: "libraries:read", with: "libraries:scan")
+        let admin = try client.administration(status: 200, retryAfter: nil, body: Data(full.utf8))
+        let caps = Data(#"{"status":"success","data":{"version":1,"durable_run_status":true,"durable_start_commands":true,"start_command_replay":false,"library_active_runs":true}}"#.utf8)
+        let scan = try admin.scans(library: id(0xa1), status: 200, retryAfter: nil, body: caps)
+        let rows = try scan.decodeActive(status: 200, retryAfter: nil, body: ClientCoreCorpus.adminScans.body)
+        let current = try XCTUnwrap(rows.first)
+        XCTAssertEqual(current.completed, 8)
+        XCTAssertEqual(current.phase, .running)
+        XCTAssertFalse(scan.supportsReplay())
+        XCTAssertThrowsError(try scan.control(run: current, action: .resume))
+        XCTAssertTrue(try scan.control(run: current, action: .pause).path.hasSuffix("/scans:pause"))
+        XCTAssertThrowsError(try admin.scanCapabilities(library: id(42)))
+    }
 }

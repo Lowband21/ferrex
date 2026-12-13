@@ -1,6 +1,7 @@
 //! Operator views derived from an authenticated permissions read.
 use super::AccountClientHandle;
 mod configuration;
+mod scans;
 mod write;
 use ferrex_client_core::{
     ResponseError,

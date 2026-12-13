@@ -18,6 +18,35 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
+    /// `admin_scans/manual.json`: A persisted manual run visible to a library operator. (631 bytes)
+    static let adminScans = Answer(path: "admin_scans/manual.json", status: 200, retryAfter: nil,
+        sha256: "10ff1f0138790df15b866450903f8d75a3a5bc1a6111c72ce8ed2e891d46a445", text: #"""
+        {
+          "data": {
+            "runs": [
+              {
+                "completed_items": 8,
+                "correlation_id": "00000000-0000-4000-8000-000000000062",
+                "dead_lettered_items": 0,
+                "last_error": null,
+                "library_id": "00000000-0000-4000-8000-0000000000a1",
+                "mode": "manual",
+                "retrying_items": 1,
+                "scan_id": "00000000-0000-4000-8000-000000000061",
+                "sequence": 10,
+                "started_at": "2023-11-14T22:13:20Z",
+                "status": "running",
+                "terminal_at": null,
+                "total_items": 20,
+                "updated_at": "2023-11-14T22:13:20Z"
+              }
+            ],
+            "version": 1
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `admin_libraries/movies.json`: Library configuration without media. (561 bytes)
     static let adminLibraries = Answer(path: "admin_libraries/movies.json", status: 200, retryAfter: nil,
         sha256: "d8e3afde0ace231607e084a53344f1515cefb005b8e2ec99a1bc2488d2e0fa63", text: #"""
@@ -3037,6 +3066,7 @@ enum ClientCoreCorpus {
 
     /// Every answer above, for the byte check.
     static let all: [Answer] = [
+        adminScans,
         adminLibraries,
         adminSecurity,
         adminUsers,

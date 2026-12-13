@@ -70,6 +70,24 @@ const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting
 
 pub(crate) const TABLE: &[Strict] = &[
     Strict {
+        root: "admin_scans",
+        path: "$.data.runs[].mode",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared("Mode determines how to address a scan command"),
+        fallback: "Do not issue a command for an unsupported mode",
+    },
+    Strict {
+        root: "admin_scans",
+        path: "$.data.runs[].status",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "Only known lifecycle states can be controlled",
+        ),
+        fallback: "Refresh the active run list before taking action",
+    },
+    Strict {
         root: "admin_security",
         path: "$.data",
         probe: Probe::UnknownKey,

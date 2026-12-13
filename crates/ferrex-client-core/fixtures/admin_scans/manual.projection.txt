@@ -1,0 +1,15 @@
+[
+    ScanRun {
+        id: "00000000-0000-4000-8000-000000000061",
+        library: "00000000-0000-4000-8000-0000000000a1",
+        correlation: "00000000-0000-4000-8000-000000000062",
+        kind: Manual,
+        phase: Running,
+        sequence: 10,
+        completed: 8,
+        total: 20,
+        retrying: 1,
+        failed: 0,
+        terminal_ms: None,
+    },
+]

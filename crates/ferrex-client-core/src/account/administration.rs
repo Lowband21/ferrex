@@ -3,6 +3,7 @@
 //! this object. Each route still performs its own permission check.
 use super::*;
 mod configuration;
+pub mod scans;
 mod security;
 mod write;
 pub use configuration::{LibraryOperation, LibrarySettings, ManagedLibrary};

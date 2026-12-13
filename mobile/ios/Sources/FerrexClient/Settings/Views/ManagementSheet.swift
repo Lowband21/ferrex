@@ -64,6 +64,7 @@ struct ManagementSheet: View {
     private func summary(_ action: ManagementAction) -> String {
         let account = "@\(form.username)"
         return switch action {
+        case .control(let run, _): "\(form.library?.settings.name ?? run.library) · \(run.id)"
         case .permission(let name, _): "\(account) · \(name)"
         case .end(let row): "\(account) · \(row.deviceName ?? "Unknown device") · \(row.id)"
         case .removeUser: "\(account) will be deleted. This cannot be undone."
@@ -181,6 +182,32 @@ struct ManagementSheet: View {
             if allowed { Button("Save library") { confirmation = .saveLibrary } }
         }
         .disabled(!allowed)
+        if !creating, form.allows("libraries:scan") {
+            Section("Active scans") {
+                Button("Check active scans") { Task { await form.checkScans() } }
+                if let message = form.scanMessage { Text(message) }
+                if let scans = form.scans {
+                    if scans.isEmpty { Text("No active scans") }
+                    ForEach(scans, id: \.id) { run in
+                        VStack(alignment: .leading) {
+                            Text("\(run.phase.label) · \(run.id.suffix(6))")
+                            Text("\(run.completed) of \(run.total) items · \(run.failed) need attention")
+                                .font(.caption)
+                            HStack {
+                                if run.phase == .paused {
+                                    Button("Resume") { confirmation = .control(run, .resume) }
+                                } else {
+                                    Button("Pause") { confirmation = .control(run, .pause) }
+                                }
+                                Spacer()
+                                Button("Cancel scan", role: .destructive) { confirmation = .control(run, .cancel) }
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+        }
         if !creating, form.allows("libraries:delete") {
             Button("Delete library", role: .destructive) { confirmation = .removeLibrary }
         }

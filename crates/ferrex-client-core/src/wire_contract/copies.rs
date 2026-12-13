@@ -25,6 +25,11 @@ const IOS: &str = concat!(
 /// order. Every fixture has exactly one entry.
 const IOS_ANSWERS: &[(&str, &str, &str)] = &[
     (
+        "admin_scans/manual.json",
+        "adminScans",
+        "A persisted manual run visible to a library operator.",
+    ),
+    (
         "admin_libraries/movies.json",
         "adminLibraries",
         "Library configuration without media.",

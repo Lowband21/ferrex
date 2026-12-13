@@ -10,6 +10,7 @@ enum ManagementTarget: Hashable, Identifiable {
 }
 
 enum ManagementAction: Identifiable {
+    case control(ScanRun, ScanControl)
     case saveUser
     case saveRoles
     case permission(String, Bool)
@@ -23,6 +24,12 @@ enum ManagementAction: Identifiable {
     var id: String { title }
     var title: String {
         switch self {
+        case .control(_, let action):
+            switch action {
+            case .pause: "Pause scan"
+            case .resume: "Resume scan"
+            case .cancel: "Cancel scan"
+            }
         case .saveUser: "Save account"
         case .saveRoles: "Replace assigned roles"
         case .permission(_, let grant): grant ? "Grant permission" : "Deny permission"
@@ -36,7 +43,7 @@ enum ManagementAction: Identifiable {
     }
     var destructive: Bool {
         switch self {
-        case .end, .removeUser, .removeLibrary: true
+        case .end, .removeUser, .removeLibrary, .control(_, .cancel): true
         default: false
         }
     }
@@ -64,6 +71,8 @@ final class ManagementForm: Identifiable {
     private(set) var permissions: [PermissionInfo] = []
     private(set) var choices: [ManagedLibrary] = []
     private(set) var signIns: [SignInRecord] = []
+    private(set) var scans: [ScanRun]?
+    private(set) var scanMessage: String?
     var username = ""
     var details = UserDraft(displayName: "", email: nil, avatarUrl: nil, active: true)
     var selectedRoles: Set<String> = []
@@ -145,6 +154,20 @@ final class ManagementForm: Identifiable {
         }
     }
 
+    func checkScans() async {
+        guard let library, source.session == session, ready, !finished, !busy, allows("libraries:scan") else { return }
+        busy = true
+        scans = nil
+        scanMessage = nil
+        defer { busy = false }
+        do {
+            let context = try await AdministrationContext(features: source, expected: session)
+            scans = try await context.activeRuns(library: library.id)
+        } catch {
+            scanMessage = "The server couldn’t confirm active scans for this library."
+        }
+    }
+
     func perform(_ action: ManagementAction, password: String = "") async {
         guard source.session == session, ready, !finished, !busy else { return }
         busy = true
@@ -154,6 +177,10 @@ final class ManagementForm: Identifiable {
             let context = try await AdministrationContext(features: source, expected: session)
             guard context.api.rights() == rights else { throw AccountServiceError.denied }
             switch (action, target) {
+            case (.control(let run, let control), .library(.some)):
+                guard run.library == library?.id, scans?.contains(run) == true else { throw FeatureRequestError.Stale }
+                let result = try await context.control(run, action: control)
+                message = "Scan request accepted. Current status is \(result.phase.label.lowercased())."
             case (.saveUser, .user(nil)):
                 _ = try await context.create(username: username, fields: details.fields, password: password,
                                              roles: selectedRoles.sorted())

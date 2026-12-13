@@ -74,7 +74,7 @@ impl LibrarySettings {
 }
 
 impl Administration {
-    fn permitted(&self, library: &str) -> Result<(), Error> {
+    pub(super) fn permitted(&self, library: &str) -> Result<(), Error> {
         id(library)?;
         if self.grant.permitted_libraries.iter().any(|k| k == library) {
             Ok(())
