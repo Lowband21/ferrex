@@ -48,4 +48,34 @@ final class PlaybackDirectPathsTests: XCTestCase {
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         XCTAssertEqual(Set(fields.keys), ["phase", "outcome", "elapsedMS"])
     }
+
+    func testAutomaticReconnectAndJoiningWaitShareThePlayerHistoryLimit() throws {
+        let recorder = NativeDiagnostics(build: .init(version: nil, build: nil, osMajor: 17))
+        let receive = recorder.playbackReceiver()
+        let probes = PlaybackDiagnostics(sink: receive)
+        let bridge = PlaybackDirectPaths(probes: probes, reconnecting: false)
+        let failure = PlaybackDiagnostic(phase: .playerFailure, outcome: .failed, engine: .primary,
+                                         elapsedMS: nil, use: nil, rangeBody: nil, sound: PlaybackSound())
+        DispatchQueue.concurrentPerform(iterations: 4_000) { _ in receive(failure) }
+
+        // A request joining an automatic reconnect can wait for part of the
+        // same dial. Preserve both intervals without adding them together.
+        let revision = bridge.recordingRevision()
+        bridge.observed(revision: revision, usage: .redial, millis: 114, succeeded: true)
+        bridge.observed(revision: revision, usage: .reuse, millis: 31, succeeded: true)
+        recorder.record(.playbackPlaying)
+        try XCTUnwrap(probes.begin(.firstRangeBody, engine: .local)).finish(body: .oneMiB)
+        let snapshot = recorder.snapshot()
+        XCTAssertEqual(snapshot.counts.playback, 3_600)
+        XCTAssertEqual(snapshot.counts.playbackErrors, 3_596)
+        let log = try XCTUnwrap(snapshot.files().first { $0.0 == "logs/playback-log.txt" }).1
+        let lines = String(decoding: log, as: UTF8.self).split(separator: "\n")
+        XCTAssertEqual(lines.count, 3_600)
+        let tail = Array(lines.suffix(4))
+        guard tail.count == 4 else { return XCTFail("Missing the latest playback events") }
+        XCTAssertTrue(tail[0].contains("\"directReconnect\"") && tail[0].contains("\"elapsedMS\":114"))
+        XCTAssertTrue(tail[1].contains("\"directReuse\"") && tail[1].contains("\"elapsedMS\":31"))
+        XCTAssertEqual(tail[2], "info playbackPlaying")
+        XCTAssertTrue(tail[3].contains("\"oneMiB\""))
+    }
 }

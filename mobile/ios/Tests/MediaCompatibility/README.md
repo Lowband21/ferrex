@@ -41,17 +41,21 @@ staged, it uses the two AAC files above. On a run without the archive,
 440 Hz left and 880 Hz right. It copies the compressed packets to Matroska.
 A separate test decodes two seconds of the generated AAC to verify the level
 and frequency of each channel. The clips exist only in the test host.
-The same pair exercises recovery after
-activation refusal, fallback, access checks, end-of-file progress and sign-out.
+The same pair exercises recovery after activation refusal, fallback, access
+checks, end-of-file progress and sign-out.
 
 The matched test requires AVPlayer and VLCKit to play for eight seconds each.
 It checks selection, decoded frames, display evidence, local buffer activity
-and the scope of the playback cookie on the loopback server. Each run keeps
-the typed observations as an XCTest attachment for each player and prints
-the elapsed times in milliseconds. A separate control encodes zero samples
-as an AAC track, verifies both decoded channels are silent from seconds 2 to
-4, then copies the packets to Matroska. It checks whether VLCKit can report
-both counters advancing while playing this silent track.
+and the scope of the playback cookie on the loopback server. The test checks
+that each observation appears in the recorder's playback log and that private
+fixture values stay out. It prints elapsed milliseconds and saves the logs as
+XCTest attachments named `matched-primary-playback-log` and
+`matched-local-playback-log`.
+
+A separate control encodes zero samples as an AAC track, verifies both decoded
+channels are silent from seconds 2 to 4, then copies the packets to Matroska.
+It checks whether VLCKit can report both counters advancing while playing this
+silent track.
 
 The three full-matrix tests still require the hash-pinned archive. The short
 comparison establishes neither full format coverage nor audible output.
@@ -64,13 +68,20 @@ copies the same AAC packets into both containers, with a 440 Hz tone on the
 left and 880 Hz on the right. Keep the same output and comfortable volume.
 
 1. From Home, open Libraries and start `direct-aac.mp4` from the beginning.
-   Confirm that AVPlayer is active.
+   Tap the waveform button to open **Playback details**. Confirm that
+   **Player** says **AVPlayer**.
    Listen from 2 to 8 seconds and record **heard**, **silent** or **uncertain**.
 2. Close the player and repeat with `remux-aac.mkv`. Confirm VLCKit. If the
    engine is unknown or both clips used the same player, the comparison is
    incomplete.
 3. Repeat the pair without relaunching to compare first and repeated loads.
    Optionally check `video.mp4` as the control with no audio track.
+
+Read **Ready**, **Playing** and **Layer ready** or **Picture displayed**
+before closing each item. All three times start at Play. Compare them
+individually. AVPlayer can have a frame ready for display before it plays.
+VLCKit can display a frame while it prepares the paused item. If the audio
+session reports a failure, note that result before retrying Play.
 
 Keep the listener's result separate from starting, displaying video, selecting
 an audio track and advancing decoder or output counters. Even a stream of

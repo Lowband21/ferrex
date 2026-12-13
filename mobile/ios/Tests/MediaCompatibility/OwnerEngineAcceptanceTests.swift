@@ -62,7 +62,12 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
             defer { layer.removeFromSuperlayer(); layer.player = nil }
 
             let input = DiagnosticInput()
-            PlaybackDiagnostics.install { input.accept($0) }
+            let recorder = NativeDiagnostics(build: .init(version: nil, build: nil, osMajor: 17))
+            let receive = recorder.playbackReceiver()
+            PlaybackDiagnostics.install {
+                receive($0)
+                input.accept($0)
+            }
             defer { PlaybackDiagnostics.install(nil) }
             let identity = try XCTUnwrap(owner.session.state.identity)
             try await owner.play(request(file: origin.mediaID, authority: identity.authority, extension: name,
@@ -103,9 +108,21 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
                 XCTAssertFalse(phases.contains(.firstMediaData))
                 XCTAssertTrue(sound.allSatisfy { $0.decoded == .unknown && $0.playedBuffers == .unknown })
             }
-            let encoded = String(decoding: try JSONEncoder().encode(events), as: UTF8.self)
+            // Verify that actual AVPlayer and VLCKit observations survive
+            // the recorder's independent export allow-list, including sound.
+            let snapshot = recorder.snapshot()
+            let log = try XCTUnwrap(snapshot.files().first { $0.0 == "logs/playback-log.txt" })
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            for event in events {
+                let row = try encoder.encode(event)
+                XCTAssertNotNil(log.1.range(of: row), "Missing \(event.phase) measurement in the export")
+            }
+            let exported = String(decoding: log.1, as: UTF8.self)
+            let encoded = String(decoding: try encoder.encode(events), as: UTF8.self)
             for secret in [name, origin.mediaID.uuidString, "://", "Cookie", "Bearer", "alice", "127.0.0.1"] {
-                guard !encoded.localizedCaseInsensitiveContains(secret) else {
+                guard !encoded.localizedCaseInsensitiveContains(secret),
+                      !exported.localizedCaseInsensitiveContains(secret) else {
                     return XCTFail("An unapproved value crossed the probe")
                 }
             }
@@ -113,8 +130,8 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
                 event.elapsedMS.map { "\(event.phase.rawValue)=\($0)" }
             }.joined(separator: " ")
             print("matched-audio engine=\(expected.rawValue) elapsedMS \(times) listener=not_measured")
-            let attachment = XCTAttachment(string: encoded)
-            attachment.name = "matched-\(expected.rawValue)-observations"
+            let attachment = XCTAttachment(string: exported)
+            attachment.name = "matched-\(expected.rawValue)-playback-log"
             attachment.lifetime = .keepAlways
             add(attachment)
         }
@@ -158,15 +175,31 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
         defer { owner.stop() }
         let host = try window(containing: owner.localSurface)
         defer { host.isHidden = true }
+        let log = NativeDiagnostics(build: .init(version: nil, build: nil, osMajor: 17))
+        PlaybackDiagnostics.install(log.playbackReceiver())
+        defer { PlaybackDiagnostics.install(nil) }
         let identity = try XCTUnwrap(owner.session.state.identity)
         try await owner.play(request(file: origin.mediaID, authority: identity.authority, extension: "remux-aac.mkv",
-                                     video: "h264", audio: "aac", transfer: nil, startMS: 0))
+                                     video: "h264", audio: "aac", transfer: nil, startMS: 2_000))
         XCTAssertEqual(owner.playback.engine, .local)
         XCTAssertEqual(owner.playback.phase, .paused)
         XCTAssertEqual(owner.playback.sound?.session, .activationFailed)
         XCTAssertNotNil(owner.playback.readiness.readyMS)
         XCTAssertNil(owner.playback.readiness.playingMS)
         XCTAssertFalse(owner.localLatest?.playing == true)
+        // Show the audio refusal without converting the preroll seek into
+        // a viewing or a progress event, including queued offline work.
+        owner.pause()
+        await owner.progressWritten()
+        XCTAssertTrue(fixture.begins.isEmpty)
+        XCTAssertTrue(fixture.progressWrites.isEmpty)
+        let scope = try WriteScope(identity)
+        XCTAssertTrue(try owner.writes.store.pending(OrdinaryViewing.name, in: scope).isEmpty)
+        let paused = log.snapshot()
+        XCTAssertGreaterThan(paused.counts.playbackErrors, 0)
+        let failure = try XCTUnwrap(paused.files().first { $0.0 == "logs/playback-log.txt" })
+        XCTAssertNotNil(failure.1.range(of: Data("\"session\":\"activationFailed\"".utf8)))
+
         audio.refused = false
         owner.resume()
         try await eventually("local player resumes the retained grant") {
@@ -176,6 +209,8 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
         XCTAssertNotNil(owner.playback.readiness.playingMS)
         XCTAssertNotNil(owner.playback.readiness.displayMS)
         XCTAssertEqual(fixture.tickets, 1)
+        let resumed = try XCTUnwrap(log.snapshot().files().first { $0.0 == "logs/playback-log.txt" })
+        XCTAssertNotNil(resumed.1.range(of: Data("\"session\":\"activated\"".utf8)))
         owner.stopPlayback()
         XCTAssertNil(owner.playback.sound)
         XCTAssertNil(owner.playback.readiness.displayMS)
