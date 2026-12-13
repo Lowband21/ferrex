@@ -7,7 +7,7 @@ import CryptoKit
 /// leave a new ID paired with an old key. The server scope comes from shared
 /// connection_profile.identity, never from the bridge's secret loopback URL.
 public actor DeviceSigningIdentity {
-    private struct Record: Codable {
+    private struct Record: Codable, SensitiveSessionValue {
         let version: Int
         let deviceID: UUID
         let seed: Data

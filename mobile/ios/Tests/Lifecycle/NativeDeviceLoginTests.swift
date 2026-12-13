@@ -349,6 +349,7 @@ final class NativeDeviceLoginTests: XCTestCase {
         let grant = try XCTUnwrap(owner.deviceGrant)
         let profile = NativePINProfile(grant: grant, username: "alice")
         try owner.savePIN(profile, grant: grant)
+        let passwordLogin = try XCTUnwrap(owner.session.state.identity?.loginGeneration)
         try await owner.logout()
         let challenge = EnrollmentFixture(grant: grant)
         fixture.deviceExchange = { [weak fixture, self] request in
@@ -361,11 +362,14 @@ final class NativeDeviceLoginTests: XCTestCase {
         }
         try await owner.login(pin: "2580", profile: profile)
         try await eventually { owner.session.state.identity?.scope == .playback }
+        let pinGeneration = try XCTUnwrap(owner.session.state.identity?.loginGeneration)
+        XCTAssertNotEqual(pinGeneration, passwordLogin)
         fixture.rejected = ["access-alice-3"]
         let response = try await owner.send(NativeRequest(path: "api/v1/users/me"))
         XCTAssertEqual(response.status, 200)
         XCTAssertEqual(fixture.refreshCount, 1)
         try await eventually { owner.session.state.identity?.scope == .playback }
+        XCTAssertEqual(owner.session.state.identity?.loginGeneration, pinGeneration)
         XCTAssertNil(owner.deviceGrant)
         owner.stop()
 
@@ -373,6 +377,7 @@ final class NativeDeviceLoginTests: XCTestCase {
         try await restored.connect(input: "https://one.example")
         try await eventually { restored.session.state.identity?.scope == .playback }
         XCTAssertNil(restored.deviceGrant)
+        XCTAssertEqual(restored.session.state.identity?.loginGeneration, pinGeneration)
         XCTAssertEqual(restored.pinProfile, profile)
         let count = fixture.product.count
         let denied = try await restored.send(NativeRequest(.post, path: "api/v1/watch/commands"))

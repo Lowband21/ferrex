@@ -7,7 +7,7 @@ import FerrexPresentationCore
 /// Android's phone routes the same way (`FerrexNavGraph.routeOf`): an open
 /// server picker wins, a bound session keeps Home, and otherwise the lifecycle
 /// state picks Loading, Server, Sign in or Recovery.
-public enum SessionRoute: Equatable, Sendable {
+public enum SessionRoute: Equatable, Sendable, SensitiveSessionValue {
     /// Checking a remembered or newly entered server.
     case loading
     /// Server address or connection link entry. `cancellable` while it answers
@@ -24,7 +24,7 @@ public enum SessionRoute: Equatable, Sendable {
 /// The user-started command in flight, so its screen stays up while the owner
 /// passes through intermediate states (a connect publishes `.connecting`; a
 /// sign-in after sign-out reconnects first).
-enum SessionActivity: Equatable, Sendable {
+enum SessionActivity: Equatable, Sendable, SensitiveSessionValue {
     case idle
     case connecting
     case signingIn(server: ServerKey)
@@ -99,7 +99,7 @@ enum SessionRouting {
 
 /// A new login recreates private views even when the server, account and
 /// scope match. An access renewal within the same login keeps its place.
-public struct SessionContentKey: Hashable, Sendable {
+public struct SessionContentKey: Hashable, Sendable, SensitiveSessionValue {
     public let server: ServerKey
     public let account: AccountKey
     private let serverID: String
@@ -117,7 +117,7 @@ public struct SessionContentKey: Hashable, Sendable {
 
 /// A server choice in progress: Change server from the lifecycle or from a
 /// sign-in screen whose lifecycle has ended.
-public struct SessionServerChoice: Equatable, Sendable {
+public struct SessionServerChoice: Equatable, Sendable, SensitiveSessionValue {
     /// The server in use when the choice opened, if any.
     public let current: ServerKey?
 }

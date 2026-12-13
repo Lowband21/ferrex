@@ -53,6 +53,7 @@ extension NativeAuthorityOwner {
     public var deviceGrant: NativeDeviceGrant? {
         guard nativelyVerified, let ready = session.state.identity, ready.scope == .full,
               let candidate, let login = try? NativeSessionCredential(candidate.bytes), login.scope == .full,
+              login.loginGeneration == ready.loginGeneration,
               let account = UUID(deviceWire: ready.account), login.account == ready.account,
               login.deviceSession == ready.deviceSessionID, let server = UUID(deviceWire: ready.access.serverId) else {
             return nil

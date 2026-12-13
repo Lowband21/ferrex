@@ -188,7 +188,7 @@ public final class NativeAuthorityOwner {
     private var signingOut: UUID?
     private var connectAttempt: UUID?
     private var signedOut = false
-    private struct Selection: Codable {
+    private struct Selection: Codable, SensitiveSessionValue {
         let input: String
         let server: String
         var account: String?

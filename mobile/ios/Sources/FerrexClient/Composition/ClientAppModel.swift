@@ -20,6 +20,7 @@ public final class ClientAppModel {
     public let shell: PhoneShellModel
     public let account: AccountSettingsModel
     let integrations: ClientIntegrations
+    let links: IncomingLinks
     /// Home, Libraries and Search; nil while no catalog is supplied.
     public let browse: BrowseStore?
     /// Detail pages' services; nil while no record or watch source is supplied.
@@ -58,6 +59,8 @@ public final class ClientAppModel {
                                     restoreReader: composition.restoreReader ?? data.features)
         let integrations = ClientIntegrations(phone: runtime.phone)
         self.integrations = integrations
+        let links = IncomingLinks(session: session, shell: shell, panels: integrations)
+        self.links = links
         var settings = AccountSettingsDependencies(
             preferences: composition.preferences, session: SessionAccountSettingsSession(session: session),
             account: data.account, profile: data.features, devices: data.features, signIns: data.features)
@@ -116,6 +119,15 @@ public final class ClientAppModel {
         shell.menu = browse
         shell.onAdmit = { [weak self] envelope in self?.browse?.adopt(envelope) }
         if let server = data.suggestedServer, session.serverDraft.isEmpty { session.serverDraft = server }
+        session.onEndContent = { [weak self] in self?.endPrivateActivity() }
+        links.resolver = self
+        links.playing = { [weak self] in self?.player?.presented ?? false }
+        links.presentingAction = { [weak self] in
+            guard let self else { return true }
+            return self.browse?.features?.saveTarget != nil || self.account.isConfirming ||
+                self.account.isConfirmingDiagnosticsClear || self.account.diagnosticsPanel.isBusy ||
+                self.account.diagnosticsExport != nil
+        }
         hooks = SessionGateHooks(
             stateChanged: { [weak self] state in self?.follow(state) },
             clearCaches: { [weak self] server, account in self?.clearCaches(server: server, account: account) })
@@ -133,8 +145,13 @@ public final class ClientAppModel {
     /// Resolve a parsed destination for the active login. The caller still
     /// owns its original shell token and decides whether to navigate.
     func resolveContent(_ target: ClientContentTarget, for identity: NativeSessionIdentity) async throws -> Surface? {
-        guard let features = browse?.features else { throw NativeRequestError.notReady }
-        return try await features.resolveContent(target, for: identity)
+        guard let features = browse?.features, let binding = features.data?.readBinding else {
+            throw NativeRequestError.notReady
+        }
+        let result = try await features.resolveContent(target, for: identity)
+        // A cache clear can replace the binding without changing the login.
+        guard features.data?.readBinding == binding else { throw NativeRequestError.stale }
+        return result
     }
 
     /// Follows one session state: the data first, then Browse, so an envelope
@@ -163,6 +180,12 @@ public final class ClientAppModel {
         }
         shell.follow(phase)
         player?.follow(phase)
+        links.follow(state)
+    }
+
+    private func endPrivateActivity() {
+        links.clear()
+        integrations.panel = nil
     }
 
     /// The scene is leaving the foreground: Browse's part of the envelope
@@ -182,3 +205,5 @@ public final class ClientAppModel {
         data?.clearCaches(server: server, account: account)
     }
 }
+
+extension ClientAppModel: ClientContentResolving {}

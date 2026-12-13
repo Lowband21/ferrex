@@ -90,7 +90,7 @@ struct NativeSessionCredential: Equatable, Sendable, CustomStringConvertible {
 
     /// The server's token fields shared by `DeviceAuthToken` and `AuthToken`.
     /// Absent and null mean absence: a usable login has every one of them.
-    private struct TokenWire: Decodable {
+    private struct TokenWire: Decodable, SensitiveSessionValue {
         let access_token: String?
         let refresh_token: String?
         let expires_in: UInt32?
@@ -119,7 +119,7 @@ struct NativeSessionCredential: Equatable, Sendable, CustomStringConvertible {
     }
 
     /// The device-bound vault record.
-    private struct Record: Codable {
+    private struct Record: Codable, SensitiveSessionValue {
         static let format = "ferrex.native-session"
         let format: String
         let version: Int

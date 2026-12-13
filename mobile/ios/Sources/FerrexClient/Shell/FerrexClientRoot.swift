@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import FerrexDesign
 
 /// The product client's root view; the app target presents only this.
@@ -31,17 +32,24 @@ public struct FerrexClientRoot: View {
         .environment(app.account)
         .environment(app.browse)
         .environment(\.ferrexDetail, app.detail)
+        .safeAreaInset(edge: .top, spacing: 0) { IncomingLinkBanner(links: app.links) }
+        .background { LinkPresentationAnchor(links: app.links) }
+        .onOpenURL { url in app.links.receive(url.absoluteString) }
+        .onChange(of: app.shell.view.restore) { _, _ in app.links.resume() }
+        .onChange(of: app.session.isBusy) { _, busy in if !busy { app.links.resume() } }
         .sheet(item: $integrations.panel) { panel in
             NavigationStack {
                 switch panel {
                 case .pin(let model): PINSetupView(model: model)
                 case .tv(let approval): TVApprovalView(approval: approval, setup: integrations.openPINSetup)
+                case .setup(let setup): TVSetupView(model: setup)
                 }
             }
         }
         // The player covers everything while it is presented; dismissing it closes playback.
         .fullScreenCover(isPresented: Binding(get: { app.player?.presented ?? false },
-                                              set: { presented in if !presented { app.player?.close() } })) {
+                                              set: { presented in if !presented { app.player?.close() } }),
+                         onDismiss: { app.links.resume() }) {
             if let player = app.player { PlayerScreen(controller: player) }
         }
         // The design system's appearance: dark, accent tint, primary text.
@@ -51,8 +59,40 @@ public struct FerrexClientRoot: View {
         .onChange(of: scenePhase) { _, phase in
             // Android saves at onSaveInstanceState; iOS can end a suspended app
             // without notice, so the app saves whenever the scene leaves the foreground.
-            if phase == .background { integrations.background() }
+            if phase == .background {
+                integrations.background()
+                app.links.clear()
+            }
             if phase != .active { app.saveState() }
+        }
+    }
+}
+
+/// A page can present its own sheet or confirmation without changing the
+/// shell caller. Observe only the receiving window. A full-screen presentation
+/// can temporarily detach the presenting view from that window.
+private struct LinkPresentationAnchor: UIViewRepresentable {
+    let links: IncomingLinks
+
+    final class Anchor: UIView {
+        weak var host: UIWindow?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let window { host = window }
+        }
+    }
+
+    func makeUIView(context: Context) -> Anchor {
+        let anchor = Anchor(frame: .zero)
+        anchor.isUserInteractionEnabled = false
+        anchor.accessibilityElementsHidden = true
+        return anchor
+    }
+
+    func updateUIView(_ anchor: Anchor, context: Context) {
+        links.presentingLocalSheet = { [weak anchor] in
+            anchor?.host?.rootViewController?.presentedViewController != nil
         }
     }
 }

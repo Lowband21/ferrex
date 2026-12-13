@@ -8,7 +8,7 @@ import FerrexPresentationCore
 /// its order, as Android's `PhoneRecoverableScreen` does. A native failure has
 /// no lifecycle view (the owner retired it), so it gets local copy and only the
 /// native actions that can help.
-public struct SessionRecovery: Equatable {
+public struct SessionRecovery: Equatable, SensitiveSessionValue {
     public let title: String
     public let detail: String
     public let actions: [SessionRecoveryAction]
@@ -80,7 +80,7 @@ public struct SessionRecovery: Equatable {
 }
 
 /// One action on a recovery, sign-in or connection screen.
-public enum SessionRecoveryAction: Equatable {
+public enum SessionRecoveryAction: Equatable, SensitiveSessionValue {
     /// One of the lifecycle's recovery actions, with its Rust-owned copy and availability.
     case lifecycle(ConnectionAction)
     /// Connect to the remembered server again.

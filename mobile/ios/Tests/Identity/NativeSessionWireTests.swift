@@ -34,6 +34,57 @@ final class NativeSessionWireTests: XCTestCase {
         return Data(builder.sizedByteArray)
     }
 
+    func testAuthenticationAndTransportDumpsCannotRevealWireFields() throws {
+        let secret = "private-http://[fd12::12]/viewer@example.invalid"
+        let info = DeviceLoginWire.DeviceInfo(device_id: device, device_name: secret, platform: "ios", app_version: "1")
+        let password = DeviceLoginWire(username: secret, password: secret, device_info: info,
+                                       remember_device: true, device_public_key: secret, device_key_alg: "ed25519")
+        let refresh = RefreshWire(refresh_token: secret)
+        let challenge = NativePINChallenge.Login(challenge_id: session, nonce: secret, pin_salt: secret, expires_in_secs: 10)
+        let proof = NativePINAnswer(device_id: device, challenge_id: session, client_proof: secret, device_signature: secret)
+        let code = try XCTUnwrap(NativeTVCode("ABCD2345"))
+        let query = NativeRequest.QueryItem("name", secret)
+        let headers = ["X-Fixture": secret]
+        // These are also passed around separately from their parent envelopes.
+        let client = NativeClientIdentity(keychainService: secret, selectionKey: secret, deviceName: secret,
+                                          capabilities: NativeClientIdentity.phoneCapabilities)
+        let access = NativeAccessWire.Snapshot(account_id: account, server_id: device, policy_revision: 1,
+                                               corpus_revision: 1, permitted_library_ids: [secret],
+                                               verified_at: "start", expires_at: "end")
+        let lease = NativeAccessWire.Lease(version: 2, request_nonce: secret, server_now: "now")
+        let operation = NativeEnrollmentStatus.Operation(challenge_id: session, purpose: .verify,
+                                                          state: .pending, expires_at: "end")
+        let capabilities = TVCapabilitiesWire(protocol_version: 1, enabled: true, server_id: device,
+                                               proof_format: "ferrex-tv-proof-v1", key_algorithm: "ed25519",
+                                               challenge_ttl_seconds: 300, poll_interval_seconds: 5, native_client_verified: false)
+        let status = TVStatusWire(challenge_id: session, revision: "1", state: .pending, expires_at: "end",
+                                  recovery_until: nil, poll_interval_seconds: 5)
+        let values: [Any] = [
+            client, access, lease, operation, capabilities, status,
+            password, info, refresh, challenge, proof, code, try NativeSessionCredential(deviceLogin: answer()),
+            NativeSessionState.signedOut(server: secret, reason: .signedOut), query,
+            NativeRequest(path: secret, query: [query], headers: headers),
+            NativeResponse(status: 200, headers: headers, body: Data(secret.utf8)),
+            NativeWebSocketRequest(path: secret, query: [query], headers: headers), NativeWebSocketMessage.text(secret),
+        ]
+        for value in values {
+            var log = ""
+            print(value, to: &log)
+            debugPrint(value, to: &log)
+            dump([value], to: &log)
+            for forbidden in [secret, session, device, account, "fixture-access", "fixture-refresh", code.value] {
+                XCTAssertFalse(log.contains(forbidden), "Private fields in \(type(of: value))")
+            }
+        }
+        // The server still needs the actual values in the JSON request.
+        func body(_ payload: some Encodable) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as? [String: Any])
+        }
+        XCTAssertTrue(try body(password)["password"] as? String == secret)
+        XCTAssertTrue(try body(refresh)["refresh_token"] as? String == secret)
+        XCTAssertTrue(try body(proof)["client_proof"] as? String == secret)
+    }
+
     func testDeviceLoginAnswerBecomesADeviceBoundRecordThatRoundTrips() throws {
         let login = try NativeSessionCredential(deviceLogin: answer())
         XCTAssertEqual(login.access, "fixture-access")

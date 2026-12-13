@@ -8,7 +8,7 @@ import FerrexPresentationCore
 /// It is checked offline by the shared parser (`isDirectoryConnectionLink`,
 /// `connectionProfile`) before the owner sees it, because the owner retires
 /// the current session before it dials: a typo must never cost a session.
-public enum SessionConnectionInput: Equatable, Sendable {
+public enum SessionConnectionInput: Equatable, Sendable, SensitiveSessionValue {
     /// An HTTPS server address; `identity` is Rust's stable server identity.
     case address(endpoint: String, identity: String)
     /// A direct (`ferrex://connect/`) connection link.
@@ -58,7 +58,7 @@ public enum SessionConnectionInput: Equatable, Sendable {
 }
 
 /// Why the connection screen cannot use an address, or why connecting failed.
-public enum SessionConnectionProblem: Error, Equatable, Sendable {
+public enum SessionConnectionProblem: Error, Equatable, Sendable, SensitiveSessionValue {
     /// A typed connection failure, from the shared parser or the owner's dial.
     case connection(NativeConnectionFailure)
     /// A plain HTTP address: iOS connects over HTTPS or a direct link (U12).

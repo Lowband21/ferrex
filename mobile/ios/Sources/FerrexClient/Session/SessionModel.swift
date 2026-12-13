@@ -71,6 +71,9 @@ public final class SessionModel {
     /// An inert or development runtime never gains a live writer.
     var writeOwner: NativeAuthorityOwner? { (runtime as? LiveSessionRuntime)?.owner }
 
+    @ObservationIgnored var diagnostics: NativeDiagnostics?
+    @ObservationIgnored var onExportDiagnostics: (@MainActor () -> Void)?
+    @ObservationIgnored var onEndContent: (@MainActor () -> Void)?
     private let runtime: any SessionRuntime
     private let resolveLink: @MainActor (String) async throws -> ConnectionProfile
     @ObservationIgnored private var started = false
@@ -291,6 +294,10 @@ public final class SessionModel {
         let leaving = serverChoice
         do {
             try await runtime.connect(input: endpoint)
+            switch input {
+            case .direct, .connectionCode: serverDraft = ""
+            case .address: break
+            }
             serverChoice = nil
             returnServer = nil
         } catch {
@@ -372,6 +379,7 @@ public final class SessionModel {
             }
         } catch {
             guard !Task.isCancelled, state.server == server, state.identity == nil else { return }
+            diagnostics?.record(.signInRefused)
             signInProblem = SessionSignInProblem(signInError: error)
         }
     }
@@ -397,9 +405,11 @@ public final class SessionModel {
         activity = .signingIn(server: server)
         defer { activity = .idle }
         do {
+            diagnostics?.record(.pinSignIn)
             try await phone.login(pin: pin, profile: profile)
         } catch {
             guard !Task.isCancelled, state.server == server, state.identity == nil, pinProfile == profile else { return }
+            diagnostics?.record(.signInRefused)
             if let failure = error as? NativePINFailure { signInProblem = .pin(failure) }
             else { signInProblem = SessionSignInProblem(signInError: error) }
         }
@@ -423,6 +433,19 @@ public final class SessionModel {
             guard SessionSignOutProblem(signOutError: error) == .serverUnconfirmed else { return }
             try? await runtime.reconnect()
         }
+    }
+
+    /// After confirmation, prefill the existing picker. No URL can initiate
+    /// a dial, look up a directory code or commit a server choice itself.
+    func offerConnection(_ link: String) {
+        guard !isBusy else { return }
+        switch SessionConnectionInput.validate(link) {
+        case .success(.direct), .success(.connectionCode): break
+        default: return
+        }
+        if serverChoice == nil, currentServer != nil { changeServer() }
+        serverDraft = link
+        serverDraftEdited()
     }
 
     /// Opens the server picker: the lifecycle's own when it offers Change
@@ -463,6 +486,7 @@ public final class SessionModel {
             lookingUp = false
         }
         serverChoice = nil
+        serverDraft = ""
         connectionProblem = nil
         runtime.cancelServerChoice()
     }
@@ -508,7 +532,21 @@ public final class SessionModel {
     /// One request through the verified session's route. Throws
     /// `NativeRequestError.notReady` while no session is verified.
     public func send(_ request: NativeRequest) async throws -> NativeResponse {
-        try await runtime.send(request)
+        let current = state.identity?.authority
+        do {
+            let response = try await runtime.send(request)
+            if current != nil, current == state.identity?.authority,
+               let event = NativeDiagnosticEvent.response(status: response.status) {
+                diagnostics?.record(event)
+            }
+            return response
+        } catch {
+            if current != nil, current == state.identity?.authority, !Task.isCancelled,
+               (error as? NativeRequestError) == .unreachable {
+                diagnostics?.record(.requestInterrupted)
+            }
+            throw error
+        }
     }
 
     /// A WebSocket on the verified session's route, retired with the session.
@@ -588,14 +626,14 @@ public final class SessionModel {
         case .clearCaches(let server, let account):
             onClearCaches?(server, account)
         case .exportDiagnostics:
-            break // U23: the phone does not advertise diagnostics export yet.
+            onExportDiagnostics?()
         }
     }
 
     private func openServerChoice(current: ServerKey?) {
         queuedSignIn = nil
         connectionProblem = nil
-        if let enterable = SessionServerLabel.enterable(current) { serverDraft = enterable }
+        serverDraft = SessionServerLabel.enterable(current) ?? ""
         serverChoice = SessionServerChoice(current: current)
     }
 
@@ -608,6 +646,7 @@ public final class SessionModel {
     private func endContent() {
         queuedSignIn = nil
         usernameDraft = ""
+        onEndContent?()
         carriesContent = false
         if content != nil { content = nil }
     }

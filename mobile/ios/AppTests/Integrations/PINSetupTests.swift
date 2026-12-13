@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import FerrexConnectFfi
 @testable import FerrexClient
 @testable import FerrexFoundation
 
@@ -17,6 +18,9 @@ final class TestPhone: SessionPhone {
     var checkError: NativePINFailure?
     var checkWait: CheckedContinuation<Void, Never>?
     var delay = false
+    var setups = 0
+    var setupReply: TvSetupUpdate?
+    var approvalRequests = 0
     let initial = NativeDeviceGrant(server: "fixture", serverID: UUID(), account: UUID(), deviceSessionID: UUID(),
                                     deviceID: UUID(), sessionID: UUID(), operation: UUID(), epoch: 1, policyRevision: 1)
 

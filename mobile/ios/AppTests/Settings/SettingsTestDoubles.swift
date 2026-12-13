@@ -79,7 +79,16 @@ final class SettingsFakeDiagnostics: DiagnosticsSource {
     private(set) var clears = 0
 
     func recordedSummary() async -> DiagnosticsRecordedSummary? { recorded }
-    func exportBundle() async throws -> URL { try exportAnswer.get() }
+    var delay = false
+    var gate: CheckedContinuation<Void, Never>?
+    var discarded: [URL] = []
+    private(set) var exports = 0
+    func exportBundle() async throws -> URL {
+        exports += 1
+        if delay { await withCheckedContinuation { gate = $0 } }
+        return try exportAnswer.get()
+    }
+    func discardExport(_ url: URL) { discarded.append(url) }
     func clearDiagnostics() async throws {
         if clearFails { throw SettingsFakeFailure.failed }
         clears += 1
