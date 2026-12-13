@@ -243,6 +243,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.2.17",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -2698,6 +2699,7 @@ dependencies = [
 name = "ferrex-connect-ffi"
 version = "0.1.2-alpha"
 dependencies = [
+ "argon2",
  "ferrex-api-types",
  "ferrex-client-core",
  "ferrex-connect",
@@ -2707,6 +2709,7 @@ dependencies = [
  "tokio",
  "uniffi",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

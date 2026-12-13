@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 mod client_core;
+mod pin;
 pub use client_core::{CatalogIndexHandle, HomeHandle, SeriesWatchHandle};
 
 use ferrex_connect::{
@@ -312,6 +313,13 @@ pub fn is_tv_setup_link(input: String) -> bool {
     tv_setup::is_invite_link(&input)
 }
 
+/// Validate a scanned invite offline before asking to share a server.
+/// Keep the prefix-only classifier for hosts that route on it.
+#[uniffi::export]
+pub fn valid_tv_setup_link(input: String) -> bool {
+    input == input.trim() && tv_setup::SetupInvite::from_link(&input).is_ok()
+}
+
 /// TV: listen on the local network and show [`TvSetupListener::invite`] as a QR code.
 #[uniffi::export]
 pub async fn start_tv_setup() -> Result<Arc<TvSetupListener>, TvSetupError> {
@@ -419,6 +427,21 @@ impl PhoneTvSetup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_validation_requires_a_whole_invite() {
+        let invite = tv_setup::SetupInvite {
+            version: 1,
+            endpoint_key: format!("58{}", "66".repeat(31)),
+            secret: "01".repeat(16),
+            addresses: vec!["127.0.0.1:1234".parse().unwrap()],
+        };
+        let link = invite.to_link().unwrap();
+        assert!(valid_tv_setup_link(link.clone()));
+        assert!(!valid_tv_setup_link(format!(" {link}")));
+        assert!(!valid_tv_setup_link(format!("{link}#fragment")));
+        assert!(!valid_tv_setup_link(tv_setup::INVITE_PREFIX.into()));
+    }
 
     #[tokio::test]
     async fn foreign_handle_recreation_keeps_identity_and_revokes_the_old_route()

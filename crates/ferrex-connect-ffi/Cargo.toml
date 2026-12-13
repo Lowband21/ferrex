@@ -14,6 +14,8 @@ workspace = true
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
+argon2 = { workspace = true, features = ["zeroize"] }
+zeroize.workspace = true
 ferrex-client-core = { path = "../ferrex-client-core" }
 ferrex-connect = { path = "../ferrex-connect" }
 ferrex-model = { path = "../ferrex-model", features = ["connect"] }
