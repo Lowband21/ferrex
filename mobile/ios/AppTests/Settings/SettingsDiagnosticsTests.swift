@@ -306,11 +306,16 @@ final class SettingsDiagnosticsTests: XCTestCase {
         let attributes = try FileManager.default.attributesOfItem(atPath: archive.url.path)
         XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, .complete)
         #endif
-        model.finishShare(archive)
+        // A swipe can clear SwiftUI's item before UIKit calls the old
+        // completion handler. Never advertise an already discarded file.
+        model.diagnosticsExport = nil
+        XCTAssertEqual(model.diagnosticsPanel.exportStatus, .idle)
         XCTAssertFalse(FileManager.default.fileExists(atPath: archive.url.path))
         await model.exportDiagnostics()
         let second = try XCTUnwrap(model.diagnosticsExport)
+        let status = model.diagnosticsPanel.exportStatus
         model.finishShare(archive)
+        XCTAssertEqual(model.diagnosticsPanel.exportStatus, status)
         XCTAssertEqual(model.diagnosticsExport, second)
         model.closeDiagnostics()
         XCTAssertFalse(FileManager.default.fileExists(atPath: second.url.path))

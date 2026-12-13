@@ -117,7 +117,7 @@ engineering harness and never changes its scheme, tests or acceptance inventory.
 - `Sources/FerrexDesign/`: SwiftUI design system. Files under `Resources/` are
   bundled (`.process`); fonts are listed in `Resources/FontManifest.json` and
   registered with `FerrexBundledFonts.register()`.
-- `Sources/FerrexClient/{Shell,Session,Settings,Detail,Browse}/`: one directory
+- `Sources/FerrexClient/{Shell,Session,Settings,Integrations,Detail,Browse}/`: one directory
   per client slice. iOS-only, Swift 6, iOS 17, no third-party dependencies.
 - `Sources/FerrexClient/Data/`: the client data layer (report slice 8): library
   sync (checked FlatBuffers reads of the shared schemas and the session-bound
@@ -144,7 +144,7 @@ are discovered recursively: client changes add files and never edit
 The bundle identifier is `app.ferrex.client` (one constant in
 `scripts/project.py`), the owner's choice; changing it after a first install
 orphans that install's Keychain items and data. There is
-no signing team or URL type yet. Development builds carry
+no signing team. The app registers the `ferrex` URL scheme. Development builds carry
 version 0.1.0 (1), as Android's do; `release` mode injects the queue's version.
 
 Hosted simulator tests can use the real Keychain. Both test hosts (FerrexApp and
@@ -176,6 +176,9 @@ inert because the app hosts the tests.
   (`LiveDetailWatch`) use shared client-core decoders. The same owner
   [journals watch actions and player observations](#durable-writes).
   `LiveArtwork` supplies Browse, Home and detail artwork.
+  PIN, TV and connection review use the session owner. Content links wait
+  for authenticated navigation restoration and use the same media and
+  collection lookups as the shell.
   The [player](#player) uses the same verified session. Detail pages
   report engine readiness so Rust only enables Play when the owner can
   admit playback.
@@ -195,6 +198,121 @@ and unbinds (clearing the account's stored state), Browse adopts each admitted
 shell envelope once and is written back into it when the scene leaves the
 foreground. Settings acts through `SessionModel`; detail pages navigate through
 the shell. `AppTests/Integration` drives this model end to end.
+
+### Native phone integrations
+
+These entry points use the live composition and the
+[device session contract](../../docs/client-contracts.md#phone-trust-pin-sessions-and-tv-consent).
+Use the product launch for the native flows. The test host and development
+composition have no real phone grant, recorder or TV transport.
+
+- **Sign in.** The editable device name defaults to the device family. Use
+  a single line of up to 128 Unicode scalars after trimming. The server uses
+  the first 120 for a new name. Include visible text in that part. If the
+  name is taken, the server can add a suffix such as ` (2)`. If a rename
+  leaves the listed name unchanged, try a different name. Later logins
+  preserve the server's saved name. The name plays no part in the
+  per-server UUID, signing key, User-Agent or storage keys.
+  **Account → Devices** uses the live shared account service to show and
+  rename registered devices during a password session. The same
+  label rules apply to a revoked registration. Renaming it leaves access
+  revoked. If the phone cannot confirm an update, pull to refresh the list
+  before retrying. A catalog scan preserves an edit. A new login, a changed
+  grant or an interruption in verification retires the edit.
+  iOS never asks for the phone owner's [user-assigned device name](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.device-information.user-assigned-device-name).
+- **Account → PIN & device trust.** From a password session, check this phone,
+  confirm the same account's password when requested and create or verify
+  the PIN. The session owner sends each proof once. After an interruption,
+  use **Check status** or **Check result** to read the outcome. **Turn on
+  PIN sign-in** saves a username and binding in the Keychain across sign-out.
+  **Forget PIN sign-in** removes just that local choice. Choose **PIN** on
+  the sign-in screen to authenticate with a fresh challenge for viewing.
+  Account management and TV approval require a password login. No account PIN,
+  challenge nonce, proof or password is saved. If sign-out cannot reach the
+  server, the client still retires local access. If Keychain removal also
+  fails, the phone reports the error and retries cleanup when it can read
+  the record again. A protected, empty file in Application Support lets
+  the next launch recognize that record by a random name kept in the
+  Keychain. The file is excluded from backup. If neither local write
+  succeeds and the process ends, only server validation guards against
+  reuse of the saved session.
+- **Account → Sign in to a TV.** Enter the eight characters on a TV you control
+  or open its TV authorization link. Review the account, code, TV-supplied name
+  and remember choice before deciding. The setup link has its own consent step
+  for sending the server connection to the TV. It cannot approve sign-in.
+  Closing the flow cancels local work. A decision already received by the
+  server can still take effect. **Check result** reads status without resending.
+- **Account → App & connection → Diagnostics** or **Export diagnostics** in
+  connection recovery. The user can review counts, clear just diagnostics, or
+  prepare a ZIP for the iOS share sheet. No automatic upload runs. The recorder
+  keeps up to 500 app events and 3,600 playback events in memory. It accepts
+  fixed categories and bounded playback measurements. The playback log includes
+  monotonic elapsed times, engine and state, transfer size buckets, audio session
+  and selection results, mute and zero-volume flags and coarse buffer changes.
+  Audio content, output device labels and exact volume are excluded. [MetricKit](https://developer.apple.com/documentation/metrickit/mxmetricmanagersubscriber)
+  can contribute crash counts when the OS delivers them. It supplies no
+  report content to the recorder. The archive uses schema 2 with fixed filenames,
+  numeric release and OS information, counts, ordered categories and these
+  measurements. It omits wall times, identities, user text, network addresses,
+  URLs, request and response bodies, secrets and library data. A new login
+  clears the recording. Old request and playback callbacks cannot add
+  entries after a clear. The protected temporary file expires after 15
+  minutes and is removed on completion, cancellation,
+  replacement, clearing, or session teardown. Next launch prunes abandoned
+  files. Copies the user has shared are outside the app.
+
+#### Opening links
+
+FerrexApp registers the [custom URL scheme](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app)
+`ferrex`. iOS can have more than one handler for a scheme. Treat every
+delivery as untrusted and never include a password, token or PIN in a link.
+There is no in-app camera requirement. A connection link may contain private
+connection details and should be shared deliberately.
+
+| Destination | Accepted form | Action |
+| --- | --- | --- |
+| Connection | `ferrex://connect/v1/<encoded-endpoint>` | Review the validated selection, then use the normal Connect action. |
+| TV setup | `ferrex://tv-setup/v1/<invite>` | Confirm the one-use invitation before sending the connection. |
+| TV authorization | `ferrex://tv-authorize?version=1&server_id=<uuid>&code=<code>` | Prefill the code on the matching server. |
+| Media | `ferrex://media?version=1&server_id=<uuid>&kind=<kind>&media_id=<uuid>` | Request detail resolution. Optional `library_id` and, for an episode or season, `series_id` must match. |
+| Collection | `ferrex://collection?version=1&server_id=<uuid>&collection_id=<uuid>` | Request resolution of the collection's members. |
+
+Content IDs are canonical lowercase, nonzero UUIDs. Kinds are `movie`,
+`series`, `season` and `episode`. No duplicate keys, extra parameters,
+percent escapes, fragments or actions are accepted in the three query forms.
+A TV link uses eight uppercase Crockford Base32 characters. When typing
+the code, spaces, hyphens and lowercase letters are also accepted.
+
+One request can wait in memory for up to two minutes. Dismiss the banner
+to cancel. Another delivery replaces the pending link. Backgrounding the
+app clears it. If a sheet or confirmation is open, finish that action and
+open the link again. Links received during playback wait for the player
+to close.
+
+A link cannot choose an account, switch servers or launch playback.
+Content navigation requires the shared authenticated resolver and a
+matching shell caller after restoration. An unavailable or inconclusive
+lookup leaves the current screen in place. A change of login, server,
+access or navigation during lookup discards the result. The login identifier
+survives token renewal and relaunch. Each password or PIN sign-in creates
+a fresh one, even when the device and account are the same.
+
+#### Apple configuration
+
+The custom scheme, manual entry, app-local Keychain and native sharing use
+the ordinary app target. The committed entitlements remain empty. A developer
+can use Xcode's [Personal Team](https://developer.apple.com/help/account/basics/about-your-developer-account)
+subject to Apple's limits and periodic reprovisioning. No paid membership,
+team identifier or controlled domain is configured here. Local Network access
+still depends on iOS permission for connections that need it.
+
+Paste supported HTTPS connection links in the existing server field.
+HTTPS universal links would require a chosen domain, the
+[Associated Domains capability](https://developer.apple.com/documentation/xcode/supporting-associated-domains)
+and provisioning that supports it, plus a hosted
+`/.well-known/apple-app-site-association` matching the chosen signed app
+identifier and allowed paths. No such host, entitlement or HTTPS claim ships
+with this change.
 
 ### Player
 

@@ -57,8 +57,10 @@ public struct NativeClientIdentity: Sendable, Equatable {
     /// A user-facing label only. Never feed it back into a device or storage key.
     public static func displayName(_ input: String) -> String? {
         let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The server keeps the first 120 scalars and reserves room for
+        // a suffix. The retained part must identify the device on its own.
         guard name.unicodeScalars.count <= 128,
-              name.unicodeScalars.contains(where: {
+              name.unicodeScalars.prefix(120).contains(where: {
                   !$0.properties.isWhitespace && !$0.properties.isDefaultIgnorableCodePoint
               }),
               !name.unicodeScalars.contains(where: {

@@ -298,7 +298,8 @@ final class SessionModelTests: XCTestCase {
         await model.signIn(password: "secret")
         XCTAssertEqual(device.logins.map { $0.deviceName }, ["Living Room iPhone", "Kitchen"])
         XCTAssertEqual(runtime.calls, [], "the fixed-name login is not used when the seam exists")
-        for name in ["Invalid\nname", "Left\u{202e}Right", "\u{2060}\u{FE0F}", String(repeating: "a", count: 129)] {
+        for name in ["Invalid\nname", "Left\u{202e}Right", "\u{2060}\u{FE0F}",
+                     String(repeating: "\u{2060}", count: 120) + "A", String(repeating: "a", count: 129)] {
             model.deviceNameDraft = name
             await model.signIn(password: "secret")
             XCTAssertEqual(model.signInProblem, .invalidDeviceName)

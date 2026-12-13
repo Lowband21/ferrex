@@ -19,13 +19,14 @@ final class SettingsFakeProfileSource: AccountProfileSource {
 @MainActor
 final class SettingsFakeDevicesSource: AccountDevicesSource {
     var list: [AccountDevice] = []
+    var allocatedName: String?
     private(set) var changes: [String] = []
 
     func devices() async throws -> [AccountDevice] { list }
 
     func rename(device id: String, to name: String) async throws {
         changes.append("rename:\(id):\(name)")
-        if let index = list.firstIndex(where: { $0.id == id }) { list[index].name = name }
+        if let index = list.firstIndex(where: { $0.id == id }) { list[index].name = allocatedName ?? name }
     }
 
     func removeAccess(device id: String) async throws { changes.append("remove:\(id)") }

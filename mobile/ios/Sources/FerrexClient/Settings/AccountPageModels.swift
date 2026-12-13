@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import FerrexFoundation
 
 /// One line of page feedback (Android's notice band).
 public struct AccountPageNotice: Equatable, Sendable {
@@ -142,9 +143,12 @@ public struct AccountDeviceRow: Identifiable, Equatable, Sendable {
 
     public var id: String { device.id }
 
-    public var title: String {
-        let name = device.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "Unnamed device" : name
+    var displayName: String? { NativeClientIdentity.displayName(device.name) }
+    public var title: String { displayName ?? "Unnamed device" }
+
+    func replacementName(_ proposed: String) -> String? {
+        guard let name = NativeClientIdentity.displayName(proposed), name != displayName else { return nil }
+        return name
     }
 
     public var detail: String { "\(AccountDevicePresenter.platformName(device.platform)) · Device \(identifier)" }
@@ -224,6 +228,7 @@ public final class AccountDevicesPage {
     public var removal: AccountDeviceRemoval?
 
     private let source: any AccountDevicesSource
+    @ObservationIgnored private var listRequest: UInt64 = 0
     private let currentDeviceSessionID: UUID?
     private let isCurrent: @MainActor () -> Bool
 
@@ -244,43 +249,54 @@ public final class AccountDevicesPage {
     }
 
     public func reload() async {
-        guard isCurrent() else { return }
+        // Pull-to-refresh can overlap the first load. Never let an earlier
+        // list replace a newer label or a trust change confirmed by readback.
+        guard !Task.isCancelled, !busy, !mustSignIn, isCurrent() else { return }
+        listRequest &+= 1
+        let request = listRequest
         state = .loading
         do {
             let devices = try await source.devices()
-            guard isCurrent() else { return }
+            try Task.checkCancellation()
+            guard request == listRequest, isCurrent() else { return }
             rows = AccountDevicePresenter.rows(devices, currentDeviceSessionID: currentDeviceSessionID)
             state = .loaded
             if notice?.isError == true { notice = nil }
-        } catch is CancellationError {
-            if state == .loading { state = .idle }
         } catch {
-            guard isCurrent() else { return }
+            guard request == listRequest, isCurrent() else { return }
+            if Task.isCancelled || error is CancellationError {
+                state = .idle
+                return
+            }
             state = .failed
             notice = AccountPageNotice("Could not load your devices. Pull to refresh.", isError: true)
         }
     }
 
-    /// The device list read back after a write whose answer did not arrive
-    /// (Android decides from the read, never from the write's reply); nil when
-    /// the read failed too.
+    /// Read this account's list after a write. An interrupted request can
+    /// still take effect, and the server can adjust a confirmed name.
     private func readBack() async -> [AccountDevice]? {
-        guard isCurrent() else { return nil }
-        guard let devices = try? await source.devices(), isCurrent() else { return nil }
+        guard !Task.isCancelled, isCurrent(), let devices = try? await source.devices(),
+              isCurrent(), !Task.isCancelled else { return nil }
         rows = AccountDevicePresenter.rows(devices, currentDeviceSessionID: currentDeviceSessionID)
         state = .loaded
         return devices
     }
 
+    private func mayChange(_ row: AccountDeviceRow) -> Bool {
+        !Task.isCancelled && !busy && !mustSignIn && isCurrent() && state == .loaded && rows.contains(row)
+    }
+
     public func requestRemoval(of row: AccountDeviceRow, trustOnly: Bool) {
-        guard !busy, !mustSignIn, !row.device.revoked, !trustOnly || row.device.remembered else { return }
+        guard mayChange(row), !row.device.revoked, !trustOnly || row.device.remembered else { return }
         removal = AccountDeviceRemoval(row: row, trustOnly: trustOnly)
     }
 
     public func confirm(_ confirmed: AccountDeviceRemoval) async {
         guard isCurrent() else { return }
         if removal == confirmed { removal = nil }
-        guard !busy, !mustSignIn else { return }
+        guard mayChange(confirmed.row), !confirmed.row.device.revoked,
+              !confirmed.trustOnly || confirmed.row.device.remembered else { return }
         busy = true
         defer { busy = false }
         do {
@@ -306,6 +322,7 @@ public final class AccountDevicesPage {
             guard isCurrent() else { return }
             // The change may have happened: decide from what the server now lists.
             guard let devices = await readBack() else {
+                guard isCurrent(), !Task.isCancelled else { return }
                 notice = AccountPageNotice("The result could not be confirmed. Refresh before trying again.", isError: true)
                 return
             }
@@ -327,32 +344,50 @@ public final class AccountDevicesPage {
         await reload()
     }
 
-    /// Renames a device: trimmed, at most 128 characters, and only when it changes.
+    /// A queued save must still refer to this login and displayed registration.
+    /// Use the same label rules as registration, without silently truncating.
     public func rename(_ row: AccountDeviceRow, to name: String) async {
-        guard isCurrent(), state == .loaded, !mustSignIn, rows.contains(row) else { return }
-        let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(128))
-        guard !busy, !trimmed.isEmpty, trimmed != row.device.name else { return }
+        guard mayChange(row), let trimmed = row.replacementName(name) else { return }
         busy = true
         defer { busy = false }
+        let confirmed: Bool
         do {
             try await source.rename(device: row.id, to: trimmed)
-            guard isCurrent() else { return }
-            notice = AccountPageNotice("Device name saved.")
+            confirmed = true
         } catch is CancellationError {
-            return
+            return requireRenameRefresh()
         } catch AccountPageError.refused {
             guard isCurrent() else { return }
             notice = AccountPageNotice("The device name was not saved.", isError: true)
             return
         } catch {
-            guard isCurrent() else { return }
-            let saved = await readBack()?.first { $0.id == row.id }?.name == trimmed
-            notice = saved ? AccountPageNotice("Device name saved.")
-                : AccountPageNotice("The device name could not be confirmed. Refresh before trying again.", isError: true)
-            return
+            confirmed = false
         }
-        busy = false
-        await reload()
+
+        // A successful rename can restore the same suffix or shorten a long
+        // proposal. Keep actions disabled until this registration is read back.
+        guard let devices = await readBack(), isCurrent(), !Task.isCancelled,
+              let actual = devices.first(where: { $0.id == row.id }),
+              let saved = NativeClientIdentity.displayName(actual.name) else { return requireRenameRefresh() }
+        if saved == trimmed {
+            notice = AccountPageNotice("Device name saved.")
+        } else if saved != row.displayName {
+            // A read alone cannot distinguish server allocation from an edit
+            // on another device. Show the current list in either case.
+            notice = AccountPageNotice("The server lists a different name. Check the updated device list.")
+        } else if confirmed {
+            notice = AccountPageNotice("The server kept the current name. Try a different name.", isError: true)
+        } else {
+            requireRenameRefresh()
+        }
+    }
+
+    private func requireRenameRefresh() {
+        guard isCurrent() else { return }
+        // A cancelled write can still reach the server. Disable actions on
+        // the old rows until a fresh list confirms the current registration.
+        state = .failed
+        notice = AccountPageNotice("Could not confirm the device name. Pull to refresh before editing.", isError: true)
     }
 }
 

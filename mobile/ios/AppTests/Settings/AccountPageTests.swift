@@ -154,6 +154,108 @@ final class AccountPageTests: XCTestCase {
         XCTAssertEqual(page.notice, AccountPageNotice("Device name saved."))
     }
 
+    @MainActor
+    func testConfirmedDeviceRenameExplainsAdjustedAndUnchangedNames() async throws {
+        let source = SettingsFakeDevicesSource()
+        source.list = [AccountDevice(id: "other", name: "Desk"), AccountDevice(id: "phone", name: "Original")]
+        source.allocatedName = "Desk (2)"
+        let page = AccountDevicesPage(source: source, currentDeviceSessionID: nil)
+        await page.loadIfNeeded()
+        let phone = try XCTUnwrap(page.rows.last)
+        await page.rename(phone, to: "Desk")
+        XCTAssertEqual(page.rows.first?.title, "Desk")
+        let allocated = try XCTUnwrap(page.rows.last)
+        XCTAssertEqual(allocated.id, phone.id)
+        XCTAssertEqual(allocated.title, "Desk (2)")
+        XCTAssertEqual(page.notice, AccountPageNotice("The server lists a different name. Check the updated device list."))
+
+        // Retrying the shorter name can allocate exactly the same suffix.
+        await page.rename(allocated, to: "Desk")
+        XCTAssertEqual(page.rows.last, allocated)
+        XCTAssertEqual(page.notice, AccountPageNotice("The server kept the current name. Try a different name.", isError: true))
+        XCTAssertEqual(page.state, .loaded)
+        source.allocatedName = nil
+        await page.rename(allocated, to: "Reading phone")
+        XCTAssertEqual(page.rows.last?.title, "Reading phone")
+        XCTAssertEqual(page.notice, AccountPageNotice("Device name saved."))
+    }
+
+    @MainActor
+    func testRenameCannotSilentlyTruncateOrCrossLoginOrReplaceAnotherDisplayedName() async throws {
+        let current = UUID()
+        let id = current.uuidString.lowercased()
+        let source = SettingsFakeDevicesSource()
+        source.list = [AccountDevice(id: id, name: "Phone", platform: "ios")]
+        let view = try settingsReadyConnectionView()
+        let session = SettingsFakeSession(state: try settingsReadyState(view, deviceSessionID: current), connection: view)
+        let (store, suite) = makeSettingsStore()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let account = AccountSettingsModel(dependencies: .init(preferences: store, session: session, devices: source))
+        let page = AccountDevicesPage(source: source, currentDeviceSessionID: current, isCurrent: account.accountFence())
+        await page.loadIfNeeded()
+        let row = try XCTUnwrap(page.rows.first)
+        for invalid in [" \u{200B} ", "Phone\nSecond line", "TV\u{202E}Phone",
+                        String(repeating: "\u{2060}", count: 120) + "A", String(repeating: "🛋️", count: 65)] {
+            await page.rename(row, to: invalid)
+        }
+        XCTAssertEqual(source.changes, [])
+        await page.rename(row, to: "  Studio 📱  ")
+        let replacement = try XCTUnwrap(page.rows.first)
+        XCTAssertEqual(replacement.title, "Studio 📱")
+        XCTAssertEqual(replacement.id, row.id)
+        XCTAssertTrue(replacement.isCurrent)
+        await page.rename(row, to: "Late edit")
+        page.requestRemoval(of: replacement, trustOnly: false)
+        let removal = try XCTUnwrap(page.removal)
+        session.state = try settingsReadyState(view, account: "another", deviceSessionID: current)
+        await page.rename(replacement, to: "Wrong login")
+        await page.confirm(removal)
+        XCTAssertEqual(source.changes, ["rename:\(id):Studio 📱"])
+    }
+
+    @MainActor
+    func testDevicePageSurvivesAScanButNeverReopensAcrossAnIdenticalLogin() async throws {
+        let view = try settingsReadyConnectionView()
+        let full = try settingsReadyState(view)
+        let identity = try XCTUnwrap(full.identity)
+        let session = SettingsFakeSession(state: full, connection: view)
+        let source = SettingsFakeDevicesSource()
+        let registration = identity.deviceSessionID.uuidString.lowercased()
+        source.list = [AccountDevice(id: registration, name: "Original")]
+        let account = AccountSettingsModel(dependencies: .init(session: session, devices: source))
+        account.bindAccountIfNeeded()
+        let current = account.accountFence()
+        let page = AccountDevicesPage(source: source, currentDeviceSessionID: identity.deviceSessionID, isCurrent: current)
+        await page.loadIfNeeded()
+        let row = try XCTUnwrap(page.rows.first)
+        let snapshot = identity.access
+        let access = AccessSnapshot(
+            accountId: snapshot.accountId, serverId: snapshot.serverId, policyRevision: snapshot.policyRevision,
+            corpusRevision: snapshot.corpusRevision + 1, permittedLibraryIds: snapshot.permittedLibraryIds,
+            verifiedAt: snapshot.verifiedAt, expiresAt: snapshot.expiresAt)
+        let renewed = Authority(account: identity.account, server: identity.server,
+                                epoch: identity.authority.epoch, corpusRevision: UInt64(access.corpusRevision))
+        let ready = NativeSessionState.ready(NativeSessionIdentity(
+            authority: renewed, access: access, deviceID: identity.deviceID, deviceSessionID: identity.deviceSessionID))
+        session.state = ready
+        account.bindAccountIfNeeded()
+        XCTAssertTrue(current())
+        await page.rename(row, to: "Desk")
+        let saved = try XCTUnwrap(page.rows.first)
+        XCTAssertEqual(saved.title, "Desk")
+        page.requestRemoval(of: saved, trustOnly: false)
+        let removal = try XCTUnwrap(page.removal)
+        session.state = .signedOut(server: identity.server, reason: .signedOut)
+        account.endAccount()
+        session.state = ready
+        account.bindAccountIfNeeded()
+        XCTAssertTrue(account.accountFence()())
+        XCTAssertFalse(current())
+        await page.rename(saved, to: "Wrong visit")
+        await page.confirm(removal)
+        XCTAssertEqual(source.changes, ["rename:\(registration):Desk"])
+    }
+
     /// A session is signed out only after confirmation, then the list reloads.
     @MainActor
     func testSignInsSignOutOnlyAfterConfirmation() async throws {

@@ -6,7 +6,7 @@ import XCTest
 @testable import FerrexClient
 
 /// FerrexApp hosts these tests. Exercise the app’s merged URL registration and
-/// SwiftUI forms with controlled session state and no system share or network.
+/// SwiftUI forms with controlled session state, without sharing data or using the network.
 @MainActor
 final class PhoneEntryPointTests: XCTestCase {
     func testRegisteredURLPrefillsTheTVOnlyAfterLoginAndNeverGrantsConsent() async throws {
@@ -77,6 +77,56 @@ final class PhoneEntryPointTests: XCTestCase {
         XCTAssertEqual(phone.enrolled, 0)
         XCTAssertEqual(source.exports, 0)
         XCTAssertNil(account.diagnosticsExport)
+    }
+
+    /// Exercise the live SwiftUI sheet and UIKit's cancellation callback
+    /// without selecting an activity or handing the file to another app.
+    func testCancellingSystemShareDismissesTheSheetAndRetiresTheArchive() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let source = PhoneDiagnostics(temporaryDirectory: directory)
+        let model = AccountSettingsModel(dependencies: .init(diagnostics: source))
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let host = UIHostingController(rootView: NavigationStack { SettingsDiagnosticsView(model: model) })
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            model.closeDiagnostics()
+            host.dismiss(animated: false)
+            window.isHidden = true
+            try? FileManager.default.removeItem(at: directory)
+        }
+        host.view.layoutIfNeeded()
+        await model.exportDiagnostics()
+        let archive = try XCTUnwrap(model.diagnosticsExport)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while ContinuousClock.now < deadline,
+              activity(in: host.presentedViewController)?.viewIfLoaded?.window == nil ||
+                host.presentedViewController?.isBeingPresented == true {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let controller = try XCTUnwrap(activity(in: host.presentedViewController))
+        let cancel = try XCTUnwrap(controller.completionWithItemsHandler)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: archive.url.path))
+        cancel(nil, false, nil, nil)
+        let closing = ContinuousClock.now.advanced(by: .seconds(5))
+        while host.presentedViewController != nil, ContinuousClock.now < closing {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(host.presentedViewController)
+        XCTAssertNil(model.diagnosticsExport)
+        XCTAssertEqual(model.diagnosticsPanel.exportStatus, .idle)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: archive.url.path))
+    }
+
+    private func activity(in controller: UIViewController?) -> UIActivityViewController? {
+        guard let controller else { return nil }
+        if let share = controller as? UIActivityViewController { return share }
+        for child in controller.children {
+            if let share = activity(in: child) { return share }
+        }
+        return nil
     }
 
     private func present<Content: View>(_ content: Content, file: StaticString = #filePath, line: UInt = #line) {

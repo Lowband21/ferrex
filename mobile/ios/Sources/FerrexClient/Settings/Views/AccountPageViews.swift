@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexFoundation
 
 /// A page's feedback line, and the way back to sign-in once the session
 /// has to sign in again.
@@ -153,7 +154,7 @@ struct AccountDevicesView: View {
                 Section {
                     AccountDeviceSummary(row: row)
                         .settingsRow()
-                    AccountDeviceRename(row: row, enabled: !page.busy && !page.mustSignIn) { name in
+                    AccountDeviceRename(row: row, enabled: page.state == .loaded && !page.busy && !page.mustSignIn) { name in
                         Task { await page.rename(row, to: name) }
                     }
                     .settingsRow()
@@ -162,13 +163,13 @@ struct AccountDevicesView: View {
                             SettingsRowLabel(title: "Remove access", symbol: "xmark.circle",
                                              tint: SettingsPalette.error, titleColor: SettingsPalette.error)
                         }
-                        .disabled(page.busy || page.mustSignIn)
+                        .disabled(page.state != .loaded || page.busy || page.mustSignIn)
                         .settingsRow()
                         if row.device.remembered {
                             Button { page.requestRemoval(of: row, trustOnly: true) } label: {
                                 SettingsRowLabel(title: "Forget trust", symbol: "hand.raised.slash")
                             }
-                            .disabled(page.busy || page.mustSignIn)
+                            .disabled(page.state != .loaded || page.busy || page.mustSignIn)
                             .settingsRow()
                         }
                     }
@@ -229,15 +230,23 @@ struct AccountDeviceRename: View {
         self.row = row
         self.enabled = enabled
         self.save = save
-        _name = State(initialValue: row.device.name)
+        _name = State(initialValue: row.displayName ?? "")
     }
 
     var body: some View {
         HStack(spacing: 12) {
-            TextField("Device name", text: $name)
-                .foregroundStyle(SettingsPalette.text)
-                .submitLabel(.done)
-                .onSubmit { if changed { save(name) } }
+            VStack(alignment: .leading, spacing: 4) {
+                TextField("Device name", text: $name)
+                    .privacySensitive()
+                    .foregroundStyle(SettingsPalette.text)
+                    .submitLabel(.done)
+                    .onSubmit { if enabled && changed { save(name) } }
+                if name != (row.displayName ?? ""), NativeClientIdentity.displayName(name) == nil {
+                    Text(SessionSignInProblem.invalidDeviceName.message)
+                        .font(.footnote)
+                        .foregroundStyle(SettingsPalette.error)
+                }
+            }
             Button { save(name) } label: {
                 Image(systemName: "checkmark.circle")
                     .font(.title3)
@@ -249,13 +258,10 @@ struct AccountDeviceRename: View {
             .accessibilityLabel("Save name")
         }
         .disabled(!enabled)
-        .onChange(of: row.device.name) { _, saved in name = saved }
+        .onChange(of: row.displayName) { _, saved in name = saved ?? "" }
     }
 
-    private var changed: Bool {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty && trimmed != row.device.name
-    }
+    private var changed: Bool { row.replacementName(name) != nil }
 }
 
 /// Android's "sessions" route.

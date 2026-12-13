@@ -134,7 +134,12 @@ public final class AccountSettingsModel {
     /// A prepared diagnostics bundle for the share sheet; cleared when it closes.
     public var diagnosticsExport: DiagnosticsExport? {
         didSet {
-            if let oldValue, oldValue != diagnosticsExport { diagnostics.discardExport(oldValue.url) }
+            if let oldValue, oldValue != diagnosticsExport {
+                diagnostics.discardExport(oldValue.url)
+                // SwiftUI can dismiss by clearing the item before UIKit
+                // completes. A separate clear action may still be running.
+                if diagnosticsExport == nil { diagnosticsPanel.exportStatus = .idle }
+            }
         }
     }
     @ObservationIgnored private var diagnosticsGeneration = UUID()
@@ -524,10 +529,7 @@ public final class AccountSettingsModel {
     }
 
     public func finishShare(_ export: DiagnosticsExport) {
-        if diagnosticsExport == export {
-            diagnosticsExport = nil
-            diagnosticsPanel = diagnosticsPanel.reduced(.dismissMessages)
-        }
+        if diagnosticsExport == export { diagnosticsExport = nil }
     }
 
     public func exportDiagnostics() async {

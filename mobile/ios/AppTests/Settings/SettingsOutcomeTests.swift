@@ -33,6 +33,117 @@ final class SettingsOutcomeTests: XCTestCase {
         XCTAssertEqual(page.rows.count, 1)
     }
 
+    @MainActor
+    func testRenameDoesNotPresentReadbackAfterLoginWithdrawal() async throws {
+        let source = SettingsUncertainDevicesSource()
+        source.list = [AccountDevice(id: "old", name: "Original phone")]
+        let fence = SettingsFence()
+        let page = AccountDevicesPage(source: source, currentDeviceSessionID: nil, isCurrent: { fence.current })
+        await page.loadIfNeeded()
+        let row = try XCTUnwrap(page.rows.first)
+        source.beforeRead = { fence.current = false }
+        await page.rename(row, to: "Renamed phone")
+        XCTAssertEqual(source.list.first?.name, "Renamed phone")
+        XCTAssertEqual(page.rows, [row])
+        XCTAssertNil(page.notice)
+        XCTAssertFalse(page.busy)
+    }
+
+    @MainActor
+    func testOldDeviceListCannotUndoAConfirmedRenameOrHideItWithAnError() async throws {
+        for failOldRead in [false, true] {
+            let source = SettingsUncertainDevicesSource()
+            source.list = [AccountDevice(id: "registration", name: "Old label")]
+            let page = AccountDevicesPage(source: source, currentDeviceSessionID: nil)
+            source.holdNextRead = true
+            let first = Task { await page.loadIfNeeded() }
+            for _ in 0..<200 where source.waiting == nil { await Task.yield() }
+            let waiting = try XCTUnwrap(source.waiting)
+            source.waiting = nil
+            await page.reload()
+            guard let row = page.rows.first else {
+                waiting.resume()
+                return XCTFail("No newer registration list")
+            }
+            await page.rename(row, to: "New label")
+            XCTAssertEqual(page.rows.first?.title, "New label")
+            source.readFails = failOldRead
+            waiting.resume()
+            await first.value
+            XCTAssertEqual(page.state, .loaded)
+            XCTAssertEqual(page.rows.first?.title, "New label")
+            XCTAssertEqual(page.notice, AccountPageNotice("Device name saved."))
+        }
+    }
+
+    @MainActor
+    func testInterruptedRenameNeedsAFreshListBeforeAnotherDeviceChange() async throws {
+        for cancel in [false, true] {
+            let source = SettingsUncertainDevicesSource()
+            source.list = [AccountDevice(id: "registration", name: "Original")]
+            let page = AccountDevicesPage(source: source, currentDeviceSessionID: nil)
+            await page.loadIfNeeded()
+            let row = try XCTUnwrap(page.rows.first)
+            let attempt = Task { await page.rename(row, to: "Den") }
+            source.readFails = !cancel
+            source.beforeRead = { if cancel { attempt.cancel() } }
+            await attempt.value
+            source.beforeRead = nil
+            source.readFails = false
+            XCTAssertFalse(page.busy)
+            XCTAssertEqual(page.state, .failed)
+            XCTAssertEqual(page.notice?.isError, true)
+            await page.rename(row, to: "Stale edit")
+            page.requestRemoval(of: row, trustOnly: false)
+            XCTAssertNil(page.removal)
+            XCTAssertEqual(source.list.first?.name, "Den")
+
+            await page.reload()
+            let fresh = try XCTUnwrap(page.rows.first)
+            XCTAssertEqual(fresh.title, "Den")
+            XCTAssertNil(page.notice)
+            await page.rename(fresh, to: "Reading room")
+            XCTAssertEqual(page.rows.first?.title, "Reading room")
+        }
+    }
+
+    @MainActor
+    func testAdjustedDeviceNameUsesOnlyTheTargetRegistrationAndDoesNotClaimAnExactSave() async throws {
+        let source = SettingsUncertainDevicesSource()
+        source.list = [AccountDevice(id: "other", name: "Desk"), AccountDevice(id: "phone", name: "Original")]
+        let page = AccountDevicesPage(source: source, currentDeviceSessionID: nil)
+        await page.loadIfNeeded()
+        let row = try XCTUnwrap(page.rows.last)
+        source.beforeRead = { [weak source] in source?.list[1].name = "Desk (2)" }
+        await page.rename(row, to: "Desk")
+        XCTAssertEqual(page.rows.first?.title, "Desk")
+        XCTAssertEqual(page.rows.last?.title, "Desk (2)")
+        XCTAssertEqual(page.rows.last?.id, row.id)
+        XCTAssertEqual(page.notice, AccountPageNotice("The server lists a different name. Check the updated device list."))
+    }
+
+    @MainActor
+    func testPullToRefreshCannotRaceTheReadbackOfALostRename() async throws {
+        let source = SettingsUncertainDevicesSource()
+        source.list = [AccountDevice(id: "registration", name: "Old label")]
+        let page = AccountDevicesPage(source: source, currentDeviceSessionID: nil)
+        await page.loadIfNeeded()
+        let row = try XCTUnwrap(page.rows.first)
+        source.holdNextRead = true
+        let changing = Task { await page.rename(row, to: "Saved label") }
+        for _ in 0..<200 where source.waiting == nil { await Task.yield() }
+        let waiting = try XCTUnwrap(source.waiting)
+        source.waiting = nil
+        XCTAssertTrue(page.busy)
+        source.beforeRead = { XCTFail("A second list request raced the readback") }
+        await page.reload()
+        waiting.resume()
+        await changing.value
+        XCTAssertFalse(page.busy)
+        XCTAssertEqual(page.rows.first?.title, "Saved label")
+        XCTAssertEqual(page.notice, AccountPageNotice("Device name saved."))
+    }
+
     /// A refresh that succeeds after a failed one clears the error notice.
     @MainActor
     func testASuccessfulRefreshClearsTheErrorNotice() async {
@@ -144,11 +255,18 @@ final class SettingsUncertainDevicesSource: AccountDevicesSource {
     var appliesWrites = true
     var readFails = false
     var beforeRead: (@MainActor () -> Void)?
+    var holdNextRead = false
+    var waiting: CheckedContinuation<Void, Never>?
 
     func devices() async throws -> [AccountDevice] {
         beforeRead?()
+        let snapshot = list
+        if holdNextRead {
+            holdNextRead = false
+            await withCheckedContinuation { waiting = $0 }
+        }
         if readFails { throw AccountPageError.failed }
-        return list
+        return snapshot
     }
 
     func rename(device id: String, to name: String) async throws {
