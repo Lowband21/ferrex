@@ -25,6 +25,11 @@ const IOS: &str = concat!(
 /// order. Every fixture has exactly one entry.
 const IOS_ANSWERS: &[(&str, &str, &str)] = &[
     (
+        "discover/suggestions.json",
+        "discoverSuggestions",
+        "Explicit run with separate catalog facts and model interpretation.",
+    ),
+    (
         "search/series_matches.json",
         "searchSeries",
         "Series group with a stronger episode match and a continuation.",

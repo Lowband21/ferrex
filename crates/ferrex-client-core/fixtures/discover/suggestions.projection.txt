@@ -1,0 +1,37 @@
+Ready {
+    page: DiscoverPage {
+        query: "Winter series",
+        choices: [
+            DiscoverChoice {
+                card: SearchCard {
+                    route: ContentRoute {
+                        item: ContentId {
+                            kind: Series,
+                            media_id: "00000000-0000-4000-8000-000000000201",
+                        },
+                        library_id: "00000000-0000-4000-8000-0000000000a2",
+                        series_id: None,
+                        season_id: None,
+                    },
+                    title: "Winter",
+                    subtitle: "Series • 2021 • Discovery suggestion",
+                    poster_id: Some(
+                        "00000000-0000-4000-8000-0000000000c1",
+                    ),
+                    highlights: [],
+                },
+                facts: [
+                    "Series from 2021",
+                ],
+                interpretation: Some(
+                    "A wintry setting.",
+                ),
+            },
+        ],
+        coverage: "20 scanned · 12 eligible · 9 considered · Partial scan",
+        requirements: None,
+        notices: [
+            "Some titles had no description.",
+        ],
+    },
+}

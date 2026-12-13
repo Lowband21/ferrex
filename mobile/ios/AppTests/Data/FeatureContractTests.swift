@@ -50,4 +50,24 @@ final class FeatureContractTests: XCTestCase {
         let other = try SearchRequestHandle(grant: grant, query: wrongTab)
         XCTAssertThrowsError(try other.decode(status: 200, retryAfter: nil, body: body))
     }
+
+    func testDiscoverIsBoundToTheExplicitRunAndContainsNoHistory() throws {
+        let request = try DiscoverRequestHandle(grant: grant, requestId: id(0xabc), text: "Winter series")
+        let body = try XCTUnwrap(request.start().body)
+        let command = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(command["use_watch_history"] as? Bool, false)
+        let started = try JSONSerialization.data(withJSONObject: [
+            "status": "success", "data": ["proposal_id": id(0x901), "run_id": id(0x902)]
+        ])
+        let run = try request.started(status: 200, retryAfter: nil, body: started)
+        let answer = ClientCoreCorpus.discoverSuggestions.body
+        let result = try run.decode(status: 200, retryAfter: nil, body: answer)
+        guard case .ready(let page) = result else { return XCTFail("Expected suggestions") }
+        XCTAssertEqual(page.choices.first?.facts, ["Series from 2021"])
+        XCTAssertEqual(page.choices.first?.interpretation, "A wintry setting.")
+        XCTAssertEqual(try run.cancel().path, "/api/v1/discovery/proposals/\(id(0x901))/cancel")
+        let stale = try DiscoverRequestHandle(grant: grant, requestId: id(0xdef), text: "Winter series")
+        let other = try stale.started(status: 200, retryAfter: nil, body: started)
+        XCTAssertThrowsError(try other.decode(status: 200, retryAfter: nil, body: answer))
+    }
 }

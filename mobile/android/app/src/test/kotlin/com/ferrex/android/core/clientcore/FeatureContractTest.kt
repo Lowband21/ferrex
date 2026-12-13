@@ -3,6 +3,8 @@ package com.ferrex.android.core.clientcore
 import com.ferrex.connectivity.CatalogMediaKind
 import com.ferrex.connectivity.ContentId
 import com.ferrex.connectivity.ContentKind
+import com.ferrex.connectivity.DiscoverPoll
+import com.ferrex.connectivity.DiscoverRequestHandle
 import com.ferrex.connectivity.FeatureGrant
 import com.ferrex.connectivity.FeatureMethod
 import com.ferrex.connectivity.ReferenceRequestHandle
@@ -59,6 +61,24 @@ class FeatureContractTest {
         }
         SearchRequestHandle(grant, query.copy(tab = CatalogMediaKind.MOVIE)).use { other ->
             assertThrows(ResponseException.Malformed::class.java) { other.decode(200u, null, bytes) }
+        }
+    }
+
+    @Test fun discoveryAnswersRequireTheOriginalRunAndRequest() {
+        val bytes = ClientCoreCorpus.fixture("discover", "suggestions").bytes
+        val start = """{"status":"success","data":{"proposal_id":"${id(0x901)}","run_id":"${id(0x902)}"}}""".encodeToByteArray()
+        DiscoverRequestHandle(grant, id(0xabc), "Winter series").use { request ->
+            request.started(200u, null, start).use { run ->
+                val result = run.decode(200u, null, bytes) as DiscoverPoll.Ready
+                assertEquals(listOf("Series from 2021"), result.page.choices.single().facts)
+                assertEquals("A wintry setting.", result.page.choices.single().interpretation)
+                assertEquals("/api/v1/discovery/proposals/${id(0x901)}/cancel", run.cancel().path)
+            }
+        }
+        DiscoverRequestHandle(grant, id(0xdef), "Winter series").use { stale ->
+            stale.started(200u, null, start).use { other ->
+                assertThrows(ResponseException.Malformed::class.java) { other.decode(200u, null, bytes) }
+            }
         }
     }
 }

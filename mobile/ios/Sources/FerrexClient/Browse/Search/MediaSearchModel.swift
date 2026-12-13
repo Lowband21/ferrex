@@ -14,6 +14,7 @@ public final class MediaSearchModel {
     /// Bumps when the query, tab or binding resets the results; the screen's
     /// debounced search task is keyed by it.
     public private(set) var pendingRevision: UInt64 = 0
+    private(set) var bindingRevision: UInt64 = 0
 
     /// The libraries the bound account may see (canonical lowercase UUIDs);
     /// rows and cache misses outside them reject the page, as Android's
@@ -40,12 +41,21 @@ public final class MediaSearchModel {
 
     public var supportsDiscovery: Bool { service.supportsDiscovery }
 
+    func prepareDiscovery() async {
+        guard authority != nil else { return }
+        let binding = bindingRevision
+        await service.prepareDiscovery()
+        guard binding == bindingRevision, authority != nil, state.mode == .search else { return }
+        state.canDiscover = trimmedQuery.count >= 2 && service.supportsDiscovery
+    }
+
     // MARK: Binding
 
     /// Binds to `authority`. Another account or server clears the query; a new
     /// epoch of the same one keeps it and reads again.
     func bind(_ authority: Authority?) {
         guard authority != self.authority else { return }
+        bindingRevision &+= 1
         self.authority = authority
         guard let authority else {
             // Not ready right now: the read in flight is cancelled; the query,
@@ -64,6 +74,7 @@ public final class MediaSearchModel {
 
     /// The account signed out: its query and results go.
     func forget() {
+        bindingRevision &+= 1
         authority = nil
         owner = nil
         permittedLibraries = nil

@@ -36,6 +36,12 @@ public protocol SearchService: AnyObject, Sendable {
     func discover(_ text: String) async -> MediaSearchOutcome
     /// Whether the server offers Discover; without it, Search offers none.
     var supportsDiscovery: Bool { get }
+    /// A capability read only. It never submits text or starts a run.
+    func prepareDiscovery() async
+}
+
+extension SearchService {
+    public func prepareDiscovery() async {}
 }
 
 /// The player owner (report slice 10): Play from a Browse card. With none

@@ -57,4 +57,69 @@ final class LiveSearchTests: XCTestCase {
         XCTAssertNil(after.page)
         XCTAssertEqual(fixture.json.paths(), [path])
     }
+
+    private let capabilities = "api/v1/discovery/pipeline-capabilities"
+    private let runs = "api/v1/discovery/runs"
+    private var proposal: String { "api/v1/discovery/proposals/" + LibraryFixtures.id(0x901) }
+
+    @MainActor
+    private func discoverable(_ fixture: CorpusDataFixture) throws -> LiveSearch {
+        fixture.data.makeRequestID = { LibraryFixtures.id(0xabc) }
+        let search = LiveSearch(data: fixture.data)
+        search.waitForPoll = { try Task.checkCancellation() }
+        let caps: [String: Any] = ["version": 3, "profiles": ["luna"], "enabled": true, "classifier_available": true,
+                                   "max_requested_count": 8, "max_evaluated_candidates": 4096]
+        let started = ["proposal_id": LibraryFixtures.id(0x901), "run_id": LibraryFixtures.id(0x902)]
+        func answer(_ data: [String: Any]) throws -> NativeResponse {
+            NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: ["status": "success", "data": data]))
+        }
+        fixture.json.answer(capabilities, try answer(caps))
+        fixture.json.answer(runs, try answer(started))
+        fixture.json.answer(proposal, try answer(started.merging(["status": "running"]) { _, v in v }),
+                            FakeJSONServer.response(ClientCoreCorpus.discoverSuggestions))
+        return search
+    }
+
+    @MainActor
+    func testOnlyTheExplicitActionCanSubmitAndPollAServerSupportedRun() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let search = try discoverable(fixture)
+        let model = MediaSearchModel(service: search)
+        model.bind(CorpusSession.identity().authority)
+        model.editQuery("Winter series")
+        XCTAssertFalse(model.state.canDiscover)
+        await model.prepareDiscovery()
+        XCTAssertTrue(model.state.canDiscover)
+        XCTAssertEqual(fixture.json.paths(), [capabilities])
+        await model.discover()
+        XCTAssertEqual(fixture.json.paths(), [capabilities, runs, proposal, proposal])
+        XCTAssertEqual(model.state.discoveryStatus, .complete)
+        let page = try XCTUnwrap(model.state.outcome?.page)
+        XCTAssertEqual(page.discovery?.notices, ["Some titles had no description."])
+        XCTAssertEqual(page.rows.count, 1)
+        fixture.data.follow(.ready(CorpusSession.identity(policy: 8)))
+        XCTAssertFalse(search.supportsDiscovery)
+        let stale = await search.discover("Winter series")
+        XCTAssertNil(stale.page)
+        XCTAssertEqual(fixture.json.count(runs), 1)
+    }
+
+    @MainActor
+    func testCancellingDiscoveryStopsOnlyItsAcknowledgedRun() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let search = try discoverable(fixture)
+        await search.prepareDiscovery()
+        fixture.json.held = [proposal]
+        let task = Task { await search.discover("Winter series") }
+        for _ in 0..<1000 where fixture.json.waitingCount == 0 { await Task.yield() }
+        XCTAssertEqual(fixture.json.waitingCount, 1)
+        task.cancel()
+        fixture.json.release()
+        _ = await task.value
+        for _ in 0..<1000 where fixture.json.count(proposal + "/cancel") == 0 { await Task.yield() }
+        XCTAssertEqual(fixture.json.count(proposal + "/cancel"), 1)
+        XCTAssertEqual(fixture.json.count(runs), 1)
+    }
 }

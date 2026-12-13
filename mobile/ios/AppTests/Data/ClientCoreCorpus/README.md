@@ -19,6 +19,7 @@ literal plus its final newline against that hash, so an edit here fails.
 
 | Constants | Fixture directory | Decoded by |
 | --- | --- | --- |
+| `discoverSuggestions` | `discover/` | `DiscoverRunHandle.decode` |
 | `searchSeries` | `search/` | `SearchRequestHandle.decode` |
 | `homeCapabilities*` | `home_capabilities/` | `decodeHomeCapabilities` |
 | `homeSources*`, `homeLegacy*` | `home_sources/`, `home_legacy/` | `HomeHandle.decode` |

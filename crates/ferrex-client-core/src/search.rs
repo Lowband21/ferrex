@@ -1,5 +1,6 @@
 //! Group-counted global search. Each request retains the authority, tab and
 //! cursor it was made for. No cache, credentials or transport live here.
+pub mod discovery;
 mod presentation;
 
 use ferrex_api_types::{

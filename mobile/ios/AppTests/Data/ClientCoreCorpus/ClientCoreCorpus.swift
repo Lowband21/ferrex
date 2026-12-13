@@ -18,6 +18,166 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
+    /// `discover/suggestions.json`: Explicit run with separate catalog facts and model interpretation. (5275 bytes)
+    static let discoverSuggestions = Answer(path: "discover/suggestions.json", status: 200, retryAfter: nil,
+        sha256: "7b205b99de130c429551a34fdd5ffafdceb6a972ebec3816ca3334f4427c7b9c", text: #"""
+        {
+          "data": {
+            "error": null,
+            "proposal": {
+              "candidates": [],
+              "choices": [
+                {
+                  "card": {
+                    "id": "series:00000000-0000-4000-8000-000000000201",
+                    "library_id": "00000000-0000-4000-8000-0000000000a2",
+                    "media": {
+                      "Series": {
+                        "created_at": "2023-11-14T22:13:20Z",
+                        "details": {
+                          "alternative_titles": [],
+                          "available_episodes": null,
+                          "available_seasons": null,
+                          "backdrop_path": null,
+                          "cast": [],
+                          "content_rating": null,
+                          "content_ratings": [],
+                          "crew": [],
+                          "episode_groups": [],
+                          "episode_run_time": [],
+                          "external_ids": {
+                            "facebook_id": null,
+                            "freebase_id": null,
+                            "freebase_mid": null,
+                            "imdb_id": null,
+                            "instagram_id": null,
+                            "tiktok_id": null,
+                            "tvdb_id": null,
+                            "twitter_id": null,
+                            "wikidata_id": null,
+                            "youtube_id": null
+                          },
+                          "first_air_date": "2021-12-01",
+                          "genres": [],
+                          "homepage": null,
+                          "id": 400,
+                          "images": {
+                            "backdrops": [],
+                            "logos": [],
+                            "posters": [],
+                            "stills": []
+                          },
+                          "in_production": null,
+                          "keywords": [],
+                          "last_air_date": null,
+                          "logo_path": null,
+                          "metadata_coverage": [],
+                          "name": "Winter",
+                          "networks": [],
+                          "number_of_episodes": null,
+                          "number_of_seasons": null,
+                          "origin_countries": [],
+                          "original_language": null,
+                          "original_name": null,
+                          "overview": null,
+                          "popularity": null,
+                          "poster_path": null,
+                          "primary_backdrop_iid": null,
+                          "primary_poster_iid": "00000000-0000-4000-8000-0000000000c1",
+                          "production_companies": [],
+                          "production_countries": [],
+                          "recommendations": [],
+                          "release_dates": [],
+                          "similar": [],
+                          "spoken_languages": [],
+                          "status": null,
+                          "tagline": null,
+                          "translations": [],
+                          "videos": [],
+                          "vote_average": null,
+                          "vote_count": null
+                        },
+                        "discovered_at": "2023-11-14T22:13:20Z",
+                        "endpoint": "/series/1",
+                        "id": "00000000-0000-4000-8000-000000000201",
+                        "library_id": "00000000-0000-4000-8000-0000000000a2",
+                        "title": "Winter",
+                        "tmdb_id": 400
+                      }
+                    },
+                    "media_id": {
+                      "Series": "00000000-0000-4000-8000-000000000201"
+                    },
+                    "poster_iid": "00000000-0000-4000-8000-0000000000c1",
+                    "poster_path": "/poster.jpg",
+                    "subtitle": "Series",
+                    "title": "Winter",
+                    "year": 2021
+                  },
+                  "evidence_reference": "work-1",
+                  "facts": [
+                    "Series from 2021"
+                  ],
+                  "interpretation": "A wintry setting.",
+                  "media_id": {
+                    "Series": "00000000-0000-4000-8000-000000000201"
+                  },
+                  "title": "Winter",
+                  "uncertain": false
+                }
+              ],
+              "corpus_revision": 11,
+              "coverage": {
+                "candidate_works": 9,
+                "complete": false,
+                "eligible_works": 12,
+                "scanned_works": 20
+              },
+              "id": "00000000-0000-4000-8000-000000000901",
+              "model": "example",
+              "notices": [
+                "Some titles had no description."
+              ],
+              "owner_id": "00000000-0000-4000-8000-000000000acc",
+              "policy_revision": 7,
+              "reference_context": [],
+              "request": {
+                "filters": {
+                  "available_only": true,
+                  "exclude_media_ids": [],
+                  "genres_any": [],
+                  "max_runtime_minutes": null,
+                  "max_year": null,
+                  "media_kinds": [],
+                  "min_year": null
+                },
+                "language": null,
+                "library_ids": [],
+                "pinned_media_ids": [],
+                "pipeline": {
+                  "classifier_enabled": true,
+                  "max_evaluated_candidates": 4096,
+                  "planner_profile": "luna",
+                  "selector_profile": "luna"
+                },
+                "prompt": "Winter series",
+                "reference_media_ids": [],
+                "request_id": "00000000-0000-4000-8000-000000000abc",
+                "target_count": 8,
+                "use_watch_history": false
+              },
+              "run_id": "00000000-0000-4000-8000-000000000902",
+              "selection_contract_version": 2,
+              "server_id": "00000000-0000-4000-8000-00000000005e"
+            },
+            "proposal_id": "00000000-0000-4000-8000-000000000901",
+            "run_id": "00000000-0000-4000-8000-000000000902",
+            "status": "succeeded"
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `search/series_matches.json`: Series group with a stronger episode match and a continuation. (7072 bytes)
     static let searchSeries = Answer(path: "search/series_matches.json", status: 200, retryAfter: nil,
         sha256: "c2c8ccc99f1ab0cc5be503dbca01e389df1cf8c81dd16e9560b88f2b1d7cae93", text: #"""
@@ -1748,6 +1908,7 @@ enum ClientCoreCorpus {
 
     /// Every answer above, for the byte check.
     static let all: [Answer] = [
+        discoverSuggestions,
         searchSeries,
         mediaReferences,
         homeCapabilitiesSourceAware,

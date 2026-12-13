@@ -70,6 +70,50 @@ const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting
 
 pub(crate) const TABLE: &[Strict] = &[
     Strict {
+        root: "discover",
+        path: "$.data.status",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "Unknown proposal status cannot prove terminal success",
+        ),
+        fallback: "Discard the proposal and require another explicit Discover action",
+    },
+    Strict {
+        root: "discover",
+        path: "$.data.proposal.request",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared("DiscoveryRequest is also the start request"),
+        fallback: "Discard the proposal and require another explicit Discover action",
+    },
+    Strict {
+        root: "discover",
+        path: "$.data.proposal.choices[].card.media",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Externally tagged Media requires a single variant",
+        ),
+        fallback: "Discard the proposal and require another explicit Discover action",
+    },
+    Strict {
+        root: "discover",
+        path: "$.data.proposal.choices[].card.media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: "Discard the proposal and require another explicit Discover action",
+    },
+    Strict {
+        root: "discover",
+        path: "$.data.proposal.choices[].media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: "Discard the proposal and require another explicit Discover action",
+    },
+    Strict {
         root: "search",
         path: "$.data.group_type",
         probe: Probe::UnknownVariant,

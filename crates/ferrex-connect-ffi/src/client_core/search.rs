@@ -1,4 +1,5 @@
 //! Global search, bound to the requesting authority and tab.
+mod discovery;
 use ferrex_client_core::{
     ResponseError,
     catalog_index::CatalogMediaKind,

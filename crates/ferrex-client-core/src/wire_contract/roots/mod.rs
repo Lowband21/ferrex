@@ -2,6 +2,7 @@
 //! fixtures rendered from the server's types and the registries of the enums
 //! its responses carry.
 mod catalog_index;
+mod discover;
 mod errors;
 pub(crate) mod home;
 mod references;
@@ -21,6 +22,7 @@ pub(crate) fn all() -> Vec<Root> {
         catalog_index::capabilities_root(),
         errors::root(),
         references::root(),
+        discover::root(),
         search::root(),
     ];
     roots.extend(home::roots());

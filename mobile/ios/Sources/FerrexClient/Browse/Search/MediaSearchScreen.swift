@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The Search destination (Android `PhoneSearchPanel`): the query field, the
 /// result tabs, Discover when the server offers it, then status, notices and
-/// results. Typing searches after a short pause; nothing else reads on its own.
+/// results. Opening the screen probes support. Only a tap starts Discover.
 struct MediaSearchScreen: View {
     let store: BrowseStore
     let model: MediaSearchModel
@@ -20,6 +20,7 @@ struct MediaSearchScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(BrowsePalette.canvas)
+        .task(id: model.bindingRevision) { await model.prepareDiscovery() }
         .task(id: model.pendingRevision) { await model.runPendingSearch() }
     }
 
