@@ -533,17 +533,18 @@ public final class SessionModel {
     /// `NativeRequestError.notReady` while no session is verified.
     public func send(_ request: NativeRequest) async throws -> NativeResponse {
         let current = state.identity?.authority
+        let record = diagnostics?.eventReceiver()
         do {
             let response = try await runtime.send(request)
-            if current != nil, current == state.identity?.authority,
+            if current != nil, current == state.identity?.authority, !Task.isCancelled,
                let event = NativeDiagnosticEvent.response(status: response.status) {
-                diagnostics?.record(event)
+                record?(event)
             }
             return response
         } catch {
             if current != nil, current == state.identity?.authority, !Task.isCancelled,
                (error as? NativeRequestError) == .unreachable {
-                diagnostics?.record(.requestInterrupted)
+                record?(.requestInterrupted)
             }
             throw error
         }
@@ -563,6 +564,7 @@ public final class SessionModel {
         if pinProfile != profile { pinProfile = profile }
         if let server = next.server, let previous = rememberedServer, server != previous {
             // Another server: nothing typed or refused on the previous one carries over.
+            onEndContent?()
             signInProblem = nil
             usernameDraft = ""
             endedBySignOut = false
@@ -573,6 +575,7 @@ public final class SessionModel {
                 deviceNameDraft = runtime.deviceSignIn?.proposedDeviceName ?? ""
             }
         } else if case .noServer = next {
+            if rememberedServer != nil { onEndContent?() }
             rememberedServer = nil
             deviceNameDraft = runtime.deviceSignIn?.proposedDeviceName ?? ""
             usernameDraft = ""

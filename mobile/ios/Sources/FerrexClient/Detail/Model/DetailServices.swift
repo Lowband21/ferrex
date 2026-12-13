@@ -105,7 +105,7 @@ protocol DetailChangeSignal: AnyObject, Observable {
 /// Connection, cache and diagnostics recovery a detail page offers.
 ///
 /// Seam: the Session and Settings slices (cache sync, change server, reset
-/// connection, diagnostics export after U23). `.back` and the page's own
+/// connection, diagnostics export). `.back` and the page's own
 /// reload are handled here; `supported` lists what the host can carry out.
 @MainActor
 protocol DetailRecoveryHandling: AnyObject {

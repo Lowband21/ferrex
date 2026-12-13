@@ -43,6 +43,13 @@ public struct FerrexClientRoot: View {
                 case .pin(let model): PINSetupView(model: model)
                 case .tv(let approval): TVApprovalView(approval: approval, setup: integrations.openPINSetup)
                 case .setup(let setup): TVSetupView(model: setup)
+                case .diagnostics:
+                    SettingsDiagnosticsView(model: app.account)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") { integrations.panel = nil }
+                            }
+                        }
                 }
             }
         }
@@ -59,7 +66,9 @@ public struct FerrexClientRoot: View {
         .onChange(of: scenePhase) { _, phase in
             // Android saves at onSaveInstanceState; iOS can end a suspended app
             // without notice, so the app saves whenever the scene leaves the foreground.
+            if phase == .active { app.diagnostics?.log.record(.foreground) }
             if phase == .background {
+                app.diagnostics?.log.record(.background)
                 integrations.background()
                 app.links.clear()
             }

@@ -416,8 +416,8 @@ final class SessionModelTests: XCTestCase {
                                        .reconnect])
     }
 
-    /// Host requests reach their handlers: cache clears go to the app's hook;
-    /// diagnostics export (never advertised, U23) does nothing.
+    /// Diagnostics recovery opens the host's privacy and sharing screen.
+    /// There is no automatic file creation or sharing in the session layer.
     @MainActor
     func testHostRequestsReachTheirHandlers() {
         let runtime = FakeSessionRuntime(state: .ready(F.identity()))
@@ -427,6 +427,9 @@ final class SessionModelTests: XCTestCase {
         runtime.emit(.clearCaches(server: F.server, account: "alice"))
         runtime.emit(.exportDiagnostics)
         XCTAssertEqual(seen.flags, [true])
+        model.onExportDiagnostics = { seen.flags.append(false) }
+        runtime.emit(.exportDiagnostics)
+        XCTAssertEqual(seen.flags, [true, false])
         XCTAssertEqual(model.route, .content)
         XCTAssertNil(model.serverChoice)
     }

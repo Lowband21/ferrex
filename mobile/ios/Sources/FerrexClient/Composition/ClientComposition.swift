@@ -24,7 +24,8 @@ import FerrexPresentationCore
 /// - The live feature service answers the shell's restore reads after sign-in.
 /// - Channels and account pages use the shared feature service. Account
 ///   pages are rebound when the login or the grant changes.
-/// - Diagnostics export: U23.
+/// - Live PIN and TV operations use the session owner. PhoneDiagnostics
+///   supplies redacted recording and sharing to Settings and recovery.
 /// - Playback (slice 10): the live composition's player drives the session's
 ///   own owner (`LivePlaybackOwner` over `LiveSessionRuntime.owner`); the inert
 ///   and development compositions have none, so their pages keep Play off.
@@ -55,6 +56,9 @@ struct ClientComposition {
     /// The playback owner the player drives, from the session runtime; nil
     /// leaves detail pages without a player.
     var makePlayback: @MainActor (any SessionRuntime) -> (any PlaybackOwnerPort)? = { _ in nil }
+    /// Only a product launch subscribes to playback and system crash counts. Hosted tests
+    /// may provide an isolated recorder with an independent temporary folder.
+    var makeDiagnostics: (@MainActor () -> PhoneDiagnostics)? = nil
 
     /// The composition this process launches with: inert while FerrexApp
     /// hosts tests (decided before anything else), development only when a
@@ -80,7 +84,8 @@ struct ClientComposition {
                           },
                           makePlayback: { runtime in
                               (runtime as? LiveSessionRuntime).map { LivePlaybackOwner(owner: $0.owner) }
-                          })
+                          },
+                          makeDiagnostics: { PhoneDiagnostics(sources: .playbackAndCrashCounts) })
     }
 
     /// FerrexApp hosting tests: an inert runtime and nothing stored.

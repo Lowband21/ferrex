@@ -30,7 +30,8 @@ public final class LiveSessionRuntime: SessionRuntime, SessionDeviceSignIn {
     /// Changing them after a release orphans every stored session.
     public static func productIdentity(deviceName: String) -> NativeClientIdentity {
         NativeClientIdentity(keychainService: "app.ferrex.client", selectionKey: "client-selection-v1",
-                             deviceName: deviceName, capabilities: NativeClientIdentity.phoneCapabilities)
+                             deviceName: deviceName,
+                             capabilities: NativeClientIdentity.phoneActions(canExportDiagnostics: true))
     }
 
     public var state: NativeSessionState { owner.session.state }

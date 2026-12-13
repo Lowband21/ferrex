@@ -37,6 +37,7 @@ final class FakeSessionRuntime: SessionRuntime {
     var hostRequests: [ConnectionActionKind: NativeHostRequest] = [:]
     /// Runs inside every async command, after its scripted states.
     var whileRunning: (@MainActor () -> Void)?
+    var beforeReply: (@MainActor () throws -> Void)?
     var response = NativeResponse(status: 200)
 
     init(state: NativeSessionState = .noServer(nil), view: ConnectionView? = nil) {
@@ -86,6 +87,7 @@ final class FakeSessionRuntime: SessionRuntime {
     func cancelServerChoice() { calls.append(.cancelServerChoice) }
     func send(_ request: NativeRequest) async throws -> NativeResponse {
         calls.append(.send(request.path))
+        try beforeReply?()
         return response
     }
     func openWebSocket(_ request: NativeWebSocketRequest) throws -> NativeWebSocket {

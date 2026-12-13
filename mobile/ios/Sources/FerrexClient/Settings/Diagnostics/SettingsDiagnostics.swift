@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(UIKit)
 import UIKit
+#endif
 import FerrexFoundation
 import FerrexPresentationCore
 
@@ -23,11 +25,7 @@ public enum DiagnosticsSourceError: Error, Equatable, Sendable {
 }
 
 /// The redacting diagnostics recorder: its counts, a redacted export bundle
-/// and clearing only its own logs, crash reports and earlier exports.
-///
-/// Seam U23: iOS has no redacting logger or diagnostics store yet, so the
-/// product app uses `UnavailableDiagnosticsSource`; the screen still shows the
-/// safe summaries it can compute locally.
+/// and clearing only its own events and temporary exports.
 @MainActor
 public protocol DiagnosticsSource: AnyObject {
     var isAvailable: Bool { get }
@@ -35,6 +33,13 @@ public protocol DiagnosticsSource: AnyObject {
     /// Writes a redacted bundle and returns its file, ready to share.
     func exportBundle() async throws -> URL
     func clearDiagnostics() async throws
+    func discardExport(_ url: URL)
+    func cancelExport()
+}
+
+public extension DiagnosticsSource {
+    func discardExport(_ url: URL) {}
+    func cancelExport() {}
 }
 
 /// The explicit "not in this build" diagnostics recorder.
@@ -56,7 +61,7 @@ public enum DiagnosticsActionStatus: Equatable, Sendable {
 }
 
 /// Android `DiagnosticsPanelEvent`.
-public enum DiagnosticsPanelEvent: Equatable, Sendable {
+public enum DiagnosticsPanelEvent: Equatable, Sendable, SensitiveSessionValue {
     case exportStarted
     case exportSucceeded(fileName: String)
     case exportFailed(String)
@@ -83,10 +88,10 @@ public struct DiagnosticsPanelState: Equatable, Sendable {
         switch event {
         case .exportStarted:
             next.exportStatus = .running
-        case .exportSucceeded(let fileName):
-            next.exportStatus = .succeeded("Export ready: \(fileName). Choose where to send it.")
-        case .exportFailed(let message):
-            next.exportStatus = .failed(message.isEmpty ? "Diagnostics export failed. Retry or go back." : message)
+        case .exportSucceeded:
+            next.exportStatus = .succeeded("The redacted diagnostics archive is ready to share.")
+        case .exportFailed:
+            next.exportStatus = .failed("Diagnostics export failed. Retry or go back.")
         case .clearRequested:
             next.clearConfirmationVisible = true
         case .clearCancelled:
@@ -95,11 +100,11 @@ public struct DiagnosticsPanelState: Equatable, Sendable {
             next.clearConfirmationVisible = false
             next.clearStatus = .running
         case .clearSucceeded:
-            next.clearStatus = .succeeded("Diagnostic logs, retained crash reports and previous exports were cleared. "
+            next.clearStatus = .succeeded("Diagnostic events and previous exports were cleared. "
                 + "Server, sign-in, library data and playback state were kept.")
-        case .clearFailed(let message):
+        case .clearFailed:
             next.clearConfirmationVisible = false
-            next.clearStatus = .failed(message.isEmpty ? "Diagnostics clear failed. Retry or go back." : message)
+            next.clearStatus = .failed("Diagnostics clear failed. Retry or go back.")
         case .dismissMessages:
             next.exportStatus = .idle
             next.clearStatus = .idle
@@ -109,11 +114,20 @@ public struct DiagnosticsPanelState: Equatable, Sendable {
 }
 
 /// A shared diagnostics bundle waiting for the share sheet.
-public struct DiagnosticsExport: Identifiable, Equatable, Sendable {
+public struct DiagnosticsExport: Identifiable, Equatable, Sendable, SensitiveSessionValue {
     public let url: URL
     public var id: URL { url }
 
     public init(url: URL) { self.url = url }
+
+    /// Share only a local archive with the recorder's fixed name. Round-trip
+    /// through the path to exclude hosts, credentials, query strings, fragments
+    /// and encoded separators that could change what a share recipient sees.
+    static func accepts(_ file: URL) -> Bool {
+        guard file.isFileURL, !file.hasDirectoryPath, file.lastPathComponent == NativeDiagnosticExports.fileName,
+              !file.pathComponents.contains(".."), !file.pathComponents.contains(".") else { return false }
+        return file.absoluteString == URL(fileURLWithPath: file.path, isDirectory: false).absoluteString
+    }
 }
 
 /// One safe summary line (Android `DiagnosticsSummaryRow`).
@@ -135,61 +149,61 @@ public struct SettingsDeviceSummary: Equatable, Sendable {
         self.hardware = hardware
     }
 
+    #if canImport(UIKit)
     @MainActor
     public static func current() -> SettingsDeviceSummary {
-        let device = UIDevice.current
-        return SettingsDeviceSummary(model: device.model, system: "\(device.systemName) \(device.systemVersion)",
-                                     hardware: hardwareModel())
+        let model = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        return SettingsDeviceSummary(model: model, system: "iOS \(ProcessInfo.processInfo.operatingSystemVersion.majorVersion)")
     }
+    #endif
 
-    /// The hardware model (`iPhone13,2`); in the Simulator, the simulated model.
-    static func hardwareModel() -> String? {
-        if let simulated = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"], !simulated.isEmpty {
-            return simulated
-        }
-        var info = utsname()
-        guard uname(&info) == 0 else { return nil }
-        let machine = withUnsafeBytes(of: info.machine) { raw in
-            String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
-        }
-        return machine.isEmpty ? nil : machine
+    var safeDescription: String {
+        let family = ["iPhone", "iPad"].contains(model) ? model : "Apple device"
+        let version = system.dropFirst(4).split(separator: ".", omittingEmptySubsequences: false)
+        guard system.hasPrefix("iOS "), (1...3).contains(version.count), version.allSatisfy({ part in
+            guard let n = UInt8(part) else { return false }
+            return String(n) == part
+        }) else { return family }
+        return family + " • iOS " + String(version[0])
     }
 }
 
 /// Android `DiagnosticsSummaryPresenter`: safe summaries only. Rows never
 /// carry tokens, session or device identifiers, account keys or route URLs.
 enum DiagnosticsSummaryPresenter {
-    static let privacy = "Diagnostics show safe summaries only. Tokens, passwords, session and device identifiers, "
-        + "private keys and playback credentials are never shown here."
+    static let privacy = "Records event categories, counts, elapsed times, transfer size ranges, playback and audio state, and version details. "
+        + "Your account, library, server address, credentials and crash reports stay out of the export."
     static let notRecorded = "Not recorded in this build"
     static let notConnected = "Sign-in is not connected in this build"
 
     static func rows(build: AppBuildInfo, device: SettingsDeviceSummary, state: NativeSessionState?,
                      connection: ConnectionView?, recorded: DiagnosticsRecordedSummary?) -> [DiagnosticsSummaryRow] {
         var rows: [DiagnosticsSummaryRow] = []
-        var app = [build.displayName]
-        if let version = build.version { app.append("v\(version)") } else { app.append("version not set in this build") }
-        if let number = build.build { app.append("build \(number)") }
+        let release = NativeDiagnosticBuild(version: build.version, build: build.build, osMajor: 0)
+        var app = ["Ferrex"]
+        if let version = release.version { app.append("v\(version)") } else { app.append("version not set in this build") }
+        if let number = release.build { app.append("build \(number)") }
         rows.append(DiagnosticsSummaryRow(label: "App/build", value: app.joined(separator: " • ")))
-        rows.append(DiagnosticsSummaryRow(label: "Device",
-            value: ([device.model, device.system] + [device.hardware].compactMap { $0 }).joined(separator: " • ")))
-        let server: String
-        if state == nil {
-            server = notConnected
-        } else {
-            server = SettingsServerLabel.text(for: state?.server) ?? "No server configured"
-        }
+        rows.append(DiagnosticsSummaryRow(label: "Device", value: device.safeDescription))
+        let server = state == nil ? notConnected : (state?.server == nil ? "No server configured" : "Configured")
         rows.append(DiagnosticsSummaryRow(label: "Server", value: server))
         rows.append(DiagnosticsSummaryRow(label: "Session", value: sessionText(state)))
-        rows.append(DiagnosticsSummaryRow(label: "Connection", value: connection?.status.short ?? "Not started"))
+        let connectionText: String = switch connection?.state {
+        case .ready: "Connected"
+        case .connecting: "Connecting"
+        case .signedOut, .loginExpired: "Sign-in needed"
+        case .unavailable, .accessRejected, .clockMismatch: "Unavailable"
+        case .noServer, nil: "Not started"
+        }
+        rows.append(DiagnosticsSummaryRow(label: "Connection", value: connectionText))
         if let recorded {
             rows.append(DiagnosticsSummaryRow(label: "Playback",
                 value: "\(recorded.playbackEvents) retained event(s) • \(recorded.warnings) warning(s) • \(recorded.errors) error(s)"))
-            rows.append(DiagnosticsSummaryRow(label: "Retained crashes",
-                value: "\(recorded.retainedCrashes) crash report(s) retained for export"))
+            rows.append(DiagnosticsSummaryRow(label: "Crash signals",
+                value: "\(recorded.retainedCrashes) reported by the system. Reports are excluded."))
         } else {
             rows.append(DiagnosticsSummaryRow(label: "Playback", value: notRecorded))
-            rows.append(DiagnosticsSummaryRow(label: "Retained crashes", value: notRecorded))
+            rows.append(DiagnosticsSummaryRow(label: "Crash signals", value: notRecorded))
         }
         rows.append(DiagnosticsSummaryRow(label: "Privacy", value: privacy))
         return rows
@@ -204,9 +218,9 @@ enum DiagnosticsSummaryPresenter {
         case .connecting: return "Connecting"
         case .signedOut: return "Signed out"
         case .authenticating: return "Signing in"
-        case .ready: return "Signed in; access verified"
+        case .ready: return "Signed in with verified access"
         case .expired: return "Sign-in expired"
-        case .failed(let failure): return "Unavailable: " + failureText(failure)
+        case .failed(let failure): return "Unavailable due to " + failureText(failure)
         }
     }
 

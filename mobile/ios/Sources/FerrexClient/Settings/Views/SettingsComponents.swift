@@ -164,9 +164,14 @@ struct SettingsUnavailableView: View {
 /// The system share sheet for a prepared diagnostics bundle.
 struct SettingsShareSheet: UIViewControllerRepresentable {
     let url: URL
+    let finished: @MainActor @Sendable () -> Void
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        share.completionWithItemsHandler = { [finished] _, _, _, _ in
+            Task { @MainActor in finished() }
+        }
+        return share
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}

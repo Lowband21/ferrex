@@ -8,8 +8,8 @@ struct SettingsDiagnosticsView: View {
     var body: some View {
         List {
             Section {
-                SettingsNote("Review safe app, device, server, session and playback summaries; export a redacted "
-                             + "bundle; or clear only diagnostics and logs.")
+                SettingsNote("Review private summaries, share a redacted ZIP or clear local diagnostics. "
+                             + "Events stay in memory until you sign out, clear them or close the app.")
                     .settingsRow()
                 statusBand(model.diagnosticsPanel.exportStatus)
                 statusBand(model.diagnosticsPanel.clearStatus)
@@ -39,7 +39,7 @@ struct SettingsDiagnosticsView: View {
             }
             if model.diagnostics.isAvailable {
                 Section {
-                    Button { Task { await model.exportDiagnostics() } } label: {
+                    Button { model.beginExportDiagnostics() } label: {
                         SettingsRowLabel(title: model.diagnosticsPanel.exportStatus == .running
                                              ? "Preparing export…" : "Export diagnostics",
                                          detail: "Share a redacted bundle", symbol: "square.and.arrow.up")
@@ -49,7 +49,7 @@ struct SettingsDiagnosticsView: View {
                     Button { model.requestClearDiagnostics() } label: {
                         SettingsRowLabel(title: model.diagnosticsPanel.clearStatus == .running
                                              ? "Clearing diagnostics…" : "Clear diagnostics",
-                                         detail: "Logs, retained crash reports and previous exports",
+                                         detail: "Events, crash counts and temporary exports",
                                          symbol: "trash", tint: SettingsPalette.error)
                     }
                     .disabled(model.diagnosticsPanel.isBusy)
@@ -61,15 +61,16 @@ struct SettingsDiagnosticsView: View {
         .task { await model.refreshDiagnostics() }
         .settingsPage(SettingsRoute.diagnostics.settingsTitle)
         .alert("Clear diagnostics?", isPresented: $model.isConfirmingDiagnosticsClear) {
-            Button("Clear diagnostics", role: .destructive) { Task { await model.confirmClearDiagnostics() } }
+            Button("Clear diagnostics", role: .destructive) { model.beginClearingDiagnostics() }
             Button("Cancel", role: .cancel) { model.cancelClearDiagnostics() }
         } message: {
-            Text("This clears only local diagnostic logs, retained crash reports and previous exports. Sign-in, "
+            Text("This clears local events, crash counts and temporary exports. Sign-in, "
                  + "server, library data and playback state are kept.")
         }
         .sheet(item: $model.diagnosticsExport) { export in
-            SettingsShareSheet(url: export.url)
+            SettingsShareSheet(url: export.url) { model.finishShare(export) }
         }
+        .onDisappear { if model.diagnosticsExport == nil { model.closeDiagnostics() } }
     }
 
     @ViewBuilder

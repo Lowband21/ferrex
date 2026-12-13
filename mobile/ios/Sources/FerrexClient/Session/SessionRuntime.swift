@@ -96,9 +96,6 @@ public protocol SessionDeviceSignIn: AnyObject {
 /// report item that closes it (nil where the report has none). None is
 /// presented in the app until it lands.
 public enum SessionPendingFeature: CaseIterable, Sendable {
-    /// Redacted diagnostics export (`NativeHostRequest.exportDiagnostics`); the
-    /// phone does not advertise it until the redacting logger exists.
-    case diagnosticsExport
     /// The server's setup status (AUTH-02: "Server action required", setup
     /// copy, Check again). The owner's probe reads `api/v1/setup/status` but
     /// does not expose it, so sign-in against an unconfigured server shows the
@@ -107,7 +104,6 @@ public enum SessionPendingFeature: CaseIterable, Sendable {
 
     public var reportItems: [String] {
         switch self {
-        case .diagnosticsExport: return ["U23"]
         case .serverSetupStatus: return []
         }
     }

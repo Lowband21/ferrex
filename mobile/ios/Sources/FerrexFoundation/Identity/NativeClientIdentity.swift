@@ -37,11 +37,14 @@ public struct NativeClientIdentity: Sendable, Equatable {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
-    /// Android's phone and TV recovery actions except Quit. Diagnostics export
-    /// stays off until the app can answer `NativeHostRequest.exportDiagnostics`.
-    public static let phoneCapabilities = ConnectionCapabilities(
-        canQuit: false, canChangeServer: true, canResetConnection: true,
-        canExportDiagnostics: false, canClearCache: true)
+    /// Hosts without the product recorder use the same recovery actions
+    /// except export. No iOS host offers programmatic Quit.
+    public static let phoneCapabilities = phoneActions(canExportDiagnostics: false)
+
+    public static func phoneActions(canExportDiagnostics: Bool) -> ConnectionCapabilities {
+        ConnectionCapabilities(canQuit: false, canChangeServer: true, canResetConnection: true,
+                               canExportDiagnostics: canExportDiagnostics, canClearCache: true)
+    }
 
     public static let engineering = NativeClientIdentity(
         keychainService: "app.ferrex.engineering", selectionKey: "engineering-selection-v1",

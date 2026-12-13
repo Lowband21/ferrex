@@ -75,6 +75,7 @@ public final class NativeTVApproval: Identifiable {
     private let session: any TVPhoneSession
     private let time: @MainActor () -> ContinuousClock.Instant
     private let wall: @MainActor () -> Date
+    @ObservationIgnored public var diagnostics: NativeDiagnostics?
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var review: TVReviewWire?
     @ObservationIgnored private var receipt: (status: TVStatusWire, approve: Bool)?
@@ -102,6 +103,7 @@ public final class NativeTVApproval: Identifiable {
         failure = nil
         suggestedCode = nil
         step = .loading
+        diagnostics?.record(.tvReview)
         work = Task { [weak self] in await self?.load(code) }
     }
 
@@ -164,6 +166,7 @@ public final class NativeTVApproval: Identifiable {
         do {
             tick()
             try require(phase)
+            if phase == .submitting { diagnostics?.record(.tvDecisionSent) }
             let result = try await read(TVStatusWire.self, request: request, during: phase)
             tick()
             guard step == phase, let receipt else { return }
@@ -196,6 +199,7 @@ public final class NativeTVApproval: Identifiable {
     private func unknown(_ problem: NativeTVFailure?) {
         failure = problem
         step = .unknown
+        diagnostics?.record(.tvDecisionUnknown)
         scheduleRetry(defaultSeconds: max(5, receipt?.status.poll_interval_seconds ?? 0))
     }
 
@@ -251,6 +255,8 @@ public final class NativeTVApproval: Identifiable {
         work?.cancel()
         work = nil
         step = final
+        if final == .expired || final == .unconfirmed { diagnostics?.record(.tvExpired) }
+        if failure?.refused == true { diagnostics?.record(.tvRejected) }
         self.failure = failure
         suggestedCode = nil
         details = nil

@@ -132,7 +132,12 @@ public final class AccountSettingsModel {
     public private(set) var diagnosticsPanel = DiagnosticsPanelState()
     public private(set) var diagnosticsRecorded: DiagnosticsRecordedSummary?
     /// A prepared diagnostics bundle for the share sheet; cleared when it closes.
-    public var diagnosticsExport: DiagnosticsExport?
+    public var diagnosticsExport: DiagnosticsExport? {
+        didSet {
+            if let oldValue, oldValue != diagnosticsExport { diagnostics.discardExport(oldValue.url) }
+        }
+    }
+    @ObservationIgnored private var diagnosticsGeneration = UUID()
     public var confirmation: SettingsConfirmation?
 
     public let preferences: any FerrexPreferenceStore
@@ -185,7 +190,7 @@ public final class AccountSettingsModel {
     /// also belong to one login and access policy, even for that same account.
     /// A scan changes the catalog revision without ending a device edit.
     /// A new sign-in or a change of permitted libraries ends the edit.
-    struct AccountBinding: Hashable, Sendable {
+    struct AccountBinding: Hashable, Sendable, SensitiveSessionValue {
         let preferences: AccountPreferenceScope
         let epoch: UInt64
         let serverID: String
@@ -503,17 +508,73 @@ public final class AccountSettingsModel {
     // MARK: Diagnostics
 
     public func refreshDiagnostics() async {
-        diagnosticsRecorded = await diagnostics.recordedSummary()
+        let current = diagnosticsGeneration
+        let summary = await diagnostics.recordedSummary()
+        if current == diagnosticsGeneration, !Task.isCancelled { diagnosticsRecorded = summary }
+    }
+
+    /// Leaving this page or ending a login cancels pending preparation as
+    /// well as a prepared share. Late completions cannot present another file.
+    public func closeDiagnostics() {
+        diagnosticsGeneration = UUID()
+        diagnostics.cancelExport()
+        diagnosticsExport = nil
+        diagnosticsRecorded = nil
+        diagnosticsPanel = DiagnosticsPanelState()
+    }
+
+    public func finishShare(_ export: DiagnosticsExport) {
+        if diagnosticsExport == export {
+            diagnosticsExport = nil
+            diagnosticsPanel = diagnosticsPanel.reduced(.dismissMessages)
+        }
     }
 
     public func exportDiagnostics() async {
-        guard diagnostics.isAvailable, !diagnosticsPanel.isBusy else { return }
+        guard !Task.isCancelled, let job = beginExportDiagnostics() else { return }
+        await withTaskCancellationHandler {
+            await job.value
+        } onCancel: { job.cancel() }
+    }
+
+    /// Capture the page at the button tap. Sign-out or dismissal can run
+    /// before the main actor starts the task that takes the snapshot.
+    @discardableResult
+    func beginExportDiagnostics() -> Task<Void, Never>? {
+        guard diagnostics.isAvailable, !diagnosticsPanel.isBusy, diagnosticsExport == nil,
+              !diagnosticsPanel.clearConfirmationVisible else { return nil }
+        let current = diagnosticsGeneration
         diagnosticsPanel = diagnosticsPanel.reduced(.exportStarted)
+        return Task { [weak self] in
+            await self?.prepareExport(current)
+        }
+    }
+
+    private func prepareExport(_ current: UUID) async {
+        guard current == diagnosticsGeneration else { return }
+        guard !Task.isCancelled else {
+            diagnosticsPanel = DiagnosticsPanelState()
+            return
+        }
         do {
             let file = try await diagnostics.exportBundle()
-            diagnosticsPanel = diagnosticsPanel.reduced(.exportSucceeded(fileName: file.lastPathComponent))
+            guard current == diagnosticsGeneration, !Task.isCancelled else {
+                diagnostics.discardExport(file)
+                if current == diagnosticsGeneration { diagnosticsPanel = DiagnosticsPanelState() }
+                return
+            }
+            guard DiagnosticsExport.accepts(file) else {
+                diagnostics.discardExport(file)
+                throw DiagnosticsSourceError.unavailable
+            }
+            diagnosticsPanel = diagnosticsPanel.reduced(.exportSucceeded(fileName: NativeDiagnosticExports.fileName))
             diagnosticsExport = DiagnosticsExport(url: file)
         } catch {
+            guard current == diagnosticsGeneration else { return }
+            if Task.isCancelled {
+                diagnosticsPanel = DiagnosticsPanelState()
+                return
+            }
             diagnosticsPanel = diagnosticsPanel.reduced(.exportFailed(""))
         }
         await refreshDiagnostics()
@@ -535,12 +596,37 @@ public final class AccountSettingsModel {
     }
 
     public func confirmClearDiagnostics() async {
-        guard diagnostics.isAvailable, !diagnosticsPanel.isBusy, diagnosticsPanel.clearConfirmationVisible else { return }
+        guard !Task.isCancelled, let job = beginClearingDiagnostics() else { return }
+        await withTaskCancellationHandler {
+            await job.value
+        } onCancel: { job.cancel() }
+    }
+
+    /// Accept the action synchronously, before SwiftUI dismisses the alert
+    /// and sets its presentation binding to false.
+    @discardableResult
+    func beginClearingDiagnostics() -> Task<Void, Never>? {
+        guard diagnostics.isAvailable, !diagnosticsPanel.isBusy, diagnosticsPanel.clearConfirmationVisible else { return nil }
+        let current = diagnosticsGeneration
         diagnosticsPanel = diagnosticsPanel.reduced(.clearStarted)
+        return Task { [weak self] in
+            guard let self, self.diagnosticsGeneration == current else { return }
+            guard !Task.isCancelled else {
+                self.diagnosticsPanel.clearStatus = .idle
+                return
+            }
+            self.diagnosticsExport = nil
+            await self.clearDiagnostics(current)
+        }
+    }
+
+    private func clearDiagnostics(_ current: UUID) async {
         do {
             try await diagnostics.clearDiagnostics()
+            guard current == diagnosticsGeneration else { return }
             diagnosticsPanel = diagnosticsPanel.reduced(.clearSucceeded)
         } catch {
+            guard current == diagnosticsGeneration else { return }
             diagnosticsPanel = diagnosticsPanel.reduced(.clearFailed(""))
         }
         await refreshDiagnostics()

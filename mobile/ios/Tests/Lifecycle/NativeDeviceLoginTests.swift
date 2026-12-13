@@ -644,6 +644,74 @@ final class NativeDeviceLoginTests: XCTestCase {
         }
     }
 
+    func testTVReviewRequiresAnUnambiguousSignedInAccount() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        let grant = try XCTUnwrap(owner.deviceGrant)
+        for username in ["\u{200b} ", "One\u{2028}Two", "One\u{202E}Two"] {
+            fixture.deviceExchange = { [self] request in
+                guard request.path == "api/v1/users/me" else { return nil }
+                return try answer(["id": grant.account.deviceWireID, "username": username])
+            }
+            do { _ = try await owner.deviceAccountName(for: grant); XCTFail("accepted an ambiguous account label") }
+            catch { XCTAssertEqual(error as? NativeRequestError, .undecodable) }
+        }
+    }
+
+    /// Go through the real owner, including preparation of the public and
+    /// authenticated requests. Receiving a code sends nothing on its own.
+    func testTVReviewUsesPublicCapabilitiesAndDecidesOnceOnTheVerifiedLogin() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        try await owner.rememberDevice(password: "fixture")
+        try await eventually { owner.deviceGrant != nil }
+        let grant = try XCTUnwrap(owner.deviceGrant)
+        let tv = TVFixture(grant: grant, wall: Date())
+        let start = fixture.product.count
+        fixture.deviceExchange = { request in
+            guard request.path.hasPrefix("api/v1/auth/tv/") else { return nil }
+            let reply = try tv.response(to: request.path)
+            return NativeExchange(body: reply.body, status: reply.status, headers: ["content-type": "application/json"])
+        }
+        let log = NativeDiagnostics(build: .init(version: nil, build: nil, osMajor: 17))
+        let approval = try owner.tvApproval(link: XCTUnwrap(NativeTVLink(tv.link)))
+        approval.diagnostics = log
+        XCTAssertEqual(fixture.product.count, start)
+        approval.requestReview(tv.code)
+        try await eventually { approval.step != .loading }
+        XCTAssertEqual(approval.details?.account, "alice")
+        XCTAssertEqual(approval.details?.device, tv.deviceName)
+        XCTAssertEqual(approval.step, .review)
+        approval.decide(approve: true)
+        approval.decide(approve: false)
+        try await eventually { approval.step != .submitting }
+        XCTAssertEqual(approval.step, .approved)
+        XCTAssertNil(approval.details)
+
+        let sent = Array(fixture.product.dropFirst(start))
+        XCTAssertEqual(sent.map(\.path), ["api/v1/auth/tv/capabilities", "api/v1/users/me", "api/v1/auth/tv/review",
+                                         "api/v1/auth/tv/requests/\(tv.id)/decision"])
+        XCTAssertEqual(sent.map(\.method), ["GET", "GET", "POST", "POST"])
+        XCTAssertTrue(sent.allSatisfy { $0.query.isEmpty && $0.headers["User-Agent"] == "FerrexIOS/1" })
+        XCTAssertTrue(fixture.limits.dropFirst(start).allSatisfy { $0 == 65_536 })
+        XCTAssertNil(try XCTUnwrap(sent.first).headers["Authorization"])
+        XCTAssertTrue(sent.dropFirst().allSatisfy { $0.headers["Authorization"] == "Bearer access-alice-2" })
+        let decision = try XCTUnwrap(sent.last?.body)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: decision) as? [String: Any])
+        XCTAssertEqual(object["approve"] as? Bool, true)
+        XCTAssertEqual(object["review_handle"] as? String, tv.handle)
+        XCTAssertEqual(object["request_digest"] as? String, tv.digest)
+        let archive = try log.snapshot().archive()
+        for value in [tv.handle, tv.digest, tv.link, tv.code, tv.id, tv.deviceName, grant.account.deviceWireID,
+                      "alice", "access-alice-2", grant.server] {
+            XCTAssertNil(archive.range(of: Data(value.utf8)))
+        }
+    }
+
     func testDeviceActionsCannotRetryOn401OrFinishAcrossALoginChange() async throws {
         let fixture = SessionAPIFixture()
         let owner = try started(fixture)

@@ -21,6 +21,7 @@ public final class ClientAppModel {
     public let account: AccountSettingsModel
     let integrations: ClientIntegrations
     let links: IncomingLinks
+    let diagnostics: PhoneDiagnostics?
     /// Home, Libraries and Search; nil while no catalog is supplied.
     public let browse: BrowseStore?
     /// Detail pages' services; nil while no record or watch source is supplied.
@@ -36,6 +37,7 @@ public final class ClientAppModel {
     private let connection: SessionConnectionIndicator
     private let rootStack: AccountRootStack
     private var started = false
+    private var verifiedLogin: AccountSettingsModel.AccountBinding?
 
     /// The model this process presents, built once and started before the
     /// first frame renders (so a returning user never sees the connection
@@ -53,6 +55,9 @@ public final class ClientAppModel {
         kind = composition.kind
         let runtime = composition.makeRuntime()
         let session = SessionModel(runtime: runtime)
+        let diagnostics = composition.makeDiagnostics?()
+        self.diagnostics = diagnostics
+        session.diagnostics = diagnostics?.log
         let data = composition.makeData(session)
         self.data = data.session
         let shell = PhoneShellModel(clock: composition.clock, store: composition.shellStore,
@@ -64,6 +69,12 @@ public final class ClientAppModel {
         var settings = AccountSettingsDependencies(
             preferences: composition.preferences, session: SessionAccountSettingsSession(session: session),
             account: data.account, profile: data.features, devices: data.features, signIns: data.features)
+        if let diagnostics {
+            settings.diagnostics = diagnostics
+            integrations.diagnostics = diagnostics.log
+            links.diagnostics = diagnostics.log
+            session.onExportDiagnostics = { [weak integrations] in integrations?.openDiagnostics() }
+        }
         if runtime.phone != nil {
             settings.openPINSetup = { [weak integrations] in integrations?.openPINSetup() }
         }
@@ -71,6 +82,9 @@ public final class ClientAppModel {
             settings.openTVAuthorization = { [weak integrations] in _ = integrations?.openTV() }
         }
         let account = AccountSettingsModel(dependencies: settings)
+        diagnostics?.onExportExpired = { [weak account] file in
+            account?.finishShare(DiagnosticsExport(url: file))
+        }
         let openDiagnostics: @MainActor () -> Void = { [weak shell, weak account] in
             shell?.select(.account)
             account?.path = [.appAndConnection, .diagnostics]
@@ -157,9 +171,25 @@ public final class ClientAppModel {
     /// Follows one session state: the data first, then Browse, so an envelope
     /// the shell admits while binding finds both bound to the same account.
     func follow(_ state: NativeSessionState) {
+        // The shell can still be clearing the old login's saved frames
+        // while a link received after sign-out waits for a new sign-in.
+        // Use the actual session transition for private phone activity.
+        switch state {
+        case .ready:
+            if verifiedLogin != account.accountBinding { resetDiagnostics() }
+            verifiedLogin = account.accountBinding
+            account.bindAccountIfNeeded()
+        case .signedOut(_, .noSession), .noServer:
+            if shell.scope != nil || verifiedLogin != nil { endPrivateActivity() }
+        case .signedOut, .expired:
+            endPrivateActivity()
+        case .idle, .connecting, .authenticating, .failed:
+            // Retire confirmations and delayed device edits until the owner
+            // verifies access again. A reconnect can keep the recording.
+            if verifiedLogin != nil { account.endAccount() }
+        }
         integrations.follow(state)
         data?.follow(state)
-        account.bindAccountIfNeeded()
         let phase = ShellSessionPhase(state)
         switch phase {
         case .ready(let scope):
@@ -180,12 +210,26 @@ public final class ClientAppModel {
         }
         shell.follow(phase)
         player?.follow(phase)
+        if case .ready = phase { player?.diagnostics = diagnostics?.log }
         links.follow(state)
+        diagnostics?.log.session(state)
+    }
+
+    private func resetDiagnostics() {
+        // Tearing down the previous player's layer can publish a final stop.
+        // Reattach only after the new session's shell and player are bound.
+        player?.diagnostics = nil
+        account.closeDiagnostics()
+        if case .diagnostics = integrations.panel { integrations.panel = nil }
+        diagnostics?.resetRecording()
     }
 
     private func endPrivateActivity() {
+        verifiedLogin = nil
+        account.endAccount()
         links.clear()
         integrations.panel = nil
+        resetDiagnostics()
     }
 
     /// The scene is leaving the foreground: Browse's part of the envelope

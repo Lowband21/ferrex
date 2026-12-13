@@ -19,6 +19,7 @@ final class PINSetupModel: Identifiable {
     private(set) var problem: String?
     private(set) var busy = false
     private(set) var profile: NativePINProfile?
+    @ObservationIgnored var diagnostics: NativeDiagnostics?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var cancelled = false
 
@@ -157,6 +158,7 @@ final class PINSetupModel: Identifiable {
         if failure == .passwordRequired {
             step = .password
         } else {
+            diagnostics?.record(.pinRecovery)
             step = .recovery(missingReceipt: failure == .missingReceipt)
             problem = failure.message
         }

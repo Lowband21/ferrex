@@ -38,7 +38,23 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     /// The player is on screen.
     private(set) var presented = false
     private(set) var title = ""
-    private(set) var status: Status = .idle
+    @ObservationIgnored var diagnostics: NativeDiagnostics?
+    private(set) var status: Status = .idle {
+        didSet {
+            guard oldValue != status, let diagnostics else { return }
+            // Do not forward the title, position, resolution copy or error.
+            let event: NativeDiagnosticEvent = switch status {
+            case .resolving: .playbackResolving
+            case .loading: .playbackLoading
+            case .playing: .playbackPlaying
+            case .paused: .playbackPaused
+            case .buffering: .playbackBuffering
+            case .failed: .playbackFailed
+            case .idle: .playbackStopped
+            }
+            diagnostics.record(event)
+        }
+    }
 
     let owner: any PlaybackOwnerPort
     /// Bumped whenever a playback closes.
