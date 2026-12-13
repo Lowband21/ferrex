@@ -53,7 +53,7 @@ struct CollectionSaveTarget: Identifiable {
 
 extension LiveFeatureData {
     func writer(for session: FeatureSession) throws -> (any CollectionWriter, NativeSessionIdentity) {
-        guard let identity = try current(session).verifiedIdentity, let writer = collectionWriter else {
+        guard session.fullAccess, let identity = try current(session).verifiedIdentity, let writer = collectionWriter else {
             throw NativeRequestError.notReady
         }
         return (writer, identity)

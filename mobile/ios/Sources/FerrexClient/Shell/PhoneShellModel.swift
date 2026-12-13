@@ -75,6 +75,8 @@ public final class PhoneShellModel {
     @ObservationIgnored private var envelopeUnsaved = false
     /// A stored envelope waiting for its stack's reads.
     @ObservationIgnored private var pendingEnvelope: ShellEnvelope? = nil
+    @ObservationIgnored private var suspendedOwner: ShellStoreScope?
+    @ObservationIgnored private var preservingNavigation = false
     /// The authority the latest Bind carried.
     @ObservationIgnored private var authority: Authority? = nil
     /// The frames the stored stack holds, root first (Rust's reading of the stored bytes).
@@ -148,10 +150,14 @@ public final class PhoneShellModel {
     private func bind(_ next: ShellAccountScope) {
         guard next != scope else { return }
         if let previous = scope, previous.storeScope == next.storeScope,
-           previous.loginGeneration != next.loginGeneration {
+           previous.identity != next.identity {
             // A new login of the same account starts over.
             unbind()
+        } else if let previous = scope, reader != nil, previous.identity == next.identity,
+                  !previous.hasSameAccess(as: next) {
+            suspendAccess()
         }
+        suspendedOwner = nil
         let previous = scope
         let sameAccount = previous?.storeScope == next.storeScope
         if previous?.authority != next.authority {
@@ -159,7 +165,10 @@ public final class PhoneShellModel {
             cancelRead()
         }
         scope = next
-        if !sameAccount { setEnvelope(nil) }
+        if !sameAccount {
+            forgetFrames()
+            setEnvelope(nil)
+        }
         apply(.bind(authority: next.authority))
         apply(.permitted(libraries: next.permittedLibraries))
         guard !sameAccount else {
@@ -172,7 +181,6 @@ public final class PhoneShellModel {
         // Another account or server: what it stored is offered once.
         let stored = storedState(for: next)
         pendingEnvelope = stored.envelope
-        for route in stored.envelope?.frameRoutes ?? [] { routes.set(route.frame, route.route) }
         storedFrames = navigationStoredFrames(bytes: stored.navigation)
         apply(.restored(slot: Self.navigationStoreSlot, bytes: stored.navigation))
         if view.restore == .idle {
@@ -182,10 +190,36 @@ public final class PhoneShellModel {
         }
     }
 
-    private func unbind() {
-        let owner = scope?.storeScope ?? authority.map(Self.storeScope)
-        guard owner != nil else { return }
+    /// Remove all displayed data immediately. Keep only the separately
+    /// login-bound bytes for a new candidate read when the grant returns.
+    func suspendAccess() {
+        guard let scope else { return }
+        suspendedOwner = scope.storeScope
+        preservingNavigation = true
+        defer { preservingNavigation = false }
         cancelRead()
+        self.scope = nil
+        setEnvelope(nil)
+        forgetFrames()
+        apply(.bind(authority: nil))
+    }
+
+    private func forgetFrames() {
+        storedFrames = []
+        routes = ShellFrameMemory()
+        titles = ShellFrameMemory()
+        anchors = ShellFrameMemory()
+        focuses = ShellFrameMemory()
+        seen = ShellFrameMemory()
+        leaving = nil
+    }
+
+    private func unbind() {
+        let owner = scope?.storeScope ?? suspendedOwner ?? authority.map(Self.storeScope)
+        guard owner != nil else { return }
+        suspendedOwner = nil
+        cancelRead()
+        forgetFrames()
         scope = nil
         setEnvelope(nil)
         apply(.bind(authority: nil))
@@ -200,7 +234,8 @@ public final class PhoneShellModel {
     private func storedState(for next: ShellAccountScope) -> (navigation: Data, envelope: ShellEnvelope?) {
         guard reader != nil, next.storesState, let store else { return (Data(), nil) }
         let owner = next.storeScope
-        guard let navigation = store.read(.navigation, scope: owner) else {
+        guard let navigation = store.read(.navigation, scope: owner),
+              store.read(.navigationBinding, scope: owner) == next.navigationBinding(navigation) else {
             clear(owner)
             return (Data(), nil)
         }
@@ -435,9 +470,15 @@ public final class PhoneShellModel {
     /// Publishes the envelope a stored stack waited with (or a fresh one) once
     /// Rust is idle without having admitted it.
     private func publishAbandoned(for scope: ShellAccountScope) {
-        let waited = pendingEnvelope.flatMap { $0.identity == scope.identity ? $0 : nil }
+        // Preserve the user's search draft for this login. No route, library
+        // selection or anchor is admitted from an unfinished read.
+        var draft = ShellEnvelopeDraft(ShellEnvelopeDraft.fresh(scope.identity))
+        if let pendingEnvelope, pendingEnvelope.identity == scope.identity {
+            draft.searchQuery = pendingEnvelope.searchQuery
+            draft.searchResultTab = pendingEnvelope.searchResultTab
+        }
         pendingEnvelope = nil
-        publish(waited ?? ShellEnvelopeDraft.fresh(scope.identity))
+        publish(draft.envelope(identity: scope.identity, frameRoutes: []))
     }
 
     private func execute(_ effects: [NavEffect], after event: NavEvent, known: Set<FrameId>, before: Authority?) {
@@ -458,7 +499,7 @@ public final class PhoneShellModel {
             case .resolveRestore(let op, _, let items, let collections):
                 resolve(op: op, items: items, collections: collections)
             case .persist(let slot, let bytes):
-                guard slot == Self.navigationStoreSlot else { continue }
+                guard slot == Self.navigationStoreSlot, !preservingNavigation else { continue }
                 storedFrames = bytes.isEmpty ? [] : navigationStoredFrames(bytes: bytes)
                 // Signing out clears what was stored for the account just unbound.
                 guard let owner = (authority ?? before).map(Self.storeScope) else { continue }
@@ -466,6 +507,9 @@ public final class PhoneShellModel {
                     clear(owner)
                 } else {
                     store?.write(bytes, slot: .navigation, scope: owner)
+                    if let scope, owner == scope.storeScope {
+                        store?.write(scope.navigationBinding(bytes), slot: .navigationBinding, scope: owner)
+                    }
                     saveEnvelope()
                 }
             }
@@ -483,10 +527,7 @@ public final class PhoneShellModel {
                                           envelope: candidate ? pendingEnvelope : envelopeStorage)
         readTask = Task { [weak self, reader] in
             let read = await reader.read(request)
-            // Rust re-reads only when the authority changes and drops answers for a
-            // stale op itself (I2); a scope change that keeps the authority (fewer
-            // libraries) must still deliver the answer, or Rust waits forever.
-            guard let self, !Task.isCancelled, self.scope?.authority == scope.authority else { return }
+            guard let self, !Task.isCancelled, self.scope == scope else { return }
             self.readTask = nil
             self.answer(op: op, read: read, candidate: candidate)
         }
@@ -510,6 +551,9 @@ public final class PhoneShellModel {
             // replaced by the stored envelope now admitted.
             guard pendingEnvelope != nil || envelopeStorage == nil else { break }
             let admitted = read?.envelope.flatMap { $0.identity == scope.identity ? $0 : nil }
+            for route in admitted?.frameRoutes ?? [] where storedFrames.contains(route.frame) {
+                routes.set(route.frame, route.route)
+            }
             pendingEnvelope = nil
             publish(admitted ?? ShellEnvelopeDraft.fresh(scope.identity), admits: true)
         case .failed:
@@ -573,6 +617,7 @@ public final class PhoneShellModel {
 
     private func clear(_ owner: ShellStoreScope) {
         store?.write(nil, slot: .navigation, scope: owner)
+        store?.write(nil, slot: .navigationBinding, scope: owner)
         store?.write(nil, slot: .envelope, scope: owner)
     }
 

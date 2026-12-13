@@ -55,7 +55,7 @@ public final class ClientAppModel {
         let data = composition.makeData(session)
         self.data = data.session
         let shell = PhoneShellModel(clock: composition.clock, store: composition.shellStore,
-                                    restoreReader: composition.restoreReader)
+                                    restoreReader: composition.restoreReader ?? data.features)
         let integrations = ClientIntegrations(phone: runtime.phone)
         self.integrations = integrations
         var settings = AccountSettingsDependencies(
@@ -142,12 +142,18 @@ public final class ClientAppModel {
         let phase = ShellSessionPhase(state)
         switch phase {
         case .ready(let scope):
+            if let previous = shell.scope, !previous.hasSameAccess(as: scope) {
+                browse?.signOut()
+                player?.follow(.signedOut)
+            }
             browse?.bind(scope.authority)
             browse?.search?.permittedLibraries = Set(scope.permittedLibraries)
         case .pending:
-            // The shell keeps its binding through a reconnect or an outage, and
-            // so does Browse: what is on screen stays.
-            break
+            if case .failed(let failure) = state, failure.withdrawsContent {
+                browse?.signOut()
+                player?.follow(.signedOut)
+                shell.suspendAccess()
+            }
         case .signedOut:
             browse?.signOut()
         }

@@ -23,12 +23,13 @@ struct CollectionMemberRow: Sendable, Identifiable {
 /// the host discard private, in-memory views on a withdrawal or grant change.
 @MainActor
 @Observable
-final class LiveFeatureData {
+final class LiveFeatureData: ShellRestoreReader {
     @ObservationIgnored weak var data: LiveClientData?
     @ObservationIgnored weak var collectionWriter: (any CollectionWriter)?
     var saveTarget: CollectionSaveTarget?
     private(set) var collectionRevision: UInt64 = 0
     private(set) var session: FeatureSession?
+    var canSaveCollections: Bool { session?.fullAccess == true && collectionWriter != nil }
 
     init(_ data: LiveClientData) {
         self.data = data
@@ -53,7 +54,8 @@ final class LiveFeatureData {
 
     func verified(_ identity: NativeSessionIdentity) throws -> FeatureSession {
         guard let session, let live = data?.verifiedIdentity, session.scope == LibraryScope(identity),
-              live.deviceID == identity.deviceID, live.deviceSessionID == identity.deviceSessionID else {
+              live.deviceID == identity.deviceID, live.deviceSessionID == identity.deviceSessionID,
+              live.loginGeneration == identity.loginGeneration, session.fullAccess == (identity.scope == .full) else {
             throw NativeRequestError.stale
         }
         _ = try current(session)

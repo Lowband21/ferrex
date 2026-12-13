@@ -21,6 +21,7 @@ import FerrexPresentationCore
 ///   disk caches scoped to the signed-in account, following the session after
 ///   the data.
 /// - Search, explicit Discover and Collections use the same authorized transport.
+/// - The live feature service answers the shell's restore reads after sign-in.
 /// - Account data (`AccountServiceSource` and the page sources): U4.
 /// - Diagnostics export: U23.
 /// - Playback (slice 10): the live composition's player drives the session's

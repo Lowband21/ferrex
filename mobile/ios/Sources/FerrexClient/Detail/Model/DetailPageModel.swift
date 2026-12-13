@@ -117,7 +117,7 @@ final class DetailPageModel {
         let readiness = services.readiness.readiness
         let plan = DetailPagePlanner.plan(DetailPlanInput(
             item: item, record: record, freshness: freshness, watch: watch, readiness: readiness,
-            recovery: services.recovery?.supported ?? [], canSave: services.saving != nil, selection: selection))
+            recovery: services.recovery?.supported ?? [], canSave: services.saving?.canSave == true, selection: selection))
         self.plan = plan
         page.show(plan.facts)
         let view = page.view

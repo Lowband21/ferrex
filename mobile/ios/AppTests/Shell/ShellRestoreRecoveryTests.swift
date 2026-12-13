@@ -6,9 +6,49 @@ import FerrexPresentationFfi
 /// Restore paths that must never leave the shell without a usable envelope or
 /// waiting on a read Rust will not repeat.
 final class ShellRestoreRecoveryTests: XCTestCase {
-    /// A scope change that keeps the authority (fewer permitted libraries) while
-    /// the stored stack's reads run still delivers their answer: Rust does not
-    /// read again for it, so dropping the answer would leave restore resolving.
+    @MainActor
+    func testAnOrphanedStackCannotMoveToAnotherLoginOrAnotherServerAtTheSameAddress() async throws {
+        for next in [
+            ShellFixtures.scope(login: .known("different")),
+            ShellAccountScope(authority: ShellFixtures.scope().authority, serverID: "other-id",
+                              loginGeneration: .known("login-1"), permittedLibraries: [ShellFixtures.libraryA])
+        ] {
+            let store = ShellMemoryStore()
+            let first = PhoneShellModel(clock: FixedClock(), store: store, restoreReader: ShellRecordingReader())
+            first.follow(.ready(ShellFixtures.scope()))
+            XCTAssertTrue(first.open(.detail(item: ShellFixtures.series)))
+            store.write(nil, slot: .envelope, scope: ShellFixtures.storeScope())
+            let reader = ShellRecordingReader()
+            let second = PhoneShellModel(clock: FixedClock(), store: store, restoreReader: reader)
+            second.follow(.ready(next))
+            await second.settle()
+            XCTAssertEqual(second.view.top.surface, .root)
+            let requests = await reader.requests
+            XCTAssertTrue(requests.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testAnInterruptedNavigationWriteIsNotOffered() async throws {
+        let store = ShellMemoryStore()
+        let first = PhoneShellModel(clock: FixedClock(), store: store, restoreReader: ShellRecordingReader())
+        first.follow(.ready(ShellFixtures.scope()))
+        XCTAssertTrue(first.open(.detail(item: ShellFixtures.movieA)))
+        let scope = ShellFixtures.storeScope()
+        let bytes = try XCTUnwrap(store.read(.navigation, scope: scope))
+        first.select(.collections)
+        store.write(bytes, slot: .navigation, scope: scope)
+        let reader = ShellRecordingReader()
+        let second = PhoneShellModel(clock: FixedClock(), store: store, restoreReader: reader)
+        second.follow(.ready(ShellFixtures.scope()))
+        await second.settle()
+        let requests = await reader.requests
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertEqual(second.view.destination, .home)
+    }
+
+    /// A smaller grant must finish a fresh restore, even when Rust's authority
+    /// is unchanged. Never wait forever on a discarded answer.
     @MainActor
     func testAScopeChangeKeepingTheAuthorityStillDeliversTheReads() async throws {
         let store = ShellMemoryStore()
@@ -28,6 +68,8 @@ final class ShellRestoreRecoveryTests: XCTestCase {
         XCTAssertEqual(shell.view.restore, .idle)
         XCTAssertNotNil(shell.envelope, "The admitted stack brings its envelope")
         XCTAssertEqual(shell.view.top.surface, .detail(item: ShellFixtures.movieA))
+        let requests = await reader.requests
+        XCTAssertEqual(requests.last?.scope.permittedLibraries, [ShellFixtures.libraryA])
         XCTAssertTrue(shell.changeEnvelope { $0.searchQuery = "after" })
     }
 

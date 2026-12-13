@@ -43,3 +43,9 @@ pub enum FeatureRequestError {
     Unsupported,
     Stale,
 }
+
+/// Migrate the session UUID of an older device login to a separate UI identity.
+#[uniffi::export]
+pub fn legacy_login_generation(session_id: String) -> Option<String> {
+    ferrex_client_core::feature::legacy_login_generation(&session_id)
+}

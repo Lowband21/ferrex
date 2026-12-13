@@ -1,4 +1,5 @@
 import Foundation
+import FerrexConnectFfi
 import FerrexPresentationCore
 
 /// One device-bound login: what the owner keeps in `SessionVault`, which
@@ -36,6 +37,9 @@ struct NativeSessionCredential: Equatable, Sendable, CustomStringConvertible {
     /// The server's device session this login is bound to. Enrolment and PIN
     /// endpoints call it `device_id`. A refresh keeps it.
     let deviceSession: UUID
+    /// Non-secret navigation identity for this sign-in, independent of
+    /// token rotation and of the device registration reused across logins.
+    let loginGeneration: UUID
 
     let scope: NativeSessionScope
     /// The verified server at PIN enrolment, checked again on every lease.
@@ -65,14 +69,16 @@ struct NativeSessionCredential: Equatable, Sendable, CustomStringConvertible {
     /// The answer to refreshing `previous`: JSON `ApiResponse<AuthToken>`. A
     /// rotation that changes the account or the device session is refused.
     init(refreshed data: Data, replacing previous: NativeSessionCredential) throws {
-        try self.init(answer: data, scope: previous.scope, pinServerID: previous.pinServerID)
+        try self.init(answer: data, scope: previous.scope, pinServerID: previous.pinServerID,
+                      generation: previous.loginGeneration)
         guard account == previous.account, deviceSession == previous.deviceSession else {
             throw NativeSessionWireError.bindingChanged
         }
     }
 
     private init(access: String, refresh: String, account: String, session: UUID, deviceSession: UUID,
-                 scope: NativeSessionScope, pinServerID: UUID?) {
+                 scope: NativeSessionScope, pinServerID: UUID?, generation: UUID) {
+        self.loginGeneration = generation
         self.scope = scope
         self.pinServerID = pinServerID
         self.access = access
@@ -94,7 +100,7 @@ struct NativeSessionCredential: Equatable, Sendable, CustomStringConvertible {
         let scope: String?
     }
 
-    private init(answer data: Data, scope: NativeSessionScope, pinServerID: UUID?) throws {
+    private init(answer data: Data, scope: NativeSessionScope, pinServerID: UUID?, generation: UUID = UUID()) throws {
         let envelope: NativeEnvelope<TokenWire>
         do { envelope = try JSONDecoder().decode(NativeEnvelope<TokenWire>.self, from: data) }
         catch { throw NativeSessionWireError.undecodable }
@@ -109,7 +115,7 @@ struct NativeSessionCredential: Equatable, Sendable, CustomStringConvertible {
             throw NativeSessionWireError.incomplete
         }
         self.init(access: access, refresh: refresh, account: user.uuidString.lowercased(),
-                  session: session, deviceSession: device, scope: scope, pinServerID: pinServerID)
+                  session: session, deviceSession: device, scope: scope, pinServerID: pinServerID, generation: generation)
     }
 
     /// The device-bound vault record.
@@ -124,6 +130,7 @@ struct NativeSessionCredential: Equatable, Sendable, CustomStringConvertible {
         let device_session_id: String
         let scope: NativeSessionScope?
         let pin_server_id: UUID?
+        let login_generation: UUID?
     }
 
     /// The bytes `SessionVault` stores for this login.
@@ -131,7 +138,7 @@ struct NativeSessionCredential: Equatable, Sendable, CustomStringConvertible {
         try JSONEncoder().encode(Record(
             format: Record.format, version: scope == .full ? 2 : 3, access_token: access, refresh_token: refresh,
             account_id: account, session_id: session.uuidString.lowercased(), device_session_id: deviceSession.uuidString.lowercased(),
-            scope: scope == .full ? nil : scope, pin_server_id: pinServerID))
+            scope: scope == .full ? nil : scope, pin_server_id: pinServerID, login_generation: loginGeneration))
     }
 
     /// Reads what the vault holds for a login. Bytes that are neither record
@@ -152,9 +159,16 @@ struct NativeSessionCredential: Equatable, Sendable, CustomStringConvertible {
                   let device = UUID(deviceWire: record.device_session_id) else {
                 throw SessionVault.Failure.corrupt
             }
+            // Before generations were stored, both record versions used
+            // the session UUID. Derive a stable identity for that login
+            // and persist it with the next rotation.
+            guard let generation = record.login_generation
+                ?? legacyLoginGeneration(sessionId: session.uuidString.lowercased()).flatMap(UUID.init(uuidString:)),
+                generation.isNonzeroIdentifier else { throw SessionVault.Failure.corrupt }
             return .deviceBound(NativeSessionCredential(access: record.access_token, refresh: record.refresh_token,
                                                         account: record.account_id, session: session, deviceSession: device,
-                                                        scope: scope, pinServerID: record.pin_server_id))
+                                                        scope: scope, pinServerID: record.pin_server_id,
+                                                        generation: generation))
         }
         // A JSON record starts with `{`, which can never be a verifiable
         // FlatBuffer root offset, so the two versions cannot be confused.

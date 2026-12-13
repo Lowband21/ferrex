@@ -60,7 +60,7 @@ private struct CollectionList: View {
             case .members(let header, let rows):
                 List {
                     Section(header.title) {
-                        if header.owned, features.collectionWriter != nil {
+                        if header.owned, features.canSaveCollections {
                             Button("Edit collection") {
                                 guard features.session == session else { return }
                                 features.saveTarget = CollectionSaveTarget(session: session, intent: .edit(header))

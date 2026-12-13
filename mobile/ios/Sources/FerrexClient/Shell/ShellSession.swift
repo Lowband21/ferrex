@@ -28,22 +28,20 @@ extension ShellSessionPhase {
         case .idle, .connecting, .authenticating, .failed:
             self = .pending
         case .ready(let identity):
-            self = .ready(ShellAccountScope(session: identity, loginGeneration: loginGeneration))
+            let login = identity.loginGeneration.map { ShellLoginGeneration.known($0.uuidString.lowercased()) }
+            self = .ready(ShellAccountScope(session: identity, loginGeneration: login ?? loginGeneration))
         }
     }
 }
 
 /// Which login stored shell state belongs to (Android `RouteRestoreIdentity.loginGeneration`).
 ///
-/// Seam (U2 follow-up): `NativeSessionIdentity` exposes no per-login generation yet
-/// (the vault's token carries a session id, but it is internal to FerrexFoundation).
-/// With `.unexposed`, state stored by one login is offered to a later login of the
-/// same account on the same server when the app did not see the sign-out between
-/// them; a sign-out the app sees still clears it.
+/// The live session owner supplies an opaque generation minted at sign-in
+/// and retained when refreshing. Synthetic sessions can supply their own.
 public enum ShellLoginGeneration: Hashable, Sendable {
     /// The login's own generation, minted once per sign-in.
     case known(String)
-    /// FerrexFoundation does not expose one yet.
+    /// A synthetic session with no login record.
     case unexposed
 
     var value: String {
@@ -61,13 +59,18 @@ public struct ShellAccountScope: Hashable, Sendable {
     /// The server's identity from the access grant (`AccessSnapshot.serverId`).
     public let serverID: String
     public let loginGeneration: ShellLoginGeneration
+    /// Access can change while the navigation authority and epoch stay equal.
+    public let policyRevision: Int64
+    public let fullAccess: Bool
     /// The libraries the account may browse: canonical lowercase UUIDs, at most
-    /// 256 (Rust refuses a longer `Permitted`), in grant order.
+    /// 256 (Rust refuses a longer `Permitted`), in stable order.
     public let permittedLibraries: [LibraryKey]
 
     public init(authority: Authority, serverID: String, loginGeneration: ShellLoginGeneration,
-                permittedLibraries: [String]) {
+                permittedLibraries: [String], policyRevision: Int64 = 0, fullAccess: Bool = true) {
         self.authority = authority
+        self.policyRevision = policyRevision
+        self.fullAccess = fullAccess
         self.serverID = serverID
         self.loginGeneration = loginGeneration
         var kept: [LibraryKey] = []
@@ -76,14 +79,22 @@ public struct ShellAccountScope: Hashable, Sendable {
             if !kept.contains(key) { kept.append(key) }
             if kept.count == ShellKeys.maximumWindow { break }
         }
-        self.permittedLibraries = kept
+        self.permittedLibraries = kept.sorted()
     }
 
     /// The scope of a verified FerrexFoundation session. A renewed grant that
     /// changes only its timestamps gives an equal scope, so following it is a no-op.
     public init(session: NativeSessionIdentity, loginGeneration: ShellLoginGeneration) {
         self.init(authority: session.authority, serverID: session.access.serverId,
-                  loginGeneration: loginGeneration, permittedLibraries: session.access.permittedLibraryIds)
+                  loginGeneration: loginGeneration, permittedLibraries: session.access.permittedLibraryIds,
+                  policyRevision: session.access.policyRevision, fullAccess: session.scope == .full)
+    }
+
+    /// A different content policy or library set requires fresh resolution,
+    /// including for targets with no stored library hint and for collections.
+    func hasSameAccess(as other: ShellAccountScope) -> Bool {
+        identity == other.identity && policyRevision == other.policyRevision && fullAccess == other.fullAccess
+            && Set(permittedLibraries) == Set(other.permittedLibraries)
     }
 
     /// The envelope's owner (Rust `ShellIdentity`). The server key is Rust's stable

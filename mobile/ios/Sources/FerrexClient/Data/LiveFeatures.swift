@@ -8,6 +8,7 @@ import FerrexPresentationCore
 struct FeatureSession: Equatable, Sendable {
     let scope: LibraryScope
     let generation: UInt64
+    let fullAccess: Bool
 
     var grant: FeatureGrant {
         FeatureGrant(accountId: scope.grant.accountID, serverId: scope.grant.serverID,

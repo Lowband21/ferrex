@@ -77,14 +77,18 @@ public struct NativeSessionIdentity: Equatable, Sendable {
     /// session). Enrolment and PIN endpoints call this `device_id`; it is not
     /// `deviceID`. A refresh keeps it; a new sign-in may replace it.
     public let deviceSessionID: UUID
+    /// Stays constant through credential rotation and changes on sign-in.
+    /// Only synthetic sessions may omit it.
+    public let loginGeneration: UUID?
     public let scope: NativeSessionScope
 
     public init(authority: Authority, access: AccessSnapshot, deviceID: UUID, deviceSessionID: UUID,
-                scope: NativeSessionScope = .full) {
+                loginGeneration: UUID? = nil, scope: NativeSessionScope = .full) {
         self.authority = authority
         self.access = access
         self.deviceID = deviceID
         self.deviceSessionID = deviceSessionID
+        self.loginGeneration = loginGeneration
         self.scope = scope
     }
 

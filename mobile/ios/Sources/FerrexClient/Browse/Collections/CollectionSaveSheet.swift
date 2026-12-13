@@ -161,7 +161,7 @@ struct OutstandingSaves: View {
             }
         }
         .task(id: refresh) {
-            guard features.collectionWriter != nil else { return }
+            guard features.canSaveCollections else { return }
             failed = false
             do {
                 saves = try await features.outstanding(in: session)

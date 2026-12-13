@@ -17,9 +17,26 @@ public struct ShellStoreScope: Hashable, Sendable {
 public enum ShellStoreSlot: String, CaseIterable, Sendable {
     /// The navigation controller's stored stack (`NavEffect.persist` bytes, I5).
     case navigation
+    /// Login and server binding of these exact navigation bytes. The UI
+    /// envelope can be missing or unreadable without losing this binding.
+    case navigationBinding
     /// The phone shell envelope (`shellEnvelopeEncode` bytes): library and search
     /// state, viewports and the host route of each stored frame.
     case envelope
+}
+
+extension ShellAccountScope {
+    /// The navigation controller binds by account and server key. Bind its
+    /// bytes to this login and server UUID too, independently of the optional
+    /// envelope. A torn pair starts at Home.
+    func navigationBinding(_ navigation: Data) -> Data {
+        var input = Data()
+        for part in [authority.server, authority.account, serverID, loginGeneration.value, fullAccess ? "full" : "playback"] {
+            input.append(contentsOf: "\(part.utf8.count):\(part)".utf8)
+        }
+        input.append(navigation)
+        return Data(SHA256.hash(data: input))
+    }
 }
 
 /// Where the shell keeps its restore state. Non-secret UI state, written at

@@ -116,7 +116,12 @@ protocol DetailRecoveryHandling: AnyObject {
 /// Seam: the collections slice (`CollectionSaveHandle`).
 @MainActor
 protocol DetailSaving: AnyObject {
+    var canSave: Bool { get }
     func openSave(for item: ItemKey, title: String)
+}
+
+extension DetailSaving {
+    var canSave: Bool { true }
 }
 
 /// Launch-gate inputs (D8), read whenever the page is projected. An

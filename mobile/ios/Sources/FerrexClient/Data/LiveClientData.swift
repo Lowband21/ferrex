@@ -103,9 +103,11 @@ final class LiveClientData: ClientDataSession {
         defer { features.follow() }
         if let identity = state.identity {
             let next = LibraryScope(identity)
-            if featureSession?.scope != next || verifiedIdentity?.deviceSessionID != identity.deviceSessionID {
+            if featureSession?.scope != next || featureSession?.fullAccess != (identity.scope == .full)
+                || verifiedIdentity?.deviceSessionID != identity.deviceSessionID
+                || verifiedIdentity?.deviceID != identity.deviceID || verifiedIdentity?.loginGeneration != identity.loginGeneration {
                 generation &+= 1
-                featureSession = FeatureSession(scope: next, generation: generation)
+                featureSession = FeatureSession(scope: next, generation: generation, fullAccess: (identity.scope == .full))
             }
         } else {
             featureSession = nil

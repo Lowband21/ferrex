@@ -21,11 +21,11 @@ final class LiveSearch: SearchService {
     private var offered = false
     var supportsDiscovery: Bool {
         guard let session = data?.featureSession else { return false }
-        return offered && session == checkedSession
+        return session.fullAccess && offered && session == checkedSession
     }
 
     func prepareDiscovery() async {
-        guard let data, let session = data.featureSession, session != checkedSession else { return }
+        guard let data, let session = data.featureSession, session.fullAccess, session != checkedSession else { return }
         do {
             let enabled = try await data.feature(discoveryCapabilities(), in: session, content: false) { answer in
                 try decodeDiscoverySupport(status: answer.status, retryAfter: answer.retryAfter, body: answer.body)

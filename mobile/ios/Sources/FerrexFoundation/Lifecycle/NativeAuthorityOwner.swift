@@ -413,7 +413,8 @@ public final class NativeAuthorityOwner {
                 return .connecting(server: shared.server)
             }
             return .ready(NativeSessionIdentity(authority: shared, access: snapshot, deviceID: deviceID,
-                                                deviceSessionID: login.deviceSession, scope: login.scope))
+                                                deviceSessionID: login.deviceSession, loginGeneration: login.loginGeneration,
+                                                scope: login.scope))
         case .unavailable(let server, _, let cached, let cause, _, let retry):
             return .failed(.unavailable(server: server, cause: cause, cachedContent: cached, retryAtUS: retry))
         case .loginExpired(let server): return .expired(server: server)

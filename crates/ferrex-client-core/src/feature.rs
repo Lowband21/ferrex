@@ -23,6 +23,21 @@ pub(crate) fn id(raw: &str) -> Result<Uuid, FeatureRequestError> {
         .ok_or(FeatureRequestError::Invalid)
 }
 
+/// An opaque navigation identity for a device-bound login saved before
+/// clients persisted a random login generation. Pass the session UUID once
+/// on migration and persist the result across token and session rotation.
+/// Never use this value as authorization or pass credentials to this API.
+pub fn legacy_login_generation(session_id: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    let session = id(session_id).ok()?;
+    let digest = Sha256::new()
+        .chain_update(b"ferrex.legacy-shell-login.v1/")
+        .chain_update(session.to_string().to_ascii_uppercase())
+        .finalize();
+    Some(Uuid::from_slice(&digest[..16]).ok()?.to_string())
+}
+
 pub(crate) fn json(
     value: &impl Serialize,
 ) -> Result<Vec<u8>, FeatureRequestError> {

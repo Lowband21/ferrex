@@ -36,12 +36,9 @@ public struct ShellRestoreRead: Sendable {
 /// The host half of `NavEffect.resolveRestore` (SHELL-05): existing authorized
 /// library reads only, with no operation replay or playback preparation.
 ///
-/// Seam (U4, then the client data layer's library sync): no implementation
-/// ships with the shell, because only those reads can say whether an item still
-/// exists, and an empty or partial cache cannot prove a deletion. Until the
-/// integration step passes one to `PhoneShellModel(clock:store:restoreReader:)`,
-/// restore is off: a stored stack is never offered, and the live stack is still
-/// stored for the reader that will offer it.
+/// The live session owner supplies an authenticated reader. A failed lookup
+/// cannot establish absence. An inert composition has no reader and never
+/// offers a stored candidate.
 public protocol ShellRestoreReader: Sendable {
     /// The read's answer, or nil when a read failed: nothing can be concluded,
     /// Home stays usable and the stored stack waits for `retryRestore()`.

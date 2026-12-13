@@ -51,6 +51,20 @@ final class NativeSessionWireTests: XCTestCase {
         XCTAssertEqual(record.device_session_id, device)
     }
 
+    func testLegacyDeviceRecordHasStableLoginIdentityWithoutExposingTheRotatingSession() throws {
+        let record = try NativeSessionCredential(deviceLogin: answer()).encoded()
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: record) as? [String: Any])
+        old.removeValue(forKey: "login_generation")
+        old["session_id"] = "abcd0000-aaaa-4aaa-8aaa-00000000ffff"
+        let bytes = try JSONSerialization.data(withJSONObject: old)
+        let login = try NativeSessionCredential(bytes)
+        XCTAssertNotEqual(login.loginGeneration, login.session)
+        XCTAssertEqual(login.loginGeneration, UUID(uuidString: "b9647e6f-a0b8-98bb-3d3a-ac5bcda079fa"))
+        XCTAssertEqual(try NativeSessionCredential(bytes).loginGeneration, login.loginGeneration)
+        let updated = try NativeSessionCredential(refreshed: answer(["session_id": UUID().uuidString]), replacing: login)
+        XCTAssertEqual(try NativeSessionCredential(updated.encoded()).loginGeneration, login.loginGeneration)
+    }
+
     func testOnlyACompleteFullScopeDeviceBoundAnswerSignsIn() throws {
         let refused: [Data] = [
             try answer(status: "error"),
@@ -90,12 +104,24 @@ final class NativeSessionWireTests: XCTestCase {
                                                   replacing: restored)
         XCTAssertEqual(rotated.scope, .playback)
         XCTAssertEqual(rotated.pinServerID, server)
+        XCTAssertEqual(rotated.loginGeneration, login.loginGeneration)
+        XCTAssertEqual(try NativeSessionCredential(rotated.encoded()), rotated)
+        let next = try NativeSessionCredential(pinLogin: pinAnswer, account: user, deviceSession: phone, serverID: server)
+        XCTAssertNotEqual(next.loginGeneration, login.loginGeneration)
         XCTAssertThrowsError(try NativeSessionCredential(refreshed: answer(), replacing: login))
         XCTAssertThrowsError(try NativeSessionCredential(refreshed: pinAnswer, replacing: NativeSessionCredential(deviceLogin: answer())))
         XCTAssertThrowsError(try NativeSessionCredential(pinLogin: answer(), account: user, deviceSession: phone, serverID: server))
         XCTAssertThrowsError(try NativeSessionCredential(pinLogin: pinAnswer, account: UUID(), deviceSession: phone, serverID: server))
         XCTAssertThrowsError(try NativeSessionCredential(pinLogin: pinAnswer, account: user, deviceSession: UUID(), serverID: server))
         var wire = try XCTUnwrap(JSONSerialization.jsonObject(with: login.encoded()) as? [String: Any])
+        wire["login_generation"] = "00000000-0000-0000-0000-000000000000"
+        XCTAssertThrowsError(try NativeSessionCredential(JSONSerialization.data(withJSONObject: wire)))
+        wire["login_generation"] = nil
+        let oldPIN = try NativeSessionCredential(JSONSerialization.data(withJSONObject: wire))
+        XCTAssertEqual(oldPIN.scope, .playback)
+        XCTAssertEqual(oldPIN.pinServerID, server)
+        XCTAssertEqual(try NativeSessionCredential(refreshed: pinAnswer, replacing: oldPIN).loginGeneration,
+                       oldPIN.loginGeneration)
         for field in ["scope", "pin_server_id"] {
             var missing = wire
             missing[field] = nil
@@ -134,6 +160,9 @@ final class NativeSessionWireTests: XCTestCase {
                                                   replacing: login)
         XCTAssertEqual(rotated.access, "next")
         XCTAssertEqual(rotated.deviceSession, login.deviceSession)
+        XCTAssertEqual(rotated.loginGeneration, login.loginGeneration)
+        XCTAssertEqual(try NativeSessionCredential(rotated.encoded()).loginGeneration, login.loginGeneration)
+        XCTAssertNotEqual(try NativeSessionCredential(deviceLogin: answer()).loginGeneration, login.loginGeneration)
         XCTAssertNotEqual(rotated.session, login.session)
         XCTAssertThrowsError(try NativeSessionCredential(refreshed: answer(["device_session_id": UUID().uuidString]),
                                                          replacing: login)) {
