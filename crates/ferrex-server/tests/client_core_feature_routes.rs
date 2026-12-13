@@ -8,10 +8,19 @@ use ferrex_client_core::{
     ResponseError,
     account::{AccountClient, DeviceAction, SubtitlePreference},
     catalog_index::CatalogMediaKind,
+    collections::{
+        authoring::{
+            CollectionAddition, CollectionAuthoring, CollectionChanges,
+            CollectionEditBase, collection_authoring_capabilities,
+        },
+        read::{collection_detail, decode_collection_detail},
+        write::{CollectionWrite, CollectionWriteResult, CollectionWriteState},
+    },
     feature::{FeatureGrant, FeatureMethod, FeatureRequest},
     references::{ContentId, ContentKind, ReferenceRequest},
     search::{SearchQuery, SearchRequest},
 };
+use ferrex_core::api::types::collections::CollectionId;
 use ferrex_core::api::types::content_access::{
     ContentAccessSnapshot, UpdateContentAccessRequest,
 };
@@ -92,6 +101,60 @@ fn media(kind: ContentKind, key: Uuid) -> ContentId {
         kind,
         media_id: key.to_string(),
     }
+}
+
+async fn edit_base(
+    server: &TestServer,
+    auth: &str,
+    grant: &FeatureGrant,
+    id: CollectionId,
+) -> Result<CollectionEditBase> {
+    let id = id.to_string();
+    let a = send(server, auth, collection_detail(&id)?).await;
+    let header = decode_collection_detail(
+        grant,
+        &id,
+        a.status,
+        a.retry.as_deref(),
+        &a.body,
+    )?
+    .context("missing editable collection")?;
+    let a = send(server, auth, collection_authoring_capabilities()).await;
+    let actions = CollectionAuthoring::decode(
+        grant.clone(),
+        a.status,
+        a.retry.as_deref(),
+        &a.body,
+    )?;
+    let a = send(server, auth, actions.members(&header)?).await;
+    Ok(actions.snapshot(&header, a.status, a.retry.as_deref(), &a.body)?)
+}
+
+async fn send_edit(
+    server: &TestServer,
+    auth: &str,
+    grant: &FeatureGrant,
+    command: &CollectionWrite,
+) -> Result<CollectionWriteResult, ResponseError> {
+    let plan = command.plan(&grant.server_id).expect("valid retained edit");
+    let request = match plan.method.as_str() {
+        "POST" => server.post(&plan.path),
+        "PUT" => server.put(&plan.path),
+        _ => panic!("unexpected edit method"),
+    };
+    let reply = request
+        .add_header("authorization", auth)
+        .content_type("application/json")
+        .bytes(Bytes::from(command.body.clone()))
+        .await;
+    command.decode(
+        &grant.account_id,
+        &grant.server_id,
+        false,
+        reply.status_code().as_u16(),
+        None,
+        reply.as_bytes(),
+    )
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -216,6 +279,37 @@ async fn shared_reads_observe_the_current_identity_and_policy(
         .context("cold detail")?;
     assert_eq!(details.file_id, fixture::movie_file(1).to_string());
 
+    // Save two resolved items before one library is withdrawn. This is an
+    // ordinary manual collection, independent of the saved query test.
+    let list = CollectionId::new();
+    sqlx::query("INSERT INTO collection_definitions(id,stable_key,title,owner_type,owner_user_id,kind,source,visibility)
+        VALUES($1,$2,'Weekend','user',$3,'manual','manual','private')")
+        .bind(list.0).bind(list.stable_key()).bind(owner).execute(&pool).await?;
+    let base = edit_base(&server, &auth, &grant, list).await?;
+    assert_eq!(base.count(), 0);
+    let add = base.prepare(
+        &grant,
+        &Uuid::new_v4().to_string(),
+        CollectionChanges {
+            title: None,
+            removed: vec![],
+            moves: vec![],
+            added: [movie, episode]
+                .into_iter()
+                .map(|route| CollectionAddition {
+                    key: Uuid::new_v4().to_string(),
+                    route: route.clone(),
+                })
+                .collect(),
+        },
+    )?;
+    let saved = send_edit(&server, &auth, &grant, &add).await?;
+    assert_eq!(saved.state, CollectionWriteState::Committed);
+    assert_eq!(saved.collection_id, Some(list.to_string()));
+    let visible = edit_base(&server, &auth, &grant, list).await?.window(0, 2);
+    assert_eq!(visible.len(), 2);
+    assert_eq!(visible[1].item.as_ref(), Some(&episode.item));
+
     let refused = send(&server, &other, plan.clone()).await;
     assert!(
         request
@@ -233,13 +327,49 @@ async fn shared_reads_observe_the_current_identity_and_policy(
     ));
     let fresh = access(&server, &auth).await?;
     assert!(fresh.policy_revision > grant.policy_revision);
-    let read = ReferenceRequest::new(fresh, &Uuid::new_v4().to_string(), &ids)?;
+    let read = ReferenceRequest::new(
+        fresh.clone(),
+        &Uuid::new_v4().to_string(),
+        &ids,
+    )?;
     let a = send(&server, &auth, read.request()?).await;
     let reduced = read
         .decode(a.status, a.retry.as_deref(), &a.body)
         .context("refs after policy change")?;
     assert_eq!(reduced[0].route.as_ref(), Some(movie));
     assert!(reduced[1..].iter().all(|r| r.route.is_none()));
+
+    // Editing a visible row must not unmask or drop its hidden sibling.
+    let narrowed = edit_base(&server, &auth, &fresh, list).await?;
+    let rows = narrowed.window(0, 2);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].item.as_ref(), Some(&movie.item));
+    let hidden = &rows[1];
+    assert!(
+        hidden.restricted && hidden.item.is_none() && hidden.title.is_none()
+    );
+    assert_eq!(hidden.key, visible[1].key);
+    assert!(!hidden.key.contains(&episode.item.media_id));
+    let remove = narrowed.prepare(
+        &fresh,
+        &Uuid::new_v4().to_string(),
+        CollectionChanges {
+            title: None,
+            added: vec![],
+            moves: vec![],
+            removed: vec![rows[0].key.clone()],
+        },
+    )?;
+    let receipt = send_edit(&server, &auth, &fresh, &remove).await?;
+    assert_eq!(receipt.state, CollectionWriteState::Committed);
+    let remaining = edit_base(&server, &auth, &fresh, list).await?.window(0, 2);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].key, hidden.key);
+    assert!(
+        remaining[0].restricted
+            && remaining[0].item.is_none()
+            && remaining[0].title.is_none()
+    );
 
     // The movie was just admitted. Deleting it leaves the typed key in
     // the answer with no route, even though the library is still allowed.
@@ -416,16 +546,7 @@ async fn a_saved_library_survives_receipt_recovery_and_feeds_a_channel(
             CatalogIndexRequest, CatalogIndexScope, CatalogSort,
             CatalogSortOrder,
         },
-        collections::{
-            authoring::{
-                CollectionAuthoring, collection_authoring_capabilities,
-            },
-            read::{
-                CollectionDirectory, CollectionItems, collection_detail,
-                decode_collection_detail,
-            },
-            write::CollectionWriteState,
-        },
+        collections::read::{CollectionDirectory, CollectionItems},
     };
     use ferrex_core::api::routes::v1;
 
@@ -616,6 +737,41 @@ async fn a_saved_library_survives_receipt_recovery_and_feeds_a_channel(
     let editable =
         authoring.snapshot(header, a.status, a.retry.as_deref(), &a.body)?;
     assert_eq!(editable.count(), 3);
+    // Two confirmed edits can race. Only the first may consume this revision.
+    let replace = |title| {
+        confirmed.prepare(
+            &grant,
+            &Uuid::new_v4().to_string(),
+            title,
+            Some(&editable),
+        )
+    };
+    let update = replace("Recent movies")?;
+    let obsolete = replace("Obsolete")?;
+    let receipt = send_edit(&server, &auth, &grant, &update).await?;
+    assert_eq!(receipt.state, CollectionWriteState::Committed);
+    assert_eq!(receipt.collection_id.as_ref(), Some(&collection));
+    assert_eq!(receipt.result_revision, Some(header.revision + 1));
+    assert!(matches!(
+        send_edit(&server, &auth, &grant, &obsolete).await,
+        Err(ResponseError::Conflict { .. })
+    ));
+    let a = send(&server, &auth, authoring.members(header)?).await;
+    assert!(matches!(
+        authoring.snapshot(header, a.status, a.retry.as_deref(), &a.body),
+        Err(ResponseError::Conflict { .. })
+    ));
+    let a = send(&server, &auth, collection_detail(&collection)?).await;
+    let current = decode_collection_detail(
+        &grant,
+        &collection,
+        a.status,
+        a.retry.as_deref(),
+        &a.body,
+    )?
+    .context("updated collection")?;
+    assert_eq!(current.title, "Recent movies");
+    assert_eq!(Some(current.revision), receipt.result_revision);
     let mut private = CollectionDirectory::new(foreign)?;
     let a = send(&server, &other, private.request()?).await;
     assert!(
