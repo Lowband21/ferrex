@@ -31,8 +31,13 @@ public final class DirectConnectionHost {
 
     public init() {}
 
-    /// Revoke before account/server switches, loss of content authority, path
-    /// changes or background suspension. Captured sessions cannot keep working.
+    /// Keep a usable listener and its live streams across a path change.
+    func networkChanged() {
+        bridge?.networkChanged()
+    }
+
+    /// Revoke before account/server switches, loss of content authority or
+    /// background suspension. Captured sessions cannot keep working.
     public func invalidate() {
         guard !invalidating else { return }
         invalidating = true

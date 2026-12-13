@@ -123,6 +123,7 @@ class ConnectionHost(
     /** Suspended time so far: the suspend-inclusive clock minus uptime, in microseconds. */
     private val suspendedUs: () -> Long = { (SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()) * 1_000L },
     private val seed: Long = SecureRandom().nextLong(),
+    private val refreshNetwork: () -> Unit = {},
     private val resolveLink: suspend (String) -> String = {
         com.ferrex.connectivity.resolveConnectionLink(it).savedEndpoint
     },
@@ -201,13 +202,17 @@ class ConnectionHost(
     fun activate(action: ConnectionActionKind) = send(ConnectionEvent.Activate(action))
 
     /** The platform reports a usable network again. */
-    fun networkAvailable() = send(ConnectionEvent.NetworkAvailable)
+    fun networkAvailable() = post {
+        refreshNetwork()
+        step(ConnectionEvent.NetworkAvailable)
+    }
 
     /** The app came to the foreground, with the suspend it slept through since the last sample. */
     fun resumed() = post {
         val now = suspendedUs()
         val slept = suspended?.let { now - it }?.takeIf { it >= RESUME_GAP_US } ?: 0L
         suspended = now
+        if (slept > 0L) refreshNetwork()
         step(ConnectionEvent.Resumed(slept.toULong()))
     }
 

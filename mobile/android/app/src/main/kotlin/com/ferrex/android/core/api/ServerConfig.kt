@@ -53,6 +53,12 @@ class ServerConfig : AutoCloseable {
     @Synchronized
     fun stopDirect() = retireDirect()
 
+    /** A new default network can change the UDP binding beneath a live bridge. */
+    @Synchronized
+    fun networkChanged() {
+        direct?.handle?.networkChanged()
+    }
+
     private fun retireDirect() {
         val old = direct ?: return
         routes.remove(identity(old.profile), old)

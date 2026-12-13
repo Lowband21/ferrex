@@ -15,6 +15,7 @@ import XCTest
 final class NativeConnectivityHintTests: XCTestCase {
     func testPathChangesKeepTheReadySessionRouteAndPermits() async throws {
         let fixture = HintConnection()
+        fixture.direct = true
         let owner = try await signedIn(fixture)
         defer { owner.stop() }
         let identity = try XCTUnwrap(owner.session.state.identity)
@@ -31,6 +32,7 @@ final class NativeConnectivityHintTests: XCTestCase {
         XCTAssertTrue(owner.lifetime === lease, "native permits were withdrawn")
         XCTAssertTrue(owner.canBrowse)
         XCTAssertNotNil(fixture.profile, "the route was retired")
+        XCTAssertEqual(fixture.networkHints, 2)
         XCTAssertEqual(fixture.connects, 1)
         XCTAssertEqual(fixture.invalidations, invalidations)
         let resent = fixture.api.lifecycle.dropFirst(sent).map(\.path)
@@ -231,6 +233,7 @@ final class HintConnection: NativeConnectionPort {
     /// Dials that retire the old route and then find none, as the direct
     /// bridge does with no network.
     var failingDials = 0
+    var dialFailure: NativeConnectionFailure = .directUnavailable
     /// `POST api/v1/watch/progress` bodies, in arrival order.
     struct ProgressWrite: Decodable, Equatable {
         let media_id: String
@@ -253,6 +256,8 @@ final class HintConnection: NativeConnectionPort {
     }
     private(set) var connects = 0
     private(set) var reconnects = 0
+    private(set) var networkHints = 0
+    func networkChanged() { networkHints += 1 }
     private(set) var invalidations = 0
     private(set) var tickets = 0
     private var movie: String { playback?.origin.mediaID.uuidString.lowercased() ?? "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" }
@@ -281,7 +286,7 @@ final class HintConnection: NativeConnectionPort {
         if failingDials > 0 {
             failingDials -= 1
             api.invalidate()
-            throw DirectConnectionHost.Failure.refused(.directUnavailable)
+            throw DirectConnectionHost.Failure.refused(dialFailure)
         }
         _ = try await api.connect(input: input)
         guard let profile = self.profile else { throw DirectConnectionHost.Failure.stale }

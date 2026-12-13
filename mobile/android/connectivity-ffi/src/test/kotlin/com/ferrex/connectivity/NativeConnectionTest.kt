@@ -20,6 +20,10 @@ class NativeConnectionTest {
         val first = DirectConnection(link)
         val route = first.baseUrl()
         assertTrue(route.startsWith("http://127.0.0.1:"))
+        // A burst of platform callbacks must preserve the URL already held
+        // by the player, including when called off the Rust runtime.
+        repeat(6) { first.networkChanged() }
+        assertEquals(route, first.baseUrl())
         assertFalse(profile.savedEndpoint.contains("__ferrex_connect"))
         // The unauthenticated loopback root is refused before any peer dial.
         val root = URL(route).let { URL(it.protocol, it.host, it.port, "/") }
@@ -29,6 +33,7 @@ class NativeConnectionTest {
         assertEquals(502, http.responseCode)
         http.disconnect()
         first.stop()
+        first.networkChanged() // A late callback cannot revive the retired route.
         assertEquals(DirectConnectionStatus.CLOSED, first.status())
         first.shutdown()
         first.shutdown()

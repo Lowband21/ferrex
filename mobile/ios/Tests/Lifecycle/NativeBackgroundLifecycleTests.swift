@@ -134,6 +134,59 @@ final class NativeBackgroundLifecycleTests: XCTestCase {
         owner.applicationEvent(.resumed(sample: HostClock.sample(), sleptUS: 0))
     }
 
+    func testForegroundRecoveryDialsAgainEvenWhenTheSameNetworkStaysUp() async throws {
+        let fixture = HintConnection()
+        fixture.direct = true
+        let owner = try await signedIn(fixture)
+        defer { owner.stop() }
+        let driver = try XCTUnwrap(owner.driver)
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        let old = try XCTUnwrap(owner.lifetime)
+        let logins = fixture.api.logins.count
+        owner.applicationEvent(.backgrounded)
+        owner.lastBeat = beat(secondsAgo: 10)
+        fixture.failingDials = 2
+        owner.applicationEvent(.resumed(sample: HostClock.sample(), sleptUS: 0))
+        try await eventually {
+            if case .failed(.unavailable) = owner.session.state { return true }
+            return false
+        }
+        XCTAssertFalse(old.isCurrent)
+        XCTAssertFalse(owner.canBrowse)
+        // No path change, playback command or second foreground event.
+        try await eventually { fixture.connects == 4 && owner.canBrowse && owner.session.state.identity != nil }
+        XCTAssertTrue(owner.driver === driver)
+        XCTAssertEqual(owner.session.state.identity?.authority, identity.authority)
+        XCTAssertEqual(fixture.api.logins.count, logins)
+        let response = try await owner.send(NativeRequest(path: "api/v1/probe"))
+        XCTAssertEqual(response.status, 200)
+    }
+
+    func testIdentityRefusalDuringWakeEndsTheSessionInsteadOfRetrying() async throws {
+        let fixture = HintConnection()
+        fixture.direct = true
+        let owner = try await signedIn(fixture)
+        defer { owner.stop() }
+        let old = try XCTUnwrap(owner.lifetime)
+        owner.applicationEvent(.backgrounded)
+        owner.lastBeat = beat(secondsAgo: 10)
+        fixture.failingDials = 1
+        fixture.dialFailure = .identityMismatch
+        owner.applicationEvent(.resumed(sample: HostClock.sample(), sleptUS: 0))
+        try await eventually { owner.session.state == .failed(.connection(.identityMismatch)) }
+        owner.networkChanged(.unavailable)
+        owner.networkChanged(.changed)
+        owner.applicationEvent(.backgrounded)
+        owner.applicationEvent(.resumed(sample: HostClock.sample(), sleptUS: 0))
+        try await settle()
+        XCTAssertEqual(owner.session.state, .failed(.connection(.identityMismatch)))
+        XCTAssertEqual(fixture.connects, 2)
+        XCTAssertFalse(old.isCurrent)
+        XCTAssertFalse(owner.canBrowse)
+        XCTAssertNil(owner.driver)
+        XCTAssertNil(fixture.profile)
+    }
+
     func testSuspensionOnADirectRouteOffersTheParkedItemAgainAfterTheRedial() async throws {
         let origin = try SilentMediaOrigin()
         let port = try await origin.start()

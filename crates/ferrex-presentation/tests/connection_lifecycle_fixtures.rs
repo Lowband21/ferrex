@@ -191,6 +191,167 @@ fn network() -> ConnectionResult {
     failed(ConnectionFailure::Network)
 }
 
+#[test]
+fn restored_connectivity_wakes_a_held_report_once_without_retiring_the_authority()
+ {
+    for event in [
+        ConnectionEvent::NetworkAvailable,
+        ConnectionEvent::Resumed { slept_us: 0 },
+        ConnectionEvent::Resumed { slept_us: SECOND },
+    ] {
+        let mut t = Trace::new(
+            "held report",
+            "connectivity returns before backoff ends",
+        );
+        t.ready();
+        let authority = t.authority();
+        t.send(ConnectionEvent::Unreachable {
+            epoch: authority.epoch,
+        });
+        t.answer(Kind::Probe, ConnectionResult::Reachable);
+        t.verify();
+        t.send(ConnectionEvent::Unreachable {
+            epoch: authority.epoch,
+        });
+        assert!(t.last().effects.is_empty());
+        let due = t.wake().unwrap();
+        t.advance(RTT);
+        t.send(event);
+        assert_eq!(t.kinds(), [Kind::Probe]);
+        assert!(t.is_ready());
+        t.send(ConnectionEvent::NetworkAvailable);
+        t.assert_quiet("no parallel probe");
+        t.answer(Kind::Probe, ConnectionResult::Reachable);
+        t.verify();
+        assert_eq!(t.kinds(), [Kind::Restored]);
+        assert_eq!(t.authority(), authority);
+        t.at(due);
+        t.send(ConnectionEvent::Tick);
+        t.assert_quiet("old retry was consumed");
+    }
+}
+
+#[test]
+fn only_one_fast_transport_miss_on_a_routine_lease_check_can_be_quiet() {
+    for retry in [
+        "success",
+        "offline",
+        "forbidden",
+        "intervening report",
+        "slow",
+        "resume",
+    ] {
+        let mut t = Trace::new("routine check", retry);
+        t.ready();
+        let authority = t.authority();
+        let due = t.wake().unwrap();
+        t.at(due);
+        t.send(ConnectionEvent::Tick);
+        if retry == "intervening report" {
+            t.send(ConnectionEvent::AccessStale {
+                epoch: authority.epoch,
+            });
+        }
+        if retry == "slow" {
+            t.advance(2 * BACKOFF_BASE_US);
+        }
+        t.answer(Kind::Verify, network());
+        if matches!(retry, "slow" | "intervening report") {
+            assert!(matches!(t.state(), ConnectionState::Unavailable { .. }));
+            continue;
+        }
+        assert!(t.is_ready());
+        assert!(t.last().effects.is_empty());
+        assert_eq!(t.authority(), authority);
+        let at = t.wake().unwrap();
+        assert!(
+            (MIN_RETRY_DELAY_US..=BACKOFF_BASE_US).contains(&(at - t.mono))
+        );
+        if retry == "resume" {
+            t.send(ConnectionEvent::Resumed { slept_us: SECOND });
+        } else {
+            t.at(at);
+            t.send(ConnectionEvent::Tick);
+        }
+        assert_eq!(t.kinds(), [Kind::Verify]);
+        t.send(ConnectionEvent::NetworkAvailable);
+        t.assert_quiet("no additional verification");
+        match retry {
+            "success" | "resume" => {
+                t.verify();
+                assert_eq!(t.authority(), authority);
+                if retry == "resume" {
+                    assert_eq!(t.kinds(), [Kind::Restored]);
+                } else {
+                    assert!(t.signals().is_empty());
+                }
+            }
+            "forbidden" => {
+                t.answer(Kind::Verify, http(403));
+                assert!(matches!(
+                    t.state(),
+                    ConnectionState::AccessRejected { .. }
+                ));
+                assert!(t.life.grant().is_none());
+            }
+            _ => {
+                t.answer(Kind::Verify, network());
+                assert!(matches!(
+                    t.state(),
+                    ConnectionState::Unavailable { .. }
+                ));
+                assert!(!t.view().network_actions);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_existing_grant_alone_never_silences_recovery_failures() {
+    for cause in [
+        "legacy",
+        "stale account",
+        "token rotation",
+        "short lease",
+        "http",
+    ] {
+        let mut t = Trace::new("no quiet retry", cause);
+        if cause == "legacy" {
+            t.server.lease = Lease::Absent;
+        } else if cause == "short lease" {
+            t.server.validity_ms = 15_000;
+        }
+        t.ready();
+        t.at(t.wake().unwrap());
+        t.send(ConnectionEvent::Tick);
+        assert_eq!(t.kinds(), [Kind::Verify]);
+        if cause == "stale account" {
+            t.server.account = OTHER_ACCOUNT.into();
+            t.verify();
+            assert_eq!(t.kinds(), [Kind::Validate]);
+            t.answer(Kind::Validate, validated(ACCOUNT));
+            assert_eq!(t.kinds(), [Kind::Verify]);
+        } else if cause == "token rotation" {
+            t.answer(Kind::Verify, http(401));
+            t.answer(Kind::Refresh, ConnectionResult::Refreshed);
+            assert_eq!(t.kinds(), [Kind::Verify]);
+        }
+        t.answer(
+            Kind::Verify,
+            if cause == "http" {
+                http(503)
+            } else {
+                network()
+            },
+        );
+        assert!(
+            matches!(t.state(), ConnectionState::Unavailable { .. }),
+            "{cause}"
+        );
+        assert!(!t.view().network_actions);
+    }
+}
+
 fn stored(server: Option<&str>, account: Option<&str>) -> ConnectionResult {
     ConnectionResult::StoredSession {
         server: server.map(|s| ServerKey(s.into())),

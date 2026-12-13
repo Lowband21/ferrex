@@ -9,6 +9,7 @@ protocol NativeConnectionPort: AnyObject {
     var profile: ConnectionProfile? { get }
     var beforeInvalidate: (@MainActor () -> Void)? { get set }
     func invalidate()
+    func networkChanged()
     func connect(input: String) async throws -> ConnectionProfile
     /// Same dial for a remembered endpoint. Only the diagnostics label differs.
     func reconnect(input: String) async throws -> ConnectionProfile
@@ -30,6 +31,8 @@ extension NativeConnectionPort {
     func reconnect(input: String) async throws -> ConnectionProfile {
         try await connect(input: input)
     }
+
+    func networkChanged() {}
 
     func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,
                   limit: Int) async throws -> NativeExchange {

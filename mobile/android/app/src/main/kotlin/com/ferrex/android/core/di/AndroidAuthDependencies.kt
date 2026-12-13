@@ -221,6 +221,7 @@ internal class AndroidAuthDependencies(
             .retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build(),
         slot = com.ferrex.android.core.collections.FileCollectionSaveStore(java.io.File(context.noBackupFilesDir, "connection/lease-floor.bin")),
         scope = collectionScope,
+        refreshNetwork = serverConfig::networkChanged,
         collections = { collectionSaveController },
         accessLost = { scope ->
             libraryRepository.clearResidentAuthority()

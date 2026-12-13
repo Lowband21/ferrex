@@ -71,7 +71,14 @@
 //! [`ConnectionEvent::NetworkAvailable`],
 //! [`ConnectionEvent::Resumed`] and Retry reset the backoff and probe at once
 //! (unless a probe is already in flight, which then completes under the reset
-//! backoff). An answer the client cannot use (another 4xx, an unreadable
+//! backoff). A report waiting while Ready is woken too. An ordinary network
+//! hint with no outstanding work leaves a healthy session alone.
+//!
+//! One fast transport miss on a periodic verification can be a stale pooled
+//! socket. With a confirmed lease and time for another verification, retry
+//! that read once on the first backoff without stopping unrelated streams.
+//! This exception never covers an HTTP response, a host report, a token
+//! change or a lapse. An answer the client cannot use (another 4xx, an unreadable
 //! body, a storage failure) is not retried automatically: Unavailable offers
 //! Retry, as Android's recoverable failure does.
 //!
@@ -733,6 +740,8 @@ enum Stage {
 struct Pending {
     op: OpId,
     stage: Stage,
+    /// Sent for a scheduled lease check, not as part of recovery or login.
+    periodic: bool,
     /// The token generation it was sent with.
     credential: u64,
     /// `Now::mono_us` when it was asked for.
@@ -919,6 +928,7 @@ impl ConnectionLifecycle {
         self.pending = Some(Pending {
             op,
             stage,
+            periodic: false,
             credential: self.credential,
             sent_mono_us: now.mono_us,
             nonce,
@@ -1245,6 +1255,12 @@ impl ConnectionLifecycle {
         };
         match (pending.stage, failure) {
             (Stage::Read, _) => self.outage(OutageCause::Storage, false, now),
+            (Stage::Verify, F::Network) if self.can_recheck(pending, now) => {
+                let delay =
+                    self.seeded.between(MIN_RETRY_DELAY_US, BACKOFF_BASE_US);
+                self.failures = 1;
+                self.reverify_at = Some(now.mono_us.saturating_add(delay));
+            }
             (_, _) if transient => {
                 self.outage(OutageCause::Unreachable, true, now)
             }
@@ -1266,6 +1282,27 @@ impl ConnectionLifecycle {
             }
             (_, _) => self.outage(OutageCause::Unreadable, false, now),
         }
+    }
+
+    /// Only a routine lease check can retry quietly. A failed recovery,
+    /// a second sign of trouble, or any HTTP answer follows normal policy.
+    fn can_recheck(&self, pending: &Pending, now: Now) -> bool {
+        pending.periodic
+            && self.phase == Phase::Ready
+            && self.failures == 0
+            && !self.restore_pending
+            && !self.report_check
+            && self.refresh.is_none()
+            && !self.unproven
+            && pending.credential == self.credential
+            && now.mono_us.saturating_sub(pending.sent_mono_us)
+                <= BACKOFF_BASE_US
+            && self.grant().is_some_and(|grant| {
+                grant.is_lease()
+                    && lapse_at(&grant, now).saturating_sub(now.mono_us)
+                        > BACKOFF_BASE_US
+                            + access_lease::MAX_VERIFICATION_RTT_US
+            })
     }
 
     /// One of this controller's requests got a 401 (or 403 on validation).
@@ -1493,6 +1530,9 @@ impl ConnectionLifecycle {
             && self.reverify_at.is_some_and(|at| now.mono_us >= at)
         {
             self.send(Stage::Verify, now, fx);
+            if let Some(pending) = &mut self.pending {
+                pending.periodic = true;
+            }
         }
     }
 
@@ -1502,6 +1542,10 @@ impl ConnectionLifecycle {
         now: Now,
         fx: &mut Vec<ConnectionEffect>,
     ) {
+        if self.resume_waiting_check(now, fx) {
+            self.restore_pending = true;
+            return;
+        }
         self.failures = 0;
         self.false_alarms = 0;
         self.report_check = false;
@@ -1596,7 +1640,36 @@ impl ConnectionLifecycle {
         self.probe_signed_out(SignedOutReason::NoSession, now, fx);
     }
 
+    /// While Ready, a report can be held for up to 30 seconds even though
+    /// the network has already returned. Wake the original check and let
+    /// additional hints join it. A quiet verification retry retains its
+    /// failure count so repeated hints cannot grant another quiet retry.
+    fn resume_waiting_check(
+        &mut self,
+        now: Now,
+        fx: &mut Vec<ConnectionEffect>,
+    ) -> bool {
+        if self.phase != Phase::Ready {
+            return false;
+        }
+        if self.retry_at.is_some() {
+            self.false_alarms = 0;
+            self.recover(now, fx);
+            return true;
+        }
+        if self.failures != 0 {
+            if self.pending.is_none() {
+                self.send(Stage::Verify, now, fx);
+            }
+            return true;
+        }
+        false
+    }
+
     fn network_available(&mut self, now: Now, fx: &mut Vec<ConnectionEffect>) {
+        if self.resume_waiting_check(now, fx) {
+            return;
+        }
         self.failures = 0;
         self.false_alarms = 0;
         self.report_check = false;

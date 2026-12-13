@@ -251,6 +251,7 @@ internal class ConnectionTestHost(val fake: FakeServer, signedIn: Boolean, cache
     private val start = Instant.now()
     /** Suspended time so far (the boot clock minus uptime), in µs: a test advancing it is a device sleep. */
     @Volatile var sleptUs = 0L
+    @Volatile var networkHints = 0
     val storage = MemoryAuthStorage(fake.url, signedIn)
     private val durability = AuthDurabilityCoordinator(storage)
     val config = ServerConfig()
@@ -285,7 +286,8 @@ internal class ConnectionTestHost(val fake: FakeServer, signedIn: Boolean, cache
         // The virtual clock is the host's: its timer and the lifecycle's time agree. A sleep moves the
         // suspend-inclusive clock and nothing else.
         clock = { Now((1_000_000_000L + scheduler.currentTime * 1_000L + sleptUs).toULong(), start.toEpochMilli() + scheduler.currentTime + sleptUs / 1_000L) },
-        suspendedUs = { sleptUs }, seed = 7L, resolveLink = resolveLink).also { lifecycle = it }
+        suspendedUs = { sleptUs }, seed = 7L, refreshNetwork = { networkHints++ },
+        resolveLink = resolveLink).also { lifecycle = it }
 
     init {
         fake.hostClock = { scheduler.currentTime }

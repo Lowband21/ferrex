@@ -167,8 +167,9 @@ public final class NativeAuthorityOwner {
     /// The session itself is ending (`retireWork`): withdrawals while it does,
     /// such as the lifecycle driver's own stop, keep no item.
     private var endingSession = false
-    /// A redial after a suspension found no route; the next usable path, the
-    /// return to the foreground or a playback command dials again.
+    /// A redial after suspension found no route. In the foreground the
+    /// lifecycle's next recovery probe can dial it again, even if the OS
+    /// never announces a new path.
     private var redialPending = false
     // Session publication: identity, typed-state inputs and product traffic.
     let identity: NativeClientIdentity
@@ -397,6 +398,13 @@ public final class NativeAuthorityOwner {
         case is SecretStoreError, is SessionVault.Failure: return .secureStorageUnavailable
         default: return nil
         }
+    }
+
+    /// A path hint or foreground transition cannot correct a refused pin
+    /// or address. Keep that failure visible until an explicit selection.
+    private static func needsSelection(_ failure: NativeSessionFailure?) -> Bool {
+        guard case .connection(let reason)? = failure else { return false }
+        return reason == .identityMismatch || reason == .invalidAddress || reason == .insecureAddress
     }
 
     /// A refresh withdraws media under the old token, but the shared lifecycle
@@ -692,13 +700,20 @@ public final class NativeAuthorityOwner {
             let profile: ConnectionProfile
             do { profile = try await connection.reconnect(input: selection.input) }
             catch {
-                // No route yet (the dial retired the old one): requests fail as
-                // unanswered and the lifecycle shows its outage. The next usable
-                // path, return to the foreground or playback command dials again.
-                guard let self, self.operation == expected else { return }
+                guard let self, self.operation == expected, !Task.isCancelled else { return }
                 self.redial = nil
+                if let reason = Self.connectFailure(error), Self.needsSelection(reason) {
+                    self.revoke()
+                    self.fail(reason)
+                    return
+                }
                 self.redialPending = true
-                self.driver?.lifecycle(.resumed(sample: HostClock.sample(), sleptUS: 0))
+                // A zero-sleep resume while Ready may only focus the window.
+                // Report the failed dial so the lifecycle can start backoff.
+                // Never reset backoff on another failed recovery probe.
+                if case .ready(let shared, _)? = self.lifecycleView?.state {
+                    self.driver?.send(.unreachable(epoch: shared.epoch))
+                }
                 return
             }
             guard let self, self.operation == expected else { return }
@@ -706,6 +721,7 @@ public final class NativeAuthorityOwner {
             self.redialPending = false
             guard profile.identity == selection.server else {
                 self.revoke() // another server answered this address: authority loss
+                self.fail(.connection(.identityMismatch))
                 return
             }
             if self.authority == nil, let deadline = self.verifiedDeadline,
@@ -735,8 +751,10 @@ public final class NativeAuthorityOwner {
     /// A usable path recovers that outage at once, or, with no lifecycle
     /// running, reconnects a foreground owner.
     func networkChanged(_ change: NetworkPathObserver.Change) {
+        guard !Self.needsSelection(failure) else { return }
         switch change {
         case .changed:
+            connection.networkChanged()
             if failure == .networkUnavailable || failure == .localNetworkDenied {
                 failure = nil
                 notify()
@@ -980,7 +998,8 @@ public final class NativeAuthorityOwner {
         if playback.substrateReady != ready { playback.substrateReady = ready }
     }
     private func recover() {
-        guard !stopping, foreground, let input = requestedInput ?? selected?.input else { return }
+        guard !stopping, foreground, !Self.needsSelection(failure),
+              let input = requestedInput ?? selected?.input else { return }
         let expected = operation
         Task { @MainActor [weak self] in
             guard let self, self.operation == expected else { return }
@@ -1408,10 +1427,20 @@ public final class NativeAuthorityOwner {
             switch effect {
             case .probeServer(let id, _, _):
                 op = id
+                // The first failed dial is reported while Ready. Let that
+                // probe observe the missing route, then use Rust's existing
+                // retry timer for subsequent dials. No idle background loop.
+                if foreground, redialPending, case .unavailable? = lifecycleView?.state {
+                    redialIfPending()
+                }
+                await redial?.value
+                try require(expected)
                 _ = try await request("api/v1/setup/status")
                 result = .reachable
             case .validateSession(let id, _, _, let account):
                 op = id
+                await redial?.value
+                try require(expected)
                 let data = try await authorized("api/v1/users/me", reportFailures: false)
                 let user = try JSONDecoder().decode(NativeEnvelope<CurrentUserWire>.self, from: data).data
                 guard user.id == account, let ticket, let candidate else { throw PlaybackTransportError.staleAuthority }
@@ -1421,6 +1450,8 @@ public final class NativeAuthorityOwner {
                 result = .validated(account: account)
             case .verifyAccess(let id, _, _, let account, let nonce):
                 op = id
+                await redial?.value
+                try require(expected)
                 let started = HostClock.sample().continuousUS
                 let bytes = try await authorized("api/v1/users/me/content-access", reportFailures: false, headers: [
                     "x-ferrex-content-lease": "2", "x-ferrex-verification-nonce": nonce])

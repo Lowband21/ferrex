@@ -21,9 +21,9 @@
 //! channel, stamped with the epoch they were sent under. An artwork search
 //! whose answer names a newer access policy reports `AccessStale` with the
 //! epoch of the authority it was launched under. On Linux the session bus's
-//! network monitor portal reports the network available again
-//! (`NetworkAvailable`); without the portal the lifecycle's backoff alone
-//! retries.
+//! network monitor portal reports usable network changes, including
+//! handoffs that never went offline (`NetworkAvailable`). Without the
+//! portal the lifecycle still retries on its backoff.
 //!
 //! **Streams.** The server streams (the live control socket, media and image
 //! events, the remote link, scan progress) never retry on their own timer:
@@ -437,6 +437,9 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             stream_ended(state, stream, end)
         }
         Message::NetworkAvailable => {
+            if let Some(connection) = &state.direct_connection {
+                connection.network_changed();
+            }
             step(state, ConnectionEvent::NetworkAvailable)
         }
     }
@@ -498,6 +501,9 @@ pub(crate) fn clock(
     host.gap_us = Some(gap);
     let mut result = DomainUpdateResult::task(Task::none());
     if let Some(slept_us) = slept {
+        if let Some(connection) = &state.direct_connection {
+            connection.network_changed();
+        }
         result = join(
             result,
             step_at(state, ConnectionEvent::Resumed { slept_us }, now),
@@ -1303,9 +1309,9 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     ])
 }
 
-/// The network monitor portal (`org.freedesktop.portal.NetworkMonitor`):
-/// each change that makes the network available again. Without the portal
-/// (under gamescope, for one) it logs once and ends.
+/// A Wi-Fi to Ethernet handoff can keep the portal's availability flag
+/// true throughout. Pass on each usable change so a waiting retry and
+/// the direct endpoint can react without waiting for an offline sample.
 #[cfg(target_os = "linux")]
 fn network() -> impl futures::Stream<Item = DomainMessage> {
     use ashpd::desktop::network_monitor::NetworkMonitor;
@@ -1320,12 +1326,9 @@ fn network() -> impl futures::Stream<Item = DomainMessage> {
                 return;
             }
         };
-        let (mut available, mut changes) = match (
-            monitor.is_available().await,
-            monitor.receive_changed().await,
-        ) {
-            (Ok(available), Ok(changes)) => (available, changes),
-            (Err(error), _) | (_, Err(error)) => {
+        let mut changes = match monitor.receive_changed().await {
+            Ok(changes) => changes,
+            Err(error) => {
                 log::info!(
                     "[Connection] The network monitor portal cannot report availability ({error}); reconnecting on the backoff alone"
                 );
@@ -1333,9 +1336,7 @@ fn network() -> impl futures::Stream<Item = DomainMessage> {
             }
         };
         while changes.next().await.is_some() {
-            let now = monitor.is_available().await.unwrap_or(available);
-            if now
-                && !available
+            if monitor.is_available().await.unwrap_or(false)
                 && output
                     .send(message(Message::NetworkAvailable))
                     .await
@@ -1343,7 +1344,6 @@ fn network() -> impl futures::Stream<Item = DomainMessage> {
             {
                 return;
             }
-            available = now;
         }
     })
 }

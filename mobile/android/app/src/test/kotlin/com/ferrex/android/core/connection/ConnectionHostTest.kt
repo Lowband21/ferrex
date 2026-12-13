@@ -130,6 +130,14 @@ class ConnectionHostTest {
         host.settle { host.idle() }
         // Foregrounded: only unresolved saves are checked, so nothing is verified or re-read.
         assertEquals(requests, fake.count())
+        assertEquals(0, host.networkHints)
+        host.connection.networkAvailable()
+        host.settle { host.networkHints == 1 && host.idle() }
+        assertEquals(requests, fake.count())
+        host.sleptUs += RESUME_GAP_US
+        host.connection.resumed()
+        host.settle { host.networkHints == 2 && fake.count() > requests && host.idle() }
+        assertEquals(requests + 1, fake.count())
         assertEquals(session?.authority, host.connection.session.value?.authority)
         assertEquals(session?.identity, host.connection.session.value?.identity)
     }
