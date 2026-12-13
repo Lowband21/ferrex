@@ -2,7 +2,9 @@
 
 Ferrex can run the mobile and TV unit tests with a read-only snapshot of the Gradle distribution, Maven artifacts, Robolectric framework jars and FFmpeg source. Each slot keeps its own writable Gradle user home. The Android test tasks can resolve these inputs while Maven Central is unavailable.
 
-The POSIX `./gradlew` launcher selects the pinned Nix store path for unit tests, unit-test compilation, checks and dependency reports in Ferrex queue slots. Local builds can opt in by setting `FERREX_ANDROID_TEST_CACHE` to a prepared directory for that command. Leave it unset for packaging and releases. If regenerating the Gradle wrapper, preserve the test launcher block in `gradlew`.
+On a host with the pinned snapshot, the POSIX `./gradlew` launcher selects it for unit tests, unit-test compilation, checks and dependency reports. Gradle settings also recognize these tasks when a runner invokes Gradle directly. The wrapper can supply the distribution itself on an empty worker. Keep the test launcher block when regenerating `gradlew`.
+
+To try another snapshot or use a local checkout on a host without the published version, set `FERREX_ANDROID_TEST_CACHE` to a prepared directory for that command. Leave it unset for packaging and releases. On a host without the snapshot, ordinary local builds keep their usual repositories. Ferrex development slots fail early if the pinned snapshot is missing.
 
 The launcher reports the selected path. A missing dependency or checksum error names the file to replace. A test run with the snapshot enabled never fetches a replacement. The launcher rechecks the Maven files, SDK jars and FFmpeg archive in an explicit staging directory. For the immutable snapshot it checks that the pinned path and required files are present.
 
@@ -43,7 +45,7 @@ Convert the resulting file with `python3 gradle/test-cache/prepare.py --lock gra
 
 For a Robolectric upgrade, check the new release's `DefaultSdkProvider` and update the versions and SHA-256 values in `sdks.json`. Include the compiler SDK and every SDK selected by tests. Framework jars for different APIs share a Maven module name, so each version has its own entry.
 
-Compare the full test reports with the same revision using the original dependencies. Check all case names, failures and skips, including the SDK variants. Investigate any new failure or lost case before publishing. Once verified, record the complete Nix archive digest with `nix-hash --type sha256 "$stage" > gradle/test-cache/cache.sha256`.
+Compare the full test reports with the same revision using the original dependencies. Check all case names, failures and skips, including the SDK variants. Investigate any new failure or lost case before publishing. Once verified, run `python3 gradle/test-cache/prepare.py --pin "$stage"` to record the complete Nix archive digest and the store path derived from it in `cache.sha256`.
 
 Publish with `python3 gradle/test-cache/prepare.py --publish "$stage"`. The Nix store makes the snapshot immutable and shares it across slots on the same machine. Publication keeps a separate garbage collection root for each version. To roll back, restore the previous pins and configuration together. If a machine has lost its store object, repeat preparation and publication against the existing pins.
 

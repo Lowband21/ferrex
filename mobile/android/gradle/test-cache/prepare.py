@@ -68,11 +68,17 @@ def wrapper():
 
 
 def store_path():
-    if not shutil.which("nix-store"):
-        raise SystemExit("Set FERREX_ANDROID_TEST_CACHE to the prepared directory on hosts without Nix.")
-    return Path(subprocess.check_output(
-        ["nix-store", "--print-fixed-path", "--recursive", "sha256", PIN.read_text().strip(), NAME],
-        text=True).strip())
+    return Path(PIN.read_text().split()[1])
+
+
+def snapshot_pin(root):
+    """Record both the full digest and its Nix path so Gradle needs no Nix CLI at runtime."""
+    verify(root, hashes=True)
+    digest = subprocess.check_output(["nix-hash", "--type", "sha256", root], text=True).strip()
+    path = subprocess.check_output(
+        ["nix-store", "--print-fixed-path", "--recursive", "sha256", digest, NAME],
+        text=True).strip()
+    return f"{digest}  {path}\n"
 
 
 def verify(cache, *, hashes):
@@ -107,11 +113,9 @@ def run(args):
 
 def publish(root):
     """Keep each tested version rooted independently so a checkout can roll back."""
-    verify(root, hashes=True)
-    expected = store_path()
-    digest = subprocess.check_output(["nix-hash", "--type", "sha256", root], text=True).strip()
-    if digest != PIN.read_text().strip():
+    if snapshot_pin(root) != PIN.read_text():
         raise SystemExit(f"Refusing to publish {root}: snapshot does not match {PIN.name}")
+    expected = store_path()
     actual = subprocess.check_output(
         ["nix", "--extra-experimental-features", "nix-command", "store", "add", "--name", NAME, root],
         text=True).strip()
@@ -162,7 +166,7 @@ def requirements():
 def stage(root, fetch):
     # Keep the previous pin while preparing a refresh. Unchanged artifacts
     # can come from that snapshot even on a completely new worker.
-    previous = store_path() if shutil.which("nix-store") and PIN.is_file() and PIN.read_text().strip() else None
+    previous = store_path() if PIN.is_file() and PIN.read_text().strip() else None
     missing = []
     for rel, digest, candidates, url in requirements():
         dest = root / rel
@@ -214,6 +218,7 @@ if __name__ == "__main__":
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--lock", type=Path, metavar="VERIFICATION_XML")
     action.add_argument("--stage", type=Path, metavar="DIRECTORY")
+    action.add_argument("--pin", type=Path, metavar="DIRECTORY")
     action.add_argument("--publish", type=Path, metavar="DIRECTORY")
     parser.add_argument("--fetch", action="store_true", help="download missing, pinned files")
     args = parser.parse_args()
@@ -221,6 +226,8 @@ if __name__ == "__main__":
         parser.error("--fetch requires --stage")
     if args.lock:
         lock(args.lock)
+    elif args.pin:
+        PIN.write_text(snapshot_pin(args.pin.resolve()))
     elif args.publish:
         publish(args.publish.resolve())
     else:

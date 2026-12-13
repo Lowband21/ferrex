@@ -94,15 +94,17 @@ if [ -n "${FERREX_ANDROID_TEST_CACHE:-}" ]; then
     exec python3 "$APP_HOME/gradle/test-cache/prepare.py" --run "$@"
 fi
 unset FERREX_ANDROID_TEST_CACHE
-if [ -n "${FERREX_DEV_COMMIT:-}" ]; then
-    for task in "$@"; do
-        case ${task##*:} in
-            test|test*UnitTest|compile*UnitTest*|check|dependencyInsight|dependencies)
+for task in "$@"; do
+    case ${task##*:} in
+        test|test*UnitTest|compile*UnitTest*|check|dependencyInsight|dependencies)
+            read -r _digest snapshot < "$APP_HOME/gradle/test-cache/cache.sha256" || exit 1
+            if [ -n "${FERREX_DEV_COMMIT:-}" ] || [ -d "$snapshot" ]; then
                 exec python3 "$APP_HOME/gradle/test-cache/prepare.py" --run "$@"
-                ;;
-        esac
-    done
-fi
+            fi
+            break
+            ;;
+    esac
+done
 
 # Use the maximum available, or set MAX_FD != -1 to use that value.
 MAX_FD=maximum

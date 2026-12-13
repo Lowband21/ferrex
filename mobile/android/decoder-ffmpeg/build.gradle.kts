@@ -14,6 +14,9 @@ check(libs.versions.media3.get() == pinnedMedia3) {
 }
 
 val buildAudioNative by tasks.registering(Exec::class) {
+    (gradle.extra.properties["ferrexAndroidTestCache"] as? File)?.let { cache ->
+        environment("FERREX_ANDROID_TEST_CACHE", cache.absolutePath)
+    }
     inputs.files("native-config.json", "scripts/build-native.py")
     inputs.dir("src/main/jni")
     inputs.property("ndkPath", nativeNdk)

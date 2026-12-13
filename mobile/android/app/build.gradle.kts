@@ -114,7 +114,7 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
             // Robolectric resolves framework jars in the test JVM, independently of Gradle.
-            providers.environmentVariable("FERREX_ANDROID_TEST_CACHE").orNull?.let { cache ->
+            (gradle.extra.properties["ferrexAndroidTestCache"] as? File)?.let { cache ->
                 val sdks = File(cache, "sdks")
                 test.inputs.dir(sdks).withPathSensitivity(PathSensitivity.RELATIVE)
                 test.systemProperty("robolectric.dependency.dir", sdks.absolutePath)
