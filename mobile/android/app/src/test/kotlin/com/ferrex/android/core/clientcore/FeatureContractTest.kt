@@ -1,6 +1,14 @@
 package com.ferrex.android.core.clientcore
 
+import com.ferrex.connectivity.CatalogIndexHandle
+import com.ferrex.connectivity.CatalogIndexQuery
+import com.ferrex.connectivity.CatalogIndexRequest
+import com.ferrex.connectivity.CatalogIndexScope
 import com.ferrex.connectivity.CatalogMediaKind
+import com.ferrex.connectivity.CatalogSort
+import com.ferrex.connectivity.CatalogSortOrder
+import com.ferrex.connectivity.CollectionAuthoringHandle
+import com.ferrex.connectivity.CollectionChanges
 import com.ferrex.connectivity.CollectionDirectoryHandle
 import com.ferrex.connectivity.CollectionItemsHandle
 import com.ferrex.connectivity.ContentId
@@ -14,6 +22,9 @@ import com.ferrex.connectivity.ResponseException
 import com.ferrex.connectivity.SearchQuery
 import com.ferrex.connectivity.SearchRequestHandle
 import com.ferrex.connectivity.SearchSection
+import com.ferrex.connectivity.collectionCapture
+import com.ferrex.connectivity.collectionWritePlan
+import com.ferrex.connectivity.decodeCatalogIndexCapabilities
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -121,6 +132,52 @@ class FeatureContractTest {
         }
         CollectionItemsHandle(header.id, 18uL).use { stale ->
             assertThrows(ResponseException.Conflict::class.java) { stale.decode(200u, null, bytes) }
+        }
+    }
+
+    @Test fun canonicalCollectionEditHashAgreesWithTheAndroidJournal() {
+        val caps = ClientCoreCorpus.fixture("collection_authoring", "v1").bytes
+        val snapshot = ClientCoreCorpus.fixture("collection_edits", "restricted").bytes
+        val header = CollectionDirectoryHandle(grant).use {
+            it.decode(200u, null, ClientCoreCorpus.fixture("collections", "personal").bytes).collections.single()
+        }
+        CollectionAuthoringHandle.decode(grant, 200u, null, caps).use { authoring ->
+            authoring.snapshot(header, 200u, null, snapshot).use { base ->
+                val hidden = base.window(1u, 256u).single()
+                assertEquals(true, hidden.restricted)
+                assertNull(hidden.item)
+                val changes = CollectionChanges("Updated", listOf("key-1"), emptyList(), emptyList())
+                val cmd = base.prepare(grant, id(0x777), changes)
+                val android = com.ferrex.android.core.collections.CollectionAuthoringCommand(
+                    cmd.kind, cmd.operation, cmd.collection, cmd.body.decodeToString())
+                android.validate()
+                assertEquals(android.payloadHash, collectionWritePlan(cmd, grant.serverId).payloadHash)
+            }
+        }
+    }
+
+    @Test fun savingACatalogQueryMatchesTheAndroidJournal() {
+        fun fixture(family: String, name: String) = ClientCoreCorpus.fixture(family, name).bytes
+        val caps = decodeCatalogIndexCapabilities(200u, null, fixture("catalog_index_capabilities", "current"))
+        val query = CatalogIndexQuery(CatalogSort.TITLE, CatalogSortOrder.ASCENDING, emptyList(), null, null, null, null, null)
+        val library = CatalogIndexScope.Library(id(0xa1), CatalogMediaKind.MOVIE)
+        val capture = CatalogIndexRequest(id(0xbef1), library, query, caps, null).use { request ->
+            CatalogIndexHandle.decodeAnswer(request, 200u, null, fixture("catalog_index_library", "movies")).use {
+                requireNotNull(collectionCapture(it))
+            }
+        }
+        val capsBytes = fixture("collection_authoring", "v1")
+        capture.use {
+            CollectionAuthoringHandle.decode(grant, 200u, null, capsBytes).use { authoring ->
+                capture.confirmed(authoring, 200u, null, fixture("collection_preview", "movies")).use { base ->
+                    assertEquals(2u, base.count())
+                    val cmd = base.prepare(grant, id(0x777), "Weekend", null)
+                    val android = com.ferrex.android.core.collections.CollectionAuthoringCommand(
+                        cmd.kind, cmd.operation, cmd.collection, cmd.body.decodeToString())
+                    android.validate()
+                    assertEquals(android.payloadHash, collectionWritePlan(cmd, grant.serverId).payloadHash)
+                }
+            }
         }
     }
 }

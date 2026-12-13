@@ -6,7 +6,7 @@ use crate::{
         FeatureGrant, FeatureMethod, FeatureRequest, FeatureRequestError, id,
         present,
     },
-    references::ContentId,
+    references::{ContentId, ContentKind},
     response,
 };
 use ferrex_api_types::api::{
@@ -46,6 +46,9 @@ pub struct CollectionHeader {
     pub personal: bool,
     /// Optional library restriction.
     pub library_id: Option<String>,
+    /// Kinds eligible for an addition. Explicit-item lists are never
+    /// exported or treated as unrestricted.
+    pub add_kinds: Vec<ContentKind>,
     /// Image variant ID. Never a third-party path.
     pub poster_id: Option<String>,
 }
@@ -67,6 +70,26 @@ fn header(
             .user_id
             .is_some_and(|user| user.to_string() == grant.account_id);
     let private = value.visibility == CollectionVisibility::Private;
+    let mut add_kinds = Vec::new();
+    for (media, kind) in [
+        (CollectionMediaKind::Movie, ContentKind::Movie),
+        (CollectionMediaKind::Series, ContentKind::Series),
+        (CollectionMediaKind::Season, ContentKind::Season),
+        (CollectionMediaKind::Episode, ContentKind::Episode),
+    ] {
+        if match &value.media_scope {
+            CollectionMediaScope::All => true,
+            CollectionMediaScope::Types { media_types } => {
+                media_types.contains(&media)
+            }
+            CollectionMediaScope::Library { media_types, .. } => {
+                media_types.is_empty() || media_types.contains(&media)
+            }
+            CollectionMediaScope::ExplicitItems { .. } => false,
+        } {
+            add_kinds.push(kind);
+        }
+    }
     let library_id = match value.media_scope {
         CollectionMediaScope::Library { library_id, .. } => {
             Some(library_id.0.to_string())
@@ -94,6 +117,7 @@ fn header(
         manual: value.kind == CollectionKind::Manual
             && value.source == CollectionSource::Manual,
         library_id,
+        add_kinds,
         poster_id: value
             .artwork
             .poster_iid

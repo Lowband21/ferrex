@@ -6,7 +6,7 @@ use ferrex_client_core::{
         CollectionItem, CollectionItems, CollectionItemsPage,
     },
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
-    references::ContentId,
+    references::{ContentId, ContentKind},
 };
 use std::sync::{Arc, Mutex};
 #[uniffi::remote(Record)]
@@ -19,6 +19,7 @@ pub struct CollectionHeader {
     pub manual: bool,
     pub personal: bool,
     pub library_id: Option<String>,
+    pub add_kinds: Vec<ContentKind>,
     pub poster_id: Option<String>,
 }
 

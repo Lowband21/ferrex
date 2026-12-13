@@ -94,6 +94,7 @@ final class LiveLibraryIndex {
         let scope = binding.scope
         let stale = LibraryQueryOutcome.failure(ClientCoreReadFailure.transport(.stale).message)
         guard data.readBinding == binding else { return (nil, stale) }
+        let session = data.featureSession
         guard let canonical = query.canonical(), let wanted = canonical.catalogIndexQuery else {
             return (nil, .failure(Self.invalidQuery))
         }
@@ -139,7 +140,8 @@ final class LiveLibraryIndex {
             case .success(let received): answer = received
             }
             let read = await Task.detached(priority: .userInitiated) {
-                LibraryIndexReading.read(answer, request: request, target: target, authority: authority, cache: cache)
+                LibraryIndexReading.read(answer, request: request, target: target, authority: authority,
+                                         cache: cache, session: session)
             }.value
             guard data.readBinding == binding else { return (nil, stale) }
             switch read {
@@ -353,7 +355,7 @@ enum LibraryIndexReading {
     /// The answer to `request`, decoded and checked against it by client-core,
     /// then checked against the session and joined to the cache.
     static func read(_ answer: ClientCoreAnswer, request: CatalogIndexRequest, target: IndexTarget,
-                     authority: IndexAuthority, cache: IndexCache) -> Read {
+                     authority: IndexAuthority, cache: IndexCache, session: FeatureSession? = nil) -> Read {
         let handle: CatalogIndexHandle
         do {
             handle = try CatalogIndexHandle.decodeAnswer(request: request, status: answer.status,
@@ -379,7 +381,12 @@ enum LibraryIndexReading {
             items += window.items
         }
         let counts = target.kind == .movie ? summary.movies : summary.series
-        return .joined(join(items, target, counts: counts, cache: cache))
+        let outcome = join(items, target, counts: counts, cache: cache)
+        guard case .success(var page) = outcome, let session, let capture = collectionCapture(index: handle) else {
+            return .joined(outcome)
+        }
+        page.saveSource = SavedQuerySource(requestID: request.requestId(), session: session, capture: capture)
+        return .joined(.success(page))
     }
 
     /// The endpoint's refusals (`CatalogIndexHandle.decode`'s documentation).

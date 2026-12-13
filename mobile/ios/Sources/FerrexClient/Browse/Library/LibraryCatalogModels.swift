@@ -40,6 +40,8 @@ public struct LibraryQueryPage: Hashable, Sendable {
     public let query: LibraryBrowseQuery
     public let counts: LibraryIndexCounts
     public let cards: [BrowseCard]
+    /// Only a joined live read can authorize a saved-query preview.
+    var saveSource: SavedQuerySource?
 
     public init(query: LibraryBrowseQuery, counts: LibraryIndexCounts, cards: [BrowseCard]) {
         self.query = query

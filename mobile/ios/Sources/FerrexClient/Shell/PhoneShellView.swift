@@ -17,6 +17,7 @@ enum ShellPalette {
 /// gesture is system Back, like the leading-edge swipe.
 struct PhoneShellView: View {
     let model: PhoneShellModel
+    @Environment(BrowseStore.self) private var store: BrowseStore?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,6 +35,14 @@ struct PhoneShellView: View {
         .background { ShellPalette.canvas.ignoresSafeArea() }
         .foregroundStyle(ShellPalette.text)
         .accessibilityAction(.escape) { _ = model.escapeBack() }
+        .background {
+            if let features = store?.features {
+                @Bindable var binding = features
+                Color.clear.sheet(item: $binding.saveTarget) { target in
+                    CollectionSaveSheet(target: target, features: features)
+                }
+            }
+        }
     }
 }
 

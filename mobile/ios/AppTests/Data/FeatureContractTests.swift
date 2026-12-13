@@ -89,4 +89,53 @@ final class FeatureContractTests: XCTestCase {
             guard case ResponseError.Conflict = error else { return XCTFail("Expected a revision refusal") }
         }
     }
+
+    func testSavingFromACompleteBaseKeepsRestrictedKeysAndMakesAReplayableCommand() throws {
+        let authoring = try CollectionAuthoringHandle.decode(grant: grant, status: 200, retryAfter: nil,
+                                                            body: ClientCoreCorpus.collectionActions.body)
+        XCTAssertFalse(authoring.actions().terminalResolution)
+        let directory = try CollectionDirectoryHandle(grant: grant)
+        let page = try directory.decode(status: 200, retryAfter: nil, body: ClientCoreCorpus.collectionDirectory.body)
+        let base = try authoring.snapshot(header: XCTUnwrap(page.collections.first), status: 200, retryAfter: nil,
+                                          body: ClientCoreCorpus.collectionEdit.body)
+        let restricted = try XCTUnwrap(base.window(offset: 1, limit: 256).first)
+        XCTAssertTrue(restricted.restricted)
+        XCTAssertNil(restricted.item)
+        XCTAssertNil(restricted.title)
+        let changes = CollectionChanges(title: "Updated", removed: ["key-1"], added: [], moves: [])
+        let command = try base.prepare(grant: grant, operation: id(0x777), changes: changes)
+        let plan = try collectionWritePlan(command: command, serverId: grant.serverId)
+        XCTAssertEqual(plan.path, "/api/v1/collections/\(id(0xb1))/edits")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: command.body) as? [String: Any])
+        let order = try XCTUnwrap(json["order"] as? [[String: String]])
+        XCTAssertEqual(order, [["kind": "existing", "item_key": restricted.key]])
+        let resolve = try XCTUnwrap(JSONSerialization.jsonObject(with: plan.resolveBody) as? [String: Any])
+        XCTAssertTrue(plan.payloadHash.hasPrefix("v1:"))
+        let stored = try XCTUnwrap(resolve["operation"] as? [String: Any])
+        XCTAssertEqual(stored["request_json"] as? String, String(decoding: command.body, as: UTF8.self))
+    }
+
+    func testSavingRequiresAnAdmittedLibraryAndTheWholeOrderedPreview() throws {
+        let caps = try decodeCatalogIndexCapabilities(status: 200, retryAfter: nil,
+                                                      body: ClientCoreCorpus.catalogIndexCapabilitiesCurrent.body)
+        let query = CatalogIndexQuery(sort: .title, order: .ascending, genres: [], yearRange: nil,
+                                      ratingRange: nil, resolutionRange: nil, watchStatus: nil, search: nil)
+        let request = try CatalogIndexRequest(requestId: id(0xbef1), scope: .library(libraryId: id(0xa1), kind: .movie),
+                                              query: query, capabilities: caps, expected: nil)
+        let bytes = ClientCoreCorpus.catalogIndexLibraryMovies.body
+        let unbound = try CatalogIndexHandle.decode(status: 200, retryAfter: nil, body: bytes)
+        XCTAssertNil(collectionCapture(index: unbound))
+        let index = try CatalogIndexHandle.decodeAnswer(request: request, status: 200, retryAfter: nil, body: bytes)
+        let capture = try XCTUnwrap(collectionCapture(index: index))
+        let authoring = try CollectionAuthoringHandle.decode(grant: grant, status: 200, retryAfter: nil,
+                                                            body: ClientCoreCorpus.collectionActions.body)
+        XCTAssertEqual(try capture.preview(authoring: authoring).path, "/api/v1/collections/browse-preview")
+        let base = try capture.confirmed(authoring: authoring, status: 200, retryAfter: nil,
+                                         body: ClientCoreCorpus.collectionPreview.body)
+        XCTAssertEqual(base.count(), 2)
+        let cmd = try base.prepare(grant: grant, operation: id(0x777), title: "Weekend", previous: nil)
+        XCTAssertEqual(cmd.kind, "create_browse")
+        XCTAssertNil(cmd.collection)
+        XCTAssertEqual(try collectionWritePlan(command: cmd, serverId: grant.serverId).path, "/api/v1/collections/browse")
+    }
 }

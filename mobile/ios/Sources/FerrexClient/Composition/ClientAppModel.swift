@@ -90,7 +90,8 @@ public final class ClientAppModel {
             detail = DetailEnvironment(services: DetailServices(
                 records: records, watch: watch, playback: playback,
                 navigator: ShellDetailNavigator(shell: shell), readiness: readiness,
-                recovery: ClientDetailRecovery(session: session, openDiagnostics: openDiagnostics), saving: nil,
+                recovery: ClientDetailRecovery(session: session, openDiagnostics: openDiagnostics),
+                saving: data.features?.collectionWriter == nil ? nil : data.features,
                 clock: composition.clock, changes: changes), images: data.detailImages)
             self.player = player
         } else {
@@ -102,6 +103,7 @@ public final class ClientAppModel {
         shell.playback = player
         shell.connection = connection
         shell.rootStack = rootStack
+        shell.menu = browse
         shell.onAdmit = { [weak self] envelope in self?.browse?.adopt(envelope) }
         if let server = data.suggestedServer, session.serverDraft.isEmpty { session.serverDraft = server }
         hooks = SessionGateHooks(

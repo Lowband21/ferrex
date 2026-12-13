@@ -70,6 +70,102 @@ const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting
 
 pub(crate) const TABLE: &[Strict] = &[
     Strict {
+        root: "collection_preview",
+        path: "$.data.normalized_query",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "CollectionBrowseQuery rejects extra request fields",
+        ),
+        fallback: "Keep viewing the library. Do not offer a save for a query that cannot be compared exactly.",
+    },
+    Strict {
+        root: "collection_preview",
+        path: "$.data.observation",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "BrowseCollectionObservation is submitted verbatim as expected_observation",
+        ),
+        fallback: "Require a supported preview before preparing any write.",
+    },
+    Strict {
+        root: "collection_preview",
+        path: "$.data.observation.authority",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "CollectionAuthoringAuthority is also part of the write precondition",
+        ),
+        fallback: "Reject the entire preview if its grant cannot be understood.",
+    },
+    Strict {
+        root: "collection_preview",
+        path: "$.data.sample[]",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: "A sample containing unknown media cannot prove this ordered query.",
+    },
+    Strict {
+        root: "collection_edits",
+        path: "$.data.state.authority",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Authority also supplied in every expected observation",
+        ),
+        fallback: "Do not offer Save until a compatible edit base is loaded",
+    },
+    Strict {
+        root: "collection_edits",
+        path: "$.data.observation",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "CollectionEditObservation is the complete expected observation in a Save request",
+        ),
+        fallback: "Do not offer Save until a compatible edit base is loaded",
+    },
+    Strict {
+        root: "collection_edits",
+        path: "$.data.observation.authority",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Authority also supplied in every expected observation",
+        ),
+        fallback: "Do not offer Save until a compatible edit base is loaded",
+    },
+    Strict {
+        root: "collection_edits",
+        path: "$.data.state.duplicate_policy",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "CollectionDuplicatePolicy also selects the rule in a Save request",
+        ),
+        fallback: "Do not offer Save until a compatible edit base is loaded",
+    },
+    Strict {
+        root: "collection_edits",
+        path: "$.data.items[].media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: "Do not offer Save until a compatible edit base is loaded",
+    },
+    Strict {
+        root: "collection_edits",
+        path: "$.data.items[].availability",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "An unknown availability level is unsafe to display or edit",
+        ),
+        fallback: "Do not offer Save until a compatible edit base is loaded",
+    },
+    Strict {
         root: "collection_items",
         path: "$.data.items[].media_id",
         probe: Probe::UnknownVariant,

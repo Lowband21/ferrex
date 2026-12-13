@@ -228,7 +228,7 @@ fn page(total: u64) -> CollectionPageInfo {
         next_cursor: None,
     }
 }
-fn directory() -> ListCollectionsResponse {
+pub(super) fn directory() -> ListCollectionsResponse {
     let mut other = summary();
     other.identity = CollectionIdentity::for_id(CollectionId(id(0xb2)));
     other.title = "Private to another user".into();

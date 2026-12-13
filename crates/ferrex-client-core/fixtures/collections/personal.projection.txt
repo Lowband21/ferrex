@@ -11,6 +11,12 @@ CollectionDirectoryPage {
             manual: true,
             personal: true,
             library_id: None,
+            add_kinds: [
+                Movie,
+                Series,
+                Season,
+                Episode,
+            ],
             poster_id: Some(
                 "00000000-0000-4000-8000-0000000000e1",
             ),

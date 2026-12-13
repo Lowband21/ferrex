@@ -18,6 +18,143 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
+    /// `collection_preview/movies.json`: Complete preview of the catalog library movies. (1151 bytes)
+    static let collectionPreview = Answer(path: "collection_preview/movies.json", status: 200, retryAfter: nil,
+        sha256: "c9efe0eb96ad4f10673888e812fb1752aebc45a1628ef68ff504733f7525bafd", text: #"""
+        {
+          "data": {
+            "complete": true,
+            "normalized_query": {
+              "expression": null,
+              "filters": {
+                "genres": [],
+                "library_ids": [
+                  "00000000-0000-4000-8000-0000000000a1"
+                ],
+                "media_type": "movie",
+                "rating_range": null,
+                "resolution_range": null,
+                "watch_status": null,
+                "year_range": null
+              },
+              "search": null,
+              "sort": {
+                "order": "ascending",
+                "primary": "title",
+                "secondary": null
+              }
+            },
+            "observation": {
+              "authority": {
+                "corpus_revision": 11,
+                "policy_revision": 7,
+                "server_id": "00000000-0000-4000-8000-00000000005e"
+              },
+              "member_count": 2,
+              "ordered_membership_hash": "v1:8765d60e5ddb4698a5768e60f025bb51b5c9e5079331c0c8cc3c7b9c6e74c26c",
+              "query_hash": "v1:0ced59a9fdaa750155ac8f8892e173eb2d8a369fa41fd1c791fe24740f40fa5f"
+            },
+            "sample": [
+              {
+                "Movie": "00000000-0000-4000-8000-000000000101"
+              },
+              {
+                "Movie": "00000000-0000-4000-8000-000000000102"
+              }
+            ],
+            "schema_version": 1,
+            "warnings": []
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `collection_authoring/v1.json`: Atomic edits and ordering without terminal resolution. (509 bytes)
+    static let collectionActions = Answer(path: "collection_authoring/v1.json", status: 200, retryAfter: nil,
+        sha256: "9bda58e12c18165658bbcfc4b0e98777b68ef056d5ce1c40b64b301a5c61936b", text: #"""
+        {
+          "data": {
+            "atomic_edit_v1": true,
+            "browse_query_v1": true,
+            "live_order_intent_v1": true,
+            "live_order_v1": true,
+            "max_batch_edits": 512,
+            "max_query_members": 100000,
+            "schema_version": 1,
+            "supported_media_types": [
+              "movie",
+              "series",
+              "episode"
+            ],
+            "supported_search_modes": [
+              "exact_fields_v1"
+            ],
+            "supported_sorts": [
+              "title",
+              "release_date"
+            ],
+            "terminal_operation_resolution_v1": false
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `collection_edits/restricted.json`: Complete manual snapshot including an opaque restricted entry. (1282 bytes)
+    static let collectionEdit = Answer(path: "collection_edits/restricted.json", status: 200, retryAfter: nil,
+        sha256: "b61494314e09d4f6b3e7e5dff80fba3475b6a778dc543ff0fca4515b01349b1e", text: #"""
+        {
+          "data": {
+            "complete": true,
+            "items": [
+              {
+                "availability": "available",
+                "item_key": "key-1",
+                "media_id": {
+                  "Movie": "00000000-0000-4000-8000-000000000101"
+                },
+                "position": 0,
+                "title": "Arrival"
+              },
+              {
+                "availability": "restricted",
+                "item_key": "opaque",
+                "media_id": null,
+                "position": 1,
+                "title": null
+              }
+            ],
+            "observation": {
+              "authority": {
+                "corpus_revision": 11,
+                "policy_revision": 7,
+                "server_id": "00000000-0000-4000-8000-00000000005e"
+              },
+              "definition_revision": 19,
+              "live_version": null,
+              "member_count": 2,
+              "ordered_membership_hash": "v1:f72bfbdd2ff4ac0ccff6f0cce889ecd3bcff0edc7aa6273e48e7456600603c96"
+            },
+            "schema_version": 1,
+            "state": {
+              "authority": {
+                "corpus_revision": 11,
+                "policy_revision": 7,
+                "server_id": "00000000-0000-4000-8000-00000000005e"
+              },
+              "collection_id": "00000000-0000-4000-8000-0000000000b1",
+              "definition": {
+                "kind": "manual"
+              },
+              "definition_revision": 19,
+              "duplicate_policy": "deduplicate_media",
+              "schema_version": 1,
+              "title": "Weekend"
+            }
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `collections/personal.json`: Personal directory with a private row for a different user. (2777 bytes)
     static let collectionDirectory = Answer(path: "collections/personal.json", status: 200, retryAfter: nil,
         sha256: "17e32e3b17d921d9a7babae53e8d669211e665838eced6a3aefcda7e27fa9a08", text: #"""
@@ -2095,6 +2232,9 @@ enum ClientCoreCorpus {
 
     /// Every answer above, for the byte check.
     static let all: [Answer] = [
+        collectionPreview,
+        collectionActions,
+        collectionEdit,
         collectionDirectory,
         collectionItems,
         discoverSuggestions,

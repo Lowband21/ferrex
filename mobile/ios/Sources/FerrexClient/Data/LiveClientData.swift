@@ -76,13 +76,15 @@ final class LiveClientData: ClientDataSession {
     }
 
     /// The live data over `session`'s request seam, cached on disk.
-    static func over(_ session: SessionModel) -> LiveClientData {
+    static func over(_ session: SessionModel, collectionWriter: (any CollectionWriter)? = nil) -> LiveClientData {
         let send: ClientRequestSend = { [weak session] request in
             guard let session else { throw NativeRequestError.notReady }
             return try await session.send(request)
         }
-        return LiveClientData(transport: NativeLibrarySyncTransport(send: send), send: send,
-                              store: LibraryCacheStore(directory: LibraryCacheStore.defaultDirectory))
+        let live = LiveClientData(transport: NativeLibrarySyncTransport(send: send), send: send,
+                                  store: LibraryCacheStore(directory: LibraryCacheStore.defaultDirectory))
+        live.features.collectionWriter = collectionWriter
+        return live
     }
 
     /// Build the sources once. Artwork is composed beside them.

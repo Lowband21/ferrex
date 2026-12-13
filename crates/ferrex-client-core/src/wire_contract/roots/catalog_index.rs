@@ -145,7 +145,7 @@ fn default_query() -> CatalogIndexQuery {
 
 /// Library …a1's movies with the default query (Android's
 /// `LibraryCatalogRequest.create`).
-fn library_request() -> CatalogIndexRequest {
+pub(super) fn library_request() -> CatalogIndexRequest {
     CatalogIndexRequest::new(
         &id(0xbef1).to_string(),
         CatalogIndexScope::Library {
@@ -162,6 +162,10 @@ fn library_request() -> CatalogIndexRequest {
 /// The server's answer to [`library_request`]: the movies of library …a1
 /// in `all_libraries`, in its order, at the same stamp.
 fn library_fixtures() -> Vec<Fixture> {
+    vec![Fixture::success("movies", library_answer())]
+}
+
+pub(super) fn library_answer() -> AllLibraryIndicesResponse {
     let stamp = stamp();
     let items = vec![
         CatalogIndexEntry {
@@ -194,7 +198,7 @@ fn library_fixtures() -> Vec<Fixture> {
         ordered_membership_hash: canonical_hash(&ids).expect("IDs hash"),
         member_count: items.len(),
     };
-    let movies = AllLibraryIndicesResponse {
+    AllLibraryIndicesResponse {
         schema_version: ALL_LIBRARY_INDEX_VERSION,
         request_id: id(0xbef1),
         stamp,
@@ -214,8 +218,7 @@ fn library_fixtures() -> Vec<Fixture> {
         complete: true,
         normalized_query: Some(query),
         observation: Some(observation),
-    };
-    vec![Fixture::success("movies", movies)]
+    }
 }
 
 /// Each `catalog_index` answer answers the request this client sends for
@@ -383,7 +386,7 @@ pub(super) fn capabilities_root() -> Root {
 }
 
 /// `SortBy`, as `supported_sorts` lists it.
-fn sorts() -> Enum {
+pub(super) fn sorts() -> Enum {
     let all = [
         SortBy::Title,
         SortBy::DateAdded,

@@ -1,0 +1,51 @@
+{
+  "data": {
+    "complete": true,
+    "items": [
+      {
+        "availability": "available",
+        "item_key": "key-1",
+        "media_id": {
+          "Movie": "00000000-0000-4000-8000-000000000101"
+        },
+        "position": 0,
+        "title": "Arrival"
+      },
+      {
+        "availability": "restricted",
+        "item_key": "opaque",
+        "media_id": null,
+        "position": 1,
+        "title": null
+      }
+    ],
+    "observation": {
+      "authority": {
+        "corpus_revision": 11,
+        "policy_revision": 7,
+        "server_id": "00000000-0000-4000-8000-00000000005e"
+      },
+      "definition_revision": 19,
+      "live_version": null,
+      "member_count": 2,
+      "ordered_membership_hash": "v1:f72bfbdd2ff4ac0ccff6f0cce889ecd3bcff0edc7aa6273e48e7456600603c96"
+    },
+    "schema_version": 1,
+    "state": {
+      "authority": {
+        "corpus_revision": 11,
+        "policy_revision": 7,
+        "server_id": "00000000-0000-4000-8000-00000000005e"
+      },
+      "collection_id": "00000000-0000-4000-8000-0000000000b1",
+      "definition": {
+        "kind": "manual"
+      },
+      "definition_revision": 19,
+      "duplicate_policy": "deduplicate_media",
+      "schema_version": 1,
+      "title": "Weekend"
+    }
+  },
+  "status": "success"
+}

@@ -8,6 +8,7 @@
 //! FlatBuffers cache.
 use crate::{
     WINDOW_MAX,
+    collections::browse::CollectionBrowseCapture,
     response::{self, ResponseError},
 };
 use ferrex_api_types::{
@@ -929,6 +930,7 @@ fn id(text: &str) -> Result<Uuid, CatalogIndexRequestError> {
 pub struct CatalogIndex {
     summary: CatalogIndexSummary,
     keys: Vec<Key>,
+    capture: Option<Box<CollectionBrowseCapture>>,
 }
 
 impl CatalogIndex {
@@ -985,11 +987,37 @@ impl CatalogIndex {
         )
         .map_err(unusable)?;
         let answers = request.answered_by(&response);
-        let index = Self::validated(response)
+        let capture = request.library.and_then(|library| {
+            let stamp = &response.stamp;
+            if !answers || response.items.len() > ALL_LIBRARY_INDEX_LIMIT {
+                return None;
+            }
+            Some(Box::new(CollectionBrowseCapture {
+                account: stamp.account_id,
+                library: LibraryId(library),
+                filters: request.wire.filters.clone(),
+                normalized: request.normalized.clone()?,
+                authority: CollectionAuthoringAuthority {
+                    server_id: stamp.server_id,
+                    policy_revision: stamp.policy_revision,
+                    corpus_revision: stamp.corpus_revision,
+                },
+                count: response.items.len(),
+                hash: membership_hash(&response.items),
+                sample: response
+                    .items
+                    .iter()
+                    .take(24)
+                    .map(|entry| entry.media_id)
+                    .collect(),
+            }))
+        });
+        let mut index = Self::validated(response)
             .ok_or_else(|| unusable(ResponseError::Malformed))?;
         if !answers {
             return Err(CatalogIndexAnswerError::Mismatch);
         }
+        index.capture = capture;
         Ok(index)
     }
 
@@ -1062,7 +1090,13 @@ impl CatalogIndex {
                 series: count(&response.counts.series),
             },
             keys,
+            capture: None,
         })
+    }
+
+    /// A preview can only be based on a checked answer for one library.
+    pub fn collection_capture(&self) -> Option<CollectionBrowseCapture> {
+        self.capture.as_deref().cloned()
     }
 
     /// Everything about the index except its items.

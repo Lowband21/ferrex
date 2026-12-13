@@ -1,4 +1,6 @@
 //! Collection authoring handoff to the host's recoverable operation store.
+mod authoring;
+mod browse;
 mod read;
 use ferrex_client_core::{
     ResponseError,

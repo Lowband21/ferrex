@@ -1,0 +1,6 @@
+CollectionActions {
+    browse: true,
+    manual: true,
+    live: true,
+    terminal_resolution: false,
+}

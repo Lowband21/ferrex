@@ -42,10 +42,12 @@ private struct CollectionList: View {
             case .loading:
                 ProgressView("Loading collections…")
             case .directory(let rows):
-                if rows.isEmpty {
-                    ContentUnavailableView("No collections", systemImage: "square.stack")
-                } else {
-                    List(rows, id: \.id) { row in
+                List {
+                    OutstandingSaves(features: features, session: session)
+                    if rows.isEmpty {
+                        ContentUnavailableView("No collections", systemImage: "square.stack")
+                    }
+                    ForEach(rows, id: \.id) { row in
                         Button {
                             guard let id = BrowseID(row.id), features.session == session else { return }
                             navigator.openCollection(id, title: row.title, caller: navigator.caller, leaving: nil)
@@ -58,6 +60,12 @@ private struct CollectionList: View {
             case .members(let header, let rows):
                 List {
                     Section(header.title) {
+                        if header.owned, features.collectionWriter != nil {
+                            Button("Edit collection") {
+                                guard features.session == session else { return }
+                                features.saveTarget = CollectionSaveTarget(session: session, intent: .edit(header))
+                            }
+                        }
                         if rows.isEmpty { Text("This collection has no available titles.") }
                         ForEach(rows) { row in
                             if let title = row.title, let route = row.route {
@@ -94,6 +102,7 @@ private struct CollectionList: View {
         .background(ShellPalette.canvas)
         .tint(ShellPalette.accent)
         .task(id: revision) { await load() }
+        .onChange(of: features.collectionRevision) { revision &+= 1 }
     }
 
     private func load() async {

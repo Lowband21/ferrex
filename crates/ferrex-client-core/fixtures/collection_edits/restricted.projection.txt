@@ -1,0 +1,25 @@
+Manual
+Weekend
+[
+    CollectionEditRow {
+        key: "key-1",
+        position: 0,
+        item: Some(
+            ContentId {
+                kind: Movie,
+                media_id: "00000000-0000-4000-8000-000000000101",
+            },
+        ),
+        title: Some(
+            "Arrival",
+        ),
+        restricted: false,
+    },
+    CollectionEditRow {
+        key: "opaque",
+        position: 1,
+        item: None,
+        title: None,
+        restricted: true,
+    },
+]

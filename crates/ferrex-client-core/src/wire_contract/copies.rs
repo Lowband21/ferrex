@@ -25,6 +25,21 @@ const IOS: &str = concat!(
 /// order. Every fixture has exactly one entry.
 const IOS_ANSWERS: &[(&str, &str, &str)] = &[
     (
+        "collection_preview/movies.json",
+        "collectionPreview",
+        "Complete preview of the catalog library movies.",
+    ),
+    (
+        "collection_authoring/v1.json",
+        "collectionActions",
+        "Atomic edits and ordering without terminal resolution.",
+    ),
+    (
+        "collection_edits/restricted.json",
+        "collectionEdit",
+        "Complete manual snapshot including an opaque restricted entry.",
+    ),
+    (
         "collections/personal.json",
         "collectionDirectory",
         "Personal directory with a private row for a different user.",

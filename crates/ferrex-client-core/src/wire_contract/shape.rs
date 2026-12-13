@@ -143,6 +143,12 @@ impl Shape {
                 .map(|(_, variant)| *variant)
                 .collect();
             let seen = node.variants.clone();
+            if seen.is_empty() {
+                self.errors.push(format!(
+                    "{path}: no fixture supplies a non-null enum variant"
+                ));
+                continue;
+            }
             let (index, pointer) = node.first.clone().expect("a reached path");
             let fixture = &fixtures[index];
             for (variant, wire) in &registered.variants {
@@ -433,6 +439,12 @@ impl Walker<'_> {
         path: &str,
         pointer: &str,
     ) {
+        // A restricted collection member intentionally has no media ID.
+        // Nullability was probed by fields(). Probe variants only at actual
+        // values, including when the first row happened to be restricted.
+        if value.is_null() {
+            return;
+        }
         let unknown =
             self.outcome(pointer, |v| *v = registered.tagging.unknown(v));
         let variant = registered.tagging.variant(value);
@@ -440,6 +452,9 @@ impl Walker<'_> {
             let node = self.node(shape, path, pointer);
             worst(&mut node.unknown_variant, unknown);
             if let Some(variant) = &variant {
+                if node.variants.is_empty() {
+                    node.first = Some((self.index, pointer.to_owned()));
+                }
                 node.variants.insert(variant.clone());
             }
         }

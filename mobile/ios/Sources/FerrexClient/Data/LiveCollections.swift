@@ -25,6 +25,9 @@ struct CollectionMemberRow: Sendable, Identifiable {
 @Observable
 final class LiveFeatureData {
     @ObservationIgnored weak var data: LiveClientData?
+    @ObservationIgnored weak var collectionWriter: (any CollectionWriter)?
+    var saveTarget: CollectionSaveTarget?
+    private(set) var collectionRevision: UInt64 = 0
     private(set) var session: FeatureSession?
 
     init(_ data: LiveClientData) {
@@ -34,7 +37,10 @@ final class LiveFeatureData {
 
     func follow() {
         let next = data?.featureSession
-        if next != session { session = next }
+        if next != session {
+            saveTarget = nil
+            session = next
+        }
     }
 
     func current(_ session: FeatureSession) throws -> LiveClientData {
@@ -42,6 +48,8 @@ final class LiveFeatureData {
         try data.requireCurrent(session)
         return data
     }
+
+    func didSaveCollection() { collectionRevision &+= 1 }
 
     func verified(_ identity: NativeSessionIdentity) throws -> FeatureSession {
         guard let session, let live = data?.verifiedIdentity, session.scope == LibraryScope(identity),

@@ -1,0 +1,25 @@
+{
+  "data": {
+    "atomic_edit_v1": true,
+    "browse_query_v1": true,
+    "live_order_intent_v1": true,
+    "live_order_v1": true,
+    "max_batch_edits": 512,
+    "max_query_members": 100000,
+    "schema_version": 1,
+    "supported_media_types": [
+      "movie",
+      "series",
+      "episode"
+    ],
+    "supported_search_modes": [
+      "exact_fields_v1"
+    ],
+    "supported_sorts": [
+      "title",
+      "release_date"
+    ],
+    "terminal_operation_resolution_v1": false
+  },
+  "status": "success"
+}

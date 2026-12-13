@@ -147,6 +147,14 @@ final class LiveLibraryIndexTests: XCTestCase {
         let page = try XCTUnwrap(page(response.outcome))
         XCTAssertEqual(page.counts, LibraryIndexCounts(total: 2, matched: 2))
         XCTAssertEqual(page.cards.map(\.title), ["Arrival", "Paddington 2"])
+        let source = try XCTUnwrap(page.saveSource)
+        XCTAssertEqual(source.session, fixture.data.featureSession)
+        XCTAssertEqual(source.requestID, id(0xbef1))
+        let actions = try CollectionAuthoringHandle.decode(grant: source.session.grant, status: 200, retryAfter: nil,
+                                                            body: ClientCoreCorpus.collectionActions.body)
+        let confirmed = try source.capture.confirmed(authoring: actions, status: 200, retryAfter: nil,
+                                                      body: ClientCoreCorpus.collectionPreview.body)
+        XCTAssertEqual(Int(confirmed.count()), page.counts.matched)
     }
 
     /// A query that narrows membership is sent with every filter, as Android
