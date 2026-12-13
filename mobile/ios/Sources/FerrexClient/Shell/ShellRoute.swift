@@ -9,6 +9,8 @@ enum ShellRoute: Equatable {
     case account
     /// The directory or a validated collection key.
     case collections(BrowseID?)
+    /// Programming on the signed-in account.
+    case channels
     /// A detail page: `DetailPage` (Detail/).
     case detail(ItemKey)
     /// A destination or surface no slice provides yet.
@@ -27,7 +29,7 @@ enum ShellRoute: Equatable {
             case .home, .libraries, .search: self = .browse(frame.destination)
             case .account: self = .account
             case .collections: self = .collections(nil)
-            case .channels: self = .unavailable(frame.destination)
+            case .channels: self = .channels
             }
         case .detail(let item):
             self = .detail(item)

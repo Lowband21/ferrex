@@ -43,6 +43,7 @@ final class DetailModelHolder {
 /// artwork, identity, Rust's actions, synopsis, parents, the season picker and
 /// episodes, then rails in Rust's section order and a Details disclosure.
 struct DetailScreen: View {
+    @Environment(BrowseStore.self) private var store: BrowseStore?
     let model: DetailPageModel
     let images: (any DetailImageSource)?
 
@@ -105,6 +106,11 @@ struct DetailScreen: View {
     private func sections(_ content: DetailContent) -> some View {
         DetailActionBar(shown: model.actions) { action, shown in
             Task { await model.activate(action, in: shown) }
+        }
+        if let series = model.followSeriesID, let features = store?.features,
+           let session = features.session, session.fullAccess {
+            SeriesFollowAction(features: features, session: session, item: model.item, series: series)
+                .id(session.generation)
         }
         if let summary = model.watchSummary {
             DetailWatchSummaryView(summary: summary)

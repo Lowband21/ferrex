@@ -55,6 +55,7 @@ struct ShellContent: View {
         case .browse(let destination): BrowseRoot(destination: destination)
         case .account: AccountRoot()
         case .collections(let collection): CollectionsRoot(collection: collection)
+        case .channels: ChannelsRoot()
         case .detail(let item): DetailPage(item: item)
         case .unavailable(let destination): UnavailableSurface(destination)
         }

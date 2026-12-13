@@ -22,6 +22,14 @@ final class DetailPageModel {
     let item: ItemKey
     private(set) var phase: Phase = .loading
     private(set) var content: DetailContent?
+
+    /// Follow is only offered for a current series. The command also
+    /// verifies this provider ID against a fresh media reference.
+    var followSeriesID: UInt64? {
+        guard freshness == .fresh, case .series(let series, _, _) = record,
+              series.id == item.media, let tmdb = series.tmdbID, tmdb > 0 else { return nil }
+        return UInt64(tmdb)
+    }
     /// The page's actions as rendered, with their revision.
     private(set) var actions = DetailShownActions.none
     /// Rust's recovery actions; taps carry `actions.revision` (one view).
