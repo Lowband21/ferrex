@@ -66,6 +66,28 @@ final class LiveReferenceTests: XCTestCase {
     }
 
     @MainActor
+    func testLateBundleCannotOpenOrPopulateTheNextLoginsMemo() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let records = LiveDetailRecords(data: fixture.data)
+        let key = ItemKey(kind: .episode, media: id(0x401), series: id(0x201), library: CorpusSession.shows)
+        let fetch = "api/v1/libraries/\(CorpusSession.shows)/series-bundles:fetch"
+        fixture.library.held = [fetch]
+        let read = Task { await records.record(for: key) }
+        await LibraryFixtures.settle { fixture.library.waitingCount == 1 }
+        XCTAssertEqual(fixture.library.waitingCount, 1)
+        let old = CorpusSession.identity()
+        fixture.data.follow(.ready(NativeSessionIdentity(authority: old.authority, access: old.access,
+                                                         deviceID: old.deviceID, deviceSessionID: old.deviceSessionID,
+                                                         loginGeneration: UUID())))
+        fixture.library.held = []
+        fixture.library.release()
+        guard case .failed = await read.value else { return XCTFail("An old login opened this episode") }
+        guard case .loaded(.episode, _) = await records.record(for: key) else { return XCTFail("Fresh read failed") }
+        XCTAssertEqual(fixture.library.count(fetch), 2)
+    }
+
+    @MainActor
     func testReplyCannotCrossAnInterruptionEvenWithTheSameGrant() async throws {
         let fixture = CorpusDataFixture()
         await fixture.ready()

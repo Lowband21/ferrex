@@ -16,14 +16,14 @@ final class LiveRestoreTests: XCTestCase {
     private func login(account: String = CorpusSession.account, server: String = LibraryFixtures.server,
                        serverID: String = CorpusSession.server, policy: Int64 = 7,
                        permitted: [String] = [CorpusSession.movies, CorpusSession.shows],
-                       generation: UUID = UUID()) -> NativeSessionIdentity {
+                       generation: UUID = UUID(), device: UUID? = nil, registration: UUID? = nil) -> NativeSessionIdentity {
         let original = CorpusSession.identity(serverID: serverID, policy: policy, permitted: permitted)
         let access = AccessSnapshot(accountId: account, serverId: serverID, policyRevision: policy, corpusRevision: 11,
                                     permittedLibraryIds: permitted, verifiedAt: original.access.verifiedAt,
                                     expiresAt: original.access.expiresAt)
         return NativeSessionIdentity(authority: Authority(account: account, server: server, epoch: 1, corpusRevision: 11),
-                                     access: access, deviceID: original.deviceID,
-                                     deviceSessionID: original.deviceSessionID, loginGeneration: generation)
+                                     access: access, deviceID: device ?? original.deviceID,
+                                     deviceSessionID: registration ?? original.deviceSessionID, loginGeneration: generation)
     }
 
     private func answer(_ indexes: [Int]) throws -> NativeResponse {
@@ -199,6 +199,84 @@ final class LiveRestoreTests: XCTestCase {
     }
 
     @MainActor
+    func testAnUnavailableLibraryListDoesNotEraseTheStoredSelectionOnRelaunch() async throws {
+        let identity = login()
+        let stored = ShellMemoryStore()
+        let first = CorpusDataFixture()
+        await first.ready(identity)
+        let prior = shell(stored, first)
+        prior.follow(ShellSessionPhase(.ready(identity)))
+        XCTAssertTrue(prior.open(.detail(item: episode)))
+        XCTAssertTrue(prior.changeEnvelope { $0.seriesLibraryId = CorpusSession.shows })
+        prior.saveState()
+
+        // A cold launch has no usable library cache.
+        let next = CorpusDataFixture()
+        next.library.statuses["api/v1/libraries"] = 503
+        await next.ready(identity)
+        next.json.answer(path, try answer([3]))
+        let current = shell(stored, next)
+        current.follow(ShellSessionPhase(.ready(identity)))
+        await current.settle()
+        XCTAssertEqual(current.view.restore, .failed)
+        XCTAssertEqual(current.view.destination, .home)
+
+        next.library.statuses.removeValue(forKey: "api/v1/libraries")
+        current.retryRestore()
+        await current.settle()
+        XCTAssertEqual(current.view.restore, .idle)
+        XCTAssertEqual(current.envelope?.seriesLibraryId, CorpusSession.shows)
+        XCTAssertEqual(current.view.top.surface, .detail(item: episode))
+    }
+
+    @MainActor
+    func testWarmCatalogDoesNotProveSavedLibraryStillExistsAndRetryPreservesTheCatalog() async throws {
+        let fixture = CorpusDataFixture()
+        let identity = login()
+        await fixture.ready(identity)
+        let data = fixture.data
+        let session = try XCTUnwrap(data.featureSession)
+        let selected = data.repository.state.selectedLibraryId
+        XCTAssertNotNil(data.repository.state.movieAccessor)
+        XCTAssertTrue(data.repository.state.libraries.contains { $0.id == CorpusSession.shows })
+        fixture.library.statuses["api/v1/libraries"] = 503
+        do {
+            _ = try await data.restoreLibraries(in: session)
+            XCTFail("A cached listing cannot confirm or discard a saved selection")
+        } catch NativeRequestError.notReady {}
+        fixture.library.statuses.removeValue(forKey: "api/v1/libraries")
+        fixture.library.libraries.removeAll { $0.id == CorpusSession.shows }
+        let result = try await data.restoreLibraries(in: session)
+        XCTAssertNil(result[CorpusSession.shows])
+        XCTAssertEqual(result[CorpusSession.movies], .movies)
+        XCTAssertEqual(data.repository.state.selectedLibraryId, selected)
+        XCTAssertNotNil(data.repository.state.movieAccessor)
+        fixture.library.libraries = Array(repeating: try XCTUnwrap(fixture.library.libraries.first), count: 2)
+        do {
+            _ = try await data.restoreLibraries(in: session)
+            XCTFail("An ambiguous listing cannot confirm a selection")
+        } catch LibraryWireError.mismatch {}
+    }
+
+    @MainActor
+    func testDelayedDirectoryCannotConfirmASelectionAfterNewSignInWithTheSameGrant() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready(login())
+        let data = fixture.data
+        let session = try XCTUnwrap(data.featureSession)
+        fixture.library.held.insert("api/v1/libraries")
+        let read = Task { try await data.restoreLibraries(in: session) }
+        await LibraryFixtures.settle { fixture.library.waitingCount == 1 }
+        XCTAssertEqual(fixture.library.waitingCount, 1)
+        data.follow(.ready(login()))
+        fixture.library.release()
+        do {
+            _ = try await read.value
+            XCTFail("Directory crossed the previous sign-in boundary")
+        } catch NativeRequestError.stale {}
+    }
+
+    @MainActor
     func testAccountOriginLoginAndServerUUIDChangesDoNotOfferPriorFramesOrSearch() async throws {
         let firstLogin = login()
         let generation = try XCTUnwrap(firstLogin.loginGeneration)
@@ -206,6 +284,8 @@ final class LiveRestoreTests: XCTestCase {
             login(account: id(0xbac), generation: generation),
             login(server: "https://other.test", generation: generation),
             login(serverID: id(0x123), generation: generation),
+            login(generation: generation, device: UUID()),
+            login(generation: generation, registration: UUID()),
             login(),
         ] {
             let store = ShellMemoryStore()

@@ -7,6 +7,27 @@ import FerrexPresentationCore
 
 final class FeatureScopeTests: XCTestCase {
     @MainActor
+    func testMixedAuthorityAndAccessCannotIssueAReferenceOrAnAccountRequest() async throws {
+        let fixture = CorpusDataFixture()
+        let owner = CorpusSession.identity()
+        for authority in [
+            Authority(account: LibraryFixtures.id(7), server: owner.server, epoch: 1, corpusRevision: 11),
+            Authority(account: owner.account, server: owner.server, epoch: 1, corpusRevision: 12)
+        ] {
+            let mixed = NativeSessionIdentity(authority: authority, access: owner.access,
+                                              deviceID: owner.deviceID, deviceSessionID: owner.deviceSessionID)
+            await fixture.ready(mixed)
+            let session = try XCTUnwrap(fixture.data.featureSession)
+            XCTAssertThrowsError(try AccountContext(features: fixture.data.features))
+            do {
+                _ = try await fixture.data.resolve([ContentId(kind: .movie, mediaId: LibraryFixtures.id(0x101))], in: session)
+                XCTFail("The verified login and the grant must agree")
+            } catch NativeRequestError.stale {}
+        }
+        XCTAssertTrue(fixture.json.paths().isEmpty)
+    }
+
+    @MainActor
     func testChangingOnlyLoginScopeInvalidatesReadsAndBlocksFullAccessRequests() async throws {
         let fixture = CorpusDataFixture()
         let owner = CorpusSession.identity()

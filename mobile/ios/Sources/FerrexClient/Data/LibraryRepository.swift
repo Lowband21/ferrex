@@ -670,6 +670,21 @@ final class LibraryRepository {
 
     // MARK: Libraries
 
+    /// Revalidate a saved navigation target without changing the catalog
+    /// selection or treating an offline cache hit as a current directory.
+    func currentLibraries(_ scope: LibraryScope) async throws -> [LibraryInfo] {
+        guard bound == scope else { throw NativeRequestError.stale }
+        let answer = try await transport.fetchLibraries()
+        try Task.checkCancellation()
+        guard bound == scope else { throw NativeRequestError.stale }
+        guard case .success(let bytes) = answer else { throw NativeRequestError.notReady }
+        let libraries = try LibraryWire.libraries(bytes)
+        guard Set(libraries.map(\.id)).count == libraries.count else {
+            throw LibraryWireError.mismatch("Duplicate library identifier")
+        }
+        return libraries.filter { scope.permits($0.id) }
+    }
+
     private enum LibraryLoad {
         case online([LibraryInfo])
         case cached([LibraryInfo], LibrarySyncFailure)
@@ -747,9 +762,9 @@ final class LibraryRepository {
     /// One series' bundle read on its own for a detail page (Android's
     /// occurrence hydration): verified, kept in a small memo, and never written
     /// into the sync cache, so the next sync's versions are unchanged.
-    func hydratedSeries(_ scope: LibraryScope, library: String,
-                        seriesId: String) async -> LibrarySyncResult<SeriesLibraryAccessor>? {
-        guard scope == bound, scope.permits(library) else { return nil }
+    func hydratedSeries(_ scope: LibraryScope, library: String, seriesId: String,
+                        current: @MainActor () -> Bool = { true }) async -> LibrarySyncResult<SeriesLibraryAccessor>? {
+        guard current(), scope == bound, scope.permits(library) else { return nil }
         let key = scope.partition.grant + "\n" + library + "\n" + seriesId
         if let index = hydrated.firstIndex(where: { $0.key == key }) {
             let entry = hydrated.remove(at: index)
@@ -758,14 +773,14 @@ final class LibraryRepository {
         }
         let answer: LibrarySyncResult<Data>
         do { answer = try await transport.fetchSeriesBundles(library, seriesIds: [seriesId]) } catch { return nil }
-        guard scope == bound else { return nil }
+        guard current(), scope == bound else { return nil }
         switch answer {
         case .failure(let failure):
             return .failure(failure)
         case .success(let bytes):
             do {
                 let accessor = try await store.verifiedSeries(bytes, library: library, seriesId: seriesId)
-                guard scope == bound else { return nil }
+                guard current(), scope == bound else { return nil }
                 hydrated.removeAll { $0.key == key }
                 hydrated.append((key: key, accessor: accessor))
                 if hydrated.count > Self.hydratedBundleLimit { hydrated.removeFirst(hydrated.count - Self.hydratedBundleLimit) }

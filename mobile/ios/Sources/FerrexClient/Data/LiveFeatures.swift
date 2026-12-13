@@ -20,7 +20,10 @@ struct FeatureSession: Equatable, Sendable {
 extension LiveClientData {
     func requireCurrent(_ session: FeatureSession) throws {
         try Task.checkCancellation()
-        guard session == featureSession, repository.bound == session.scope else {
+        let scope = session.scope
+        guard session == featureSession, repository.bound == scope,
+              scope.grant.accountID == ClientCoreReads.canonical(scope.authority.account),
+              UInt64(exactly: scope.grant.corpusRevision) == scope.authority.corpusRevision else {
             throw NativeRequestError.stale
         }
     }

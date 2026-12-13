@@ -81,16 +81,24 @@ final class LiveDetailRecords: DetailRecordSource {
     private func seriesItem(_ kind: ItemKind, _ media: String, series: String?, library: String, scope: LibraryScope,
                             data: LiveClientData) async -> DetailRecordLoad {
         let repository = data.repository
-        if let cached = await repository.series(scope, library: library),
-           let record = DetailMapping.record(kind, media, in: cached) {
-            guard data.scope == scope, repository.bound == scope, DetailMapping.library(of: record) == library,
+        let session = data.featureSession
+        let current = { @MainActor in
+            !Task.isCancelled && data.scope == scope && repository.bound == scope && data.featureSession == session
+        }
+        let cached = await repository.series(scope, library: library)
+        guard current() else { return .failed(message: "The session changed. Retry.") }
+        if let cached, let record = DetailMapping.record(kind, media, in: cached) {
+            guard DetailMapping.library(of: record) == library,
                   DetailMapping.seriesID(of: record) == series else {
                 return .failed(message: "The series no longer matches this title. Retry.")
             }
             return .loaded(record, freshness: freshness(of: library, data: data))
         }
         guard let series else { return .loaded(Self.missing(Self.notCached(kind)), freshness: .fresh) }
-        switch await repository.hydratedSeries(scope, library: library, seriesId: series) {
+        guard session?.scope == scope else { return .failed(message: "Sign in to resolve this series.") }
+        let result = await repository.hydratedSeries(scope, library: library, seriesId: series, current: current)
+        guard current() else { return .failed(message: "The session changed. Retry.") }
+        switch result {
         case nil:
             return .failed(message: "The session changed. Retry.")
         case .some(.failure(let failure)):
@@ -99,7 +107,7 @@ final class LiveDetailRecords: DetailRecordSource {
             guard let record = DetailMapping.record(kind, media, in: accessor) else {
                 return .loaded(Self.missing(Self.notCached(kind)), freshness: .fresh)
             }
-            guard data.scope == scope, repository.bound == scope, DetailMapping.library(of: record) == library,
+            guard DetailMapping.library(of: record) == library,
                   DetailMapping.seriesID(of: record) == series else {
                 return .failed(message: "Series bundle owner did not match")
             }

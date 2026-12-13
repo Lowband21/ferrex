@@ -31,7 +31,11 @@ extension ShellAccountScope {
     /// envelope. A torn pair starts at Home.
     func navigationBinding(_ navigation: Data) -> Data {
         var input = Data()
-        for part in [authority.server, authority.account, serverID, loginGeneration.value, fullAccess ? "full" : "playback"] {
+        var fields = [authority.server, authority.account, serverID, loginGeneration.value, fullAccess ? "full" : "playback"]
+        if let deviceID, let deviceSessionID {
+            fields += [deviceID.uuidString, deviceSessionID.uuidString]
+        }
+        for part in fields {
             input.append(contentsOf: "\(part.utf8.count):\(part)".utf8)
         }
         input.append(navigation)

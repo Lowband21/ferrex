@@ -35,7 +35,10 @@ extension LiveFeatureData {
             }
             var admitted: ShellEnvelope?
             if let envelope = request.envelope {
-                let libraries = try await data.restoreLibraries(in: session)
+                let needsList = envelope.movieLibraryId != nil || envelope.seriesLibraryId != nil
+                    || !envelope.libraries.isEmpty || envelope.viewports.contains { $0.key.hasPrefix("library:") }
+                    || envelope.layoutVisits.contains { $0.key.hasPrefix("library:") }
+                let libraries = needsList ? try await data.restoreLibraries(in: session) : [:]
                 admitted = Self.admit(envelope, libraries: libraries)
             }
             _ = try current(session)
@@ -87,16 +90,14 @@ extension LiveFeatureData {
 }
 
 extension LiveClientData {
-    /// Use the verified library list already started by follow(.ready).
-    /// Cached records are still filtered by this exact content grant.
+    /// Require a current answer when stored library state needs verification.
+    /// The startup catalog can legitimately serve a stale or empty cache.
     func restoreLibraries(in session: FeatureSession) async throws -> [String: ShellTab] {
         try requireCurrent(session)
-        await librariesListed()
+        let libraries = try await repository.currentLibraries(session.scope)
         try requireCurrent(session)
-        let state = repository.state
-        guard state.scope == session.scope else { throw NativeRequestError.stale }
         var allowed: [String: ShellTab] = [:]
-        for library in state.libraries where session.scope.permits(library.id) {
+        for library in libraries {
             switch library.kind {
             case .movies: allowed[library.id] = .movies
             case .series: allowed[library.id] = .series

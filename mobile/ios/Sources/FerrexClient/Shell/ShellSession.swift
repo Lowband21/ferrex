@@ -59,6 +59,10 @@ public struct ShellAccountScope: Hashable, Sendable {
     /// The server's identity from the access grant (`AccessSnapshot.serverId`).
     public let serverID: String
     public let loginGeneration: ShellLoginGeneration
+    /// Keep a real login bound to both the signing device and the server's
+    /// device registration. Synthetic sessions have no persisted login.
+    private(set) var deviceID: UUID?
+    private(set) var deviceSessionID: UUID?
     /// Access can change while the navigation authority and epoch stay equal.
     public let policyRevision: Int64
     public let fullAccess: Bool
@@ -88,12 +92,17 @@ public struct ShellAccountScope: Hashable, Sendable {
         self.init(authority: session.authority, serverID: session.access.serverId,
                   loginGeneration: loginGeneration, permittedLibraries: session.access.permittedLibraryIds,
                   policyRevision: session.access.policyRevision, fullAccess: session.scope == .full)
+        if session.loginGeneration != nil {
+            deviceID = session.deviceID
+            deviceSessionID = session.deviceSessionID
+        }
     }
 
     /// A different content policy or library set requires fresh resolution,
     /// including for targets with no stored library hint and for collections.
     func hasSameAccess(as other: ShellAccountScope) -> Bool {
         identity == other.identity && policyRevision == other.policyRevision && fullAccess == other.fullAccess
+            && deviceID == other.deviceID && deviceSessionID == other.deviceSessionID
             && Set(permittedLibraries) == Set(other.permittedLibraries)
     }
 
