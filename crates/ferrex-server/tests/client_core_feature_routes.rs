@@ -157,6 +157,34 @@ async fn send_edit(
     )
 }
 
+async fn seed_feature_library(pool: &PgPool) -> Result<Libraries> {
+    let libraries = Libraries::new();
+    fixture::seed(pool, libraries, 3, 1, false).await?;
+    // Home needs only the snapshot. Search and the episode reference loader
+    // also use normalized series, season and episode details.
+    for (kind, key) in [("series", id(1)), ("season", fixture::season(1))] {
+        let poster = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt)
+             VALUES($1,'poster',$2,$3,$4::media_type,100,150,0,0)"
+        ).bind(poster).bind(format!("/fixture/{kind}.jpg")).bind(key).bind(kind).execute(pool).await?;
+        let statement = if kind == "series" {
+            "INSERT INTO series_metadata(series_id,tmdb_id,name,primary_poster_image_id) VALUES($1,1000001,'Alpha',$2)"
+        } else {
+            "INSERT INTO season_metadata(season_id,tmdb_id,name,primary_poster_image_id) VALUES($1,2000001,'Season 1',$2)"
+        };
+        sqlx::query(statement)
+            .bind(key)
+            .bind(poster)
+            .execute(pool)
+            .await?;
+    }
+    sqlx::query("INSERT INTO episode_metadata(episode_id,tmdb_id,name,season_number,episode_number) VALUES($1,3000001,'Opening',1,1)")
+        .bind(fixture::episode(1,1)).execute(pool).await?;
+    fixture::refresh(pool).await?;
+    Ok(libraries)
+}
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn shared_reads_observe_the_current_identity_and_policy(
     pool: PgPool,
@@ -176,30 +204,7 @@ async fn shared_reads_observe_the_current_identity_and_policy(
         common::create_test_account(&server, &state, "feature_other").await?;
     let auth = format!("Bearer {token}");
     let other = format!("Bearer {other_token}");
-    let libraries = Libraries::new();
-    fixture::seed(&pool, libraries, 3, 1, false).await?;
-    // Home needs only the snapshot. Search and the episode reference loader
-    // also use normalized series, season and episode details.
-    for (kind, key) in [("series", id(1)), ("season", fixture::season(1))] {
-        let poster = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt)
-             VALUES($1,'poster',$2,$3,$4::media_type,100,150,0,0)"
-        ).bind(poster).bind(format!("/fixture/{kind}.jpg")).bind(key).bind(kind).execute(&pool).await?;
-        let statement = if kind == "series" {
-            "INSERT INTO series_metadata(series_id,tmdb_id,name,primary_poster_image_id) VALUES($1,1000001,'Alpha',$2)"
-        } else {
-            "INSERT INTO season_metadata(season_id,tmdb_id,name,primary_poster_image_id) VALUES($1,2000001,'Season 1',$2)"
-        };
-        sqlx::query(statement)
-            .bind(key)
-            .bind(poster)
-            .execute(&pool)
-            .await?;
-    }
-    sqlx::query("INSERT INTO episode_metadata(episode_id,tmdb_id,name,season_number,episode_number) VALUES($1,3000001,'Opening',1,1)")
-        .bind(fixture::episode(1,1)).execute(&pool).await?;
-    fixture::refresh(&pool).await?;
+    let libraries = seed_feature_library(&pool).await?;
     let policy = |revision, ids: Vec<Uuid>| UpdateContentAccessRequest {
         expected_revision: revision,
         all_libraries: false,
@@ -1080,4 +1085,129 @@ async fn check_user_actions(
             .is_err()
     );
     Ok(())
+}
+
+/// The scheduler sees files before all normalized episode details arrive.
+/// Even a fresh Following forecast can contain unavailable destinations.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_forecast_cannot_authorize_a_missing_or_withdrawn_episode(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_client_core::channels::{ChannelClient, channel_capabilities};
+
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let router: Router<()> = router.with_state(state.clone());
+    let server = TestServer::builder()
+        .http_transport()
+        .build(router.into_make_service_with_connect_info::<SocketAddr>())
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (owner, token) =
+        common::create_test_account(&server, &state, "feature_follow").await?;
+    let auth = format!("Bearer {token}");
+    let libraries = seed_feature_library(&pool).await?;
+    let grant = access(&server, &auth).await?;
+    let caps = send(&server, &auth, channel_capabilities()).await;
+    let client = ChannelClient::decode(
+        grant.clone(),
+        caps.status,
+        caps.retry.as_deref(),
+        &caps.body,
+    )?;
+    let series = media(ContentKind::Series, id(1));
+    let provider = 1_000_001;
+    let reference = ReferenceRequest::new(
+        grant.clone(),
+        &Uuid::new_v4().to_string(),
+        std::slice::from_ref(&series),
+    )?;
+    let a = send(&server, &auth, reference.request()?).await;
+    let local = reference
+        .decode_series(provider, a.status, a.retry.as_deref(), &a.body)?
+        .context("matching local series")?;
+    let follow =
+        client.follow(&Uuid::new_v4().to_string(), &local.item, provider)?;
+    let a = send(&server, &auth, follow.request(&grant)?).await;
+    let added = follow.decode(a.status, a.retry.as_deref(), &a.body)?;
+    assert!(!added.already_following);
+    let again =
+        client.follow(&Uuid::new_v4().to_string(), &local.item, provider)?;
+    let a = send(&server, &auth, again.request(&grant)?).await;
+    let existing = again.decode(a.status, a.retry.as_deref(), &a.body)?;
+    assert!(existing.already_following);
+    assert_eq!(existing.channel, added.channel);
+    let a = send(&server, &auth, client.following()?).await;
+    let members =
+        client.decode_following(a.status, a.retry.as_deref(), &a.body)?;
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].channel_id, added.channel);
+    assert_eq!(members[0].series, provider);
+
+    let limit = client.support().max_forecast;
+    let a = send(&server, &auth, client.forecast(&added.channel, limit)?).await;
+    let forecast = client.decode_forecast(
+        existing.revision,
+        limit,
+        a.status,
+        a.retry.as_deref(),
+        &a.body,
+    )?;
+    assert!(!forecast.stale);
+    let items: Vec<_> =
+        forecast.programme.into_iter().map(|p| p.item).collect();
+    assert_eq!(items.len(), 3);
+    let first = media(ContentKind::Episode, fixture::episode(1, 1));
+    let rows = resolve_programme(&server, &auth, &items).await?;
+    let available: Vec<_> =
+        rows.iter().filter_map(|r| r.route.as_ref()).collect();
+    assert_eq!(available.len(), 1);
+    assert_eq!(available[0].item, first);
+
+    for number in [2i32, 3] {
+        sqlx::query("INSERT INTO episode_metadata(episode_id,tmdb_id,name,season_number,episode_number) VALUES($1,$2,$3,1,$4)")
+            .bind(fixture::episode(1, number as u128)).bind(3_000_000 + number)
+            .bind(format!("Episode {number}")).bind(number)
+            .execute(&pool).await?;
+    }
+    fixture::refresh(&pool).await?;
+    let complete = resolve_programme(&server, &auth, &items).await?;
+    assert_eq!(complete.len(), 3);
+    for (item, row) in items.iter().zip(complete) {
+        let route = row.route.context("normalized episode")?;
+        assert_eq!(&route.item, item);
+        assert_eq!(route.library_id, libraries.series.to_string());
+        assert_eq!(route.series_id.as_ref(), Some(&series.media_id));
+    }
+
+    state
+        .unit_of_work()
+        .content_access
+        .update_policy(
+            owner,
+            owner,
+            UpdateContentAccessRequest {
+                expected_revision: grant.policy_revision,
+                all_libraries: false,
+                library_ids: vec![LibraryId(libraries.movies)],
+            },
+        )
+        .await?;
+    let hidden = resolve_programme(&server, &auth, &items).await?;
+    assert_eq!(hidden.len(), 3);
+    assert!(hidden.iter().all(|r| r.route.is_none()));
+    Ok(())
+}
+
+async fn resolve_programme(
+    server: &TestServer,
+    auth: &str,
+    items: &[ContentId],
+) -> Result<Vec<ferrex_client_core::references::ContentResolution>> {
+    let grant = access(server, auth).await?;
+    let request =
+        ReferenceRequest::new(grant, &Uuid::new_v4().to_string(), items)?;
+    let a = send(server, auth, request.request()?).await;
+    Ok(request.decode(a.status, a.retry.as_deref(), &a.body)?)
 }
