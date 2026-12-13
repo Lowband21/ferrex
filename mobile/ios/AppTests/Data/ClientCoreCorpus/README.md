@@ -35,6 +35,7 @@ literal plus its final newline against that hash, so an edit here fails.
 | `seriesWatch*` | `series_watch/` | `SeriesWatchHandle.decode` |
 | `nextEpisode*` | `next_episode/` | `decodeNextEpisode` |
 | `mediaReferences` | `media_references/` | `ReferenceRequestHandle.decode` |
+| `movieReference` | `movie_reference/` | `ReferenceRequestHandle.decodeMovie` |
 
 `catalog_index/` holds an all-libraries answer and the answer for an account
 that may read no library; `catalog_index_library/` holds one library's answer

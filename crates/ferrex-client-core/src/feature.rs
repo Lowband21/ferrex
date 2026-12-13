@@ -163,7 +163,10 @@ impl FeatureGrant {
     pub fn validate(&self) -> Result<(), FeatureRequestError> {
         id(&self.account_id)?;
         id(&self.server_id)?;
-        if self.permitted_libraries.len() > crate::WINDOW_MAX {
+        if self.policy_revision <= 0
+            || self.corpus_revision <= 0
+            || self.permitted_libraries.len() > crate::WINDOW_MAX
+        {
             return Err(FeatureRequestError::Invalid);
         }
         for library in &self.permitted_libraries {

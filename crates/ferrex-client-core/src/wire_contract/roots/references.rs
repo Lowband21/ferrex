@@ -157,6 +157,16 @@ fn missing_only_when_the_exact_authority_and_complete_batch_match() {
         |a| a.items[3].library_id = Some(LibraryId(id(0xa1))),
         |a| {
             if let Some(Media::Episode(e)) = &mut a.items[3].reference {
+                e.file.library_id = LibraryId(id(0xa1));
+            }
+        },
+        |a| {
+            if let Some(Media::Episode(e)) = &mut a.items[3].reference {
+                e.file.media_id = MediaID::Episode(EpisodeID(id(0x402)));
+            }
+        },
+        |a| {
+            if let Some(Media::Episode(e)) = &mut a.items[3].reference {
                 e.series_id = SeriesID(uuid::Uuid::nil());
             }
         },
@@ -194,6 +204,16 @@ fn request_is_authorized_bounded_and_unique() {
         ReferenceRequest::new(grant(), &id(1).to_string(), items)
     };
     assert!(build(&batch).is_ok());
+    for (policy, corpus) in [(0, 1), (1, 0), (-1, 1), (1, -1)] {
+        let invalid = FeatureGrant {
+            policy_revision: policy,
+            corpus_revision: corpus,
+            ..grant()
+        };
+        assert!(
+            ReferenceRequest::new(invalid, &id(1).to_string(), &batch).is_err()
+        );
+    }
     assert!(build(&[]).is_err());
     batch.push(ContentId::from(MediaID::Movie(MovieID(id(51)))));
     assert!(build(&batch).is_err());

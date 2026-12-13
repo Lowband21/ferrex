@@ -8,8 +8,8 @@ import FerrexConnectFfi
 /// Detail records from library sync (DET-01 to DET-06), as Android's
 /// `DetailCache.resolve` reads them.
 ///
-/// - A movie comes from its library's movie batches; a cache miss syncs that
-///   library once and reads again.
+/// - Cached movies come from library sync. An unplaced or uncached movie
+///   uses one current reference without waiting for a library archive.
 /// - A series, season or episode comes from its library's series bundles
 ///   when that archive was synced (Retry on a series library); otherwise its
 ///   series' one bundle is fetched on its own (Android's occurrence
@@ -33,6 +33,9 @@ final class LiveDetailRecords: DetailRecordSource {
               item.library.map({ scope.permits($0.lowercased()) }) ?? true else {
             return .loaded(Self.missing("This title is outside the libraries this account may browse."), freshness: .fresh)
         }
+        if item.kind == .movie {
+            return await movie(item, media: media, scope: scope, data: data)
+        }
         var target = item
         if item.library == nil || ((item.kind == .season || item.kind == .episode) && item.series == nil) {
             guard let session = data.featureSession, session.scope == scope else {
@@ -52,31 +55,27 @@ final class LiveDetailRecords: DetailRecordSource {
         guard let library = target.library.flatMap(LibraryIdentity.canonical), scope.permits(library) else {
             return .loaded(Self.missing("This title is outside the libraries this account may browse."), freshness: .fresh)
         }
-        switch item.kind {
-        case .movie:
-            return await movie(media, library: library, scope: scope, data: data)
-        case .series, .season, .episode:
-            let series = item.kind == .series ? media : target.series.flatMap(LibraryIdentity.canonical)
-            return await seriesItem(item.kind, media, series: series, library: library, scope: scope, data: data)
-        }
+        let series = item.kind == .series ? media : target.series.flatMap(LibraryIdentity.canonical)
+        return await seriesItem(item.kind, media, series: series, library: library, scope: scope, data: data)
     }
 
-    private func movie(_ media: String, library: String, scope: LibraryScope, data: LiveClientData) async -> DetailRecordLoad {
-        let repository = data.repository
-        var accessor = await repository.movies(scope, library: library)
-        if accessor?.movieById(media) == nil {
-            await data.librariesListed()
-            if let info = repository.state.libraries.first(where: { $0.id == library && $0.kind == .movies }) {
-                await repository.syncMovieLibrary(scope, info)
-                accessor = await repository.movies(scope, library: library)
+    private func movie(_ item: ItemKey, media: String, scope: LibraryScope, data: LiveClientData) async -> DetailRecordLoad {
+        let session = data.featureSession
+        if let library = item.library.flatMap(LibraryIdentity.canonical),
+           let accessor = await data.repository.movies(scope, library: library), let movie = accessor.movieById(media) {
+            guard data.scope == scope, data.repository.bound == scope, data.featureSession == session,
+                  movie.libraryId.canonical == library else { return .failed(message: "The session changed. Retry.") }
+            return .loaded(.movie(DetailMapping.movie(movie)), freshness: freshness(of: library, data: data))
+        }
+        guard let session, session.scope == scope else { return .failed(message: "Sign in to resolve this title.") }
+        do {
+            guard let movie = try await data.resolvedMovie(item, in: session) else {
+                return .loaded(Self.missing("This movie is no longer available."), freshness: .fresh)
             }
+            return .loaded(.movie(movie), freshness: .fresh)
+        } catch {
+            return .failed(message: "This movie could not be checked. Retry.")
         }
-        guard data.scope == scope, repository.bound == scope else { return .failed(message: "The session changed. Retry.") }
-        guard let movie = accessor?.movieById(media) else {
-            return .loaded(Self.missing("Movie not found in the selected repository cache. Retry cache sync or recover the connection."),
-                           freshness: freshness(of: library, data: data))
-        }
-        return .loaded(.movie(DetailMapping.movie(movie)), freshness: freshness(of: library, data: data))
     }
 
     private func seriesItem(_ kind: ItemKind, _ media: String, series: String?, library: String, scope: LibraryScope,

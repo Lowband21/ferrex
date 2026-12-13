@@ -4,7 +4,7 @@ use ferrex_client_core::{
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
     references::{
         ContentId, ContentKind, ContentResolution, ContentRoute,
-        ReferenceRequest,
+        ReferenceRequest, ResolvedCredit, ResolvedMovie, ResolvedRelated,
     },
 };
 use std::sync::Arc;
@@ -68,4 +68,55 @@ impl ReferenceRequestHandle {
     ) -> Result<Vec<ContentResolution>, ResponseError> {
         self.0.decode(status, retry_after.as_deref(), &body)
     }
+
+    pub fn decode_movie(
+        &self,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<Option<ResolvedMovie>, ResponseError> {
+        self.0.decode_movie(status, retry_after.as_deref(), &body)
+    }
+}
+
+#[uniffi::remote(Record)]
+pub struct ResolvedCredit {
+    pub id: String,
+    pub name: String,
+    pub role: Option<String>,
+    pub department: Option<String>,
+    pub profile: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ResolvedRelated {
+    pub tmdb_id: Option<i64>,
+    pub title: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ResolvedMovie {
+    pub route: ContentRoute,
+    pub title: String,
+    pub tmdb_id: Option<i64>,
+    pub tagline: Option<String>,
+    pub overview: Option<String>,
+    pub release_date: Option<String>,
+    pub runtime_minutes: Option<u32>,
+    pub content_rating: Option<String>,
+    pub vote_average: Option<f32>,
+    pub genres: Vec<String>,
+    pub status: Option<String>,
+    pub poster: Option<String>,
+    pub backdrop: Option<String>,
+    pub cast: Vec<ResolvedCredit>,
+    pub crew: Vec<ResolvedCredit>,
+    pub recommendations: Vec<ResolvedRelated>,
+    pub similar: Vec<ResolvedRelated>,
+    pub file_id: String,
+    pub file_name: Option<String>,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+    pub color_transfer: Option<String>,
+    pub duration_seconds: Option<f64>,
 }

@@ -18,6 +18,116 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
+    /// `movie_reference/detail.json`: A verified movie with its own file outside the sync cache. (3398 bytes)
+    static let movieReference = Answer(path: "movie_reference/detail.json", status: 200, retryAfter: nil,
+        sha256: "38d3f312d00d3a781593f8234ef448aa16da8727e4fdc56c6d29adb393b852b0", text: #"""
+        {
+          "data": {
+            "authority": {
+              "account_id": "00000000-0000-4000-8000-000000000acc",
+              "corpus_revision": 11,
+              "policy_revision": 7,
+              "server_id": "00000000-0000-4000-8000-00000000005e"
+            },
+            "items": [
+              {
+                "library_id": "00000000-0000-4000-8000-0000000000a1",
+                "media_id": {
+                  "Movie": "00000000-0000-4000-8000-000000000110"
+                },
+                "reference": {
+                  "Movie": {
+                    "details": {
+                      "alternative_titles": [],
+                      "backdrop_path": null,
+                      "budget": null,
+                      "cast": [],
+                      "collection": null,
+                      "content_rating": null,
+                      "content_ratings": [],
+                      "crew": [],
+                      "external_ids": {
+                        "facebook_id": null,
+                        "freebase_id": null,
+                        "freebase_mid": null,
+                        "imdb_id": null,
+                        "instagram_id": null,
+                        "tiktok_id": null,
+                        "tvdb_id": null,
+                        "twitter_id": null,
+                        "wikidata_id": null,
+                        "youtube_id": null
+                      },
+                      "genres": [
+                        {
+                          "id": 18,
+                          "name": "Drama"
+                        }
+                      ],
+                      "homepage": null,
+                      "id": 700,
+                      "images": {
+                        "backdrops": [],
+                        "logos": [],
+                        "posters": [],
+                        "stills": []
+                      },
+                      "keywords": [],
+                      "logo_path": null,
+                      "metadata_coverage": [],
+                      "original_language": "en",
+                      "original_title": null,
+                      "overview": "  A summer on the coast. ",
+                      "popularity": null,
+                      "poster_path": null,
+                      "primary_backdrop_iid": null,
+                      "primary_poster_iid": "00000000-0000-4000-8000-000000000910",
+                      "production_companies": [],
+                      "production_countries": [],
+                      "recommendations": [],
+                      "release_date": "2023-01-02",
+                      "release_dates": [],
+                      "revenue": null,
+                      "runtime": 101,
+                      "similar": [],
+                      "spoken_languages": [],
+                      "status": null,
+                      "tagline": null,
+                      "title": "Harbour",
+                      "translations": [],
+                      "videos": [],
+                      "vote_average": 7.5,
+                      "vote_count": null
+                    },
+                    "endpoint": "/movies/1",
+                    "file": {
+                      "created_at": "2023-11-14T22:13:20Z",
+                      "discovered_at": "2023-11-14T22:13:20Z",
+                      "filename": "harbour.mkv",
+                      "id": "00000000-0000-4000-8000-0000000000f2",
+                      "library_id": "00000000-0000-4000-8000-0000000000a1",
+                      "media_file_metadata": null,
+                      "media_id": {
+                        "Movie": "00000000-0000-4000-8000-000000000110"
+                      },
+                      "path": "/private/harbour.mkv",
+                      "size": 5000
+                    },
+                    "id": "00000000-0000-4000-8000-000000000110",
+                    "library_id": "00000000-0000-4000-8000-0000000000a1",
+                    "title": "Harbour",
+                    "tmdb_id": 700
+                  }
+                }
+              }
+            ],
+            "request_id": "00000000-0000-4000-8000-00000000beef",
+            "schema_version": 1
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `collection_preview/movies.json`: Complete preview of the catalog library movies. (1151 bytes)
     static let collectionPreview = Answer(path: "collection_preview/movies.json", status: 200, retryAfter: nil,
         sha256: "c9efe0eb96ad4f10673888e812fb1752aebc45a1628ef68ff504733f7525bafd", text: #"""
@@ -2232,6 +2342,7 @@ enum ClientCoreCorpus {
 
     /// Every answer above, for the byte check.
     static let all: [Answer] = [
+        movieReference,
         collectionPreview,
         collectionActions,
         collectionEdit,

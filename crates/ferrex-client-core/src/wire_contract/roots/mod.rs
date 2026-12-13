@@ -8,6 +8,7 @@ mod discover;
 mod editing;
 mod errors;
 pub(crate) mod home;
+mod movie;
 mod references;
 mod search;
 pub(crate) mod watch;
@@ -35,6 +36,7 @@ pub(crate) fn all() -> Vec<Root> {
         catalog_index::capabilities_root(),
         errors::root(),
         references::root(),
+        movie::root(),
         browse::root(),
         editing::capabilities_root(),
         editing::root(),

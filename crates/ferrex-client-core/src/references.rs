@@ -22,6 +22,9 @@ use ferrex_api_types::{
 };
 use std::collections::HashSet;
 
+mod movie;
+pub use movie::{ResolvedCredit, ResolvedMovie, ResolvedRelated};
+
 /// The wire kind is part of a media identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContentKind {
@@ -123,6 +126,19 @@ impl ContentRoute {
         if !grant.permitted_libraries.contains(&library_id) {
             return Err(ResponseError::Forbidden);
         }
+        // A movie or episode can eventually launch playback. Never give
+        // a route to a row whose embedded file belongs to another item or
+        // library, including when a caller only asked for the route.
+        let file = match media {
+            Media::Movie(v) => Some(&v.file),
+            Media::Episode(v) => Some(&v.file),
+            Media::Season(_) | Media::Series(_) => None,
+        };
+        if file.is_some_and(|v| {
+            v.id.is_nil() || v.library_id != library || v.media_id != key
+        }) {
+            return Err(ResponseError::Malformed);
+        }
         Ok(Self {
             item: key.into(),
             library_id,
@@ -198,6 +214,19 @@ impl ReferenceRequest {
         retry_after: Option<&str>,
         body: &[u8],
     ) -> Result<Vec<ContentResolution>, ResponseError> {
+        Ok(self
+            .checked(status, retry_after, body)?
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect())
+    }
+
+    fn checked(
+        &self,
+        status: u16,
+        retry_after: Option<&str>,
+        body: &[u8],
+    ) -> Result<Vec<(ContentResolution, Option<Media>)>, ResponseError> {
         let answer: ResolveMediaReferencesResponse = response::decode(
             status,
             retry_after,
@@ -219,22 +248,25 @@ impl ReferenceRequest {
                 if row.media_id != *key {
                     return Err(ResponseError::Malformed);
                 }
-                let route = match (row.library_id, row.reference) {
+                let route = match (row.library_id, row.reference.as_ref()) {
                     (None, None) => None,
                     (Some(library), Some(media)) => {
                         Some(ContentRoute::checked(
                             &self.grant,
                             *key,
                             library,
-                            &media,
+                            media,
                         )?)
                     }
                     _ => return Err(ResponseError::Malformed),
                 };
-                Ok(ContentResolution {
-                    item: (*key).into(),
-                    route,
-                })
+                Ok((
+                    ContentResolution {
+                        item: (*key).into(),
+                        route,
+                    },
+                    row.reference,
+                ))
             })
             .collect()
     }

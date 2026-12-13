@@ -70,6 +70,34 @@ const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting
 
 pub(crate) const TABLE: &[Strict] = &[
     Strict {
+        root: "movie_reference",
+        path: "$.data.authority",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "MediaReferenceAuthority also binds the next request",
+        ),
+        fallback: "Keep the detail unavailable and offer Retry",
+    },
+    Strict {
+        root: "movie_reference",
+        path: "$.data.items[].media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: "An unknown ID cannot establish absence",
+    },
+    Strict {
+        root: "movie_reference",
+        path: "$.data.items[].reference",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Externally tagged Media must have exactly one variant",
+        ),
+        fallback: "Keep the detail unavailable and offer Retry",
+    },
+    Strict {
         root: "collection_preview",
         path: "$.data.normalized_query",
         probe: Probe::UnknownKey,

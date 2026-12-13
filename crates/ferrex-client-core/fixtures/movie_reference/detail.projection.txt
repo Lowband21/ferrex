@@ -1,0 +1,51 @@
+Some(
+    ResolvedMovie {
+        route: ContentRoute {
+            item: ContentId {
+                kind: Movie,
+                media_id: "00000000-0000-4000-8000-000000000110",
+            },
+            library_id: "00000000-0000-4000-8000-0000000000a1",
+            series_id: None,
+            season_id: None,
+        },
+        title: "Harbour",
+        tmdb_id: Some(
+            700,
+        ),
+        tagline: None,
+        overview: Some(
+            "A summer on the coast.",
+        ),
+        release_date: Some(
+            "2023-01-02",
+        ),
+        runtime_minutes: Some(
+            101,
+        ),
+        content_rating: None,
+        vote_average: Some(
+            7.5,
+        ),
+        genres: [
+            "Drama",
+        ],
+        status: None,
+        poster: Some(
+            "00000000-0000-4000-8000-000000000910",
+        ),
+        backdrop: None,
+        cast: [],
+        crew: [],
+        recommendations: [],
+        similar: [],
+        file_id: "00000000-0000-4000-8000-0000000000f2",
+        file_name: Some(
+            "harbour.mkv",
+        ),
+        video_codec: None,
+        audio_codec: None,
+        color_transfer: None,
+        duration_seconds: None,
+    },
+)

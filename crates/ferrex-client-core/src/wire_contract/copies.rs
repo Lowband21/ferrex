@@ -25,6 +25,11 @@ const IOS: &str = concat!(
 /// order. Every fixture has exactly one entry.
 const IOS_ANSWERS: &[(&str, &str, &str)] = &[
     (
+        "movie_reference/detail.json",
+        "movieReference",
+        "A verified movie with its own file outside the sync cache.",
+    ),
+    (
         "collection_preview/movies.json",
         "collectionPreview",
         "Complete preview of the catalog library movies.",

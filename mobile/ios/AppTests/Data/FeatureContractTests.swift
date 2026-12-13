@@ -16,6 +16,9 @@ final class FeatureContractTests: XCTestCase {
                      ContentId(kind: .season, mediaId: id(0x301)), ContentId(kind: .episode, mediaId: id(0x401))]
         let batch = try ReferenceRequestHandle(grant: grant, requestId: id(0xbeef), items: items)
         let answer = ClientCoreCorpus.mediaReferences.body
+        let invalid = FeatureGrant(accountId: grant.accountId, serverId: grant.serverId, policyRevision: 7,
+                                   corpusRevision: 0, permittedLibraries: grant.permittedLibraries)
+        XCTAssertThrowsError(try ReferenceRequestHandle(grant: invalid, requestId: id(0xbeef), items: items))
         XCTAssertEqual(try batch.request().method, .post)
         let rows = try batch.decode(status: 200, retryAfter: nil, body: answer)
         XCTAssertEqual(rows.map(\.item), items)
@@ -137,5 +140,15 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertEqual(cmd.kind, "create_browse")
         XCTAssertNil(cmd.collection)
         XCTAssertEqual(try collectionWritePlan(command: cmd, serverId: grant.serverId).path, "/api/v1/collections/browse")
+    }
+
+    func testAColdMovieIsBoundToItsFileAndLibrary() throws {
+        let request = try ReferenceRequestHandle(grant: grant, requestId: id(0xbeef),
+                                                 items: [ContentId(kind: .movie, mediaId: id(0x110))])
+        let movie = try XCTUnwrap(request.decodeMovie(status: 200, retryAfter: nil, body: ClientCoreCorpus.movieReference.body))
+        XCTAssertEqual(movie.route.libraryId, id(0xa1))
+        XCTAssertEqual(movie.fileId, id(0xf2))
+        XCTAssertEqual(movie.overview, "A summer on the coast.")
+        XCTAssertEqual(movie.runtimeMinutes, 101)
     }
 }

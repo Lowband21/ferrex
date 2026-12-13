@@ -158,8 +158,7 @@ final class LiveClientDataTests: XCTestCase {
         guard case .loaded(.missing, _) = foreign else { return XCTFail("Expected missing, got \(foreign)") }
         let absent = await fixture.records.record(for: ItemKey(kind: .movie, media: LibraryFixtures.id(78), series: nil,
                                                                 library: fixture.sync.movies))
-        guard case .loaded(.missing(_, let message), _) = absent else { return XCTFail("Expected missing, got \(absent)") }
-        XCTAssertEqual(message, "Movie not found in the selected repository cache. Retry cache sync or recover the connection.")
+        guard case .failed = absent else { return XCTFail("An unanswered lookup cannot establish deletion.") }
     }
 
     /// A refusal of content access withdraws what was read until the same
