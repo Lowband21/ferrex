@@ -271,10 +271,12 @@ public final class NativeAuthorityOwner {
     /// device name and recovery capabilities.
     public convenience init(identity: NativeClientIdentity, cacheDirectory: URL, player: AVPlayer = AVPlayer()) {
         self.init(store: KeychainSecretStore(service: identity.keychainService), cacheDirectory: cacheDirectory,
-                  player: player, connection: DirectConnectionHost(), platformEvents: true, identity: identity)
+                  player: player, connection: DirectConnectionHost(), platformEvents: true, identity: identity,
+                  removalDirectory: URL.applicationSupportDirectory.appending(path: "Ferrex/SessionRemoval-v1", directoryHint: .isDirectory))
     }
     init(store: any SecretStore, cacheDirectory: URL, player: AVPlayer,
          connection: any NativeConnectionPort, platformEvents: Bool, identity: NativeClientIdentity = .engineering,
+         removalDirectory: URL? = nil,
          audioSession: any NativeAudioSessionPort = SystemAudioSession(), journalDirectory: URL? = nil) {
         self.audioSession = audioSession
         self.identity = identity
@@ -286,7 +288,7 @@ public final class NativeAuthorityOwner {
         self.connection = connection
         self.platformEvents = platformEvents
         self.store = store
-        self.vault = SessionVault(store: store)
+        self.vault = SessionVault(store: store, removalDirectory: removalDirectory)
         self.cache = ScopedContentCache(directory: cacheDirectory)
         self.player = player
         self.transport = CookiePlaybackTransport(player: player)

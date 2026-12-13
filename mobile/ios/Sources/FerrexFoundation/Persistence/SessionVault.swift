@@ -32,6 +32,9 @@ public actor SessionVault {
         let scope: Scope
         var credentials: Credentials?
         var pending: [PendingOperation]
+        // Independent of the account, login, signing key and device. Older
+        // records acquire a random marker name on their next publication.
+        var removalID: UUID?
     }
     private struct Refresh {
         let id: UUID
@@ -41,11 +44,20 @@ public actor SessionVault {
     private var ticket: Ticket?
     private var record: Record?
     private var refresh: Refresh?
-    // A locked Keychain may still contain a locally revoked session.
-    // Keep only its scope until the removal can be written.
-    private var unfinishedRevocations = Set<Scope>()
+    private let removalDirectory: URL?
+    private var restoredRemovalID: UUID?
+    private struct Removal { let id: UUID? }
+    private var unfinishedRevocations: [Scope: Removal] = [:]
 
-    public init(store: any SecretStore) { self.store = store }
+    public init(store: any SecretStore) {
+        self.store = store
+        removalDirectory = nil
+    }
+
+    init(store: any SecretStore, removalDirectory: URL?) {
+        self.store = store
+        self.removalDirectory = removalDirectory
+    }
 
     private func key(_ scope: Scope) throws -> String {
         let encoder = JSONEncoder()
@@ -69,6 +81,7 @@ public actor SessionVault {
         refresh?.task.cancel()
         refresh = nil
         record = nil
+        restoredRemovalID = nil
         let next = Ticket(id: UUID(), scope: scope)
         ticket = next
         return next
@@ -78,14 +91,25 @@ public actor SessionVault {
     /// this method nor process startup publishes it as an authenticated session.
     public func restoredCandidate(for supplied: Ticket) throws -> Credentials? {
         try require(supplied)
-        try finishRevocation(of: supplied.scope)
-        guard let bytes = try store.read(key(supplied.scope)) else { return nil }
+        let saved = try load(supplied.scope)
+        restoredRemovalID = saved?.removalID
+        return saved?.credentials
+    }
+
+    private func load(_ scope: Scope) throws -> Record? {
+        try finishRevocation(of: scope)
+        guard let bytes = try store.read(key(scope)) else { return nil }
+        guard bytes.count <= 256 * 1_024 else { throw Failure.corrupt }
         let saved: Record
         do { saved = try JSONDecoder().decode(Record.self, from: bytes) }
         catch { throw Failure.corrupt }
-        guard saved.version == 1, saved.scope == supplied.scope,
-              bytes.count <= 256 * 1_024 else { throw Failure.corrupt }
-        return saved.credentials
+        guard saved.version == 1, saved.scope == scope else { throw Failure.corrupt }
+        if let id = saved.removalID, try markedForRemoval(id) {
+            unfinishedRevocations[scope] = Removal(id: id)
+            try finishRevocation(of: scope)
+            return nil
+        }
+        return saved
     }
 
     /// Complete login/validated restoration only after the durable write. The
@@ -93,16 +117,9 @@ public actor SessionVault {
     public func publish(_ credentials: Credentials, for supplied: Ticket) throws {
         try require(supplied)
         guard record == nil, refresh == nil else { throw Failure.stale }
-        try finishRevocation(of: supplied.scope)
-        var pending: [PendingOperation] = []
-        if let bytes = try store.read(key(supplied.scope)) {
-            let old: Record
-            do { old = try JSONDecoder().decode(Record.self, from: bytes) }
-            catch { throw Failure.corrupt }
-            guard old.version == 1, old.scope == supplied.scope else { throw Failure.corrupt }
-            pending = old.pending
-        }
-        let next = Record(version: 1, scope: supplied.scope, credentials: credentials, pending: pending)
+        let old = try load(supplied.scope)
+        let next = Record(version: 1, scope: supplied.scope, credentials: credentials,
+                          pending: old?.pending ?? [], removalID: removalDirectory == nil ? nil : UUID())
         try persist(next)
         record = next
     }
@@ -160,13 +177,12 @@ public actor SessionVault {
         if let published = record {
             value = published
         } else {
-            guard let bytes = try store.read(key(supplied.scope)), bytes.count <= 256 * 1_024 else { throw Failure.corrupt }
-            do { value = try JSONDecoder().decode(Record.self, from: bytes) }
-            catch { throw Failure.corrupt }
-            guard value.version == 1, value.scope == supplied.scope else { throw Failure.corrupt }
+            guard let restored = try load(supplied.scope) else { throw Failure.signedOut }
+            value = restored
         }
         guard value.credentials == previous else { throw Failure.stale }
         value.credentials = next
+        if removalDirectory != nil, value.removalID == nil { value.removalID = UUID() }
         // A failed persistence leaves the old complete bundle in memory; never
         // expose half a rotation or claim it survived process termination.
         try persist(value)
@@ -185,16 +201,60 @@ public actor SessionVault {
         try require(supplied)
         refresh?.task.cancel()
         refresh = nil
+        unfinishedRevocations[supplied.scope] = Removal(id: record?.removalID ?? restoredRemovalID)
         record = nil
+        restoredRemovalID = nil
         ticket = nil
-        unfinishedRevocations.insert(supplied.scope)
         try finishRevocation(of: supplied.scope)
     }
 
     private func finishRevocation(of scope: Scope) throws {
-        guard unfinishedRevocations.contains(scope) else { return }
-        try persist(Record(version: 1, scope: scope, credentials: nil, pending: []))
-        unfinishedRevocations.remove(scope)
+        guard let removal = unfinishedRevocations[scope] else { return }
+        do {
+            try persist(Record(version: 1, scope: scope, credentials: nil, pending: []))
+        } catch {
+            // Keep the in-memory block even if both local stores fail. The
+            // original Keychain error must remain visible to the caller.
+            if let id = removal.id { try? markForRemoval(id) }
+            throw error
+        }
+        unfinishedRevocations[scope] = nil
+        if let id = removal.id, let removalDirectory {
+            let file = removalDirectory.appendingPathComponent(id.uuidString)
+            if (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
+    /// A failed Keychain write can outlive this process. An empty, protected
+    /// file can only suppress restoration of the exact record that named it.
+    /// No account or server information goes into the name or file.
+    private func markForRemoval(_ id: UUID) throws {
+        guard var directory = removalDirectory else { return }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let file = directory.appendingPathComponent(id.uuidString)
+        #if os(iOS)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+        try Data().write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try Data().write(to: file, options: .atomic)
+        #endif
+    }
+
+    private func markedForRemoval(_ id: UUID) throws -> Bool {
+        guard let removalDirectory else { return false }
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: removalDirectory.appendingPathComponent(id.uuidString).path)
+            return true
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return false
+        } catch {
+            throw Failure.corrupt
+        }
     }
 
     public func enqueue(_ operation: PendingOperation, for supplied: Ticket) throws {

@@ -196,6 +196,56 @@ final class SessionVaultTests: XCTestCase {
         XCTAssertEqual(result, rotated)
     }
 
+    func testUnfinishedSignOutIsScopedAndSettledBeforeAnotherLoginPublishes() async throws {
+        let store = MemorySecretStore()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vault = SessionVault(store: store, removalDirectory: directory)
+        let other = await vault.begin(bob)
+        try await vault.publish(new, for: other)
+        let login = await vault.begin(alice)
+        try await vault.publish(old, for: login)
+        try await vault.enqueue(.init(id: UUID(), payload: Data("retired".utf8)), for: login)
+        store.fail(.unavailable(-25308))
+        do { try await vault.revoke(login); XCTFail("Expected storage failure") }
+        catch { XCTAssertEqual(error as? SecretStoreError, .unavailable(-25308)) }
+
+        store.fail(nil)
+        let restarted = SessionVault(store: store, removalDirectory: directory)
+        let unaffected = try await restarted.beginAndRestore(bob)
+        XCTAssertEqual(unaffected, new)
+        let markers = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(markers.count, 1)
+        let fresh = await restarted.begin(alice)
+        try await restarted.publish(new, for: fresh)
+        let pending = try await restarted.pending(for: fresh)
+        XCTAssertTrue(pending.isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        let again = SessionVault(store: store, removalDirectory: directory)
+        let current = try await again.beginAndRestore(alice)
+        XCTAssertEqual(current, new)
+    }
+
+    func testLegacyRecordGainsRemovalProtectionWhenRotatedBeforePublication() async throws {
+        let store = MemorySecretStore()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // The old vault did not write a marker name into the credential record.
+        let legacy = SessionVault(store: store)
+        let ticket = await legacy.begin(alice)
+        try await legacy.publish(old, for: ticket)
+        let vault = SessionVault(store: store, removalDirectory: directory)
+        let restored = await vault.begin(alice)
+        let replacement = new
+        _ = try await vault.refresh(for: restored, rejected: old) { _ in replacement }
+        store.fail(.unavailable(-25308))
+        do { try await vault.revoke(restored); XCTFail("Expected storage failure") } catch {}
+        store.fail(nil)
+        let next = SessionVault(store: store, removalDirectory: directory)
+        let result = try await next.beginAndRestore(alice)
+        XCTAssertNil(result)
+    }
+
     func testFailedRevocationKeepsInMemorySessionRevoked() async throws {
         let store = MemorySecretStore()
         let vault = SessionVault(store: store)

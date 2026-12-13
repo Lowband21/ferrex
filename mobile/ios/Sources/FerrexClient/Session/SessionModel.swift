@@ -126,7 +126,8 @@ public final class SessionModel {
 
     /// What the recovery screen shows for `failure`.
     public func recovery(for failure: NativeSessionFailure) -> SessionRecovery {
-        SessionRecovery(failure: failure, view: view)
+        if endedBySignOut, failure == .secureStorageUnavailable { return .unfinishedSignOut }
+        return SessionRecovery(failure: failure, view: view)
     }
 
     /// Why sign-in is shown again, in the lifecycle's copy when it has some;

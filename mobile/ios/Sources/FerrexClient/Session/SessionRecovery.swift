@@ -36,6 +36,13 @@ public struct SessionRecovery: Equatable {
         self.actions = actions
     }
 
+    static var unfinishedSignOut: SessionRecovery {
+        SessionRecovery(title: "Sign-out needs attention",
+                        detail: "Access has stopped, but Ferrex couldn’t finish removing the saved session. "
+                            + "Unlock this iPhone and return to Ferrex to retry.",
+                        actions: [])
+    }
+
     private static func native(_ failure: NativeSessionFailure) -> SessionRecovery {
         switch failure {
         case .connection(let reason):

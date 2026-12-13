@@ -387,6 +387,13 @@ final class SessionModelTests: XCTestCase {
         await lockedModel.signOut()
         XCTAssertEqual(locked.calls, [.logout])
         XCTAssertEqual(lockedModel.route, .recovery(.secureStorageUnavailable))
+        let message = lockedModel.recovery(for: .secureStorageUnavailable)
+        XCTAssertEqual(message.title, "Sign-out needs attention")
+        XCTAssertTrue(message.detail.contains("return to Ferrex"))
+        XCTAssertTrue(message.actions.isEmpty)
+        locked.publish(.ready(F.identity()))
+        locked.publish(.failed(.secureStorageUnavailable))
+        XCTAssertEqual(lockedModel.recovery(for: .secureStorageUnavailable).title, "Saved sign-in unavailable")
     }
 
     /// Recovery actions: Sign out and Reset connection end the content at

@@ -534,6 +534,57 @@ final class NativeDeviceLoginTests: XCTestCase {
         XCTAssertEqual(fixture.count("api/v1/users/me"), validations)
     }
 
+    func testRestartAfterInterruptedLocalAndServerSignOutDropsOnlyThatLogin() async throws {
+        let fixture = SessionAPIFixture()
+        let store = MemorySecretStore()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = try started(fixture, store: store, removalDirectory: folder)
+        try await signIn(first, "alice")
+        let original = try XCTUnwrap(first.deviceGrant)
+        let profile = NativePINProfile(grant: original, username: "alice")
+        try first.savePIN(profile, grant: original)
+        let validations = fixture.count("api/v1/users/me")
+        store.fail(.unavailable(-25308))
+        fixture.routeOverride = "https://two.example"
+        do { try await first.logout(); XCTFail("Storage failure was hidden") }
+        catch { XCTAssertTrue(error is SecretStoreError) }
+        first.stop()
+        XCTAssertEqual(fixture.count("api/v1/auth/logout"), 0)
+
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.count, 1)
+        let file = try XCTUnwrap(files.first)
+        let id = try XCTUnwrap(UUID(uuidString: file.lastPathComponent))
+        XCTAssertFalse([original.deviceID, original.deviceSessionID, original.account, original.serverID].contains(id))
+        XCTAssertTrue(try Data(contentsOf: file).isEmpty)
+        #if canImport(Darwin)
+        XCTAssertEqual(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        #endif
+
+        // Foreground recovery never ran in the original process.
+        store.fail(nil)
+        fixture.routeOverride = nil
+        let restarted = try started(fixture, store: store, removalDirectory: folder)
+        try await restarted.reconnect()
+        try await eventually { restarted.session.state.identity != nil || restarted.session.state.needsSignIn }
+        XCTAssertNil(restarted.deviceGrant)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(fixture.count("api/v1/users/me"), validations)
+        XCTAssertEqual(restarted.pinProfile, profile)
+        guard restarted.session.state.needsSignIn else { return XCTFail("Retired session was restored") }
+        try await restarted.login(username: "alice", password: "fixture")
+        try await eventually { restarted.deviceGrant != nil }
+        XCTAssertEqual(restarted.deviceGrant?.deviceID, original.deviceID)
+        restarted.stop()
+
+        let again = try started(fixture, store: store, removalDirectory: folder)
+        defer { again.stop() }
+        try await again.reconnect()
+        try await eventually { again.session.state.identity != nil || again.session.state.needsSignIn }
+        XCTAssertEqual(again.deviceGrant?.account, original.account)
+    }
+
     func testInterruptedPINLoginCannotPublishAfterCancellationOrIdentityChange() async throws {
         enum Change { case cancel, forget, logout, switchAccount }
         for change in [Change.cancel, .forget, .logout, .switchAccount] {
@@ -626,10 +677,12 @@ final class NativeDeviceLoginTests: XCTestCase {
         builder.finish(offset: root)
         return Data(builder.sizedByteArray)
     }
-    private func started(_ fixture: SessionAPIFixture, store: MemorySecretStore = MemorySecretStore()) throws -> NativeAuthorityOwner {
+    private func started(_ fixture: SessionAPIFixture, store: MemorySecretStore = MemorySecretStore(),
+                         removalDirectory: URL? = nil) throws -> NativeAuthorityOwner {
         let owner = NativeAuthorityOwner(store: store,
             cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
-            player: AVPlayer(), connection: fixture, platformEvents: false, identity: identity)
+            player: AVPlayer(), connection: fixture, platformEvents: false, identity: identity,
+            removalDirectory: removalDirectory)
         try owner.start()
         return owner
     }
