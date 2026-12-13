@@ -96,9 +96,6 @@ public protocol SessionDeviceSignIn: AnyObject {
 /// report item that closes it (nil where the report has none). None is
 /// presented in the app until it lands.
 public enum SessionPendingFeature: CaseIterable, Sendable {
-    /// Approving or setting up a TV from this phone: the PIN proof and the
-    /// tv-authorize parser (device-bound sign-in and `rememberDevice` exist).
-    case tvAuthorization
     /// Redacted diagnostics export (`NativeHostRequest.exportDiagnostics`); the
     /// phone does not advertise it until the redacting logger exists.
     case diagnosticsExport
@@ -110,7 +107,6 @@ public enum SessionPendingFeature: CaseIterable, Sendable {
 
     public var reportItems: [String] {
         switch self {
-        case .tvAuthorization: return ["U10", "U22"]
         case .diagnosticsExport: return ["U23"]
         case .serverSetupStatus: return []
         }

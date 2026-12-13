@@ -204,6 +204,11 @@ final class SessionVaultTests: XCTestCase {
         store.fail(.unavailable(-25308))
         do { try await vault.revoke(ticket); XCTFail("write should fail") } catch {}
         do { _ = try await vault.credentials(for: ticket); XCTFail("revoked session survived") } catch {}
+        store.fail(nil)
+        let recovered = try await vault.beginAndRestore(alice)
+        XCTAssertTrue(recovered == nil, "A storage retry must finish sign-out before reading the old login")
+        let restarted = try await SessionVault(store: store).beginAndRestore(alice)
+        XCTAssertTrue(restarted == nil, "The retired login survived the storage retry")
     }
 }
 

@@ -180,6 +180,7 @@ public final class NativeAuthorityOwner {
     private var failure: NativeSessionFailure?
     private var routing: UUID?
     private var authenticating: UUID?
+    private var signingOut: UUID?
     private var connectAttempt: UUID?
     private var signedOut = false
     private struct Selection: Codable {
@@ -316,6 +317,7 @@ public final class NativeAuthorityOwner {
         } else { selected = nil }
     }
     private func reloadAndRecover() {
+        guard signingOut != operation else { return }
         if failure == .backgrounded || failure == .secureStorageUnavailable { failure = nil }
         do { try restoreSelection(); notify(); recover() }
         catch { revoke(); fail(.secureStorageUnavailable) }
@@ -525,6 +527,7 @@ public final class NativeAuthorityOwner {
         boundAuthority = nil
         pendingServerChoice = nil
         authenticating = nil
+        signingOut = nil
         verifiedDeadline = nil
         revoke(retireConnection: true, keepingItem: false)
     }
@@ -736,7 +739,7 @@ public final class NativeAuthorityOwner {
     /// one. The lifecycle, its session and its grant are kept; native permits
     /// are bound again to the new route, and a parked item is offered again.
     private func redialRoute() {
-        guard redial == nil, let selection = selected else { return }
+        guard signingOut != operation, redial == nil, let selection = selected else { return }
         let expected = operation
         let connection = self.connection
         redial = Task { @MainActor [weak self] in
@@ -798,6 +801,7 @@ public final class NativeAuthorityOwner {
         switch change {
         case .changed:
             connection.networkChanged()
+            guard signingOut != operation else { return }
             if failure == .networkUnavailable || failure == .localNetworkDenied {
                 failure = nil
                 notify()
@@ -807,7 +811,7 @@ public final class NativeAuthorityOwner {
             else if routing != operation, authenticating != operation { recover() }
         case .unavailable, .localNetworkDenied:
             // Over a running lifecycle, or while dialing, this is only a hint.
-            guard driver == nil, routing != operation else { return }
+            guard driver == nil, routing != operation, signingOut != operation else { return }
             fail(change == .unavailable ? .networkUnavailable : .localNetworkDenied)
         }
     }
@@ -1338,35 +1342,46 @@ public final class NativeAuthorityOwner {
         let logoutSelection = selected
         retireWork()
         let expected = operation
-        // Durable failure stays visible; no native capability survives it.
-        candidate = nil; ticket = nil
+        // A foreground or network hint must not replace the one route
+        // opened to revoke this login. Explicit server changes still win.
+        signingOut = expected
+        candidate = nil
+        ticket = nil
         selected?.account = nil
         selected?.enrollment = nil
         var storageFailure: Error?
         do { if let previous { try await vault.revoke(previous) } }
         catch { storageFailure = error }
-        try require(expected)
+        // Cancellation can stop network work, never local sign-out.
+        guard operation == expected else { throw PlaybackTransportError.staleAuthority }
         do { try store.replace(JSONEncoder().encode(selected), for: identity.selectionKey) }
         catch { storageFailure = error }
-        // A locked Keychain must not prevent revoking the captured server login.
-        // Persistence failures remain visible even when remote revocation succeeds.
-        // The retired route cannot be reused for a best-effort remote logout.
-        // Reconnect with no content authority solely to revoke the captured login.
+
+        // Best effort even with a locked Keychain. Release the revocation
+        // route on every exit unless a newer operation already took over.
+        var remoteFailure: Error?
         if let selection = logoutSelection, let credentials {
-            _ = try await connection.reconnect(input: selection.input)
-            try require(expected)
-            defer { if operation == expected { connection.invalidate() } }
-            let decoded = try NativeSessionCredential(credentials.bytes)
-            _ = try await request("api/v1/auth/logout", method: "POST", headers: ["Authorization": "Bearer \(decoded.access)"])
-            try require(expected)
-            connection.invalidate()
+            do {
+                try require(expected)
+                let profile = try await connection.reconnect(input: selection.input)
+                try require(expected)
+                guard profile.identity == selection.server else { throw PlaybackTransportError.staleAuthority }
+                let decoded = try NativeSessionCredential(credentials.bytes)
+                _ = try await request("api/v1/auth/logout", method: "POST", headers: ["Authorization": "Bearer \(decoded.access)"])
+                try require(expected)
+            } catch { remoteFailure = error }
         }
+        guard operation == expected else { throw PlaybackTransportError.staleAuthority }
+        connection.invalidate()
+        signingOut = nil
         if let storageFailure {
             fail(.secureStorageUnavailable)
             throw storageFailure
         }
         signedOut = true
+        failure = nil
         notify()
+        if let remoteFailure { throw remoteFailure }
     }
 
     private func receive(_ step: ConnectionLifecycleStep) {

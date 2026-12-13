@@ -139,6 +139,8 @@ final class NativeSessionWireTests: XCTestCase {
             .init(.post, path: "/api/v1/media/references:resolve"),
             .init(.post, path: "api/v1/libraries/\(id)/series-bundles:sync"),
             .init(.post, path: "api/v1/watch/movies/\(id)/watched"),
+            .init(.get, path: "api/v1/media/\(id)/progress"),
+            .init(.delete, path: "api/v1/watch/progress/\(id)"),
             .init(.put, path: "api/v1/users/me/preferences", body: .json(Data(#"{"subtitle_mode":"auto"}"#.utf8))),
         ]
         for item in allowed { XCTAssertTrue(NativeViewingPolicy.permits(item)) }
@@ -147,6 +149,13 @@ final class NativeSessionWireTests: XCTestCase {
             .init(.post, path: "api/v1/auth/tv/review"), .init(.post, path: "api/v1/auth/device/enrollment"),
             .init(.patch, path: "api/v1/users/me"), .init(.delete, path: "api/v1/libraries/\(id)"),
             .init(.post, path: "api/v1/libraries/\(id)/scans:start"),
+            .init(.post, path: "api/v1/watch/viewings"),
+            .init(.post, path: "api/v1/watch/viewings/\(id)/observations"),
+            .init(.post, path: "api/v1/watch/global/query"),
+            .init(.post, path: "api/v1/watch/commands"),
+            .init(.get, path: "api/v1/collections/authoring-operations/\(id)"),
+            .init(.post, path: "api/v1/collections/authoring-operations/\(id)/resolve"),
+            .init(.patch, path: "api/v1/auth/device/list"),
             .init(.put, path: "api/v1/users/me/preferences", body: .json(Data(#"{"subtitle_mode":"auto","other":"x"}"#.utf8))),
             .init(.post, path: "api/v1/collections/\(id)/edits"), .init(path: "api/v1/libraries/admin"),
             .init(path: "api/v1/stream/../ticket"), .init(path: "api/v1/images/blob/%2f"), .init(path: "api/v1/future"),

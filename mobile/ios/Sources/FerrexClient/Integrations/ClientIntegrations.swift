@@ -1,21 +1,33 @@
 import Foundation
 import FerrexFoundation
 import Observation
+import FerrexConnectFfi
+
+@MainActor
+protocol SessionTVPhone: SessionPhone {
+    func tvApproval(link: NativeTVLink?) throws -> NativeTVApproval
+    func sendToTV(invite: String, progress: (@MainActor (TvSetupUpdate) -> Void)?) async throws -> TvSetupUpdate?
+}
+
+extension NativeAuthorityOwner: SessionTVPhone {}
 
 /// Presented above the gate so remembering this device can replace the
 /// current login. Every other authority change retires device operations.
 enum PhonePanel: Identifiable {
     case pin(PINSetupModel)
+    case tv(NativeTVApproval)
 
     var id: UUID {
         switch self {
         case .pin(let model): return model.id
+        case .tv(let approval): return approval.id
         }
     }
 
     @MainActor func cancel() {
         switch self {
         case .pin(let model): model.cancel()
+        case .tv(let approval): approval.cancel()
         }
     }
 }
@@ -38,10 +50,20 @@ final class ClientIntegrations {
         setup.check()
     }
 
+    @discardableResult
+    func openTV(_ link: NativeTVLink? = nil) -> Bool {
+        guard let phone = phone as? any SessionTVPhone,
+              let approval = try? phone.tvApproval(link: link) else { return false }
+        panel = .tv(approval)
+        return true
+    }
+
     func follow(_ state: NativeSessionState) {
         switch panel {
         case .pin(let setup):
             if !setup.follows(state) { panel = nil }
+        case .tv(let approval):
+            if phone?.deviceGrant != approval.grant || state.identity == nil { panel = nil }
         case nil: break
         }
     }

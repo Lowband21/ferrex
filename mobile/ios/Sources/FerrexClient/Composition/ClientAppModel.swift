@@ -64,6 +64,9 @@ public final class ClientAppModel {
         if runtime.phone != nil {
             settings.openPINSetup = { [weak integrations] in integrations?.openPINSetup() }
         }
+        if runtime.phone is any SessionTVPhone {
+            settings.openTVAuthorization = { [weak integrations] in _ = integrations?.openTV() }
+        }
         let account = AccountSettingsModel(dependencies: settings)
         let openDiagnostics: @MainActor () -> Void = { [weak shell, weak account] in
             shell?.select(.account)

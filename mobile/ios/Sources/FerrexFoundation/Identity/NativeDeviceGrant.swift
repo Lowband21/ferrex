@@ -72,8 +72,14 @@ extension NativeAuthorityOwner {
         let response = try await sendDeviceRequest(NativeRequest(path: "api/v1/users/me"), for: grant)
         let envelope = try response.requireSuccess().decodeJSON(NativeEnvelope<CurrentUserWire>.self)
         guard envelope.status == "success", envelope.data.id == grant.account.deviceWireID,
-              let username = envelope.data.username, !username.isEmpty, username.utf8.count <= 512,
-              !username.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.generalCategory == .control })
+              let username = envelope.data.username, username.utf8.count <= 512,
+              username.unicodeScalars.contains(where: {
+                  !$0.properties.isWhitespace && !$0.properties.isDefaultIgnorableCodePoint
+              }),
+              !username.unicodeScalars.contains(where: {
+                  $0.properties.isBidiControl || $0.properties.generalCategory == .control ||
+                      $0.properties.generalCategory == .lineSeparator || $0.properties.generalCategory == .paragraphSeparator
+              })
         else { throw NativeRequestError.undecodable }
         return username
     }

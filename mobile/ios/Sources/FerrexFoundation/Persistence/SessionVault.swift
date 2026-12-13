@@ -41,6 +41,9 @@ public actor SessionVault {
     private var ticket: Ticket?
     private var record: Record?
     private var refresh: Refresh?
+    // A locked Keychain may still contain a locally revoked session.
+    // Keep only its scope until the removal can be written.
+    private var unfinishedRevocations = Set<Scope>()
 
     public init(store: any SecretStore) { self.store = store }
 
@@ -75,6 +78,7 @@ public actor SessionVault {
     /// this method nor process startup publishes it as an authenticated session.
     public func restoredCandidate(for supplied: Ticket) throws -> Credentials? {
         try require(supplied)
+        try finishRevocation(of: supplied.scope)
         guard let bytes = try store.read(key(supplied.scope)) else { return nil }
         let saved: Record
         do { saved = try JSONDecoder().decode(Record.self, from: bytes) }
@@ -89,6 +93,7 @@ public actor SessionVault {
     public func publish(_ credentials: Credentials, for supplied: Ticket) throws {
         try require(supplied)
         guard record == nil, refresh == nil else { throw Failure.stale }
+        try finishRevocation(of: supplied.scope)
         var pending: [PendingOperation] = []
         if let bytes = try store.read(key(supplied.scope)) {
             let old: Record
@@ -182,7 +187,14 @@ public actor SessionVault {
         refresh = nil
         record = nil
         ticket = nil
-        try persist(Record(version: 1, scope: supplied.scope, credentials: nil, pending: []))
+        unfinishedRevocations.insert(supplied.scope)
+        try finishRevocation(of: supplied.scope)
+    }
+
+    private func finishRevocation(of scope: Scope) throws {
+        guard unfinishedRevocations.contains(scope) else { return }
+        try persist(Record(version: 1, scope: scope, credentials: nil, pending: []))
+        unfinishedRevocations.remove(scope)
     }
 
     public func enqueue(_ operation: PendingOperation, for supplied: Ticket) throws {

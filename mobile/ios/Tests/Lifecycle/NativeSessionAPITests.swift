@@ -560,9 +560,10 @@ final class SessionAPIFixture: NativeConnectionPort {
 
     func invalidate() { route.invalidate() }
     var holdRoutes = false
+    var routeOverride: String?
     var heldRoutes: [CheckedContinuation<Void, Never>] = []
     func connect(input: String) async throws -> ConnectionProfile {
-        let profile = try await route.connect(input: input)
+        let profile = try await route.connect(input: routeOverride ?? input)
         // Let an opened connection answer even after its caller has cancelled.
         if holdRoutes { await withCheckedContinuation { heldRoutes.append($0) } }
         return profile

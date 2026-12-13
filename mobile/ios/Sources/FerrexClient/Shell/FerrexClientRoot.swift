@@ -35,6 +35,7 @@ public struct FerrexClientRoot: View {
             NavigationStack {
                 switch panel {
                 case .pin(let model): PINSetupView(model: model)
+                case .tv(let approval): TVApprovalView(approval: approval, setup: integrations.openPINSetup)
                 }
             }
         }

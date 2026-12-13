@@ -446,6 +446,94 @@ final class NativeDeviceLoginTests: XCTestCase {
         }
     }
 
+    func testInterruptedSignOutRetiresTheLoginWithoutDiscardingThePINChoice() async throws {
+        enum Interruption: Equatable { case cancel, pathChange, differentServer }
+        for change in [Interruption.cancel, .pathChange, .differentServer] {
+            let fixture = SessionAPIFixture()
+            let store = MemorySecretStore()
+            let owner = try started(fixture, store: store)
+            defer {
+                for reply in fixture.heldRoutes { reply.resume() }
+                owner.stop()
+            }
+            try await signIn(owner, "alice")
+            let grant = try XCTUnwrap(owner.deviceGrant)
+            let profile = NativePINProfile(grant: grant, username: "alice")
+            try owner.savePIN(profile, grant: grant)
+            let requests = fixture.product.count
+            fixture.holdRoutes = true
+            if change == .differentServer { fixture.routeOverride = "https://two.example" }
+            let logout = Task { try await owner.logout() }
+            try await eventually { fixture.heldRoutes.count == 1 }
+            XCTAssertNil(owner.deviceGrant)
+            fixture.holdRoutes = false
+            fixture.routeOverride = nil
+            switch change {
+            case .cancel: logout.cancel()
+            case .pathChange:
+                owner.networkChanged(.unavailable)
+                owner.networkChanged(.changed)
+                owner.applicationEvent(.resumed(sample: HostClock.sample(), sleptUS: 0))
+                try await settle()
+            case .differentServer: break
+            }
+            fixture.heldRoutes.removeFirst().resume()
+            do {
+                try await logout.value
+                XCTAssertEqual(change, .pathChange)
+            } catch {
+                switch change {
+                case .cancel: XCTAssertTrue(error is CancellationError)
+                case .pathChange: XCTFail("A path update interrupted sign-out")
+                case .differentServer: break
+                }
+            }
+            XCTAssertEqual(fixture.count("api/v1/auth/logout"), change == .pathChange ? 1 : 0)
+            XCTAssertNil(fixture.profile)
+            XCTAssertEqual(owner.session.state, .signedOut(server: grant.server, reason: .signedOut))
+            XCTAssertEqual(owner.pinProfile, profile)
+            XCTAssertNil(owner.deviceGrant)
+            owner.stop()
+            let restarted = try started(fixture, store: store)
+            defer { restarted.stop() }
+            try await restarted.reconnect()
+            try await eventually { restarted.session.state.needsSignIn }
+            XCTAssertEqual(restarted.pinProfile, profile)
+            XCTAssertNil(restarted.deviceGrant)
+            XCTAssertEqual(fixture.product.count, requests)
+        }
+    }
+
+    func testUnlockAfterInterruptedSignOutCannotRestoreThePreviousLogin() async throws {
+        let fixture = SessionAPIFixture()
+        let store = MemorySecretStore()
+        let owner = try started(fixture, store: store)
+        defer { store.fail(nil); owner.stop() }
+        try await signIn(owner, "alice")
+        let grant = try XCTUnwrap(owner.deviceGrant)
+        let profile = NativePINProfile(grant: grant, username: "alice")
+        try owner.savePIN(profile, grant: grant)
+        let validations = fixture.count("api/v1/users/me")
+        store.fail(.unavailable(-25308))
+        fixture.routeOverride = "https://two.example"
+        do { try await owner.logout(); XCTFail("Storage failure was hidden") }
+        catch { XCTAssertTrue(error is SecretStoreError) }
+        XCTAssertEqual(owner.session.state, .failed(.secureStorageUnavailable))
+        XCTAssertNil(owner.deviceGrant)
+        XCTAssertEqual(fixture.count("api/v1/auth/logout"), 0)
+
+        // The old login would still validate on this server. The next
+        // foreground recovery must retire it before trying to use it.
+        fixture.routeOverride = nil
+        store.fail(nil)
+        owner.applicationEvent(.protectedDataAvailable)
+        try await eventually { owner.session.state.identity != nil || owner.session.state.needsSignIn }
+        XCTAssertTrue(owner.session.state.needsSignIn)
+        XCTAssertNil(owner.deviceGrant)
+        XCTAssertEqual(owner.pinProfile, profile)
+        XCTAssertEqual(fixture.count("api/v1/users/me"), validations)
+    }
+
     func testInterruptedPINLoginCannotPublishAfterCancellationOrIdentityChange() async throws {
         enum Change { case cancel, forget, logout, switchAccount }
         for change in [Change.cancel, .forget, .logout, .switchAccount] {
