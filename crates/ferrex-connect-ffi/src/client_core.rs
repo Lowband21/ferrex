@@ -7,6 +7,7 @@
 mod collections;
 mod feature;
 mod references;
+mod search;
 
 use std::sync::Arc;
 

@@ -5,6 +5,7 @@ mod catalog_index;
 mod errors;
 pub(crate) mod home;
 mod references;
+mod search;
 pub(crate) mod watch;
 
 use super::{Enum, Root, Tagging};
@@ -20,6 +21,7 @@ pub(crate) fn all() -> Vec<Root> {
         catalog_index::capabilities_root(),
         errors::root(),
         references::root(),
+        search::root(),
     ];
     roots.extend(home::roots());
     roots.extend(watch::roots());

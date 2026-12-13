@@ -1,0 +1,63 @@
+SearchPage {
+    query: "the cafe no",
+    groups: [
+        SearchGroup {
+            id: "series:00000000-0000-4000-8000-000000000201",
+            section: Titles,
+            parent: SearchCard {
+                route: ContentRoute {
+                    item: ContentId {
+                        kind: Series,
+                        media_id: "00000000-0000-4000-8000-000000000201",
+                    },
+                    library_id: "00000000-0000-4000-8000-0000000000a2",
+                    series_id: None,
+                    season_id: None,
+                },
+                title: "Winter",
+                subtitle: "Series • 2021 • Cast: Caro No • 1 matching episode",
+                poster_id: Some(
+                    "00000000-0000-4000-8000-0000000000c1",
+                ),
+                highlights: [],
+            },
+            episodes: [
+                SearchCard {
+                    route: ContentRoute {
+                        item: ContentId {
+                            kind: Episode,
+                            media_id: "00000000-0000-4000-8000-000000000401",
+                        },
+                        library_id: "00000000-0000-4000-8000-0000000000a2",
+                        series_id: Some(
+                            "00000000-0000-4000-8000-000000000201",
+                        ),
+                        season_id: Some(
+                            "00000000-0000-4000-8000-000000000301",
+                        ),
+                    },
+                    title: "↳ 🎥 Cafe\u{301} Noir",
+                    subtitle: "S01E01 • 2021",
+                    poster_id: Some(
+                        "00000000-0000-4000-8000-0000000000c2",
+                    ),
+                    highlights: [
+                        SearchHighlight {
+                            start: 5,
+                            end: 10,
+                        },
+                        SearchHighlight {
+                            start: 11,
+                            end: 13,
+                        },
+                    ],
+                },
+            ],
+            matching_episodes: 1,
+        },
+    ],
+    total_groups: 2,
+    next_cursor: Some(
+        "7b7d",
+    ),
+}

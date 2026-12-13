@@ -84,11 +84,10 @@ final class LiveClientData: ClientDataSession {
                               store: LibraryCacheStore(directory: LibraryCacheStore.defaultDirectory))
     }
 
-    /// The sources this data supplies; build them once. Search stays an open
-    /// seam (a later lane); detail pages read watch state but write none yet.
-    /// Artwork is `LiveArtwork`, composed beside it.
+    /// Build the sources once. Artwork is composed beside them.
     func makeClientData() -> ClientData {
         ClientData(catalog: LiveLibraryCatalog(data: self), home: LiveHomeFeed(data: self),
+                   search: LiveSearch(data: self),
                    detailRecords: LiveDetailRecords(data: self), detailWatch: LiveDetailWatch(data: self), session: self)
     }
 

@@ -19,6 +19,7 @@ literal plus its final newline against that hash, so an edit here fails.
 
 | Constants | Fixture directory | Decoded by |
 | --- | --- | --- |
+| `searchSeries` | `search/` | `SearchRequestHandle.decode` |
 | `homeCapabilities*` | `home_capabilities/` | `decodeHomeCapabilities` |
 | `homeSources*`, `homeLegacy*` | `home_sources/`, `home_legacy/` | `HomeHandle.decode` |
 | `catalogIndexAllLibraries`, `catalogIndexNoReadableLibrary` | `catalog_index/` | `CatalogIndexHandle.decode`, and `decodeAnswer` against the request client-core builds |

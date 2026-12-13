@@ -37,10 +37,8 @@ public struct MediaSearchRequest: Hashable, Sendable {
     public let cursor: String?
 }
 
-/// The server's relevance band for a result. U17 seam: bands and title
-/// highlights are byte-exact shared rules that Android re-implements in Kotlin;
-/// Swift takes them from the source (a shared Rust export once it exists) and
-/// never computes a third copy.
+/// The relevance band shared by a parent result and its matching episodes.
+/// The live source takes both this and the UTF-16 ranges from client-core.
 public enum MediaSearchSection: String, Hashable, Sendable {
     case titles, people, similarTitles, similarPeople, other
 

@@ -25,6 +25,11 @@ const IOS: &str = concat!(
 /// order. Every fixture has exactly one entry.
 const IOS_ANSWERS: &[(&str, &str, &str)] = &[
     (
+        "search/series_matches.json",
+        "searchSeries",
+        "Series group with a stronger episode match and a continuation.",
+    ),
+    (
         "media_references/visible_and_missing.json",
         "mediaReferences",
         "Missing movie and series plus a visible season and episode.",
@@ -231,13 +236,9 @@ fn block(answer: &Rendered, name: &str, what: &str) -> Result<String, String> {
         .strip_suffix('\n')
         .filter(|text| !text.ends_with('\n'))
         .ok_or("a fixture file ends with exactly one newline")?;
-    if !text.is_ascii()
-        || text.contains('\\')
-        || text.contains("\"\"\"")
-        || text.contains('\r')
-    {
+    if text.contains("\"\"\"") || text.contains('\r') {
         return Err(
-            "cannot be embedded in a Swift raw string literal: it holds a backslash, \"\"\", a carriage return or non-ASCII text"
+            "cannot be embedded in a Swift raw string literal: it holds \"\"\" or a carriage return"
                 .into(),
         );
     }
@@ -257,7 +258,17 @@ fn block(answer: &Rendered, name: &str, what: &str) -> Result<String, String> {
     for line in text.split('\n') {
         if !line.is_empty() {
             out.push_str("        ");
-            out.push_str(line);
+            // Spell out every non-ASCII scalar, preserving the exact bytes
+            // and normalization of server titles regardless of editor settings.
+            // Escape literal backslashes the same way to keep the Swift
+            // raw-string escape introducer out of fixture content.
+            for ch in line.chars() {
+                if ch.is_ascii() && ch != '\\' {
+                    out.push(ch);
+                } else {
+                    out.push_str(&format!("\\#u{{{:x}}}", ch as u32));
+                }
+            }
         }
         out.push('\n');
     }

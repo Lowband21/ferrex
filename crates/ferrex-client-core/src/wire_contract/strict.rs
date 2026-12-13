@@ -70,6 +70,58 @@ const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting
 
 pub(crate) const TABLE: &[Strict] = &[
     Strict {
+        root: "search",
+        path: "$.data.group_type",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "GlobalSearchGroupType also selects the requested tab",
+        ),
+        fallback: "Discard the page and let the user restart Search",
+    },
+    Strict {
+        root: "search",
+        path: "$.data.groups[].card.media",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared("Externally tagged Media requires one variant"),
+        fallback: "Discard the page and let the user restart Search",
+    },
+    Strict {
+        root: "search",
+        path: "$.data.groups[].card.media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: "Discard the page and let the user restart Search",
+    },
+    Strict {
+        root: "search",
+        path: "$.data.groups[].episodes[].card.media",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared("Externally tagged Media requires one variant"),
+        fallback: "Discard the page and let the user restart Search",
+    },
+    Strict {
+        root: "search",
+        path: "$.data.groups[].episodes[].card.media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: "Discard the page and let the user restart Search",
+    },
+    Strict {
+        root: "search",
+        path: "$.data.groups[].episodes[].matched.field",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "Unknown search fields contribute to Other only",
+        ),
+        fallback: "Display the child without title highlights",
+    },
+    Strict {
         root: "media_references",
         path: "$.data.authority",
         probe: Probe::UnknownKey,

@@ -17,6 +17,7 @@ pub mod feature;
 pub mod home;
 pub mod references;
 pub mod response;
+pub mod search;
 #[cfg(test)]
 mod server;
 pub mod watch;

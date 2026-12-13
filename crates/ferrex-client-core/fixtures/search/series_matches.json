@@ -1,0 +1,194 @@
+{
+  "data": {
+    "group_type": "series",
+    "groups": [
+      {
+        "card": {
+          "id": "series:00000000-0000-4000-8000-000000000201",
+          "library_id": "00000000-0000-4000-8000-0000000000a2",
+          "media": {
+            "Series": {
+              "created_at": "2023-11-14T22:13:20Z",
+              "details": {
+                "alternative_titles": [],
+                "available_episodes": null,
+                "available_seasons": null,
+                "backdrop_path": null,
+                "cast": [],
+                "content_rating": null,
+                "content_ratings": [],
+                "crew": [],
+                "episode_groups": [],
+                "episode_run_time": [],
+                "external_ids": {
+                  "facebook_id": null,
+                  "freebase_id": null,
+                  "freebase_mid": null,
+                  "imdb_id": null,
+                  "instagram_id": null,
+                  "tiktok_id": null,
+                  "tvdb_id": null,
+                  "twitter_id": null,
+                  "wikidata_id": null,
+                  "youtube_id": null
+                },
+                "first_air_date": "2021-12-01",
+                "genres": [],
+                "homepage": null,
+                "id": 400,
+                "images": {
+                  "backdrops": [],
+                  "logos": [],
+                  "posters": [],
+                  "stills": []
+                },
+                "in_production": null,
+                "keywords": [],
+                "last_air_date": null,
+                "logo_path": null,
+                "metadata_coverage": [],
+                "name": "Winter",
+                "networks": [],
+                "number_of_episodes": null,
+                "number_of_seasons": null,
+                "origin_countries": [],
+                "original_language": null,
+                "original_name": null,
+                "overview": null,
+                "popularity": null,
+                "poster_path": null,
+                "primary_backdrop_iid": null,
+                "primary_poster_iid": "00000000-0000-4000-8000-0000000000c1",
+                "production_companies": [],
+                "production_countries": [],
+                "recommendations": [],
+                "release_dates": [],
+                "similar": [],
+                "spoken_languages": [],
+                "status": null,
+                "tagline": null,
+                "translations": [],
+                "videos": [],
+                "vote_average": null,
+                "vote_count": null
+              },
+              "discovered_at": "2023-11-14T22:13:20Z",
+              "endpoint": "/series/1",
+              "id": "00000000-0000-4000-8000-000000000201",
+              "library_id": "00000000-0000-4000-8000-0000000000a2",
+              "title": "Winter",
+              "tmdb_id": 400
+            }
+          },
+          "media_id": {
+            "Series": "00000000-0000-4000-8000-000000000201"
+          },
+          "poster_iid": "00000000-0000-4000-8000-0000000000c1",
+          "poster_path": "/poster.jpg",
+          "subtitle": "Series",
+          "title": "Winter",
+          "year": 2021
+        },
+        "episodes": [
+          {
+            "card": {
+              "id": "episode:00000000-0000-4000-8000-000000000401",
+              "library_id": "00000000-0000-4000-8000-0000000000a2",
+              "media": {
+                "Episode": {
+                  "created_at": "2023-11-14T22:13:20Z",
+                  "details": {
+                    "air_date": null,
+                    "cast": [],
+                    "content_ratings": [],
+                    "crew": [],
+                    "episode_number": 0,
+                    "external_ids": {
+                      "facebook_id": null,
+                      "freebase_id": null,
+                      "freebase_mid": null,
+                      "imdb_id": null,
+                      "instagram_id": null,
+                      "tiktok_id": null,
+                      "tvdb_id": null,
+                      "twitter_id": null,
+                      "wikidata_id": null,
+                      "youtube_id": null
+                    },
+                    "guest_stars": [],
+                    "id": 0,
+                    "images": {
+                      "backdrops": [],
+                      "logos": [],
+                      "posters": [],
+                      "stills": []
+                    },
+                    "keywords": [],
+                    "metadata_coverage": [],
+                    "name": "🎥 Café Noir",
+                    "overview": null,
+                    "primary_still_iid": "00000000-0000-4000-8000-0000000000c2",
+                    "production_code": null,
+                    "runtime": null,
+                    "season_number": 0,
+                    "still_path": null,
+                    "translations": [],
+                    "videos": [],
+                    "vote_average": null,
+                    "vote_count": null
+                  },
+                  "discovered_at": "2023-11-14T22:13:20Z",
+                  "endpoint": "/episodes/1",
+                  "episode_number": 1,
+                  "file": {
+                    "created_at": "2023-11-14T22:13:20Z",
+                    "discovered_at": "2023-11-14T22:13:20Z",
+                    "filename": "sample.mkv",
+                    "id": "00000000-0000-4000-8000-0000000000f1",
+                    "library_id": "00000000-0000-4000-8000-0000000000a2",
+                    "media_file_metadata": null,
+                    "media_id": {
+                      "Episode": "00000000-0000-4000-8000-000000000401"
+                    },
+                    "path": "sample.mkv",
+                    "size": 8192
+                  },
+                  "id": "00000000-0000-4000-8000-000000000401",
+                  "library_id": "00000000-0000-4000-8000-0000000000a2",
+                  "season_id": "00000000-0000-4000-8000-000000000301",
+                  "season_number": 1,
+                  "series_id": "00000000-0000-4000-8000-000000000201",
+                  "tmdb_series_id": 400
+                }
+              },
+              "media_id": {
+                "Episode": "00000000-0000-4000-8000-000000000401"
+              },
+              "poster_iid": "00000000-0000-4000-8000-0000000000c2",
+              "poster_path": "/still.jpg",
+              "subtitle": "S01E01",
+              "title": "🎥 Café Noir",
+              "year": 2021
+            },
+            "matched": {
+              "field": "title",
+              "label": "Title match",
+              "tier": "prefix"
+            }
+          }
+        ],
+        "id": "series:00000000-0000-4000-8000-000000000201",
+        "primary_match": {
+          "field": "cast",
+          "label": "Cast: Caro No",
+          "tier": "strong_fuzzy"
+        },
+        "total_matching_episodes": 1
+      }
+    ],
+    "next_cursor": "7b7d",
+    "policy_revision": 7,
+    "total_groups": 2
+  },
+  "status": "success"
+}

@@ -1,11 +1,15 @@
 package com.ferrex.android.core.clientcore
 
+import com.ferrex.connectivity.CatalogMediaKind
 import com.ferrex.connectivity.ContentId
 import com.ferrex.connectivity.ContentKind
 import com.ferrex.connectivity.FeatureGrant
 import com.ferrex.connectivity.FeatureMethod
 import com.ferrex.connectivity.ReferenceRequestHandle
 import com.ferrex.connectivity.ResponseException
+import com.ferrex.connectivity.SearchQuery
+import com.ferrex.connectivity.SearchRequestHandle
+import com.ferrex.connectivity.SearchSection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -35,6 +39,26 @@ class FeatureContractTest {
         }
         ReferenceRequestHandle(grant, id(0xbeef), items.reversed()).use { batch ->
             assertThrows(ResponseException.Malformed::class.java) { batch.decode(200u, null, bytes) }
+        }
+    }
+
+    @Test fun groupedSearchKeepsEpisodeEvidenceAndTextOffsets() {
+        val bytes = ClientCoreCorpus.fixture("search", "series_matches").bytes
+        val query = SearchQuery("the cafe no", CatalogMediaKind.SERIES, listOf(id(0xa2)), 1u, null)
+        SearchRequestHandle(grant, query).use { search ->
+            assertEquals("/api/v1/search", search.request().path)
+            val page = search.decode(200u, null, bytes)
+            assertEquals(2u, page.totalGroups)
+            assertEquals("7b7d", page.nextCursor)
+            val group = page.groups.single()
+            assertEquals(SearchSection.TITLES, group.section)
+            val child = group.episodes.single()
+            assertEquals(group.parent.route.item.mediaId, child.route.seriesId)
+            assertEquals(com.ferrex.android.core.search.titleHighlightRanges(child.title, query.text),
+                child.highlights.map { it.start.toInt() until it.end.toInt() })
+        }
+        SearchRequestHandle(grant, query.copy(tab = CatalogMediaKind.MOVIE)).use { other ->
+            assertThrows(ResponseException.Malformed::class.java) { other.decode(200u, null, bytes) }
         }
     }
 }

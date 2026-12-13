@@ -236,7 +236,7 @@ final class LiveClientDataTests: XCTestCase {
         XCTAssertTrue(data.home is LiveHomeFeed)
         XCTAssertTrue(data.detailRecords is LiveDetailRecords)
         XCTAssertTrue(data.detailWatch is LiveDetailWatch)
-        XCTAssertNil(data.search)
+        XCTAssertTrue(data.search is LiveSearch)
         XCTAssertNotNil(data.session)
         for _ in 0..<20 { await Task.yield() }
         XCTAssertEqual(runtime.calls, [])

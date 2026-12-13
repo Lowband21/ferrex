@@ -2633,10 +2633,12 @@ name = "ferrex-client-core"
 version = "0.1.2-alpha"
 dependencies = [
  "ferrex-api-types",
+ "regex",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.18",
+ "unicode-normalization",
  "uuid",
 ]
 

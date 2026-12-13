@@ -31,4 +31,23 @@ final class FeatureContractTests: XCTestCase {
         let stale = try ReferenceRequestHandle(grant: grant, requestId: id(0xbaad), items: items)
         XCTAssertThrowsError(try stale.decode(status: 200, retryAfter: nil, body: answer))
     }
+
+    func testSearchPreservesGroupEvidenceAndOriginalUTF16Offsets() throws {
+        let query = SearchQuery(text: "the cafe no", tab: .series, libraries: [id(0xa2)], pageSize: 1, cursor: nil)
+        let search = try SearchRequestHandle(grant: grant, query: query)
+        XCTAssertEqual(try search.request().path, "/api/v1/search")
+        let body = ClientCoreCorpus.searchSeries.body
+        let page = try search.decode(status: 200, retryAfter: nil, body: body)
+        XCTAssertEqual(page.totalGroups, 2)
+        XCTAssertEqual(page.nextCursor, "7b7d")
+        let group = try XCTUnwrap(page.groups.first)
+        XCTAssertEqual(group.section, .titles)
+        XCTAssertTrue(group.parent.highlights.isEmpty)
+        let child = try XCTUnwrap(group.episodes.first)
+        XCTAssertEqual(child.route.seriesId, group.parent.route.item.mediaId)
+        XCTAssertEqual(child.highlights.map { $0.start..<$0.end }, [5..<10, 11..<13])
+        let wrongTab = SearchQuery(text: query.text, tab: .movie, libraries: [], pageSize: 1, cursor: nil)
+        let other = try SearchRequestHandle(grant: grant, query: wrongTab)
+        XCTAssertThrowsError(try other.decode(status: 200, retryAfter: nil, body: body))
+    }
 }

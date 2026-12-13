@@ -27,7 +27,7 @@ final class ClientCoreCorpusTests: XCTestCase {
     }
 
     func testEmbeddedBytesAreTheFixtureFiles() {
-        XCTAssertEqual(Corpus.all.count, 25)
+        XCTAssertEqual(Corpus.all.count, 26)
         XCTAssertEqual(Set(Corpus.all.map(\.path)).count, Corpus.all.count)
         for answer in Corpus.all {
             let digest = SHA256.hash(data: answer.body).map { String(format: "%02x", $0) }.joined()
