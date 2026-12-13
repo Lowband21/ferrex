@@ -321,8 +321,13 @@ struct AccountSignInsView: View {
 /// The read-only administration lists.
 struct AdministrationListView: View {
     @State private var page: AdministrationListPage
+    @State private var edit: ManagementForm?
+    private let model: AccountSettingsModel
+    private let source: LiveFeatureData?
 
     init(model: AccountSettingsModel, page administrationPage: AdministrationPage, source: any AdministrationSource) {
+        self.model = model
+        self.source = source as? LiveFeatureData
         _page = State(initialValue: AdministrationListPage(page: administrationPage, source: source,
                                                            isCurrent: model.accountFence()))
     }
@@ -330,17 +335,23 @@ struct AdministrationListView: View {
     var body: some View {
         @Bindable var binding = page
         List {
-            SettingsNote("Read-only in this build: changes are not available yet.").settingsRow()
+            if source == nil { SettingsNote("Read-only in this build.").settingsRow() }
             AccountPageNoticeRows(notice: page.notice) {}
             switch page.page {
             case .users:
+                if source != nil, page.state == .loaded, allows("users:create") {
+                    Button("New account") { edit = page.editor(.user(nil)) }.settingsRow()
+                }
                 if page.state == .loaded && page.filteredUsers.isEmpty {
                     SettingsNote("No accounts found.").settingsRow()
                 }
                 ForEach(page.filteredUsers) { user in
-                    SettingsRowLabel(title: AdministrationListPage.userTitle(user),
-                                     detail: AdministrationListPage.userDetail(user), symbol: "person")
-                        .settingsRow()
+                    Button { edit = page.editor(.user(user.id)) } label: {
+                        SettingsRowLabel(title: AdministrationListPage.userTitle(user),
+                                         detail: AdministrationListPage.userDetail(user), symbol: "person")
+                    }
+                    .disabled(source == nil)
+                    .settingsRow()
                 }
             case .roles:
                 ForEach(page.roles) { role in
@@ -364,16 +375,24 @@ struct AdministrationListView: View {
                     .settingsRow()
                 }
             case .libraries:
+                if source != nil, page.state == .loaded, allows("libraries:create") {
+                    Button("New library") { edit = page.editor(.library(nil)) }.settingsRow()
+                }
                 if page.state == .loaded && page.libraries.isEmpty {
                     SettingsNote("No libraries yet.").settingsRow()
                 }
                 ForEach(page.libraries) { library in
-                    SettingsRowLabel(title: library.name, detail: AdministrationListPage.libraryDetail(library),
-                                     symbol: "books.vertical")
-                        .settingsRow()
+                    Button { edit = page.editor(.library(library.id)) } label: {
+                        SettingsRowLabel(title: library.name, detail: AdministrationListPage.libraryDetail(library),
+                                         symbol: "books.vertical")
+                    }
+                    .disabled(source == nil)
+                    .settingsRow()
                 }
             case .security:
-                EmptyView()
+                Button("Password, PIN and device trust policies") { edit = page.editor(.security) }
+                    .disabled(page.state != .loaded)
+                    .settingsRow()
             }
             if page.state != .loaded {
                 AccountPageLoadRow(state: page.state)
@@ -385,6 +404,19 @@ struct AdministrationListView: View {
         .refreshable { await page.reload() }
         .settingsPage(page.page.settingsTitle)
         .modifier(AdministrationSearch(enabled: page.page == .users, query: $binding.query))
+        .sheet(item: $edit, onDismiss: {
+            let current = model.accountFence()
+            Task {
+                guard current() else { return }
+                await model.loadOverview()
+                if current(), model.administrationPages.contains(page.page) { await page.reload() }
+            }
+        }) { form in ManagementSheet(form: form) }
+    }
+
+    private func allows(_ key: String) -> Bool {
+        guard case .loaded(let overview) = model.overview else { return false }
+        return overview.permissions.allows(key)
     }
 }
 

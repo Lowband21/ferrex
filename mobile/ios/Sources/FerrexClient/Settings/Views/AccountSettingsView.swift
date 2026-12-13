@@ -185,7 +185,8 @@ struct SettingsRouteView: View {
                 unavailable
             }
         case .administration(let page):
-            if model.administrationPages.contains(page), page != .security, let source = model.administrationSource {
+            if model.administrationPages.contains(page), let source = model.administrationSource,
+               page != .security || source is LiveFeatureData {
                 AdministrationListView(model: model, page: page, source: source)
             } else {
                 unavailable

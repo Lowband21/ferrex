@@ -34,11 +34,13 @@ struct AccountContext {
 
     /// A transport failure or a malformed success does not establish the
     /// outcome of a write. Reconcile with reads, never replay a password.
-    func change<T: Sendable>(_ request: FeatureRequest,
+    func change<T: Sendable>(_ request: FeatureRequest, refreshAccess: Bool = false,
                               _ decode: @escaping @Sendable (AccountClientHandle, ClientCoreAnswer) throws -> T) async throws -> T {
         try data.requireCurrent(session)
         do {
-            return try await read(request, decode)
+            return try await data.feature(request, in: session, content: false, refreshAccess: refreshAccess) { [client] a in
+                try decode(client, a)
+            }
         } catch {
             guard data.featureSession == session else { throw NativeRequestError.stale }
             switch error {

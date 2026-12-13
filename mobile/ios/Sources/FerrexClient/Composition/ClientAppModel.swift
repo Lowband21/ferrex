@@ -68,7 +68,8 @@ public final class ClientAppModel {
         self.links = links
         var settings = AccountSettingsDependencies(
             preferences: composition.preferences, session: SessionAccountSettingsSession(session: session),
-            account: data.account, profile: data.features, devices: data.features, signIns: data.features)
+            account: data.account, profile: data.features, devices: data.features, signIns: data.features,
+            administration: data.features)
         if let diagnostics {
             settings.diagnostics = diagnostics
             integrations.diagnostics = diagnostics.log

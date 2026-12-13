@@ -160,9 +160,8 @@ public struct AdministrationLibrary: Identifiable, Equatable, Sendable {
     }
 }
 
-/// What the administration pages read. Editing users, roles, security,
-/// libraries and scans waits on the admin family's DTOs and the durable
-/// operation primitive (U4, U18); these pages are read-only until then.
+/// Lists exposed by the account hub. A live source also provides an editor
+/// with fresh permissions scoped to the current login.
 @MainActor
 public protocol AdministrationSource: AnyObject {
     func users() async throws -> [AdministrationUser]

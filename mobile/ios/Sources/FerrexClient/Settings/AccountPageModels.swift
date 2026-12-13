@@ -445,10 +445,12 @@ public final class AccountSignInsPage {
 
 // MARK: Administration
 
-/// The read-only administration lists: users, roles and libraries.
+/// Keep the directory and editors bound to the same authenticated visit.
 @MainActor
 @Observable
 public final class AdministrationListPage {
+    @ObservationIgnored private var revision: UInt64 = 0
+    private var loadedSession: FeatureSession?
     public let page: AdministrationPage
     public private(set) var users: [AdministrationUser] = []
     public private(set) var roles: [AdministrationRole] = []
@@ -480,33 +482,58 @@ public final class AdministrationListPage {
 
     public func reload() async {
         guard isCurrent() else { return }
+        revision &+= 1
+        let ticket = revision
+        let session = (source as? LiveFeatureData)?.session
+        loadedSession = nil
+        users = []
+        roles = []
+        libraries = []
         state = .loading
         do {
             switch page {
             case .users:
                 let loaded = try await source.users()
-                guard isCurrent() else { return }
+                guard isCurrent(), ticket == revision else { return }
                 users = loaded
             case .roles:
                 let loaded = try await source.roles()
-                guard isCurrent() else { return }
+                guard isCurrent(), ticket == revision else { return }
                 roles = loaded
             case .libraries:
                 let loaded = try await source.libraries()
-                guard isCurrent() else { return }
+                guard isCurrent(), ticket == revision else { return }
                 libraries = loaded
             case .security:
                 break
             }
+            loadedSession = session
             state = .loaded
             if notice?.isError == true { notice = nil }
         } catch is CancellationError {
+            guard isCurrent(), ticket == revision else { return }
             if state == .loading { state = .idle }
         } catch {
-            guard isCurrent() else { return }
+            guard isCurrent(), ticket == revision else { return }
             state = .failed
             notice = AccountPageNotice("Could not load \(page.settingsTitle.lowercased()). Pull to refresh.", isError: true)
         }
+    }
+
+    /// Capture the generation that produced this row at selection time.
+    /// SwiftUI may not present the sheet until a different login is ready.
+    func editor(_ target: ManagementTarget) -> ManagementForm? {
+        guard state == .loaded, isCurrent(), let source = source as? LiveFeatureData,
+              let session = loadedSession, session.fullAccess, source.session == session else { return nil }
+        switch (page, target) {
+        case (.users, .user(let id)):
+            if let id, !users.contains(where: { $0.id == id }) { return nil }
+        case (.libraries, .library(let id)):
+            if let id, !libraries.contains(where: { $0.id == id }) { return nil }
+        case (.security, .security): break
+        default: return nil
+        }
+        return ManagementForm(source: source, session: session, target: target)
     }
 
     /// Android `permissionLabel`: "users:manage_roles" reads "Users manage roles".
