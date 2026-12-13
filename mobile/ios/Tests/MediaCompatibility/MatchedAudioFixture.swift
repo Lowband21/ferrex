@@ -5,10 +5,12 @@ import XCTest
 import FerrexFoundation
 
 /// The full compatibility run supplies a hash-checked matrix. The ordinary
-/// engineering gate has no archive, so make just its two AAC controls in the
-/// test host. The Matroska copy reuses the MP4's compressed packets verbatim.
+/// engineering gate has no archive, so generate matched AAC controls in the
+/// test host. Each Matroska copy reuses the MP4's compressed packets verbatim.
 @MainActor
 struct MatchedAudioFixture {
+    enum Signal { case stereoTones, silence }
+
     let mp4: Data
     let mkv: Data
 
@@ -17,7 +19,7 @@ struct MatchedAudioFixture {
 
     static func syntheticMovie() async throws -> Data {
         if let generated { return generated }
-        let bytes = try await AuthenticatedPlaybackFixture.movie(durationSeconds: 18, withTones: true)
+        let bytes = try await AuthenticatedPlaybackFixture.movie(durationSeconds: 18, soundtrack: .stereoTones)
         generated = bytes
         return bytes
     }
@@ -37,14 +39,26 @@ struct MatchedAudioFixture {
                             mkv: Data(contentsOf: matrix.appendingPathComponent("remux-aac.mkv")))
         } else {
             let mp4 = try await syntheticMovie()
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
-            defer { try? FileManager.default.removeItem(at: file) }
-            try mp4.write(to: file)
-            let asset = AVURLAsset(url: file)
-            pair = try await Self(mp4: mp4, mkv: remux(asset))
+            pair = try await Self(mp4: mp4, mkv: matroska(from: mp4))
         }
         cached = pair
         return pair
+    }
+
+    /// Check the decoded AAC level before feeding the exact same packets
+    /// to VLCKit. The control is generated in the test host only.
+    static func silentMatroska() async throws -> Data {
+        let mp4 = try await AuthenticatedPlaybackFixture.movie(durationSeconds: 18, soundtrack: .silence)
+        return try await matroska(from: mp4, verifySilence: true)
+    }
+
+    private static func matroska(from mp4: Data, verifySilence: Bool = false) async throws -> Data {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try mp4.write(to: file)
+        let asset = AVURLAsset(url: file)
+        if verifySilence { try await verifyAudio(asset, signal: .silence) }
+        return try await remux(asset)
     }
 
     enum Failure: Error {
@@ -55,18 +69,19 @@ struct MatchedAudioFixture {
         case packetLength(video: Bool, expected: Int, received: Int)
     }
 
-    /// One tenth of a second per video frame. Encode 440 Hz in the left
-    /// channel and 880 Hz in the right, as in the FFmpeg matrix generator.
-    static func tones(frame: Int) throws -> CMSampleBuffer {
+    /// One tenth of a second per video frame. For the tone control, encode
+    /// 440 Hz on the left and 880 Hz on the right. The other input is all zeros.
+    static func samples(frame: Int, signal: Signal) throws -> CMSampleBuffer {
         let frames = 4_800
         guard let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000,
                                       channels: 2, interleaved: true) else { throw Failure.audioFormat }
-        var samples = [Int16]()
-        samples.reserveCapacity(frames * 2)
-        for i in 0..<frames {
-            let angle = 2 * Double.pi * 440 * Double(i) / 48_000
-            samples.append(Int16(2_621 * sin(angle)))
-            samples.append(Int16(2_621 * sin(2 * angle)))
+        var samples = [Int16](repeating: 0, count: frames * 2)
+        if signal == .stereoTones {
+            for i in 0..<frames {
+                let angle = 2 * Double.pi * 440 * Double(i) / 48_000
+                samples[2 * i] = Int16(2_621 * sin(angle))
+                samples[2 * i + 1] = Int16(2_621 * sin(2 * angle))
+            }
         }
         var block: CMBlockBuffer?
         let size = samples.count * MemoryLayout<Int16>.stride
@@ -91,7 +106,7 @@ struct MatchedAudioFixture {
 
     /// Check the encoded source before copying its packets. A nonempty AAC
     /// track can still contain silence. Read steady state past encoder delay.
-    static func verifyTones(_ movie: AVURLAsset) async throws {
+    static func verifyAudio(_ movie: AVURLAsset, signal: Signal) async throws {
         guard let track = try await movie.loadTracks(withMediaType: .audio).first else { throw Failure.missingTrack }
         let reader = try AVAssetReader(asset: movie)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
@@ -130,6 +145,10 @@ struct MatchedAudioFixture {
         }
         for (channel, hz) in [440.0, 880.0].enumerated() {
             let level = sqrt(energy[channel] / Double(frames)) / 32_768
+            if signal == .silence {
+                XCTAssertLessThan(level, 1.0 / 32_768, "Expected silent AAC on channel \(channel)")
+                continue
+            }
             let frequency = Double(crossings[channel]) * 48_000 / Double(frames)
             XCTAssertEqual(level, 0.06, accuracy: 0.02, "RMS of generated channel \(channel)")
             XCTAssertEqual(frequency, hz, accuracy: 12, "Frequency of generated channel \(channel)")
@@ -198,7 +217,7 @@ final class SyntheticAudioFixtureTests: XCTestCase {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: file) }
         try mp4.write(to: file)
-        try await MatchedAudioFixture.verifyTones(AVURLAsset(url: file))
+        try await MatchedAudioFixture.verifyAudio(AVURLAsset(url: file), signal: .stereoTones)
     }
 
     func testLocalPreflightDistinguishesTheMatchedContainers() async throws {

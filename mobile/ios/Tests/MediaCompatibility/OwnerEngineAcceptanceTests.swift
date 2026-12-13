@@ -105,9 +105,49 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
             }
             let encoded = String(decoding: try JSONEncoder().encode(events), as: UTF8.self)
             for secret in [name, origin.mediaID.uuidString, "://", "Cookie", "Bearer", "alice", "127.0.0.1"] {
-                XCTAssertFalse(encoded.localizedCaseInsensitiveContains(secret), "An unapproved value crossed the probe")
+                guard !encoded.localizedCaseInsensitiveContains(secret) else {
+                    return XCTFail("An unapproved value crossed the probe")
+                }
             }
+            let times = measured.compactMap { event in
+                event.elapsedMS.map { "\(event.phase.rawValue)=\($0)" }
+            }.joined(separator: " ")
+            print("matched-audio engine=\(expected.rawValue) elapsedMS \(times) listener=not_measured")
+            let attachment = XCTAttachment(string: encoded)
+            attachment.name = "matched-\(expected.rawValue)-observations"
+            attachment.lifetime = .keepAlways
+            add(attachment)
         }
+    }
+
+    /// An actual silent AAC stream still has a selected track, decoded
+    /// packets and played buffers. None is evidence that the listener heard it.
+    func testSilentAACCanAdvanceBothLocalAudioCounters() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await MatchedAudioFixture.silentMatroska())
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        let host = try window(containing: owner.localSurface)
+        defer { host.isHidden = true }
+        let input = DiagnosticInput()
+        PlaybackDiagnostics.install { input.accept($0) }
+        defer { PlaybackDiagnostics.install(nil) }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        try await owner.play(request(file: origin.mediaID, authority: identity.authority, extension: "silent.mkv",
+                                     video: "h264", audio: "aac", transfer: nil, startMS: 0))
+        XCTAssertEqual(owner.playback.engine, .local)
+        try await frame(owner, "silent.mkv")
+        try await eventually("silent track decoded and played", seconds: 15) {
+            let sound = owner.playback.sound
+            return (owner.playback.observation?.positionUS ?? 0) >= 4_000_000
+                && sound?.session == .activated && sound?.selection == .selected
+                && sound?.decoded == .advancing && sound?.playedBuffers == .advancing
+        }
+        XCTAssertTrue(input.events.contains {
+            $0.engine == .local && $0.sound?.selection == .selected &&
+                $0.sound?.decoded == .advancing && $0.sound?.playedBuffers == .advancing
+        })
+        XCTAssertEqual(fixture.tickets, 1)
     }
 
     func testLocalActivationRefusalLeavesPausedPrerollForExplicitPlay() async throws {

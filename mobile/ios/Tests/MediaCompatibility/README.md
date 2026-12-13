@@ -46,7 +46,13 @@ activation refusal, fallback, access checks, end-of-file progress and sign-out.
 
 The matched test requires AVPlayer and VLCKit to play for eight seconds each.
 It checks selection, decoded frames, display evidence, local buffer activity
-and the scope of the playback cookie on the loopback server.
+and the scope of the playback cookie on the loopback server. Each run keeps
+the typed observations as an XCTest attachment for each player and prints
+the elapsed times in milliseconds. A separate control encodes zero samples
+as an AAC track, verifies both decoded channels are silent from seconds 2 to
+4, then copies the packets to Matroska. It checks whether VLCKit can report
+both counters advancing while playing this silent track.
+
 The three full-matrix tests still require the hash-pinned archive. The short
 comparison establishes neither full format coverage nor audible output.
 

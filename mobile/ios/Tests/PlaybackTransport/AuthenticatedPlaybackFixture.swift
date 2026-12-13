@@ -305,7 +305,7 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     /// Changing H.264 frames, 10 per second. 16 s by default; the owner's
     /// resume cases need 120 s (30 s played and 60 s left to resume).
     @MainActor
-    static func movie(durationSeconds: Int = 16, withTones: Bool = false) async throws -> Data {
+    static func movie(durationSeconds: Int = 16, soundtrack: MatchedAudioFixture.Signal? = nil) async throws -> Data {
         guard (1...300).contains(durationSeconds) else { throw Failure.encoding }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: file) }
@@ -313,7 +313,7 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
         writer.shouldOptimizeForNetworkUse = true
         var compression: [String: Any] = [AVVideoMaxKeyFrameIntervalKey: 10]
         // The small test remuxer interleaves the packets in presentation order.
-        if withTones { compression[AVVideoAllowFrameReorderingKey] = false }
+        if soundtrack != nil { compression[AVVideoAllowFrameReorderingKey] = false }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 180,
             AVVideoCompressionPropertiesKey: compression
@@ -325,7 +325,7 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
         guard writer.canAdd(input) else { throw Failure.encoding }
         writer.add(input)
         var sound: AVAssetWriterInput?
-        if withTones {
+        if soundtrack != nil {
             let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
                 AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 160_000
@@ -358,12 +358,12 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
             } }
             CVPixelBufferUnlockBaseAddress(buffer, [])
             guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 10)) else { throw Failure.encoding }
-            if let sound {
+            if let sound, let soundtrack {
                 while !sound.isReadyForMoreMediaData {
                     guard writer.status == .writing, ContinuousClock.now < deadline else { throw Failure.audioTimeout }
                     try await Task.sleep(for: .milliseconds(5))
                 }
-                guard sound.append(try MatchedAudioFixture.tones(frame: frame)) else { throw Failure.audioAppend }
+                guard sound.append(try MatchedAudioFixture.samples(frame: frame, signal: soundtrack)) else { throw Failure.audioAppend }
             }
         }
         sound?.markAsFinished()
