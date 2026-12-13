@@ -18,6 +18,161 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
+    /// `admin_libraries/movies.json`: Library configuration without media. (561 bytes)
+    static let adminLibraries = Answer(path: "admin_libraries/movies.json", status: 200, retryAfter: nil,
+        sha256: "d8e3afde0ace231607e084a53344f1515cefb005b8e2ec99a1bc2488d2e0fa63", text: #"""
+        {
+          "data": [
+            {
+              "analyze_on_scan": false,
+              "auto_scan": false,
+              "created_at": "2025-11-14T12:00:00Z",
+              "enabled": true,
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "last_scan": null,
+              "library_type": "Movies",
+              "max_retry_attempts": 3,
+              "media": null,
+              "movie_ref_batch_size": 250,
+              "name": "Cinema",
+              "paths": [
+                "/media/cinema"
+              ],
+              "scan_interval_minutes": 90,
+              "updated_at": "2025-11-14T12:00:00Z",
+              "watch_for_changes": true
+            }
+          ],
+          "status": "success"
+        }
+        """#)
+
+    /// `admin_security/complete.json`: All four administrator settings groups. (895 bytes)
+    static let adminSecurity = Answer(path: "admin_security/complete.json", status: 200, retryAfter: nil,
+        sha256: "ef6feb4675669e383ed671faeab0f31de0ac7b31d48ebe8624a27154a4d79e8b", text: #"""
+        {
+          "data": {
+            "admin_password_policy": {
+              "enforce": true,
+              "min_length": 12,
+              "require_lowercase": true,
+              "require_number": true,
+              "require_special": false,
+              "require_uppercase": true
+            },
+            "device_trust_policy": {
+              "admin_pin_unlock_enabled": false,
+              "pin_lockout_minutes": 15,
+              "pin_max_attempts": 5,
+              "remember_device_default": false,
+              "trust_duration_days": 14
+            },
+            "pin_policy": {
+              "max_consecutive_identical": 2,
+              "max_length": 8,
+              "min_length": 4,
+              "reject_repeated_digits": true,
+              "reject_sequential_digits": true,
+              "require_numeric": true
+            },
+            "user_password_policy": {
+              "enforce": true,
+              "min_length": 12,
+              "require_lowercase": true,
+              "require_number": true,
+              "require_special": false,
+              "require_uppercase": true
+            }
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `admin_users/directory.json`: A complete directory including an inactive account. (883 bytes)
+    static let adminUsers = Answer(path: "admin_users/directory.json", status: 200, retryAfter: nil,
+        sha256: "91c0541cdac39dce4467bd6c447cc9b445c633492e9939557dc94728681a74fc", text: #"""
+        {
+          "data": {
+            "limit": 256,
+            "offset": 0,
+            "total": 2,
+            "users": [
+              {
+                "avatar_url": null,
+                "created_at": 1700000000,
+                "display_name": "Guest",
+                "email": null,
+                "id": "00000000-0000-4000-8000-000000000001",
+                "is_active": true,
+                "last_login": null,
+                "roles": [
+                  "user"
+                ],
+                "session_count": 0,
+                "updated_at": 1700000010,
+                "username": "sample-1"
+              },
+              {
+                "avatar_url": null,
+                "created_at": 1700000000,
+                "display_name": "Guest",
+                "email": null,
+                "id": "00000000-0000-4000-8000-000000000002",
+                "is_active": false,
+                "last_login": null,
+                "roles": [
+                  "user"
+                ],
+                "session_count": 0,
+                "updated_at": 1700000010,
+                "username": "sample-2"
+              }
+            ]
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `admin_roles/default.json`: Flattened role and permission names. (313 bytes)
+    static let adminRoles = Answer(path: "admin_roles/default.json", status: 200, retryAfter: nil,
+        sha256: "d7d72d8d0623c3bf4f1b059e74b2dd9c51f315e712bc2c8fc95ecbe4f62a211f", text: #"""
+        {
+          "data": {
+            "roles": [
+              {
+                "created_at": 1700000000,
+                "description": "Default",
+                "id": "00000000-0000-4000-8000-0000000000e2",
+                "is_system": true,
+                "name": "user",
+                "permissions": [
+                  "media:stream"
+                ]
+              }
+            ]
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `admin_policy/restricted.json`: Only one library is visible to the target. (320 bytes)
+    static let adminPolicy = Answer(path: "admin_policy/restricted.json", status: 200, retryAfter: nil,
+        sha256: "d220cd4ea4c44c746bf4ca5a9f2220111db6d7dea269ba6c90511a857b2c1215", text: #"""
+        {
+          "data": {
+            "account_id": "00000000-0000-4000-8000-000000000001",
+            "all_libraries": false,
+            "library_ids": [
+              "00000000-0000-4000-8000-0000000000a1"
+            ],
+            "revision": 6,
+            "updated_at": "2025-11-14T12:00:00Z",
+            "updated_by": "00000000-0000-4000-8000-000000000acc"
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `account_devices/same_label.json`: Two device registrations with the same label. (1845 bytes)
     static let accountDevices = Answer(path: "account_devices/same_label.json", status: 200, retryAfter: nil,
         sha256: "18f5e986da5b1eee622701d1f53d94f3466b0a732b3d3945b29f42adb5ee95ca", text: #"""
@@ -2882,6 +3037,11 @@ enum ClientCoreCorpus {
 
     /// Every answer above, for the byte check.
     static let all: [Answer] = [
+        adminLibraries,
+        adminSecurity,
+        adminUsers,
+        adminRoles,
+        adminPolicy,
         accountDevices,
         accountPermissions,
         accountPreferences,

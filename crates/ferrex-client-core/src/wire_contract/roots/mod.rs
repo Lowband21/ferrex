@@ -2,6 +2,7 @@
 //! fixtures rendered from the server's types and the registries of the enums
 //! its responses carry.
 mod account;
+mod administration;
 mod browse;
 mod catalog_index;
 mod channels;
@@ -38,6 +39,11 @@ pub(crate) fn all() -> Vec<Root> {
         catalog_index::capabilities_root(),
         errors::root(),
         references::root(),
+        administration::libraries_root(),
+        administration::security_root(),
+        administration::root(),
+        administration::roles_root(),
+        administration::policy_root(),
         account::root(),
         account::permissions_root(),
         account::preferences_root(),

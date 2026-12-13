@@ -1,0 +1,31 @@
+ManagedUsersPage {
+    users: [
+        ManagedUser {
+            id: "00000000-0000-4000-8000-000000000001",
+            username: "sample-1",
+            display_name: "Guest",
+            email: None,
+            avatar_url: None,
+            active: true,
+            roles: [
+                "user",
+            ],
+            updated_at: 1700000010,
+            session_count: 0,
+        },
+        ManagedUser {
+            id: "00000000-0000-4000-8000-000000000002",
+            username: "sample-2",
+            display_name: "Guest",
+            email: None,
+            avatar_url: None,
+            active: false,
+            roles: [
+                "user",
+            ],
+            updated_at: 1700000010,
+            session_count: 0,
+        },
+    ],
+    complete: true,
+}

@@ -22,12 +22,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
+pub mod administration;
+
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const SESSIONS: &str = "/api/v1/users/sessions";
 
 /// A verified account. The server remains authoritative for every action.
 #[derive(Debug, Clone)]
 pub struct AccountClient {
+    grant: FeatureGrant,
     account: Uuid,
     device: Uuid,
     full: bool,
@@ -236,6 +239,7 @@ impl AccountClient {
     ) -> Result<Self, Error> {
         grant.validate()?;
         Ok(Self {
+            grant: grant.clone(),
             account: id(&grant.account_id)?,
             device: id(device_session)?,
             full,

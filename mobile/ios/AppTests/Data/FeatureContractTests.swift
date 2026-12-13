@@ -235,4 +235,48 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertEqual(try playback.decodeSubtitles(expected: .on, status: 200, retryAfter: nil,
                                                     body: ClientCoreCorpus.accountPreferences.body), .on)
     }
+
+    func testDirectoryRequiresTheActualOperatorAndPreservesInactiveRows() throws {
+        let client = try AccountClientHandle(grant: grant, deviceSession: id(0xd2), full: true)
+        let admin = try client.administration(status: 200, retryAfter: nil, body: ClientCoreCorpus.accountPermissions.body)
+        let directory = try admin.users()
+        XCTAssertEqual(try directory.request().query.map(\.value), ["true", "256", "0"])
+        let result = try directory.accept(status: 200, retryAfter: nil, body: ClientCoreCorpus.adminUsers.body)
+        XCTAssertTrue(result.complete)
+        XCTAssertEqual(result.users.map(\.active), [true, false])
+        XCTAssertThrowsError(try directory.request())
+        XCTAssertEqual(try admin.decodeRoles(status: 200, retryAfter: nil, body: ClientCoreCorpus.adminRoles.body).first?.id,
+                       id(0xe2))
+        XCTAssertThrowsError(try admin.policy(user: result.users[0].id))
+        XCTAssertThrowsError(try admin.decodePolicy(user: result.users[0].id, status: 200, retryAfter: nil,
+                                                    body: ClientCoreCorpus.adminPolicy.body))
+    }
+
+    func testAnOperatorCanAssignRolesWithoutDeletingUsers() throws {
+        let client = try AccountClientHandle(grant: grant, deviceSession: id(0xd2), full: true)
+        let admin = try client.administration(status: 200, retryAfter: nil, body: ClientCoreCorpus.accountPermissions.body)
+        let user = id(1)
+        let roles = try admin.assign(user: user, roles: [id(0xe2)])
+        XCTAssertEqual(roles.request().method, .put)
+        XCTAssertEqual(roles.request().path, "/api/v1/users/\(user)/roles")
+        XCTAssertEqual(try roles.acknowledge(status: 200, retryAfter: nil, body: Data(#"{"status":"success","data":null}"#.utf8)),
+                       user)
+        XCTAssertThrowsError(try admin.deleteUser(user: user))
+        XCTAssertThrowsError(try admin.assign(user: user, roles: [id(0xe2), id(0xe2)]))
+    }
+
+    func testOperatorLibraryScopeAndAdministratorPolicyAreSeparate() throws {
+        let client = try AccountClientHandle(grant: grant, deviceSession: id(0xd2), full: true)
+        let rights = ClientCoreCorpus.accountPermissions.body
+        let limited = try client.administration(status: 200, retryAfter: nil, body: rights)
+        let rows = try limited.decodeLibraries(status: 200, retryAfter: nil, body: ClientCoreCorpus.adminLibraries.body)
+        XCTAssertEqual(rows.map(\.id), [id(0xa1)])
+        XCTAssertEqual(rows.first?.settings.movieRefBatchSize, 250)
+        XCTAssertThrowsError(try limited.security())
+        let full = String(decoding: rights, as: UTF8.self).replacingOccurrences(of: "operator", with: "admin")
+        let admin = try client.administration(status: 200, retryAfter: nil, body: Data(full.utf8))
+        let settings = try admin.decodeSecurity(expected: nil, status: 200, retryAfter: nil, body: ClientCoreCorpus.adminSecurity.body)
+        XCTAssertFalse(settings.deviceTrustPolicy.adminPinUnlockEnabled)
+        XCTAssertEqual(try admin.setSecurity(original: settings, current: settings, desired: settings).method, .put)
+    }
 }

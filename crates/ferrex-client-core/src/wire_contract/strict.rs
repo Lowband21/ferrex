@@ -70,6 +70,66 @@ const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting
 
 pub(crate) const TABLE: &[Strict] = &[
     Strict {
+        root: "admin_security",
+        path: "$.data",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Settings are replaced as a whole and an unknown field cannot be preserved",
+        ),
+        fallback: "Keep security edits unavailable for a newer policy",
+    },
+    Strict {
+        root: "admin_security",
+        path: "$.data.admin_password_policy",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Settings are replaced as a whole and an unknown field cannot be preserved",
+        ),
+        fallback: "Keep security edits unavailable for a newer policy",
+    },
+    Strict {
+        root: "admin_security",
+        path: "$.data.user_password_policy",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Settings are replaced as a whole and an unknown field cannot be preserved",
+        ),
+        fallback: "Keep security edits unavailable for a newer policy",
+    },
+    Strict {
+        root: "admin_security",
+        path: "$.data.pin_policy",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Settings are replaced as a whole and an unknown field cannot be preserved",
+        ),
+        fallback: "Keep security edits unavailable for a newer policy",
+    },
+    Strict {
+        root: "admin_security",
+        path: "$.data.device_trust_policy",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Settings are replaced as a whole and an unknown field cannot be preserved",
+        ),
+        fallback: "Keep security edits unavailable for a newer policy",
+    },
+    Strict {
+        root: "admin_libraries",
+        path: "$.data[].library_type",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Library kind is part of library creation and immutable on edit",
+        ),
+        fallback: "Do not offer editing for an unsupported library kind",
+    },
+    Strict {
         root: "account_preferences",
         path: "$.data.subtitle_mode",
         probe: Probe::UnknownVariant,

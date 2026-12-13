@@ -1,0 +1,40 @@
+{
+  "data": {
+    "limit": 256,
+    "offset": 0,
+    "total": 2,
+    "users": [
+      {
+        "avatar_url": null,
+        "created_at": 1700000000,
+        "display_name": "Guest",
+        "email": null,
+        "id": "00000000-0000-4000-8000-000000000001",
+        "is_active": true,
+        "last_login": null,
+        "roles": [
+          "user"
+        ],
+        "session_count": 0,
+        "updated_at": 1700000010,
+        "username": "sample-1"
+      },
+      {
+        "avatar_url": null,
+        "created_at": 1700000000,
+        "display_name": "Guest",
+        "email": null,
+        "id": "00000000-0000-4000-8000-000000000002",
+        "is_active": false,
+        "last_login": null,
+        "roles": [
+          "user"
+        ],
+        "session_count": 0,
+        "updated_at": 1700000010,
+        "username": "sample-2"
+      }
+    ]
+  },
+  "status": "success"
+}

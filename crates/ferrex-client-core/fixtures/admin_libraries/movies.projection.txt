@@ -1,0 +1,20 @@
+[
+    ManagedLibrary {
+        id: "00000000-0000-4000-8000-0000000000a1",
+        settings: LibrarySettings {
+            name: "Cinema",
+            kind: Movie,
+            paths: [
+                "/media/cinema",
+            ],
+            scan_interval_minutes: 90,
+            enabled: true,
+            auto_scan: false,
+            watch_for_changes: true,
+            analyze_on_scan: false,
+            max_retry_attempts: 3,
+            movie_ref_batch_size: 250,
+        },
+        last_scan_ms: None,
+    },
+]

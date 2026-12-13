@@ -1,0 +1,17 @@
+{
+  "data": {
+    "roles": [
+      {
+        "created_at": 1700000000,
+        "description": "Default",
+        "id": "00000000-0000-4000-8000-0000000000e2",
+        "is_system": true,
+        "name": "user",
+        "permissions": [
+          "media:stream"
+        ]
+      }
+    ]
+  },
+  "status": "success"
+}

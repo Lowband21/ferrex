@@ -25,6 +25,31 @@ const IOS: &str = concat!(
 /// order. Every fixture has exactly one entry.
 const IOS_ANSWERS: &[(&str, &str, &str)] = &[
     (
+        "admin_libraries/movies.json",
+        "adminLibraries",
+        "Library configuration without media.",
+    ),
+    (
+        "admin_security/complete.json",
+        "adminSecurity",
+        "All four administrator settings groups.",
+    ),
+    (
+        "admin_users/directory.json",
+        "adminUsers",
+        "A complete directory including an inactive account.",
+    ),
+    (
+        "admin_roles/default.json",
+        "adminRoles",
+        "Flattened role and permission names.",
+    ),
+    (
+        "admin_policy/restricted.json",
+        "adminPolicy",
+        "Only one library is visible to the target.",
+    ),
+    (
         "account_devices/same_label.json",
         "accountDevices",
         "Two device registrations with the same label.",

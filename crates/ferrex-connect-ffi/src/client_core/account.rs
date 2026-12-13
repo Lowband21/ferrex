@@ -8,6 +8,7 @@ use ferrex_client_core::{
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
 };
 use std::sync::Arc;
+mod administration;
 
 #[uniffi::remote(Record)]
 pub struct ProfileInfo {

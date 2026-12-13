@@ -294,4 +294,64 @@ class FeatureContractTest {
             assertEquals(emptyList<String>(), client.decodePermissions(200u, null, permissions.bytes).granted)
         }
     }
+
+    @Test fun userDirectoryAndRolesMatchTheAndroidAdministrationPages() {
+        val users = ClientCoreCorpus.fixture("admin_users", "directory")
+        val roles = ClientCoreCorpus.fixture("admin_roles", "default")
+        val permissions = ClientCoreCorpus.fixture("account_permissions", "operator")
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val page = json.decodeFromString<com.ferrex.android.core.admin.AdminUserPage>(users.data.toString())
+        val expected = json.decodeFromString<com.ferrex.android.core.admin.AdminRoles>(roles.data.toString())
+        AccountClientHandle(grant, id(0xd2), true).use { client ->
+            client.administration(200u, null, permissions.bytes).use { admin ->
+                admin.users().use { directory ->
+                    val result = directory.accept(200u, null, users.bytes)
+                    assertEquals(page.total, result.users.size)
+                    assertEquals(page.users.map { it.is_active }, result.users.map { it.active })
+                    assertEquals(true, result.complete)
+                }
+                val actual = admin.decodeRoles(200u, null, roles.bytes)
+                assertEquals(expected.roles.map { it.permissions }, actual.map { it.permissions })
+                assertEquals(false, admin.rights().administrator)
+            }
+        }
+    }
+
+    @Test fun managementAssignmentsRespectTheEffectiveOverride() {
+        AccountClientHandle(grant, id(0xd2), true).use { client ->
+            val permissions = ClientCoreCorpus.fixture("account_permissions", "operator")
+            client.administration(200u, null, permissions.bytes).use { admin ->
+                val target = id(1)
+                admin.assign(target, listOf(id(0xe2))).use { action ->
+                    assertEquals("/api/v1/users/$target/roles", action.request().path)
+                    assertEquals(target, action.acknowledge(200u, null, """{"status":"success","data":null}""".encodeToByteArray()))
+                }
+                assertEquals(true, runCatching { admin.deleteUser(target) }.isFailure)
+            }
+        }
+    }
+
+    @Test fun androidAndSharedAdministratorLibraryConfigurationAgree() {
+        val libraries = ClientCoreCorpus.fixture("admin_libraries", "movies")
+        val permissions = ClientCoreCorpus.fixture("account_permissions", "operator")
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val actual = json.decodeFromString<List<com.ferrex.android.core.admin.AdminLibrary>>(
+            (libraries.json as kotlinx.serialization.json.JsonObject).getValue("data").toString(),
+        ).single()
+        AccountClientHandle(grant, id(0xd2), true).use { client ->
+            client.administration(200u, null, permissions.bytes).use { limited ->
+                val shared = limited.decodeLibraries(200u, null, libraries.bytes).single()
+                assertEquals(actual.id, shared.id)
+                assertEquals(actual.paths, shared.settings.paths)
+                assertEquals(actual.movie_ref_batch_size, shared.settings.movieRefBatchSize.toInt())
+                assertEquals(true, runCatching { limited.security() }.isFailure)
+            }
+            val admin = permissions.bytes.decodeToString().replace("operator", "admin").encodeToByteArray()
+            client.administration(200u, null, admin).use { access ->
+                val body = ClientCoreCorpus.fixture("admin_security", "complete")
+                val rules = access.decodeSecurity(null, 200u, null, body.bytes)
+                assertEquals(false, rules.deviceTrustPolicy.adminPinUnlockEnabled)
+            }
+        }
+    }
 }

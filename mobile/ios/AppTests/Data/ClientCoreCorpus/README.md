@@ -39,6 +39,8 @@ literal plus its final newline against that hash, so an edit here fails.
 | `seriesReference` | `series_reference/` | `ReferenceRequestHandle.decodeSeries` |
 | `channelPreview` | `channel_preview/` | `ChannelDraftHandle.confirm` |
 | `accountDevices`, `accountPermissions`, `accountPreferences` | `account_devices/`, `account_permissions/`, `account_preferences/` | `AccountClientHandle` |
+| `adminUsers`, `adminRoles`, `adminPolicy` | `admin_users/`, `admin_roles/`, `admin_policy/` | `AdministrationHandle`, `UserDirectoryHandle` |
+| `adminLibraries`, `adminSecurity` | `admin_libraries/`, `admin_security/` | `AdministrationHandle` |
 | `mediaReferences` | `media_references/` | `ReferenceRequestHandle.decode` |
 | `movieReference` | `movie_reference/` | `ReferenceRequestHandle.decodeMovie` |
 
