@@ -69,6 +69,7 @@ public final class ClientAppModel {
             browse = BrowseStore(catalog: catalog, home: data.home, search: data.search,
                                  images: data.browseImages ?? UnavailableBrowseImages(), playback: nil,
                                  recovery: ClientBrowseRecovery(session: session, openDiagnostics: openDiagnostics))
+            browse?.features = data.features
         } else {
             browse = nil
         }
@@ -115,6 +116,13 @@ public final class ClientAppModel {
         started = true
         session.attach(hooks)
         session.start()
+    }
+
+    /// Resolve a parsed destination for the active login. The caller still
+    /// owns its original shell token and decides whether to navigate.
+    func resolveContent(_ target: ClientContentTarget, for identity: NativeSessionIdentity) async throws -> Surface? {
+        guard let features = browse?.features else { throw NativeRequestError.notReady }
+        return try await features.resolveContent(target, for: identity)
     }
 
     /// Follows one session state: the data first, then Browse, so an envelope

@@ -20,9 +20,7 @@ import FerrexPresentationCore
 ///   image manifest and blob reads over the same seam, with bounded memory and
 ///   disk caches scoped to the signed-in account, following the session after
 ///   the data.
-/// - Search and the shell's restore reads: nil in the live composition until
-///   the client data layer's later changes provide them, so those screens show
-///   the explicit unavailable state.
+/// - Search, explicit Discover and Collections use the same authorized transport.
 /// - Account data (`AccountServiceSource` and the page sources): U4.
 /// - Diagnostics export: U23.
 /// - Playback (slice 10): the live composition's player drives the session's
@@ -120,6 +118,7 @@ struct ClientData {
     var catalog: (any LibraryCatalog)? = nil
     var home: (any HomeFeed)? = nil
     var search: (any SearchService)? = nil
+    var features: LiveFeatureData? = nil
     var browseImages: (any BrowseImageSource)? = nil
     /// Detail records and watch state; without both, detail pages are unavailable.
     var detailRecords: (any DetailRecordSource)? = nil

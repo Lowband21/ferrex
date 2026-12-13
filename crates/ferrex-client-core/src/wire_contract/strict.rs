@@ -70,6 +70,104 @@ const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting
 
 pub(crate) const TABLE: &[Strict] = &[
     Strict {
+        root: "collection_items",
+        path: "$.data.items[].media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: "Keep the collection unavailable until a complete reload",
+    },
+    Strict {
+        root: "collection_items",
+        path: "$.data.items[].media_type",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "CollectionMediaKind is part of the persisted rule and scope",
+        ),
+        fallback: "Keep the collection unavailable until a complete reload",
+    },
+    Strict {
+        root: "collection_items",
+        path: "$.data.items[].availability.status",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "CollectionMemberAvailabilityStatus is a request filter",
+        ),
+        fallback: "Keep the collection unavailable until a complete reload",
+    },
+    Strict {
+        root: "collections",
+        path: "$.data.collections[].kind",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Collection metadata read by the server from stored definitions",
+        ),
+        fallback: "Discard the directory without offering any edit targets",
+    },
+    Strict {
+        root: "collections",
+        path: "$.data.collections[].source",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Collection metadata read by the server from stored definitions",
+        ),
+        fallback: "Discard the directory without offering any edit targets",
+    },
+    Strict {
+        root: "collections",
+        path: "$.data.collections[].owner.owner_type",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Collection metadata read by the server from stored definitions",
+        ),
+        fallback: "Discard the directory without offering any edit targets",
+    },
+    Strict {
+        root: "collections",
+        path: "$.data.collections[].scope",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Collection metadata read by the server from stored definitions",
+        ),
+        fallback: "Discard the directory without offering any edit targets",
+    },
+    Strict {
+        root: "collections",
+        path: "$.data.collections[].visibility",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Collection metadata read by the server from stored definitions",
+        ),
+        fallback: "Discard the directory without offering any edit targets",
+    },
+    Strict {
+        root: "collections",
+        path: "$.data.collections[].presentation",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Collection metadata read by the server from stored definitions",
+        ),
+        fallback: "Discard the directory without offering any edit targets",
+    },
+    Strict {
+        root: "collections",
+        path: "$.data.collections[].duplicate_policy",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Collection metadata read by the server from stored definitions",
+        ),
+        fallback: "Discard the directory without offering any edit targets",
+    },
+    Strict {
         root: "discover",
         path: "$.data.status",
         probe: Probe::UnknownVariant,

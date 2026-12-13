@@ -1,4 +1,5 @@
 //! Collection authoring handoff to the host's recoverable operation store.
+mod read;
 use ferrex_client_core::{
     ResponseError,
     collections::write::{

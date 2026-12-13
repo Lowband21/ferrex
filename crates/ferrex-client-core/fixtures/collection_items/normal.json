@@ -1,0 +1,72 @@
+{
+  "data": {
+    "collection_id": "00000000-0000-4000-8000-0000000000b1",
+    "items": [
+      {
+        "availability": {
+          "status": "available"
+        },
+        "item_key": "movie:00000000-0000-4000-8000-000000000101",
+        "media_id": {
+          "Movie": "00000000-0000-4000-8000-000000000101"
+        },
+        "media_type": "movie",
+        "position": 0,
+        "subtitle": "2016",
+        "title": "Arrival"
+      },
+      {
+        "availability": {
+          "status": "available"
+        },
+        "item_key": "series:00000000-0000-4000-8000-000000000201",
+        "media_id": {
+          "Series": "00000000-0000-4000-8000-000000000201"
+        },
+        "media_type": "series",
+        "position": 1,
+        "title": "Winter"
+      },
+      {
+        "availability": {
+          "status": "available"
+        },
+        "item_key": "season:00000000-0000-4000-8000-000000000301",
+        "media_id": {
+          "Season": "00000000-0000-4000-8000-000000000301"
+        },
+        "media_type": "season",
+        "position": 2,
+        "title": "Season 1"
+      },
+      {
+        "availability": {
+          "status": "unavailable"
+        },
+        "item_key": "episode:00000000-0000-4000-8000-000000000401",
+        "media_id": {
+          "Episode": "00000000-0000-4000-8000-000000000401"
+        },
+        "media_type": "episode",
+        "position": 3,
+        "title": "Unavailable snapshot"
+      }
+    ],
+    "materialization": {
+      "item_count": 0,
+      "schema_version": 1,
+      "state": "not_materialized",
+      "total_count": 0,
+      "visible_count": 0
+    },
+    "page": {
+      "limit": 250,
+      "total": 4
+    },
+    "version": {
+      "contract_version": 1,
+      "revision": 19
+    }
+  },
+  "status": "success"
+}

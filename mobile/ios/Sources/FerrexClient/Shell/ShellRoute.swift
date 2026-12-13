@@ -7,10 +7,11 @@ enum ShellRoute: Equatable {
     case browse(NavDestination)
     /// The Account root: `AccountRoot` (Settings/).
     case account
+    /// The directory or a validated collection key.
+    case collections(BrowseID?)
     /// A detail page: `DetailPage` (Detail/).
     case detail(ItemKey)
-    /// A destination or surface no slice provides yet (Collections, Channels,
-    /// collection members, settings pages): an explicit unavailable state.
+    /// A destination or surface no slice provides yet.
     case unavailable(NavDestination)
 
     init(_ view: NavView) {
@@ -25,11 +26,18 @@ enum ShellRoute: Equatable {
             switch frame.destination {
             case .home, .libraries, .search: self = .browse(frame.destination)
             case .account: self = .account
-            case .collections, .channels: self = .unavailable(frame.destination)
+            case .collections: self = .collections(nil)
+            case .channels: self = .unavailable(frame.destination)
             }
         case .detail(let item):
             self = .detail(item)
-        case .collectionMembers, .search, .settings, .editor:
+        case .collectionMembers(let key):
+            if let id = BrowseID(key) {
+                self = .collections(id)
+            } else {
+                self = .unavailable(.collections)
+            }
+        case .search, .settings, .editor:
             self = .unavailable(frame.destination)
         }
     }

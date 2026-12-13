@@ -2,6 +2,7 @@
 //! fixtures rendered from the server's types and the registries of the enums
 //! its responses carry.
 mod catalog_index;
+mod collections;
 mod discover;
 mod errors;
 pub(crate) mod home;
@@ -15,6 +16,16 @@ use ferrex_api_types::types::{
 };
 use uuid::Uuid;
 
+// Register unit variants and force an explicit decision if the server adds one.
+macro_rules! unit_enum {
+    ($name:ident, $($variant:ident),+ $(,)?) => {{
+        let variants = [$($name::$variant),+];
+        for v in &variants {match v { $($name::$variant)|+ => {} }}
+        super::Enum::new(stringify!($name),super::Tagging::Unit,variants)
+    }};
+}
+pub(super) use unit_enum;
+
 pub(crate) fn all() -> Vec<Root> {
     let mut roots = vec![
         catalog_index::root(),
@@ -22,6 +33,8 @@ pub(crate) fn all() -> Vec<Root> {
         catalog_index::capabilities_root(),
         errors::root(),
         references::root(),
+        collections::directory_root(),
+        collections::members_root(),
         discover::root(),
         search::root(),
     ];

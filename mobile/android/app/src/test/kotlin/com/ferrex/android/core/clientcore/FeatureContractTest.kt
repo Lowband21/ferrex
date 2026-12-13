@@ -1,6 +1,8 @@
 package com.ferrex.android.core.clientcore
 
 import com.ferrex.connectivity.CatalogMediaKind
+import com.ferrex.connectivity.CollectionDirectoryHandle
+import com.ferrex.connectivity.CollectionItemsHandle
 import com.ferrex.connectivity.ContentId
 import com.ferrex.connectivity.ContentKind
 import com.ferrex.connectivity.DiscoverPoll
@@ -12,6 +14,10 @@ import com.ferrex.connectivity.ResponseException
 import com.ferrex.connectivity.SearchQuery
 import com.ferrex.connectivity.SearchRequestHandle
 import com.ferrex.connectivity.SearchSection
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -79,6 +85,42 @@ class FeatureContractTest {
             stale.started(200u, null, start).use { other ->
                 assertThrows(ResponseException.Malformed::class.java) { other.decode(200u, null, bytes) }
             }
+        }
+    }
+
+    @Test fun aFilteredCollectionDirectoryCanEndOnALaterPage() {
+        val first = """{"status":"success","data":{"collections":[],"page":{"limit":250,"next_cursor":"250","total":2}}}"""
+        val root = Json.parseToJsonElement(ClientCoreCorpus.fixture("collections", "personal").bytes.decodeToString()).jsonObject
+        val data = root.getValue("data").jsonObject
+        val page = data.getValue("page").jsonObject
+        val last = JsonObject(data + ("page" to JsonObject(page + ("total" to JsonPrimitive(252)))))
+        val body = JsonObject(root + ("data" to last)).toString().encodeToByteArray()
+        CollectionDirectoryHandle(grant).use { read ->
+            assertEquals(true, read.decode(200u, null, first.encodeToByteArray()).more)
+            assertEquals("250", read.request().query.single { it.name == "cursor" }.value)
+            val visible = read.decode(200u, null, body)
+            assertEquals(false, visible.more)
+            assertEquals(listOf("Weekend"), visible.collections.map { it.title })
+        }
+    }
+
+    @Test fun onlyVisibleCollectionsAndConsistentPagesCanBeDisplayed() {
+        val header = CollectionDirectoryHandle(grant).use { directory ->
+            val result = directory.decode(200u, null, ClientCoreCorpus.fixture("collections", "personal").bytes)
+            assertEquals(false, result.more)
+            result.collections.single()
+        }
+        assertEquals("Weekend", header.title)
+        val bytes = ClientCoreCorpus.fixture("collection_items", "normal").bytes
+        CollectionItemsHandle(header.id, header.revision).use { read ->
+            assertEquals("normal", read.request().query.first().value)
+            val items = read.decode(200u, null, bytes).items
+            assertEquals(listOf(ContentKind.MOVIE, ContentKind.SERIES, ContentKind.SEASON, ContentKind.EPISODE),
+                items.map { it.item.kind })
+            assertNull(items.last().title)
+        }
+        CollectionItemsHandle(header.id, 18uL).use { stale ->
+            assertThrows(ResponseException.Conflict::class.java) { stale.decode(200u, null, bytes) }
         }
     }
 }

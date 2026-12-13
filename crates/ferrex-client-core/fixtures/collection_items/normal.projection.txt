@@ -1,0 +1,53 @@
+CollectionItemsPage {
+    items: [
+        CollectionItem {
+            key: "movie:00000000-0000-4000-8000-000000000101",
+            item: ContentId {
+                kind: Movie,
+                media_id: "00000000-0000-4000-8000-000000000101",
+            },
+            title: Some(
+                "Arrival",
+            ),
+            subtitle: Some(
+                "2016",
+            ),
+            position: 0,
+        },
+        CollectionItem {
+            key: "series:00000000-0000-4000-8000-000000000201",
+            item: ContentId {
+                kind: Series,
+                media_id: "00000000-0000-4000-8000-000000000201",
+            },
+            title: Some(
+                "Winter",
+            ),
+            subtitle: None,
+            position: 1,
+        },
+        CollectionItem {
+            key: "season:00000000-0000-4000-8000-000000000301",
+            item: ContentId {
+                kind: Season,
+                media_id: "00000000-0000-4000-8000-000000000301",
+            },
+            title: Some(
+                "Season 1",
+            ),
+            subtitle: None,
+            position: 2,
+        },
+        CollectionItem {
+            key: "episode:00000000-0000-4000-8000-000000000401",
+            item: ContentId {
+                kind: Episode,
+                media_id: "00000000-0000-4000-8000-000000000401",
+            },
+            title: None,
+            subtitle: None,
+            position: 3,
+        },
+    ],
+    more: false,
+}

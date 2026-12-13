@@ -106,6 +106,18 @@ impl FeatureRequest {
         }
     }
 
+    pub(crate) fn parameter(
+        mut self,
+        name: &str,
+        value: impl ToString,
+    ) -> Self {
+        self.query.push(FeatureParameter {
+            name: name.to_owned(),
+            value: value.to_string(),
+        });
+        self
+    }
+
     pub(crate) fn with_body(
         mut self,
         value: &impl Serialize,

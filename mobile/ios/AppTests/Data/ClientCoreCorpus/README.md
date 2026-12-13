@@ -19,6 +19,8 @@ literal plus its final newline against that hash, so an edit here fails.
 
 | Constants | Fixture directory | Decoded by |
 | --- | --- | --- |
+| `collectionDirectory` | `collections/` | `CollectionDirectoryHandle.decode` |
+| `collectionItems` | `collection_items/` | `CollectionItemsHandle.decode` |
 | `discoverSuggestions` | `discover/` | `DiscoverRunHandle.decode` |
 | `searchSeries` | `search/` | `SearchRequestHandle.decode` |
 | `homeCapabilities*` | `home_capabilities/` | `decodeHomeCapabilities` |

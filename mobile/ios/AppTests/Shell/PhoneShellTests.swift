@@ -16,7 +16,7 @@ final class PhoneShellTests: XCTestCase {
         XCTAssertEqual(Set(NavDestination.phoneOrder).count, 6, "The bar shows each destination once")
         let routes: [NavDestination: ShellRoute] = [
             .home: .browse(.home), .libraries: .browse(.libraries), .search: .browse(.search),
-            .collections: .unavailable(.collections), .channels: .unavailable(.channels), .account: .account,
+            .collections: .collections(nil), .channels: .unavailable(.channels), .account: .account,
         ]
         var revision = shell.revision
         for destination in NavDestination.phoneOrder.reversed() {

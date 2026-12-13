@@ -1,0 +1,20 @@
+CollectionDirectoryPage {
+    collections: [
+        CollectionHeader {
+            id: "00000000-0000-4000-8000-0000000000b1",
+            title: "Weekend",
+            description: Some(
+                "Something short",
+            ),
+            revision: 19,
+            owned: true,
+            manual: true,
+            personal: true,
+            library_id: None,
+            poster_id: Some(
+                "00000000-0000-4000-8000-0000000000e1",
+            ),
+        },
+    ],
+    more: false,
+}

@@ -70,4 +70,23 @@ final class FeatureContractTests: XCTestCase {
         let other = try stale.started(status: 200, retryAfter: nil, body: started)
         XCTAssertThrowsError(try other.decode(status: 200, retryAfter: nil, body: answer))
     }
+
+    func testCollectionsRequireTheOwnerAndOneCompleteRevision() throws {
+        let directory = try CollectionDirectoryHandle(grant: grant)
+        let page = try directory.decode(status: 200, retryAfter: nil, body: ClientCoreCorpus.collectionDirectory.body)
+        XCTAssertEqual(page.collections.map(\.title), ["Weekend"])
+        XCTAssertFalse(page.more)
+        XCTAssertThrowsError(try directory.request())
+        let header = try XCTUnwrap(page.collections.first)
+        let members = try CollectionItemsHandle(collection: header.id, revision: header.revision)
+        XCTAssertEqual(try members.request().query.first?.value, "normal")
+        let body = ClientCoreCorpus.collectionItems.body
+        let result = try members.decode(status: 200, retryAfter: nil, body: body)
+        XCTAssertEqual(result.items.map(\.item.kind), [.movie, .series, .season, .episode])
+        XCTAssertNil(result.items.last?.title)
+        let stale = try CollectionItemsHandle(collection: header.id, revision: 18)
+        XCTAssertThrowsError(try stale.decode(status: 200, retryAfter: nil, body: body)) { error in
+            guard case ResponseError.Conflict = error else { return XCTFail("Expected a revision refusal") }
+        }
+    }
 }

@@ -53,6 +53,7 @@ final class LiveClientData: ClientDataSession {
     /// library cache is never authority to send a request.
     private(set) var featureSession: FeatureSession?
     private(set) var verifiedIdentity: NativeSessionIdentity?
+    private(set) lazy var features = LiveFeatureData(self)
     private var generation: UInt64 = 0
     private var startup: Task<Void, Never>?
     /// Ends once the startup refresh has published the library list, or stopped.
@@ -87,13 +88,14 @@ final class LiveClientData: ClientDataSession {
     /// Build the sources once. Artwork is composed beside them.
     func makeClientData() -> ClientData {
         ClientData(catalog: LiveLibraryCatalog(data: self), home: LiveHomeFeed(data: self),
-                   search: LiveSearch(data: self),
+                   search: LiveSearch(data: self), features: features,
                    detailRecords: LiveDetailRecords(data: self), detailWatch: LiveDetailWatch(data: self), session: self)
     }
 
     // MARK: Session
 
     func follow(_ state: NativeSessionState) {
+        defer { features.follow() }
         if let identity = state.identity {
             let next = LibraryScope(identity)
             if featureSession?.scope != next || verifiedIdentity?.deviceSessionID != identity.deviceSessionID {

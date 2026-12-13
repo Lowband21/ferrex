@@ -18,6 +18,193 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
+    /// `collections/personal.json`: Personal directory with a private row for a different user. (2777 bytes)
+    static let collectionDirectory = Answer(path: "collections/personal.json", status: 200, retryAfter: nil,
+        sha256: "17e32e3b17d921d9a7babae53e8d669211e665838eced6a3aefcda7e27fa9a08", text: #"""
+        {
+          "data": {
+            "collections": [
+              {
+                "artwork": {
+                  "poster_iid": "00000000-0000-4000-8000-0000000000e1",
+                  "source": "manual"
+                },
+                "description": "Something short",
+                "duplicate_policy": "deduplicate_media",
+                "identity": {
+                  "id": "00000000-0000-4000-8000-0000000000b1",
+                  "stable_key": "collection:00000000-0000-4000-8000-0000000000b1"
+                },
+                "item_count": 4,
+                "kind": "manual",
+                "materialization": {
+                  "item_count": 0,
+                  "schema_version": 1,
+                  "state": "not_materialized",
+                  "total_count": 0,
+                  "visible_count": 0
+                },
+                "media_scope": {
+                  "type": "all"
+                },
+                "owner": {
+                  "owner_type": "user",
+                  "user_id": "00000000-0000-4000-8000-000000000acc"
+                },
+                "presentation": "grid",
+                "provenance": {
+                  "source": "manual"
+                },
+                "scope": "user",
+                "source": "manual",
+                "theme": {
+                  "prefer_backdrop": false
+                },
+                "timestamps": {
+                  "created_at": "2023-11-14T22:13:20Z",
+                  "updated_at": "2023-11-14T22:13:20Z"
+                },
+                "title": "Weekend",
+                "version": {
+                  "contract_version": 1,
+                  "revision": 19
+                },
+                "visibility": "private"
+              },
+              {
+                "artwork": {
+                  "poster_iid": "00000000-0000-4000-8000-0000000000e1",
+                  "source": "manual"
+                },
+                "description": "Something short",
+                "duplicate_policy": "deduplicate_media",
+                "identity": {
+                  "id": "00000000-0000-4000-8000-0000000000b2",
+                  "stable_key": "collection:00000000-0000-4000-8000-0000000000b2"
+                },
+                "item_count": 4,
+                "kind": "manual",
+                "materialization": {
+                  "item_count": 0,
+                  "schema_version": 1,
+                  "state": "not_materialized",
+                  "total_count": 0,
+                  "visible_count": 0
+                },
+                "media_scope": {
+                  "type": "all"
+                },
+                "owner": {
+                  "owner_type": "user",
+                  "user_id": "00000000-0000-4000-8000-0000000000a0"
+                },
+                "presentation": "grid",
+                "provenance": {
+                  "source": "manual"
+                },
+                "scope": "user",
+                "source": "manual",
+                "theme": {
+                  "prefer_backdrop": false
+                },
+                "timestamps": {
+                  "created_at": "2023-11-14T22:13:20Z",
+                  "updated_at": "2023-11-14T22:13:20Z"
+                },
+                "title": "Private to another user",
+                "version": {
+                  "contract_version": 1,
+                  "revision": 19
+                },
+                "visibility": "private"
+              }
+            ],
+            "page": {
+              "limit": 250,
+              "total": 2
+            }
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `collection_items/normal.json`: Revision-bound members including an unavailable episode. (1773 bytes)
+    static let collectionItems = Answer(path: "collection_items/normal.json", status: 200, retryAfter: nil,
+        sha256: "62783d30811cafdd224d0cd62ef80ae9fa2e74eae2bf9e40c04e86ff264ce124", text: #"""
+        {
+          "data": {
+            "collection_id": "00000000-0000-4000-8000-0000000000b1",
+            "items": [
+              {
+                "availability": {
+                  "status": "available"
+                },
+                "item_key": "movie:00000000-0000-4000-8000-000000000101",
+                "media_id": {
+                  "Movie": "00000000-0000-4000-8000-000000000101"
+                },
+                "media_type": "movie",
+                "position": 0,
+                "subtitle": "2016",
+                "title": "Arrival"
+              },
+              {
+                "availability": {
+                  "status": "available"
+                },
+                "item_key": "series:00000000-0000-4000-8000-000000000201",
+                "media_id": {
+                  "Series": "00000000-0000-4000-8000-000000000201"
+                },
+                "media_type": "series",
+                "position": 1,
+                "title": "Winter"
+              },
+              {
+                "availability": {
+                  "status": "available"
+                },
+                "item_key": "season:00000000-0000-4000-8000-000000000301",
+                "media_id": {
+                  "Season": "00000000-0000-4000-8000-000000000301"
+                },
+                "media_type": "season",
+                "position": 2,
+                "title": "Season 1"
+              },
+              {
+                "availability": {
+                  "status": "unavailable"
+                },
+                "item_key": "episode:00000000-0000-4000-8000-000000000401",
+                "media_id": {
+                  "Episode": "00000000-0000-4000-8000-000000000401"
+                },
+                "media_type": "episode",
+                "position": 3,
+                "title": "Unavailable snapshot"
+              }
+            ],
+            "materialization": {
+              "item_count": 0,
+              "schema_version": 1,
+              "state": "not_materialized",
+              "total_count": 0,
+              "visible_count": 0
+            },
+            "page": {
+              "limit": 250,
+              "total": 4
+            },
+            "version": {
+              "contract_version": 1,
+              "revision": 19
+            }
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `discover/suggestions.json`: Explicit run with separate catalog facts and model interpretation. (5275 bytes)
     static let discoverSuggestions = Answer(path: "discover/suggestions.json", status: 200, retryAfter: nil,
         sha256: "7b205b99de130c429551a34fdd5ffafdceb6a972ebec3816ca3334f4427c7b9c", text: #"""
@@ -1908,6 +2095,8 @@ enum ClientCoreCorpus {
 
     /// Every answer above, for the byte check.
     static let all: [Answer] = [
+        collectionDirectory,
+        collectionItems,
         discoverSuggestions,
         searchSeries,
         mediaReferences,
