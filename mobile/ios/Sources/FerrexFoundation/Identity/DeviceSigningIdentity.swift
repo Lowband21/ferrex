@@ -25,12 +25,18 @@ public actor DeviceSigningIdentity {
         let value: Record
         do { value = try JSONDecoder().decode(Record.self, from: bytes) }
         catch { throw SecretStoreError.corrupt }
-        guard value.version == 1, value.seed.count == 32 else { throw SecretStoreError.corrupt }
+        guard value.version == 1, value.deviceID.isNonzeroIdentifier, value.seed.count == 32 else { throw SecretStoreError.corrupt }
         return value
     }
 
-    private func load() throws -> Record {
-        if let bytes = try store.read(key) { return try decode(bytes) }
+    private func load(requiring device: UUID? = nil) throws -> Record {
+        if let bytes = try store.read(key) {
+            let record = try decode(bytes)
+            guard device == nil || device == record.deviceID else { throw SecretStoreError.corrupt }
+            return record
+        }
+        // Opening an existing binding may never create a replacement key.
+        guard device == nil else { throw SecretStoreError.corrupt }
         let value = Record(version: 1, deviceID: UUID(),
                            seed: Curve25519.Signing.PrivateKey().rawRepresentation)
         do { try store.insert(JSONEncoder().encode(value), for: key) }
@@ -43,13 +49,25 @@ public actor DeviceSigningIdentity {
 
     public func deviceID() throws -> UUID { try load().deviceID }
     public func publicKeyBase64() throws -> String {
-        try Curve25519.Signing.PrivateKey(rawRepresentation: load().seed)
+        try publicKey(load())
+    }
+
+    /// Confirm the original record in a single read, including when a plain
+    /// password login must omit the key altogether.
+    func loginKey(for device: UUID, remember: Bool) throws -> String? {
+        let record = try load(requiring: device)
+        return remember ? try publicKey(record) : nil
+    }
+
+    private func publicKey(_ record: Record) throws -> String {
+        try Curve25519.Signing.PrivateKey(rawRepresentation: record.seed)
             .publicKey.rawRepresentation.base64EncodedString()
     }
 
     /// Ferrex-PIN-v1 || challenge UUID's 16 bytes || decoded nonce || user UUID.
     /// CryptoKit's Curve25519.Signing is Ed25519, not X25519 key agreement.
-    public func signPINChallenge(challengeID: UUID, nonceBase64: String, userID: UUID) throws -> String {
+    public func signPINChallenge(challengeID: UUID, nonceBase64: String, userID: UUID, requiring device: UUID? = nil) throws -> String {
+        let record = try load(requiring: device)
         guard let nonce = Data(base64Encoded: nonceBase64), !nonce.isEmpty else {
             throw SecretStoreError.corrupt
         }
@@ -59,7 +77,7 @@ public actor DeviceSigningIdentity {
         withUnsafeBytes(of: &challenge) { message.append(contentsOf: $0) }
         message.append(nonce)
         withUnsafeBytes(of: &user) { message.append(contentsOf: $0) }
-        return try Curve25519.Signing.PrivateKey(rawRepresentation: load().seed)
+        return try Curve25519.Signing.PrivateKey(rawRepresentation: record.seed)
             .signature(for: message).base64EncodedString()
     }
 }

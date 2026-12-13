@@ -117,6 +117,9 @@ extension NativeAuthorityOwner {
     public func send(_ request: NativeRequest) async throws -> NativeResponse {
         let prepared = try NativePreparedRequest(request)
         guard let fence = readyFence() else { throw NativeRequestError.notReady }
+        if try NativeSessionCredential(fence.credentials.bytes).scope == .playback, !NativeViewingPolicy.permits(request) {
+            return NativeResponse(status: 403)
+        }
         let id = UUID()
         let work = Task { @MainActor [weak self] in
             guard let self else { throw NativeRequestError.stale }
@@ -137,6 +140,35 @@ extension NativeAuthorityOwner {
         }
     }
 
+    /// Send one bounded exchange on this exact login. Enrolment and TV
+    /// decisions must never be automatically retried on a fresh bearer.
+    func sendDeviceRequest(_ request: NativeRequest, for grant: NativeDeviceGrant,
+                           authenticated: Bool = true) async throws -> NativeResponse {
+        try requireDeviceGrant(grant)
+        guard let fence = readyFence() else { throw NativeRequestError.notReady }
+        var bounded = request
+        bounded.evidence = []
+        bounded.maximumResponseBytes = 65_536
+        bounded.headers["User-Agent"] = NativeDeviceLogin.userAgent
+        let prepared = try NativePreparedRequest(bounded)
+        let id = UUID()
+        let work = Task { @MainActor [weak self] in
+            guard let self else { throw NativeRequestError.stale }
+            try self.requireDeviceGrant(grant)
+            let response = try await self.exchange(prepared, generation: fence.generation, credentials: fence.credentials,
+                                                   authenticated: authenticated)
+            try self.requireDeviceGrant(grant)
+            return response
+        }
+        traffic.track(id, generation: fence.generation, cancel: { work.cancel() })
+        defer { traffic.finish(id) }
+        return try await withTaskCancellationHandler {
+            let value = try await work.value
+            try requireDeviceGrant(grant)
+            return value
+        } onCancel: { work.cancel() }
+    }
+
     /// Opens a WebSocket on the verified session's route (wss for HTTPS, ws on
     /// the direct bridge's loopback), with the session's bearer on the upgrade.
     /// The socket is retired when the session ends or is replaced.
@@ -144,7 +176,11 @@ extension NativeAuthorityOwner {
         let prepared = try NativePreparedRequest(request)
         guard let fence = readyFence() else { throw NativeRequestError.notReady }
         var headers = prepared.headers
-        headers["Authorization"] = "Bearer \(try NativeSessionCredential(fence.credentials.bytes).access)"
+        let login = try NativeSessionCredential(fence.credentials.bytes)
+        if login.scope == .playback, !["api/v1/remote", "/api/v1/remote"].contains(request.path) {
+            throw NativeRequestError.rejected(status: 403)
+        }
+        headers["Authorization"] = "Bearer \(login.access)"
         let task: URLSessionWebSocketTask
         do {
             task = try connection.openWebSocket(path: prepared.path, query: prepared.urlQuery, headers: headers,
@@ -234,9 +270,9 @@ extension NativeAuthorityOwner {
     }
 
     private func exchange(_ prepared: NativePreparedRequest, generation: NativeSessionGeneration,
-                          credentials: SessionVault.Credentials) async throws -> NativeResponse {
+                          credentials: SessionVault.Credentials, authenticated: Bool = true) async throws -> NativeResponse {
         var headers = prepared.headers
-        headers["Authorization"] = "Bearer \(try NativeSessionCredential(credentials.bytes).access)"
+        if authenticated { headers["Authorization"] = "Bearer \(try NativeSessionCredential(credentials.bytes).access)" }
         let answer: NativeExchange
         do {
             answer = try await connection.exchange(path: prepared.path, query: prepared.urlQuery, method: prepared.method,

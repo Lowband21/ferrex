@@ -19,6 +19,7 @@ public final class ClientAppModel {
     public let session: SessionModel
     public let shell: PhoneShellModel
     public let account: AccountSettingsModel
+    let integrations: ClientIntegrations
     /// Home, Libraries and Search; nil while no catalog is supplied.
     public let browse: BrowseStore?
     /// Detail pages' services; nil while no record or watch source is supplied.
@@ -55,9 +56,15 @@ public final class ClientAppModel {
         self.data = data.session
         let shell = PhoneShellModel(clock: composition.clock, store: composition.shellStore,
                                     restoreReader: composition.restoreReader)
-        let account = AccountSettingsModel(dependencies: AccountSettingsDependencies(
+        let integrations = ClientIntegrations(phone: runtime.phone)
+        self.integrations = integrations
+        var settings = AccountSettingsDependencies(
             preferences: composition.preferences, session: SessionAccountSettingsSession(session: session),
-            account: data.account))
+            account: data.account)
+        if runtime.phone != nil {
+            settings.openPINSetup = { [weak integrations] in integrations?.openPINSetup() }
+        }
+        let account = AccountSettingsModel(dependencies: settings)
         let openDiagnostics: @MainActor () -> Void = { [weak shell, weak account] in
             shell?.select(.account)
             account?.path = [.appAndConnection, .diagnostics]
@@ -130,6 +137,7 @@ public final class ClientAppModel {
     /// Follows one session state: the data first, then Browse, so an envelope
     /// the shell admits while binding finds both bound to the same account.
     func follow(_ state: NativeSessionState) {
+        integrations.follow(state)
         data?.follow(state)
         let phase = ShellSessionPhase(state)
         switch phase {

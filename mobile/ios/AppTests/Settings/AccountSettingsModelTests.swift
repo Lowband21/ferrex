@@ -13,7 +13,35 @@ final class AccountSettingsModelTests: XCTestCase {
             preferences: store, session: session, account: account, library: library,
             diagnostics: diagnostics ?? UnavailableDiagnosticsSource(),
             build: AppBuildInfo(version: "0.47.0", build: "360"), notices: ThirdPartyNotice.bundled(fontFiles: []),
-            openTVAuthorization: tv))
+            openPINSetup: tv, openTVAuthorization: tv))
+    }
+
+    @MainActor
+    func testPINLoginDoesNotInheritAdminOrTVApprovalFromTheSameAccount() async throws {
+        let (store, suite) = makeSettingsStore()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let view = try settingsReadyConnectionView()
+        let session = SettingsFakeSession(state: try settingsReadyState(view), connection: view)
+        let identity = try XCTUnwrap(session.state.identity)
+        let source = SettingsFakeAccountService()
+        source.overviewAnswer = .success(AccountOverview(username: "fixture", permissions: .init(roles: ["admin"])))
+        var openings = 0
+        let model = makeModel(session: session, account: source, store: store, tv: { openings += 1 })
+        await model.bindCurrentAccount()
+        XCTAssertFalse(model.administrationPages.isEmpty)
+        let current = model.accountFence()
+        session.state = .ready(NativeSessionIdentity(authority: identity.authority, access: identity.access,
+                                                     deviceID: identity.deviceID, deviceSessionID: identity.deviceSessionID,
+                                                     scope: .playback))
+        XCTAssertFalse(current())
+        XCTAssertFalse(model.accountFence()())
+        XCTAssertFalse(model.canManageAccount)
+        XCTAssertTrue(model.administrationPages.isEmpty)
+        XCTAssertFalse(model.canOpenPINSetup)
+        model.openPINSetupFlow()
+        XCTAssertFalse(model.canOpenTVAuthorization)
+        model.openTVAuthorizationFlow()
+        XCTAssertEqual(openings, 0)
     }
 
     /// App & connection shows exactly the shared lifecycle's recovery actions
@@ -210,6 +238,53 @@ final class AccountSettingsModelTests: XCTestCase {
         account.beforeAnswer = nil
         await model.loadOverview()
         XCTAssertEqual(model.overview, .loaded(AccountOverview(username: "alice")))
+    }
+
+    @MainActor
+    func testPINReloginDropsFullAccessPagesAndAnswersForTheSameUser() async throws {
+        let (store, suite) = makeSettingsStore()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let view = try settingsReadyConnectionView()
+        let full = try settingsReadyState(view)
+        let identity = try XCTUnwrap(full.identity)
+        let viewing = NativeSessionState.ready(NativeSessionIdentity(
+            authority: identity.authority, access: identity.access, deviceID: identity.deviceID,
+            deviceSessionID: identity.deviceSessionID, scope: .playback))
+        let session = SettingsFakeSession(state: full, connection: view)
+        let account = SettingsFakeAccountService()
+        let tv = SettingsCallCounter()
+        let model = makeModel(session: session, account: account, store: store, tv: { tv.count += 1 })
+        let preferences = model.accountScope
+        let isCurrent = model.accountFence()
+        let admin = AccountOverview(username: "alice", permissions: AccountPermissions(roles: ["admin"]))
+        account.overviewAnswer = .success(admin)
+        await model.bindCurrentAccount()
+        XCTAssertTrue(model.administrationPages.contains(.users))
+        model.open(.administration(.users))
+        account.beforeAnswer = { session.state = viewing }
+        await model.loadSubtitleMode()
+        XCTAssertNil(model.subtitles.mode)
+        XCTAssertFalse(isCurrent())
+        XCTAssertEqual(model.accountScope, preferences)
+        model.openTVAuthorizationFlow()
+        XCTAssertEqual(tv.count, 0)
+        XCTAssertTrue(model.administrationPages.isEmpty)
+        model.bindAccountIfNeeded()
+        XCTAssertTrue(model.path.isEmpty)
+        XCTAssertEqual(model.overview, .idle)
+        XCTAssertFalse(model.subtitles.pending)
+
+        session.state = full
+        await model.loadOverview()
+        if case .loaded = model.overview { XCTFail("full-access overview crossed the switch") }
+        account.beforeAnswer = nil
+        await model.bindCurrentAccount()
+        XCTAssertEqual(model.overview, .loaded(admin))
+        XCTAssertTrue(model.administrationPages.isEmpty)
+        XCTAssertFalse(model.canManageAccount)
+        XCTAssertFalse(model.canOpenTVAuthorization)
+        for route in [SettingsRoute.devices, .sessions, .profile, .administration(.users)] { model.open(route) }
+        XCTAssertTrue(model.path.isEmpty)
     }
 
     /// Before integration wires a session, the destination says so and offers

@@ -16,7 +16,7 @@ public struct AccountSettingsView: View {
                     SettingsRouteView(model: model, route: route)
                 }
         }
-        .task(id: model.accountScope) { await model.bindCurrentAccount() }
+        .task(id: model.accountBinding) { await model.bindCurrentAccount() }
         .alert(model.confirmation?.title ?? "", isPresented: $model.isConfirming, presenting: model.confirmation) { confirmation in
             Button(confirmation.confirmLabel, role: .destructive) { model.confirm(confirmation) }
             Button("Cancel", role: .cancel) { model.cancelConfirmation() }
@@ -44,10 +44,16 @@ struct AccountHubView: View {
                 .settingsRow()
             }
             Section {
-                if model.isSignedIn {
+                if model.canManageAccount {
                     hubLink(.profile)
                     hubLink(.devices)
                     hubLink(.sessions)
+                    if model.canOpenPINSetup {
+                        Button { model.openPINSetupFlow() } label: {
+                            SettingsRowLabel(title: "PIN & device trust", detail: "Set up PIN sign-in on this phone", symbol: "lock.shield")
+                        }
+                        .settingsRow()
+                    }
                     if model.canOpenTVAuthorization {
                         Button { model.openTVAuthorizationFlow() } label: {
                             SettingsRowLabel(title: "Sign in to a TV", detail: "Approve a TV on this account", symbol: "tv")
@@ -160,25 +166,25 @@ struct SettingsRouteView: View {
                 SettingsUnavailableView(title: route.settingsTitle, symbol: route.settingsSymbol)
             }
         case .profile:
-            if let source = model.profileSource {
+            if model.canManageAccount, let source = model.profileSource {
                 AccountProfileView(model: model, source: source)
             } else {
                 unavailable
             }
         case .devices:
-            if let source = model.devicesSource {
+            if model.canManageAccount, let source = model.devicesSource {
                 AccountDevicesView(model: model, source: source)
             } else {
                 unavailable
             }
         case .sessions:
-            if let source = model.signInsSource {
+            if model.canManageAccount, let source = model.signInsSource {
                 AccountSignInsView(model: model, source: source)
             } else {
                 unavailable
             }
         case .administration(let page):
-            if page != .security, let source = model.administrationSource {
+            if model.administrationPages.contains(page), page != .security, let source = model.administrationSource {
                 AdministrationListView(model: model, page: page, source: source)
             } else {
                 unavailable

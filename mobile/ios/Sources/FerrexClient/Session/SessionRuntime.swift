@@ -31,6 +31,9 @@ public protocol SessionRuntime: AnyObject {
     /// User-selected display name for device login, when supported.
     var deviceSignIn: (any SessionDeviceSignIn)? { get }
 
+    /// Optional device-bound PIN and trust operations on this session.
+    var phone: (any SessionPhone)? { get }
+
     /// Starts platform observation and publishes the remembered server.
     func start() throws
     func stop()
@@ -44,8 +47,7 @@ public protocol SessionRuntime: AnyObject {
     /// throw `SessionSignInProblem`.
     func login(username: String, password: String) async throws
     /// Signs the current account in again with this device's key and
-    /// `remember_device`, which TV enrolment needs. Nothing in this slice
-    /// calls it; the TV authorization flow will.
+    /// `remember_device`, which device enrolment needs.
     func rememberDevice(password: String) async throws
     /// Signs this device out and revokes the session on the server.
     func logout() async throws
@@ -58,6 +60,27 @@ public protocol SessionRuntime: AnyObject {
     /// A WebSocket on the verified session's route (U2's socket seam).
     func openWebSocket(_ request: NativeWebSocketRequest) throws -> NativeWebSocket
 }
+
+public extension SessionRuntime {
+    var phone: (any SessionPhone)? { nil }
+}
+
+/// Grants refer to one currently verified password login. PIN sign-in is
+/// only available with an explicit local choice saved by this phone.
+@MainActor
+public protocol SessionPhone: AnyObject {
+    var deviceGrant: NativeDeviceGrant? { get }
+    var pinProfile: NativePINProfile? { get }
+    func login(pin: String, profile: NativePINProfile) async throws
+    func forgetPIN(_ profile: NativePINProfile) throws
+    func enrollmentStatus(for grant: NativeDeviceGrant, currentPhoneOnly: Bool) async throws -> NativeEnrollmentStatus
+    func enrollPIN(_ pin: String, confirmation: String, status: NativeEnrollmentStatus,
+                   for grant: NativeDeviceGrant) async throws -> NativeEnrollmentStatus
+    func enablePINSignIn(for grant: NativeDeviceGrant) async throws
+    func rememberDevice(password: String) async throws
+}
+
+extension NativeAuthorityOwner: SessionPhone {}
 
 /// User-visible label proposed and sent at password sign-in.
 @MainActor
@@ -73,8 +96,6 @@ public protocol SessionDeviceSignIn: AnyObject {
 /// report item that closes it (nil where the report has none). None is
 /// presented in the app until it lands.
 public enum SessionPendingFeature: CaseIterable, Sendable {
-    /// PIN sign-in and PIN setup: the Argon2id proof is not exported over FFI.
-    case pinSignIn
     /// Approving or setting up a TV from this phone: the PIN proof and the
     /// tv-authorize parser (device-bound sign-in and `rememberDevice` exist).
     case tvAuthorization
@@ -89,7 +110,6 @@ public enum SessionPendingFeature: CaseIterable, Sendable {
 
     public var reportItems: [String] {
         switch self {
-        case .pinSignIn: return ["U10"]
         case .tvAuthorization: return ["U10", "U22"]
         case .diagnosticsExport: return ["U23"]
         case .serverSetupStatus: return []

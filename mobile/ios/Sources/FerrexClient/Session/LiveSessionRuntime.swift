@@ -44,6 +44,7 @@ public final class LiveSessionRuntime: SessionRuntime, SessionDeviceSignIn {
         set { owner.onHostRequest = newValue }
     }
     public var deviceSignIn: (any SessionDeviceSignIn)? { self }
+    public var phone: (any SessionPhone)? { owner }
     public var proposedDeviceName: String { owner.proposedDeviceName }
 
     public func start() throws { try owner.start() }

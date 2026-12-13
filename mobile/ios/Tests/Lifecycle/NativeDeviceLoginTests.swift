@@ -1,5 +1,6 @@
 #if os(iOS)
 import AVFoundation
+import CryptoKit
 import FlatBuffers
 import Foundation
 import FerrexPresentationCore
@@ -209,6 +210,318 @@ final class NativeDeviceLoginTests: XCTestCase {
 
         try await owner.login(username: "alice", password: "fixture")
         try await eventually { owner.session.state.identity?.account == self.alice }
+    }
+
+    private let enrollment = "api/v1/auth/device/enrollment"
+    private let pinLogin = "api/v1/auth/device/pin"
+
+    private func answer(_ data: [String: Any]) throws -> NativeExchange {
+        try NativeExchange(body: JSONSerialization.data(withJSONObject: ["status": "success", "data": data]),
+                           status: 200, headers: ["content-type": "application/json"])
+    }
+
+    private func proof(_ sent: SessionAPIFixture.Sent, grant: NativeDeviceGrant, challenge: UUID,
+                       nonce: Data, publicKey: String) throws {
+        let answer = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(sent.body)) as? [String: String])
+        XCTAssertEqual(Set(answer.keys), ["client_proof", "device_signature", "challenge_id", "device_id"])
+        XCTAssertEqual(answer["device_id"], grant.deviceSessionID.deviceWireID)
+        XCTAssertEqual(answer["challenge_id"], challenge.deviceWireID)
+        XCTAssertEqual(answer["client_proof"], "$argon2id$v=19$m=65536,t=3,p=1$AAECAwQFBgcICQoLDA0ODw$8YYMWPSVmHpyJ5RaMSrYPXIgwcO4NdiXmZYwkNdjjys")
+        let key = try Curve25519.Signing.PublicKey(rawRepresentation: XCTUnwrap(Data(base64Encoded: publicKey)))
+        var bytes = Data("Ferrex-PIN-v1".utf8)
+        withUnsafeBytes(of: challenge.uuid) { bytes.append(contentsOf: $0) }
+        bytes.append(nonce)
+        withUnsafeBytes(of: grant.account.uuid) { bytes.append(contentsOf: $0) }
+        let signature = try XCTUnwrap(Data(base64Encoded: XCTUnwrap(answer["device_signature"])))
+        XCTAssertTrue(key.isValidSignature(signature, for: bytes))
+    }
+
+    func testInterruptedEnrollmentRestoresOnlyReceiptThenSignsInForViewing() async throws {
+        let fixture = SessionAPIFixture()
+        let store = MemorySecretStore()
+        let first = try started(fixture, store: store)
+        try await signIn(first, "alice")
+        try await first.rememberDevice(password: "fixture")
+        try await eventually { first.deviceGrant != nil }
+        let grant = try XCTUnwrap(first.deviceGrant)
+        let key = try XCTUnwrap(fixture.logins.last?.device_public_key)
+        let pin = EnrollmentFixture(grant: grant)
+        var posts = 0
+        var reads = 0
+        fixture.deviceExchange = { [self] request in
+            guard request.path.hasPrefix(enrollment) else { return nil }
+            XCTAssertEqual(request.headers["User-Agent"], "FerrexIOS/1")
+            XCTAssertEqual(request.headers["Authorization"], "Bearer access-alice-2")
+            if request.path == enrollment + "/challenge" {
+                let challenge = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.body))
+                XCTAssertEqual(challenge, ["device_id": grant.deviceSessionID.deviceWireID, "purpose": "create_if_absent"])
+                return try answer(pin.issue(pin.status("pending")))
+            }
+            if request.method == "POST" {
+                posts += 1
+                try proof(request, grant: grant, challenge: pin.challenge, nonce: XCTUnwrap(Data(base64Encoded: pin.nonce)), publicKey: key)
+                throw DirectConnectionHost.Failure.unavailable
+            }
+            XCTAssertEqual(request.query.first, URLQueryItem(name: "device_id", value: grant.deviceSessionID.deviceWireID))
+            if request.query.count == 2 {
+                reads += 1
+                XCTAssertEqual(request.query.last, URLQueryItem(name: "challenge_id", value: pin.challenge.deviceWireID))
+                return try answer(pin.status("succeeded", trusted: true))
+            }
+            return try answer(pin.status(trusted: posts > 0))
+        }
+        let before = try await first.enrollmentStatus(for: grant)
+        XCTAssertFalse(before.account_has_pin)
+        for expected in [NativePINFailure.unconfirmed, .stale] {
+            do {
+                _ = try await first.enrollPIN("2580", confirmation: "2580", status: before, for: grant)
+                XCTFail("interrupted request succeeded")
+            } catch { XCTAssertEqual(error as? NativePINFailure, expected) }
+        }
+        XCTAssertNil(first.pinProfile)
+        XCTAssertEqual(first.enrollmentReceipt?.challenge, pin.challenge)
+        let persisted = String(decoding: try XCTUnwrap(store.read(identity.selectionKey)), as: UTF8.self)
+        for value in [pin.nonce, pin.salt, "client_proof", "device_signature", "$argon2", "access-alice-2"] {
+            XCTAssertFalse(persisted.contains(value))
+        }
+        first.stop()
+
+        let owner = try started(fixture, store: store)
+        defer { owner.stop() }
+        try await owner.connect(input: "https://one.example")
+        try await eventually { owner.deviceGrant != nil }
+        let fresh = try XCTUnwrap(owner.deviceGrant)
+        let result = try await owner.enrollmentStatus(for: fresh)
+        XCTAssertEqual(result.outcome, .succeeded)
+        XCTAssertTrue(result.trusted)
+        XCTAssertNil(owner.enrollmentReceipt)
+        XCTAssertEqual(posts, 1)
+        XCTAssertEqual(reads, 1)
+        XCTAssertNil(owner.pinProfile, "server trust alone cannot opt in to local sign-in")
+        try await owner.enablePINSignIn(for: fresh)
+        let choice = try XCTUnwrap(owner.pinProfile)
+        XCTAssertEqual(choice.username, "alice")
+        try await owner.logout()
+        XCTAssertNil(owner.deviceGrant)
+        XCTAssertTrue(owner.session.state.needsSignIn)
+        let nonce = Data(repeating: 2, count: 32)
+        let id = UUID()
+        fixture.deviceExchange = { [weak fixture, self] request in
+            guard request.path.hasPrefix(pinLogin) else { return nil }
+            XCTAssertNil(request.headers["Authorization"])
+            XCTAssertEqual(request.method, "POST")
+            if request.path == pinLogin + "/challenge" {
+                let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.body))
+                XCTAssertEqual(body, ["device_id": grant.deviceSessionID.deviceWireID])
+                return try answer(["challenge_id": id.deviceWireID, "nonce": nonce.base64EncodedString(),
+                                   "pin_salt": pin.salt, "expires_in_secs": 120])
+            }
+            try proof(request, grant: fresh, challenge: id, nonce: nonce, publicKey: key)
+            return try NativeExchange(body: XCTUnwrap(fixture).pinCredentials("alice"), status: 200, headers: [:])
+        }
+        try await owner.login(pin: "2580", profile: choice)
+        try await eventually { owner.session.state.identity?.scope == .playback }
+        XCTAssertNil(owner.deviceGrant)
+        XCTAssertEqual(owner.session.state.identity?.deviceID, grant.deviceID)
+        let count = fixture.product.count
+        let refused = try await owner.send(NativeRequest(.post, path: "api/v1/auth/tv/review"))
+        XCTAssertEqual(refused.status, 403)
+        XCTAssertEqual(fixture.product.count, count)
+        do { try await owner.rememberDevice(password: "fixture"); XCTFail("PIN session gained trust") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .notReady) }
+        try await owner.logout()
+        try await owner.login(username: "bob", password: "fixture")
+        try await eventually { owner.deviceGrant != nil }
+        XCTAssertNil(owner.pinProfile)
+        try await owner.logout()
+        do { try await owner.login(pin: "2580", profile: choice); XCTFail("stale profile accepted") }
+        catch { XCTAssertEqual(error as? NativePINFailure, .stale) }
+        XCTAssertEqual(fixture.product.filter { $0.path == pinLogin }.count, 1)
+    }
+
+    func testViewingLoginKeepsScopeThroughRefreshAndRelaunchAndRejectsAnotherServerUUID() async throws {
+        let fixture = SessionAPIFixture()
+        let store = MemorySecretStore()
+        let owner = try started(fixture, store: store)
+        try await signIn(owner, "alice")
+        try await owner.rememberDevice(password: "fixture")
+        try await eventually { owner.deviceGrant != nil }
+        let grant = try XCTUnwrap(owner.deviceGrant)
+        let profile = NativePINProfile(grant: grant, username: "alice")
+        try owner.savePIN(profile, grant: grant)
+        try await owner.logout()
+        let challenge = EnrollmentFixture(grant: grant)
+        fixture.deviceExchange = { [weak fixture, self] request in
+            if request.path == pinLogin + "/challenge" {
+                return try answer(["challenge_id": UUID().deviceWireID, "expires_in_secs": 120,
+                                   "nonce": Data(repeating: 3, count: 32).base64EncodedString(), "pin_salt": challenge.salt])
+            }
+            guard request.path == pinLogin, let fixture else { return nil }
+            return try NativeExchange(body: fixture.pinCredentials("alice"), status: 200, headers: [:])
+        }
+        try await owner.login(pin: "2580", profile: profile)
+        try await eventually { owner.session.state.identity?.scope == .playback }
+        fixture.rejected = ["access-alice-3"]
+        let response = try await owner.send(NativeRequest(path: "api/v1/users/me"))
+        XCTAssertEqual(response.status, 200)
+        XCTAssertEqual(fixture.refreshCount, 1)
+        try await eventually { owner.session.state.identity?.scope == .playback }
+        XCTAssertNil(owner.deviceGrant)
+        owner.stop()
+
+        let restored = try started(fixture, store: store)
+        try await restored.connect(input: "https://one.example")
+        try await eventually { restored.session.state.identity?.scope == .playback }
+        XCTAssertNil(restored.deviceGrant)
+        XCTAssertEqual(restored.pinProfile, profile)
+        let count = fixture.product.count
+        let denied = try await restored.send(NativeRequest(.post, path: "api/v1/watch/commands"))
+        XCTAssertEqual(denied.status, 403)
+        XCTAssertEqual(fixture.product.count, count)
+        restored.stop()
+
+        // Same endpoint and account, but access comes from a different server.
+        fixture.verifiedServerID = UUID().deviceWireID
+        let changed = try started(fixture, store: store)
+        defer { changed.stop() }
+        try await changed.connect(input: "https://one.example")
+        try await eventually {
+            if case .failed = changed.session.state { return true }
+            return changed.session.state.needsSignIn
+        }
+        XCTAssertNil(changed.session.state.identity)
+        XCTAssertNil(changed.deviceGrant)
+        do {
+            _ = try await changed.send(NativeRequest(path: "api/v1/users/me"))
+            XCTFail("unverified access reached a product request")
+        } catch {}
+        XCTAssertEqual(fixture.product.count, count)
+    }
+
+    func testCancellingPINReconnectReturnsToSignInWithoutDisturbingANewerDial() async throws {
+        for switchServer in [false, true] {
+            let fixture = SessionAPIFixture()
+            let owner = try started(fixture)
+            defer {
+                for reply in fixture.heldRoutes { reply.resume() }
+                owner.stop()
+            }
+            try await signIn(owner, "alice")
+            let grant = try XCTUnwrap(owner.deviceGrant)
+            let profile = NativePINProfile(grant: grant, username: "alice")
+            try owner.savePIN(profile, grant: grant)
+            try await owner.logout()
+            let requests = fixture.product.count
+            fixture.holdRoutes = true
+            let attempt = Task { try await owner.login(pin: "2580", profile: profile) }
+            try await eventually { fixture.heldRoutes.count == 1 }
+            attempt.cancel()
+            let next: Task<Void, any Error>?
+            if switchServer {
+                next = Task { try await owner.connect(input: "https://two.example") }
+                try await eventually { fixture.heldRoutes.count == 2 }
+            } else { next = nil }
+            fixture.heldRoutes.removeFirst().resume()
+            do { try await attempt.value; XCTFail("Cancelled PIN sign-in succeeded") }
+            catch { XCTAssertTrue(error is CancellationError) }
+            XCTAssertEqual(fixture.product.count, requests, "Cancellation must precede any challenge")
+            XCTAssertNil(owner.deviceGrant)
+            fixture.holdRoutes = false
+            if let next {
+                XCTAssertEqual(owner.session.state, .connecting(server: nil), "A late reply retired the new dial")
+                fixture.heldRoutes.removeFirst().resume()
+                try await next.value
+                try await eventually { owner.session.state.needsSignIn }
+                XCTAssertNotEqual(owner.session.state.server, grant.server)
+                XCTAssertNil(owner.pinProfile)
+            } else {
+                XCTAssertEqual(owner.session.state, .signedOut(server: grant.server, reason: .signedOut),
+                               "Cancelling reconnect must restore the sign-in screen")
+                XCTAssertNil(fixture.profile)
+                XCTAssertEqual(owner.pinProfile, profile)
+                try await owner.login(username: "bob", password: "fixture")
+                try await eventually { owner.session.state.identity?.account == SessionAPIFixture.account("bob") }
+                XCTAssertNil(owner.pinProfile)
+            }
+        }
+    }
+
+    func testInterruptedPINLoginCannotPublishAfterCancellationOrIdentityChange() async throws {
+        enum Change { case cancel, forget, logout, switchAccount }
+        for change in [Change.cancel, .forget, .logout, .switchAccount] {
+            let fixture = SessionAPIFixture()
+            let owner = try started(fixture)
+            defer { owner.stop() }
+            try await signIn(owner, "alice")
+            try await owner.rememberDevice(password: "fixture")
+            try await eventually { owner.deviceGrant != nil }
+            let grant = try XCTUnwrap(owner.deviceGrant)
+            let profile = NativePINProfile(grant: grant, username: "alice")
+            try owner.savePIN(profile, grant: grant)
+            try await owner.logout()
+
+            let waitForProof = change == .logout || change == .switchAccount
+            let pin = EnrollmentFixture(grant: grant)
+            fixture.deviceExchange = { [weak fixture, self] request in
+                guard request.path.hasPrefix(pinLogin), let fixture else { return nil }
+                let isProof = request.path == pinLogin
+                if isProof == waitForProof {
+                    // The simulated server ignores cancellation and answers anyway.
+                    try await withCheckedThrowingContinuation { fixture.gate = $0 }
+                }
+                if !isProof {
+                    return try answer(["challenge_id": UUID().deviceWireID, "expires_in_secs": 120,
+                                       "nonce": Data(repeating: 2, count: 32).base64EncodedString(), "pin_salt": pin.salt])
+                }
+                return try NativeExchange(body: fixture.pinCredentials("alice"), status: 200, headers: [:])
+            }
+            let attempt = Task { try await owner.login(pin: "2580", profile: profile) }
+            try await eventually { fixture.gate != nil }
+            switch change {
+            case .cancel: attempt.cancel()
+            case .forget: try owner.forgetPIN(profile)
+            case .logout: try await owner.logout()
+            case .switchAccount: try await owner.login(username: "bob", password: "fixture")
+            }
+            fixture.complete()
+            do { try await attempt.value; XCTFail("retired PIN login succeeded") }
+            catch {
+                if change == .cancel { XCTAssertTrue(error is CancellationError) }
+                if change == .forget { XCTAssertEqual(error as? NativePINFailure, .stale) }
+            }
+            XCTAssertEqual(fixture.product.filter { $0.path == pinLogin }.count, waitForProof ? 1 : 0)
+            if change == .switchAccount {
+                try await eventually { owner.deviceGrant?.account.deviceWireID == SessionAPIFixture.account("bob") }
+                XCTAssertNil(owner.pinProfile)
+            } else {
+                XCTAssertNil(owner.session.state.identity)
+                XCTAssertNil(owner.deviceGrant)
+            }
+        }
+    }
+
+    func testDeviceActionsCannotRetryOn401OrFinishAcrossALoginChange() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        let grant = try XCTUnwrap(owner.deviceGrant)
+        fixture.rejected = ["access-alice-1"]
+        do { _ = try await owner.enrollmentStatus(for: grant); XCTFail("accepted refused status") }
+        catch { XCTAssertEqual(error as? NativePINFailure, .passwordRequired) }
+        XCTAssertEqual(fixture.refreshCount, 0)
+        fixture.rejected = []
+        let request = Task { try await owner.sendDeviceRequest(NativeRequest(path: fixture.gatePath), for: grant) }
+        try await eventually { fixture.gate != nil }
+        try await owner.login(username: "bob", password: "fixture")
+        fixture.complete()
+        do { _ = try await request.value; XCTFail("late answer crossed accounts") } catch { }
+        try await eventually { owner.deviceGrant?.account != nil }
+        let count = fixture.product.count
+        do { _ = try await owner.enrollmentStatus(for: grant); XCTFail("sent with an old grant") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .stale) }
+        XCTAssertEqual(fixture.product.count, count)
+        XCTAssertNotEqual(owner.deviceGrant?.account, grant.account)
     }
 
     // MARK: - Helpers

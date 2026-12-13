@@ -509,6 +509,15 @@ final class SessionAPIFixture: NativeConnectionPort {
     }
     var lifecycle: [Sent] = []
     var product: [Sent] = []
+    var deviceExchange: (@MainActor (Sent) async throws -> NativeExchange?)?
+    private var pinUsers: Set<String> = []
+
+    func pinCredentials(_ user: String) throws -> Data {
+        let next = (issued[user] ?? 0) + 1
+        issued[user] = next
+        pinUsers.insert(user)
+        return try credential(user, generation: next, device: Self.deviceSession(user))
+    }
     /// The answer limit the seam handed each product exchange.
     var limits: [Int] = []
     var deviceNames: [String] = []
@@ -526,6 +535,7 @@ final class SessionAPIFixture: NativeConnectionPort {
     var corpusRevision = 1
     /// The access policy revision verification reports (an access change raises it).
     var policyRevision = 1
+    var verifiedServerID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
     var delayLogin = false
     var gateHonorsCancellation = false
     var socketRoute: URL?
@@ -549,7 +559,14 @@ final class SessionAPIFixture: NativeConnectionPort {
     func count(_ path: String) -> Int { lifecycle.filter { $0.path == path }.count }
 
     func invalidate() { route.invalidate() }
-    func connect(input: String) async throws -> ConnectionProfile { try await route.connect(input: input) }
+    var holdRoutes = false
+    var heldRoutes: [CheckedContinuation<Void, Never>] = []
+    func connect(input: String) async throws -> ConnectionProfile {
+        let profile = try await route.connect(input: input)
+        // Let an opened connection answer even after its caller has cancelled.
+        if holdRoutes { await withCheckedContinuation { heldRoutes.append($0) } }
+        return profile
+    }
     func mediaEndpoint(mediaID: UUID, lifetime: NativeResourceLifetime) throws -> NativeMediaEndpoint {
         try route.mediaEndpoint(mediaID: mediaID, lifetime: lifetime)
     }
@@ -566,6 +583,7 @@ final class SessionAPIFixture: NativeConnectionPort {
             if delayLogin { await withCheckedContinuation { loginGate = $0 } }
             if let loginStatus { return (Data(), loginStatus) }
             let name = loginAnswersFor ?? login.username
+            pinUsers.remove(name)
             let next = (issued[name] ?? 0) + 1
             issued[name] = next
             return (try credential(name, generation: next, device: Self.deviceSession(name)), 200)
@@ -590,7 +608,7 @@ final class SessionAPIFixture: NativeConnectionPort {
             let formatter = ISO8601DateFormatter()
             let now = Date()
             return (try json(["status": "success", "data": [
-                "account_id": Self.account(name), "server_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                "account_id": Self.account(name), "server_id": verifiedServerID,
                 "policy_revision": policyRevision, "corpus_revision": corpusRevision,
                 "permitted_library_ids": ["dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
                 "verified_at": formatter.string(from: now.addingTimeInterval(-1)),
@@ -604,8 +622,10 @@ final class SessionAPIFixture: NativeConnectionPort {
 
     func exchange(path: String, query: [URLQueryItem], method: String, headers: [String: String], body: Data?,
                   limit: Int) async throws -> NativeExchange {
-        product.append(Sent(path: path, method: method, query: query, headers: headers, body: body))
+        let sent = Sent(path: path, method: method, query: query, headers: headers, body: body)
+        product.append(sent)
         limits.append(limit)
+        if let reply = try await deviceExchange?(sent) { return reply }
         if path == gatePath {
             if gateHonorsCancellation {
                 try await withTaskCancellationHandler {
@@ -669,7 +689,7 @@ final class SessionAPIFixture: NativeConnectionPort {
             "access_token": "access-\(user)-\(generation)", "session_token": "access-\(user)-\(generation)",
             "refresh_token": "refresh-\(user)", "expires_in": 86_400,
             "session_id": UUID().uuidString.lowercased(), "device_session_id": device,
-            "user_id": Self.account(user), "scope": "full", "requires_pin_setup": true]])
+            "user_id": Self.account(user), "scope": pinUsers.contains(user) ? "playback" : "full", "requires_pin_setup": true]])
     }
 }
 

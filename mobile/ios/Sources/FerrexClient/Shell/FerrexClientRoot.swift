@@ -22,6 +22,7 @@ public struct FerrexClientRoot: View {
     }
 
     public var body: some View {
+        @Bindable var integrations = app.integrations
         SessionGateView(model: app.session) {
             PhoneShellView(model: app.shell)
         }
@@ -30,6 +31,13 @@ public struct FerrexClientRoot: View {
         .environment(app.account)
         .environment(app.browse)
         .environment(\.ferrexDetail, app.detail)
+        .sheet(item: $integrations.panel) { panel in
+            NavigationStack {
+                switch panel {
+                case .pin(let model): PINSetupView(model: model)
+                }
+            }
+        }
         // The player covers everything while it is presented; dismissing it closes playback.
         .fullScreenCover(isPresented: Binding(get: { app.player?.presented ?? false },
                                               set: { presented in if !presented { app.player?.close() } })) {
@@ -42,6 +50,7 @@ public struct FerrexClientRoot: View {
         .onChange(of: scenePhase) { _, phase in
             // Android saves at onSaveInstanceState; iOS can end a suspended app
             // without notice, so the app saves whenever the scene leaves the foreground.
+            if phase == .background { integrations.background() }
             if phase != .active { app.saveState() }
         }
     }

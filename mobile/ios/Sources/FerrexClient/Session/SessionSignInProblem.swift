@@ -10,6 +10,7 @@ public enum SessionSignInProblem: Error, Equatable, Sendable {
     /// Username or password is empty; nothing was sent.
     case missingCredentials
     case invalidDeviceName
+    case pin(NativePINFailure)
     /// The server refused the sign-in with this HTTP status.
     case refused(status: Int)
     /// No answer arrived.
@@ -61,6 +62,7 @@ public enum SessionSignInProblem: Error, Equatable, Sendable {
 
     public var message: String {
         switch self {
+        case .pin(let failure): return failure.message
         case .invalidDeviceName: return "Use a device name up to 128 characters on one line."
         case .missingCredentials: return "Enter a username and password."
         case .refused(401): return "The username or password was not accepted."

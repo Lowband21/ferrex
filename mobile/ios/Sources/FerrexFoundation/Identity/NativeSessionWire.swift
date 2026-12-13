@@ -11,12 +11,20 @@ import FerrexPresentationCore
 /// (`api/v1/remote`) and enrolment require.
 ///
 /// Stored record versions:
-/// - 2: this JSON record.
+/// - 3: a PIN login, explicitly playback-scoped and bound to the server UUID.
+/// - 2: a full device password login. Older apps must never open a PIN
+///   record as a full login.
 /// - 1: the raw FlatBuffer `AuthToken` of the earlier password-only login
 ///   (`api/v1/auth/login`). It has no device session, and refresh cannot add
 ///   one, so it is only recognised (`NativeStoredSession.passwordOnly`) and the
 ///   owner retires it to sign-in.
-struct NativeSessionCredential: Equatable, Sendable {
+struct NativeSessionCredential: Equatable, Sendable, CustomStringConvertible {
+    var description: String { "NativeSessionCredential(redacted)" }
+
+    private static func validToken(_ token: String) -> Bool {
+        !token.isEmpty && token.utf8.allSatisfy { (33...126).contains($0) }
+    }
+
     /// The bearer for requests and sockets.
     let access: String
     /// The rotating refresh credential.
@@ -29,7 +37,11 @@ struct NativeSessionCredential: Equatable, Sendable {
     /// endpoints call it `device_id`. A refresh keeps it.
     let deviceSession: UUID
 
-    /// Reads a version 2 record. Anything else, including a version 1 record,
+    let scope: NativeSessionScope
+    /// The verified server at PIN enrolment, checked again on every lease.
+    let pinServerID: UUID?
+
+    /// Reads a device-bound record. Anything else, including a version 1 record,
     /// is not a usable session and throws.
     init(_ bytes: Data) throws {
         guard case .deviceBound(let value) = try Self.stored(bytes) else { throw NativeSessionWireError.passwordOnly }
@@ -38,19 +50,31 @@ struct NativeSessionCredential: Equatable, Sendable {
 
     /// The answer to a device login: JSON `ApiResponse<DeviceAuthToken>`.
     init(deviceLogin data: Data) throws {
-        try self.init(answer: data)
+        try self.init(answer: data, scope: .full, pinServerID: nil)
+    }
+
+    /// Only the result of a local PIN challenge may start a playback session.
+    init(pinLogin data: Data, account: UUID, deviceSession: UUID, serverID: UUID) throws {
+        try self.init(answer: data, scope: .playback, pinServerID: serverID)
+        guard serverID.isNonzeroIdentifier, self.account == account.uuidString.lowercased(),
+              self.deviceSession == deviceSession else {
+            throw NativeSessionWireError.bindingChanged
+        }
     }
 
     /// The answer to refreshing `previous`: JSON `ApiResponse<AuthToken>`. A
     /// rotation that changes the account or the device session is refused.
     init(refreshed data: Data, replacing previous: NativeSessionCredential) throws {
-        try self.init(answer: data)
+        try self.init(answer: data, scope: previous.scope, pinServerID: previous.pinServerID)
         guard account == previous.account, deviceSession == previous.deviceSession else {
             throw NativeSessionWireError.bindingChanged
         }
     }
 
-    private init(access: String, refresh: String, account: String, session: UUID, deviceSession: UUID) {
+    private init(access: String, refresh: String, account: String, session: UUID, deviceSession: UUID,
+                 scope: NativeSessionScope, pinServerID: UUID?) {
+        self.scope = scope
+        self.pinServerID = pinServerID
         self.access = access
         self.refresh = refresh
         self.account = account
@@ -70,24 +94,25 @@ struct NativeSessionCredential: Equatable, Sendable {
         let scope: String?
     }
 
-    private init(answer data: Data) throws {
+    private init(answer data: Data, scope: NativeSessionScope, pinServerID: UUID?) throws {
         let envelope: NativeEnvelope<TokenWire>
         do { envelope = try JSONDecoder().decode(NativeEnvelope<TokenWire>.self, from: data) }
         catch { throw NativeSessionWireError.undecodable }
         let token = envelope.data
-        guard envelope.status == "success", token.scope == "full",
-              let access = token.access_token, !access.isEmpty,
-              let refresh = token.refresh_token, !refresh.isEmpty,
+        guard envelope.status == "success", token.scope == scope.rawValue,
+              let access = token.access_token, Self.validToken(access),
+              let refresh = token.refresh_token, Self.validToken(refresh),
               let expires = token.expires_in, expires > 0,
-              let user = token.user_id, let session = token.session_id,
-              let device = token.device_session_id else {
+              let user = token.user_id, user.isNonzeroIdentifier,
+              let session = token.session_id, session.isNonzeroIdentifier,
+              let device = token.device_session_id, device.isNonzeroIdentifier else {
             throw NativeSessionWireError.incomplete
         }
         self.init(access: access, refresh: refresh, account: user.uuidString.lowercased(),
-                  session: session, deviceSession: device)
+                  session: session, deviceSession: device, scope: scope, pinServerID: pinServerID)
     }
 
-    /// The version 2 vault record.
+    /// The device-bound vault record.
     private struct Record: Codable {
         static let format = "ferrex.native-session"
         let format: String
@@ -97,29 +122,39 @@ struct NativeSessionCredential: Equatable, Sendable {
         let account_id: String
         let session_id: String
         let device_session_id: String
+        let scope: NativeSessionScope?
+        let pin_server_id: UUID?
     }
 
     /// The bytes `SessionVault` stores for this login.
     func encoded() throws -> Data {
         try JSONEncoder().encode(Record(
-            format: Record.format, version: 2, access_token: access, refresh_token: refresh, account_id: account,
-            session_id: session.uuidString.lowercased(), device_session_id: deviceSession.uuidString.lowercased()))
+            format: Record.format, version: scope == .full ? 2 : 3, access_token: access, refresh_token: refresh,
+            account_id: account, session_id: session.uuidString.lowercased(), device_session_id: deviceSession.uuidString.lowercased(),
+            scope: scope == .full ? nil : scope, pin_server_id: pinServerID))
     }
 
     /// Reads what the vault holds for a login. Bytes that are neither record
     /// version throw `SessionVault.Failure.corrupt`.
     static func stored(_ bytes: Data) throws -> NativeStoredSession {
         if let record = try? JSONDecoder().decode(Record.self, from: bytes) {
-            guard record.format == Record.format, record.version == 2,
-                  !record.access_token.isEmpty, !record.refresh_token.isEmpty,
-                  let account = UUID(uuidString: record.account_id),
-                  account.uuidString.lowercased() == record.account_id,
-                  let session = UUID(uuidString: record.session_id),
-                  let device = UUID(uuidString: record.device_session_id) else {
+            let scope: NativeSessionScope
+            switch (record.version, record.scope, record.pin_server_id) {
+            case (2, nil, nil): scope = .full
+            case (3, .playback?, .some): scope = .playback
+            default: throw SessionVault.Failure.corrupt
+            }
+            guard record.format == Record.format,
+                  Self.validToken(record.access_token), Self.validToken(record.refresh_token),
+                  record.pin_server_id?.isNonzeroIdentifier != false,
+                  UUID(deviceWire: record.account_id) != nil,
+                  let session = UUID(deviceWire: record.session_id),
+                  let device = UUID(deviceWire: record.device_session_id) else {
                 throw SessionVault.Failure.corrupt
             }
             return .deviceBound(NativeSessionCredential(access: record.access_token, refresh: record.refresh_token,
-                                                        account: record.account_id, session: session, deviceSession: device))
+                                                        account: record.account_id, session: session, deviceSession: device,
+                                                        scope: scope, pinServerID: record.pin_server_id))
         }
         // A JSON record starts with `{`, which can never be a verifiable
         // FlatBuffer root offset, so the two versions cannot be confused.
@@ -130,7 +165,7 @@ struct NativeSessionCredential: Equatable, Sendable {
 
 /// What a stored login record is.
 enum NativeStoredSession: Equatable, Sendable {
-    /// A device-bound login (record version 2).
+    /// A device-bound login (record version 2 or 3).
     case deviceBound(NativeSessionCredential)
     /// A password-only login from before device-bound sign-in (record
     /// version 1). It can never open the remote channel or enrol; the owner
@@ -142,7 +177,7 @@ enum NativeStoredSession: Equatable, Sendable {
 enum NativeSessionWireError: Error, Equatable {
     /// The answer is not the server's JSON envelope.
     case undecodable
-    /// Not a successful, full-scope login with tokens, account, session and
+    /// Not a successful login of the expected scope with tokens, account, session and
     /// device session.
     case incomplete
     /// A refresh answered for another account or another device session.

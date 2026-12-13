@@ -96,15 +96,19 @@ enum SessionRouting {
     }
 }
 
-/// Stable identity of the signed-in content: it changes with the server or
-/// account, not with each access renewal.
+/// The mounted content belongs to one server, account and login scope.
+/// An access renewal within that scope keeps its place.
 public struct SessionContentKey: Hashable, Sendable {
     public let server: ServerKey
     public let account: AccountKey
+    private let serverID: String
+    private let scope: NativeSessionScope
 
     public init(_ identity: NativeSessionIdentity) {
         server = identity.server
         account = identity.account
+        serverID = identity.access.serverId
+        scope = identity.scope
     }
 }
 

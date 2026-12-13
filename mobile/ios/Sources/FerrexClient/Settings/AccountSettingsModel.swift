@@ -75,9 +75,8 @@ public struct AccountSettingsDependencies {
     public var diagnostics: any DiagnosticsSource
     public var build: AppBuildInfo
     public var notices: [ThirdPartyNotice]
-    /// Opens phone-side TV approval; the entry is hidden while nil, as on
-    /// Android. The TV approval flow (TVA family) is its own slice; it also
-    /// needs the PIN proof over FFI (U10).
+    /// Device actions are available only with a current password login.
+    public var openPINSetup: (@MainActor () -> Void)?
     public var openTVAuthorization: (@MainActor () -> Void)?
     /// The player reads the orientation preference. Until a player does (the
     /// player slice, which also brings the lock control), the choice is not
@@ -95,6 +94,7 @@ public struct AccountSettingsDependencies {
                 diagnostics: any DiagnosticsSource = UnavailableDiagnosticsSource(),
                 build: AppBuildInfo = .main,
                 notices: [ThirdPartyNotice] = ThirdPartyNotice.bundled(),
+                openPINSetup: (@MainActor () -> Void)? = nil,
                 openTVAuthorization: (@MainActor () -> Void)? = nil,
                 playerOrientationEnabled: Bool = false) {
         self.preferences = preferences
@@ -108,6 +108,7 @@ public struct AccountSettingsDependencies {
         self.diagnostics = diagnostics
         self.build = build
         self.notices = notices
+        self.openPINSetup = openPINSetup
         self.openTVAuthorization = openTVAuthorization
         self.playerOrientationEnabled = playerOrientationEnabled
     }
@@ -146,10 +147,13 @@ public final class AccountSettingsModel {
     public let build: AppBuildInfo
     public let notices: [ThirdPartyNotice]
     public let playerOrientationEnabled: Bool
+    private let openPINSetup: (@MainActor () -> Void)?
     private let openTVAuthorization: (@MainActor () -> Void)?
 
     @ObservationIgnored private var bound = false
-    @ObservationIgnored private var boundScope: AccountPreferenceScope?
+    @ObservationIgnored private var boundScope: AccountBinding?
+    @ObservationIgnored private var accountVisit: UInt64 = 0
+    @ObservationIgnored private var overviewRequest: UInt64 = 0
     /// Bumped by every subtitle load and save; only the newest writes the state.
     @ObservationIgnored private var subtitleRequest: UInt64 = 0
 
@@ -166,6 +170,7 @@ public final class AccountSettingsModel {
         build = dependencies.build
         notices = dependencies.notices
         playerOrientationEnabled = dependencies.playerOrientationEnabled
+        openPINSetup = dependencies.openPINSetup
         openTVAuthorization = dependencies.openTVAuthorization
     }
 
@@ -176,7 +181,28 @@ public final class AccountSettingsModel {
         session?.state.identity.map { AccountPreferenceScope($0) }
     }
 
+    /// Device preferences follow the account. Pages and outstanding answers
+    /// also belong to one login and access policy, even for that same account.
+    struct AccountBinding: Equatable {
+        let preferences: AccountPreferenceScope
+        let epoch: UInt64
+        let serverID: String
+        let device: UUID
+        let deviceSession: UUID
+        let access: NativeSessionScope
+        let policyRevision: Int64
+    }
+
+    var accountBinding: AccountBinding? {
+        guard let identity = session?.state.identity else { return nil }
+        return AccountBinding(preferences: AccountPreferenceScope(identity), epoch: identity.authority.epoch,
+                              serverID: identity.access.serverId, device: identity.deviceID,
+                              deviceSession: identity.deviceSessionID, access: identity.scope,
+                              policyRevision: identity.access.policyRevision)
+    }
+
     public var isSignedIn: Bool { accountScope != nil }
+    public var canManageAccount: Bool { session?.state.identity?.scope == .full }
 
     /// The hub's title: the account's display name once known.
     public var title: String {
@@ -192,6 +218,9 @@ public final class AccountSettingsModel {
     /// One line on the session for the hub; nil while signed in.
     public var statusText: String? {
         guard let session else { return DiagnosticsSummaryPresenter.notConnected + "." }
+        if session.state.identity?.scope == .playback {
+            return "Signed in with a PIN for viewing. Sign out and use your password to manage your account or sign in to a TV."
+        }
         if session.state.identity != nil { return nil }
         return session.connection?.status.short ?? DiagnosticsSummaryPresenter.sessionText(session.state)
     }
@@ -199,7 +228,7 @@ public final class AccountSettingsModel {
     /// The administration entries this account may use (Android
     /// `PhoneAccountWorkspace`'s gating).
     public var administrationPages: [AdministrationPage] {
-        guard isSignedIn, case .loaded(let overview) = overview else { return [] }
+        guard canManageAccount, case .loaded(let overview) = overview else { return [] }
         let permissions = overview.permissions
         var pages: [AdministrationPage] = []
         if permissions.managesUsers || permissions.isAdministrator {
@@ -211,19 +240,28 @@ public final class AccountSettingsModel {
         return pages
     }
 
-    public var canOpenTVAuthorization: Bool { openTVAuthorization != nil && isSignedIn }
+    public var canOpenPINSetup: Bool { openPINSetup != nil && canManageAccount }
+
+    public func openPINSetupFlow() {
+        guard canOpenPINSetup else { return }
+        openPINSetup?()
+    }
+
+    public var canOpenTVAuthorization: Bool { openTVAuthorization != nil && canManageAccount }
 
     /// The server's device-session id for this iPhone (U3), which marks
     /// "This device" on the Devices page.
     public var deviceSessionID: UUID? { session?.state.identity?.deviceSessionID }
 
-    /// True while the account that is signed in now is still signed in; pages
-    /// drop answers that arrive after it changed.
+    /// A management page is valid only under the same full login.
     public func accountFence() -> @MainActor () -> Bool {
-        let scope = accountScope
+        let binding = accountBinding
+        let visit = accountVisit
         return { [weak self] in
-            guard let self, let scope else { return false }
-            return self.accountScope == scope
+            guard let self, let binding, binding.access == .full else { return false }
+            // A library scan does not replace this login. Ending the account
+            // invalidates the page even if a new connection reuses its epoch.
+            return visit == self.accountVisit && binding == self.accountBinding
         }
     }
 
@@ -235,7 +273,7 @@ public final class AccountSettingsModel {
     }
 
     public func openTVAuthorizationFlow() {
-        guard isSignedIn else { return }
+        guard canOpenTVAuthorization else { return }
         openTVAuthorization?()
     }
 
@@ -243,37 +281,51 @@ public final class AccountSettingsModel {
     /// signs out), the stack returns to the hub and nothing of the previous
     /// account's stays. Then refreshes the overview.
     public func bindCurrentAccount() async {
-        let scope = accountScope
-        if !bound || scope != boundScope {
-            bound = true
-            boundScope = scope
-            path = []
-            overview = .idle
-            overviewRefreshFailed = false
-            subtitles = SubtitlePreferenceState()
-            confirmation = nil
-        }
+        bindAccountIfNeeded()
         await loadOverview()
     }
 
+    func bindAccountIfNeeded() {
+        let scope = accountBinding
+        guard !bound || scope != boundScope else { return }
+        endAccount()
+        bound = true
+        boundScope = scope
+    }
+
+    func endAccount() {
+        accountVisit &+= 1
+        bound = false
+        boundScope = nil
+        overviewRequest &+= 1
+        subtitleRequest &+= 1
+        path = []
+        overview = .idle
+        overviewRefreshFailed = false
+        subtitles = SubtitlePreferenceState()
+        confirmation = nil
+    }
+
     public func loadOverview() async {
-        guard let scope = accountScope else {
+        overviewRequest &+= 1
+        let request = overviewRequest
+        guard let scope = accountBinding else {
             overview = .idle
             return
         }
         if case .loaded = overview {} else { overview = .loading }
         do {
             let loaded = try await account.overview()
-            guard scope == accountScope else { return }
+            guard scope == accountBinding, request == overviewRequest else { return }
             overview = .loaded(loaded)
             overviewRefreshFailed = false
         } catch AccountServiceError.unavailable {
-            guard scope == accountScope else { return }
+            guard scope == accountBinding, request == overviewRequest else { return }
             overview = .unavailable
         } catch is CancellationError {
             return
         } catch {
-            guard scope == accountScope else { return }
+            guard scope == accountBinding, request == overviewRequest else { return }
             // A failed refresh (offline pull) keeps what loaded, Administration
             // included, and says so; only a first load fails outright.
             if case .loaded = overview {
@@ -287,7 +339,7 @@ public final class AccountSettingsModel {
     // MARK: Subtitles (account-backed)
 
     public func loadSubtitleMode() async {
-        guard let scope = accountScope else {
+        guard let scope = accountBinding else {
             subtitles = SubtitlePreferenceState()
             return
         }
@@ -295,36 +347,36 @@ public final class AccountSettingsModel {
         let request = subtitleRequest
         subtitles.pending = true
         subtitles.message = nil
-        defer { if scope == accountScope, request == subtitleRequest { subtitles.pending = false } }
+        defer { if scope == accountBinding, request == subtitleRequest { subtitles.pending = false } }
         do {
             let mode = try await account.subtitleMode()
-            guard scope == accountScope, request == subtitleRequest else { return }
+            guard scope == accountBinding, request == subtitleRequest else { return }
             subtitles.unavailable = false
             subtitles.mode = mode
             if mode == nil { subtitles.message = "Subtitle preferences require an updated server." }
         } catch AccountServiceError.unavailable {
-            guard scope == accountScope, request == subtitleRequest else { return }
+            guard scope == accountBinding, request == subtitleRequest else { return }
             subtitles.unavailable = true
             subtitles.mode = nil
         } catch is CancellationError {
             return
         } catch {
-            guard scope == accountScope, request == subtitleRequest else { return }
+            guard scope == accountBinding, request == subtitleRequest else { return }
             subtitles.message = "Could not load subtitle preferences."
         }
     }
 
     /// Saves `mode`; only a confirmed answer changes the selection.
     public func selectSubtitleMode(_ mode: AccountSubtitleMode) async {
-        guard let scope = accountScope, !subtitles.pending, subtitles.mode != nil else { return }
+        guard let scope = accountBinding, !subtitles.pending, subtitles.mode != nil else { return }
         subtitleRequest &+= 1
         let request = subtitleRequest
         subtitles.pending = true
         subtitles.message = nil
-        defer { if scope == accountScope, request == subtitleRequest { subtitles.pending = false } }
+        defer { if scope == accountBinding, request == subtitleRequest { subtitles.pending = false } }
         do {
             let saved = try await account.setSubtitleMode(mode)
-            guard scope == accountScope, request == subtitleRequest else { return }
+            guard scope == accountBinding, request == subtitleRequest else { return }
             if saved == mode {
                 subtitles.mode = saved
             } else {
@@ -333,7 +385,7 @@ public final class AccountSettingsModel {
         } catch is CancellationError {
             return
         } catch {
-            guard scope == accountScope, request == subtitleRequest else { return }
+            guard scope == accountBinding, request == subtitleRequest else { return }
             subtitles.mode = nil
             subtitles.message = "Could not save subtitle preferences. Refresh to check."
         }
@@ -490,6 +542,11 @@ public final class AccountSettingsModel {
     // MARK: Pages
 
     public func open(_ route: SettingsRoute) {
+        switch route {
+        case .profile, .devices, .sessions: guard canManageAccount else { return }
+        case .administration(let page): guard administrationPages.contains(page) else { return }
+        default: break
+        }
         path.append(route)
     }
 

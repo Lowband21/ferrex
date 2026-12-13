@@ -19,6 +19,7 @@ final class FakeSessionRuntime: SessionRuntime {
     var onChange: (@MainActor () -> Void)?
     var onHostRequest: (@MainActor (NativeHostRequest) -> Void)?
     var deviceSignIn: (any SessionDeviceSignIn)?
+    var phone: (any SessionPhone)?
     private(set) var calls: [Call] = []
     /// The passwords `login` received, kept apart from `calls`.
     private(set) var passwords: [String] = []
@@ -98,7 +99,7 @@ final class FakeSessionRuntime: SessionRuntime {
     }
 }
 
-/// Sign-in under a chosen device name, as the seam will offer it.
+/// Sign-in under a chosen device name.
 @MainActor
 final class FakeDeviceSignIn: SessionDeviceSignIn {
     let proposedDeviceName = "Living Room iPhone"

@@ -221,6 +221,49 @@ final class SessionModelTests: XCTestCase {
         XCTAssertEqual(model.route, .content)
     }
 
+    @MainActor
+    func testTapCannotSignInOnAnotherServerOrAfterAccountEditsOrCancellation() async throws {
+        let original = NativeSessionState.signedOut(server: F.server, reason: .noSession)
+        let runtime = FakeSessionRuntime(state: original)
+        let model = SessionModel(runtime: runtime)
+        model.usernameDraft = "alice"
+        func tap() throws -> Task<Void, Never> {
+            try XCTUnwrap(model.submitSignIn(on: F.server) { await $0.signIn(password: "fixture") })
+        }
+        let stale = try tap()
+        runtime.publish(.signedOut(server: F.otherServer, reason: .changedServer))
+        XCTAssertNil(model.submitSignIn(on: F.server) { _ in XCTFail("stale server") })
+        runtime.publish(original)
+        model.usernameDraft = "alice"
+        await stale.value
+
+        let edited = try tap()
+        model.usernameDraft = "bob"
+        await edited.value
+        let renamed = try tap()
+        model.deviceNameDraft = "Another phone"
+        await renamed.value
+        let cancelled = try tap()
+        cancelled.cancel()
+        await cancelled.value
+        let changedMethod = try tap()
+        model.chooseSignInMethod()
+        await changedMethod.value
+        XCTAssertTrue(runtime.calls.isEmpty)
+
+        let first = try tap()
+        let latest = try tap()
+        await first.value
+        await latest.value
+        XCTAssertEqual(runtime.calls, [.login("bob")])
+        runtime.publish(.ready(F.identity()))
+        XCTAssertTrue(model.usernameDraft.isEmpty)
+        model.usernameDraft = "should not be sent"
+        XCTAssertNil(model.submitSignIn(on: F.server) { _ in XCTFail("already signed in") })
+        await model.signIn(password: "fixture")
+        XCTAssertEqual(runtime.calls, [.login("bob")])
+    }
+
     /// An expired login shows sign-in with the lifecycle's own notice.
     @MainActor
     func testExpiredLoginShowsSignInWithTheLifecyclesNotice() {
@@ -286,6 +329,10 @@ final class SessionModelTests: XCTestCase {
         runtime.publish(.ready(F.identity(policy: 2)))
         XCTAssertEqual(model.contentKey, key)
         XCTAssertNil(model.contentStatus)
+        runtime.publish(.ready(NativeSessionIdentity(authority: identity.authority, access: identity.access,
+                                                     deviceID: identity.deviceID, deviceSessionID: identity.deviceSessionID,
+                                                     scope: .playback)))
+        XCTAssertNotEqual(model.contentKey, key, "viewing access cannot keep password-only views mounted")
         runtime.publish(.ready(F.identity(account: "bob")))
         XCTAssertNotEqual(model.contentKey, key, "another account is new content")
         runtime.publish(.failed(.accessRejected(server: F.server, refusal: .forbidden)))
@@ -306,7 +353,9 @@ final class SessionModelTests: XCTestCase {
             seen.flags.append(model.isSigningOut && model.signInNotice == "Signing out…")
         }
         runtime.logoutStates = [.idle(server: F.server)]
+        model.usernameDraft = "alice"
         await model.signOut()
+        XCTAssertTrue(model.usernameDraft.isEmpty)
         XCTAssertEqual(seen.routes, [.signIn(server: F.server)])
         XCTAssertEqual(seen.flags, [true])
         XCTAssertFalse(model.isSigningOut)

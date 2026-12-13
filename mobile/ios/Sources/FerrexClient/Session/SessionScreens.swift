@@ -66,6 +66,7 @@ struct SessionConnectView: View {
             }
             SessionField(symbol: "link", focused: focused, invalid: model.connectionProblem != nil) {
                 TextField("Server address or connection link", text: $model.serverDraft)
+                    .privacySensitive()
                     .textContentType(.URL)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
@@ -119,54 +120,63 @@ struct SessionConnectView: View {
     }
 }
 
-/// Device-bound password sign-in (Android's `PhoneLoginScreen`): why it shows
-/// again, username and password, typed refusals, then the lifecycle's actions.
-/// The password lives only in this view and is cleared before it is sent.
+/// Password and PIN use the same session route. Credentials live only in
+/// the fields until submission. The sign-in choice comes from the Keychain.
 struct SessionSignInView: View {
     @Bindable var model: SessionModel
     let server: ServerKey
     @State private var password = ""
+    @State private var pin = ""
+    @State private var usePIN = false
+    @State private var attempt: Task<Void, Never>?
+    @Environment(\.scenePhase) private var scenePhase
     @FocusState private var field: Field?
     @Environment(\.openURL) private var openURL
 
-    enum Field: Hashable { case deviceName, username, password }
+    enum Field: Hashable { case deviceName, username, password, pin }
 
     var body: some View {
         SessionPage {
             SessionHeader(symbol: "person.crop.circle", title: "Sign in",
-                          detail: "Use your Ferrex username and password.")
+                          detail: pinSelected ? "Use your PIN on this phone." : "Use your Ferrex username and password.")
             SessionServerLine(server: server)
                 .padding(.top, SessionPalette.gap)
             if let notice = model.signInNotice {
                 SessionNoticeLine(message: notice)
                     .padding(.top, SessionPalette.gap)
             }
-            VStack(spacing: 0) {
-                if model.offersDeviceName {
-                    SessionField(symbol: "iphone", focused: field == .deviceName, invalid: model.signInProblem == .invalidDeviceName) {
-                        TextField("Name this device", text: $model.deviceNameDraft)
-                            .accessibilityHint("This name is visible on your server.")
-                            .textInputAutocapitalization(.words)
-                            .submitLabel(.next)
-                            .focused($field, equals: .deviceName)
-                            .onSubmit { field = .username }
+            if let profile = model.pinProfile {
+                Picker("Sign in with", selection: $usePIN) {
+                    Text("Password").tag(false)
+                    Text("PIN").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .disabled(model.isBusy)
+                .padding(.top, SessionPalette.gap)
+                .onChange(of: usePIN) { _, selected in
+                    clearFields()
+                    model.chooseSignInMethod()
+                    field = selected ? .pin : .username
+                }
+                if usePIN {
+                    SessionNoticeLine(message: "Sign in as \(profile.username) for viewing only.")
+                        .privacySensitive()
+                    Button("Forget PIN sign-in on this phone") { model.forgetPIN(profile) }
+                        .disabled(model.isBusy)
+                }
+            }
+            Group {
+                if pinSelected {
+                    SessionField(symbol: "lock", focused: field == .pin, invalid: model.signInProblem != nil) {
+                        SecureField("PIN", text: $pin)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.go)
+                            .focused($field, equals: .pin)
+                            .onSubmit { signIn() }
                     }
-                }
-                SessionField(symbol: "person", focused: field == .username, invalid: false) {
-                    TextField("Username", text: $model.usernameDraft)
-                        .textContentType(.username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.next)
-                        .focused($field, equals: .username)
-                        .onSubmit { field = .password }
-                }
-                SessionField(symbol: "key", focused: field == .password, invalid: model.signInProblem != nil) {
-                    SecureField("Password", text: $password)
-                        .textContentType(.password)
-                        .submitLabel(.go)
-                        .focused($field, equals: .password)
-                        .onSubmit { signIn() }
+                } else {
+                    passwordFields
                 }
             }
             .disabled(model.isSigningIn || model.isSigningOut)
@@ -177,6 +187,9 @@ struct SessionSignInView: View {
             }
             HStack {
                 Spacer()
+                if model.isSigningIn {
+                    Button("Cancel") { attempt?.cancel() }
+                }
                 SessionPrimaryAction(title: "Sign in", symbol: "arrow.right", busy: model.isSigningIn,
                                      enabled: canSubmit && !model.isSigningOut) { signIn() }
             }
@@ -199,17 +212,83 @@ struct SessionSignInView: View {
             if let problem { UIAccessibility.post(notification: .announcement, argument: problem.message) }
         }
         .onAppear { if field == nil { field = model.usernameDraft.isEmpty ? .username : .password } }
+        .onChange(of: server) { _, _ in
+            attempt?.cancel()
+            clearFields()
+            usePIN = false
+        }
+        .onChange(of: model.pinProfile) { _, _ in
+            clearFields()
+            usePIN = false
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { clearFields() }
+            if phase == .background { attempt?.cancel() }
+        }
+        .onDisappear { clearFields(); attempt?.cancel() }
     }
 
+    private var passwordFields: some View {
+        VStack(spacing: 0) {
+            if model.offersDeviceName {
+                SessionField(symbol: "iphone", focused: field == .deviceName, invalid: model.signInProblem == .invalidDeviceName) {
+                    TextField("Name this device", text: $model.deviceNameDraft)
+                        .privacySensitive()
+                        .accessibilityHint("Used when this device first registers on the server.")
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.next)
+                        .focused($field, equals: .deviceName)
+                        .onSubmit { field = .username }
+                }
+                Text("A new device uses this name. If already registered, it keeps its name on the server.")
+                    .font(.footnote)
+                    .foregroundStyle(SessionPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, SessionPalette.gapSmall)
+            }
+            SessionField(symbol: "person", focused: field == .username, invalid: false) {
+                TextField("Username", text: $model.usernameDraft)
+                    .privacySensitive()
+                    .textContentType(.username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.next)
+                    .focused($field, equals: .username)
+                    .onSubmit { field = .password }
+            }
+            SessionField(symbol: "key", focused: field == .password, invalid: model.signInProblem != nil) {
+                SecureField("Password", text: $password)
+                    .textContentType(.password)
+                    .submitLabel(.go)
+                    .focused($field, equals: .password)
+                    .onSubmit { signIn() }
+            }
+        }
+    }
+
+    private var pinSelected: Bool { usePIN && model.pinProfile != nil }
     private var canSubmit: Bool {
-        !model.usernameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty
+        if pinSelected { return !pin.isEmpty }
+        return !model.usernameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty
+    }
+
+    private func clearFields() {
+        password = ""
+        pin = ""
     }
 
     private func signIn() {
-        guard canSubmit else { return }
-        let supplied = password
-        password = ""
-        Task { await model.signIn(password: supplied) }
+        guard canSubmit, !model.isBusy else { return }
+        field = nil
+        if pinSelected, let profile = model.pinProfile {
+            let supplied = pin
+            clearFields()
+            attempt = model.submitSignIn(on: server) { await $0.signIn(pin: supplied, profile: profile) }
+        } else {
+            let supplied = password
+            clearFields()
+            attempt = model.submitSignIn(on: server) { await $0.signIn(password: supplied) }
+        }
     }
 }
 

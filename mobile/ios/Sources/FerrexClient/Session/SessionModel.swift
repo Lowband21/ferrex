@@ -34,6 +34,7 @@ public final class SessionModel {
     public private(set) var connectionProblem: SessionConnectionProblem?
     /// Why the last sign-in failed, for the sign-in screen.
     public private(set) var signInProblem: SessionSignInProblem?
+    public private(set) var pinProfile: NativePINProfile?
     /// A connection-code link is being looked up.
     public private(set) var lookingUp = false
     /// The last server the session named (kept through connection failures,
@@ -71,6 +72,7 @@ public final class SessionModel {
     @ObservationIgnored private var started = false
     /// Bumped by each connect and by a cancel that abandons a lookup.
     @ObservationIgnored private var attempt = 0
+    @ObservationIgnored private var queuedSignIn: UUID?
     /// False after the user ended the session, until the next verified one.
     @ObservationIgnored private var carriesContent = true
 
@@ -82,6 +84,7 @@ public final class SessionModel {
         self.runtime = runtime
         self.resolveLink = resolveLink
         state = runtime.state
+        pinProfile = runtime.phone?.pinProfile
         view = runtime.view
         content = SessionRouting.carriedContent(nil, into: runtime.state)
         rememberedServer = runtime.state.server
@@ -104,7 +107,7 @@ public final class SessionModel {
     /// The verified session's authority while its content is shown.
     public var contentAuthority: Authority? { content?.authority }
 
-    /// Identity of the mounted content; changes with the server or account only.
+    /// Identity of the mounted content, including the login scope.
     public var contentKey: SessionContentKey? { content.map(SessionContentKey.init) }
 
     /// A short line over the content while its session reconnects, or nil.
@@ -226,6 +229,7 @@ public final class SessionModel {
     }
 
     public func stop() {
+        queuedSignIn = nil
         guard started else { return }
         started = false
         runtime.stop()
@@ -317,10 +321,30 @@ public final class SessionModel {
         typedFailure = false
     }
 
+    /// A tap must still belong to the same sign-in screen when its task
+    /// starts. Never pair a password or PIN with later form edits or a
+    /// different server selection, even if the user has switched back.
+    func submitSignIn(on server: ServerKey,
+                      _ submit: @escaping @MainActor (SessionModel) async -> Void) -> Task<Void, Never>? {
+        guard !isBusy, state.needsSignIn, route == .signIn(server: server) else { return nil }
+        let pending = UUID()
+        queuedSignIn = pending
+        let username = usernameDraft
+        let device = deviceNameDraft
+        return Task { [weak self] in
+            guard let self, self.queuedSignIn == pending else { return }
+            self.queuedSignIn = nil
+            guard !Task.isCancelled, !self.isBusy, self.route == .signIn(server: server),
+                  self.usernameDraft.utf8.elementsEqual(username.utf8),
+                  self.deviceNameDraft.utf8.elementsEqual(device.utf8) else { return }
+            await submit(self)
+        }
+    }
+
     /// Device-bound password sign-in as `usernameDraft`. The caller clears its
     /// password field before awaiting this; the model never stores it.
     public func signIn(password: String) async {
-        guard activity == .idle, let server = state.server else { return }
+        guard !Task.isCancelled, activity == .idle, case .signIn(let server) = route else { return }
         let username = usernameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !username.isEmpty, !password.isEmpty else {
             signInProblem = .missingCredentials
@@ -342,7 +366,37 @@ public final class SessionModel {
                 try await runtime.login(username: username, password: password)
             }
         } catch {
+            guard !Task.isCancelled, state.server == server, state.identity == nil else { return }
             signInProblem = SessionSignInProblem(signInError: error)
+        }
+    }
+
+    func chooseSignInMethod() {
+        queuedSignIn = nil
+        signInProblem = nil
+    }
+
+    func forgetPIN(_ profile: NativePINProfile) {
+        guard !isBusy, profile == pinProfile, let phone = runtime.phone else { return }
+        do {
+            try phone.forgetPIN(profile)
+            signInProblem = nil
+            pinProfile = phone.pinProfile
+        } catch { signInProblem = SessionSignInProblem(signInError: error) }
+    }
+
+    func signIn(pin: String, profile: NativePINProfile) async {
+        guard !Task.isCancelled, activity == .idle, case .signIn(let server) = route, state.needsSignIn,
+              pinProfile == profile, let phone = runtime.phone, phone.pinProfile == profile else { return }
+        signInProblem = nil
+        activity = .signingIn(server: server)
+        defer { activity = .idle }
+        do {
+            try await phone.login(pin: pin, profile: profile)
+        } catch {
+            guard !Task.isCancelled, state.server == server, state.identity == nil, pinProfile == profile else { return }
+            if let failure = error as? NativePINFailure { signInProblem = .pin(failure) }
+            else { signInProblem = SessionSignInProblem(signInError: error) }
         }
     }
 
@@ -461,6 +515,9 @@ public final class SessionModel {
 
     private func runtimeChanged() {
         let next = runtime.state
+        let profile = runtime.phone?.pinProfile
+        if next != state || pinProfile != profile { queuedSignIn = nil }
+        if pinProfile != profile { pinProfile = profile }
         if let server = next.server, let previous = rememberedServer, server != previous {
             // Another server: nothing typed or refused on the previous one carries over.
             signInProblem = nil
@@ -486,6 +543,9 @@ public final class SessionModel {
         if view != nextView { view = nextView }
         let carried: NativeSessionIdentity?
         if case .ready(let identity) = next {
+            // Only the explicit local PIN choice may offer an account on
+            // the next sign-in. A password form belongs to this login.
+            if !usernameDraft.isEmpty { usernameDraft = "" }
             carriesContent = true
             endedBySignOut = false
             typedFailure = false
@@ -528,6 +588,7 @@ public final class SessionModel {
     }
 
     private func openServerChoice(current: ServerKey?) {
+        queuedSignIn = nil
         connectionProblem = nil
         if let enterable = SessionServerLabel.enterable(current) { serverDraft = enterable }
         serverChoice = SessionServerChoice(current: current)
@@ -540,6 +601,8 @@ public final class SessionModel {
     }
 
     private func endContent() {
+        queuedSignIn = nil
+        usernameDraft = ""
         carriesContent = false
         if content != nil { content = nil }
     }

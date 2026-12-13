@@ -38,6 +38,7 @@ final class NativeSessionWireTests: XCTestCase {
         let login = try NativeSessionCredential(deviceLogin: answer())
         XCTAssertEqual(login.access, "fixture-access")
         XCTAssertEqual(login.refresh, "fixture-refresh")
+        XCTAssertEqual(String(reflecting: login), "NativeSessionCredential(redacted)")
         XCTAssertEqual(login.account, account, "accounts are canonical lowercased UUIDs")
         XCTAssertEqual(login.session, UUID(uuidString: session))
         XCTAssertEqual(login.deviceSession, UUID(uuidString: device))
@@ -60,6 +61,11 @@ final class NativeSessionWireTests: XCTestCase {
             try answer(["user_id": nil]),
             try answer(["session_id": nil]),
             try answer(["access_token": ""]),
+            try answer(["access_token": "fixture\r\nline"]),
+            try answer(["refresh_token": " "]),
+            try answer(["user_id": "00000000-0000-0000-0000-000000000000"]),
+            try answer(["session_id": "00000000-0000-0000-0000-000000000000"]),
+            try answer(["device_session_id": "00000000-0000-0000-0000-000000000000"]),
             try answer(["refresh_token": nil]),
             try answer(["expires_in": 0]),
             Data("not json".utf8),
@@ -68,6 +74,58 @@ final class NativeSessionWireTests: XCTestCase {
         for (index, data) in refused.enumerated() {
             XCTAssertThrowsError(try NativeSessionCredential(deviceLogin: data), "answer \(index) signed in")
         }
+    }
+
+    func testPINScopeRequiresTheEnrolledAccountAndDeviceAndSurvivesRotationAndRestore() throws {
+        let user = try XCTUnwrap(UUID(uuidString: account))
+        let phone = try XCTUnwrap(UUID(uuidString: device))
+        let server = UUID()
+        let pinAnswer = try answer(["scope": "playback"])
+        let login = try NativeSessionCredential(pinLogin: pinAnswer, account: user, deviceSession: phone, serverID: server)
+        let restored = try NativeSessionCredential(login.encoded())
+        XCTAssertEqual(restored, login)
+        XCTAssertEqual(restored.scope, .playback)
+        XCTAssertEqual(restored.pinServerID, server)
+        let rotated = try NativeSessionCredential(refreshed: answer(["scope": "playback", "session_id": UUID().uuidString]),
+                                                  replacing: restored)
+        XCTAssertEqual(rotated.scope, .playback)
+        XCTAssertEqual(rotated.pinServerID, server)
+        XCTAssertThrowsError(try NativeSessionCredential(refreshed: answer(), replacing: login))
+        XCTAssertThrowsError(try NativeSessionCredential(refreshed: pinAnswer, replacing: NativeSessionCredential(deviceLogin: answer())))
+        XCTAssertThrowsError(try NativeSessionCredential(pinLogin: answer(), account: user, deviceSession: phone, serverID: server))
+        XCTAssertThrowsError(try NativeSessionCredential(pinLogin: pinAnswer, account: UUID(), deviceSession: phone, serverID: server))
+        XCTAssertThrowsError(try NativeSessionCredential(pinLogin: pinAnswer, account: user, deviceSession: UUID(), serverID: server))
+        var wire = try XCTUnwrap(JSONSerialization.jsonObject(with: login.encoded()) as? [String: Any])
+        for field in ["scope", "pin_server_id"] {
+            var missing = wire
+            missing[field] = nil
+            XCTAssertThrowsError(try NativeSessionCredential(JSONSerialization.data(withJSONObject: missing)))
+        }
+        wire["version"] = 2
+        XCTAssertThrowsError(try NativeSessionCredential(JSONSerialization.data(withJSONObject: wire)))
+    }
+
+    func testViewingPolicyIsMethodSpecificAndDefaultsToDeny() {
+        let id = account
+        let allowed: [NativeRequest] = [
+            .init(path: "api/v1/users/me/content-access"),
+            .init(path: "api/v1/stream/\(id)/ticket"),
+            .init(.post, path: "/api/v1/media/references:resolve"),
+            .init(.post, path: "api/v1/libraries/\(id)/series-bundles:sync"),
+            .init(.post, path: "api/v1/watch/movies/\(id)/watched"),
+            .init(.put, path: "api/v1/users/me/preferences", body: .json(Data(#"{"subtitle_mode":"auto"}"#.utf8))),
+        ]
+        for item in allowed { XCTAssertTrue(NativeViewingPolicy.permits(item)) }
+        let forbidden: [NativeRequest] = [
+            .init(path: "api/v1/admin/users"), .init(path: "api/v1/auth/device/list"),
+            .init(.post, path: "api/v1/auth/tv/review"), .init(.post, path: "api/v1/auth/device/enrollment"),
+            .init(.patch, path: "api/v1/users/me"), .init(.delete, path: "api/v1/libraries/\(id)"),
+            .init(.post, path: "api/v1/libraries/\(id)/scans:start"),
+            .init(.put, path: "api/v1/users/me/preferences", body: .json(Data(#"{"subtitle_mode":"auto","other":"x"}"#.utf8))),
+            .init(.post, path: "api/v1/collections/\(id)/edits"), .init(path: "api/v1/libraries/admin"),
+            .init(path: "api/v1/stream/../ticket"), .init(path: "api/v1/images/blob/%2f"), .init(path: "api/v1/future"),
+        ]
+        for item in forbidden { XCTAssertFalse(NativeViewingPolicy.permits(item)) }
     }
 
     func testRefreshMustKeepTheAccountAndTheDeviceSession() throws {

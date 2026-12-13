@@ -22,6 +22,35 @@ final class DeviceSigningIdentityTests: XCTestCase {
         store.corruptAll()
         do { _ = try await relaunched.deviceID(); XCTFail("corrupt store rotated identity") } catch {}
     }
+    func testLoginAndProofCannotCreateOrSubstituteAnExistingDevice() async throws {
+        let store = MemorySecretStore()
+        let signer = DeviceSigningIdentity(store: store, serverIdentity: "fixture")
+        let unrelated = UUID()
+        for remember in [false, true] {
+            do {
+                _ = try await signer.loginKey(for: unrelated, remember: remember)
+                XCTFail("accepted a missing device")
+            } catch SecretStoreError.corrupt {}
+        }
+        let id = try await signer.deviceID()
+        let key = try await signer.publicKeyBase64()
+        let plain = try await signer.loginKey(for: id, remember: false)
+        let remembered = try await signer.loginKey(for: id, remember: true)
+        XCTAssertNil(plain)
+        XCTAssertEqual(remembered, key)
+        do {
+            _ = try await signer.loginKey(for: unrelated, remember: true)
+            XCTFail("accepted another binding")
+        } catch SecretStoreError.corrupt {}
+        do {
+            _ = try await signer.signPINChallenge(challengeID: UUID(), nonceBase64: "AQIDBA==",
+                                                  userID: UUID(), requiring: unrelated)
+            XCTFail("signed for another binding")
+        } catch SecretStoreError.corrupt {}
+        let actual = try await signer.deviceID()
+        XCTAssertEqual(actual, id)
+    }
+
     func testSignatureUsesBinaryUUIDsAndDecodedNonce() async throws {
         let identity = DeviceSigningIdentity(store: MemorySecretStore(), serverIdentity: "stable-server")
         let challenge = UUID(uuidString: "00112233-4455-6677-8899-aabbccddeeff")!

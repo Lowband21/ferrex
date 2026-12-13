@@ -1,0 +1,67 @@
+import Foundation
+
+/// The server checks the provenance of every PIN session and applies
+/// pin_session_policy.rs. Mirror its viewing routes before attaching a bearer.
+/// A new feature or a different verb needs an explicit decision here.
+enum NativeViewingPolicy {
+    static func permits(_ request: NativeRequest) -> Bool {
+        let path = request.path.hasPrefix("/") ? String(request.path.dropFirst()) : request.path
+        guard path.hasPrefix("api/v1/") else { return false }
+        let route = String(path.dropFirst("api/v1/".count))
+        switch request.method {
+        case .get: return matches(route, in: reads)
+        case .post: return matches(route, in: posts)
+        case .delete: return matches(route, in: deletes)
+        case .put:
+            guard route == "users/me/preferences", case .json(let bytes) = request.body,
+                  let object = try? JSONDecoder().decode([String: String].self, from: bytes),
+                  object.count == 1, let mode = object["subtitle_mode"] else { return false }
+            return ["auto", "on", "off"].contains(mode)
+        default: return false
+        }
+    }
+
+    private static let reads = [
+        "users/me", "users/me/preferences", "users/me/permissions", "users/me/content-access",
+        "native-capabilities", "home", "libraries", "libraries/:id", "libraries/:id/media",
+        "libraries/:id/discovery", "libraries/indices/capabilities", "libraries/:id/indices/sorted",
+        "libraries/:id/movie-batches", "libraries/:id/movie-batches/:token",
+        "libraries/:id/series-bundles", "libraries/:id/series-bundles/:token",
+        "collections", "collections/:id", "collections/:id/items", "collections/authoring-capabilities",
+        "collections/:id/authoring-members", "collections/:id/authoring", "shelves/placements",
+        "watch/state", "watch/continue", "watch/series/:number", "watch/series/:number/season/:number",
+        "watch/series/:number/next", "media/:id/progress", "media/:id/is-completed",
+        "images/iid/:token", "images/blob/:token", "images/events", "stream/:id/ticket",
+    ]
+    private static let watched = [
+        "watch/movies/:id/watched", "watch/episodes/:id/watched", "watch/series/:number/watched",
+    ]
+    private static let posts = watched + [
+        "users/me/content-access/verify", "home/rows:read", "libraries/indices/all", "libraries/:id/indices/filter",
+        "libraries/:id/movie-batches:sync", "libraries/:id/movie-batches:fetch",
+        "libraries/:id/series-bundles:sync", "libraries/:id/series-bundles:fetch",
+        "media/cards:resolve", "media/references:resolve", "media/query", "search", "images/manifest",
+        "watch/progress", "media/:id/complete", "stream/:token/:id/progress", "stream/:id/plan",
+        "stream/:id/transcode", "auth/logout",
+    ]
+    private static let deletes = watched + ["watch/progress/:id", "stream/:id/transcode/:token"]
+
+    private static func matches(_ path: String, in routes: [String]) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        return routes.contains { route in
+            let template = route.split(separator: "/")
+            return template.count == parts.count && zip(template, parts).allSatisfy { key, part in
+                guard !part.isEmpty else { return false }
+                switch key {
+                case ":id": return UUID(uuidString: String(part)) != nil
+                case ":number": return part.utf8.allSatisfy { (48...57).contains($0) }
+                case ":token":
+                    return part.utf8.allSatisfy {
+                        (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+                    }
+                default: return key == part
+                }
+            }
+        }
+    }
+}

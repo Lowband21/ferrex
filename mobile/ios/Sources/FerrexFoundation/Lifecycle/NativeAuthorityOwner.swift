@@ -188,11 +188,53 @@ public final class NativeAuthorityOwner {
         var account: String?
         // Optional for selections saved before editable names.
         var deviceName: String?
+        var pin: NativePINProfile?
+        var enrollment: NativeEnrollmentReceipt?
     }
 
     public var proposedDeviceName: String {
         selected?.deviceName.flatMap(NativeClientIdentity.displayName) ?? identity.deviceName
     }
+    /// A local PIN option only for this selection and device. Sign-out ends
+    /// all authority. The next use still needs a fresh challenge from the server.
+    public var pinProfile: NativePINProfile? {
+        guard let profile = selected?.pin, deviceID == nil || profile.deviceID == deviceID,
+              selected?.account == nil || selected?.account == profile.account.deviceWireID else { return nil }
+        return profile
+    }
+
+    public func forgetPIN(_ profile: NativePINProfile) throws {
+        guard profile == pinProfile else { throw NativePINFailure.stale }
+        var updated = selected
+        updated?.pin = nil
+        try store.replace(JSONEncoder().encode(updated), for: identity.selectionKey)
+        selected = updated
+        notify()
+    }
+
+    func savePIN(_ profile: NativePINProfile, grant: NativeDeviceGrant) throws {
+        try requireDeviceGrant(grant)
+        var updated = selected
+        updated?.pin = profile
+        try store.replace(JSONEncoder().encode(updated), for: identity.selectionKey)
+        selected = updated
+        notify()
+    }
+
+    func deviceSigner(server: String) -> DeviceSigningIdentity {
+        DeviceSigningIdentity(store: store, serverIdentity: server)
+    }
+
+    var enrollmentReceipt: NativeEnrollmentReceipt? { selected?.enrollment }
+
+    func saveEnrollmentReceipt(_ receipt: NativeEnrollmentReceipt?, grant: NativeDeviceGrant) throws {
+        try requireDeviceGrant(grant)
+        var updated = selected
+        updated?.enrollment = receipt
+        try store.replace(JSONEncoder().encode(updated), for: identity.selectionKey)
+        selected = updated
+    }
+
     private struct Checkpoint: Codable {
         let positionMS: UInt64
         let durationMS: UInt64?
@@ -371,7 +413,7 @@ public final class NativeAuthorityOwner {
                 return .connecting(server: shared.server)
             }
             return .ready(NativeSessionIdentity(authority: shared, access: snapshot, deviceID: deviceID,
-                                                deviceSessionID: login.deviceSession))
+                                                deviceSessionID: login.deviceSession, scope: login.scope))
         case .unavailable(let server, _, let cached, let cause, _, let retry):
             return .failed(.unavailable(server: server, cause: cause, cachedContent: cached, retryAtUS: retry))
         case .loginExpired(let server): return .expired(server: server)
@@ -1024,7 +1066,7 @@ public final class NativeAuthorityOwner {
             self?.tasks[id] = nil
         }
     }
-    private func require(_ expected: UUID) throws {
+    func require(_ expected: UUID) throws {
         try Task.checkCancellation()
         guard expected == operation else { throw PlaybackTransportError.staleAuthority }
     }
@@ -1047,8 +1089,20 @@ public final class NativeAuthorityOwner {
         connectAttempt = attempt
         do { try await connectRoute(input: input, reconnecting: reconnecting) }
         catch {
-            if routing == operation { routing = nil }
-            guard connectAttempt == attempt, let reason = Self.connectFailure(error) else {
+            // A late cancellation belongs to its own dial. The next server
+            // may already have a route in progress.
+            guard connectAttempt == attempt else { throw error }
+            if let routing {
+                guard routing == operation else { throw error }
+                self.routing = nil
+                routeTask = nil
+                if Task.isCancelled {
+                    connection.invalidate()
+                    notify()
+                    throw CancellationError()
+                }
+            }
+            guard let reason = Self.connectFailure(error) else {
                 notify()
                 throw error
             }
@@ -1061,7 +1115,6 @@ public final class NativeAuthorityOwner {
         requestedInput = input
         retireWork()
         failure = nil
-        signedOut = false
         let expected = operation
         guard foreground else { throw PlaybackTransportError.staleAuthority }
         routing = expected
@@ -1083,8 +1136,11 @@ public final class NativeAuthorityOwner {
         try require(expected)
         deviceID = stableID
         let account = previous?.server == profile.identity ? previous?.account : nil
+        let sameServer = previous?.server == profile.identity
         let selection = Selection(input: profile.savedEndpoint, server: profile.identity, account: account,
-                                  deviceName: previous?.server == profile.identity ? previous?.deviceName : nil)
+                                  deviceName: sameServer ? previous?.deviceName : nil,
+                                  pin: sameServer && previous?.pin?.deviceID == stableID ? previous?.pin : nil,
+                                  enrollment: sameServer && previous?.enrollment?.localDevice == stableID ? previous?.enrollment : nil)
         try store.replace(JSONEncoder().encode(selection), for: self.identity.selectionKey)
         selected = selection
         candidate = nil
@@ -1109,6 +1165,9 @@ public final class NativeAuthorityOwner {
                 }
             }
         }
+        // Until this point a cancelled sign-in reconnect must return to
+        // the signed-out screen, where the user can try again.
+        signedOut = false
         routing = nil
         let next = PresentationLifecycleDriver(invalidateNative: { [weak self] in self?.revoke(retireConnection: false) },
                                               receive: { [weak self] step in self?.receive(step) })
@@ -1126,9 +1185,21 @@ public final class NativeAuthorityOwner {
         guard let name = NativeClientIdentity.displayName(deviceName ?? proposedDeviceName) else {
             throw NativeSignInFailure.invalidDeviceName
         }
+        try await signIn { server, expected in
+            let login = try await self.deviceLogin(username: username, password: password, server: server,
+                                                   name: name, remember: false, expected: expected)
+            self.selected?.deviceName = name
+            return login
+        }
+    }
+
+    /// Password and PIN use the same retirement, vault and verification sequence.
+    func signIn(_ authenticate: @MainActor (String, UUID) async throws -> NativeSessionCredential) async throws {
+        try Task.checkCancellation()
         if driver == nil, let selection = selected {
-            // Sign-out retires the lifecycle; bring the same server back first.
-            try await connect(input: requestedInput ?? selection.input, reconnecting: true)
+            // Sign-out retires the lifecycle. Only reconnect to this selection.
+            try await connect(input: selection.input, reconnecting: true)
+            guard selected?.server == selection.server else { throw NativeRequestError.stale }
         }
         operation = UUID()
         for task in tasks.values { task.cancel() }
@@ -1156,9 +1227,8 @@ public final class NativeAuthorityOwner {
         let pending = await vault.begin(.init(server: selection.server, account: "pending-login"))
         try require(expected)
         ticket = pending
-        let login = try await deviceLogin(username: username, password: password, server: selection.server,
-                                          name: name, remember: false, expected: expected)
-        selected?.deviceName = name
+        let login = try await authenticate(selection.server, expected)
+        try require(expected)
         try await adopt(login, server: selection.server, expected: expected)
     }
 
@@ -1177,24 +1247,16 @@ public final class NativeAuthorityOwner {
     /// - Throws `NativeRequestError.notReady` without a ready session, and
     ///   `.stale` when the session ends or is replaced first.
     public func rememberDevice(password: String) async throws {
-        guard nativelyVerified, let generation = sessionGeneration, let selection = selected,
-              selection.account == generation.account else { throw NativeRequestError.notReady }
-        // Device login names the account; read its username as that account.
-        let me = try await send(NativeRequest(path: "api/v1/users/me"))
-        let user: CurrentUserWire
-        do { user = try me.requireSuccess().decodeEnvelope(CurrentUserWire.self) }
-        catch { throw NativeSignInFailure.invalidResponse }
-        guard user.id.lowercased() == generation.account, let username = user.username, !username.isEmpty else {
-            throw NativeSignInFailure.invalidResponse
-        }
-        guard sessionGeneration == generation else { throw NativeRequestError.stale }
+        guard let grant = deviceGrant, !password.isEmpty else { throw NativeRequestError.notReady }
+        let username = try await deviceAccountName(for: grant)
+        try requireDeviceGrant(grant)
         let login: NativeSessionCredential
         do {
-            login = try await deviceLogin(username: username, password: password, server: selection.server,
-                                          name: proposedDeviceName, remember: true, expected: operation)
+            login = try await deviceLogin(username: username, password: password, server: grant.server,
+                                          name: proposedDeviceName, remember: true, expected: grant.operation, grant: grant)
         } catch PlaybackTransportError.staleAuthority { throw NativeRequestError.stale }
-        guard sessionGeneration == generation else { throw NativeRequestError.stale }
-        guard login.account == generation.account else { throw NativeSignInFailure.accountMismatch }
+        try requireDeviceGrant(grant)
+        guard login.account == grant.account.deviceWireID else { throw NativeSignInFailure.accountMismatch }
         // The server has already replaced this device's sessions: end the old
         // one here as a sign-in does, then publish the new one.
         operation = UUID()
@@ -1210,7 +1272,7 @@ public final class NativeAuthorityOwner {
         ticket = nil
         candidate = nil
         driver?.send(.credentialsCleared)
-        do { try await adopt(login, server: selection.server, expected: expected) }
+        do { try await adopt(login, server: grant.server, expected: expected) }
         catch PlaybackTransportError.staleAuthority { throw NativeRequestError.stale }
     }
 
@@ -1218,12 +1280,12 @@ public final class NativeAuthorityOwner {
     /// platform and app version, plus its Ed25519 public key when `remember`
     /// is set. Refusals and unusable answers throw `NativeSignInFailure`.
     private func deviceLogin(username: String, password: String, server: String, name: String, remember: Bool,
-                             expected: UUID) async throws -> NativeSessionCredential {
-        let signer = DeviceSigningIdentity(store: store, serverIdentity: server)
-        let device = try await signer.deviceID()
-        var key: String?
-        if remember { key = try await signer.publicKeyBase64() }
+                             expected: UUID, grant: NativeDeviceGrant? = nil) async throws -> NativeSessionCredential {
+        guard let device = deviceID else { throw NativeRequestError.stale }
+        let key = try await deviceSigner(server: server).loginKey(for: device, remember: remember)
         try require(expected)
+        if let grant { try requireDeviceGrant(grant) }
+        guard deviceID == device else { throw NativeRequestError.stale }
         let body = DeviceLoginWire(
             username: username, password: password,
             device_info: .init(device_id: device.uuidString.lowercased(), device_name: name,
@@ -1255,6 +1317,11 @@ public final class NativeAuthorityOwner {
         ticket = next
         candidate = credentials
         selected?.account = login.account
+        if let profile = selected?.pin, profile.account.deviceWireID != login.account ||
+            profile.deviceSessionID != login.deviceSession || profile.deviceID != deviceID {
+            selected?.pin = nil
+        }
+        selected?.enrollment = nil
         try store.replace(JSONEncoder().encode(selected), for: identity.selectionKey)
         driver?.send(.signedIn(server: server, account: login.account))
     }
@@ -1273,6 +1340,7 @@ public final class NativeAuthorityOwner {
         // Durable failure stays visible; no native capability survives it.
         candidate = nil; ticket = nil
         selected?.account = nil
+        selected?.enrollment = nil
         var storageFailure: Error?
         do { if let previous { try await vault.revoke(previous) } }
         catch { storageFailure = error }
@@ -1442,8 +1510,8 @@ public final class NativeAuthorityOwner {
                 await redial?.value
                 try require(expected)
                 let data = try await authorized("api/v1/users/me", reportFailures: false)
-                let user = try JSONDecoder().decode(NativeEnvelope<CurrentUserWire>.self, from: data).data
-                guard user.id == account, let ticket, let candidate else { throw PlaybackTransportError.staleAuthority }
+                let user = try JSONDecoder().decode(NativeEnvelope<CurrentUserWire>.self, from: data)
+                guard user.status == "success", user.data.id == account, let ticket, let candidate else { throw PlaybackTransportError.staleAuthority }
                 // Restored candidates become durable session records only after validation.
                 do { _ = try await vault.credentials(for: ticket) }
                 catch SessionVault.Failure.signedOut { try await vault.publish(candidate, for: ticket) }
@@ -1458,6 +1526,9 @@ public final class NativeAuthorityOwner {
                 try require(expected)
                 let wire = try JSONDecoder().decode(NativeAccessWire.self, from: bytes)
                 guard wire.status == "success" else { throw PlaybackTransportError.staleAuthority }
+                if let server = credential?.pinServerID, wire.data.server_id != server.uuidString.lowercased() {
+                    throw PlaybackTransportError.staleAuthority
+                }
                 let now = HostClock.sample()
                 let verdict = validateAccessVerification(snapshot: wire.data.shared, lease: wire.sharedLease,
                     receipt: RequestReceipt(nonce: nonce, startedMonoUs: started, requiresV2: true),
@@ -1496,6 +1567,7 @@ public final class NativeAuthorityOwner {
                     onHostRequest?(.clearCaches(server: server, account: nil))
                 } else {
                     selected?.account = nil
+                    selected?.enrollment = nil
                 }
                 try store.replace(JSONEncoder().encode(selected), for: identity.selectionKey)
                 result = .done

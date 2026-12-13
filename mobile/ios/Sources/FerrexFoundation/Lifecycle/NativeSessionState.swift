@@ -50,6 +50,13 @@ public enum NativeSessionState: Equatable, Sendable {
     }
 }
 
+/// Password logins can use the account's normal permissions. PIN logins
+/// remain restricted to the server's viewing policy, including on refresh.
+public enum NativeSessionScope: String, Codable, Sendable {
+    case full
+    case playback
+}
+
 /// The verified session. Product controllers bind to `authority` (navigation,
 /// play intent, collection save) and scope caches by it and `access`.
 ///
@@ -70,12 +77,15 @@ public struct NativeSessionIdentity: Equatable, Sendable {
     /// session). Enrolment and PIN endpoints call this `device_id`; it is not
     /// `deviceID`. A refresh keeps it; a new sign-in may replace it.
     public let deviceSessionID: UUID
+    public let scope: NativeSessionScope
 
-    public init(authority: Authority, access: AccessSnapshot, deviceID: UUID, deviceSessionID: UUID) {
+    public init(authority: Authority, access: AccessSnapshot, deviceID: UUID, deviceSessionID: UUID,
+                scope: NativeSessionScope = .full) {
         self.authority = authority
         self.access = access
         self.deviceID = deviceID
         self.deviceSessionID = deviceSessionID
+        self.scope = scope
     }
 
     public var server: ServerKey { authority.server }
