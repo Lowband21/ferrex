@@ -1,3 +1,4 @@
+import Foundation
 import FerrexFoundation
 import FerrexPresentationCore
 
@@ -96,19 +97,21 @@ enum SessionRouting {
     }
 }
 
-/// The mounted content belongs to one server, account and login scope.
-/// An access renewal within that scope keeps its place.
+/// A new login recreates private views even when the server, account and
+/// scope match. An access renewal within the same login keeps its place.
 public struct SessionContentKey: Hashable, Sendable {
     public let server: ServerKey
     public let account: AccountKey
     private let serverID: String
     private let scope: NativeSessionScope
+    private let login: UUID?
 
     public init(_ identity: NativeSessionIdentity) {
         server = identity.server
         account = identity.account
         serverID = identity.access.serverId
         scope = identity.scope
+        login = identity.loginGeneration
     }
 }
 

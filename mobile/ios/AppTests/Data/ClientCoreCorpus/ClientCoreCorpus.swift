@@ -18,6 +18,108 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
+    /// `account_devices/same_label.json`: Two device registrations with the same label. (1845 bytes)
+    static let accountDevices = Answer(path: "account_devices/same_label.json", status: 200, retryAfter: nil,
+        sha256: "18f5e986da5b1eee622701d1f53d94f3466b0a732b3d3945b29f42adb5ee95ca", text: #"""
+        {
+          "data": [
+            {
+              "app_version": null,
+              "auto_login_enabled": false,
+              "created_at": "2023-11-14T22:13:20Z",
+              "failed_attempts": 0,
+              "fingerprint": "example",
+              "first_authenticated_at": "2023-11-14T22:13:20Z",
+              "first_authenticated_by": "00000000-0000-4000-8000-000000000acc",
+              "hardware_id": null,
+              "id": "00000000-0000-4000-8000-0000000000d3",
+              "last_activity": "2023-11-14T22:13:20Z",
+              "last_seen_at": "2023-11-14T22:13:20Z",
+              "locked_until": null,
+              "metadata": {
+                "internal": "not-for-projection"
+              },
+              "name": "Living room",
+              "pin_configured": false,
+              "platform": "android",
+              "revoked_at": null,
+              "revoked_by": null,
+              "revoked_reason": null,
+              "status": "trusted",
+              "trusted_until": null,
+              "updated_at": "2023-11-14T22:13:20Z",
+              "user_id": "00000000-0000-4000-8000-000000000acc"
+            },
+            {
+              "app_version": null,
+              "auto_login_enabled": false,
+              "created_at": "2023-11-14T22:13:20Z",
+              "failed_attempts": 0,
+              "fingerprint": "example",
+              "first_authenticated_at": "2023-11-14T22:13:20Z",
+              "first_authenticated_by": "00000000-0000-4000-8000-000000000acc",
+              "hardware_id": null,
+              "id": "00000000-0000-4000-8000-0000000000d2",
+              "last_activity": "2023-11-14T22:13:20Z",
+              "last_seen_at": "2023-11-14T22:13:20Z",
+              "locked_until": null,
+              "metadata": {
+                "internal": "not-for-projection"
+              },
+              "name": "Living room",
+              "pin_configured": true,
+              "platform": "ios",
+              "revoked_at": null,
+              "revoked_by": null,
+              "revoked_reason": null,
+              "status": "trusted",
+              "trusted_until": null,
+              "updated_at": "2023-11-14T22:13:20Z",
+              "user_id": "00000000-0000-4000-8000-000000000acc"
+            }
+          ],
+          "status": "success"
+        }
+        """#)
+
+    /// `account_permissions/operator.json`: A non-admin role with an explicit false override. (453 bytes)
+    static let accountPermissions = Answer(path: "account_permissions/operator.json", status: 200, retryAfter: nil,
+        sha256: "c00aa06e2545cfa4644c89585355f8ae207039ff392994114c0f5e1f6c301e03", text: #"""
+        {
+          "data": {
+            "permissions": {
+              "libraries:read": true,
+              "users:delete": false,
+              "users:manage_roles": true,
+              "users:read": true
+            },
+            "roles": [
+              {
+                "created_at": 1700000000,
+                "description": null,
+                "id": "00000000-0000-4000-8000-0000000000e1",
+                "is_system": false,
+                "name": "operator"
+              }
+            ],
+            "user_id": "00000000-0000-4000-8000-000000000acc"
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `account_preferences/on.json`: The server preference visible to a playback login. (102 bytes)
+    static let accountPreferences = Answer(path: "account_preferences/on.json", status: 200, retryAfter: nil,
+        sha256: "19ec6dfe994208d0addce6ac1f6598eacaa89c615608b803058051cf12ac871e", text: #"""
+        {
+          "data": {
+            "auto_login_enabled": false,
+            "subtitle_mode": "on"
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `channel_preview/manual.json`: A finite channel preview. (1106 bytes)
     static let channelPreview = Answer(path: "channel_preview/manual.json", status: 200, retryAfter: nil,
         sha256: "95d3931fb3361b3d7b6e4645e732a382a24371de3a4bca06df175c276aa33c10", text: #"""
@@ -2780,6 +2882,9 @@ enum ClientCoreCorpus {
 
     /// Every answer above, for the byte check.
     static let all: [Answer] = [
+        accountDevices,
+        accountPermissions,
+        accountPreferences,
         channelPreview,
         seriesReference,
         channelCapabilities,

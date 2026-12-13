@@ -16,6 +16,7 @@ public struct AccountSettingsView: View {
                     SettingsRouteView(model: model, route: route)
                 }
         }
+        .id(model.accountBinding)
         .task(id: model.accountBinding) { await model.bindCurrentAccount() }
         .alert(model.confirmation?.title ?? "", isPresented: $model.isConfirming, presenting: model.confirmation) { confirmation in
             Button(confirmation.confirmLabel, role: .destructive) { model.confirm(confirmation) }

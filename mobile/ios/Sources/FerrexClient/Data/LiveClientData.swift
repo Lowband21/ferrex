@@ -99,7 +99,8 @@ final class LiveClientData: ClientDataSession {
     func makeClientData() -> ClientData {
         ClientData(catalog: LiveLibraryCatalog(data: self), home: LiveHomeFeed(data: self),
                    search: LiveSearch(data: self), features: features,
-                   detailRecords: LiveDetailRecords(data: self), detailWatch: LiveDetailWatch(data: self), session: self)
+                   detailRecords: LiveDetailRecords(data: self), detailWatch: LiveDetailWatch(data: self),
+                   account: features, session: self)
     }
 
     // MARK: Session

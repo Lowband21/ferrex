@@ -1,0 +1,21 @@
+{
+  "data": {
+    "permissions": {
+      "libraries:read": true,
+      "users:delete": false,
+      "users:manage_roles": true,
+      "users:read": true
+    },
+    "roles": [
+      {
+        "created_at": 1700000000,
+        "description": null,
+        "id": "00000000-0000-4000-8000-0000000000e1",
+        "is_system": false,
+        "name": "operator"
+      }
+    ],
+    "user_id": "00000000-0000-4000-8000-000000000acc"
+  },
+  "status": "success"
+}

@@ -122,6 +122,28 @@ final class NativeConnectivityHintTests: XCTestCase {
         XCTAssertEqual(owner.items.map(\.title), ["Fixture movie"])
     }
 
+    func testOversizeMovieReferenceDoesNotReportAnOutage() async throws {
+        let fixture = HintConnection()
+        let owner = try await signedIn(fixture)
+        defer { owner.stop() }
+        try await owner.browse()
+        let item = try XCTUnwrap(owner.items.first)
+        let access = try XCTUnwrap(owner.session.state.identity?.access)
+        let grant = FeatureGrant(accountId: access.accountId, serverId: access.serverId,
+                                 policyRevision: access.policyRevision, corpusRevision: access.corpusRevision,
+                                 permittedLibraries: access.permittedLibraryIds)
+        let key = ContentId(kind: .movie, mediaId: item.movie.uuidString.lowercased())
+        let batch = try ReferenceRequestHandle(grant: grant, requestId: UUID().uuidString.lowercased(), items: [key])
+        var request = try batch.request().native(content: true)
+        request.maximumResponseBytes = 32
+        let probes = fixture.api.count("api/v1/setup/status")
+        do { _ = try await owner.send(request); XCTFail("Oversize reference was accepted") }
+        catch { XCTAssertEqual(error as? NativeRequestError, .tooLarge) }
+        try await settle()
+        XCTAssertEqual(fixture.api.count("api/v1/setup/status"), probes)
+        XCTAssertEqual(owner.items.map(\.id), [item.id])
+    }
+
     func testStreamFailureReleasesTheItemAloneAndKeepsTheSession() async throws {
         let fixture = HintConnection()
         let owner = try await signedIn(fixture)
@@ -347,7 +369,7 @@ final class HintConnection: NativeConnectionPort {
             // same reference fixture and simulated outages as the initial query.
             if path == "api/v1/media/references:resolve" {
                 let (data, status) = try await request(path: path, query: query, method: method, headers: headers, body: body)
-                guard data.count <= limit else { throw NativeRequestError.tooLarge }
+                guard data.count <= limit else { throw DirectConnectionHost.Failure.tooLarge }
                 return NativeExchange(body: data, status: status, headers: [:])
             }
             if path == "api/v1/watch/viewings" {

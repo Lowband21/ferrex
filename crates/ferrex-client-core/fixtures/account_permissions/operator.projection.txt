@@ -1,0 +1,11 @@
+AccountRights {
+    roles: [
+        "operator",
+    ],
+    granted: [
+        "libraries:read",
+        "users:manage_roles",
+        "users:read",
+    ],
+    administrator: false,
+}

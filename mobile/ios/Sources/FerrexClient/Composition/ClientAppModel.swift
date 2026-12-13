@@ -60,7 +60,7 @@ public final class ClientAppModel {
         self.integrations = integrations
         var settings = AccountSettingsDependencies(
             preferences: composition.preferences, session: SessionAccountSettingsSession(session: session),
-            account: data.account)
+            account: data.account, profile: data.features, devices: data.features, signIns: data.features)
         if runtime.phone != nil {
             settings.openPINSetup = { [weak integrations] in integrations?.openPINSetup() }
         }
@@ -142,6 +142,7 @@ public final class ClientAppModel {
     func follow(_ state: NativeSessionState) {
         integrations.follow(state)
         data?.follow(state)
+        account.bindAccountIfNeeded()
         let phase = ShellSessionPhase(state)
         switch phase {
         case .ready(let scope):

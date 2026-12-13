@@ -1,6 +1,7 @@
 //! The roots the drift test covers: one per decoder entry point, each with
 //! fixtures rendered from the server's types and the registries of the enums
 //! its responses carry.
+mod account;
 mod browse;
 mod catalog_index;
 mod channels;
@@ -37,6 +38,9 @@ pub(crate) fn all() -> Vec<Root> {
         catalog_index::capabilities_root(),
         errors::root(),
         references::root(),
+        account::root(),
+        account::permissions_root(),
+        account::preferences_root(),
         channels::preview_root(),
         channels::series_root(),
         channels::root(),

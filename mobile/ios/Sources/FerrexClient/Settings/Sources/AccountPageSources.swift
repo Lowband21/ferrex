@@ -1,10 +1,8 @@
 import Foundation
 
 // Server-backed account and administration pages (Android
-// `PhoneAccountWorkspace`), as typed sources. Seam U4: the account and admin
-// families' JSON DTOs are not decided, so the product app passes no source and
-// each page says it is not available in this build. A source implemented over
-// `NativeAuthorityOwner.send(_:)` makes its page live without view changes.
+// `PhoneAccountWorkspace`), as typed sources. The shared bridge validates
+// server answers before the models can use them.
 
 /// Why a page request did not succeed.
 public enum AccountPageError: Error, Equatable, Sendable {

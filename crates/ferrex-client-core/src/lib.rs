@@ -11,6 +11,7 @@
 //! in windows of at most [`WINDOW_MAX`] items. ferrex-connect-ffi declares them
 //! for UniFFI; its library carries this crate on Android and iOS.
 
+pub mod account;
 pub mod catalog_index;
 pub mod channels;
 pub mod collections;

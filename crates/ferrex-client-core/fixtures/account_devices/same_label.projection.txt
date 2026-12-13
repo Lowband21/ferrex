@@ -1,0 +1,24 @@
+[
+    DeviceRecord {
+        id: "00000000-0000-4000-8000-0000000000d3",
+        name: "Living room",
+        platform: "android",
+        revoked: false,
+        pin_configured: false,
+        activity_ms: 1700000000000,
+        seen_ms: 1700000000000,
+        remembered: false,
+        current: false,
+    },
+    DeviceRecord {
+        id: "00000000-0000-4000-8000-0000000000d2",
+        name: "Living room",
+        platform: "ios",
+        revoked: false,
+        pin_configured: true,
+        activity_ms: 1700000000000,
+        seen_ms: 1700000000000,
+        remembered: true,
+        current: true,
+    },
+]

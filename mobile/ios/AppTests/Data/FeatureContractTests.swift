@@ -207,4 +207,32 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertEqual(json["preview_id"] as? String, id(0xca0))
         XCTAssertNil(try client.archive(base: base, archived: true).operation())
     }
+
+    func testRenameReceiptReturnsTheAssignedNameOnlyForTheMatchingDevice() throws {
+        let client = try AccountClientHandle(grant: grant, deviceSession: id(0xd2), full: true)
+        let body = Data(#"{"status":"success","data":{"device_id":"\#(id(0xd3))","device_name":"Living room (2)"}}"#.utf8)
+        XCTAssertEqual(try client.changedDevice(action: .rename, target: id(0xd3), name: "Living room",
+                                                status: 200, retryAfter: nil, body: body), "Living room (2)")
+        XCTAssertThrowsError(try client.changedDevice(action: .rename, target: id(0xd2), name: "Living room",
+                                                      status: 200, retryAfter: nil, body: body))
+    }
+
+    func testDeviceIdentityUsesTheServerRegistrationAndTheCurrentPermissionMap() throws {
+        let client = try AccountClientHandle(grant: grant, deviceSession: id(0xd2), full: true)
+        let devices = try client.decodeDevices(trusted: [id(0xd2)], status: 200, retryAfter: nil,
+                                               body: ClientCoreCorpus.accountDevices.body)
+        XCTAssertEqual(devices.map(\.name), ["Living room", "Living room"])
+        XCTAssertEqual(devices.filter(\.current).map(\.id), [id(0xd2)])
+        XCTAssertEqual(devices.filter(\.remembered).map(\.id), [id(0xd2)])
+        let rights = try client.decodePermissions(status: 200, retryAfter: nil, body: ClientCoreCorpus.accountPermissions.body)
+        XCTAssertTrue(rights.granted.contains("users:read"))
+        XCTAssertFalse(rights.granted.contains("users:delete"))
+        let playback = try AccountClientHandle(grant: grant, deviceSession: id(0xd2), full: false)
+        XCTAssertThrowsError(try playback.devices())
+        XCTAssertThrowsError(try playback.editProfile(displayName: "Changed", current: nil, new: nil))
+        XCTAssertTrue(try playback.decodePermissions(status: 200, retryAfter: nil,
+                                                     body: ClientCoreCorpus.accountPermissions.body).granted.isEmpty)
+        XCTAssertEqual(try playback.decodeSubtitles(expected: .on, status: 200, retryAfter: nil,
+                                                    body: ClientCoreCorpus.accountPreferences.body), .on)
+    }
 }

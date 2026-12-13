@@ -1,5 +1,6 @@
 package com.ferrex.android.core.clientcore
 
+import com.ferrex.connectivity.AccountClientHandle
 import com.ferrex.connectivity.CatalogIndexHandle
 import com.ferrex.connectivity.CatalogIndexQuery
 import com.ferrex.connectivity.CatalogIndexRequest
@@ -27,6 +28,7 @@ import com.ferrex.connectivity.ResponseException
 import com.ferrex.connectivity.SearchQuery
 import com.ferrex.connectivity.SearchRequestHandle
 import com.ferrex.connectivity.SearchSection
+import com.ferrex.connectivity.SubtitlePreference
 import com.ferrex.connectivity.collectionCapture
 import com.ferrex.connectivity.collectionWritePlan
 import com.ferrex.connectivity.decodeCatalogIndexCapabilities
@@ -255,6 +257,41 @@ class FeatureContractTest {
                 }
             }
             client.archive(base, true).use { assertNull(it.operation()) }
+        }
+    }
+
+    @Test fun renameReceiptReturnsTheAssignedNameOnlyForTheMatchingDevice() {
+        val action = com.ferrex.connectivity.DeviceAction.RENAME
+        val body = """{"status":"success","data":{"device_id":"${id(0xd3)}","device_name":"Living room (2)"}}""".encodeToByteArray()
+        AccountClientHandle(grant, id(0xd2), true).use { client ->
+            assertEquals("Living room (2)", client.changedDevice(action, id(0xd3), "Living room", 200u, null, body))
+            assertThrows(ResponseException.Malformed::class.java) {
+                client.changedDevice(action, id(0xd2), "Living room", 200u, null, body)
+            }
+        }
+    }
+
+    @Test fun accountPermissionsAndDuplicateDeviceNamesMatchAndroid() {
+        val devices = ClientCoreCorpus.fixture("account_devices", "same_label")
+        val permissions = ClientCoreCorpus.fixture("account_permissions", "operator")
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val roles = json.decodeFromString<com.ferrex.android.core.admin.AdminPermissions>(permissions.data.toString())
+        val android = json.decodeFromString<List<com.ferrex.android.core.admin.AdminDevice>>(
+            (devices.json as kotlinx.serialization.json.JsonObject).getValue("data").toString(),
+        )
+        AccountClientHandle(grant, id(0xd2), true).use { client ->
+            val result = client.decodeDevices(listOf(id(0xd2)), 200u, null, devices.bytes)
+            assertEquals(android.map { it.name }, result.map { it.name })
+            assertEquals(id(0xd2), result.single { it.current }.id)
+            assertEquals(id(0xd2), result.single { it.remembered }.id)
+            val rights = client.decodePermissions(200u, null, permissions.bytes)
+            assertEquals(roles.admin, rights.administrator)
+            assertEquals(roles.permissions.filterValues { it }.keys, rights.granted.toSet())
+        }
+        AccountClientHandle(grant, id(0xd2), false).use { client ->
+            val prefs = ClientCoreCorpus.fixture("account_preferences", "on")
+            assertEquals(SubtitlePreference.ON, client.decodeSubtitles(null, 200u, null, prefs.bytes))
+            assertEquals(emptyList<String>(), client.decodePermissions(200u, null, permissions.bytes).granted)
         }
     }
 }

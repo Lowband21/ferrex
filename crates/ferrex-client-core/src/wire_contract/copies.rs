@@ -25,6 +25,21 @@ const IOS: &str = concat!(
 /// order. Every fixture has exactly one entry.
 const IOS_ANSWERS: &[(&str, &str, &str)] = &[
     (
+        "account_devices/same_label.json",
+        "accountDevices",
+        "Two device registrations with the same label.",
+    ),
+    (
+        "account_permissions/operator.json",
+        "accountPermissions",
+        "A non-admin role with an explicit false override.",
+    ),
+    (
+        "account_preferences/on.json",
+        "accountPreferences",
+        "The server preference visible to a playback login.",
+    ),
+    (
         "channel_preview/manual.json",
         "channelPreview",
         "A finite channel preview.",

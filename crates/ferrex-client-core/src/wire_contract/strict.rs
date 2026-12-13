@@ -70,6 +70,36 @@ const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting
 
 pub(crate) const TABLE: &[Strict] = &[
     Strict {
+        root: "account_preferences",
+        path: "$.data.subtitle_mode",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Shared subtitle policy also selects playback tracks",
+        ),
+        fallback: "Disable subtitle changes for this read",
+    },
+    Strict {
+        root: "account_devices",
+        path: "$.data[].platform",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "Reported platform is a closed device field",
+        ),
+        fallback: "Do not offer a device action until refreshed",
+    },
+    Strict {
+        root: "account_devices",
+        path: "$.data[].status",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "An unknown registration status cannot prove the device is active",
+        ),
+        fallback: "Do not offer a device action until refreshed",
+    },
+    Strict {
         root: "series_reference",
         path: "$.data.authority",
         probe: Probe::UnknownKey,

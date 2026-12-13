@@ -22,7 +22,8 @@ import FerrexPresentationCore
 ///   the data.
 /// - Search, explicit Discover and Collections use the same authorized transport.
 /// - The live feature service answers the shell's restore reads after sign-in.
-/// - Account data (`AccountServiceSource` and the page sources): U4.
+/// - Channels and account pages use the shared feature service. Account
+///   pages are rebound when the login or the grant changes.
 /// - Diagnostics export: U23.
 /// - Playback (slice 10): the live composition's player drives the session's
 ///   own owner (`LivePlaybackOwner` over `LiveSessionRuntime.owner`); the inert
@@ -126,7 +127,7 @@ struct ClientData {
     var detailWatch: (any DetailWatchSource)? = nil
     var detailImages: (any DetailImageSource)? = nil
     var detailChanges: (any DetailChangeSignal)? = nil
-    /// Account data (U4); the unavailable service until it lands.
+    /// Inert and development compositions can omit the account service.
     var account: any AccountServiceSource = UnavailableAccountService()
     /// The connection field's starting text (the development server's address).
     var suggestedServer: String? = nil

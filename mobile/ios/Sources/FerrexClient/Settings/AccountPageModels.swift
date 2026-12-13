@@ -47,6 +47,7 @@ public final class AccountProfilePage {
     }
 
     public func reload() async {
+        guard isCurrent() else { return }
         guard !busy else { return }
         state = .loading
         do {
@@ -80,6 +81,7 @@ public final class AccountProfilePage {
     }
 
     public func save() async {
+        guard isCurrent() else { return }
         guard canSave else { return }
         let change = newPassword.isEmpty ? nil : AccountPasswordChange(current: currentPassword, new: newPassword)
         busy = true
@@ -242,6 +244,7 @@ public final class AccountDevicesPage {
     }
 
     public func reload() async {
+        guard isCurrent() else { return }
         state = .loading
         do {
             let devices = try await source.devices()
@@ -262,6 +265,7 @@ public final class AccountDevicesPage {
     /// (Android decides from the read, never from the write's reply); nil when
     /// the read failed too.
     private func readBack() async -> [AccountDevice]? {
+        guard isCurrent() else { return nil }
         guard let devices = try? await source.devices(), isCurrent() else { return nil }
         rows = AccountDevicePresenter.rows(devices, currentDeviceSessionID: currentDeviceSessionID)
         state = .loaded
@@ -274,6 +278,7 @@ public final class AccountDevicesPage {
     }
 
     public func confirm(_ confirmed: AccountDeviceRemoval) async {
+        guard isCurrent() else { return }
         if removal == confirmed { removal = nil }
         guard !busy, !mustSignIn else { return }
         busy = true
@@ -324,6 +329,7 @@ public final class AccountDevicesPage {
 
     /// Renames a device: trimmed, at most 128 characters, and only when it changes.
     public func rename(_ row: AccountDeviceRow, to name: String) async {
+        guard isCurrent(), state == .loaded, !mustSignIn, rows.contains(row) else { return }
         let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(128))
         guard !busy, !trimmed.isEmpty, trimmed != row.device.name else { return }
         busy = true
@@ -380,6 +386,7 @@ public final class AccountSignInsPage {
     }
 
     public func reload() async {
+        guard isCurrent() else { return }
         state = .loading
         do {
             let loaded = try await source.signIns()
@@ -402,6 +409,7 @@ public final class AccountSignInsPage {
     }
 
     public func confirmSignOut(_ signIn: AccountSignIn) async {
+        guard isCurrent() else { return }
         if pendingSignOut == signIn { pendingSignOut = nil }
         guard !busy else { return }
         busy = true
@@ -471,6 +479,7 @@ public final class AdministrationListPage {
     }
 
     public func reload() async {
+        guard isCurrent() else { return }
         state = .loading
         do {
             switch page {

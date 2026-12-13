@@ -146,7 +146,9 @@ final class AccountPageTests: XCTestCase {
         await page.rename(page.rows[0], to: "  Phone ")
         await page.rename(page.rows[0], to: "   ")
         XCTAssertEqual(source.changes, [])
-        await page.rename(page.rows[0], to: " Kitchen phone ")
+        let original = page.rows[0]
+        await page.rename(original, to: " Kitchen phone ")
+        await page.rename(original, to: "Stale edit")
         XCTAssertEqual(source.changes, ["rename:d1:Kitchen phone"])
         XCTAssertEqual(page.rows[0].device.name, "Kitchen phone")
         XCTAssertEqual(page.notice, AccountPageNotice("Device name saved."))

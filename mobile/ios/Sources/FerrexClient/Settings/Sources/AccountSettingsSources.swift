@@ -94,6 +94,8 @@ public struct AccountOverview: Equatable, Sendable {
 }
 
 public enum AccountServiceError: Error, Equatable, Sendable {
+    /// Account permissions are no longer verified for this login.
+    case denied
     /// This build has no implementation (the default seam).
     case unavailable
     /// The request did not produce a usable answer.
@@ -102,11 +104,8 @@ public enum AccountServiceError: Error, Equatable, Sendable {
 
 /// The server-backed account data the hub and App & connection read.
 ///
-/// Seam U4: the account family's JSON DTOs are not decided, so the product
-/// app uses `UnavailableAccountService` until a typed implementation over
-/// `NativeAuthorityOwner.send(_:)` lands (`api/v1/users/me`,
-/// `api/v1/users/me/preferences`). Profile, devices, sessions and
-/// administration pages wait on the same decision.
+/// LiveFeatureData uses the shared account client over the verified native
+/// session. Preview builds can still supply an explicit unavailable source.
 @MainActor
 public protocol AccountServiceSource: AnyObject {
     func overview() async throws -> AccountOverview

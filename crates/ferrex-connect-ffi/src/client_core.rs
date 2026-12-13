@@ -4,6 +4,7 @@
 //! restates one of its types field for field (the compiler rejects a
 //! mismatch), so the types cross as they are, in this crate's namespace:
 //! `FerrexConnectFfi` in Swift and `com.ferrex.connectivity` in Kotlin.
+mod account;
 mod channels;
 mod collections;
 mod feature;

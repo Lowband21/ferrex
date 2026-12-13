@@ -183,7 +183,9 @@ public final class AccountSettingsModel {
 
     /// Device preferences follow the account. Pages and outstanding answers
     /// also belong to one login and access policy, even for that same account.
-    struct AccountBinding: Equatable {
+    /// A scan changes the catalog revision without ending a device edit.
+    /// A new sign-in or a change of permitted libraries ends the edit.
+    struct AccountBinding: Hashable, Sendable {
         let preferences: AccountPreferenceScope
         let epoch: UInt64
         let serverID: String
@@ -191,14 +193,20 @@ public final class AccountSettingsModel {
         let deviceSession: UUID
         let access: NativeSessionScope
         let policyRevision: Int64
+        let accountID: String
+        let permitted: Set<String>
+        let login: UUID?
     }
 
     var accountBinding: AccountBinding? {
         guard let identity = session?.state.identity else { return nil }
         return AccountBinding(preferences: AccountPreferenceScope(identity), epoch: identity.authority.epoch,
-                              serverID: identity.access.serverId, device: identity.deviceID,
+                              serverID: ClientCoreReads.canonical(identity.access.serverId), device: identity.deviceID,
                               deviceSession: identity.deviceSessionID, access: identity.scope,
-                              policyRevision: identity.access.policyRevision)
+                              policyRevision: identity.access.policyRevision,
+                              accountID: ClientCoreReads.canonical(identity.access.accountId),
+                              permitted: Set(identity.access.permittedLibraryIds.compactMap(LibraryIdentity.canonical)),
+                              login: identity.loginGeneration)
     }
 
     public var isSignedIn: Bool { accountScope != nil }
@@ -318,6 +326,10 @@ public final class AccountSettingsModel {
             let loaded = try await account.overview()
             guard scope == accountBinding, request == overviewRequest else { return }
             overview = .loaded(loaded)
+            overviewRefreshFailed = false
+        } catch AccountServiceError.denied {
+            guard scope == accountBinding, request == overviewRequest else { return }
+            overview = .failed
             overviewRefreshFailed = false
         } catch AccountServiceError.unavailable {
             guard scope == accountBinding, request == overviewRequest else { return }
