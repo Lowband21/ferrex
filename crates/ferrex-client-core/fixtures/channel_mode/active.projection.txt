@@ -1,0 +1,27 @@
+ChannelModeView {
+    revision: 8,
+    generation: 9,
+    active: Some(
+        "00000000-0000-4000-8000-000000000ca1",
+    ),
+    on_this_device: true,
+    sessions: [
+        ChannelSessionView {
+            revision: 2,
+            definition_revision: 4,
+            channel_id: "00000000-0000-4000-8000-000000000ca1",
+            kind: Finite,
+            phase: Playing,
+            item: Some(
+                ContentId {
+                    kind: Movie,
+                    media_id: "00000000-0000-4000-8000-000000000110",
+                },
+            ),
+            position_ms: 92300,
+            duration_ms: Some(
+                700000,
+            ),
+        },
+    ],
+}

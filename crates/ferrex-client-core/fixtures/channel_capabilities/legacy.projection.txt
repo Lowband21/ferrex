@@ -1,0 +1,10 @@
+ChannelSupport {
+    max_entries: 50,
+    collections: false,
+    personal: false,
+    max_forecast: 0,
+    follow: false,
+    takeover: false,
+    item_navigation: false,
+    retained_resume: false,
+}

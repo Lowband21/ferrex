@@ -18,6 +18,296 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
+    /// `channel_capabilities/negotiated.json`: Advertised personal, finite and collection programming. (1566 bytes)
+    static let channelCapabilities = Answer(path: "channel_capabilities/negotiated.json", status: 200, retryAfter: nil,
+        sha256: "af68614c0e52ff039fefe6c496d2038e9085d64ef34ce37d95d6c7038ec09b6c", text: #"""
+        {
+          "data": {
+            "clock_policy": "selected_channel_only_v1",
+            "collection_source": {
+              "adoption": "inactive_start_ack_v1",
+              "complete_source": true,
+              "max_expanded_members": 100000,
+              "max_libraries": 50,
+              "max_logical_members": 10000,
+              "resolution_timeout_seconds": 5,
+              "version": 1
+            },
+            "item_navigation_version": 1,
+            "max_entries": 50,
+            "multiple_active_devices": false,
+            "personal_channels": {
+              "bulk_watch_commands": true,
+              "caught_up": [
+                "wait",
+                "repeat"
+              ],
+              "collection_processing": [
+                "after_episode",
+                "after_turn",
+                "after_series"
+              ],
+              "definition_schema_version": 2,
+              "follow": true,
+              "identified_ordinary_viewings": true,
+              "independent_start": [
+                "from_ordinary",
+                "beginning"
+              ],
+              "manual_watch_commands": true,
+              "max_forecast_items": 50,
+              "max_sources": 50,
+              "max_turn_items": 50,
+              "progress_policies": [
+                "ordinary",
+                "independent"
+              ],
+              "refresh_after_ms": 30000,
+              "session_schema_version": 2,
+              "source_orders": [
+                "ordered",
+                "shuffled_rounds"
+              ],
+              "turn_lengths": [
+                "one_item",
+                "episode_count",
+                "approximate_time"
+              ],
+              "undo": true,
+              "version": 1
+            },
+            "proposal_authoring": true,
+            "receipt_only_version": 1,
+            "repeat": [
+              "stop"
+            ],
+            "retained_resume_version": 1,
+            "schema_version": 1,
+            "takeover_supported": true
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `channel_capabilities/legacy.json`: A finite-only server. (278 bytes)
+    static let channelLegacy = Answer(path: "channel_capabilities/legacy.json", status: 200, retryAfter: nil,
+        sha256: "4bc6c6915c207f4c2a30bbe0abe87cf3ffa4b5a39928c3eac88e610ba6a3e040", text: #"""
+        {
+          "data": {
+            "clock_policy": "selected_channel_only_v1",
+            "max_entries": 50,
+            "multiple_active_devices": false,
+            "proposal_authoring": false,
+            "repeat": [
+              "stop"
+            ],
+            "schema_version": 1,
+            "takeover_supported": false
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `channel_directory/both.json`: A private finite and a managed Following channel. (2406 bytes)
+    static let channelDirectory = Answer(path: "channel_directory/both.json", status: 200, retryAfter: nil,
+        sha256: "f05eee7cae031746570b52d8592e6cabf1d783a949cd9d81e9d57beffcc83a73", text: #"""
+        {
+          "data": [
+            {
+              "definition": {
+                "archived": false,
+                "id": "00000000-0000-4000-8000-000000000ca1",
+                "preview": {
+                  "authoring_provenance": null,
+                  "content_hash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "entries": [
+                    {
+                      "duration_ms": 700000,
+                      "locked": false,
+                      "media_id": {
+                        "Movie": "00000000-0000-4000-8000-000000000110"
+                      },
+                      "occurrence_id": "00000000-0000-4000-8000-000000000acf",
+                      "resume_position_ms": 91500,
+                      "source_media_id": {
+                        "Movie": "00000000-0000-4000-8000-000000000110"
+                      },
+                      "title": "Harbour"
+                    }
+                  ],
+                  "expires_at": 1700000000,
+                  "preview_id": "00000000-0000-4000-8000-000000000ca0",
+                  "request": {
+                    "additional_library_ids": [],
+                    "library_id": "00000000-0000-4000-8000-0000000000a1",
+                    "policy": {
+                      "max_entries": 50,
+                      "repeat": "stop"
+                    },
+                    "source": {
+                      "kind": "manual",
+                      "media_ids": [
+                        {
+                          "Movie": "00000000-0000-4000-8000-000000000110"
+                        }
+                      ]
+                    },
+                    "title": "Coast"
+                  },
+                  "schema_version": 1,
+                  "warnings": []
+                },
+                "revision": 4,
+                "schema_version": 1
+              },
+              "kind": "finite"
+            },
+            {
+              "definition": {
+                "archived": false,
+                "follow_role": "normal_personal",
+                "id": "00000000-0000-4000-8000-000000000ca2",
+                "revision": 6,
+                "schema_version": 2,
+                "source_order": "ordered",
+                "sources": [
+                  {
+                    "caught_up": "wait",
+                    "collection_processing": "after_episode",
+                    "independent_start": null,
+                    "progress_policy": "ordinary",
+                    "source": {
+                      "kind": "series",
+                      "media_id": {
+                        "Series": "00000000-0000-4000-8000-000000000201"
+                      }
+                    },
+                    "source_id": "00000000-0000-4000-8000-000000000c01"
+                  }
+                ],
+                "title": "Following",
+                "turn_length": {
+                  "kind": "one_item"
+                }
+              },
+              "kind": "personal"
+            }
+          ],
+          "status": "success"
+        }
+        """#)
+
+    /// `channel_mode/active.json`: A session selected by this device. (1978 bytes)
+    static let channelMode = Answer(path: "channel_mode/active.json", status: 200, retryAfter: nil,
+        sha256: "d25bac0ede4a0e3038fb9877536a03ad87f54ff8ed53f62a5755a810ede24367", text: #"""
+        {
+          "data": {
+            "mode": {
+              "active_channel_id": "00000000-0000-4000-8000-000000000ca1",
+              "device_id": "00000000-0000-4000-8000-0000000000d1",
+              "generation": 9,
+              "revision": 8
+            },
+            "sessions": [
+              {
+                "kind": "finite",
+                "session": {
+                  "channel_id": "00000000-0000-4000-8000-000000000ca1",
+                  "cursor": 0,
+                  "duration_ms": 700000,
+                  "has_started": true,
+                  "id": "00000000-0000-4000-8000-000000000c33",
+                  "last_engine_generation": 1,
+                  "last_event_sequence": 2,
+                  "lineup": {
+                    "content_hash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "definition_revision": 4,
+                    "entries": [
+                      {
+                        "duration_ms": 700000,
+                        "locked": false,
+                        "media_id": {
+                          "Movie": "00000000-0000-4000-8000-000000000110"
+                        },
+                        "occurrence_id": "00000000-0000-4000-8000-000000000acf",
+                        "resume_position_ms": 91500,
+                        "source_media_id": {
+                          "Movie": "00000000-0000-4000-8000-000000000110"
+                        },
+                        "title": "Harbour"
+                      }
+                    ],
+                    "id": "00000000-0000-4000-8000-000000000c34"
+                  },
+                  "position_ms": 92300,
+                  "revision": 2,
+                  "status": "playing",
+                  "ticket": {
+                    "channel_id": "00000000-0000-4000-8000-000000000ca1",
+                    "directive_id": "00000000-0000-4000-8000-000000000dd1",
+                    "lease_epoch": null,
+                    "media_id": {
+                      "Movie": "00000000-0000-4000-8000-000000000110"
+                    },
+                    "occurrence_id": "00000000-0000-4000-8000-000000000acf",
+                    "resume_position_ms": 91500,
+                    "server_generation": 9,
+                    "session_id": "00000000-0000-4000-8000-000000000c33"
+                  }
+                }
+              }
+            ]
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `channel_forecast/personal.json`: A renewable forecast under this grant. (1025 bytes)
+    static let channelForecast = Answer(path: "channel_forecast/personal.json", status: 200, retryAfter: nil,
+        sha256: "c84de925357967e67380f13c50ea26c5e6a64d51e31330e7a3b3a46397fd75de", text: #"""
+        {
+          "data": {
+            "corpus_revision": 11,
+            "definition_revision": 6,
+            "evaluated_at": 1700000000,
+            "forecast_revision": "f1",
+            "has_more": false,
+            "notices": [],
+            "policy_revision": 7,
+            "refresh_after_ms": 30000,
+            "scheduler_revision": 3,
+            "stale": false,
+            "turns": [
+              {
+                "items": [
+                  {
+                    "canonical_media_key": {
+                      "episode_number": 1,
+                      "kind": "episode",
+                      "provider": "tmdb",
+                      "season_number": 1,
+                      "series_id": 400
+                    },
+                    "duration_ms": 1300000,
+                    "media_id": {
+                      "Episode": "00000000-0000-4000-8000-000000000401"
+                    },
+                    "resume_position_ms": 40000,
+                    "title": "In Perpetuity"
+                  }
+                ],
+                "partial": false,
+                "preview_turn_key": "t1",
+                "progress_policy": "ordinary",
+                "source_id": "00000000-0000-4000-8000-000000000c01"
+              }
+            ],
+            "watch_revision": 10
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `movie_reference/detail.json`: A verified movie with its own file outside the sync cache. (3398 bytes)
     static let movieReference = Answer(path: "movie_reference/detail.json", status: 200, retryAfter: nil,
         sha256: "38d3f312d00d3a781593f8234ef448aa16da8727e4fdc56c6d29adb393b852b0", text: #"""
@@ -2342,6 +2632,11 @@ enum ClientCoreCorpus {
 
     /// Every answer above, for the byte check.
     static let all: [Answer] = [
+        channelCapabilities,
+        channelLegacy,
+        channelDirectory,
+        channelMode,
+        channelForecast,
         movieReference,
         collectionPreview,
         collectionActions,

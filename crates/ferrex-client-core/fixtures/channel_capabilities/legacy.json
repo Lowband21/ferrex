@@ -1,0 +1,14 @@
+{
+  "data": {
+    "clock_policy": "selected_channel_only_v1",
+    "max_entries": 50,
+    "multiple_active_devices": false,
+    "proposal_authoring": false,
+    "repeat": [
+      "stop"
+    ],
+    "schema_version": 1,
+    "takeover_supported": false
+  },
+  "status": "success"
+}

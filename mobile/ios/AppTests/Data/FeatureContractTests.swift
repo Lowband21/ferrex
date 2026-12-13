@@ -151,4 +151,29 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertEqual(movie.overview, "A summer on the coast.")
         XCTAssertEqual(movie.runtimeMinutes, 101)
     }
+
+    func testChannelsNegotiateOnceAndCheckDeviceOwnershipAndForecastRevision() throws {
+        let channels = try ChannelClientHandle(grant: grant, status: 200, retryAfter: nil,
+                                               body: ClientCoreCorpus.channelCapabilities.body)
+        XCTAssertTrue(channels.support().personal)
+        XCTAssertTrue(channels.support().collections)
+        XCTAssertEqual(channels.directory().query.map(\.name), ["personal_channels_version", "collection_source_version"])
+        let cards = try channels.cards(status: 200, retryAfter: nil, body: ClientCoreCorpus.channelDirectory.body)
+        XCTAssertEqual(cards.map(\.kind), [.finite, .personal])
+        XCTAssertEqual(cards.map(\.title), ["Coast", "Following"])
+        let forecast = try channels.decodeForecast(revision: cards[1].revision, limit: 50, status: 200, retryAfter: nil,
+                                                   body: ClientCoreCorpus.channelForecast.body)
+        XCTAssertEqual(forecast.programme.first?.item, ContentId(kind: .episode, mediaId: id(0x401)))
+        XCTAssertThrowsError(try channels.decodeForecast(revision: 5, limit: 50, status: 200, retryAfter: nil,
+                                                          body: ClientCoreCorpus.channelForecast.body))
+        let active = try channels.decodeMode(device: id(0xd1), status: 200, retryAfter: nil, body: ClientCoreCorpus.channelMode.body)
+        XCTAssertTrue(active.onThisDevice)
+        XCTAssertEqual(active.sessions.first?.item?.mediaId, id(0x110))
+        XCTAssertFalse(try channels.decodeMode(device: id(0xd2), status: 200, retryAfter: nil,
+                                               body: ClientCoreCorpus.channelMode.body).onThisDevice)
+        let older = try ChannelClientHandle(grant: grant, status: 200, retryAfter: nil,
+                                           body: ClientCoreCorpus.channelLegacy.body)
+        XCTAssertTrue(older.directory().query.isEmpty)
+        XCTAssertThrowsError(try older.forecast(channel: id(0xca2), limit: 50))
+    }
 }

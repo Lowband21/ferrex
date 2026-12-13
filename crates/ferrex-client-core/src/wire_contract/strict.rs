@@ -70,6 +70,82 @@ const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting
 
 pub(crate) const TABLE: &[Strict] = &[
     Strict {
+        root: "channel_forecast",
+        path: "$.data.turns[].progress_policy",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared("Defines channel and ordinary watch behavior"),
+        fallback: "Do not offer an unrecognized programme",
+    },
+    Strict {
+        root: "channel_forecast",
+        path: "$.data.turns[].items[].media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: "Skip navigation until a current forecast is available",
+    },
+    Strict {
+        root: "channel_capabilities",
+        path: "$.data.repeat[]",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "The policy must be one understood by both server and client",
+        ),
+        fallback: "Leave channels unavailable until capability negotiation succeeds",
+    },
+    Strict {
+        root: "channel_capabilities",
+        path: "$.data.personal_channels.source_orders[]",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "The policy must be one understood by both server and client",
+        ),
+        fallback: "Leave channels unavailable until capability negotiation succeeds",
+    },
+    Strict {
+        root: "channel_capabilities",
+        path: "$.data.personal_channels.collection_processing[]",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "The policy must be one understood by both server and client",
+        ),
+        fallback: "Leave channels unavailable until capability negotiation succeeds",
+    },
+    Strict {
+        root: "channel_capabilities",
+        path: "$.data.personal_channels.progress_policies[]",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "The policy must be one understood by both server and client",
+        ),
+        fallback: "Leave channels unavailable until capability negotiation succeeds",
+    },
+    Strict {
+        root: "channel_capabilities",
+        path: "$.data.personal_channels.independent_start[]",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "The policy must be one understood by both server and client",
+        ),
+        fallback: "Leave channels unavailable until capability negotiation succeeds",
+    },
+    Strict {
+        root: "channel_capabilities",
+        path: "$.data.personal_channels.caught_up[]",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "The policy must be one understood by both server and client",
+        ),
+        fallback: "Leave channels unavailable until capability negotiation succeeds",
+    },
+    Strict {
         root: "movie_reference",
         path: "$.data.authority",
         probe: Probe::UnknownKey,

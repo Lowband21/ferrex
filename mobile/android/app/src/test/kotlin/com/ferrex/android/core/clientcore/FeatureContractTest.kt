@@ -7,6 +7,7 @@ import com.ferrex.connectivity.CatalogIndexScope
 import com.ferrex.connectivity.CatalogMediaKind
 import com.ferrex.connectivity.CatalogSort
 import com.ferrex.connectivity.CatalogSortOrder
+import com.ferrex.connectivity.ChannelClientHandle
 import com.ferrex.connectivity.CollectionAuthoringHandle
 import com.ferrex.connectivity.CollectionChanges
 import com.ferrex.connectivity.CollectionDirectoryHandle
@@ -193,6 +194,29 @@ class FeatureContractTest {
             assertEquals(id(0xf2), movie.fileId)
             assertEquals("A summer on the coast.", movie.overview)
             assertEquals(101u, movie.runtimeMinutes)
+        }
+    }
+
+    @Test fun bothClientsAgreeOnNegotiationPrivateCardsAndDeviceOwnership() {
+        val capabilities = ClientCoreCorpus.fixture("channel_capabilities", "negotiated")
+        val directory = ClientCoreCorpus.fixture("channel_directory", "both")
+        val mode = ClientCoreCorpus.fixture("channel_mode", "active")
+        val forecast = ClientCoreCorpus.fixture("channel_forecast", "personal")
+        val json = com.ferrex.android.core.channels.channelJson
+        val android = json.decodeFromString<com.ferrex.android.core.channels.ChannelCapabilities>(capabilities.data.toString())
+        val documents = json.decodeFromString<List<com.ferrex.android.core.channels.ChannelDocument>>(
+            (directory.json as kotlinx.serialization.json.JsonObject).getValue("data").toString(),
+        )
+        ChannelClientHandle(grant, 200u, null, capabilities.bytes).use { client ->
+            assertEquals(android.personalSupported, client.support().personal)
+            assertEquals(android.collectionSupported, client.support().collections)
+            assertEquals(documents.map { it.title }, client.cards(200u, null, directory.bytes).map { it.title })
+            val current = client.decodeMode(id(0xd1), 200u, null, mode.bytes)
+            assertEquals(true, current.onThisDevice)
+            assertEquals(false, client.decodeMode(id(0xd2), 200u, null, mode.bytes).onThisDevice)
+            val result = client.decodeForecast(documents.last().revision.toULong(), 50u, 200u, null, forecast.bytes)
+            assertEquals(id(0x401), result.programme.single().item.mediaId)
+            assertThrows(ResponseException.Malformed::class.java) { client.decodeForecast(5uL, 50u, 200u, null, forecast.bytes) }
         }
     }
 }

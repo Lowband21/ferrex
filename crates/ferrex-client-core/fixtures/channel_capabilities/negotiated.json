@@ -1,0 +1,66 @@
+{
+  "data": {
+    "clock_policy": "selected_channel_only_v1",
+    "collection_source": {
+      "adoption": "inactive_start_ack_v1",
+      "complete_source": true,
+      "max_expanded_members": 100000,
+      "max_libraries": 50,
+      "max_logical_members": 10000,
+      "resolution_timeout_seconds": 5,
+      "version": 1
+    },
+    "item_navigation_version": 1,
+    "max_entries": 50,
+    "multiple_active_devices": false,
+    "personal_channels": {
+      "bulk_watch_commands": true,
+      "caught_up": [
+        "wait",
+        "repeat"
+      ],
+      "collection_processing": [
+        "after_episode",
+        "after_turn",
+        "after_series"
+      ],
+      "definition_schema_version": 2,
+      "follow": true,
+      "identified_ordinary_viewings": true,
+      "independent_start": [
+        "from_ordinary",
+        "beginning"
+      ],
+      "manual_watch_commands": true,
+      "max_forecast_items": 50,
+      "max_sources": 50,
+      "max_turn_items": 50,
+      "progress_policies": [
+        "ordinary",
+        "independent"
+      ],
+      "refresh_after_ms": 30000,
+      "session_schema_version": 2,
+      "source_orders": [
+        "ordered",
+        "shuffled_rounds"
+      ],
+      "turn_lengths": [
+        "one_item",
+        "episode_count",
+        "approximate_time"
+      ],
+      "undo": true,
+      "version": 1
+    },
+    "proposal_authoring": true,
+    "receipt_only_version": 1,
+    "repeat": [
+      "stop"
+    ],
+    "retained_resume_version": 1,
+    "schema_version": 1,
+    "takeover_supported": true
+  },
+  "status": "success"
+}

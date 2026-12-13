@@ -1,0 +1,22 @@
+[
+    ChannelCard {
+        id: "00000000-0000-4000-8000-000000000ca1",
+        revision: 4,
+        title: "Coast",
+        kind: Finite,
+        archived: false,
+        unavailable: false,
+        count: 1,
+        following: false,
+    },
+    ChannelCard {
+        id: "00000000-0000-4000-8000-000000000ca2",
+        revision: 6,
+        title: "Following",
+        kind: Personal,
+        archived: false,
+        unavailable: false,
+        count: 1,
+        following: true,
+    },
+]

@@ -3,6 +3,7 @@
 //! its responses carry.
 mod browse;
 mod catalog_index;
+mod channels;
 mod collections;
 mod discover;
 mod editing;
@@ -36,6 +37,10 @@ pub(crate) fn all() -> Vec<Root> {
         catalog_index::capabilities_root(),
         errors::root(),
         references::root(),
+        channels::root(),
+        channels::directory_root(),
+        channels::mode_root(),
+        channels::forecast_root(),
         movie::root(),
         browse::root(),
         editing::capabilities_root(),

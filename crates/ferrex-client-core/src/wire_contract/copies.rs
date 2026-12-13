@@ -25,6 +25,31 @@ const IOS: &str = concat!(
 /// order. Every fixture has exactly one entry.
 const IOS_ANSWERS: &[(&str, &str, &str)] = &[
     (
+        "channel_capabilities/negotiated.json",
+        "channelCapabilities",
+        "Advertised personal, finite and collection programming.",
+    ),
+    (
+        "channel_capabilities/legacy.json",
+        "channelLegacy",
+        "A finite-only server.",
+    ),
+    (
+        "channel_directory/both.json",
+        "channelDirectory",
+        "A private finite and a managed Following channel.",
+    ),
+    (
+        "channel_mode/active.json",
+        "channelMode",
+        "A session selected by this device.",
+    ),
+    (
+        "channel_forecast/personal.json",
+        "channelForecast",
+        "A renewable forecast under this grant.",
+    ),
+    (
         "movie_reference/detail.json",
         "movieReference",
         "A verified movie with its own file outside the sync cache.",
