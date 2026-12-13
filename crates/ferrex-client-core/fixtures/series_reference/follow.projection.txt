@@ -1,0 +1,11 @@
+Some(
+    ContentRoute {
+        item: ContentId {
+            kind: Series,
+            media_id: "00000000-0000-4000-8000-000000000201",
+        },
+        library_id: "00000000-0000-4000-8000-0000000000a2",
+        series_id: None,
+        season_id: None,
+    },
+)

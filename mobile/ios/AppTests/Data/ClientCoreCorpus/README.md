@@ -36,6 +36,8 @@ literal plus its final newline against that hash, so an edit here fails.
 | `nextEpisode*` | `next_episode/` | `decodeNextEpisode` |
 | `channelCapabilities`, `channelLegacy` | `channel_capabilities/` | `ChannelClientHandle` |
 | `channelDirectory`, `channelMode`, `channelForecast` | `channel_directory/`, `channel_mode/`, `channel_forecast/` | `ChannelClientHandle.cards`, `.decodeMode`, `.decodeForecast` |
+| `seriesReference` | `series_reference/` | `ReferenceRequestHandle.decodeSeries` |
+| `channelPreview` | `channel_preview/` | `ChannelDraftHandle.confirm` |
 | `mediaReferences` | `media_references/` | `ReferenceRequestHandle.decode` |
 | `movieReference` | `movie_reference/` | `ReferenceRequestHandle.decodeMovie` |
 

@@ -70,6 +70,58 @@ const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting
 
 pub(crate) const TABLE: &[Strict] = &[
     Strict {
+        root: "series_reference",
+        path: "$.data.authority",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "MediaReferenceAuthority also binds the next request",
+        ),
+        fallback: "Keep Follow unavailable and offer Retry",
+    },
+    Strict {
+        root: "series_reference",
+        path: "$.data.items[].reference",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Externally tagged Media must have exactly one variant",
+        ),
+        fallback: "Keep Follow unavailable and offer Retry",
+    },
+    Strict {
+        root: "channel_preview",
+        path: "$.data.request",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared("A confirmed request is the original typed input"),
+        fallback: "Require a fresh preview",
+    },
+    Strict {
+        root: "channel_preview",
+        path: "$.data.entries[].media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: "Require a fresh preview",
+    },
+    Strict {
+        root: "channel_preview",
+        path: "$.data.entries[].source_media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: "Require a fresh preview",
+    },
+    Strict {
+        root: "series_reference",
+        path: "$.data.items[].media_id",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: MEDIA_ID,
+        fallback: "Do not submit a follow command for an unknown kind",
+    },
+    Strict {
         root: "channel_forecast",
         path: "$.data.turns[].progress_policy",
         probe: Probe::UnknownVariant,

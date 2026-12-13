@@ -176,4 +176,30 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertTrue(older.directory().query.isEmpty)
         XCTAssertThrowsError(try older.forecast(channel: id(0xca2), limit: 50))
     }
+
+    func testOnlyAnUnexpiredConfirmedChannelPreviewCanBeSaved() throws {
+        let client = try ChannelClientHandle(grant: grant, status: 200, retryAfter: nil, body: ClientCoreCorpus.channelCapabilities.body)
+        let route = ContentRoute(item: ContentId(kind: .movie, mediaId: id(0x110)), libraryId: id(0xa1),
+                                 seriesId: nil, seasonId: nil)
+        let series = try ReferenceRequestHandle(grant: grant, requestId: id(0xbeef),
+                                                items: [ContentId(kind: .series, mediaId: id(0x201))])
+        let answer = ClientCoreCorpus.seriesReference.body
+        XCTAssertEqual(try series.decodeSeries(tmdb: 400, status: 200, retryAfter: nil, body: answer)?.libraryId, id(0xa2))
+        XCTAssertThrowsError(try series.decodeSeries(tmdb: 401, status: 200, retryAfter: nil, body: answer))
+        let base = ChannelBase(id: id(0xca1), revision: 3, kind: .finite)
+        let draft = try client.manual(title: "Coast", items: [route], limit: 50, base: base)
+        let preview = try draft.confirm(status: 200, retryAfter: nil, body: ClientCoreCorpus.channelPreview.body)
+        XCTAssertEqual(preview.view().expiresMs, 1_700_000_000_000)
+        XCTAssertThrowsError(try preview.save(grant: grant, operation: id(8), nowMs: 1_700_000_000_000))
+        let edit = try preview.save(grant: grant, operation: id(8), nowMs: 1_699_999_999_000)
+        XCTAssertEqual(edit.operation(), id(8))
+        let request = try edit.request(grant: grant)
+        XCTAssertEqual(request.method, .put)
+        XCTAssertEqual(request.path, "/api/v1/channels/\(base.id)")
+        let body = try XCTUnwrap(request.body)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(json["expected_revision"] as? Int, 3)
+        XCTAssertEqual(json["preview_id"] as? String, id(0xca0))
+        XCTAssertNil(try client.archive(base: base, archived: true).operation())
+    }
 }

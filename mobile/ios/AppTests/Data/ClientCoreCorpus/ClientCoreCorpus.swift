@@ -18,6 +18,154 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
+    /// `channel_preview/manual.json`: A finite channel preview. (1106 bytes)
+    static let channelPreview = Answer(path: "channel_preview/manual.json", status: 200, retryAfter: nil,
+        sha256: "95d3931fb3361b3d7b6e4645e732a382a24371de3a4bca06df175c276aa33c10", text: #"""
+        {
+          "data": {
+            "authoring_provenance": null,
+            "content_hash": "v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "entries": [
+              {
+                "duration_ms": 700000,
+                "locked": false,
+                "media_id": {
+                  "Movie": "00000000-0000-4000-8000-000000000110"
+                },
+                "occurrence_id": "00000000-0000-4000-8000-000000000acf",
+                "resume_position_ms": 91500,
+                "source_media_id": {
+                  "Movie": "00000000-0000-4000-8000-000000000110"
+                },
+                "title": "Harbour"
+              }
+            ],
+            "expires_at": 1700000000,
+            "preview_id": "00000000-0000-4000-8000-000000000ca0",
+            "request": {
+              "additional_library_ids": [],
+              "library_id": "00000000-0000-4000-8000-0000000000a1",
+              "policy": {
+                "max_entries": 50,
+                "repeat": "stop"
+              },
+              "source": {
+                "kind": "manual",
+                "media_ids": [
+                  {
+                    "Movie": "00000000-0000-4000-8000-000000000110"
+                  }
+                ]
+              },
+              "title": "Coast"
+            },
+            "schema_version": 1,
+            "warnings": []
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `series_reference/follow.json`: A verified local Follow target. (3085 bytes)
+    static let seriesReference = Answer(path: "series_reference/follow.json", status: 200, retryAfter: nil,
+        sha256: "822c278a51eaa4b73de76ace7ff7d6485ae5b4aeda0d7d95ea6c92dbbb8cdd77", text: #"""
+        {
+          "data": {
+            "authority": {
+              "account_id": "00000000-0000-4000-8000-000000000acc",
+              "corpus_revision": 11,
+              "policy_revision": 7,
+              "server_id": "00000000-0000-4000-8000-00000000005e"
+            },
+            "items": [
+              {
+                "library_id": "00000000-0000-4000-8000-0000000000a2",
+                "media_id": {
+                  "Series": "00000000-0000-4000-8000-000000000201"
+                },
+                "reference": {
+                  "Series": {
+                    "created_at": "2023-11-14T22:13:20Z",
+                    "details": {
+                      "alternative_titles": [],
+                      "available_episodes": null,
+                      "available_seasons": null,
+                      "backdrop_path": null,
+                      "cast": [],
+                      "content_rating": null,
+                      "content_ratings": [],
+                      "crew": [],
+                      "episode_groups": [],
+                      "episode_run_time": [],
+                      "external_ids": {
+                        "facebook_id": null,
+                        "freebase_id": null,
+                        "freebase_mid": null,
+                        "imdb_id": null,
+                        "instagram_id": null,
+                        "tiktok_id": null,
+                        "tvdb_id": null,
+                        "twitter_id": null,
+                        "wikidata_id": null,
+                        "youtube_id": null
+                      },
+                      "first_air_date": "2021-12-01",
+                      "genres": [],
+                      "homepage": null,
+                      "id": 400,
+                      "images": {
+                        "backdrops": [],
+                        "logos": [],
+                        "posters": [],
+                        "stills": []
+                      },
+                      "in_production": null,
+                      "keywords": [],
+                      "last_air_date": null,
+                      "logo_path": null,
+                      "metadata_coverage": [],
+                      "name": "Winter",
+                      "networks": [],
+                      "number_of_episodes": null,
+                      "number_of_seasons": null,
+                      "origin_countries": [],
+                      "original_language": null,
+                      "original_name": null,
+                      "overview": null,
+                      "popularity": null,
+                      "poster_path": null,
+                      "primary_backdrop_iid": null,
+                      "primary_poster_iid": "00000000-0000-4000-8000-0000000000c1",
+                      "production_companies": [],
+                      "production_countries": [],
+                      "recommendations": [],
+                      "release_dates": [],
+                      "similar": [],
+                      "spoken_languages": [],
+                      "status": null,
+                      "tagline": null,
+                      "translations": [],
+                      "videos": [],
+                      "vote_average": null,
+                      "vote_count": null
+                    },
+                    "discovered_at": "2023-11-14T22:13:20Z",
+                    "endpoint": "/series/1",
+                    "id": "00000000-0000-4000-8000-000000000201",
+                    "library_id": "00000000-0000-4000-8000-0000000000a2",
+                    "title": "Winter",
+                    "tmdb_id": 400
+                  }
+                }
+              }
+            ],
+            "request_id": "00000000-0000-4000-8000-00000000beef",
+            "schema_version": 1
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `channel_capabilities/negotiated.json`: Advertised personal, finite and collection programming. (1566 bytes)
     static let channelCapabilities = Answer(path: "channel_capabilities/negotiated.json", status: 200, retryAfter: nil,
         sha256: "af68614c0e52ff039fefe6c496d2038e9085d64ef34ce37d95d6c7038ec09b6c", text: #"""
@@ -2632,6 +2780,8 @@ enum ClientCoreCorpus {
 
     /// Every answer above, for the byte check.
     static let all: [Answer] = [
+        channelPreview,
+        seriesReference,
         channelCapabilities,
         channelLegacy,
         channelDirectory,

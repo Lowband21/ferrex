@@ -37,6 +37,8 @@ pub(crate) fn all() -> Vec<Root> {
         catalog_index::capabilities_root(),
         errors::root(),
         references::root(),
+        channels::preview_root(),
+        channels::series_root(),
         channels::root(),
         channels::directory_root(),
         channels::mode_root(),

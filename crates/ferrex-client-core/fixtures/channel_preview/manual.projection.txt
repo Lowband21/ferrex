@@ -1,0 +1,21 @@
+ChannelPreviewView {
+    title: "Coast",
+    programme: [
+        ChannelProgramme {
+            item: ContentId {
+                kind: Movie,
+                media_id: "00000000-0000-4000-8000-000000000110",
+            },
+            key: "00000000-0000-4000-8000-000000000acf",
+            title: "Harbour",
+            duration_ms: Some(
+                700000,
+            ),
+            resume_ms: 91500,
+            locked: false,
+        },
+    ],
+    expires_ms: 1700000000000,
+    warning_count: 0,
+    needs_choice: false,
+}

@@ -7,13 +7,16 @@ import com.ferrex.connectivity.CatalogIndexScope
 import com.ferrex.connectivity.CatalogMediaKind
 import com.ferrex.connectivity.CatalogSort
 import com.ferrex.connectivity.CatalogSortOrder
+import com.ferrex.connectivity.ChannelBase
 import com.ferrex.connectivity.ChannelClientHandle
+import com.ferrex.connectivity.ChannelKind
 import com.ferrex.connectivity.CollectionAuthoringHandle
 import com.ferrex.connectivity.CollectionChanges
 import com.ferrex.connectivity.CollectionDirectoryHandle
 import com.ferrex.connectivity.CollectionItemsHandle
 import com.ferrex.connectivity.ContentId
 import com.ferrex.connectivity.ContentKind
+import com.ferrex.connectivity.ContentRoute
 import com.ferrex.connectivity.DiscoverPoll
 import com.ferrex.connectivity.DiscoverRequestHandle
 import com.ferrex.connectivity.FeatureGrant
@@ -217,6 +220,37 @@ class FeatureContractTest {
             val result = client.decodeForecast(documents.last().revision.toULong(), 50u, 200u, null, forecast.bytes)
             assertEquals(id(0x401), result.programme.single().item.mediaId)
             assertThrows(ResponseException.Malformed::class.java) { client.decodeForecast(5uL, 50u, 200u, null, forecast.bytes) }
+        }
+    }
+
+    @Test fun channelUpdatesUseThePreviewAndTheObservedRevision() {
+        val capabilities = ClientCoreCorpus.fixture("channel_capabilities", "negotiated")
+        val preview = ClientCoreCorpus.fixture("channel_preview", "manual")
+        val route = ContentRoute(ContentId(ContentKind.MOVIE, id(0x110)), id(0xa1), null, null)
+        val series = ClientCoreCorpus.fixture("series_reference", "follow")
+        ReferenceRequestHandle(grant, id(0xbeef), listOf(ContentId(ContentKind.SERIES, id(0x201)))).use { ref ->
+            assertEquals(id(0xa2), ref.decodeSeries(400uL, 200u, null, series.bytes)?.libraryId)
+            assertEquals(true, runCatching { ref.decodeSeries(401uL, 200u, null, series.bytes) }.isFailure)
+        }
+        val base = ChannelBase(id(0xca1), 3uL, ChannelKind.FINITE)
+        ChannelClientHandle(grant, 200u, null, capabilities.bytes).use { client ->
+            client.manual("Coast", listOf(route), 50u, base).use { draft ->
+                draft.confirm(200u, null, preview.bytes).use { confirmed ->
+                    assertEquals(1_700_000_000_000L, confirmed.view().expiresMs)
+                    confirmed.save(grant, id(8), 1_699_999_999_000L).use { edit ->
+                        val request = edit.request(grant)
+                        assertEquals(FeatureMethod.PUT, request.method)
+                        val json = com.ferrex.android.core.channels.channelRequestJson
+                        val value = json.decodeFromString<com.ferrex.android.core.channels.ChannelUpdateRequest>(
+                            checkNotNull(request.body).decodeToString(),
+                        )
+                        assertEquals(id(0xca0), value.preview_id)
+                        assertEquals(id(8), value.command_id)
+                        assertEquals(3L, value.expected_revision)
+                    }
+                }
+            }
+            client.archive(base, true).use { assertNull(it.operation()) }
         }
     }
 }

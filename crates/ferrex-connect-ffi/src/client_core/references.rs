@@ -69,6 +69,17 @@ impl ReferenceRequestHandle {
         self.0.decode(status, retry_after.as_deref(), &body)
     }
 
+    pub fn decode_series(
+        &self,
+        tmdb: u64,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<Option<ContentRoute>, ResponseError> {
+        self.0
+            .decode_series(tmdb, status, retry_after.as_deref(), &body)
+    }
+
     pub fn decode_movie(
         &self,
         status: u16,

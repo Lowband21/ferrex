@@ -221,6 +221,33 @@ impl ReferenceRequest {
             .collect())
     }
 
+    /// Verify the exact local series and the provider identity the user
+    /// saw before submitting a channel follow command. A catalog alias is
+    /// permitted only in the server's acknowledgement.
+    pub fn decode_series(
+        &self,
+        tmdb: u64,
+        status: u16,
+        retry_after: Option<&str>,
+        body: &[u8],
+    ) -> Result<Option<ContentRoute>, ResponseError> {
+        if tmdb == 0
+            || !matches!(self.query.media_ids.as_slice(), [MediaID::Series(_)])
+        {
+            return Err(ResponseError::Malformed);
+        }
+        let mut rows = self.checked(status, retry_after, body)?;
+        match rows.pop().map(|(row, media)| (row.route, media)) {
+            Some((Some(route), Some(Media::Series(series))))
+                if series.tmdb_id == tmdb =>
+            {
+                Ok(Some(route))
+            }
+            Some((None, None)) => Ok(None),
+            _ => Err(ResponseError::Malformed),
+        }
+    }
+
     fn checked(
         &self,
         status: u16,

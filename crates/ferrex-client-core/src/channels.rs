@@ -16,8 +16,15 @@ use ferrex_api_types::{
 };
 use std::collections::HashSet;
 use uuid::Uuid;
+mod preview;
 mod state;
+mod write;
+pub use preview::{
+    ChannelDraft, ChannelPreviewView, ChannelSchedule, ConfirmedChannel,
+    ScheduleProgress, ScheduleRotation, ScheduleSource, ScheduleSourceKind,
+};
 pub use state::{ChannelModeView, ChannelPhase, ChannelSessionView};
+pub use write::{ChannelBase, ChannelChange, ChannelMutation};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const ROOT: &str = "/api/v1/channels";
@@ -107,6 +114,8 @@ pub struct ChannelProgramme {
 /// authoring provenance are projected into an ordinary directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelDetail {
+    /// Authoring data for a personal channel only.
+    pub schedule: Option<ChannelSchedule>,
     /// Current definition.
     pub card: ChannelCard,
     /// At most 50 finite entries. Personal programming comes from a forecast.
@@ -431,7 +440,11 @@ impl ChannelClient {
                     count: programme.len() as u32,
                     following: false,
                 };
-                ChannelDetail { card, programme }
+                ChannelDetail {
+                    card,
+                    programme,
+                    schedule: None,
+                }
             }
             ChannelDocument::Personal(channel) => {
                 if !self.support().personal
@@ -442,6 +455,7 @@ impl ChannelClient {
                 {
                     return Err(Refusal::Malformed);
                 }
+                let schedule = Some(ChannelSchedule::from(&channel));
                 let card = ChannelCard {
                     id: channel.id.to_string(),
                     revision: channel.revision,
@@ -454,6 +468,7 @@ impl ChannelClient {
                         == Some(ChannelFollowRole::NormalPersonal),
                 };
                 ChannelDetail {
+                    schedule,
                     card,
                     programme: Vec::new(),
                 }

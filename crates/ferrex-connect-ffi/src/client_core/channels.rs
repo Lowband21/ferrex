@@ -10,6 +10,8 @@ use ferrex_client_core::{
     references::ContentId,
 };
 use std::sync::Arc;
+mod authoring;
+use ferrex_client_core::channels::ChannelSchedule;
 
 #[uniffi::remote(Record)]
 pub struct ChannelSupport {
@@ -53,6 +55,7 @@ pub struct ChannelProgramme {
 
 #[uniffi::remote(Record)]
 pub struct ChannelDetail {
+    pub schedule: Option<ChannelSchedule>,
     pub card: ChannelCard,
     pub programme: Vec<ChannelProgramme>,
 }

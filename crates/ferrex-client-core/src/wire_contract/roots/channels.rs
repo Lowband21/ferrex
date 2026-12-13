@@ -446,3 +446,335 @@ fn a_saved_ticket_must_match_its_occurrence() {
     row.cursor = 2;
     assert!(read(row).is_err());
 }
+
+fn base() -> crate::channels::ChannelBase {
+    crate::channels::ChannelBase {
+        id: id(0xca1).to_string(),
+        kind: crate::channels::ChannelKind::Finite,
+        revision: 3,
+    }
+}
+
+fn route() -> crate::references::ContentRoute {
+    crate::references::ContentRoute {
+        item: MediaID::Movie(MovieID(id(0x110))).into(),
+        library_id: id(0xa1).to_string(),
+        series_id: None,
+        season_id: None,
+    }
+}
+
+pub(super) fn preview_root() -> Root {
+    Root {
+        name: "channel_preview",
+        what: "POST /api/v1/channels/preview, manual programming",
+        fixtures: || vec![Fixture::success("manual", finite().preview)],
+        decode: |s, r, b| {
+            let result = client()
+                .manual("Coast", &[route()], 50, Some(base()))
+                .unwrap()
+                .confirm(s, r, b)?;
+            Ok(format!("{:#?}\n", result.view()))
+        },
+        enums: || {
+            vec![
+                ("$.data.entries[].media_id", super::media_ids()),
+                ("$.data.entries[].source_media_id", super::media_ids()),
+            ]
+        },
+        refused: &[
+            ("$.data.entries[].media_id", "Series"),
+            ("$.data.entries[].media_id", "Episode"),
+            ("$.data.entries[].media_id", "Season"),
+            ("$.data.entries[].source_media_id", "Series"),
+            ("$.data.entries[].source_media_id", "Season"),
+            ("$.data.entries[].source_media_id", "Episode"),
+        ],
+        checked: &[STATUS],
+        opaque: &[(
+            "$.data.request",
+            "The entire echoed request must match the exact input to its typed preview.",
+        )],
+        sets: &[],
+        maps: &[],
+    }
+}
+
+#[test]
+fn finite_preview_deadline_and_revision_are_bound_before_saving() {
+    let draft = client()
+        .manual(" Coast ", &[route()], 50, Some(base()))
+        .unwrap();
+    assert!(draft.request().unwrap().query.is_empty());
+    let verified = draft.confirm(200, None, &bytes(&finite().preview)).unwrap();
+    let expires = verified.view().expires_ms;
+    assert_eq!(expires, 1_700_000_000_000);
+    let op = id(1).to_string();
+    assert!(verified.save(&grant(), &op, expires).is_err());
+    let mutation = verified.save(&grant(), &op, expires - 1).unwrap();
+    let request = mutation.request(&grant()).unwrap();
+    assert_eq!(request.method, crate::feature::FeatureMethod::Put);
+    let body: UpdateChannelRequest =
+        serde_json::from_slice(&request.body.unwrap()).unwrap();
+    assert_eq!(body.command_id, id(1));
+    assert_eq!(body.expected_revision, 3);
+    assert_eq!(body.preview_id, id(0xca0));
+    let mut stale = grant();
+    stale.corpus_revision += 1;
+    assert!(mutation.request(&stale).is_err());
+    let confirm =
+        |row| mutation.decode(200, None, &bytes(&ChannelDocument::Finite(row)));
+    assert_eq!(confirm(finite()).unwrap().revision, 4);
+    for change in [0, 1, 2] {
+        let mut other = finite();
+        match change {
+            0 => other.id = id(1),
+            1 => other.preview.preview_id = id(1),
+            _ => other.revision = 3,
+        }
+        assert!(confirm(other).is_err());
+    }
+    let mut other = finite().preview;
+    other.request.policy.max_entries = 10;
+    assert!(draft.confirm(200, None, &bytes(&other)).is_err());
+    let mut foreign = route();
+    foreign.library_id = id(9).to_string();
+    assert!(client().manual("Coast", &[foreign], 50, None).is_err());
+    let mut season = route();
+    season.item.kind = crate::references::ContentKind::Season;
+    assert!(client().manual("Coast", &[season], 50, None).is_err());
+    assert!(
+        client()
+            .manual(&"💬".repeat(51), &[route()], 50, None)
+            .is_err()
+    );
+}
+
+#[test]
+fn archive_is_revisioned_but_never_replayed() {
+    let command = client().archive(base(), true).unwrap();
+    assert!(command.operation().is_none());
+    let request = command.request(&grant()).unwrap();
+    let submitted: ArchiveChannelRequest =
+        serde_json::from_slice(&request.body.unwrap()).unwrap();
+    assert_eq!(submitted.expected_revision, 3);
+    assert!(submitted.archived);
+    let acknowledge = |channel_id, revision, archived| {
+        command.decode(
+            200,
+            None,
+            &bytes(&CollectionChannelArchiveReceipt {
+                channel_id,
+                revision,
+                archived,
+            }),
+        )
+    };
+    assert!(acknowledge(id(0xca1), 4, true).unwrap().archived);
+    assert!(acknowledge(id(0xca1), 3, true).is_err());
+    assert!(acknowledge(id(1), 4, true).is_err());
+    assert!(acknowledge(id(0xca1), 4, false).is_err());
+    let legacy = ChannelClient::decode(
+        grant(),
+        200,
+        None,
+        &bytes(&ChannelCapabilities::default()),
+    )
+    .unwrap();
+    let legacy = legacy.archive(base(), true).unwrap();
+    let mut row = finite();
+    row.archived = true;
+    assert!(legacy.decode(200, None, &bytes(&row)).unwrap().archived);
+    assert!(command.decode(200, None, &bytes(&row)).is_err());
+}
+
+#[test]
+fn follow_validates_the_canonical_series_but_accepts_a_retained_alias() {
+    let item = MediaID::Series(SeriesID(id(0x209))).into();
+    let follow = client().follow(&id(0xabc).to_string(), &item, 400).unwrap();
+    let answer = |series_id| FollowChannelResponse {
+        channel: personal(),
+        source_id: id(0xc01),
+        canonical_series_key: CanonicalSeriesKey {
+            provider: CanonicalProvider::Tmdb,
+            series_id,
+        },
+        already_member: true,
+    };
+    assert!(
+        follow
+            .decode(200, None, &bytes(&answer(400)))
+            .unwrap()
+            .already_following
+    );
+    assert!(follow.decode(200, None, &bytes(&answer(401))).is_err());
+    let mut other = answer(400);
+    other.channel.sources[0].progress_policy =
+        ChannelProgressPolicy::Independent;
+    assert!(follow.decode(200, None, &bytes(&other)).is_err());
+    let member = |key| FollowingMember {
+        channel_id: personal().id,
+        source_id: id(key),
+        canonical_series_key: answer(400).canonical_series_key,
+    };
+    let read = |a, b| {
+        client().decode_following(
+            200,
+            None,
+            &bytes(&FollowingResponse {
+                members: vec![member(a), member(b)],
+            }),
+        )
+    };
+    assert_eq!(read(1, 2).unwrap().len(), 2);
+    assert!(read(1, 1).is_err());
+}
+
+#[test]
+fn a_personal_preview_uses_milliseconds_and_requires_matching_policies_and_sources()
+ {
+    use crate::channels::{ChannelBase, ChannelKind, ChannelSchedule};
+    let row = personal();
+    let base = ChannelBase {
+        id: row.id.to_string(),
+        kind: ChannelKind::Personal,
+        revision: 5,
+    };
+    let schedule = ChannelSchedule::from(&row);
+    let draft = client()
+        .personal(&row.title, &schedule, Some(base))
+        .unwrap();
+    let request: PersonalChannelPreviewRequest =
+        serde_json::from_slice(&draft.request().unwrap().body.unwrap())
+            .unwrap();
+    let answer = PersonalChannelPreviewV2 {
+        schema_version: 2,
+        preview_id: id(1),
+        expires_at: 1_700_000_000_000,
+        content_hash: "opaque".into(),
+        channel_id: Some(row.id),
+        expected_definition_revision: Some(5),
+        draft: request.draft,
+        source_evidence: vec![SourceEvidence {
+            source_id: id(0xc01),
+            source_revision: 1,
+            programming_hash: "opaque".into(),
+            policy_revision: 7,
+            corpus_revision: 11,
+            collection_evidence: None,
+            canonical_series_key: Some(CanonicalSeriesKey {
+                provider: CanonicalProvider::Tmdb,
+                series_id: 400,
+            }),
+            complete: true,
+            evaluated_at: 0,
+        }],
+        initialization: vec![],
+        forecast: forecast(),
+        warnings: vec![],
+    };
+    let confirm =
+        |v: &PersonalChannelPreviewV2| draft.confirm(200, None, &bytes(v));
+    let preview = confirm(&answer).unwrap();
+    assert_eq!(preview.view().expires_ms, answer.expires_at);
+    let command = preview
+        .save(&grant(), &id(4).to_string(), answer.expires_at - 1)
+        .unwrap();
+    assert_eq!(
+        command
+            .decode(200, None, &bytes(&ChannelDocument::Personal(row)))
+            .unwrap()
+            .revision,
+        6
+    );
+    let mut bad = answer.clone();
+    bad.source_evidence[0].complete = false;
+    assert!(confirm(&bad).is_err());
+    let mut bad = answer.clone();
+    bad.source_evidence.clear();
+    assert!(confirm(&bad).is_err());
+    let mut bad = answer.clone();
+    bad.source_evidence[0].source_id = id(10);
+    assert!(confirm(&bad).is_err());
+    let mut bad = answer.clone();
+    bad.forecast.turns[0].source_id = id(10);
+    assert!(confirm(&bad).is_err());
+    let mut bad = answer;
+    bad.expected_definition_revision = None;
+    assert!(confirm(&bad).is_err());
+    let mut invalid = schedule;
+    invalid.sources[0].repeat_when_caught_up = true;
+    assert!(client().personal("Coast", &invalid, None).is_err());
+}
+fn reference() -> crate::references::ReferenceRequest {
+    let key = MediaID::Series(SeriesID(id(0x201)));
+    crate::references::ReferenceRequest::new(
+        grant(),
+        &id(0xbeef).to_string(),
+        &[key.into()],
+    )
+    .unwrap()
+}
+
+fn series_reference()->ferrex_api_types::api::types::media_references::ResolveMediaReferencesResponse{
+    use ferrex_api_types::api::types::media_references::{
+        MediaReferenceAuthority, ResolveMediaReferencesResponse,
+        ResolvedMediaReference,
+    };
+    ResolveMediaReferencesResponse {
+        schema_version: 1,
+        request_id: id(0xbeef),
+        authority: MediaReferenceAuthority {
+            account_id: id(0xacc),
+            server_id: id(0x5e),
+            policy_revision: 7,
+            corpus_revision: 11,
+        },
+        items: vec![ResolvedMediaReference {
+            media_id: MediaID::Series(SeriesID(id(0x201))),
+            library_id: Some(LibraryId(id(0xa2))),
+            reference: Some(super::search::series()),
+        }],
+    }
+}
+
+pub(super) fn series_root() -> Root {
+    Root {
+        name: "series_reference",
+        what: "POST /api/v1/media/references:resolve, provider-bound channel follow target",
+        fixtures: || vec![Fixture::success("follow", series_reference())],
+        decode: |s, r, b| {
+            Ok(format!("{:#?}\n", reference().decode_series(400, s, r, b)?))
+        },
+        enums: || vec![("$.data.items[].media_id", super::media_ids())],
+        refused: &[
+            ("$.data.items[].media_id", "Movie"),
+            ("$.data.items[].media_id", "Season"),
+            ("$.data.items[].media_id", "Episode"),
+        ],
+        checked: &[STATUS],
+        opaque: &[(
+            "$.data.items[].reference",
+            "Only the matched local series and expected TMDB identity can authorize following.",
+        )],
+        sets: &[],
+        maps: &[],
+    }
+}
+
+#[test]
+fn follow_cannot_silently_retarget_a_rematched_series() {
+    let body = bytes(&series_reference());
+    let read = reference();
+    assert!(read.decode_series(400, 200, None, &body).unwrap().is_some());
+    assert!(read.decode_series(401, 200, None, &body).is_err());
+    assert!(read.decode_series(0, 200, None, &body).is_err());
+    let mut missing = series_reference();
+    missing.items[0].reference = None;
+    missing.items[0].library_id = None;
+    assert!(
+        read.decode_series(400, 200, None, &bytes(&missing))
+            .unwrap()
+            .is_none()
+    );
+}
