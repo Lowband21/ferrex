@@ -11,8 +11,7 @@ use super::{
 use crate::{
     ResponseError,
     feature::{
-        FeatureGrant, FeatureMethod, FeatureRequest,
-        FeatureRequestError as Error, id, json,
+        FeatureGrant, FeatureRequest, FeatureRequestError as Error, id, json,
     },
     response,
 };
@@ -107,15 +106,12 @@ impl CollectionBrowseCapture {
         &self,
         authoring: &CollectionAuthoring,
     ) -> Result<FeatureRequest, Error> {
-        FeatureRequest::new(
-            FeatureMethod::Post,
-            routes::BROWSE_PREVIEW,
-            MAX_BYTES,
+        FeatureRequest::post_read(routes::BROWSE_PREVIEW, MAX_BYTES).with_body(
+            &PreviewBrowseCollectionRequest {
+                schema_version: VERSION,
+                input: self.input(authoring)?,
+            },
         )
-        .with_body(&PreviewBrowseCollectionRequest {
-            schema_version: VERSION,
-            input: self.input(authoring)?,
-        })
     }
 
     /// Reject even a well formed answer for a different catalog. A changed

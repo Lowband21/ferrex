@@ -312,10 +312,10 @@ final class HintConnection: NativeConnectionPort {
             return (try json(["status": "success", "data": [["id": ["Movie": movie]]]]), 200)
         case "api/v1/media/references:resolve" where signedIn:
             let request = try XCTUnwrap(try JSONSerialization.jsonObject(with: XCTUnwrap(body)) as? [String: Any])
+            let item = nativeMovieFixture(movie, in: library, title: "Fixture movie", filename: "Fixture movie.mp4")
             return (try json(["status": "success", "data": ["schema_version": 1,
                 "request_id": request["request_id"] ?? "", "authority": request["expected"] ?? [String: Any](),
-                "items": [["media_id": ["Movie": movie], "library_id": library, "reference": ["Movie": [
-                    "id": movie, "library_id": library, "title": "Fixture movie", "file": ["id": movie, "filename": "Fixture movie.mp4"]]]]]]]), 200)
+                "items": [["media_id": ["Movie": movie], "library_id": library, "reference": ["Movie": item]]]]]), 200)
         case "api/v1/stream/\(movie)/ticket" where signedIn:
             tickets += 1
             if let playback {
@@ -343,6 +343,13 @@ final class HintConnection: NativeConnectionPort {
             return NativeExchange(body: answer.body, status: answer.status, headers: answer.headers)
         }
         if method == "POST", headers["Authorization"]?.hasPrefix("Bearer access-") == true {
+            // Shared hydration uses the bounded session exchange. Keep the
+            // same reference fixture and simulated outages as the initial query.
+            if path == "api/v1/media/references:resolve" {
+                let (data, status) = try await request(path: path, query: query, method: method, headers: headers, body: body)
+                guard data.count <= limit else { throw NativeRequestError.tooLarge }
+                return NativeExchange(body: data, status: status, headers: [:])
+            }
             if path == "api/v1/watch/viewings" {
                 let begin = try JSONDecoder().decode(ViewingBegin.self, from: XCTUnwrap(body))
                 begins.append(begin)

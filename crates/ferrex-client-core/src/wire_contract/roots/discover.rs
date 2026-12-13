@@ -162,6 +162,7 @@ fn explicit_discovery_never_uses_history_or_widens_the_profile() {
         ..caps
     }));
     let plan = request().start().unwrap();
+    assert!(!plan.read_only);
     assert_eq!(plan.path, "/api/v1/discovery/runs");
     let wire: DiscoveryRequest =
         serde_json::from_slice(&plan.body.unwrap()).unwrap();

@@ -45,7 +45,14 @@ public struct NativeRequest: Sendable, Equatable {
         /// A 403 means content access may have changed, so access is verified
         /// again at once. Use it for content reads, not for admin-only routes.
         public static let accessRefusal = Evidence(rawValue: 1 << 1)
+        /// A write may change this account's policy or library set. Ask
+        /// the lifecycle for fresh access on acceptance or unknown delivery.
+        public static let accessMutation = Evidence(rawValue: 1 << 2)
     }
+
+    /// Reads can be replayed after a 401 and one successful rotation.
+    /// A write with its own recovery semantics can request a single send.
+    public var replayAfterRefresh = true
 
     public var method: Method
     /// A server path such as `api/v1/media/query`. Only path segments: no
@@ -189,6 +196,7 @@ struct NativePreparedRequest: Sendable, Equatable {
     let headers: [String: String]
     let body: Data?
     let evidence: NativeRequest.Evidence
+    let replayAfterRefresh: Bool
     /// The largest answer body the host's exchange takes for this request:
     /// the request's `maximumResponseBytes` within 0...`maximumBodyBytes`.
     let responseLimit: Int
@@ -262,6 +270,7 @@ struct NativePreparedRequest: Sendable, Equatable {
         query = request.query
         self.headers = headers
         evidence = request.evidence
+        replayAfterRefresh = request.replayAfterRefresh
         responseLimit = Self.responseLimit(request.maximumResponseBytes)
     }
 
@@ -280,6 +289,7 @@ struct NativePreparedRequest: Sendable, Equatable {
         headers = request.headers
         body = nil
         evidence = []
+        replayAfterRefresh = false
         responseLimit = Self.maximumBodyBytes
     }
 

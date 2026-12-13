@@ -2,9 +2,7 @@
 //! targets and stored navigation. No cache or playback command can prove a
 //! target still exists. Only a matched answer can do so.
 use crate::{
-    feature::{
-        FeatureGrant, FeatureMethod, FeatureRequest, FeatureRequestError, id,
-    },
+    feature::{FeatureGrant, FeatureRequest, FeatureRequestError, id},
     response::{self, ResponseError},
 };
 use ferrex_api_types::{
@@ -199,8 +197,7 @@ impl ReferenceRequest {
 
     /// A read-only POST, with the binding supplied in the expected stamp.
     pub fn request(&self) -> Result<FeatureRequest, FeatureRequestError> {
-        FeatureRequest::new(
-            FeatureMethod::Post,
+        FeatureRequest::post_read(
             v1::media::RESOLVE_REFERENCES,
             MEDIA_REFERENCES_MAX_RESPONSE_BYTES,
         )

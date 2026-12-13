@@ -88,6 +88,15 @@ impl ReferenceRequestHandle {
     ) -> Result<Option<ResolvedMovie>, ResponseError> {
         self.0.decode_movie(status, retry_after.as_deref(), &body)
     }
+
+    pub fn decode_movies(
+        &self,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<Vec<ResolvedMovie>, ResponseError> {
+        self.0.decode_movies(status, retry_after.as_deref(), &body)
+    }
 }
 
 #[uniffi::remote(Record)]

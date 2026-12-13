@@ -213,13 +213,39 @@ impl ReferenceRequest {
         if !matches!(self.query.media_ids.as_slice(), [MediaID::Movie(_)]) {
             return Err(ResponseError::Malformed);
         }
-        let mut rows = self.checked(status, retry_after, body)?;
-        match rows.pop().map(|(row, media)| (row.route, media)) {
-            Some((Some(route), Some(Media::Movie(movie)))) => {
-                ResolvedMovie::project(route, *movie).map(Some)
-            }
-            Some((None, None)) => Ok(None),
-            _ => Err(ResponseError::Malformed),
+        Ok(self.decode_movies(status, retry_after, body)?.pop())
+    }
+
+    /// Authorized engineering browse. Omit explicitly unavailable movies.
+    /// A malformed row invalidates the batch. One file cannot name two
+    /// different logical movies in the device's playback selector.
+    pub fn decode_movies(
+        &self,
+        status: u16,
+        retry_after: Option<&str>,
+        body: &[u8],
+    ) -> Result<Vec<ResolvedMovie>, ResponseError> {
+        if !self
+            .query
+            .media_ids
+            .iter()
+            .all(|id| matches!(id, MediaID::Movie(_)))
+        {
+            return Err(ResponseError::Malformed);
         }
+        let mut movies = Vec::new();
+        let mut files = std::collections::HashSet::new();
+        for (row, media) in self.checked(status, retry_after, body)? {
+            match (row.route, media) {
+                (Some(route), Some(Media::Movie(movie)))
+                    if files.insert(movie.file.id) =>
+                {
+                    movies.push(ResolvedMovie::project(route, *movie)?);
+                }
+                (None, None) => (),
+                _ => return Err(ResponseError::Malformed),
+            }
+        }
+        Ok(movies)
     }
 }

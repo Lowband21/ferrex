@@ -93,6 +93,58 @@ final class NativeSessionAPITests: XCTestCase {
         try await eventually { owner.session.state.needsSignIn }
     }
 
+    func testCancellationBeforeDispatchDoesNotSendOrInvalidateAccess() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        let path = "api/v1/users/me/content-access"
+        let verifications = fixture.count(path)
+        var write = NativeRequest(.put, path: "api/v1/probe", evidence: .accessMutation)
+        write.replayAfterRefresh = false
+        let pending = Task { @MainActor [write] in try await owner.send(write) }
+        pending.cancel() // Still on the main actor. Nothing could have left yet.
+        do { _ = try await pending.value; XCTFail("cancelled mutation answered") }
+        catch is CancellationError {}
+        try await settle()
+        XCTAssertFalse(fixture.product.contains { $0.path == write.path })
+        XCTAssertEqual(fixture.count(path), verifications)
+    }
+
+    func testCancellationAfterDispatchRechecksOnlyTheCurrentPolicyWithoutResending() async throws {
+        let fixture = SessionAPIFixture()
+        fixture.gateHonorsCancellation = true
+        let owner = try started(fixture)
+        defer { fixture.complete(); owner.stop() }
+        try await signIn(owner, "alice")
+        let path = "api/v1/users/me/content-access"
+        let verifications = fixture.count(path)
+        var write = NativeRequest(.put, path: fixture.gatePath, evidence: .accessMutation)
+        write.replayAfterRefresh = false
+        let pending = Task { @MainActor [write] in try await owner.send(write) }
+        try await eventually { fixture.gate != nil }
+        pending.cancel()
+        do { _ = try await pending.value; XCTFail("cancelled mutation answered") }
+        catch is CancellationError {}
+        try await eventually { fixture.count(path) > verifications }
+        XCTAssertEqual(fixture.product.filter { $0.path == write.path }.count, 1)
+    }
+
+    func testSingleAttemptMutationReportsTheFirstUnauthorizedWithoutReplaying() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        fixture.rejected = ["access-alice-1"]
+        var write = NativeRequest(.delete, path: "api/v1/probe")
+        write.replayAfterRefresh = false
+        let refused = try await owner.send(write)
+        XCTAssertEqual(refused.status, 401)
+        try await eventually { fixture.refreshCount == 1 }
+        try await settle()
+        XCTAssertEqual(fixture.product.filter { $0.path == write.path }.count, 1)
+    }
+
     func testUnauthorizedRequestsShareOneRefreshAndReplayWithTheRotatedToken() async throws {
         let fixture = SessionAPIFixture()
         let owner = try started(fixture)
@@ -259,6 +311,21 @@ final class NativeSessionAPITests: XCTestCase {
         try await settle()
         XCTAssertEqual(fixture.count("api/v1/setup/status"), probes, "an answer that arrived is not reachability evidence")
         XCTAssertEqual(owner.session.state.identity?.account, alice)
+    }
+
+    func testOnlyACurrentAccessMutationAsksForFreshLibraryAccess() async throws {
+        let fixture = SessionAPIFixture()
+        let owner = try started(fixture)
+        defer { owner.stop() }
+        try await signIn(owner, "alice")
+        let path = "api/v1/users/me/content-access"
+        let verifications = fixture.count(path)
+        _ = try await owner.send(NativeRequest(.put, path: "api/v1/probe"))
+        _ = try await owner.send(NativeRequest(.put, path: "api/v1/forbidden", evidence: .accessMutation))
+        try await settle()
+        XCTAssertEqual(fixture.count(path), verifications)
+        _ = try await owner.send(NativeRequest(.put, path: "api/v1/probe", evidence: .accessMutation))
+        try await eventually { fixture.count(path) > verifications }
     }
 
     func testAccessRefusalEvidenceVerifiesAccessAgain() async throws {

@@ -192,6 +192,7 @@ fn missing_only_when_the_exact_authority_and_complete_batch_match() {
 #[test]
 fn request_is_authorized_bounded_and_unique() {
     let encoded = request().request().unwrap();
+    assert!(encoded.read_only);
     assert_eq!(encoded.path, "/api/v1/media/references:resolve");
     let body: ResolveMediaReferencesRequest =
         serde_json::from_slice(&encoded.body.unwrap()).unwrap();

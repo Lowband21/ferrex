@@ -17,26 +17,6 @@ struct FeatureSession: Equatable, Sendable {
     }
 }
 
-extension FeatureRequest {
-    /// The session owner still validates the path, sets credentials and
-    /// applies its hard byte cap. Admin refusals are not content evidence.
-    func native(content: Bool) throws -> NativeRequest {
-        guard path.hasPrefix("/api/v1/") else { throw NativeRequestError.invalidPath }
-        let verb: NativeRequest.Method = switch method {
-        case .get: .get
-        case .post: .post
-        case .put: .put
-        case .patch: .patch
-        case .delete: .delete
-        }
-        return NativeRequest(verb, path: String(path.dropFirst()),
-                             query: query.map { NativeRequest.QueryItem($0.name, $0.value) },
-                             body: body.map(NativeRequest.Body.json),
-                             evidence: content ? [.reachability, .accessRefusal] : [.reachability],
-                             maximumResponseBytes: Int(maximumBytes))
-    }
-}
-
 extension LiveClientData {
     func requireCurrent(_ session: FeatureSession) throws {
         try Task.checkCancellation()
@@ -48,10 +28,15 @@ extension LiveClientData {
     /// Check both sides of each suspension. Large JSON answers are decoded
     /// off the main actor. Never retry a write because decoding failed.
     func feature<Value: Sendable>(_ request: FeatureRequest, in session: FeatureSession,
-                                  content: Bool = true,
+                                  content: Bool = true, refreshAccess: Bool = false,
                                   decode: @escaping @Sendable (ClientCoreAnswer) throws -> Value) async throws -> Value {
         try requireCurrent(session)
-        let answer = ClientCoreAnswer(try await send(request.native(content: content)))
+        var native = try request.native(content: content)
+        if refreshAccess {
+            guard !request.readOnly else { throw FeatureRequestError.Invalid }
+            native.evidence.insert(.accessMutation)
+        }
+        let answer = ClientCoreAnswer(try await send(native))
         try requireCurrent(session)
         let value = try await Task.detached(priority: .userInitiated) { try decode(answer) }.value
         try requireCurrent(session)

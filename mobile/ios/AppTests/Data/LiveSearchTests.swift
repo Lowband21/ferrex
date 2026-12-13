@@ -94,6 +94,7 @@ final class LiveSearchTests: XCTestCase {
         XCTAssertEqual(fixture.json.paths(), [capabilities])
         await model.discover()
         XCTAssertEqual(fixture.json.paths(), [capabilities, runs, proposal, proposal])
+        XCTAssertEqual(fixture.json.requests.map(\.replayAfterRefresh), [true, false, true, true])
         XCTAssertEqual(model.state.discoveryStatus, .complete)
         let page = try XCTUnwrap(model.state.outcome?.page)
         XCTAssertEqual(page.discovery?.notices, ["Some titles had no description."])

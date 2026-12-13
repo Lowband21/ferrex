@@ -23,10 +23,7 @@ use std::collections::HashSet;
 use crate::{
     ResponseError,
     catalog_index::CatalogMediaKind,
-    feature::{
-        FeatureGrant, FeatureMethod, FeatureRequest, FeatureRequestError, id,
-        present,
-    },
+    feature::{FeatureGrant, FeatureRequest, FeatureRequestError, id, present},
     references::{ContentKind, ContentRoute},
     response,
 };
@@ -155,7 +152,7 @@ impl SearchRequest {
 
     /// Credential-free global search operation.
     pub fn request(&self) -> Result<FeatureRequest, FeatureRequestError> {
-        FeatureRequest::new(FeatureMethod::Post, v1::media::SEARCH, MAX_BYTES)
+        FeatureRequest::post_read(v1::media::SEARCH, MAX_BYTES)
             .with_body(&self.wire)
     }
 

@@ -20,6 +20,7 @@ final class FeatureContractTests: XCTestCase {
                                    corpusRevision: 0, permittedLibraries: grant.permittedLibraries)
         XCTAssertThrowsError(try ReferenceRequestHandle(grant: invalid, requestId: id(0xbeef), items: items))
         XCTAssertEqual(try batch.request().method, .post)
+        XCTAssertTrue(try batch.request().readOnly)
         let rows = try batch.decode(status: 200, retryAfter: nil, body: answer)
         XCTAssertEqual(rows.map(\.item), items)
         XCTAssertNil(rows.first?.route)
@@ -57,6 +58,7 @@ final class FeatureContractTests: XCTestCase {
     func testDiscoverIsBoundToTheExplicitRunAndContainsNoHistory() throws {
         let request = try DiscoverRequestHandle(grant: grant, requestId: id(0xabc), text: "Winter series")
         let body = try XCTUnwrap(request.start().body)
+        XCTAssertFalse(try request.start().readOnly)
         let command = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
         XCTAssertEqual(command["use_watch_history"] as? Bool, false)
         let started = try JSONSerialization.data(withJSONObject: [
@@ -69,6 +71,7 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertEqual(page.choices.first?.facts, ["Series from 2021"])
         XCTAssertEqual(page.choices.first?.interpretation, "A wintry setting.")
         XCTAssertEqual(try run.cancel().path, "/api/v1/discovery/proposals/\(id(0x901))/cancel")
+        XCTAssertFalse(try run.cancel().readOnly)
         let stale = try DiscoverRequestHandle(grant: grant, requestId: id(0xdef), text: "Winter series")
         let other = try stale.started(status: 200, retryAfter: nil, body: started)
         XCTAssertThrowsError(try other.decode(status: 200, retryAfter: nil, body: answer))
@@ -146,6 +149,8 @@ final class FeatureContractTests: XCTestCase {
         let request = try ReferenceRequestHandle(grant: grant, requestId: id(0xbeef),
                                                  items: [ContentId(kind: .movie, mediaId: id(0x110))])
         let movie = try XCTUnwrap(request.decodeMovie(status: 200, retryAfter: nil, body: ClientCoreCorpus.movieReference.body))
+        XCTAssertEqual(try request.decodeMovies(status: 200, retryAfter: nil,
+                                                body: ClientCoreCorpus.movieReference.body), [movie])
         XCTAssertEqual(movie.route.libraryId, id(0xa1))
         XCTAssertEqual(movie.fileId, id(0xf2))
         XCTAssertEqual(movie.overview, "A summer on the coast.")

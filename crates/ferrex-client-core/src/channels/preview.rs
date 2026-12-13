@@ -405,9 +405,7 @@ impl ChannelClient {
 impl ChannelDraft {
     /// Relative transport. Manual programming is unnegotiated.
     pub fn request(&self) -> Result<FeatureRequest, Error> {
-        let post = |path: &str| {
-            FeatureRequest::new(FeatureMethod::Post, path, MAX_BYTES)
-        };
+        let post = |path: &str| FeatureRequest::post_read(path, MAX_BYTES);
         match &self.input {
             Input::Manual(v) => post(&format!("{ROOT}/preview")).with_body(v),
             Input::Collection(v) => post(routes::COLLECTION_PREVIEW)

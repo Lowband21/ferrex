@@ -110,11 +110,12 @@ extension NativeAuthorityOwner {
     ///   `Content-Length`, or once more than that has arrived, so the rest of
     ///   it is not downloaded. It is not reachability evidence.
     /// - A 401 on the current token is reported to the shared lifecycle, which
-    ///   refreshes once (single-flight); the request is then replayed once with
-    ///   the new token. A second 401 is returned and reported again.
+    ///   refreshes once. Replay only if the request permits it. A second
+    ///   401 is returned and reported again.
     /// - A 403 re-verifies access when `evidence` has `.accessRefusal`; no answer
     ///   reports an outage when it has `.reachability`.
-    /// - Cancelling the calling task cancels the request and reports nothing.
+    /// - Cancellation is not reachability evidence. A potentially delivered
+    ///   policy change still needs a fresh verification on the same session.
     /// - If the session ends or is replaced first, it throws `.stale` and no
     ///   answer from the old session is ever returned.
     public func send(_ request: NativeRequest) async throws -> NativeResponse {
@@ -133,9 +134,9 @@ extension NativeAuthorityOwner {
         let id = UUID()
         let work = Task { @MainActor [weak self] in
             guard let self else { throw NativeRequestError.stale }
-            // The journal checkpoint precedes this task. A rotation or
-            // withdrawal while it was queued invalidates that admission.
-            if !retryAfterRotation {
+            // The journal checkpoint or feature confirmation precedes this
+            // task. A rotation or withdrawal invalidates that admission.
+            if !retryAfterRotation || !prepared.replayAfterRefresh {
                 guard let current = self.readyFence(), current.generation == fence.generation,
                       current.credentials == fence.credentials else { throw NativeRequestError.stale }
             }
@@ -256,21 +257,42 @@ extension NativeAuthorityOwner {
 
     private func deliver(_ prepared: NativePreparedRequest, generation: NativeSessionGeneration,
                          credentials: SessionVault.Credentials, retryAfterRotation: Bool) async throws -> NativeResponse {
+        // No access change can have gone out before dispatch.
+        try Task.checkCancellation()
+        // A failed transport, cancellation or oversized reply can hide a
+        // committed change. Never wait for the old lease to expire or report
+        // an old login's result on the new one.
+        let changesAccess = prepared.evidence.contains(.accessMutation)
+            && ["POST", "PUT", "PATCH", "DELETE"].contains(prepared.method)
+        var verify = changesAccess
+        defer {
+            if verify, sessionGeneration == generation, nativelyVerified {
+                driver?.send(.accessStale(epoch: generation.epoch))
+            }
+        }
         var sent = credentials
         var response = try await exchange(prepared, generation: generation, credentials: sent)
         if response.status == 401 {
+            verify = false
             if candidate == sent {
                 // Rust joins or starts the single-flight refresh; a second 401
                 // on a fresh token makes it check the session instead.
                 driver?.send(.unauthorized(epoch: generation.epoch))
+                // The journal waits for rotation before recovering its
+                // checkpoint. One-shot feature actions report the refusal now.
+                guard prepared.replayAfterRefresh else { return response }
                 try await awaitRotation(of: sent, generation: generation)
             }
-            guard retryAfterRotation, let rotated = candidate, rotated != sent else { return response }
+            guard retryAfterRotation, prepared.replayAfterRefresh,
+                  let rotated = candidate, rotated != sent else { return response }
             guard sessionGeneration == generation, nativelyVerified else { throw NativeRequestError.stale }
+            try Task.checkCancellation()
             sent = rotated
+            verify = changesAccess
             response = try await exchange(prepared, generation: generation, credentials: sent)
             if response.status == 401, candidate == sent { driver?.send(.unauthorized(epoch: generation.epoch)) }
         }
+        if (400..<500).contains(response.status), response.status != 409 { verify = false }
         if response.status == 403, prepared.evidence.contains(.accessRefusal) {
             driver?.send(.accessStale(epoch: generation.epoch))
         }

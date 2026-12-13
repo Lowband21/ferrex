@@ -87,6 +87,10 @@ pub struct FeatureParameter {
 pub struct FeatureRequest {
     /// Server operation.
     pub method: FeatureMethod,
+    /// A read may be sent again under the same verified grant. A write
+    /// always requires the operation's own recovery decision, including
+    /// when the host successfully rotates a token.
+    pub read_only: bool,
     /// Relative path starting with a slash. No origin or query.
     pub path: String,
     /// Ordered parameters.
@@ -114,10 +118,23 @@ impl FeatureRequest {
     ) -> Self {
         Self {
             method,
+            read_only: method == FeatureMethod::Get,
             path: path.into(),
             query: Vec::new(),
             body: None,
             maximum_bytes: maximum_bytes as u32,
+        }
+    }
+
+    /// Explicitly classify a read with a JSON body. Other POST requests
+    /// default to single dispatch, including idempotent mutations.
+    pub(crate) fn post_read(
+        path: impl Into<String>,
+        maximum_bytes: usize,
+    ) -> Self {
+        Self {
+            read_only: true,
+            ..Self::new(FeatureMethod::Post, path, maximum_bytes)
         }
     }
 

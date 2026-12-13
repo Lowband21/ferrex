@@ -61,7 +61,7 @@ struct MediaQueryWire: Encodable {
         let offset: Int
         let limit: Int
     }
-    /// One result row; a row whose `id` is not a `{"Kind": "uuid"}` object is skipped.
+    /// An invalid row ID rejects the batch before reference resolution.
     struct Row: Decodable {
         let id: [String: String]?
         enum CodingKeys: String, CodingKey { case id }
@@ -72,49 +72,4 @@ struct MediaQueryWire: Encodable {
     let filters: Filters
     let sort: Sort
     let pagination: Pagination
-}
-
-/// POST api/v1/media/references:resolve and its authority-scoped envelope.
-struct ReferenceResolveWire: Decodable {
-    struct Scope: Codable, Equatable {
-        let account_id: String
-        let server_id: String
-        let policy_revision: Int64
-        let corpus_revision: Int64
-    }
-    struct Request: Encodable {
-        let schema_version: Int
-        let request_id: String
-        let media_ids: [[String: String]]
-        let expected: Scope
-    }
-    /// One hydrated reference. Fields that do not have the movie shape read as
-    /// nil, and the caller drops the entry.
-    struct Entry: Decodable {
-        struct Movie: Decodable {
-            struct File: Decodable {
-                let id: String
-                /// The library file name; its extension names the container.
-                let filename: String?
-            }
-            let id: String
-            let library_id: String
-            let title: String
-            let file: File
-        }
-        let mediaID: [String: String]?
-        let libraryID: String?
-        let movie: Movie?
-        enum CodingKeys: String, CodingKey { case media_id, library_id, reference }
-        init(from decoder: any Decoder) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            mediaID = try? values.decode([String: String].self, forKey: .media_id)
-            libraryID = try? values.decode(String.self, forKey: .library_id)
-            movie = (try? values.decode([String: Movie].self, forKey: .reference))?["Movie"]
-        }
-    }
-    let schema_version: Int
-    let request_id: String
-    let authority: Scope
-    let items: [Entry]
 }

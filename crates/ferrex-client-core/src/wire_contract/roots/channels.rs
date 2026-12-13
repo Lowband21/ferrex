@@ -513,6 +513,7 @@ fn finite_preview_deadline_and_revision_are_bound_before_saving() {
     assert!(verified.save(&grant(), &op, expires).is_err());
     let mutation = verified.save(&grant(), &op, expires - 1).unwrap();
     let request = mutation.request(&grant()).unwrap();
+    assert!(!request.read_only);
     assert_eq!(request.method, crate::feature::FeatureMethod::Put);
     let body: UpdateChannelRequest =
         serde_json::from_slice(&request.body.unwrap()).unwrap();
@@ -555,6 +556,7 @@ fn archive_is_revisioned_but_never_replayed() {
     let command = client().archive(base(), true).unwrap();
     assert!(command.operation().is_none());
     let request = command.request(&grant()).unwrap();
+    assert!(!request.read_only);
     let submitted: ArchiveChannelRequest =
         serde_json::from_slice(&request.body.unwrap()).unwrap();
     assert_eq!(submitted.expected_revision, 3);

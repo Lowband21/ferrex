@@ -187,6 +187,28 @@ final class NativeAuthorityOwnerTests: XCTestCase {
         })
     }
 
+    func testAForeignPlaybackFileRetiresThePreviousBrowse() async throws {
+        let fixture = AuthorityConnectionFixture()
+        let owner = makeOwner(fixture)
+        defer { owner.stop() }
+        try owner.start()
+        try await owner.connect(input: "https://one.example")
+        try await owner.login(username: "alice", password: "fixture")
+        try await eventually { owner.canBrowse }
+        try await owner.browse()
+        XCTAssertEqual(owner.items.count, 1)
+        let previous = try XCTUnwrap(owner.items.first)
+        try await owner.browse()
+        do {
+            try await owner.play(previous)
+            XCTFail("A previous browse result was used after an intervening refresh")
+        } catch PlaybackTransportError.staleAuthority {}
+        fixture.wrongFileOwner = true
+        do { try await owner.browse(); XCTFail("Accepted a file owned by a different movie") } catch {}
+        XCTAssertFalse(owner.canBrowse)
+        XCTAssertTrue(owner.items.isEmpty)
+    }
+
     func testHydrationResponseCannotExposeAnotherAccountsReferences() async throws {
         let fixture = AuthorityConnectionFixture()
         let owner = makeOwner(fixture)
@@ -216,6 +238,24 @@ final class NativeAuthorityOwnerTests: XCTestCase {
     }
 }
 
+/// Small server-shaped MovieReference for the lifecycle and transport
+/// fixtures. Include both file identities so playback must match the movie.
+func nativeMovieFixture(_ id: String, in library: String, title: String, filename: String,
+                        fileOwner: String? = nil) -> [String: Any] {
+    let timestamp = "2026-05-01T12:00:00Z"
+    let file: [String: Any] = [
+        "id": id, "media_id": ["Movie": fileOwner ?? id], "library_id": library,
+        "filename": filename, "path": "/fixture/" + filename, "size": 100,
+        "discovered_at": timestamp, "created_at": timestamp,
+    ]
+    let details: [String: Any] = [
+        "id": 700, "title": title, "cast": [], "crew": [], "external_ids": [String: String](),
+        "images": ["posters": [], "backdrops": [], "logos": [], "stills": []],
+    ]
+    return ["id": id, "library_id": library, "title": title, "tmdb_id": 700, "details": details,
+            "endpoint": "/movies/" + id, "file": file]
+}
+
 @MainActor
 private final class AuthorityConnectionFixture: NativeConnectionPort {
     struct Request { let host: String?; let path: String; let authorization: String? }
@@ -235,6 +275,7 @@ private final class AuthorityConnectionFixture: NativeConnectionPort {
     var refreshRequests = 0
     var rejectNonce = false
     var wrongHydrationAccount = false
+    var wrongFileOwner = false
     var accessRequests = 0
     var loginGate: CheckedContinuation<Void, Never>?
     var logoutGate: CheckedContinuation<Void, Never>?
@@ -305,10 +346,11 @@ private final class AuthorityConnectionFixture: NativeConnectionPort {
             var scope = request["expected"] as! [String: Any]
             if wrongHydrationAccount { scope["account_id"] = "wrong-account" }
             let library = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            let movie = nativeMovieFixture(account, in: library, title: "\(username) movie", filename: "movie.mp4",
+                                            fileOwner: wrongFileOwner ? "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee" : nil)
             return (try json(["status": "success", "data": ["schema_version": 1,
                 "request_id": request["request_id"]!, "authority": scope,
-                "items": [["media_id": ["Movie": account], "library_id": library, "reference": ["Movie": [
-                    "id": account, "library_id": library, "title": "\(username) movie", "file": ["id": account, "filename": "movie.mp4"]]]]]]]), 200)
+                "items": [["media_id": ["Movie": account], "library_id": library, "reference": ["Movie": movie]]]]]), 200)
         default: return (Data(), 404)
         }
     }

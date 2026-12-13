@@ -52,6 +52,7 @@ class FeatureContractTest {
         )
         ReferenceRequestHandle(grant, id(0xbeef), items).use { batch ->
             assertEquals(FeatureMethod.POST, batch.request().method)
+            assertEquals(true, batch.request().readOnly)
             val resolved = batch.decode(200u, null, bytes)
             assertEquals(items, resolved.map { it.item })
             assertNull(resolved.first().route)
@@ -93,11 +94,13 @@ class FeatureContractTest {
         val bytes = ClientCoreCorpus.fixture("discover", "suggestions").bytes
         val start = """{"status":"success","data":{"proposal_id":"${id(0x901)}","run_id":"${id(0x902)}"}}""".encodeToByteArray()
         DiscoverRequestHandle(grant, id(0xabc), "Winter series").use { request ->
+            assertEquals(false, request.start().readOnly)
             request.started(200u, null, start).use { run ->
                 val result = run.decode(200u, null, bytes) as DiscoverPoll.Ready
                 assertEquals(listOf("Series from 2021"), result.page.choices.single().facts)
                 assertEquals("A wintry setting.", result.page.choices.single().interpretation)
                 assertEquals("/api/v1/discovery/proposals/${id(0x901)}/cancel", run.cancel().path)
+                assertEquals(false, run.cancel().readOnly)
             }
         }
         DiscoverRequestHandle(grant, id(0xdef), "Winter series").use { stale ->
@@ -193,6 +196,7 @@ class FeatureContractTest {
         val bytes = ClientCoreCorpus.fixture("movie_reference", "detail").bytes
         ReferenceRequestHandle(grant, id(0xbeef), listOf(ContentId(ContentKind.MOVIE, id(0x110)))).use { request ->
             val movie = requireNotNull(request.decodeMovie(200u, null, bytes))
+            assertEquals(listOf(movie), request.decodeMovies(200u, null, bytes))
             assertEquals(id(0xa1), movie.route.libraryId)
             assertEquals(id(0xf2), movie.fileId)
             assertEquals("A summer on the coast.", movie.overview)

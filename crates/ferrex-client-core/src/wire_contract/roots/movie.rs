@@ -161,3 +161,47 @@ fn a_playable_file_must_belong_to_this_movie_and_library() {
     missing.items[0].library_id = None;
     assert_eq!(read(missing), Ok(None));
 }
+
+#[test]
+fn movie_browse_omits_explicit_absence_but_refuses_a_file_for_two_movies() {
+    use ferrex_api_types::api::types::ApiResponse;
+    let mut reply = answer();
+    let first = reply.items[0].media_id;
+    let second = MediaID::Movie(MovieID(id(0x111)));
+    let request = ReferenceRequest::new(
+        grant(),
+        &id(0xbeef).to_string(),
+        &[first.into(), second.into()],
+    )
+    .unwrap();
+    let decode = |v| {
+        request.decode_movies(
+            200,
+            None,
+            &serde_json::to_vec(&ApiResponse::success(v)).unwrap(),
+        )
+    };
+    assert!(decode(reply.clone()).is_err());
+    reply.items.push(ResolvedMediaReference {
+        media_id: second,
+        library_id: None,
+        reference: None,
+    });
+    assert_eq!(decode(reply.clone()).unwrap().len(), 1);
+    let mut row = reply.items[0].clone();
+    row.media_id = second;
+    let Some(Media::Movie(movie)) = &mut row.reference else {
+        unreachable!()
+    };
+    movie.id = MovieID(id(0x111));
+    movie.file.media_id = second;
+    reply.items[1] = row;
+    assert!(decode(reply.clone()).is_err());
+    let Some(Media::Movie(movie)) = &mut reply.items[1].reference else {
+        unreachable!()
+    };
+    movie.file.id = id(0xf3);
+    let movies = decode(reply).unwrap();
+    assert_eq!(movies.len(), 2);
+    assert_eq!(movies[1].route.item, ContentId::from(second));
+}

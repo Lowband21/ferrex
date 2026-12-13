@@ -26,6 +26,7 @@ public final class NativeAuthorityOwner {
         public let title: String
         /// The movie the file belongs to, for its watch progress.
         let movie: UUID
+        let browseID: UUID
         /// What the browse knows of the file (its name's extension).
         let facts: EngineFacts
     }
@@ -36,6 +37,7 @@ public final class NativeAuthorityOwner {
     let local: LocalPlaybackTransport
     public var localSurface: UIView { local.engine.view }
     public private(set) var items: [Item] = []
+    private var browseAttempt = UUID()
     /// Typed, observable session state and the lifecycle's recovery actions.
     public let session: NativeSession
     /// Typed, observable playback of `play(_:)` requests: phase, engine and
@@ -1694,44 +1696,63 @@ public final class NativeAuthorityOwner {
     public func browse() async throws {
         guard let lifetime, let access else { throw PlaybackTransportError.staleAuthority }
         try lifetime.requireCurrent()
+        let attempt = UUID()
+        browseAttempt = attempt
+        items = []
         let bytes = try await authorized("api/v1/media/query", method: "POST", body: MediaQueryWire(
             filters: .init(media_type: "movie", genres: [], library_ids: access.permittedLibraryIds),
             sort: .init(primary: "title", order: "ascending"), pagination: .init(offset: 0, limit: 20)))
         try lifetime.requireCurrent()
-        guard let rows = try? JSONDecoder().decode(NativeEnvelope<[MediaQueryWire.Row]>.self, from: bytes).data else {
+        guard browseAttempt == attempt else { throw NativeRequestError.stale }
+        try Task.checkCancellation()
+        guard let rows = try? JSONDecoder().decode(NativeEnvelope<[MediaQueryWire.Row]>.self, from: bytes).data, rows.count <= 20 else {
             throw NativeRequestError.undecodable
         }
-        let ids = rows.compactMap(\.id)
-        if ids.isEmpty { items = []; notify("No available movies"); return }
-        let requestID = UUID().uuidString.lowercased()
-        let requested = Set(ids.compactMap { $0["Movie"] })
-        let scope = ReferenceResolveWire.Scope(account_id: access.accountId, server_id: access.serverId,
-                                               policy_revision: access.policyRevision, corpus_revision: access.corpusRevision)
-        let hydrated = try await authorized("api/v1/media/references:resolve", method: "POST", body: ReferenceResolveWire.Request(
-            schema_version: 1, request_id: requestID, media_ids: ids, expected: scope))
+        let targets = try rows.map { row -> ContentId in
+            guard let id = row.id, id.count == 1, let movie = id["Movie"] else {
+                throw NativeRequestError.undecodable
+            }
+            return ContentId(kind: .movie, mediaId: movie)
+        }
+        if targets.isEmpty { items = []; notify("No available movies"); return }
+        let grant = FeatureGrant(accountId: access.accountId, serverId: access.serverId,
+                                 policyRevision: access.policyRevision, corpusRevision: access.corpusRevision,
+                                 permittedLibraries: access.permittedLibraryIds)
+        let request = try ReferenceRequestHandle(grant: grant, requestId: UUID().uuidString.lowercased(),
+                                                 items: targets)
+        let response = try await send(request.request().native(content: true)).requireSuccess()
         try lifetime.requireCurrent()
-        guard let envelope = try? JSONDecoder().decode(NativeEnvelope<ReferenceResolveWire>.self, from: hydrated).data,
-              envelope.schema_version == 1, envelope.request_id == requestID, envelope.authority == scope,
-              envelope.items.count == ids.count else {
+        guard browseAttempt == attempt else { throw NativeRequestError.stale }
+        let movies = await Task.detached(priority: .userInitiated) {
+            try? request.decodeMovies(status: UInt16(clamping: response.status),
+                                      retryAfter: response.header("retry-after"), body: response.body)
+        }.value
+        try lifetime.requireCurrent()
+        try Task.checkCancellation()
+        guard browseAttempt == attempt else { throw NativeRequestError.stale }
+        guard let movies else {
             revoke(retireConnection: false)
             throw PlaybackTransportError.staleAuthority
         }
-        items = envelope.items.compactMap { row in
-            guard let movieID = row.mediaID?["Movie"], requested.contains(movieID),
-                  let library = row.libraryID, access.permittedLibraryIds.contains(library),
-                  let movie = row.movie, movie.id == movieID, movie.library_id == library,
-                  let uuid = UUID(uuidString: movie.file.id), let logical = UUID(uuidString: movie.id) else { return nil }
-            let fileExtension = movie.file.filename.map { ($0 as NSString).pathExtension }
-            return Item(id: uuid, title: movie.title, movie: logical, facts: EngineFacts(
+        items = try movies.map { movie in
+            guard let uuid = UUID(uuidString: movie.fileId),
+                  let logical = UUID(uuidString: movie.route.item.mediaId) else {
+                throw NativeRequestError.undecodable
+            }
+            let fileExtension = movie.fileName.map { ($0 as NSString).pathExtension }
+            return Item(id: uuid, title: movie.title, movie: logical, browseID: attempt, facts: EngineFacts(
                 fileExtension: fileExtension, videoCodec: nil, audioCodec: nil, colorTransfer: nil,
                 localEngine: true, primaryRefused: false))
         }
-        notify("Choose a movie")
+        notify(items.isEmpty ? "No available movies" : "Choose a movie")
     }
 
     /// The engineering browse's item, from its device-local checkpoint.
     public func play(_ item: Item, resume: Bool = true) async throws {
-        guard let shared = authority, items.contains(where: { $0.id == item.id }) || parked?.request.file == item.id
+        guard let shared = authority, item.browseID == browseAttempt,
+              items.contains(where: { $0.id == item.id && $0.movie == item.movie })
+                || (parked?.request.file == item.id && parked?.request.logical == item.movie
+                    && parked?.request.authority.epoch == shared.epoch)
         else { throw PlaybackTransportError.staleAuthority }
         let request = NativePlaybackRequest(authority: shared, file: item.id, logical: item.movie, kind: .movie,
                                             title: item.title, startMS: 0, facts: item.facts,

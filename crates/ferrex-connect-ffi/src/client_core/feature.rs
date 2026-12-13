@@ -22,6 +22,7 @@ pub struct FeatureParameter {
 #[uniffi::remote(Record)]
 pub struct FeatureRequest {
     pub method: FeatureMethod,
+    pub read_only: bool,
     pub path: String,
     pub query: Vec<FeatureParameter>,
     pub body: Option<Vec<u8>>,

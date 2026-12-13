@@ -202,6 +202,7 @@ fn answer() -> GlobalSearchResponse {
 #[test]
 fn series_uses_group_scope_and_independent_episode_evidence() {
     let plan = search().request().unwrap();
+    assert!(plan.read_only);
     assert_eq!(plan.path, "/api/v1/search");
     let sent: GlobalSearchRequest =
         serde_json::from_slice(&plan.body.unwrap()).unwrap();
