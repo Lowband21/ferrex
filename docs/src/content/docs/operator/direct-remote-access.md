@@ -124,6 +124,23 @@ The probe also accepts a directory code link. It verifies the endpoint key and s
 
 Finish acceptance in the actual client: sign in, browse artwork, start authorized media, seek forward/back, pause/resume, stop, and reconnect. For a useful streaming trial, watch at least 30 minutes of representative high-bitrate media on desktop and TV and complete a film on one client. Record the network, bitrate, stalls, and seek results. Loopback or synthetic fault tests do not qualify an ISP path or a physical Android device.
 
+## When a connection changes
+
+Leave the saved server selected through short interruptions. A usable network change prompts Ferrex to refresh the direct endpoint and wake pending recovery. Streams can stay on a healthy path even if another path becomes slightly faster. After suspension, iOS may need to recreate its local listener. While the app is in the foreground it can retry even if the network stays the same.
+
+| What happened | What to expect |
+| --- | --- |
+| The server closed the connection | Clients that used the connection start one shared replacement. If the listener is still restarting and refuses the handshake, the bridge waits 125–250 ms and retries once. An unused replacement cannot start a loop. |
+| UDP went silent | The idle timeout is five seconds. The first unanswered keepalive can add another 1.5 seconds before loss is detected. Reconnecting takes additional time. A relay can help find a new direct route but never carries application traffic. |
+| A saved address is stale | The client tries LAN and public hints together. If the attempt fails or is still pending after 500 ms, a configured directory can supply a newer signed address. The bridge allows 12 seconds for discovery, connection and identity checks together. An identity mismatch stops the attempt. |
+| Artwork is loading during playback | The server queues excess requests once 64 handlers on a connection are busy. Desktop limits direct artwork downloads to 48 to leave room for other requests. |
+
+Once it confirms a lost connection, the bridge may repeat a bodyless `GET` or `HEAD` once. It skips ticket requests and WebSocket upgrades. It never replays a dispatched write.
+
+An interrupted original file can continue at the next byte if the server authorizes the new request and confirms the same file generation, representation and remaining range. The bridge allows another recovery after at least 30 seconds and 256 KiB of progress since the last retry. A changed file, expired credentials, transcoded media or missing file validator can require the player to make a new request.
+
+To investigate a delay, compare the probe timings above with the debug fields `quic_ms`, `path_ms` and `identity_ms`. The end of a connection records `reason` and `open_ms`. Keep connection links, tokens and loopback URLs private.
+
 ## Optional signed directory and code links
 
 A separate `ferrex-connect-directory` process serves signed, expiring address records and short connection codes. It has no Ferrex account database, media route, proxy, or arbitrary tunnel. A full descriptor with a working address does not require it, and an established connection continues without it.
