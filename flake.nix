@@ -460,11 +460,36 @@
                 );
             };
 
-          # The locked fonts commit is retained by the mirror but is outside its
-          # advertised branches. Fetch the exact SHA with a content hash rather
-          # than relying on builtins.fetchGit's branch-reachability discovery.
-          restoreIcedFontsSource = packages: checkout:
-            if nixpkgs.lib.any
+          # Both GStreamer and its GLib bindings include large Git submodules.
+          # Match the exact lock entry in both vendor trees so a new evaluator
+          # can reuse the same store paths as the original fetchGit checkouts.
+          gstreamerSources = [
+            {
+              url = "https://gitlab.freedesktop.org/gstreamer/gstreamer-rs.git";
+              rev = "7922e962b267bdb645443615a5ae84239c71f19c";
+              hash = "sha256-XTaazOjf1dajCr/Zg8S3ih6mcbHFpRxBzjJPFyttEpg=";
+            }
+            {
+              url = "https://github.com/gtk-rs/gtk-rs-core";
+              rev = "c5f1c6e5185e8f1a0dc3e7d999ea786fabdea674";
+              hash = "sha256-dZIuLpx3kwhC7lMa3h3q/WzAvuZIaf2H/GwTx6adKL8=";
+            }
+          ];
+          pinnedGitCheckout = packages: checkout:
+            let
+              matches = pin: nixpkgs.lib.all
+                (package: (package.source or "") == "git+${pin.url}?branch=main#${pin.rev}")
+                packages;
+              pinned = nixpkgs.lib.findFirst matches null gstreamerSources;
+            in
+            if pinned != null then checkout.overrideAttrs (_: {
+              src = pkgsPlayer.fetchgit (pinned // {
+                name = "source";
+                fetchSubmodules = true;
+              });
+            })
+            # The mirror retains the fonts commit outside its advertised branches.
+            else if nixpkgs.lib.any
               (package: (package.source or "") == "git+https://github.com/project-gauntlet/iced_fonts.git?rev=31970b2526f8b956d11473b1d3d27e46f0d3a6ae#31970b2526f8b956d11473b1d3d27e46f0d3a6ae")
               packages
             then checkout.overrideAttrs (_: {
@@ -478,7 +503,7 @@
 
           stableCargoVendorDir = craneLibPlayer.vendorCargoDeps {
             inherit src;
-            overrideVendorGitCheckout = restoreIcedFontsSource;
+            overrideVendorGitCheckout = pinnedGitCheckout;
           };
 
           vulkanMpv = mpvVulkanRenderPrototype.mpv;
@@ -571,7 +596,7 @@
                     '';
                   })
                 else
-                  restoreIcedFontsSource packages checkout;
+                  pinnedGitCheckout packages checkout;
             };
 
           mkCommonArgs =
