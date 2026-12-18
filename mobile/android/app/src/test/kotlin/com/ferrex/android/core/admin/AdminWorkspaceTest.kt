@@ -35,6 +35,33 @@ class AdminWorkspaceTest {
     }
     private fun idle(model: AdminWorkspace) { val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5); while(model.busy && System.nanoTime() < until) Thread.sleep(10); assertFalse("Operation did not settle", model.busy) }
     private val permissionData = """{"user_id":"self","roles":[],"permissions":{"users:read":true,"users:manage_roles":true}}"""
+    @Test fun signOutAllRequiresConfirmedAccountWideLogout() {
+        MockWebServer().use { server ->
+            server.enqueue(response(permissionData))
+            server.start()
+            val model = model(server)
+            requireNotNull(server.takeRequest(1, TimeUnit.SECONDS)) // Initial permissions
+            var signedOut = 0
+            for (status in listOf(403, 503, 204)) {
+                server.enqueue(MockResponse().setResponseCode(status))
+                model.signOutAll { signedOut++ }
+                idle(model)
+                val request = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+                assertEquals("POST", request.method)
+                assertEquals("/api/v1/auth/logout-everywhere", request.path)
+                assertEquals("Bearer test-bearer", request.getHeader("Authorization"))
+                if (status == 204) {
+                    assertFalse(model.error)
+                    assertEquals(1, signedOut)
+                } else {
+                    assertTrue(model.error)
+                    assertFalse(model.notice.isNullOrBlank())
+                    assertEquals(0, signedOut)
+                }
+            }
+            assertEquals(4, server.requestCount)
+        }
+    }
     @Test fun scanDetailsReadsLatestSnapshotAndRejectsDifferentScanIdentity() {
         MockWebServer().use { server ->
             var progress = """{"scan_id":"scan","latest":{"scan_id":"scan","library_id":"library","status":"canceled","completed_items":2553,"total_items":4880,"failed_items":616,"needs_attention_items":616}}"""

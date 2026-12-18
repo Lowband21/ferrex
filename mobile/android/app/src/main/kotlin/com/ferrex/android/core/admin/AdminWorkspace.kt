@@ -213,7 +213,7 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
     private fun requirePermission(name: String) { if (!allowed(name)) throw AdminFailure(403, "You don't have permission for this action.") }
     private fun sessionPath(id: String) = if (id == identity.userId) "/users/sessions" else "/admin/users/$id/sessions"
     fun signOutAll(onSignedOut: () -> Unit) = execute {
-        transport.request(identity, "/auth/logout", "POST")
+        transport.request(identity, "/auth/logout-everywhere", "POST")
         onSignedOut()
     }
     fun saveProfile(currentPassword: String, password: String) = execute {

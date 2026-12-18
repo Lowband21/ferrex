@@ -732,11 +732,18 @@ async fn playback_availability_failures_return_typed_recovery_headers(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum Revocation {
+    Logout,
+    LogoutEverywhere,
+    RevokeDevice,
+}
+
 /// Exercise real same-origin auth/stream handlers and transactional repositories.
 /// Synthetic bytes establish HTTP range/auth semantics, not decoder acceptance.
 async fn ticket_ranges_survive_refresh_until_revocation(
     pool: PgPool,
-    revoke_device: bool,
+    revocation: Revocation,
 ) -> Result<()> {
     let (server, state, tempdir) = build_server(pool.clone()).await?;
     let username = "range_refresh_fixture";
@@ -801,71 +808,75 @@ async fn ticket_ranges_survive_refresh_until_revocation(
     );
     assert_success_has_no_media_error(&second);
 
-    let owner: Uuid = sqlx::query_scalar(
-        "SELECT user_id FROM auth_device_sessions WHERE id=$1",
-    )
-    .bind(device_session_id)
-    .fetch_one(&pool)
-    .await?;
-    // Force a genuine channel-release failure after auth revocation has begun:
-    // exhausting the durable generation must roll back the entire transaction.
-    sqlx::query("INSERT INTO channel_modes(owner_id,document) VALUES($1,$2)")
-        .bind(owner).bind(json!({"revision":0,"generation":u64::MAX,"active_channel_id":null,"device_id":null}))
-        .execute(&pool).await?;
-    let failed = if revoke_device {
-        server
-            .post(v1::auth::device::REVOKE)
-            .add_header("Authorization", bearer(new_access))
-            .json(&json!({"device_id":device_session_id}))
-            .await
-    } else {
-        server
-            .post(v1::auth::LOGOUT)
-            .add_header("Authorization", bearer(new_access))
-            .await
+    let revoke = || {
+        let request = match revocation {
+            Revocation::Logout => server.post(v1::auth::LOGOUT),
+            Revocation::LogoutEverywhere => {
+                server.post("/api/v1/auth/logout-everywhere")
+            }
+            Revocation::RevokeDevice => server
+                .post(v1::auth::device::REVOKE)
+                .json(&json!({"device_id": device_session_id})),
+        };
+        request.add_header("Authorization", bearer(new_access))
     };
-    assert!(
-        failed.status_code().is_server_error(),
-        "expected transactional revocation failure, got {}",
-        failed.status_code()
-    );
+
+    // Ordinary logout ends this login without revoking device trust or
+    // releasing account channel mode. Only the other paths fence it.
+    if matches!(revocation, Revocation::Logout) {
+        revoke().await.assert_status(StatusCode::NO_CONTENT);
+    } else {
+        let owner: Uuid = sqlx::query_scalar(
+            "SELECT user_id FROM auth_device_sessions WHERE id=$1",
+        )
+        .bind(device_session_id)
+        .fetch_one(&pool)
+        .await?;
+        // Force a genuine channel-release failure after auth revocation has begun:
+        // exhausting the durable generation must roll back the entire transaction.
+        sqlx::query("INSERT INTO channel_modes(owner_id,document) VALUES($1,$2)")
+            .bind(owner).bind(json!({"revision":0,"generation":u64::MAX,"active_channel_id":null,"device_id":null}))
+            .execute(&pool).await?;
+        let failed = revoke().await;
+        assert!(
+            failed.status_code().is_server_error(),
+            "expected transactional revocation failure, got {}",
+            failed.status_code()
+        );
+        server
+            .get(v1::users::CURRENT)
+            .add_header("Authorization", bearer(new_access))
+            .await
+            .assert_status_ok();
+        server
+            .get(&stream)
+            .add_header("Range", "bytes=0-1")
+            .await
+            .assert_status(StatusCode::PARTIAL_CONTENT);
+        sqlx::query("UPDATE channel_modes SET document=$2 WHERE owner_id=$1")
+            .bind(owner).bind(json!({"revision":0,"generation":0,"active_channel_id":null,"device_id":null}))
+            .execute(&pool).await?;
+
+        let expected = match revocation {
+            Revocation::RevokeDevice => StatusCode::OK,
+            _ => StatusCode::NO_CONTENT,
+        };
+        revoke().await.assert_status(expected);
+        let fenced: serde_json::Value = sqlx::query_scalar(
+            "SELECT document FROM channel_modes WHERE owner_id=$1",
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(fenced["generation"], 1);
+        assert_eq!(fenced["revision"], 1);
+        assert!(fenced["active_channel_id"].is_null());
+    }
     server
         .get(v1::users::CURRENT)
         .add_header("Authorization", bearer(new_access))
         .await
-        .assert_status_ok();
-    server
-        .get(&stream)
-        .add_header("Range", "bytes=0-1")
-        .await
-        .assert_status(StatusCode::PARTIAL_CONTENT);
-    sqlx::query("UPDATE channel_modes SET document=$2 WHERE owner_id=$1")
-        .bind(owner).bind(json!({"revision":0,"generation":0,"active_channel_id":null,"device_id":null}))
-        .execute(&pool).await?;
-
-    if revoke_device {
-        server
-            .post(v1::auth::device::REVOKE)
-            .add_header("Authorization", bearer(new_access))
-            .json(&json!({"device_id": device_session_id}))
-            .await
-            .assert_status_ok();
-    } else {
-        server
-            .post(v1::auth::LOGOUT)
-            .add_header("Authorization", bearer(new_access))
-            .await
-            .assert_status(StatusCode::NO_CONTENT);
-    }
-    let fenced: serde_json::Value = sqlx::query_scalar(
-        "SELECT document FROM channel_modes WHERE owner_id=$1",
-    )
-    .bind(owner)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(fenced["generation"], 1);
-    assert_eq!(fenced["revision"], 1);
-    assert!(fenced["active_channel_id"].is_null());
+        .assert_status(StatusCode::UNAUTHORIZED);
     let rejected = server.get(&stream).add_header("Range", "bytes=0-1").await;
     rejected.assert_status(StatusCode::UNAUTHORIZED);
     assert_not_media_response(&rejected, bytes);
@@ -880,14 +891,30 @@ async fn ticket_ranges_survive_refresh_until_revocation(
 async fn playback_range_survives_full_refresh_then_logout_revokes_it(
     pool: PgPool,
 ) -> Result<()> {
-    ticket_ranges_survive_refresh_until_revocation(pool, false).await
+    ticket_ranges_survive_refresh_until_revocation(pool, Revocation::Logout)
+        .await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn playback_range_survives_full_refresh_then_logout_everywhere_revokes_it(
+    pool: PgPool,
+) -> Result<()> {
+    ticket_ranges_survive_refresh_until_revocation(
+        pool,
+        Revocation::LogoutEverywhere,
+    )
+    .await
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn playback_range_survives_full_refresh_then_device_revoke_rejects_it(
     pool: PgPool,
 ) -> Result<()> {
-    ticket_ranges_survive_refresh_until_revocation(pool, true).await
+    ticket_ranges_survive_refresh_until_revocation(
+        pool,
+        Revocation::RevokeDevice,
+    )
+    .await
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
