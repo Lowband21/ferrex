@@ -40,6 +40,7 @@ fn wire(request: &HomeLayoutReadRequest) -> HomeResponse {
     HomeResponse {
         channels_config_v1: None,
         continue_channel_ids: vec![],
+        channel_slots: vec![],
         schema_version: 1,
         server_id: request.authority.server_id,
         authority: HomeAuthority {

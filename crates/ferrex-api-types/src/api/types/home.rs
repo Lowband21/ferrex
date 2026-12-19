@@ -74,6 +74,123 @@ pub struct HomeResponse {
     /// Bounded recent channel identities, separate from ordinary media progress.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub continue_channel_ids: Vec<Uuid>,
+    /// One compact identity per visible channel. Old servers send only IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel_slots: Vec<HomeChannelSlot>,
+}
+
+/// Placement and cursor for a display slot, never a playback permit. A summary
+/// may use the cursor only while its session ID and revision still match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomeChannelSlot {
+    pub channel_id: Uuid,
+    /// Name available before visible-window programme summaries arrive.
+    pub title: String,
+    #[serde(
+        default,
+        deserialize_with = "channel_artwork",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub poster: Option<super::artwork::ArtworkVariant>,
+    #[serde(
+        default,
+        deserialize_with = "channel_artwork",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub backdrop: Option<super::artwork::ArtworkVariant>,
+    pub kind: super::channels::HomeChannelKindV1,
+    pub session_id: Uuid,
+    pub session_revision: u64,
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+    /// Zero-based position among all Resume cards. Absent for shelf-only cards.
+    pub continue_index: Option<u32>,
+}
+
+// A newer or malformed override must not hide a usable Resume row. Keep the
+// editor's request and storage types strict and discard just the unusable art.
+fn channel_artwork<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<super::artwork::ArtworkVariant>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(
+        serde_json::from_value::<super::artwork::ArtworkVariant>(value)
+            .ok()
+            .filter(|art| {
+                !art.iid.is_nil()
+                    && art.crop.is_valid()
+                    && art.image_source.is_some()
+            }),
+    )
+}
+
+impl HomeChannelSlot {
+    /// A fraction for display only. The summary must match this session and
+    /// revision and contain a current programme.
+    pub fn progress(&self) -> Option<f32> {
+        let duration = self.duration_ms?;
+        (self.position_ms > 0 && duration > 0)
+            .then(|| self.position_ms.min(duration) as f32 / duration as f32)
+    }
+}
+
+impl HomeResponse {
+    /// Keep media and channel ordinals stable within their source lists. Only
+    /// the display index interleaves them. Reject ambiguous or foreign slots.
+    pub fn valid_channel_slots(&self, limit: usize) -> bool {
+        use std::collections::HashSet;
+        if self.channel_slots.is_empty() {
+            return true;
+        }
+        let mut visible: HashSet<_> =
+            self.continue_channel_ids.iter().copied().collect();
+        let mut media = None;
+        for row in &self.rows {
+            if row.hidden
+                || row.state == HomeRowState::Hidden
+                || row.state == HomeRowState::Unavailable
+            {
+                continue;
+            }
+            if row.kind == HomeRowKind::ContinueWatching {
+                media = Some(row.items.len());
+            }
+            if let Some(HomeRowSource::Channels { channel_ids, .. }) =
+                &row.source
+            {
+                visible.extend(channel_ids.iter().copied());
+            }
+        }
+        if media.is_none() && !self.continue_channel_ids.is_empty() {
+            return false;
+        }
+        let total = media.unwrap_or(0) + self.continue_channel_ids.len();
+        let mut ids = self.continue_channel_ids.iter();
+        let mut last = None;
+        if self.schema_version != 2 || total > limit {
+            return false;
+        }
+        for slot in &self.channel_slots {
+            if !visible.remove(&slot.channel_id)
+                || slot.channel_id.is_nil()
+                || slot.title.trim().is_empty()
+                || slot.session_id.is_nil()
+                || slot.duration_ms == Some(0)
+            {
+                return false;
+            }
+            if let Some(index) = slot.continue_index {
+                if index as usize >= total
+                    || last.is_some_and(|i| i >= index)
+                    || ids.next() != Some(&slot.channel_id)
+                {
+                    return false;
+                }
+                last = Some(index);
+            }
+        }
+        visible.is_empty() && ids.next().is_none()
+    }
 }
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

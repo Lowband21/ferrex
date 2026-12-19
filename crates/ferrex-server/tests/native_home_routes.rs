@@ -32,7 +32,7 @@ fn server(router: Router) -> Result<TestServer> {
 async fn home_continue_uses_authorized_parent_backdrops_without_changing_playback(
     pool: PgPool,
 ) -> Result<()> {
-    use ferrex_model::{MediaID, MovieID, SeriesID};
+    use ferrex_model::{MediaID, MovieID, SeriesID, VideoMediaType};
     use home_fixture::{Libraries, episode, id};
 
     let app =
@@ -75,8 +75,16 @@ async fn home_continue_uses_authorized_parent_backdrops_without_changing_playbac
             .bind(kind).bind(media).bind(image).execute(&pool).await?;
     }
     for media in [id(1), id(2), id(3), id(900_000)] {
-        home_fixture::movie_progress(&pool, owner, media, 500., 1000., 1000, 1)
-            .await?;
+        home_fixture::movie_progress(
+            &pool,
+            owner,
+            media,
+            500.,
+            1000.,
+            1000,
+            VideoMediaType::Movie as i16,
+        )
+        .await?;
     }
     // Historical file-keyed and logical progress can both name the same card.
     // Art demand deduplicates its batch without altering existing watch rows.
@@ -87,7 +95,7 @@ async fn home_continue_uses_authorized_parent_backdrops_without_changing_playbac
         500.,
         1000.,
         1000,
-        1,
+        VideoMediaType::Movie as i16,
     )
     .await?;
     home_fixture::episode_progress(
@@ -891,8 +899,11 @@ async fn home_continue_channels_require_observed_playback_without_a_channels_she
     use ferrex_core::{
         api::types::{channels::*, content_access::UpdateContentAccessRequest},
         database::repositories::home::HomeRepository,
+        domain::home::{CHANNELS_ROW, CONTINUE_WATCHING},
     };
-    use ferrex_model::{EpisodeID, LibraryId, MediaID, MovieID};
+    use ferrex_model::{
+        EpisodeID, LibraryId, MediaID, MovieID, VideoMediaType,
+    };
     use home_fixture::{Libraries, episode, id};
 
     let app =
@@ -1079,8 +1090,48 @@ async fn home_continue_channels_require_observed_playback_without_a_channels_she
     viewing(&pool, owner, Some(personal[1]), false).await?; // Issued Begin, no native observation.
     // personal[2] is a saved/previewed channel with no viewing at all.
     viewing(&pool, owner, None, true).await?; // Direct playback is not a channel candidate.
-    home_fixture::movie_progress(&pool, owner, id(1), 200.0, 1000.0, 100, 0)
-        .await?;
+    // Seed the confirmed-playback clock too. The most recently edited
+    // channel is the oldest actual watch, and a movie belongs between them.
+    for (channel, watched) in [
+        (personal[0], 150_000_i64),
+        (active, 90_000),
+        (revoked, 60_000),
+        (personal[3], 400_000),
+        (exhausted, 400_000),
+        (archived, 400_000),
+        (denied, 400_000),
+    ] {
+        sqlx::query("UPDATE channels SET last_watched_ms=$2,updated_at=now() WHERE id=$1")
+            .bind(channel).bind(watched).execute(&pool).await?;
+    }
+    home_fixture::movie_progress(
+        &pool,
+        owner,
+        id(2),
+        200.0,
+        1000.0,
+        100,
+        VideoMediaType::Movie as i16,
+    )
+    .await?;
+    // The editor's backdrop belongs to the channel, even when the same film
+    // has a direct card. A poster in a hidden library must remain undisclosed.
+    let backdrop = Uuid::now_v7();
+    let hidden_poster = Uuid::now_v7();
+    for (iid, media, kind) in [
+        (backdrop, id(2), "backdrop"),
+        (hidden_poster, id(900_000), "poster"),
+    ] {
+        sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,$2::image_variant,$3,$4,'movie',1920,1080,0,0)")
+            .bind(iid).bind(kind).bind(format!("/{iid}.jpg")).bind(media).execute(&pool).await?;
+    }
+    let choice = |iid: Uuid| {
+        serde_json::json!({
+            "iid":iid,"origin":"selected","crop":{"x":1000,"y":0,"width":8000,"height":10000}
+        })
+    };
+    sqlx::query("UPDATE channels SET artwork=$2 WHERE id=$1").bind(active)
+        .bind(serde_json::json!({"revision":1,"poster":choice(hidden_poster),"backdrop":choice(backdrop)})).execute(&pool).await?;
     home_fixture::refresh(&pool).await?;
 
     let repository =
@@ -1121,6 +1172,95 @@ async fn home_continue_channels_require_observed_playback_without_a_channels_she
     response.assert_status_ok();
     let home = response.json::<ApiResponse<HomeResponse>>().data.unwrap();
     assert_eq!(home.continue_channel_ids.len(), 3);
+    assert!(home.valid_channel_slots(20));
+    assert_eq!(home.continue_channel_ids, [personal[0], active, revoked]);
+    assert_eq!(
+        home.channel_slots
+            .iter()
+            .map(|s| (s.channel_id, s.continue_index))
+            .collect::<Vec<_>>(),
+        [
+            (personal[0], Some(0)),
+            (active, Some(2)),
+            (revoked, Some(3))
+        ]
+    );
+    assert_eq!(home.channel_slots[1].position_ms, 42_000);
+    assert_eq!(home.channel_slots[1].title, "Resumable finite");
+    let selected = home.channel_slots[1].backdrop.as_ref().unwrap();
+    assert_eq!(
+        (selected.iid, selected.crop.x, selected.crop.width),
+        (backdrop, 1000, 8000)
+    );
+    assert!(home.channel_slots[1].poster.is_none());
+    assert_eq!(home.channel_slots[1].duration_ms, Some(1_000_000));
+    // Read the visible window as a client would. Preserve request order
+    // across a withheld card and bind programme identities to the right
+    // sessions, including the film with a different direct position.
+    let summaries = server
+        .post(v1::channels::HOME_SUMMARIES)
+        .add_header("authorization", &bearer)
+        .add_query_param("collection_source_version", "1")
+        .add_query_param("personal_channels_version", "1")
+        .json(&HomeChannelSummariesRequestV1 {
+            version: 1,
+            channel_ids: vec![revoked, denied, active, personal[0]],
+        })
+        .await;
+    summaries.assert_status_ok();
+    let summaries = summaries
+        .json::<ApiResponse<HomeChannelSummariesV1>>()
+        .data
+        .unwrap();
+    assert_eq!(summaries.unavailable_channel_ids, [denied]);
+    assert_eq!(summaries.cards.len(), 3);
+    for (card, slot) in
+        summaries.cards.iter().zip(home.channel_slots.iter().rev())
+    {
+        assert_eq!(card.channel_id, slot.channel_id);
+        assert_eq!(card.session_id, slot.session_id);
+        assert_eq!(card.session_revision, slot.session_revision);
+    }
+    let episode_card = summaries.cards[0].current.as_ref().unwrap();
+    assert_eq!(
+        episode_card.media_id,
+        MediaID::Episode(EpisodeID(episode(1, 1)))
+    );
+    assert_eq!(episode_card.title, "Episode 1");
+    let movie = summaries.cards[1].current.as_ref().unwrap();
+    assert_eq!(movie.media_id, MediaID::Movie(MovieID(id(2))));
+    assert_eq!(movie.title, "alpha");
+    assert!(summaries.cards[2].current.is_none());
+
+    let only = server
+        .get("/api/v1/home?limit=1&sources_version=2&channel_resume_version=1")
+        .add_header("authorization", &bearer)
+        .await
+        .json::<ApiResponse<HomeResponse>>()
+        .data
+        .unwrap();
+    assert!(only.valid_channel_slots(1));
+    assert_eq!(only.continue_channel_ids, [personal[0]]);
+    assert_eq!(only.channel_slots[0].continue_index, Some(0));
+    let limited = server
+        .get("/api/v1/home?limit=2&sources_version=2&channel_resume_version=1")
+        .add_header("authorization", &bearer)
+        .await
+        .json::<ApiResponse<HomeResponse>>()
+        .data
+        .unwrap();
+    assert!(limited.valid_channel_slots(2));
+    assert_eq!(limited.continue_channel_ids, [personal[0]]);
+    assert_eq!(
+        limited
+            .rows
+            .iter()
+            .find(|row| row.row_key == "continue_watching")
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
     assert_eq!(
         home.continue_channel_ids
             .into_iter()
@@ -1135,6 +1275,163 @@ async fn home_continue_channels_require_observed_playback_without_a_channels_she
         home.rows
             .iter()
             .all(|row| row.kind != HomeRowKind::Channels)
+    );
+
+    // Watch a series between channels, then return to the same film directly.
+    // Neither the interleaved ordinals nor its new position belong to the channel.
+    home_fixture::episode_progress(
+        &pool,
+        owner,
+        1,
+        1,
+        300.,
+        1000.,
+        120,
+        false,
+        episode(1, 1),
+    )
+    .await?;
+    home_fixture::movie_progress(
+        &pool,
+        owner,
+        id(2),
+        400.,
+        1000.,
+        200,
+        VideoMediaType::Movie as i16,
+    )
+    .await?;
+    let path = "/api/v1/home?include_hidden=true&sources_version=2&channel_resume_version=1";
+    let mut current_home = server
+        .get(path)
+        .add_header("authorization", &bearer)
+        .await
+        .json::<ApiResponse<HomeResponse>>()
+        .data
+        .unwrap();
+    let saved = vec![active, personal[2]];
+    for (show_resume, show_shelf) in
+        [(false, true), (true, false), (true, true)]
+    {
+        let mut rows = current_home
+            .rows
+            .iter()
+            .map(|row| HomePreference {
+                row_key: row.row_key.clone(),
+                hidden: match row.row_key.as_str() {
+                    CONTINUE_WATCHING => !show_resume,
+                    CHANNELS_ROW => !show_shelf,
+                    _ => true,
+                },
+                pinned: row.pinned,
+                position: row.position,
+            })
+            .collect::<Vec<_>>();
+        let channels = if rows.iter().any(|r| r.row_key == CHANNELS_ROW) {
+            HomeChannelsChangeV1::Keep
+        } else {
+            rows.push(HomePreference {
+                row_key: CHANNELS_ROW.into(),
+                hidden: false,
+                pinned: false,
+                position: rows.len() as u32,
+            });
+            HomeChannelsChangeV1::Set {
+                channel_ids: saved.clone(),
+            }
+        };
+        server
+            .put(v1::home::LAYOUT)
+            .add_header("authorization", &bearer)
+            .json(&HomeLayoutRequestV2 {
+                schema_version: 2,
+                mutation_id: Uuid::now_v7(),
+                expected_revision: current_home.layout_revision,
+                expected_catalog_revision: current_home.catalog_revision,
+                rows,
+                channels,
+                suggestion_action: Some(HomeSuggestionAction::SaveChoices),
+            })
+            .await
+            .assert_status_ok();
+        current_home = server
+            .get(path)
+            .add_header("authorization", &bearer)
+            .await
+            .json::<ApiResponse<HomeResponse>>()
+            .data
+            .unwrap();
+        assert!(current_home.valid_channel_slots(20));
+        assert!(matches!(&current_home.channels_config_v1,
+            Some(HomeChannelsConfigStateV1::Configured { config }) if config.channel_ids == saved));
+        let slots = &current_home.channel_slots;
+        let shared = slots.iter().find(|s| s.channel_id == active).unwrap();
+        assert_eq!(shared.position_ms, 42_000);
+        assert_eq!(shared.backdrop.as_ref().unwrap().iid, backdrop);
+        assert_eq!(
+            slots.iter().any(|s| s.channel_id == personal[2]),
+            show_shelf
+        );
+        if show_resume {
+            let items = &current_home
+                .rows
+                .iter()
+                .find(|r| r.row_key == CONTINUE_WATCHING)
+                .unwrap()
+                .items;
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0].media_id, MediaID::Movie(MovieID(id(2))));
+            assert_eq!(
+                current_home.continue_channel_ids,
+                [personal[0], active, revoked]
+            );
+            assert_eq!(
+                slots
+                    .iter()
+                    .filter_map(|s| s.continue_index)
+                    .collect::<Vec<_>>(),
+                [1, 3, 4]
+            );
+        } else {
+            assert!(current_home.continue_channel_ids.is_empty());
+            assert_eq!(
+                slots.iter().map(|s| s.channel_id).collect::<Vec<_>>(),
+                saved
+            );
+        }
+    }
+
+    // A blocked image lookup must leave the mixed order, ordinary playback
+    // targets, separate cursor and overlapping shelf readable.
+    let mut blocked = pool.begin().await?;
+    sqlx::query("LOCK TABLE artwork_uploads IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocked)
+        .await?;
+    let slow = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        server
+            .get(path)
+            .add_header("authorization", &bearer)
+            .into_future(),
+    )
+    .await?;
+    blocked.rollback().await?;
+    slow.assert_status_ok();
+    let slow = slow.json::<ApiResponse<HomeResponse>>().data.unwrap();
+    assert!(slow.valid_channel_slots(20));
+    assert_eq!(slow.channel_slots.len(), 4);
+    assert_eq!(slow.channel_slots[1].position_ms, 42_000);
+    assert!(slow.channel_slots[1].backdrop.is_none());
+    let resume = slow
+        .rows
+        .iter()
+        .find(|r| r.row_key == CONTINUE_WATCHING)
+        .unwrap();
+    assert_eq!(resume.state, HomeRowState::Ready);
+    assert_eq!(resume.items.len(), 2);
+    assert_eq!(
+        resume.items[0].playback.as_ref().unwrap().target_media_id,
+        id(2)
     );
 
     state
@@ -1177,8 +1474,8 @@ async fn home_continue_channels_require_observed_playback_without_a_channels_she
     let ordinary: Value = ordinary.json();
     let cards = ordinary["data"].as_array().unwrap();
     assert_eq!(cards.len(), 1);
-    assert_eq!(cards[0]["card_media_id"], json!(id(1)));
-    assert_eq!(cards[0]["position"], json!(200.0));
+    assert_eq!(cards[0]["card_media_id"], json!(id(2)));
+    assert_eq!(cards[0]["position"], json!(400.0));
     Ok(())
 }
 

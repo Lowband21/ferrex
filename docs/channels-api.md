@@ -35,6 +35,34 @@ Pause/Switch/Exit can reuse the exact last acknowledged observation to apply a c
 
 Exit clears device ownership and fences late callbacks. Same-device process restart can explicitly resume its saved cursor. Another device receives `channel_playback_owned_by_another_device`; the explicit `take_over {channel_id}` command moves ownership at the last acknowledged cursor. It freezes the old owner, fences its ticket using the existing mode generation, retains occurrence/viewing identity and issues a fresh ticket to the new owner. Start and Resume never take ownership implicitly. Account-wide logout must call `PostgresChannelRepository::release_user_in_transaction` inside the auth revocation transaction when composing the lanes; the standalone `release_user` wrapper is also provided. This freezes the last acknowledged cursor, fences tickets and clears ownership without inventing a final watch observation. The independent channel lane does not change auth handlers.
 
+## Channel cards and Resume
+
+A Home read with `sources_version=2&channel_resume_version=1` can return
+`channel_slots` alongside `continue_channel_ids`. The latter still names
+the channels in Resume order. Each slot supplies a channel ID, title, kind, session
+ID and revision, saved position and optional duration in milliseconds.
+`continue_index` gives the zero-based display index in the mixed Resume row.
+Fill the remaining positions with the row’s media items in order. The row
+limit applies to the combined list. When a channel appears in both Resume and
+the optional Channels shelf, both use one slot. A shelf-only slot has a null
+index. On older servers that omit slots, clients retain the original ID order.
+
+When the owner chooses a channel poster or backdrop, its slot can include
+the authorized artwork variant, image source and crop. The shelf uses the
+poster and Resume uses the backdrop. If either is absent, the corresponding
+card can use programme artwork. The slot never includes a playback ticket
+or a pending upload.
+
+Confirmed viewing updates channel recency. Saving a definition, issuing a
+ticket, refreshing a forecast and replaying a receipt leave it unchanged.
+Normal channel playback contributes to library watch progress and watched
+counts. Direct movie positions and series episode choices have separate
+Resume state. Independent sources retain their own progress policy.
+
+Slots carry no playback authority. Request summaries only for visible IDs
+and use saved progress only when the summary’s session and revision match.
+Opening a channel or starting playback still goes through the channel APIs.
+
 ## Storage and composition
 
 Migration `016_channels.sql` adds private definitions/session aggregates, immutable lineup versions, expiring previews, per-owner mode and durable receipts. It does not convert collections or touch existing auth/watch rows. Do not renumber applied migrations; `015` is reserved for optional extracted r3 storage and `017` for Lab if needed.

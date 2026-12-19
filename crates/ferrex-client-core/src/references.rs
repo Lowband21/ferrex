@@ -156,6 +156,28 @@ pub struct ContentResolution {
     pub route: Option<ContentRoute>,
 }
 
+/// Display facts for an authorized channel programme or its parent series.
+/// Episode stills use a different image category from movie and series backdrops.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgrammeReference {
+    /// Typed identity, owning library and, for episodes, local series ID.
+    pub route: ContentRoute,
+    /// Provider ID for matching an episode with its series and summary.
+    pub tmdb_series_id: Option<u64>,
+    /// Set only on series. Programme titles come from the channel summary.
+    pub series_title: Option<String>,
+    /// Episode numbering, including season zero.
+    pub season_number: Option<u16>,
+    /// Number within the season.
+    pub episode_number: Option<u16>,
+    /// Movie or series poster.
+    pub poster: Option<String>,
+    /// Movie or series backdrop.
+    pub backdrop: Option<String>,
+    /// Episode still.
+    pub still: Option<String>,
+}
+
 /// One batch, capped at the server's limit of 50. The same validated
 /// request is used for encoding and correlating its response.
 #[derive(Debug)]
@@ -215,6 +237,63 @@ impl ReferenceRequest {
             .checked(status, retry_after, body)?
             .into_iter()
             .map(|(row, _)| row)
+            .collect())
+    }
+
+    /// Project a complete, checked batch for visible channel cards. Omit
+    /// unavailable identities and seasons. A host can fetch all missing
+    /// series in one further request without opening episode bundles.
+    pub fn decode_programmes(
+        &self,
+        status: u16,
+        retry_after: Option<&str>,
+        body: &[u8],
+    ) -> Result<Vec<ProgrammeReference>, ResponseError> {
+        use movie::image;
+        Ok(self
+            .checked(status, retry_after, body)?
+            .into_iter()
+            .filter_map(|(row, media)| {
+                let mut card = ProgrammeReference {
+                    route: row.route?,
+                    tmdb_series_id: None,
+                    series_title: None,
+                    season_number: None,
+                    episode_number: None,
+                    poster: None,
+                    backdrop: None,
+                    still: None,
+                };
+                match media? {
+                    Media::Movie(movie) => {
+                        card.poster = image(movie.details.primary_poster_iid);
+                        card.backdrop =
+                            image(movie.details.primary_backdrop_iid);
+                    }
+                    Media::Episode(episode) => {
+                        card.tmdb_series_id = (episode.tmdb_series_id > 0)
+                            .then_some(episode.tmdb_series_id);
+                        card.season_number =
+                            Some(episode.season_number.value());
+                        card.episode_number =
+                            Some(episode.episode_number.value());
+                        card.still = image(episode.details.primary_still_iid);
+                    }
+                    Media::Series(series) => {
+                        card.tmdb_series_id =
+                            (series.tmdb_id > 0).then_some(series.tmdb_id);
+                        if crate::feature::present(series.title.as_ref(), 4096)
+                        {
+                            card.series_title = Some(series.title.to_string());
+                        }
+                        card.poster = image(series.details.primary_poster_iid);
+                        card.backdrop =
+                            image(series.details.primary_backdrop_iid);
+                    }
+                    Media::Season(_) => return None,
+                }
+                Some(card)
+            })
             .collect())
     }
 

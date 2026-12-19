@@ -1,7 +1,7 @@
 //! `GET /api/v1/native-capabilities` (the Home part) and `GET /api/v1/home`,
 //! legacy and source-aware. The samples are built like the server's handlers
 //! build them (handlers/native_capabilities.rs, handlers/home.rs).
-use super::{STATUS, id, media_ids};
+use super::{STATUS, id, media_ids, unit_enum};
 use crate::{
     home::{Home, HomeCapabilities, HomeChannelList, HomeRead},
     response::ResponseError,
@@ -9,7 +9,12 @@ use crate::{
 };
 use ferrex_api_types::{
     api::types::{
-        artwork::{ARTWORK_SOURCE_METADATA_VERSION, ARTWORK_VERSION},
+        artwork::{
+            ARTWORK_SOURCE_METADATA_VERSION, ARTWORK_VERSION, ArtworkCrop,
+            ArtworkImageCategory, ArtworkImageSource, ArtworkOrigin,
+            ArtworkVariant,
+        },
+        channels::HomeChannelKindV1,
         collections::CollectionId,
         discovery::{
             DiscoveryItem, DiscoveryMediaType, DiscoveryPlaybackAction,
@@ -17,10 +22,11 @@ use ferrex_api_types::{
             DiscoveryWatchSummary, discovery_media_stable_id,
         },
         home::{
-            HomeAuthority, HomeCatalogStatus, HomeChannelsCapabilityV1,
-            HomeChannelsConfigStateV1, HomeChannelsConfigV1, HomeResponse,
-            HomeRow, HomeRowKind, HomeRowSource, HomeRowSourceSupport,
-            HomeRowState, HomeSuggestionEnrollment, HomeSuggestions, HomeTaste,
+            HomeAuthority, HomeCatalogStatus, HomeChannelSlot,
+            HomeChannelsCapabilityV1, HomeChannelsConfigStateV1,
+            HomeChannelsConfigV1, HomeResponse, HomeRow, HomeRowKind,
+            HomeRowSource, HomeRowSourceSupport, HomeRowState,
+            HomeSuggestionEnrollment, HomeSuggestions, HomeTaste,
         },
         native_capabilities::{
             ArtworkServiceCapabilities, HistoryCapability,
@@ -96,6 +102,15 @@ pub(super) fn roots() -> Vec<Root> {
                     "$.data.channels_config_v1",
                     channels_config_states(),
                 ));
+                enums.extend([
+                    ("$.data.channel_slots[].kind", unit_enum!(HomeChannelKindV1, Finite, Personal)),
+                    ("$.data.channel_slots[].poster.origin", unit_enum!(ArtworkOrigin, Automatic, Selected, Uploaded)),
+                    ("$.data.channel_slots[].backdrop.origin", unit_enum!(ArtworkOrigin, Automatic, Selected, Uploaded)),
+                    ("$.data.channel_slots[].poster.image_source", image_sources()),
+                    ("$.data.channel_slots[].backdrop.image_source", image_sources()),
+                    ("$.data.channel_slots[].poster.image_source<catalog>.category", image_categories()),
+                    ("$.data.channel_slots[].backdrop.image_source<catalog>.category", image_categories()),
+                ]);
                 enums
             },
             refused: &[],
@@ -160,7 +175,31 @@ fn project(home: &Home) -> Result<String, ResponseError> {
             home.channel_ids(list, 0, u32::MAX)
         ));
     }
+    let placements = home.channel_placements(0, u32::MAX);
+    if !placements.is_empty() {
+        out.push_str(&format!("Channel placements: {placements:#?}\n"));
+    }
     Ok(out)
+}
+
+fn image_categories() -> Enum {
+    unit_enum!(ArtworkImageCategory, Poster, Backdrop, Thumbnail, Profile)
+}
+
+fn image_sources() -> Enum {
+    use ArtworkImageSource as Source;
+    let all = [
+        Source::Catalog {
+            category: ArtworkImageCategory::Poster,
+        },
+        Source::AttachedBlob,
+    ];
+    for source in &all {
+        match source {
+            Source::Catalog { .. } | Source::AttachedBlob => {}
+        }
+    }
+    Enum::new("ArtworkImageSource", Tagging::Internal("kind"), all)
 }
 
 fn home_enums() -> Vec<(&'static str, Enum)> {
@@ -659,6 +698,7 @@ fn response(
         row_sources: Some(source_support(schema_version == 2)),
         channels_config_v1: channels,
         continue_channel_ids,
+        channel_slots: vec![],
     }
 }
 
@@ -687,6 +727,54 @@ pub(crate) fn source_aware() -> HomeResponse {
 }
 
 fn source_aware_fixtures() -> Vec<Fixture> {
+    let mut every = source_aware();
+    let art = |iid, category| ArtworkVariant {
+        iid: id(iid),
+        origin: ArtworkOrigin::Selected,
+        crop: ArtworkCrop {
+            x: 500,
+            width: 9000,
+            ..Default::default()
+        },
+        image_source: Some(ArtworkImageSource::Catalog { category }),
+    };
+    let resume = HomeChannelSlot {
+        channel_id: id(0xc3),
+        title: "Weekend films".into(),
+        poster: Some(art(0xa3, ArtworkImageCategory::Poster)),
+        backdrop: Some(art(0xb3, ArtworkImageCategory::Backdrop)),
+        kind: HomeChannelKindV1::Finite,
+        session_id: id(0xd3),
+        session_revision: 7,
+        position_ms: 30_000,
+        duration_ms: Some(120_000),
+        continue_index: Some(1),
+    };
+    let shelf = HomeChannelSlot {
+        channel_id: id(0xc1),
+        title: "Following".into(),
+        poster: Some(ArtworkVariant {
+            iid: id(0xa1),
+            origin: ArtworkOrigin::Uploaded,
+            crop: ArtworkCrop::default(),
+            image_source: Some(ArtworkImageSource::AttachedBlob),
+        }),
+        backdrop: None,
+        kind: HomeChannelKindV1::Personal,
+        session_id: id(0xd1),
+        session_revision: 1,
+        position_ms: 0,
+        duration_ms: None,
+        continue_index: None,
+    };
+    let other = HomeChannelSlot {
+        channel_id: id(0xc2),
+        title: "Shorts".into(),
+        session_id: id(0xd2),
+        poster: None,
+        ..shelf.clone()
+    };
+    every.channel_slots = vec![resume, shelf, other];
     let without_channels = response(
         2,
         HomeCatalogStatus::Ready,
@@ -696,7 +784,7 @@ fn source_aware_fixtures() -> Vec<Fixture> {
         vec![],
     );
     vec![
-        Fixture::success("every_row", source_aware()),
+        Fixture::success("every_row", every),
         Fixture::success("no_channels_saved", without_channels),
     ]
 }

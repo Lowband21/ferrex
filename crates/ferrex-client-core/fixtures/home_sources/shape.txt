@@ -7,6 +7,39 @@ $.data.authority.corpus_revision  integer  required  null:fails
 $.data.authority.policy_revision  integer  required  null:fails
 $.data.catalog_revision  string  required  null:fails
 $.data.catalog_status  string  required  null:fails  enum HomeCatalogStatus(unit): unconfigured ready  unknown-variant:fails
+$.data.channel_slots  array  optional  null:fails
+$.data.channel_slots[]  object  unknown-key:ignored
+$.data.channel_slots[].backdrop  object  optional  null:ok  unknown-key:ignored
+$.data.channel_slots[].backdrop.crop  object  optional  null:ok  unknown-key:changes
+$.data.channel_slots[].backdrop.crop.height  integer  optional  null:ok
+$.data.channel_slots[].backdrop.crop.width  integer  optional  null:ok
+$.data.channel_slots[].backdrop.crop.x  integer  optional  null:ok
+$.data.channel_slots[].backdrop.crop.y  integer  optional  null:ok
+$.data.channel_slots[].backdrop.iid  string  optional  null:ok
+$.data.channel_slots[].backdrop.image_source  object  optional  null:ok  enum ArtworkImageSource(internal): catalog attached_blob  unknown-variant:changes
+$.data.channel_slots[].backdrop.image_source<catalog>  object  unknown-key:ignored
+$.data.channel_slots[].backdrop.image_source<catalog>.category  string  optional  null:ok  enum ArtworkImageCategory(unit): poster backdrop thumbnail profile  unknown-variant:changes
+$.data.channel_slots[].backdrop.origin  string  optional  null:ok  enum ArtworkOrigin(unit): automatic selected uploaded  unknown-variant:changes
+$.data.channel_slots[].channel_id  string  uuid  required  null:fails
+$.data.channel_slots[].continue_index  integer|null  required  null:fails
+$.data.channel_slots[].duration_ms  integer|null  optional  null:ok
+$.data.channel_slots[].kind  string  required  null:fails  enum HomeChannelKindV1(unit): finite personal  unknown-variant:fails
+$.data.channel_slots[].position_ms  integer  required  null:fails
+$.data.channel_slots[].poster  object  optional  null:ok  unknown-key:ignored
+$.data.channel_slots[].poster.crop  object  optional  null:ok  unknown-key:changes
+$.data.channel_slots[].poster.crop.height  integer  optional  null:ok
+$.data.channel_slots[].poster.crop.width  integer  optional  null:ok
+$.data.channel_slots[].poster.crop.x  integer  optional  null:ok
+$.data.channel_slots[].poster.crop.y  integer  optional  null:ok
+$.data.channel_slots[].poster.iid  string  optional  null:ok
+$.data.channel_slots[].poster.image_source  object  optional  null:ok  enum ArtworkImageSource(internal): catalog attached_blob  unknown-variant:changes
+$.data.channel_slots[].poster.image_source<attached_blob>  object  unknown-key:ignored
+$.data.channel_slots[].poster.image_source<catalog>  object  unknown-key:ignored
+$.data.channel_slots[].poster.image_source<catalog>.category  string  optional  null:ok  enum ArtworkImageCategory(unit): poster backdrop thumbnail profile  unknown-variant:changes
+$.data.channel_slots[].poster.origin  string  optional  null:ok  enum ArtworkOrigin(unit): automatic selected uploaded  unknown-variant:changes
+$.data.channel_slots[].session_id  string  uuid  required  null:fails
+$.data.channel_slots[].session_revision  integer  required  null:fails
+$.data.channel_slots[].title  string  required  null:fails
 $.data.channels_config_v1  object  optional  null:ok  enum HomeChannelsConfigStateV1(internal): not_configured configured unsupported  unknown-variant:changes
 $.data.channels_config_v1<configured>  object  unknown-key:changes
 $.data.channels_config_v1<configured>.config  object  optional  null:ok  unknown-key:changes
@@ -14,7 +47,7 @@ $.data.channels_config_v1<configured>.config.channel_ids  array  optional  null:
 $.data.channels_config_v1<configured>.config.channel_ids[]  string
 $.data.channels_config_v1<configured>.config.version  integer  optional  null:ok
 $.data.channels_config_v1<not_configured>  object  unknown-key:changes
-$.data.continue_channel_ids  array  optional  null:fails
+$.data.continue_channel_ids  array  required  null:fails
 $.data.continue_channel_ids[]  string  uuid
 $.data.layout_revision  integer  required  null:fails
 $.data.row_sources  object  required  null:fails  unknown-key:ignored
@@ -99,6 +132,15 @@ $.data.taste.supported  bool  required  null:fails
 $.status  string  checked  required  null:fails
 # Strict paths (wire_contract::strict::TABLE)
 $.data.catalog_status  unknown variant fails  response-only, strict: Android's HomeCatalogStatus enum is strict  host: Malformed: Home shows its error state until the user reloads, as Android's failed Home read does
+$.data.channel_slots[].kind  unknown variant fails  response-only, strict: the channel kind selects the playback and detail routes and must agree with the summary  host: Malformed: Home shows its error state until the user reloads, as Android's failed Home read does
+$.data.channel_slots[].poster.origin  unknown variant changes  response-only, tolerated: Home drops an unsupported channel artwork override without changing its placement  host: use programme art or the channel placeholder
+$.data.channel_slots[].poster.image_source  unknown variant changes  response-only, tolerated: Home drops an unsupported channel artwork override without changing its placement  host: use programme art or the channel placeholder
+$.data.channel_slots[].poster.image_source<catalog>.category  unknown variant changes  response-only, tolerated: Home drops an unsupported channel artwork override without changing its placement  host: use programme art or the channel placeholder
+$.data.channel_slots[].poster.crop  unknown key changes  response-only, tolerated: Home drops an unsupported channel artwork override without changing its placement  host: use programme art or the channel placeholder
+$.data.channel_slots[].backdrop.origin  unknown variant changes  response-only, tolerated: Home drops an unsupported channel artwork override without changing its placement  host: use programme art or the channel placeholder
+$.data.channel_slots[].backdrop.image_source  unknown variant changes  response-only, tolerated: Home drops an unsupported channel artwork override without changing its placement  host: use programme art or the channel placeholder
+$.data.channel_slots[].backdrop.image_source<catalog>.category  unknown variant changes  response-only, tolerated: Home drops an unsupported channel artwork override without changing its placement  host: use programme art or the channel placeholder
+$.data.channel_slots[].backdrop.crop  unknown key changes  response-only, tolerated: Home drops an unsupported channel artwork override without changing its placement  host: use programme art or the channel placeholder
 $.data.channels_config_v1  unknown variant changes  response-only, tolerated: HomeChannelsConfigStateV1's own Deserialize reads an unknown state as Unsupported, as Android's does  host: Home stays readable; the saved Channels selection reads as Unsupported and must not be edited
 $.data.channels_config_v1<configured>  unknown key changes  response-only, tolerated: the configuration must have exactly the keys the server writes, as Android requires  host: Home stays readable; the saved Channels selection reads as Unsupported and must not be edited
 $.data.channels_config_v1<not_configured>  unknown key changes  response-only, tolerated: the configuration must have exactly the keys the server writes, as Android requires  host: Home stays readable; the saved Channels selection reads as Unsupported and must not be edited

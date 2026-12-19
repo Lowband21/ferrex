@@ -190,6 +190,37 @@ fn missing_only_when_the_exact_authority_and_complete_batch_match() {
 }
 
 #[test]
+fn programme_display_keeps_only_authorized_items_and_their_own_image_categories()
+ {
+    use ferrex_api_types::api::types::ApiResponse;
+    let mut batch = answer();
+    let Some(Media::Episode(episode)) = &mut batch.items[3].reference else {
+        unreachable!()
+    };
+    episode.details.primary_still_iid = Some(id(0x500));
+    let decode = |answer| {
+        request().decode_programmes(
+            200,
+            None,
+            &serde_json::to_vec(&ApiResponse::success(answer)).unwrap(),
+        )
+    };
+    let cards = decode(batch.clone()).unwrap();
+    assert_eq!(cards.len(), 1);
+    let card = &cards[0];
+    assert_eq!(card.route.series_id, Some(id(0x201).to_string()));
+    assert_eq!(card.tmdb_series_id, Some(400));
+    assert_eq!(
+        (card.season_number, card.episode_number),
+        (Some(1), Some(1))
+    );
+    assert_eq!(card.still, Some(id(0x500).to_string()));
+    assert!(card.poster.is_none() && card.backdrop.is_none());
+    batch.authority.policy_revision += 1;
+    assert_eq!(decode(batch), Err(crate::ResponseError::Malformed));
+}
+
+#[test]
 fn request_is_authorized_bounded_and_unique() {
     let encoded = request().request().unwrap();
     assert!(encoded.read_only);

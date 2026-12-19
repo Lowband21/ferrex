@@ -365,6 +365,7 @@ pub(crate) fn install_preview_rows(state: &mut State, rows: Vec<HomeRow>) {
         row_sources: None,
         channels_config_v1: None,
         continue_channel_ids: vec![],
+        channel_slots: vec![],
     };
     let key = SnapshotKey {
         account_id: grant.account_id,

@@ -520,6 +520,88 @@ pub struct HomeChannelWindow {
     pub has_more: bool,
 }
 
+/// The original catalog image size family, independent of its display slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeArtworkCategory {
+    /// Portrait artwork.
+    Poster,
+    /// Wide artwork.
+    Backdrop,
+    /// Episode still.
+    Thumbnail,
+    /// Portrait of a person.
+    Profile,
+}
+
+/// The image source and the crop chosen in the artwork editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomeChannelArtwork {
+    /// Already authorized image ID.
+    pub iid: String,
+    /// Catalog source size. Uploaded images use the requested display slot.
+    pub category: Option<HomeArtworkCategory>,
+    /// Left edge in ten-thousandths of the original width.
+    pub x: u16,
+    /// Top edge in ten-thousandths of the original height.
+    pub y: u16,
+    /// Crop width in ten-thousandths.
+    pub width: u16,
+    /// Crop height in ten-thousandths.
+    pub height: u16,
+}
+
+fn channel_art(
+    value: &ferrex_api_types::api::types::artwork::ArtworkVariant,
+) -> Option<HomeChannelArtwork> {
+    use ferrex_api_types::api::types::artwork::{
+        ArtworkImageCategory as Category, ArtworkImageSource,
+    };
+    let category = match value.image_source? {
+        ArtworkImageSource::AttachedBlob => None,
+        ArtworkImageSource::Catalog { category } => Some(match category {
+            Category::Poster => HomeArtworkCategory::Poster,
+            Category::Backdrop => HomeArtworkCategory::Backdrop,
+            Category::Thumbnail => HomeArtworkCategory::Thumbnail,
+            Category::Profile => HomeArtworkCategory::Profile,
+        }),
+    };
+    let crop = value.crop;
+    Some(HomeChannelArtwork {
+        iid: value.iid.to_string(),
+        category,
+        x: crop.x,
+        y: crop.y,
+        width: crop.width,
+        height: crop.height,
+    })
+}
+
+/// Presentation data for one visible channel. A client compares the session
+/// with its separately authorized summary before showing the progress.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HomeChannelPlacement {
+    /// Canonical channel ID shared by the shelf and Resume.
+    pub channel_id: String,
+    /// Authorized card title while programme summaries load.
+    pub title: String,
+    /// Explicit channel poster, if available to this viewer.
+    pub poster: Option<HomeChannelArtwork>,
+    /// Explicit channel backdrop, if available to this viewer.
+    pub backdrop: Option<HomeChannelArtwork>,
+    /// Whether the slot represents a personal channel.
+    pub personal: bool,
+    /// Session that owns the programme position.
+    pub session_id: String,
+    /// Session revision at the time of this Home read.
+    pub session_revision: u64,
+    /// A saved cursor can be resumed even when duration is unknown.
+    pub has_position: bool,
+    /// Normalized progress when a programme has a known duration and position.
+    pub progress: Option<f32>,
+    /// Absolute mixed Resume position. Shelf-only channels have no index.
+    pub continue_index: Option<u32>,
+}
+
 /// A decoded Home whose rows agree with the read and with each other.
 ///
 /// [`Home::decode`] checks the response on its own, as Android's
@@ -551,6 +633,7 @@ pub struct Home {
     row_channels: Vec<Uuid>,
     saved_channels: Vec<Uuid>,
     resume_channels: Vec<Uuid>,
+    slots: Vec<wire::HomeChannelSlot>,
 }
 
 impl Home {
@@ -651,6 +734,15 @@ impl Home {
         };
 
         let item_limit = read.item_limit.min(HOME_ITEM_LIMIT_MAX) as usize;
+        if !home.valid_channel_slots(item_limit)
+            || home.continue_channel_ids.len() > 10
+            || !channel_ids_valid(&home.continue_channel_ids)
+            || ((!source_aware || read.channel_resume_version != Some(1))
+                && (!home.continue_channel_ids.is_empty()
+                    || !home.channel_slots.is_empty()))
+        {
+            return None;
+        }
         let mut row_channels = None;
         let mut rows = Vec::with_capacity(home.rows.len());
         for row in home.rows {
@@ -730,6 +822,7 @@ impl Home {
             row_channels,
             saved_channels,
             resume_channels: home.continue_channel_ids,
+            slots: home.channel_slots,
         })
     }
 
@@ -760,6 +853,33 @@ impl Home {
             rows: self.rows[start..end].to_vec(),
             has_more: end < total,
         }
+    }
+
+    /// Read display slots in windows of at most 256. Older servers supply
+    /// channel lists without placement information.
+    pub fn channel_placements(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> Vec<HomeChannelPlacement> {
+        use ferrex_api_types::api::types::channels::HomeChannelKindV1;
+        self.slots
+            .iter()
+            .skip(offset as usize)
+            .take((limit as usize).min(WINDOW_MAX))
+            .map(|slot| HomeChannelPlacement {
+                channel_id: slot.channel_id.to_string(),
+                title: slot.title.clone(),
+                poster: slot.poster.as_ref().and_then(channel_art),
+                backdrop: slot.backdrop.as_ref().and_then(channel_art),
+                personal: slot.kind == HomeChannelKindV1::Personal,
+                session_id: slot.session_id.to_string(),
+                session_revision: slot.session_revision,
+                has_position: slot.position_ms > 0,
+                progress: slot.progress(),
+                continue_index: slot.continue_index,
+            })
+            .collect()
     }
 
     /// At most `min(limit, WINDOW_MAX)` channel IDs of `list` from `offset`.
@@ -1258,6 +1378,100 @@ mod tests {
         assert_eq!(
             keys,
             (0..33).map(|n| format!("row_{n}")).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn resume_placements_keep_media_ordinals_and_reject_incomplete_or_impossible_slots()
+     {
+        use ferrex_api_types::api::types::channels::HomeChannelKindV1;
+        let mut response = source_aware();
+        let read = source_aware_read();
+        let old = decode(&read, &response).unwrap();
+        assert!(old.channel_placements(0, 256).is_empty());
+        let shelf = old.channel_ids(HomeChannelList::Row, 0, 256);
+        let resume = response.continue_channel_ids[0];
+        use ferrex_api_types::api::types::artwork::{
+            ArtworkCrop, ArtworkImageSource, ArtworkOrigin, ArtworkVariant,
+        };
+        let slot = wire::HomeChannelSlot {
+            channel_id: resume,
+            title: "Morning mix".into(),
+            poster: None,
+            backdrop: Some(ArtworkVariant {
+                iid: Uuid::from_u128(775),
+                origin: ArtworkOrigin::Uploaded,
+                crop: ArtworkCrop {
+                    x: 500,
+                    width: 9000,
+                    ..Default::default()
+                },
+                image_source: Some(ArtworkImageSource::AttachedBlob),
+            }),
+            kind: HomeChannelKindV1::Personal,
+            session_id: Uuid::from_u128(99),
+            session_revision: 3,
+            position_ms: 15_000,
+            duration_ms: Some(60_000),
+            continue_index: Some(1),
+        };
+        response.channel_slots.push(slot.clone());
+        assert_eq!(
+            decode(&read, &response).unwrap_err(),
+            ResponseError::Malformed
+        );
+        for id in shelf.channel_ids {
+            response.channel_slots.push(wire::HomeChannelSlot {
+                channel_id: Uuid::parse_str(&id).unwrap(),
+                continue_index: None,
+                ..slot.clone()
+            });
+        }
+        let home = decode(&read, &response).unwrap();
+        let placements = home.channel_placements(0, 1);
+        assert_eq!(placements.len(), 1);
+        assert_eq!(placements[0].channel_id, resume.to_string());
+        assert_eq!(placements[0].title, "Morning mix");
+        let art = placements[0].backdrop.as_ref().unwrap();
+        assert_eq!((art.x, art.width, art.category), (500, 9000, None));
+        let selected = response.channel_slots[0].backdrop.as_mut().unwrap();
+        selected.origin = ArtworkOrigin::Selected;
+        selected.image_source = Some(ArtworkImageSource::Catalog {
+            category: ferrex_api_types::api::types::artwork::ArtworkImageCategory::Poster,
+        });
+        let cropped =
+            decode(&read, &response).unwrap().channel_placements(0, 1);
+        let art = cropped[0].backdrop.as_ref().unwrap();
+        assert_eq!(art.category, Some(HomeArtworkCategory::Poster));
+        response.channel_slots[0]
+            .backdrop
+            .as_mut()
+            .unwrap()
+            .crop
+            .width = 10_000;
+        let no_art = decode(&read, &response).unwrap();
+        assert!(no_art.channel_placements(0, 1)[0].backdrop.is_none());
+        assert_eq!(no_art.rows(0, 1), old.rows(0, 1));
+        response.channel_slots[0].backdrop = None;
+        assert_eq!(placements[0].continue_index, Some(1));
+        assert_eq!(placements[0].progress, Some(0.25));
+        response.channel_slots[0].duration_ms = None;
+        let amended = decode(&read, &response).unwrap();
+        let unknown = amended.channel_placements(0, 1);
+        assert!(unknown[0].has_position);
+        assert_eq!(unknown[0].progress, None);
+        assert_eq!(home.channel_placements(1, 256).len(), 2);
+        assert_eq!(home.rows(0, 1), old.rows(0, 1));
+        response.channel_slots[0].continue_index = Some(3);
+        assert_eq!(
+            decode(&read, &response).unwrap_err(),
+            ResponseError::Malformed
+        );
+        response.channel_slots[0].continue_index = Some(1);
+        response.channel_slots[1].channel_id = resume;
+        assert_eq!(
+            decode(&read, &response).unwrap_err(),
+            ResponseError::Malformed
         );
     }
 

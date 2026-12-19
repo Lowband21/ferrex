@@ -1797,9 +1797,9 @@ enum ClientCoreCorpus {
         }
         """#)
 
-    /// `home_sources/every_row.json`: A source-aware Home with every row kind and state. (9625 bytes)
+    /// `home_sources/every_row.json`: A source-aware Home with every row kind and state. (11641 bytes)
     static let homeSourcesEveryRow = Answer(path: "home_sources/every_row.json", status: 200, retryAfter: nil,
-        sha256: "0941adcae27411cd34f9aaf644c0334eb2fd64e250b8db4bcc384182d8d465db", text: #"""
+        sha256: "449f52fb33a352e89ac6314110f42ba6cca86eb736107c1cb4aca46facb1f2d3", text: #"""
         {
           "data": {
             "authority": {
@@ -1808,6 +1808,79 @@ enum ClientCoreCorpus {
             },
             "catalog_revision": "lab-v1:catalog-7",
             "catalog_status": "ready",
+            "channel_slots": [
+              {
+                "backdrop": {
+                  "crop": {
+                    "height": 10000,
+                    "width": 9000,
+                    "x": 500,
+                    "y": 0
+                  },
+                  "iid": "00000000-0000-4000-8000-0000000000b3",
+                  "image_source": {
+                    "category": "backdrop",
+                    "kind": "catalog"
+                  },
+                  "origin": "selected"
+                },
+                "channel_id": "00000000-0000-4000-8000-0000000000c3",
+                "continue_index": 1,
+                "duration_ms": 120000,
+                "kind": "finite",
+                "position_ms": 30000,
+                "poster": {
+                  "crop": {
+                    "height": 10000,
+                    "width": 9000,
+                    "x": 500,
+                    "y": 0
+                  },
+                  "iid": "00000000-0000-4000-8000-0000000000a3",
+                  "image_source": {
+                    "category": "poster",
+                    "kind": "catalog"
+                  },
+                  "origin": "selected"
+                },
+                "session_id": "00000000-0000-4000-8000-0000000000d3",
+                "session_revision": 7,
+                "title": "Weekend films"
+              },
+              {
+                "channel_id": "00000000-0000-4000-8000-0000000000c1",
+                "continue_index": null,
+                "duration_ms": null,
+                "kind": "personal",
+                "position_ms": 0,
+                "poster": {
+                  "crop": {
+                    "height": 10000,
+                    "width": 10000,
+                    "x": 0,
+                    "y": 0
+                  },
+                  "iid": "00000000-0000-4000-8000-0000000000a1",
+                  "image_source": {
+                    "kind": "attached_blob"
+                  },
+                  "origin": "uploaded"
+                },
+                "session_id": "00000000-0000-4000-8000-0000000000d1",
+                "session_revision": 1,
+                "title": "Following"
+              },
+              {
+                "channel_id": "00000000-0000-4000-8000-0000000000c2",
+                "continue_index": null,
+                "duration_ms": null,
+                "kind": "personal",
+                "position_ms": 0,
+                "session_id": "00000000-0000-4000-8000-0000000000d2",
+                "session_revision": 1,
+                "title": "Shorts"
+              }
+            ],
             "channels_config_v1": {
               "config": {
                 "channel_ids": [

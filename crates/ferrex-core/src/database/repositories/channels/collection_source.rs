@@ -27,6 +27,32 @@ pub(super) fn negotiation_for(
     }
     Ok(())
 }
+
+/// Check the sealed source without reading the collection's current members.
+/// The directory also needs availability. Home only needs the evidence for
+/// the saved, already-authorized preview and lineup.
+pub(super) fn saved_collection(
+    corpus: &AuthorizedCorpus,
+    preview: &ChannelPreview,
+) -> Result<Option<CollectionId>> {
+    let ChannelSource::Collection { collection_id } = preview.request.source
+    else {
+        return Ok(None);
+    };
+    let Some(evidence) = &preview.collection_source else {
+        return Err(conflict("channel_source_evidence_required"));
+    };
+    if evidence.version != COLLECTION_SOURCE_VERSION
+        || !evidence.complete
+        || evidence.collection_id != collection_id
+        || evidence.owner_id != corpus.account_id()
+        || evidence.server_id != corpus.server_id()
+    {
+        return Err(conflict("channel_source_evidence_required"));
+    }
+    Ok(Some(collection_id))
+}
+
 // This deadline is for uncommitted source work only. Never wrap the outer
 // retry/COMMIT future: an elapsed deadline cannot prove COMMIT was rejected.
 pub(super) async fn bounded<T>(
@@ -559,21 +585,9 @@ impl PostgresChannelRepository {
         if !allowed {
             return Err(not_found());
         }
-        if let ChannelSource::Collection { collection_id } =
-            definition.preview.request.source
+        if let Some(collection_id) =
+            saved_collection(corpus, &definition.preview)?
         {
-            let evidence =
-                definition.preview.collection_source.as_ref().ok_or_else(
-                    || conflict("channel_source_evidence_required"),
-                )?;
-            if evidence.version != COLLECTION_SOURCE_VERSION
-                || !evidence.complete
-                || evidence.collection_id != collection_id
-                || evidence.owner_id != corpus.account_id()
-                || evidence.server_id != corpus.server_id()
-            {
-                return Err(conflict("channel_source_evidence_required"));
-            }
             let libraries = corpus
                 .library_ids()
                 .iter()

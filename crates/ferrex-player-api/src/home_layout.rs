@@ -102,11 +102,13 @@ impl HomeLayoutReadRequest {
             || wire.catalog_revision.is_empty()
             || wire.catalog_revision.len() > 128
             || wire.continue_channel_ids.len() > 10
+            || !wire.valid_channel_slots(usize::from(self.limit))
             || (!self
                 .sources_v2
                 .as_ref()
                 .is_some_and(|proof| proof.channel_resume)
-                && !wire.continue_channel_ids.is_empty())
+                && (!wire.continue_channel_ids.is_empty()
+                    || !wire.channel_slots.is_empty()))
             || wire.continue_channel_ids.iter().any(uuid::Uuid::is_nil)
             || wire
                 .continue_channel_ids

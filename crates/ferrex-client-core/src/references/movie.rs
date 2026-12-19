@@ -91,7 +91,7 @@ fn positive(value: u64) -> Option<i64> {
     i64::try_from(value).ok().filter(|v| *v > 0)
 }
 
-fn image(key: Option<Uuid>) -> Option<String> {
+pub(super) fn image(key: Option<Uuid>) -> Option<String> {
     key.filter(|id| !id.is_nil()).map(|id| id.to_string())
 }
 

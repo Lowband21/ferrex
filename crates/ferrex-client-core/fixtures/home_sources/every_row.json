@@ -6,6 +6,79 @@
     },
     "catalog_revision": "lab-v1:catalog-7",
     "catalog_status": "ready",
+    "channel_slots": [
+      {
+        "backdrop": {
+          "crop": {
+            "height": 10000,
+            "width": 9000,
+            "x": 500,
+            "y": 0
+          },
+          "iid": "00000000-0000-4000-8000-0000000000b3",
+          "image_source": {
+            "category": "backdrop",
+            "kind": "catalog"
+          },
+          "origin": "selected"
+        },
+        "channel_id": "00000000-0000-4000-8000-0000000000c3",
+        "continue_index": 1,
+        "duration_ms": 120000,
+        "kind": "finite",
+        "position_ms": 30000,
+        "poster": {
+          "crop": {
+            "height": 10000,
+            "width": 9000,
+            "x": 500,
+            "y": 0
+          },
+          "iid": "00000000-0000-4000-8000-0000000000a3",
+          "image_source": {
+            "category": "poster",
+            "kind": "catalog"
+          },
+          "origin": "selected"
+        },
+        "session_id": "00000000-0000-4000-8000-0000000000d3",
+        "session_revision": 7,
+        "title": "Weekend films"
+      },
+      {
+        "channel_id": "00000000-0000-4000-8000-0000000000c1",
+        "continue_index": null,
+        "duration_ms": null,
+        "kind": "personal",
+        "position_ms": 0,
+        "poster": {
+          "crop": {
+            "height": 10000,
+            "width": 10000,
+            "x": 0,
+            "y": 0
+          },
+          "iid": "00000000-0000-4000-8000-0000000000a1",
+          "image_source": {
+            "kind": "attached_blob"
+          },
+          "origin": "uploaded"
+        },
+        "session_id": "00000000-0000-4000-8000-0000000000d1",
+        "session_revision": 1,
+        "title": "Following"
+      },
+      {
+        "channel_id": "00000000-0000-4000-8000-0000000000c2",
+        "continue_index": null,
+        "duration_ms": null,
+        "kind": "personal",
+        "position_ms": 0,
+        "session_id": "00000000-0000-4000-8000-0000000000d2",
+        "session_revision": 1,
+        "title": "Shorts"
+      }
+    ],
     "channels_config_v1": {
       "config": {
         "channel_ids": [

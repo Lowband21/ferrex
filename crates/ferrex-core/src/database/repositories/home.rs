@@ -29,7 +29,10 @@ use crate::{
 };
 use serde_json::json;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use uuid::Uuid;
 #[derive(Debug, thiserror::Error)]
 pub enum HomeError {
@@ -47,6 +50,24 @@ pub enum HomeError {
     Core(#[from] MediaError),
 }
 pub type Result<T> = std::result::Result<T, HomeError>;
+pub type HomeSourceLayout = (
+    i64,
+    Vec<HomePreference>,
+    HomeSuggestionEnrollment,
+    String,
+    Option<HomeChannelsConfigV1>,
+    bool,
+    HomeChannelsConfigStateV1,
+);
+
+/// Display data and recent playback resolved once under the same access check
+/// as the configured shelf. Timestamps are server-only ordering inputs.
+#[derive(Debug, Default)]
+pub struct HomeChannelRead {
+    pub shelf: Vec<HomeChannelSlot>,
+    pub recent: Vec<(i64, HomeChannelSlot)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct HomeRepository {
     pool: PgPool,
@@ -184,15 +205,15 @@ impl HomeRepository {
     pub async fn snapshot_sources_with_management(
         &self,
         c: &AuthorizedCorpus,
-    ) -> Result<(
-        i64,
-        Vec<HomePreference>,
-        HomeSuggestionEnrollment,
-        String,
-        Option<HomeChannelsConfigV1>,
-        bool,
-        HomeChannelsConfigStateV1,
-    )> {
+    ) -> Result<HomeSourceLayout> {
+        Ok(self.snapshot_for_display(c, false).await?.0)
+    }
+
+    pub async fn snapshot_for_display(
+        &self,
+        c: &AuthorizedCorpus,
+        resume: bool,
+    ) -> Result<(HomeSourceLayout, HomeChannelRead)> {
         let mut tx = self.begin(c).await?;
         let (revision, rows, enrollment) = Self::scope(&mut tx, c).await?;
         let mut channels = Self::channels_on(&mut tx, c).await?;
@@ -202,46 +223,177 @@ impl HomeRepository {
         let configured = channels.is_some();
         let retained_nonempty =
             channels.as_ref().is_some_and(|c| !c.channel_ids.is_empty());
+        let rows = self.catalog.preferences_with_channels(&rows, configured);
+        let visible =
+            |key: &str| rows.iter().any(|r| !r.hidden && r.row_key == key);
+        let mut display = self
+            .channel_display_on(
+                &mut tx,
+                c,
+                // A hidden shelf has no display work. Its complete selection
+                // is already preserved in the separate management config.
+                if resume && !visible(CHANNELS_ROW) {
+                    &[]
+                } else {
+                    channels.as_ref().map_or(&[], |s| s.channel_ids.as_slice())
+                },
+                resume && visible(CONTINUE_WATCHING),
+            )
+            .await?;
         if let Some(config) = &mut channels {
-            config.channel_ids = self
-                .authorized_channels_on(&mut tx, c, &config.channel_ids)
-                .await?;
+            config.channel_ids =
+                display.shelf.iter().map(|slot| slot.channel_id).collect();
+        }
+        if !resume || !visible(CHANNELS_ROW) {
+            display.shelf.clear();
         }
         tx.commit().await?;
         Ok((
-            revision,
-            self.catalog.preferences_with_channels(&rows, configured),
-            enrollment,
-            catalog_revision,
-            channels,
-            retained_nonempty,
-            management,
+            (
+                revision,
+                rows,
+                enrollment,
+                catalog_revision,
+                channels,
+                retained_nonempty,
+                management,
+            ),
+            display,
         ))
     }
 
-    /// Resume channels independently of the owner's optional Channels shelf.
-    /// Only actual observed playback qualifies; merely creating/previewing a
-    /// channel does not add it. Completed finite sessions leave this row.
+    /// Recent playback is independent of the owner's optional Channels shelf.
     pub async fn continue_channel_ids(
         &self,
         c: &AuthorizedCorpus,
     ) -> Result<Vec<Uuid>> {
         let mut tx = self.begin(c).await?;
-        let ids = sqlx::query_scalar!(
-            "SELECT ch.id FROM channels ch WHERE ch.owner_id=$1
-             AND NOT ch.personal_archived
-             AND NOT COALESCE((ch.document->'definition'->>'archived')::boolean,false)
-             AND COALESCE(ch.document->'session'->>'status','') <> 'exhausted'
-             AND EXISTS (SELECT 1 FROM watch_viewings v WHERE v.owner_id=ch.owner_id
-                 AND v.channel_id=ch.id AND (v.event_sequence IS NOT NULL OR v.duration_ms IS NOT NULL OR v.position_ms > 0 OR v.completion_recorded))
-             ORDER BY ch.updated_at DESC, ch.id LIMIT 100",
-            c.account_id()
-        ).fetch_all(&mut *tx).await?;
-        let mut authorized =
-            self.authorized_channels_on(&mut tx, c, &ids).await?;
-        authorized.truncate(10);
+        let display = self.channel_display_on(&mut tx, c, &[], true).await?;
         tx.commit().await?;
-        Ok(authorized)
+        Ok(display
+            .recent
+            .into_iter()
+            .map(|(_, s)| s.channel_id)
+            .collect())
+    }
+
+    async fn channel_display_on(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        c: &AuthorizedCorpus,
+        saved: &[Uuid],
+        resume: bool,
+    ) -> Result<HomeChannelRead> {
+        const RESUME_MAX: usize = 10;
+        let recent = if resume {
+            sqlx::query!(
+                r#"SELECT id, last_watched_ms AS "watched!" FROM channels
+                   WHERE owner_id=$1 AND last_watched_ms IS NOT NULL AND NOT personal_archived
+                     AND NOT COALESCE((document->'definition'->>'archived')::boolean,false)
+                     AND COALESCE(document->'session'->>'status','') <> 'exhausted'
+                   ORDER BY last_watched_ms DESC, id LIMIT 100"#,
+                c.account_id()
+            ).fetch_all(&mut **tx).await?
+        } else {
+            Vec::new()
+        };
+        let repository = PostgresChannelRepository::new(self.pool.clone());
+        let mut seen = HashSet::new();
+        let mut allowed = HashMap::new();
+        // Resolve overlapping rows once. Stop after filling the bounded
+        // Resume window, even when the user has a long playback history.
+        let candidates = saved
+            .iter()
+            .copied()
+            .chain(recent.iter().map(|r| r.id))
+            .filter(|id| seen.insert(*id))
+            .collect::<Vec<_>>();
+        let mut checked = HashSet::new();
+        for batch in candidates
+            .chunks(crate::api::types::channels::HOME_CHANNEL_SUMMARIES_MAX)
+        {
+            let slots =
+                repository.authorized_channel_slots_on(tx, c, batch).await?;
+            allowed
+                .extend(slots.into_iter().map(|slot| (slot.channel_id, slot)));
+            checked.extend(batch.iter().copied());
+            if checked.len() >= saved.len()
+                && recent
+                    .iter()
+                    .take_while(|r| checked.contains(&r.id))
+                    .filter(|r| allowed.contains_key(&r.id))
+                    .count()
+                    >= RESUME_MAX
+            {
+                break;
+            }
+        }
+        Ok(HomeChannelRead {
+            shelf: saved
+                .iter()
+                .filter_map(|id| allowed.get(id).cloned())
+                .collect(),
+            recent: recent
+                .into_iter()
+                .filter_map(|r| Some((r.watched, allowed.remove(&r.id)?)))
+                .take(RESUME_MAX)
+                .collect(),
+        })
+    }
+
+    /// Optional art only for the final, distinct slots. The image query
+    /// checks its own access and the route rechecks authority before sending.
+    pub async fn attach_channel_art(
+        &self,
+        c: &AuthorizedCorpus,
+        slots: &mut [HomeChannelSlot],
+    ) -> Result<()> {
+        use crate::api::types::artwork::{
+            ArtworkImageCategory, ArtworkImageSource, ArtworkVariant,
+        };
+        use ferrex_model::{ImageSize, image::ImageVariant};
+        let ids: Vec<_> = slots.iter().map(|slot| slot.channel_id).collect();
+        let rows = sqlx::query_file!(
+            "src/database/repositories/home/channel_art.sql",
+            c.account_id(),
+            &ids
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut slots: HashMap<_, _> = slots
+            .iter_mut()
+            .map(|slot| (slot.channel_id, slot))
+            .collect();
+        for row in rows {
+            let Some(slot) = slots.get_mut(&row.id) else {
+                continue;
+            };
+            let Ok(mut value) =
+                serde_json::from_value::<ArtworkVariant>(row.art)
+            else {
+                continue;
+            };
+            if !value.crop.is_valid() || value.iid.is_nil() {
+                continue;
+            }
+            value.image_source = Some(if row.attached {
+                ArtworkImageSource::AttachedBlob
+            } else if let Some(variant) = row.variant {
+                ArtworkImageSource::Catalog {
+                    category: ArtworkImageCategory::from_size(
+                        ImageSize::original_unknown(variant),
+                    ),
+                }
+            } else {
+                continue;
+            });
+            if row.wide {
+                slot.backdrop = Some(value);
+            } else {
+                slot.poster = Some(value);
+            }
+        }
+        Ok(())
     }
 
     async fn authorized_channels_on(

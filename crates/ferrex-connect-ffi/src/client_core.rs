@@ -24,7 +24,8 @@ use ferrex_client_core::{
         CatalogRange, CatalogSort, CatalogSortOrder, CatalogWatchStatus,
     },
     home::{
-        Home, HomeCapabilities, HomeCatalogStatus, HomeChannelList,
+        Home, HomeArtworkCategory, HomeCapabilities, HomeCatalogStatus,
+        HomeChannelArtwork, HomeChannelList, HomeChannelPlacement,
         HomeChannelWindow, HomeChannelsConfig, HomeEnrollment, HomeItem,
         HomeItemPlayback, HomeItemWatch, HomeMediaKind, HomePlayHint, HomeRead,
         HomeRow, HomeRowSource, HomeRowSources, HomeRowStatus, HomeRowType,
@@ -716,6 +717,41 @@ pub struct HomeChannelWindow {
     pub has_more: bool,
 }
 
+/// Intrinsic size category of a catalog image.
+#[uniffi::remote(Enum)]
+pub enum HomeArtworkCategory {
+    Poster,
+    Backdrop,
+    Thumbnail,
+    Profile,
+}
+
+/// A channel artwork override. Crop coordinates use units of 1/10000.
+#[uniffi::remote(Record)]
+pub struct HomeChannelArtwork {
+    pub iid: String,
+    pub category: Option<HomeArtworkCategory>,
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+}
+
+/// One visible Home channel's placement and saved programme progress.
+#[uniffi::remote(Record)]
+pub struct HomeChannelPlacement {
+    pub channel_id: String,
+    pub title: String,
+    pub poster: Option<HomeChannelArtwork>,
+    pub backdrop: Option<HomeChannelArtwork>,
+    pub personal: bool,
+    pub session_id: String,
+    pub session_revision: u64,
+    pub has_position: bool,
+    pub progress: Option<f32>,
+    pub continue_index: Option<u32>,
+}
+
 /// A Home response, decoded and checked in Rust against the read it answers.
 /// Rows and channel lists stay here; hosts read them in windows.
 ///
@@ -767,6 +803,15 @@ impl HomeHandle {
     /// window that is not past the end carries at least one row.
     pub fn rows(&self, offset: u32, limit: u32) -> HomeRowWindow {
         self.0.rows(offset, limit)
+    }
+
+    /// At most 256 channel placements for this accepted Home snapshot.
+    pub fn channel_placements(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> Vec<HomeChannelPlacement> {
+        self.0.channel_placements(offset, limit)
     }
 
     /// At most `min(limit, 256)` channel IDs of `list` from `offset`.

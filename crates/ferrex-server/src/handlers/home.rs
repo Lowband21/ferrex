@@ -27,7 +27,9 @@ use ferrex_core::{
             },
         },
     },
-    database::repositories::home::{HomeError, HomeRepository},
+    database::repositories::home::{
+        HomeChannelRead, HomeError, HomeRepository,
+    },
     domain::{
         content_access::AuthorizedCorpus,
         home::{
@@ -37,7 +39,11 @@ use ferrex_core::{
     error::MediaError,
     types::{Media, MediaID},
 };
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 use uuid::Uuid;
 
 mod rows;
@@ -64,6 +70,8 @@ fn error(e: HomeError) -> AppError {
     };
     AppError::new(status, e.to_string())
 }
+/// Media and library access are checked here. Image IDs must still go
+/// through `authorize_home_art` before sending the assembled rows.
 async fn project(
     state: &AppState,
     repo: &HomeRepository,
@@ -172,26 +180,49 @@ async fn project(
             .and_then(release_year_from_date);
         items.push(item);
     }
-    authorize_row_art(state, c, &mut items).await?;
     Ok(items)
 }
 
-async fn authorize_row_art(
+/// Deduplicate image checks across the final rows. Once the optional budget
+/// expires, withhold every unverified image and keep the playable items.
+async fn authorize_home_art(
     state: &AppState,
     c: &AuthorizedCorpus,
-    items: &mut [DiscoveryItem],
+    rows: &mut [HomeRow],
+    deadline: tokio::time::Instant,
 ) -> AppResult<()> {
-    let iids: Vec<_> = items
-        .iter()
-        .flat_map(|item| [item.poster_iid, item.backdrop_iid])
-        .flatten()
-        .collect();
-    let allowed = state
-        .unit_of_work()
-        .content_access
-        .ensure_images_access(c, &iids)
-        .await?;
-    for item in items {
+    let lookup = async {
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|r| r.kind == HomeRowKind::ContinueWatching)
+        {
+            project_continue_backdrops(state, c, &mut row.items).await?;
+        }
+        let iids: Vec<_> = rows
+            .iter()
+            .flat_map(|row| &row.items)
+            .flat_map(|item| [item.poster_iid, item.backdrop_iid])
+            .flatten()
+            .collect();
+        Ok::<_, AppError>(
+            state
+                .unit_of_work()
+                .content_access
+                .ensure_images_access(c, &iids)
+                .await?,
+        )
+    };
+    let allowed = match tokio::time::timeout_at(deadline, lookup).await {
+        Ok(Ok(allowed)) => allowed,
+        Ok(Err(error)) if error.status == StatusCode::CONFLICT => {
+            return Err(error);
+        }
+        _ => {
+            tracing::debug!("Home media artwork unavailable");
+            HashSet::new()
+        }
+    };
+    for item in rows.iter_mut().flat_map(|row| &mut row.items) {
         item.poster_iid = item.poster_iid.filter(|iid| allowed.contains(iid));
         item.backdrop_iid =
             item.backdrop_iid.filter(|iid| allowed.contains(iid));
@@ -236,7 +267,7 @@ async fn project_continue_backdrops(
         Err(MediaError::Conflict(reason))
             if reason == CATALOG_INDEX_PREPARING =>
         {
-            return authorize_row_art(state, c, items).await;
+            return Ok(());
         }
         Err(error) => return Err(error.into()),
     };
@@ -254,8 +285,35 @@ async fn project_continue_backdrops(
     for item in items.iter_mut() {
         item.backdrop_iid = backdrops.get(&item.media_id).copied();
     }
-    authorize_row_art(state, c, items).await
+    Ok(())
 }
+/// The media are already ranked by the watch repository. Merge once, before
+/// limiting, with the same stable ID tie-break. Clients keep ordinary playback
+/// targets in their native list and use the returned positions for presentation.
+fn place_channels(
+    watch: &mut Vec<ferrex_core::domain::watch::ContinueWatchingItem>,
+    channels: &HomeChannelRead,
+    limit: usize,
+) -> Vec<HomeChannelSlot> {
+    let mut result = Vec::new();
+    for (watched, slot) in &channels.recent {
+        let before = watch.partition_point(|item| {
+            item.last_watched > *watched
+                || (item.last_watched == *watched
+                    && item.card_media_id <= slot.channel_id)
+        });
+        let index = before + result.len();
+        if index >= limit {
+            break;
+        }
+        let mut placed = slot.clone();
+        placed.continue_index = Some(index as u32);
+        result.push(placed);
+    }
+    watch.truncate(limit.saturating_sub(result.len()));
+    result
+}
+
 pub async fn read(
     State(state): State<AppState>,
     Extension(c): Extension<AuthorizedCorpus>,
@@ -292,17 +350,20 @@ pub async fn read(
         }
     };
     let (
-        layout_revision,
-        prefs,
-        enrollment,
-        catalog_revision,
-        channels,
-        retained_nonempty,
-        management,
+        (
+            layout_revision,
+            prefs,
+            enrollment,
+            catalog_revision,
+            channels,
+            retained_nonempty,
+            management,
+        ),
+        display,
     ) = if source_aware {
         tokio::time::timeout(
             Duration::from_secs(5),
-            repo.snapshot_sources_with_management(&c),
+            repo.snapshot_for_display(&c, separate_channel_resume),
         )
         .await
         .map_err(|_| {
@@ -317,13 +378,16 @@ pub async fn read(
             repo.snapshot(&c).await.map_err(error)?;
         let revision_key = catalog.revision_for(&prefs);
         (
-            revision,
-            prefs,
-            enrollment,
-            revision_key,
-            None,
-            false,
-            HomeChannelsConfigStateV1::NotConfigured,
+            (
+                revision,
+                prefs,
+                enrollment,
+                revision_key,
+                None,
+                false,
+                HomeChannelsConfigStateV1::NotConfigured,
+            ),
+            HomeChannelRead::default(),
         )
     };
     // One budget across all rows; never reset a per-row timer into an unbounded GET.
@@ -337,6 +401,7 @@ pub async fn read(
         .collect::<Vec<_>>();
     let mut evaluations = None;
     let mut rows = vec![];
+    let mut channel_slots = Vec::new();
     for pref in prefs {
         if pref.hidden && !q.include_hidden {
             continue;
@@ -346,7 +411,8 @@ pub async fn read(
                 .as_ref()
                 .map(|c| c.channel_ids.clone())
                 .unwrap_or_default();
-            let unavailable = retained_nonempty && channel_ids.is_empty();
+            let unavailable =
+                !pref.hidden && retained_nonempty && channel_ids.is_empty();
             rows.push(HomeRow {
                 row_key: pref.row_key,
                 kind: HomeRowKind::Channels,
@@ -450,17 +516,18 @@ pub async fn read(
                                 .await?;
                     }
                 } else if resume {
-                    let watch = state
+                    let mut watch = state
                         .unit_of_work()
                         .watch_status
                         .get_continue_watching_authorized(&c, limit as usize)
                         .await?;
+                    let placed =
+                        place_channels(&mut watch, &display, limit as usize);
                     row.items = watch
                         .iter()
                         .map(discovery_item_from_continue_watching)
                         .collect();
-                    project_continue_backdrops(&state, &c, &mut row.items)
-                        .await?;
+                    channel_slots = placed;
                 } else {
                     if evaluations.is_none() {
                         let keys = catalog_keys
@@ -538,11 +605,39 @@ pub async fn read(
         }
         rows.push(row);
     }
-    let continue_channel_ids = if separate_channel_resume {
-        repo.continue_channel_ids(&c).await.map_err(error)?
-    } else {
-        Vec::new()
+    let continue_channel_ids: Vec<_> =
+        channel_slots.iter().map(|slot| slot.channel_id).collect();
+    let placed: HashSet<_> = continue_channel_ids.iter().copied().collect();
+    channel_slots.extend(
+        display
+            .shelf
+            .into_iter()
+            .filter(|slot| !placed.contains(&slot.channel_id)),
+    );
+    // Only decorate cards that survived the mixed limit. A slow image lookup
+    // must not hold the layout lock or consume the Home evaluation budget.
+    let art_deadline =
+        deadline.min(tokio::time::Instant::now() + Duration::from_millis(250));
+    let channel_art = async {
+        if channel_slots.is_empty() {
+            return;
+        }
+        match tokio::time::timeout_at(
+            art_deadline,
+            repo.attach_channel_art(&c, &mut channel_slots),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => tracing::warn!("Home channel artwork unavailable"),
+            Err(_) => tracing::debug!("Home channel artwork timed out"),
+        }
     };
+    let (media_art, ()) = tokio::join!(
+        authorize_home_art(&state, &c, &mut rows, art_deadline),
+        channel_art,
+    );
+    media_art?;
     let current = state
         .unit_of_work()
         .content_access
@@ -575,6 +670,7 @@ pub async fn read(
         rows,
         channels_config_v1: source_aware.then_some(management),
         continue_channel_ids,
+        channel_slots,
         row_sources: Some(ferrex_core::domain::home::source_support(
             source_aware,
         )),

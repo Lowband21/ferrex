@@ -470,3 +470,76 @@ Resume: HomeChannelWindow {
     ],
     has_more: false,
 }
+Channel placements: [
+    HomeChannelPlacement {
+        channel_id: "00000000-0000-4000-8000-0000000000c3",
+        title: "Weekend films",
+        poster: Some(
+            HomeChannelArtwork {
+                iid: "00000000-0000-4000-8000-0000000000a3",
+                category: Some(
+                    Poster,
+                ),
+                x: 500,
+                y: 0,
+                width: 9000,
+                height: 10000,
+            },
+        ),
+        backdrop: Some(
+            HomeChannelArtwork {
+                iid: "00000000-0000-4000-8000-0000000000b3",
+                category: Some(
+                    Backdrop,
+                ),
+                x: 500,
+                y: 0,
+                width: 9000,
+                height: 10000,
+            },
+        ),
+        personal: false,
+        session_id: "00000000-0000-4000-8000-0000000000d3",
+        session_revision: 7,
+        has_position: true,
+        progress: Some(
+            0.25,
+        ),
+        continue_index: Some(
+            1,
+        ),
+    },
+    HomeChannelPlacement {
+        channel_id: "00000000-0000-4000-8000-0000000000c1",
+        title: "Following",
+        poster: Some(
+            HomeChannelArtwork {
+                iid: "00000000-0000-4000-8000-0000000000a1",
+                category: None,
+                x: 0,
+                y: 0,
+                width: 10000,
+                height: 10000,
+            },
+        ),
+        backdrop: None,
+        personal: true,
+        session_id: "00000000-0000-4000-8000-0000000000d1",
+        session_revision: 1,
+        has_position: false,
+        progress: None,
+        continue_index: None,
+    },
+    HomeChannelPlacement {
+        channel_id: "00000000-0000-4000-8000-0000000000c2",
+        title: "Shorts",
+        poster: None,
+        backdrop: None,
+        personal: true,
+        session_id: "00000000-0000-4000-8000-0000000000d2",
+        session_revision: 1,
+        has_position: false,
+        progress: None,
+        continue_index: None,
+    },
+]

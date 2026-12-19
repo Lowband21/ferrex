@@ -4,7 +4,8 @@ use ferrex_client_core::{
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
     references::{
         ContentId, ContentKind, ContentResolution, ContentRoute,
-        ReferenceRequest, ResolvedCredit, ResolvedMovie, ResolvedRelated,
+        ProgrammeReference, ReferenceRequest, ResolvedCredit, ResolvedMovie,
+        ResolvedRelated,
     },
 };
 use std::sync::Arc;
@@ -37,6 +38,18 @@ pub struct ContentResolution {
     pub route: Option<ContentRoute>,
 }
 
+#[uniffi::remote(Record)]
+pub struct ProgrammeReference {
+    pub route: ContentRoute,
+    pub tmdb_series_id: Option<u64>,
+    pub series_title: Option<String>,
+    pub season_number: Option<u16>,
+    pub episode_number: Option<u16>,
+    pub poster: Option<String>,
+    pub backdrop: Option<String>,
+    pub still: Option<String>,
+}
+
 /// A bounded reference request tied to its verified authority.
 #[derive(Debug, uniffi::Object)]
 pub struct ReferenceRequestHandle(ReferenceRequest);
@@ -67,6 +80,16 @@ impl ReferenceRequestHandle {
         body: Vec<u8>,
     ) -> Result<Vec<ContentResolution>, ResponseError> {
         self.0.decode(status, retry_after.as_deref(), &body)
+    }
+
+    pub fn decode_programmes(
+        &self,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<Vec<ProgrammeReference>, ResponseError> {
+        self.0
+            .decode_programmes(status, retry_after.as_deref(), &body)
     }
 
     pub fn decode_series(

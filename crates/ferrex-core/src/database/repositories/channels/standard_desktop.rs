@@ -1,6 +1,7 @@
 //! Read existing channel state in one snapshot; never run a programming command.
 use super::*;
 use crate::{
+    api::types::home::HomeChannelSlot,
     database::repositories::{
         collections::channel_source::corpus_on,
         watch_status::programme_identities_on,
@@ -18,6 +19,22 @@ impl PostgresChannelRepository {
         corpus: &AuthorizedCorpus,
         requested_ids: &[Uuid],
     ) -> crate::error::Result<Vec<Uuid>> {
+        Ok(self
+            .authorized_channel_slots_on(tx, corpus, requested_ids)
+            .await?
+            .into_iter()
+            .map(|slot| slot.channel_id)
+            .collect())
+    }
+
+    /// A Home window needs the kind and the saved cursor. Keep the full
+    /// session (including its ticket and programme) out of this display read.
+    pub(crate) async fn authorized_channel_slots_on(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        corpus: &AuthorizedCorpus,
+        requested_ids: &[Uuid],
+    ) -> Result<Vec<HomeChannelSlot>> {
         if requested_ids.len() > HOME_CHANNEL_SUMMARIES_MAX
             || requested_ids.iter().any(Uuid::is_nil)
             || requested_ids.iter().collect::<HashSet<_>>().len()
@@ -34,85 +51,137 @@ impl PostgresChannelRepository {
             return Err(conflict("channel_home_authority_changed"));
         }
         let values = sqlx::query!(
-            r#"SELECT id,document,CASE WHEN COALESCE(document->>'kind','finite')='finite' THEN COALESCE(content_account_can_read_channel_preview($1,document->'definition'->'preview') AND content_account_can_read_entries($1,document->'session'->'lineup'->'entries'),false) ELSE true END AS "readable!" FROM channels WHERE owner_id=$1 AND id=ANY($2)"#,
-            current.account_id(),
-            requested_ids,
-        )
-        .fetch_all(&mut **tx)
-        .await?;
+            r#"SELECT id, document->>'kind' AS "kind?", document->'definition' AS "definition!",
+                    document #>> '{session,id}' AS "session_id?",
+                    document #>> '{session,revision}' AS "revision?",
+                    document #>> '{session,position_ms}' AS "position?",
+                    document #>> '{session,duration_ms}' AS "duration?",
+                    CASE WHEN COALESCE(document->>'kind','finite')='finite' THEN
+                       COALESCE(content_account_can_read_channel_preview($1,document->'definition'->'preview')
+                          AND content_account_can_read_entries($1,document->'session'->'lineup'->'entries'),false)
+                    ELSE true END AS "readable!"
+               FROM channels WHERE owner_id=$1 AND id=ANY($2)"#,
+            current.account_id(),requested_ids,
+        ).fetch_all(&mut **tx).await?;
         let mut documents = values
             .into_iter()
-            .map(|r| (r.id, (r.document, r.readable)))
+            .filter(|row| row.readable)
+            .map(|row| (row.id, row))
             .collect::<HashMap<_, _>>();
-        let libraries = current
-            .library_ids()
-            .iter()
-            .map(|id| id.0)
-            .collect::<Vec<_>>();
-        let mut authorized = Vec::new();
-        for id in requested_ids {
-            let Some((document, readable)) = documents.remove(id) else {
+        let mut candidates = Vec::new();
+        let mut series = HashSet::new();
+        let mut collections = HashSet::new();
+        for &id in requested_ids {
+            let Some(row) = documents.remove(&id) else {
                 continue;
             };
-            if !readable {
-                continue;
-            }
-            match document.get("kind").and_then(Value::as_str) {
+            let (kind, title, sources) = match row.kind.as_deref() {
                 Some("personal") => {
                     let definition: PersonalChannelDefinitionV2 =
-                        serde_json::from_value(document["definition"].clone())?;
-                    if definition.id != *id {
+                        serde_json::from_value(row.definition)?;
+                    if definition.id != id {
                         return Err(invalid("channel_home_document_invalid"));
                     }
-                    let mut allowed = true;
-                    // Check authored reference access, never resolve collection
-                    // members, playable episodes, forecasts or retained turns.
-                    // Empty future sources are valid owned metadata.
+                    if definition.archived {
+                        continue;
+                    }
                     for entry in &definition.sources {
-                        let readable = match entry.source {
-                            PersonalChannelSource::Collection { collection_id } =>
-                                collection_available_on(tx, &current, collection_id).await?,
-                            PersonalChannelSource::Series { media_id: MediaID::Series(series_id) } =>
-                                sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM series WHERE id=$1 AND library_id=ANY($2)) AS "readable!""#,
-                                    series_id.0, &libraries).fetch_one(&mut **tx).await?,
-                            PersonalChannelSource::Series { .. } => return Err(invalid("channel_source_series_required")),
-                        };
-                        if !readable {
-                            allowed = false;
-                            break;
+                        match entry.source {
+                            PersonalChannelSource::Collection {
+                                collection_id,
+                            } => {
+                                collections.insert(collection_id.0);
+                            }
+                            PersonalChannelSource::Series {
+                                media_id: MediaID::Series(series_id),
+                            } => {
+                                series.insert(series_id.0);
+                            }
+                            PersonalChannelSource::Series { .. } => {
+                                return Err(invalid(
+                                    "channel_source_series_required",
+                                ));
+                            }
                         }
                     }
-                    if allowed {
-                        authorized.push(*id);
-                    }
+                    (
+                        HomeChannelKindV1::Personal,
+                        definition.title,
+                        definition.sources,
+                    )
                 }
                 None | Some("finite") => {
                     let definition: ChannelDefinition =
-                        serde_json::from_value(document["definition"].clone())?;
-                    if definition.id != *id {
+                        serde_json::from_value(row.definition)?;
+                    if definition.id != id {
                         return Err(invalid("channel_home_document_invalid"));
                     }
-                    // Directory qualification validates sealed collection
-                    // evidence. An unavailable source is presentation state,
-                    // not a new denial of readable finite channel metadata.
-                    match self
-                        .disclose_definition_on(
-                            &mut **tx,
-                            &current,
-                            definition,
-                            Some(COLLECTION_SOURCE_VERSION),
-                        )
-                        .await
-                    {
-                        Ok(_) => authorized.push(*id),
-                        Err(MediaError::NotFound(_)) => {}
-                        Err(error) => return Err(error),
+                    if definition.archived {
+                        continue;
                     }
+                    // The batch already checked owner, preview and lineup.
+                    // Check the seal without repeating the preview query or
+                    // loading directory-only collection state for every card.
+                    collection_source::saved_collection(
+                        &current,
+                        &definition.preview,
+                    )?;
+                    (
+                        HomeChannelKindV1::Finite,
+                        definition.preview.request.title,
+                        Vec::new(),
+                    )
                 }
                 _ => return Err(invalid("channel_home_document_invalid")),
-            }
+            };
+            let session_id = row
+                .session_id
+                .and_then(|id| Uuid::parse_str(&id).ok())
+                .filter(|id| !id.is_nil())
+                .ok_or_else(|| invalid("channel_home_document_invalid"))?;
+            let slot = HomeChannelSlot {
+                channel_id: id,
+                title,
+                poster: None,
+                backdrop: None,
+                kind,
+                session_id,
+                session_revision: row
+                    .revision
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| invalid("channel_home_document_invalid"))?,
+                position_ms: row
+                    .position
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_default(),
+                duration_ms: row
+                    .duration
+                    .and_then(|v| v.parse().ok())
+                    .filter(|duration| *duration > 0),
+                continue_index: None,
+            };
+            candidates.push((slot, sources));
         }
-        Ok(authorized)
+        // Check all authored references in a single trip, including duplicates
+        // shared by channels. Never resolve collection members or programme turns.
+        let (readable_series, readable_collections) =
+            readable_sources_on(tx, &current, series, collections).await?;
+        Ok(candidates
+            .into_iter()
+            .filter_map(|(slot, sources)| {
+                sources
+                    .iter()
+                    .all(|entry| match entry.source {
+                        PersonalChannelSource::Collection { collection_id } => {
+                            readable_collections.contains(&collection_id.0)
+                        }
+                        PersonalChannelSource::Series { media_id } => {
+                            readable_series.contains(media_id.as_uuid())
+                        }
+                    })
+                    .then_some(slot)
+            })
+            .collect())
     }
 
     pub async fn home_channel_summaries(
@@ -224,17 +293,6 @@ impl PostgresChannelRepository {
             unavailable_channel_ids,
         })
     }
-}
-
-async fn collection_available_on(
-    tx: &mut Transaction<'_, Postgres>,
-    corpus: &AuthorizedCorpus,
-    id: CollectionId,
-) -> Result<bool> {
-    let libraries: Vec<_> =
-        corpus.library_ids().iter().map(|id| id.0).collect();
-    Ok(sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND kind<>'system' AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($3))) AS "available!""#,
-        id.0, corpus.account_id(), &libraries).fetch_one(&mut **tx).await?)
 }
 
 async fn readable_sources_on(

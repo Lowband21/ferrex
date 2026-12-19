@@ -68,6 +68,19 @@ const AUTHORITY: Class = Class::Shared(
 
 const INDEX_UNAVAILABLE: &str = "Malformed: the index is unavailable and sorting falls back to disabled (iOS LibraryCatalogModels.swift); Android's lenient stamp read goes away when it switches (verdict)";
 
+const fn channel_art_probe(path: &'static str, probe: Probe) -> Strict {
+    Strict {
+        root: "home_sources",
+        path,
+        probe,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "Home drops an unsupported channel artwork override without changing its placement",
+        ),
+        fallback: "use programme art or the channel placeholder",
+    }
+}
+
 pub(crate) const TABLE: &[Strict] = &[
     Strict {
         root: "admin_scans",
@@ -771,6 +784,45 @@ pub(crate) const TABLE: &[Strict] = &[
         ),
         fallback: HOME_FAILS,
     },
+    Strict {
+        root: "home_sources",
+        path: "$.data.channel_slots[].kind",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "the channel kind selects the playback and detail routes and must agree with the summary",
+        ),
+        fallback: HOME_FAILS,
+    },
+    channel_art_probe(
+        "$.data.channel_slots[].poster.origin",
+        Probe::UnknownVariant,
+    ),
+    channel_art_probe(
+        "$.data.channel_slots[].poster.image_source",
+        Probe::UnknownVariant,
+    ),
+    channel_art_probe(
+        "$.data.channel_slots[].poster.image_source<catalog>.category",
+        Probe::UnknownVariant,
+    ),
+    channel_art_probe("$.data.channel_slots[].poster.crop", Probe::UnknownKey),
+    channel_art_probe(
+        "$.data.channel_slots[].backdrop.origin",
+        Probe::UnknownVariant,
+    ),
+    channel_art_probe(
+        "$.data.channel_slots[].backdrop.image_source",
+        Probe::UnknownVariant,
+    ),
+    channel_art_probe(
+        "$.data.channel_slots[].backdrop.image_source<catalog>.category",
+        Probe::UnknownVariant,
+    ),
+    channel_art_probe(
+        "$.data.channel_slots[].backdrop.crop",
+        Probe::UnknownKey,
+    ),
     Strict {
         root: "home_sources",
         path: "$.data.channels_config_v1",

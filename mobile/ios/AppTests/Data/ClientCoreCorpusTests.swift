@@ -80,6 +80,21 @@ final class ClientCoreCorpusTests: XCTestCase {
         XCTAssertEqual(severance.playback?.targetMediaKind, .episode)
         XCTAssertEqual(severance.playback?.targetMediaId, "00000000-0000-4000-8000-000000000401")
 
+        let placements = every.channelPlacements(offset: 0, limit: .max)
+        XCTAssertEqual(placements.count, 3)
+        let between = try XCTUnwrap(placements.first)
+        XCTAssertEqual(between.channelId, every.channelIds(list: .resume, offset: 0, limit: 1).channelIds.first)
+        XCTAssertEqual(between.continueIndex, 1)
+        XCTAssertTrue(between.hasPosition)
+        XCTAssertEqual(between.progress, 0.25)
+        XCTAssertEqual(between.backdrop?.category, .backdrop)
+        XCTAssertEqual(between.backdrop?.width, 9000)
+        let shelf = try XCTUnwrap(every.channelPlacements(offset: 1, limit: 1).first)
+        XCTAssertTrue(shelf.personal)
+        XCTAssertNil(shelf.continueIndex)
+        XCTAssertNotNil(shelf.poster)
+        XCTAssertNil(shelf.poster?.category)
+
         let saved = try HomeHandle.decode(read: aware, status: 200, retryAfter: nil,
                                           body: Corpus.homeSourcesNoChannelsSaved.body)
         XCTAssertEqual([saved.summary().rowCount, saved.summary().itemCount], [2, 2])
