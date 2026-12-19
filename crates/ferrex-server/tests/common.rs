@@ -88,6 +88,7 @@ pub async fn build_test_app_with_hooks<H: StartupHooks>(
     build_test_app_internal(
         pool,
         hooks,
+        None,
         false,
         None,
         #[cfg(feature = "demo")]
@@ -108,6 +109,7 @@ pub async fn build_test_app_with_hooks_and_intelligence_provider<
     build_test_app_internal(
         pool,
         hooks,
+        None,
         false,
         Some((config, provider)),
         #[cfg(feature = "demo")]
@@ -127,6 +129,7 @@ pub async fn build_test_demo_app_with_hooks<H: StartupHooks>(
     build_test_app_internal(
         pool,
         hooks,
+        None,
         false,
         None,
         Some((demo_options, demo_plan_provider)),
@@ -142,7 +145,26 @@ pub async fn build_test_app_with_transport_security<H: StartupHooks>(
     build_test_app_internal(
         pool,
         hooks,
+        None,
         true,
+        None,
+        #[cfg(feature = "demo")]
+        None,
+    )
+    .await
+}
+
+#[allow(unused)]
+pub async fn build_test_app_with_media_root<H: StartupHooks>(
+    pool: PgPool,
+    hooks: &H,
+    root: std::path::PathBuf,
+) -> Result<TestApp> {
+    build_test_app_internal(
+        pool,
+        hooks,
+        Some(root),
+        false,
         None,
         #[cfg(feature = "demo")]
         None,
@@ -153,6 +175,7 @@ pub async fn build_test_app_with_transport_security<H: StartupHooks>(
 async fn build_test_app_internal<H: StartupHooks>(
     pool: PgPool,
     hooks: &H,
+    media_root: Option<std::path::PathBuf>,
     enforce_transport_security: bool,
     intelligence: Option<(
         IntelligenceRunManagerConfig,
@@ -223,7 +246,10 @@ async fn build_test_app_internal<H: StartupHooks>(
         .config;
     config.database.primary_url = None;
     config.redis = None;
-    config.media.root = None;
+    if media_root.is_some() {
+        config.media.catalog_rehearsal = true;
+    }
+    config.media.root = media_root;
     config.cors.allowed_origins.clear();
     config.cors.allowed_methods = vec!["GET".into(), "POST".into()];
     config.cors.allowed_headers = vec!["authorization".into()];

@@ -534,6 +534,22 @@ async fn wire_app_resources(
         libraries
     };
 
+    #[cfg(feature = "demo")]
+    let watch_catalog = demo_coordinator.is_none();
+    #[cfg(not(feature = "demo"))]
+    let watch_catalog = true;
+    if watch_catalog && config.media.catalog_rehearsal {
+        orchestrator
+            .restore_catalog_watches(
+                ferrex_core::domain::scan::catalog::MediaTools {
+                    ffmpeg: config.ffmpeg.ffmpeg_path.clone().into(),
+                    ffprobe: config.ffmpeg.ffprobe_path.clone().into(),
+                },
+            )
+            .await
+            .context("failed to restore catalog watches")?;
+    }
+
     let mut watch_enabled = 0usize;
     for library in &libraries {
         if library.watch_for_changes {

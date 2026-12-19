@@ -11,6 +11,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use super::collections::channel_source::corpus_on;
 
 mod browse;
+mod detail;
 #[cfg(feature = "scan-runtime")]
 mod inventory;
 #[cfg(feature = "scan-runtime")]

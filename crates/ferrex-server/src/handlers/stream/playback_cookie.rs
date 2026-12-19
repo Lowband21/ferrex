@@ -140,7 +140,7 @@ pub(super) fn guard_body(
 /// `authorized` answers the grant's current expiry, or `None` once it is no
 /// longer valid. The deadline always follows the latest answer; a check that
 /// stalls cannot postpone it.
-fn bounded_body<F, Fut>(
+pub(crate) fn bounded_body<F, Fut>(
     body: axum::body::Body,
     expires_at: chrono::DateTime<chrono::Utc>,
     recheck: std::time::Duration,
@@ -152,41 +152,48 @@ where
         + Send,
 {
     use futures_util::StreamExt;
+    use tokio::time::Instant;
     let deadline_at = |expires_at: chrono::DateTime<chrono::Utc>| {
+        let now = Instant::now();
         let remaining = (expires_at - chrono::Utc::now())
             .to_std()
             .unwrap_or_default();
-        tokio::time::Instant::now() + remaining
+        now + remaining
     };
     let mut deadline = deadline_at(expires_at);
+    // Count idle time before the first poll against the same grant.
+    let mut check = tokio::time::interval_at(Instant::now() + recheck, recheck);
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let stream = async_stream::stream! {
         let mut chunks = body.into_data_stream();
-        let mut check = tokio::time::interval(recheck);
-        // Request authorization has just been checked. Do not duplicate that read.
-        check.tick().await;
-        loop {
+        // A ready chunk can win before the timer driver wakes an expired
+        // sleep. Check the deadline both before polling and before delivery.
+        while Instant::now() < deadline {
             tokio::select! {
                 biased;
-                _ = tokio::time::sleep_until(deadline) => {
-                    yield Err(std::io::Error::other("playback authority expired"));
-                    break;
-                }
+                _ = tokio::time::sleep_until(deadline) => break,
                 _ = check.tick() => {
                     // A stalled database must not postpone expiry or keep sending.
                     match tokio::time::timeout_at(deadline, authorized()).await {
-                        Ok(Some(current)) => deadline = deadline_at(current),
+                        Ok(Some(current)) if Instant::now() < deadline => {
+                            deadline = deadline_at(current);
+                        }
                         _ => {
                             yield Err(std::io::Error::other("playback authority unavailable"));
-                            break;
+                            return;
                         }
                     }
                 }
                 chunk = chunks.next() => match chunk {
-                    Some(chunk) => yield chunk.map_err(std::io::Error::other),
-                    None => break,
+                    Some(chunk) if Instant::now() < deadline => {
+                        yield chunk.map_err(std::io::Error::other);
+                    }
+                    Some(_) => break,
+                    None => return,
                 }
             }
         }
+        yield Err(std::io::Error::other("playback authority expired"));
     };
     axum::body::Body::from_stream(stream)
 }
@@ -216,6 +223,20 @@ mod body_tests {
             || async { Some(chrono::Utc::now() + chrono::Duration::hours(1)) },
         );
         assert!(body.into_data_stream().next().await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn idle_body_observes_updated_expiry_before_the_first_read() {
+        let body = bounded_body(
+            Body::from("secret media"),
+            after(60_000),
+            std::time::Duration::from_millis(10),
+            || async { Some(after(-1)) },
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let mut chunks = body.into_data_stream();
+        assert!(matches!(chunks.next().await, Some(Err(_))));
+        assert!(chunks.next().await.is_none());
     }
 
     #[tokio::test]

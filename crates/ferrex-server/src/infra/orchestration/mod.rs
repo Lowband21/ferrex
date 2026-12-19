@@ -4,6 +4,8 @@
 //! together so the REST server can enqueue work, observe progress, and drive
 //! follow-up automation using the same runtime that production nodes execute.
 
+mod catalog;
+
 use std::{
     fmt,
     sync::{
@@ -127,6 +129,7 @@ pub struct ScanOrchestrator {
     actors: Arc<ActorSystem>,
     cursors: Arc<PostgresCursorRepository>,
     events: Arc<InProcJobEventBus>,
+    catalog: Arc<catalog::CatalogCommands>,
     watchers: Arc<FsWatchService<ScanWatchObserver>>,
     watch_observer: Arc<ScanWatchObserver>,
     correlations: CorrelationCache,
@@ -179,7 +182,7 @@ impl ScanOrchestrator {
             Arc::clone(&unit_of_work),
             Arc::clone(&events),
             correlations.clone(),
-            file_filters,
+            file_filters.clone(),
         ));
 
         let dispatcher_actors = DispatcherActors::new(
@@ -250,7 +253,12 @@ impl ScanOrchestrator {
                 .build()?,
         );
 
-        let command_executor: Arc<dyn LibraryCommandExecutor> = runtime.clone();
+        let catalog=Arc::new(catalog::CatalogCommands::new(
+            runtime.clone(),
+            ferrex_core::database::repositories::catalog::PostgresCatalogRepository::new(queue.pool().clone()),
+            file_filters,missing_file_grace,
+        ));
+        let command_executor: Arc<dyn LibraryCommandExecutor> = catalog.clone();
         let file_change_bus: Arc<dyn FileChangeEventBus> =
             Arc::new(PostgresFileChangeEventBus::new(queue.pool().clone()));
         let watch_observer = Arc::new(ScanWatchObserver::default());
@@ -267,6 +275,7 @@ impl ScanOrchestrator {
             actors,
             cursors,
             events,
+            catalog,
             watchers,
             watch_observer,
             correlations,
@@ -370,6 +379,7 @@ impl ScanOrchestrator {
     }
 
     pub async fn unregister_library_watch(&self, library_id: LibraryId) {
+        self.catalog.remove(library_id).await;
         self.watchers.unregister_library(library_id).await;
     }
 
@@ -419,16 +429,16 @@ impl ScanOrchestrator {
     pub async fn incremental_status(
         &self,
     ) -> Result<IncrementalScanStatusView> {
-        let libraries = self.unit_of_work.libraries.list_libraries().await?;
-        let enabled_libraries = libraries.iter().filter(|l| l.enabled).count();
-        let auto_scan_libraries = libraries
-            .iter()
-            .filter(|l| l.enabled && l.auto_scan)
-            .count();
-        let watch_enabled_libraries = libraries
-            .iter()
-            .filter(|l| l.enabled && l.watch_for_changes)
-            .count();
+        // This global operator view is restricted to principals permitted
+        // to read every library. Do not count only the film projection.
+        let totals=sqlx::query!(
+            r#"SELECT count(*) AS "enabled!",count(*) FILTER(WHERE auto_scan) AS "automatic!",
+                count(*) FILTER(WHERE watch_for_changes) AS "watched!"
+                FROM ferrex.libraries WHERE enabled"#
+        ).fetch_one(self.runtime.queue().pool()).await?;
+        let enabled_libraries = totals.enabled as usize;
+        let auto_scan_libraries = totals.automatic as usize;
+        let watch_enabled_libraries = totals.watched as usize;
 
         let watcher_runtime = self.watchers.runtime_snapshot().await;
         let (watcher_error_count, last_watcher_error) =

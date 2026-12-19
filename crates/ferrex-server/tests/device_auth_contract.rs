@@ -30,6 +30,10 @@ fn bearer(token: &str) -> String {
 
 async fn spawn(pool: PgPool) -> Result<(TestServer, AppState, TempDir)> {
     let app = build_test_app_with_hooks(pool, &NoopStartupHooks).await?;
+    serve(app)
+}
+
+fn serve(app: common::TestApp) -> Result<(TestServer, AppState, TempDir)> {
     let (router, state, tempdir) = app.into_parts();
     let router: Router<()> = router.with_state(state.clone());
     let make_service =
@@ -474,7 +478,15 @@ async fn password_device_login_returns_auth_token_and_persists_metadata(
 async fn pin_login_profiles_lockout_and_revoked_fallback(
     pool: PgPool,
 ) -> Result<()> {
-    let (server, state, _tempdir) = spawn(pool.clone()).await?;
+    use ferrex_core::api::types::catalog::{VERSION, VERSION_HEADER};
+    let media = tempfile::tempdir()?;
+    let app = common::build_test_app_with_media_root(
+        pool.clone(),
+        &NoopStartupHooks,
+        media.path().to_owned(),
+    )
+    .await?;
+    let (server, state, _tempdir) = serve(app)?;
     let username = "pin_contract_user";
     let password = "PinSecret#123";
     let user_id = create_user(&state, username, password).await?;
@@ -574,6 +586,32 @@ async fn pin_login_profiles_lockout_and_revoked_fallback(
     let pin_access = pin_body["data"]["access_token"].as_str().unwrap();
     assert_pin_viewer_bootstrap(&server, pin_access, user_id).await?;
 
+    // A viewing login may read the user's own catalog. The POST on that
+    // same path and all library administration require a full login,
+    // even when the account itself is an administrator.
+    let catalog = |token: &str| {
+        server
+            .get(v1::catalog::LIBRARIES)
+            .add_header("Authorization", bearer(token))
+            .add_header(VERSION_HEADER, VERSION)
+    };
+    catalog(pin_access).await.assert_status_ok();
+    for request in [
+        server.post(v1::catalog::LIBRARIES),
+        server.put(v1::catalog::MEMBERSHIP),
+        server.post(
+            &v1::catalog::SCAN
+                .replace("{library}", &Uuid::new_v4().to_string()),
+        ),
+    ] {
+        request
+            .add_header("Authorization", bearer(pin_access))
+            .add_header(VERSION_HEADER, VERSION)
+            .json(&json!({}))
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+
     // Even a URL ticket bound to this trusted device has no PIN provenance.
     for binding in [None, Some(device_session_id)] {
         let ticket = state
@@ -584,6 +622,9 @@ async fn pin_login_profiles_lockout_and_revoked_fallback(
                 chrono::Duration::hours(1),
             )
             .await?;
+        catalog(ticket.as_str())
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
         server
             .put(v1::users::CURRENT_PREFERENCES)
             .add_header("Authorization", bearer(ticket.as_str()))

@@ -12,6 +12,9 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
                 | v1::users::CURRENT_PREFERENCES
                 | v1::roles::MY_PERMISSIONS
                 | "/api/v1/users/me/content-access"
+                | v1::catalog::LIBRARIES
+                | v1::catalog::RESOURCE
+                | v1::catalog::ARTWORK
                 | v1::native::CAPABILITIES
                 | v1::home::ROOT
                 | v1::libraries::COLLECTION
@@ -47,6 +50,12 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
         matches!(
             route,
             "/api/v1/users/me/content-access/verify"
+                | v1::catalog::PAGE
+                | v1::catalog::CHANGES
+                | v1::catalog::CHILDREN
+                | v1::catalog::DETAIL
+                | v1::catalog::OPEN
+                | v1::catalog::POSITION
                 | v1::home::READ_ROWS
                 | v1::libraries::ALL_INDICES
                 | v1::libraries::FILTERED_INDICES

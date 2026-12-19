@@ -177,7 +177,10 @@ impl ConfigLoader {
             (Some(file_root), _) => Some(file_root),
             (None, env_root) => env_root,
         };
-        let media = MediaConfig { root: media_root };
+        let media = MediaConfig {
+            root: media_root,
+            catalog_rehearsal: file_media.catalog_rehearsal.unwrap_or(false),
+        };
 
         let cache_root = env
             .cache_root

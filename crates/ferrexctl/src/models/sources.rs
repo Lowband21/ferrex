@@ -57,6 +57,8 @@ pub struct FileRedisConfig {
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 pub struct FileMediaConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_rehearsal: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<PathBuf>,
 }
 

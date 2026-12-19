@@ -418,91 +418,131 @@ pub async fn stream_with_progress_handler(
         PlaybackHttpError::from_open_error(&e)
     })?;
 
-    // Size the response from the handle that supplies the body: the scanned
-    // size is stale once a file is replaced in place or still being written.
-    let metadata = file.metadata().await.map_err(|e| {
-        warn!("Failed to stat file {:?}: {}", media_file.path, e);
-        PlaybackHttpError::from_open_error(&e)
-    })?;
-    let file_size = metadata.len();
-    let tag = file_etag(media_id, &metadata);
-    if file_size != media_file.size {
-        debug!(%media_id, scanned = media_file.size, actual = file_size,
+    FileDelivery {
+        media_id,
+        file,
+        content_type,
+        expected_size: media_file.size,
+    }
+    .respond(&state, &headers, guard)
+    .await
+}
+
+/// The caller authorizes and opens one descriptor. Content length, range
+/// validation, ETag and shutdown use that same descriptor for every family.
+pub(crate) struct FileDelivery<'a> {
+    pub media_id: Uuid,
+    pub file: tokio::fs::File,
+    pub content_type: &'a str,
+    pub expected_size: u64,
+}
+impl FileDelivery<'_> {
+    pub async fn respond(
+        self,
+        state: &AppState,
+        headers: &HeaderMap,
+        guard: impl FnOnce(axum::body::Body) -> axum::body::Body,
+    ) -> Result<Response, PlaybackHttpError> {
+        let Self {
+            media_id,
+            file,
+            content_type,
+            expected_size,
+        } = self;
+        // Size the response from the handle that supplies the body: the scanned
+        // size is stale once a file is replaced in place or still being written.
+        let metadata = file
+            .metadata()
+            .await
+            .map_err(|e| PlaybackHttpError::from_open_error(&e))?;
+        let file_size = metadata.len();
+        let tag = file_etag(media_id, &metadata);
+        if file_size != expected_size {
+            debug!(%media_id, scanned = expected_size, actual = file_size,
             "media file size changed since the last scan");
-    }
-
-    let range_request = headers
-        .get(header::RANGE)
-        .filter(|_| range_allowed(&headers, tag.as_ref()))
-        .and_then(|value| value.to_str().ok())
-        .map_or(RangeRequest::Ignored, |range_str| {
-            parse_range_header(range_str, file_size)
-        });
-
-    if range_request == RangeRequest::Unsatisfiable {
-        debug!("Unsatisfiable range request for {} bytes", file_size);
-        return Ok(Response::builder()
-            .status(StatusCode::RANGE_NOT_SATISFIABLE)
-            .header(header::CONTENT_RANGE, format!("bytes */{file_size}"))
-            .header(header::ACCEPT_RANGES, "bytes")
-            .header("Cache-Control", "private, no-store")
-            .body(axum::body::Body::empty())
-            .expect("failed to build RANGE_NOT_SATISFIABLE response"));
-    }
-
-    let mut builder = Response::builder()
-        .header(header::CONTENT_TYPE, content_type)
-        .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CACHE_CONTROL, CACHE_CONTROL_PRIVATE_NO_STORE)
-        .header(header::CONNECTION, "keep-alive");
-    if let Some(tag) = tag {
-        builder = builder.header(header::ETAG, tag);
-    }
-    if let RangeRequest::Satisfiable(range) = range_request {
-        use tokio::io::{AsyncReadExt, AsyncSeekExt};
-
-        debug!("Range request: {}-{}/{}", range.start, range.end, file_size);
-        let mut file = file;
-        if let Err(e) = file.seek(std::io::SeekFrom::Start(range.start)).await {
-            warn!("Failed to seek in file: {}", e);
-            return Err(PlaybackHttpError::internal());
         }
 
-        let content_length = range.end - range.start + 1;
-        let limited_file = file.take(content_length);
+        let range_request = headers
+            .get(header::RANGE)
+            .filter(|_| range_allowed(headers, tag.as_ref()))
+            .and_then(|value| value.to_str().ok())
+            .map_or(RangeRequest::Ignored, |range_str| {
+                parse_range_header(range_str, file_size)
+            });
+
+        if range_request == RangeRequest::Unsatisfiable {
+            debug!("Unsatisfiable range request for {} bytes", file_size);
+            return Ok(Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{file_size}"))
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header("Cache-Control", "private, no-store")
+                .body(axum::body::Body::empty())
+                .expect("failed to build RANGE_NOT_SATISFIABLE response"));
+        }
+
+        let mut builder = Response::builder()
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CACHE_CONTROL, CACHE_CONTROL_PRIVATE_NO_STORE)
+            .header(header::CONNECTION, "keep-alive");
+        if let Some(tag) = tag {
+            builder = builder.header(header::ETAG, tag);
+        }
+        if let RangeRequest::Satisfiable(range) = range_request {
+            use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+            debug!(
+                "Range request: {}-{}/{}",
+                range.start, range.end, file_size
+            );
+            let mut file = file;
+            if let Err(e) =
+                file.seek(std::io::SeekFrom::Start(range.start)).await
+            {
+                warn!("Failed to seek in file: {}", e);
+                return Err(PlaybackHttpError::internal());
+            }
+
+            let content_length = range.end - range.start + 1;
+            let limited_file = file.take(content_length);
+            let body = media_stream_body(
+                limited_file,
+                state.context().shutdown_token(),
+                media_id,
+                range.start,
+                content_length,
+            );
+
+            return Ok(builder
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_LENGTH, content_length.to_string())
+                .header(
+                    header::CONTENT_RANGE,
+                    format!(
+                        "bytes {}-{}/{}",
+                        range.start, range.end, file_size
+                    ),
+                )
+                .body(guard(body))
+                .expect("failed to build PARTIAL_CONTENT response"));
+        }
+
+        // Bounded as well, so a file that grows mid-stream cannot overrun the
+        // declared Content-Length.
         let body = media_stream_body(
-            limited_file,
+            tokio::io::AsyncReadExt::take(file, file_size),
             state.context().shutdown_token(),
             media_id,
-            range.start,
-            content_length,
+            0,
+            file_size,
         );
-
-        return Ok(builder
-            .status(StatusCode::PARTIAL_CONTENT)
-            .header(header::CONTENT_LENGTH, content_length.to_string())
-            .header(
-                header::CONTENT_RANGE,
-                format!("bytes {}-{}/{}", range.start, range.end, file_size),
-            )
+        Ok(builder
+            .status(StatusCode::OK)
+            .header(header::CONTENT_LENGTH, file_size.to_string())
             .body(guard(body))
-            .expect("failed to build PARTIAL_CONTENT response"));
+            .expect("failed to build OK response"))
     }
-
-    // Bounded as well, so a file that grows mid-stream cannot overrun the
-    // declared Content-Length.
-    let body = media_stream_body(
-        tokio::io::AsyncReadExt::take(file, file_size),
-        state.context().shutdown_token(),
-        media_id,
-        0,
-        file_size,
-    );
-    Ok(builder
-        .status(StatusCode::OK)
-        .header(header::CONTENT_LENGTH, file_size.to_string())
-        .body(guard(body))
-        .expect("failed to build OK response"))
 }
 
 /// HLS assets and direct files implement the same single-range semantics.

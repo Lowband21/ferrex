@@ -5,6 +5,8 @@
 
 /// Administrative handlers for demo controls, media roots, scan history, and developer utilities.
 pub mod admin;
+/// Versioned catalog, reading and playback contracts.
+pub mod catalog;
 /// Private channel definitions and explicit playback commands.
 pub mod channels;
 /// Collection browsing, rule preview, and manual-editing handlers.

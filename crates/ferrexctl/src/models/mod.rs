@@ -83,6 +83,8 @@ pub struct RedisConfig {
 
 #[derive(Debug, Clone)]
 pub struct MediaConfig {
+    /// Opt in only on an isolated database with matching clients.
+    pub catalog_rehearsal: bool,
     pub root: Option<PathBuf>,
 }
 

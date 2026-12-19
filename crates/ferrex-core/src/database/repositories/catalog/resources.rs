@@ -100,3 +100,37 @@ impl PostgresCatalogRepository {
         Ok(jpeg)
     }
 }
+
+impl PostgresCatalogRepository {
+    /// Periodic check for a long-running HTTP body. Authentication supplies
+    /// the login ID. Revoking either the login or the library stops the body.
+    pub async fn lease_deadline(
+        &self,
+        corpus: &AuthorizedCorpus,
+        request: &ResourceRequest,
+        session_id: Uuid,
+    ) -> Result<chrono::DateTime<chrono::Utc>> {
+        let target = request.target;
+        if !corpus.permits_library(target.library) {
+            return Err(missing());
+        }
+        let deadline=sqlx::query_scalar!(
+            r#"SELECT least(a.expires_at,s.expires_at) AS "deadline!"
+               FROM ferrex.catalog_leases s JOIN ferrex.auth_sessions a ON a.user_id=s.account_id
+               JOIN ferrex.account_content_policies c ON c.account_id=a.user_id AND c.revision=s.policy_revision
+               JOIN ferrex.content_access_server v ON v.corpus_revision=s.corpus_revision
+               JOIN ferrex.libraries l ON l.id=s.library_id AND l.enabled
+               JOIN ferrex.catalog_manifest_parts p ON p.library_id=s.library_id AND p.item_id=s.item_id
+                 AND p.edition_id=s.edition_id AND p.rendition_id=s.rendition_id
+                 AND p.manifest_revision=s.manifest_revision AND p.available AND NOT p.film_file
+              WHERE s.id=$1 AND a.id=$2 AND s.account_id=$3 AND v.server_id=$4 AND NOT a.revoked
+                AND s.library_id=$5 AND s.item_id=$6 AND s.edition_id=$7 AND s.rendition_id=$8
+                AND s.manifest_revision=$9 AND p.part_id=$10 AND p.asset_revision=$11
+                AND least(a.expires_at,s.expires_at)>clock_timestamp()
+                AND ferrex.content_account_can_read_library(a.user_id,s.library_id)"#,
+            request.lease_id,session_id,corpus.account_id(),corpus.server_id(),target.library.0,target.item.0,
+            request.edition.0,request.rendition.0,request.manifest_revision,request.part.0,request.asset_revision
+        ).fetch_optional(&self.pool).await?.ok_or_else(missing)?;
+        Ok(deadline)
+    }
+}
