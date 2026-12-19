@@ -50,7 +50,7 @@ WITH permitted AS (
 ), movie_aliases AS (
     SELECT mr.id media_id,mr.library_id,w.position,w.duration,w.last_watched,
            true logical,w.media_uuid alias_id
-    FROM user_watch_progress w
+    FROM user_resume_movies w
     JOIN movie_references mr ON mr.id=w.media_uuid
     JOIN media_files f ON f.id=mr.file_id AND f.media_id=mr.id
       AND f.library_id=mr.library_id AND f.media_type='movie'
@@ -61,7 +61,7 @@ WITH permitted AS (
     UNION ALL
     SELECT mr.id,mr.library_id,w.position,w.duration,w.last_watched,
            false,w.media_uuid
-    FROM user_watch_progress w
+    FROM user_resume_movies w
     JOIN media_files f ON f.id=w.media_uuid AND f.media_type='movie'
       AND f.is_available AND f.tombstoned_at IS NULL
     JOIN movie_references mr ON mr.file_id=f.id AND mr.id=f.media_id
@@ -76,7 +76,7 @@ WITH permitted AS (
     SELECT er.series_id,er.id episode_id,s.library_id,er.file_id,
            er.discovered_at,ues.position,ues.duration,ues.last_watched,
            ues.is_completed
-    FROM user_episode_state ues
+    FROM user_resume_episodes ues
     JOIN episode_references er ON er.tmdb_series_id=ues.tmdb_series_id
       AND er.season_number=ues.season_number
       AND er.episode_number=ues.episode_number
@@ -123,7 +123,7 @@ WITH permitted AS (
     JOIN media_files f ON f.id=er.file_id AND (f.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=f.id AND m.episode_id=er.id))
       AND f.library_id=s.library_id AND f.media_type='episode'
       AND f.is_available AND f.tombstoned_at IS NULL
-    LEFT JOIN user_episode_state ues ON ues.user_id=$1
+    LEFT JOIN user_resume_episodes ues ON ues.user_id=$1
       AND ues.tmdb_series_id=er.tmdb_series_id
       AND ues.season_number=er.season_number
       AND ues.episode_number=er.episode_number

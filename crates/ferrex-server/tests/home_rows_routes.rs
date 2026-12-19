@@ -751,7 +751,7 @@ async fn home_library_title_search_keeps_unicode_case_parity_boundary(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn home_continue_groups_channel_origins_without_suppressing_direct_or_legacy_history(
+async fn resume_surfaces_keep_direct_positions_and_next_up_across_channel_updates(
     pool: PgPool,
 ) -> Result<()> {
     use ferrex_core::database::{
@@ -796,11 +796,11 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
             .bind(observed.then_some(1_000_000_i64)).execute(pool).await?;
         Ok(())
     }
-    for n in 1..=6 {
+    for n in [2, 3, 5, 6] {
         fixture::movie_progress(
             &pool,
             owner,
-            id(n),
+            if n == 6 { movie_file(n) } else { id(n) },
             200.0,
             1000.0,
             100 + n as i64,
@@ -820,6 +820,31 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
         )
         .await?;
     }
+    // The projection follows the write origin even for legacy clients without
+    // viewing identities. Simulate the same shared writes as the ledger below.
+    let mut shared = pool.begin().await?;
+    sqlx::query("SET LOCAL ferrex.channel_progress='on'")
+        .execute(&mut *shared)
+        .await?;
+    sqlx::query(
+        "DELETE FROM user_watch_progress WHERE user_id=$1 AND media_uuid=$2",
+    )
+    .bind(owner)
+    .bind(movie_file(6))
+    .execute(&mut *shared)
+    .await?;
+    for n in [1, 2, 4, 6] {
+        sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at)
+                     VALUES($1,$2,0,390,1000,500000,500000) ON CONFLICT(user_id,media_uuid) DO UPDATE SET
+                     position=390,last_watched=500000")
+            .bind(owner).bind(id(n)).execute(&mut *shared).await?;
+    }
+    for (n, ep) in [(1, 1), (4, 1), (3, 2), (5, 2)] {
+        sqlx::query("INSERT INTO user_episode_state(user_id,tmdb_series_id,season_number,episode_number,position,duration,last_watched,is_completed)
+                     VALUES($1,$2,1,$3,1000,1000,600000,true)")
+            .bind(owner).bind(1_000_000_i64+n).bind(ep as i16).execute(&mut *shared).await?;
+    }
+    shared.commit().await?;
     for n in [1, 2, 4, 6] {
         origin(
             &pool,
@@ -882,18 +907,6 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
     // A later channel episode must not erase either direct or legacy series
     // participation. The nominated Next Up episode itself has never been played.
     for n in [3, 5] {
-        fixture::episode_progress(
-            &pool,
-            owner,
-            n as i64,
-            2,
-            1000.0,
-            1000.0,
-            300 + n as i64,
-            true,
-            episode(n, 2),
-        )
-        .await?;
         origin(
             &pool,
             owner,
@@ -990,24 +1003,21 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
     ]
     .into_iter()
     .collect::<std::collections::HashSet<_>>();
-    let legacy_expected = (1..=6)
-        .flat_map(|n| [movie(n), series(n)])
-        .collect::<std::collections::HashSet<_>>();
-    // The indexed/native ordinary API has no channel payload and stays legacy.
+    // All readers agree on the direct targets, with or without channel cards.
     let indexed = read(
         &server,
         &auth,
         &request(vec![window(HomeRowKey::ContinueWatching, 0, 50)]),
     )
     .await;
-    assert_eq!(indexed.windows[0].total, Some(legacy_expected.len() as u32));
+    assert_eq!(indexed.windows[0].total, Some(expected.len() as u32));
     assert_eq!(
         ids(&indexed.windows[0])
             .into_iter()
             .collect::<std::collections::HashSet<_>>(),
-        legacy_expected
+        expected
     );
-    for (s, ep) in [(2, 2), (3, 3), (5, 3), (6, 2)] {
+    for (s, ep) in [(2, 2), (3, 2), (5, 2), (6, 2)] {
         let card = indexed.windows[0]
             .members
             .iter()
@@ -1039,7 +1049,18 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
                 other => panic!("unexpected continue type {other:?}"),
             })
             .collect::<std::collections::HashSet<_>>(),
-        legacy_expected
+        expected
+    );
+    let resumed_movie = ordinary
+        .iter()
+        .find(|item| {
+            item.card_media_id == id(2)
+                && item.media_type == ferrex_model::VideoMediaType::Movie
+        })
+        .unwrap();
+    assert_eq!(
+        (resumed_movie.position, resumed_movie.last_watched),
+        (200.0, 102_000)
     );
     for (path, filtered) in [
         ("/api/v1/home", false),
@@ -1069,11 +1090,7 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
                 .iter()
                 .map(|card| card.media_id)
                 .collect::<std::collections::HashSet<_>>(),
-            if filtered {
-                expected.clone()
-            } else {
-                legacy_expected.clone()
-            },
+            expected,
             "{path}"
         );
         if !filtered {
@@ -1101,22 +1118,38 @@ async fn home_continue_groups_channel_origins_without_suppressing_direct_or_lega
             .as_array()
             .unwrap()
             .len(),
-        legacy_expected.len()
+        expected.len()
     );
-    // Series detail/Next Up still follows shared ordinary history for every series,
-    // including those whose sole played episode originated in a channel.
-    let shared = PostgresWatchStatusRepository::new(pool.clone())
+    let direct = PostgresWatchStatusRepository::new(pool.clone())
         .get_library_series_continue_watching(
             owner,
             LibraryId(libs.series),
             100,
         )
         .await?;
-    assert_eq!(shared.len(), 6);
-    assert!(shared.iter().any(|card| card.series_id == id(1)
-        && card.action_episode_id == Some(episode(1, 2))));
-    assert!(shared.iter().any(|card| card.series_id == id(4)
-        && card.action_episode_id == Some(episode(4, 2))));
+    assert_eq!(direct.len(), 4);
+    assert!(direct.iter().any(|card| card.series_id == id(3)
+        && card.action_episode_id == Some(episode(3, 2))));
+    let global = PostgresWatchStatusRepository::new(pool.clone())
+        .get_user_watch_state_authorized(&corpus)
+        .await?;
+    assert_eq!(global.in_progress[&id(2)].position, 390.0);
+    // The channel consumed the old file alias in the global tables.
+    // A later direct completion must retire that position from Resume.
+    sqlx::query("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) VALUES($1,$2,0,700000)")
+        .bind(owner).bind(id(6)).execute(&pool).await?;
+    sqlx::query(
+        "DELETE FROM user_watch_progress WHERE user_id=$1 AND media_uuid=$2",
+    )
+    .bind(owner)
+    .bind(id(6))
+    .execute(&pool)
+    .await?;
+    let after = watch.get_continue_watching_authorized(&corpus, 50).await?;
+    assert!(!after.iter().any(|item| {
+        item.card_media_id == id(6)
+            && item.media_type == ferrex_model::VideoMediaType::Movie
+    }));
     Ok(())
 }
 

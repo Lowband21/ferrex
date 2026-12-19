@@ -1368,7 +1368,7 @@ async fn continue_watching_bounded_build_matches_full_build_prefixes()
         .await?;
     assert_eq!(corpus.library_ids().len(), 3);
     let full = repo
-        .get_continue_watching_authorized(&corpus, UNBOUNDED, false)
+        .get_continue_watching_authorized(&corpus, UNBOUNDED)
         .await?;
     assert!(full.len() < 100, "fixture must stay below the global cap");
     assert_eq!(
@@ -1400,7 +1400,7 @@ async fn continue_watching_bounded_build_matches_full_build_prefixes()
             .map(continue_item_value)
             .collect::<Vec<_>>();
         let actual = repo
-            .get_continue_watching_authorized(&corpus, limit, false)
+            .get_continue_watching_authorized(&corpus, limit)
             .await?
             .iter()
             .map(continue_item_value)
@@ -1432,7 +1432,7 @@ async fn continue_targets(
     corpus: &AuthorizedCorpus,
 ) -> Result<Vec<(Uuid, Uuid, ContinueWatchingActionHint)>> {
     Ok(repo
-        .get_continue_watching_authorized(corpus, 20, false)
+        .get_continue_watching_authorized(corpus, 20)
         .await?
         .into_iter()
         .map(|item| (item.card_media_id, item.media_id, item.action_hint))
@@ -1651,7 +1651,7 @@ async fn continue_watching_statement_count_is_bounded_by_limit() -> Result<()> {
     for user in [few, many] {
         let corpus = content.resolve_corpus(user).await?;
         let (statements, items) = count_sqlx_statements(
-            repo.get_continue_watching_authorized(&corpus, 20, false),
+            repo.get_continue_watching_authorized(&corpus, 20),
         )
         .await;
         measured.push((items?.len(), statements));

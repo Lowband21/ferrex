@@ -60,11 +60,11 @@ async fn resume_hint(
     }
     let sample: Option<(f32, f32, bool)> = match request.media_id {
         MediaID::Movie(id) => sqlx::query!(
-            "SELECT w.position::real AS \"position!\",w.duration::real AS \"duration!\",false AS \"completed!\" FROM user_watch_progress w JOIN movie_references m ON m.id=$2 WHERE w.user_id=$1 AND w.media_type=$3 AND (w.media_uuid=m.id OR EXISTS(SELECT 1 FROM media_files f WHERE f.id=w.media_uuid AND f.media_id=m.id AND f.media_type='movie' AND f.library_id=m.library_id)) ORDER BY w.last_watched DESC LIMIT 1",
+            "SELECT w.position::real AS \"position!\",w.duration::real AS \"duration!\",false AS \"completed!\" FROM user_resume_movies w JOIN movie_references m ON m.id=$2 WHERE w.user_id=$1 AND w.media_type=$3 AND (w.media_uuid=m.id OR EXISTS(SELECT 1 FROM media_files f WHERE f.id=w.media_uuid AND f.media_id=m.id AND f.media_type='movie' AND f.library_id=m.library_id)) ORDER BY w.last_watched DESC LIMIT 1",
             corpus.account_id(), id.0, ferrex_model::VideoMediaType::Movie as i16,
         ).fetch_optional(&mut **tx).await?.map(|r| (r.position, r.duration, r.completed)),
         MediaID::Episode(id) => sqlx::query!(
-            "SELECT w.position::real AS \"position!\",w.duration::real AS \"duration!\",w.is_completed AS \"completed!\" FROM episode_references e JOIN user_episode_state w ON w.user_id=$1 AND w.tmdb_series_id=e.tmdb_series_id AND w.season_number=e.season_number AND w.episode_number=e.episode_number WHERE e.id=$2",
+            "SELECT w.position::real AS \"position!\",w.duration::real AS \"duration!\",w.is_completed AS \"completed!\" FROM episode_references e JOIN user_resume_episodes w ON w.user_id=$1 AND w.tmdb_series_id=e.tmdb_series_id AND w.season_number=e.season_number AND w.episode_number=e.episode_number WHERE e.id=$2",
             corpus.account_id(), id.0,
         ).fetch_optional(&mut **tx).await?.map(|r| (r.position, r.duration, r.completed)),
         _ => return Err(CompanionError::Conflict("unsupported_context")),

@@ -272,7 +272,7 @@ async fn watch_history_and_resume_cards_never_reveal_hidden_library_media(
     assert_eq!(state.completed.len(), 1);
     assert!(state.completed.contains(&public_id));
     let cards = watch
-        .get_continue_watching_authorized(&corpus, 10, false)
+        .get_continue_watching_authorized(&corpus, 10)
         .await
         .unwrap();
     assert_eq!(cards.len(), 1);
@@ -307,7 +307,7 @@ async fn watch_history_and_resume_cards_never_reveal_hidden_library_media(
     );
     assert!(
         watch
-            .get_continue_watching_authorized(&revoked, 10, false)
+            .get_continue_watching_authorized(&revoked, 10)
             .await
             .unwrap()
             .is_empty()

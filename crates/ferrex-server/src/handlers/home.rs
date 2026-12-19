@@ -447,11 +447,7 @@ pub async fn read(
                     let watch = state
                         .unit_of_work()
                         .watch_status
-                        .get_continue_watching_authorized(
-                            &c,
-                            limit as usize,
-                            separate_channel_resume,
-                        )
+                        .get_continue_watching_authorized(&c, limit as usize)
                         .await?;
                     row.items = watch
                         .iter()

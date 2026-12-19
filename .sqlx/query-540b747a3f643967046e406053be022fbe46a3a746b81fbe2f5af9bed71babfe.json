@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_resume_episodes SELECT (jsonb_populate_record(NULL::user_resume_episodes,$1)).*",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "540b747a3f643967046e406053be022fbe46a3a746b81fbe2f5af9bed71babfe"
+}

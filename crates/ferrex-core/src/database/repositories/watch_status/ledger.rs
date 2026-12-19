@@ -190,6 +190,10 @@ struct OrdinarySnapshot {
     progress: Vec<Value>,
     completed: Vec<Value>,
     episode: Option<Value>,
+    /// Absent on pre-split receipts. An empty list is a real snapshot of a
+    /// title with no direct Resume position, even if a channel is mid-item.
+    #[serde(default)]
+    resume: Option<Vec<Value>>,
 }
 async fn snapshot_on(
     tx: &mut Tx<'_>,
@@ -203,10 +207,26 @@ async fn snapshot_on(
     } else {
         None
     };
+    let resume = if let Some(k) = p.progress.episode {
+        sqlx::query_scalar!(r#"SELECT to_jsonb(r) AS "snapshot!" FROM user_resume_episodes r
+            WHERE user_id=$1 AND tmdb_series_id=$2 AND season_number=$3 AND episode_number=$4"#,
+            owner, signed(k.tmdb_series_id)?, k.season_number as i16, k.episode_number as i16)
+            .fetch_all(&mut **tx).await?
+    } else {
+        sqlx::query_scalar!(
+            r#"SELECT to_jsonb(r) AS "snapshot!" FROM user_resume_movies r
+            WHERE user_id=$1 AND media_uuid=ANY($2)"#,
+            owner,
+            &p.cleanup_ids
+        )
+        .fetch_all(&mut **tx)
+        .await?
+    };
     Ok(OrdinarySnapshot {
         progress,
         completed,
         episode,
+        resume: Some(resume),
     })
 }
 async fn clear_ordinary_on(
@@ -244,6 +264,9 @@ async fn restore_ordinary_on(
     snapshot: OrdinarySnapshot,
 ) -> Result<()> {
     clear_ordinary_on(tx, owner, p).await?;
+    if snapshot.resume.is_some() {
+        channel_progress_on(tx, true).await?;
+    }
     for v in snapshot.progress {
         sqlx::query!("INSERT INTO user_watch_progress SELECT (jsonb_populate_record(NULL::user_watch_progress,$1)).*" ,v).execute(&mut **tx).await?;
     }
@@ -252,6 +275,16 @@ async fn restore_ordinary_on(
     }
     if let Some(v) = snapshot.episode {
         sqlx::query!("INSERT INTO user_episode_state SELECT (jsonb_populate_record(NULL::user_episode_state,$1)).*" ,v).execute(&mut **tx).await?;
+    }
+    if let Some(resume) = snapshot.resume {
+        channel_progress_on(tx, false).await?;
+        for v in resume {
+            if p.progress.episode.is_some() {
+                sqlx::query!("INSERT INTO user_resume_episodes SELECT (jsonb_populate_record(NULL::user_resume_episodes,$1)).*", v).execute(&mut **tx).await?;
+            } else {
+                sqlx::query!("INSERT INTO user_resume_movies SELECT (jsonb_populate_record(NULL::user_resume_movies,$1)).*", v).execute(&mut **tx).await?;
+            }
+        }
     }
     Ok(())
 }
@@ -510,6 +543,33 @@ pub(crate) async fn finish_saved_channel_viewing_on(
     Ok(())
 }
 
+/// A single command may checkpoint a channel and start direct playback. Scope
+/// the shared writer's origin to those writes, never to the whole transaction.
+/// Failures roll back the transaction (including its local setting).
+pub(crate) async fn channel_progress_on(
+    tx: &mut Tx<'_>,
+    enabled: bool,
+) -> Result<()> {
+    sqlx::query!(
+        "SELECT set_config('ferrex.channel_progress',$1,true)",
+        if enabled { "on" } else { "off" }
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn record_channel_playback_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    channel_id: Uuid,
+) -> Result<()> {
+    sqlx::query!("UPDATE channels SET last_watched_ms=GREATEST(last_watched_ms,$3) WHERE owner_id=$1 AND id=$2",
+        owner, channel_id, Utc::now().timestamp_millis())
+        .execute(&mut **tx).await?;
+    Ok(())
+}
+
 async fn apply_observation_on(
     tx: &mut Tx<'_>,
     corpus: &AuthorizedCorpus,
@@ -544,6 +604,9 @@ async fn apply_observation_on(
                     PostgresWatchStatusRepository::watch_policy(),
                 );
         if !skip_threshold {
+            if row.channel_id.is_some() {
+                channel_progress_on(tx, true).await?;
+            }
             if completes || row.completion_recorded {
                 mark_ordinary_on(
                     tx,
@@ -562,6 +625,9 @@ async fn apply_observation_on(
                 )
                 .await?;
             }
+            if row.channel_id.is_some() {
+                channel_progress_on(tx, false).await?;
+            }
             ordinary_revision =
                 bump_ordinary_on(tx, owner, key, None, Some(viewing)).await?;
         }
@@ -576,6 +642,14 @@ async fn apply_observation_on(
         sqlx::query!("UPDATE channel_shared_cursors SET revision=revision+1 WHERE owner_id=$1 AND cursor_id=$2" ,owner,cursor).execute(&mut **tx).await?;
     } else {
         return Err(conflict("watch_viewing_binding_changed"));
+    }
+    // Finishing a saved item on Resume and reusing the preceding sample
+    // to pause/exit are not new viewing activity.
+    if let Some(channel_id) = row.channel_id
+        && record_signal
+        && row.event_sequence != Some(signed(observation.event_sequence)?)
+    {
+        record_channel_playback_on(tx, owner, channel_id).await?;
     }
     let mut applied = false;
     if completes && !row.completion_recorded {

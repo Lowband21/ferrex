@@ -144,7 +144,7 @@ pub async fn get_resume_handler(
         .await?;
     let continue_items = uow
         .watch_status
-        .get_continue_watching_authorized(&corpus, limit, false)
+        .get_continue_watching_authorized(&corpus, limit)
         .await?;
     let items = continue_items
         .iter()

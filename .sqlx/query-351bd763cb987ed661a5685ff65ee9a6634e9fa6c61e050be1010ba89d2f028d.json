@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT mr.id, mr.title, mm.primary_poster_image_id AS \"poster_iid?\",\n                      w.position, w.duration, w.last_watched\n               FROM user_resume_movies w\n               JOIN movie_references mr ON (mr.id=w.media_uuid OR mr.id=(\n                   SELECT f.media_id FROM media_files f WHERE f.id=w.media_uuid))\n               JOIN media_files cf ON cf.id=mr.file_id AND cf.library_id=mr.library_id\n                   AND cf.is_available AND cf.tombstoned_at IS NULL\n               LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id\n                   AND mm.batch_id=mr.batch_id\n               WHERE w.user_id=$1 AND mr.library_id=ANY($2)\n               ORDER BY w.last_watched DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "title",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "poster_iid?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "position",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 4,
+        "name": "duration",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 5,
+        "name": "last_watched",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "351bd763cb987ed661a5685ff65ee9a6634e9fa6c61e050be1010ba89d2f028d"
+}

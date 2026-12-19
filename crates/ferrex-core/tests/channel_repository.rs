@@ -166,6 +166,18 @@ async fn mixed_switch_resume_duplicate_eof_and_atomic_watch(
         )
         .await?;
     let ticket_a = start.directive.clone().unwrap();
+    // A direct position exists independently of the channel's cursor.
+    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,0,91,600,10000,10000)")
+        .bind(user).bind(movie.as_uuid()).execute(&pool).await?;
+    assert!(
+        sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT last_watched_ms FROM channels WHERE id=$1"
+        )
+        .bind(a.id)
+        .fetch_one(&pool)
+        .await?
+        .is_none()
+    );
     let switched = repo
         .command(
             user,
@@ -201,6 +213,20 @@ async fn mixed_switch_resume_duplicate_eof_and_atomic_watch(
         123_000
     );
     assert_eq!(repo.session(user, b.id).await?.position_ms, 60_000);
+    let saved: (f32, i64) = sqlx::query_as("SELECT position,last_watched FROM user_resume_movies WHERE user_id=$1 AND media_uuid=$2")
+        .bind(user).bind(movie.as_uuid()).fetch_one(&pool).await?;
+    assert_eq!(saved, (91.0, 10_000));
+    assert_eq!(sqlx::query_scalar::<_,f32>("SELECT position FROM user_watch_progress WHERE user_id=$1 AND media_uuid=$2")
+        .bind(user).bind(movie.as_uuid()).fetch_one(&pool).await?,123.0);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM user_resume_episodes WHERE user_id=$1"
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
     // Queued old A EOF cannot advance the resumed A generation.
     let stale = command(
         &resumed.mode,
@@ -226,7 +252,24 @@ async fn mixed_switch_resume_duplicate_eof_and_atomic_watch(
     );
     let advanced = repo.command(user, eof.clone()).await?;
     assert_eq!(advanced.directive.as_ref().unwrap().media_id, episode);
+    let observed_at: i64 =
+        sqlx::query_scalar("SELECT last_watched_ms FROM channels WHERE id=$1")
+            .bind(a.id)
+            .fetch_one(&pool)
+            .await?;
     assert_eq!(repo.command(user, eof.clone()).await?, advanced);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT last_watched_ms FROM channels WHERE id=$1"
+        )
+        .bind(a.id)
+        .fetch_one(&pool)
+        .await?,
+        observed_at
+    );
+    let after: (f32, i64) = sqlx::query_as("SELECT position,last_watched FROM user_resume_movies WHERE user_id=$1 AND media_uuid=$2")
+        .bind(user).bind(movie.as_uuid()).fetch_one(&pool).await?;
+    assert_eq!(after, saved);
     let count:i64=sqlx::query_scalar("SELECT count(*) FROM user_completed_media WHERE user_id=$1 AND media_uuid=$2").bind(user).bind(movie.as_uuid()).fetch_one(&pool).await?;
     assert_eq!(count, 1);
     // A failed write after reduction must roll back cursor, watch and receipt together.

@@ -1073,37 +1073,52 @@ impl PostgresChannelRepository {
                 observe_on(tx,&corpus,viewing,&ConfirmedObservation {device_id:request.device_id,delivery_id:observation.ticket.directive_id,server_generation:observation.ticket.server_generation,
                     local_engine_generation:observation.local_engine_generation,event_sequence:observation.event_sequence,position_ms:observation.position_ms,duration_ms:duration,
                     intent:if eof {crate::domain::watch::WatchObservationIntent::Eof}else if matches!(request.command,ChannelCommand::NextItem {..}|ChannelCommand::PreviousItem {..}) {crate::domain::watch::WatchObservationIntent::Skip}else{crate::domain::watch::WatchObservationIntent::Heartbeat}}).await?;
-            } else if let Some(duration) = duration.filter(|d| {
-                *d > 0
-                    && !matches!(
-                        request.command,
-                        ChannelCommand::NextItem { .. }
-                            | ChannelCommand::PreviousItem { .. }
-                    )
-            }) {
-                let media_type = match observation.ticket.media_id {
-                    MediaID::Movie(_) => VideoMediaType::Movie,
-                    MediaID::Episode(_) => VideoMediaType::Episode,
-                    _ => {
-                        return Err(invalid(
-                            "only concrete movies and episodes can report playback",
-                        ));
-                    }
-                };
-                PostgresWatchStatusRepository::new(self.pool.clone())
-                    .update_watch_progress_in_transaction(
-                        tx,
-                        owner,
-                        &UpdateProgressRequest {
-                            media_id: *observation.ticket.media_id.as_uuid(),
-                            media_type,
-                            position: observation.position_ms as f32 / 1000.,
-                            duration: duration as f32 / 1000.,
-                            episode: None,
-                            last_media_uuid: None,
-                        },
-                    )
-                    .await?;
+            } else {
+                use crate::database::repositories::watch_status::ledger;
+                ledger::record_channel_playback_on(
+                    tx,
+                    owner,
+                    observation.ticket.channel_id,
+                )
+                .await?;
+                if let Some(duration) = duration.filter(|d| {
+                    *d > 0
+                        && !matches!(
+                            request.command,
+                            ChannelCommand::NextItem { .. }
+                                | ChannelCommand::PreviousItem { .. }
+                        )
+                }) {
+                    let media_type = match observation.ticket.media_id {
+                        MediaID::Movie(_) => VideoMediaType::Movie,
+                        MediaID::Episode(_) => VideoMediaType::Episode,
+                        _ => {
+                            return Err(invalid(
+                                "only concrete movies and episodes can report playback",
+                            ));
+                        }
+                    };
+                    ledger::channel_progress_on(tx, true).await?;
+                    PostgresWatchStatusRepository::new(self.pool.clone())
+                        .update_watch_progress_in_transaction(
+                            tx,
+                            owner,
+                            &UpdateProgressRequest {
+                                media_id: *observation
+                                    .ticket
+                                    .media_id
+                                    .as_uuid(),
+                                media_type,
+                                position: observation.position_ms as f32
+                                    / 1000.,
+                                duration: duration as f32 / 1000.,
+                                episode: None,
+                                last_media_uuid: None,
+                            },
+                        )
+                        .await?;
+                    ledger::channel_progress_on(tx, false).await?;
+                }
             }
         }
         if let Some(ticket) = &transition.response.directive {

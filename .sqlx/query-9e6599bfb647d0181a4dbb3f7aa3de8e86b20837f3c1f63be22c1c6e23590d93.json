@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT to_jsonb(r) AS \"snapshot!\" FROM user_resume_episodes r\n            WHERE user_id=$1 AND tmdb_series_id=$2 AND season_number=$3 AND episode_number=$4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "snapshot!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Int2",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9e6599bfb647d0181a4dbb3f7aa3de8e86b20837f3c1f63be22c1c6e23590d93"
+}
