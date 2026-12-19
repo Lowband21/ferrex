@@ -128,6 +128,7 @@ class RemoteCoreFfiParityTest {
                 is RemoteUpdate.IntentStatus -> tag("IntentStatus", buildJsonObject { put("id", update.id); put("status", json(update.status)) })
                 is RemoteUpdate.Pong -> tag("Pong", buildJsonObject { put("c0", u(update.c0)); put("s1", u(update.s1)); put("s2", u(update.s2)) })
                 is RemoteUpdate.Error -> tag("Error", buildJsonObject { put("code", variant(update.code)) })
+                is RemoteUpdate.Party -> error("unsolicited party update in v1")
                 is RemoteUpdate.Welcome -> error("second Welcome")
             }
             assertEquals(value, decoded)

@@ -212,6 +212,9 @@ impl Sim {
         // preceding terminal; delayed old-link callbacks are rejected at consumption.
         for (index, effect) in effects.iter().enumerate() {
             match effect {
+                Effect::CheckParty { .. } => {
+                    panic!("unrequested party admission")
+                }
                 Effect::Close { link } => {
                     assert!(effects[..index].iter().any(|e| matches!(e, Effect::Send { link: l, frame: ServerFrame::Error { .. } } if l == link)), "Error precedes server Close");
                     self.active.retain(|_, current| current != link);

@@ -1,4 +1,4 @@
-//! Follower acquisition for synchronized handoff and, later, shared-session join.
+//! Follower acquisition for synchronized handoff and shared viewing.
 //!
 //! The joining output is muted while it converges, so corrections may be
 //! aggressive: a future-anchored seek whose lead is learned from the measured
@@ -21,7 +21,9 @@
 //! and execute the returned actions. `Lead` belongs to the output and survives
 //! across commands, so latency learned on one move seeds the next while every
 //! new measurement keeps adapting it (different hardware, media, conditions).
+mod party;
 use crate::wire::{PlaybackTimeline, Rendering};
+pub use party::{PartyFollower, PartySyncStep};
 use std::collections::VecDeque;
 
 /// Alignment the output can prove from settled samples.

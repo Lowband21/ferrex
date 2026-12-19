@@ -198,6 +198,7 @@ fn revoked_connection_cannot_receive_late_commands_or_reopen() {
         you,
         boot_id: Uuid::from_u128(3),
         server_us: 0,
+        party_version: None,
     })
     .unwrap();
     assert!(matches!(

@@ -45,7 +45,7 @@ class RemoteRuntimeProjectionTest {
             val old=id()
             val you=DeviceKey(id(),id())
             val target=DeviceKey(you.accountId,id())
-            runtime.onUpdate(RemoteUpdate.Welcome(you,id(),0u),null,0)
+            runtime.onUpdate(RemoteUpdate.Welcome(you,id(),0u,null),null,0)
             runtime.follow(old)
             assertEquals(old,runtime.followed.value)
             assertTrue(runtime.play(target,Item(id(),Kind.VIDEO)))
@@ -71,7 +71,7 @@ class RemoteRuntimeProjectionTest {
     private fun session(item: Item)=session(id(),1u,item,Rendering.PLAYING,PlaybackTimeline(id(),0u,0u,1_000_000))
     private fun device(key: DeviceKey,session: Session,volume: UInt=700_000u,receipts: List<Remembered> = emptyList())=
         Device(key,Presence.ONLINE,Caps(true,false),deviceState("Synthetic device",true,false,volume,session,receipts),null,"desktop",null)
-    private fun RemoteRuntime.welcome(you: DeviceKey,boot: Uuid)=onUpdate(RemoteUpdate.Welcome(you,boot,0u),null,0)
+    private fun RemoteRuntime.welcome(you: DeviceKey,boot: Uuid)=onUpdate(RemoteUpdate.Welcome(you,boot,0u,null),null,0)
     private fun RemoteRuntime.roster(value: RosterSnapshot)=onUpdate(RemoteUpdate.RosterChanged(value.bootId,value.revision,value.devices.size.toULong()),value,0)
     private fun RemoteRuntime.status(id: Uuid,status: Status)=onUpdate(RemoteUpdate.IntentStatus(id,status),null,0)
     @Test fun currentPlayFollowUsesAssignedSessionAcrossRosterStatusOrders()=runTest(dispatcher) {

@@ -1780,3 +1780,378 @@ async fn ios_device_login_opens_remote_and_remember_unlocks_enrollment(
         .assert_status_ok();
     Ok(())
 }
+
+// Exercise the production upgrade, device lookup, content resolver, actor
+// and clock on isolated sign-ins. No media bytes or deployed service.
+#[path = "fixtures/home_rows.rs"]
+#[allow(dead_code)]
+mod party_fixture;
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn watch_party_checks_each_viewer_and_keeps_account_rosters_private(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::content_access::UpdateContentAccessRequest,
+        types::LibraryId,
+    };
+    use ferrex_remote_core::{party::*, wire::*};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message, client::IntoClientRequest},
+    };
+
+    type Socket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+    async fn next(socket: &mut Socket, account: Uuid) -> Result<PartyEvent> {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let message =
+                    socket.next().await.context("remote closed")??;
+                match serde_json::from_str::<ServerFrame>(message.to_text()?)? {
+                    ServerFrame::Party(event) => return Ok(event),
+                    ServerFrame::Roster(roster) => assert!(
+                        roster
+                            .devices
+                            .iter()
+                            .all(|d| d.key.account_id == account)
+                    ),
+                    ServerFrame::Welcome {
+                        you, party_version, ..
+                    } => {
+                        assert_eq!(you.account_id, account);
+                        assert_eq!(party_version, Some(PARTY_VERSION));
+                    }
+                    unexpected => {
+                        anyhow::bail!("unexpected response {unexpected:?}")
+                    }
+                }
+            }
+        })
+        .await?
+    }
+
+    async fn send(socket: &mut Socket, request: PartyRequest) -> Result<()> {
+        let frame = ClientFrame::Intent {
+            id: Uuid::new_v4(),
+            intent: Intent::Party { request },
+        };
+        socket
+            .send(Message::Text(serde_json::to_string(&frame)?.into()))
+            .await?;
+        Ok(())
+    }
+
+    let (server, state, _temp) = spawn(pool.clone()).await?;
+    let libraries = party_fixture::Libraries::new();
+    party_fixture::seed(&pool, libraries, 1, 0, false).await?;
+    party_fixture::refresh(&pool).await?;
+    let mut url = server.server_address().unwrap();
+    url.set_scheme("ws").unwrap();
+    url.set_path("/api/v1/remote");
+    let host = create_user(&state, "party_host", "Secret#123").await?;
+    let viewer = create_user(&state, "party_viewer", "Secret#123").await?;
+    let rbac = state.unit_of_work().rbac.clone();
+    ferrex_core::application::rbac_bootstrap::RbacBootstrapService::new(
+        rbac.clone(),
+    )
+    .ensure_defaults()
+    .await?;
+    let role = rbac
+        .get_all_roles()
+        .await?
+        .into_iter()
+        .find(|r| r.name == "user")
+        .unwrap();
+    for id in [host, viewer] {
+        rbac.assign_user_role(id, role.id, host).await?;
+    }
+    let policy = |expected_revision, library| UpdateContentAccessRequest {
+        expected_revision,
+        all_libraries: false,
+        library_ids: vec![LibraryId(library)],
+    };
+    state
+        .unit_of_work()
+        .content_access
+        .update_policy(viewer, host, policy(1, libraries.empty))
+        .await?;
+    let mut sockets = Vec::new();
+    let mut logins = Vec::new();
+    for (name, hardware) in [
+        ("party_host", "screen-a"),
+        ("party_host", "screen-b"),
+        ("party_viewer", "screen-c"),
+    ] {
+        let login = device_login(
+            &server,
+            name,
+            "Secret#123",
+            test_device_info(Uuid::new_v4(), hardware),
+            None,
+            false,
+        )
+        .await;
+        let mut request = url.as_str().into_client_request()?;
+        let auth = bearer(login["access_token"].as_str().unwrap());
+        request.headers_mut().insert("Authorization", auth.parse()?);
+        logins.push(auth);
+        let (mut socket, _) = connect_async(request).await?;
+        let hello = ClientFrame::Hello(Hello {
+            protocol: PROTOCOL,
+            run: Uuid::new_v4(),
+            roles: Limited::new(vec![LinkRole::Output, LinkRole::Controller])
+                .unwrap(),
+            platform: Text::new("desktop").unwrap(),
+            caps: Caps {
+                video: true,
+                audio: false,
+            },
+            state: DeviceState {
+                name: Text::new("private name").unwrap(),
+                accepts_remote_start: true,
+                background: false,
+                volume_ppm: 1_000_000,
+                session: None,
+                last_intents: Limited::default(),
+            },
+        });
+        socket
+            .send(Message::Text(serde_json::to_string(&hello)?.into()))
+            .await?;
+        sockets.push(socket);
+    }
+    let [mut first, mut second, mut third]: [Socket; 3] =
+        sockets.try_into().ok().unwrap();
+    // The creator is already playing before anyone can join.
+    let a = begin(&server, &logins[0]).await?;
+    let prior = begin(&server, &logins[1]).await?;
+    send(
+        &mut first,
+        PartyRequest::Create {
+            target: PartyTarget {
+                item: party_fixture::id(1),
+                file: party_fixture::movie_file(1),
+                episode: false,
+            },
+            position_us: 3_500_000,
+            shared: true,
+        },
+    )
+    .await?;
+    let PartyEvent::Joined { snapshot, .. } = next(&mut first, host).await?
+    else {
+        anyhow::bail!("creation refused")
+    };
+    assert_eq!(snapshot.media.file, party_fixture::movie_file(1));
+    let code = snapshot.code.unwrap();
+    send(
+        &mut second,
+        PartyRequest::JoinOwn {
+            room: snapshot.room,
+        },
+    )
+    .await?;
+    assert!(
+        matches!(next(&mut second, host).await?,PartyEvent::Joined { snapshot, .. } if snapshot.members.len() == 2)
+    );
+    send(&mut third, PartyRequest::Join { code: code.clone() }).await?;
+    assert!(matches!(
+        next(&mut third, viewer).await?,
+        PartyEvent::Refused {
+            problem: PartyProblem::Unavailable,
+            ..
+        }
+    ));
+    state
+        .unit_of_work()
+        .content_access
+        .update_policy(viewer, host, policy(2, libraries.movies))
+        .await?;
+    // An allowed library and a valid invitation cannot override a user-specific denial.
+    for permission in ["sync:join", "media:stream"] {
+        rbac.override_user_permission(viewer, permission, false, host, None)
+            .await?;
+        send(&mut third, PartyRequest::Join { code: code.clone() }).await?;
+        assert!(matches!(
+            next(&mut third, viewer).await?,
+            PartyEvent::Refused {
+                problem: PartyProblem::Unavailable,
+                ..
+            }
+        ));
+        rbac.override_user_permission(viewer, permission, true, host, None)
+            .await?;
+    }
+    rbac.override_user_permission(viewer, "sync:create", false, host, None)
+        .await?;
+    send(
+        &mut third,
+        PartyRequest::Create {
+            target: snapshot.media.target(),
+            position_us: 0,
+            shared: true,
+        },
+    )
+    .await?;
+    assert!(matches!(
+        next(&mut third, viewer).await?,
+        PartyEvent::Refused {
+            problem: PartyProblem::Unavailable,
+            ..
+        }
+    ));
+    send(&mut third, PartyRequest::Join { code }).await?;
+    let PartyEvent::Joined { snapshot, .. } = next(&mut third, viewer).await?
+    else {
+        anyhow::bail!("viewer refused")
+    };
+    assert_eq!(snapshot.members.len(), 3);
+    assert!(snapshot.code.is_none());
+    send(
+        &mut third,
+        PartyRequest::Control {
+            room: snapshot.room,
+            revision: snapshot.revision,
+            action: Action::Play,
+        },
+    )
+    .await?;
+    let mut anchors = Vec::new();
+    for (socket, account) in [
+        (&mut first, host),
+        (&mut second, host),
+        (&mut third, viewer),
+    ] {
+        loop {
+            if let PartyEvent::Changed { snapshot } =
+                next(socket, account).await?
+                && snapshot.timeline.rate_ppm > 0
+            {
+                anchors.push(snapshot.timeline);
+                break;
+            }
+        }
+    }
+    assert_eq!(anchors[0], anchors[1]);
+    assert_eq!(anchors[1], anchors[2]);
+    assert_eq!(anchors[0].position_us, 3_500_000);
+
+    // Each screen still owns the real ordinary delivery and every event
+    // receipt. Only the completion contribution is shared within an account.
+    use ferrex_core::domain::watch::{
+        BeginOrdinaryViewingRequest, OrdinaryViewingBinding,
+        OrdinaryViewingObservationRequest, OrdinaryViewingReceipt,
+        OrdinaryViewingStartIntent, OrdinaryViewingTerminal,
+    };
+    async fn begin(
+        server: &TestServer,
+        auth: &str,
+    ) -> Result<OrdinaryViewingObservationRequest> {
+        let response = server
+            .post("/api/v1/watch/viewings")
+            .add_header("authorization", auth)
+            .json(&BeginOrdinaryViewingRequest {
+                command_id: Uuid::now_v7(),
+                media_id: ferrex_core::types::MediaID::Movie(
+                    ferrex_core::types::MovieID(party_fixture::id(1)),
+                ),
+                intent: OrdinaryViewingStartIntent::Resume,
+                resume_viewing_id: None,
+            })
+            .await;
+        response.assert_status_ok();
+        let binding: OrdinaryViewingBinding =
+            serde_json::from_value(response.json::<Value>()["data"].clone())?;
+        Ok(OrdinaryViewingObservationRequest {
+            command_id: Uuid::now_v7(),
+            expected_viewing_revision: binding.revision,
+            binding,
+            local_engine_generation: 1,
+            event_sequence: 1,
+            position_ms: 600_000,
+            duration_ms: Some(600_000),
+            terminal: OrdinaryViewingTerminal::Eof,
+        })
+    }
+    async fn finish(
+        server: &TestServer,
+        auth: &str,
+        observation: &OrdinaryViewingObservationRequest,
+    ) -> Result<OrdinaryViewingReceipt> {
+        let response = server
+            .post(&format!(
+                "/api/v1/watch/viewings/{}/observations",
+                observation.binding.viewing_id
+            ))
+            .add_header("authorization", auth)
+            .json(observation)
+            .await;
+        response.assert_status_ok();
+        let result: OrdinaryViewingReceipt =
+            serde_json::from_value(response.json::<Value>()["data"].clone())?;
+        assert!(result.playback_closed);
+        assert_eq!(result.command_id, observation.command_id);
+        Ok(result)
+    }
+
+    // Joining does not turn a delayed solo EOF for the same title into
+    // the room's completion. The guest has yet to open the new delivery.
+    let solo_result = finish(&server, &logins[1], &prior).await?;
+    assert!(solo_result.completion_applied);
+    let b = begin(&server, &logins[1]).await?;
+    let c = begin(&server, &logins[2]).await?;
+    assert_ne!(a.binding.viewing_id, b.binding.viewing_id);
+    // The WebSocket leave can overtake this exact delivery's final HTTP request.
+    send(
+        &mut second,
+        PartyRequest::Leave {
+            room: snapshot.room,
+        },
+    )
+    .await?;
+    while !matches!(next(&mut second, host).await?, PartyEvent::Left { .. }) {}
+    assert!(finish(&server, &logins[2], &c).await?.completion_applied);
+    // Closing the room can also overtake the *creator's* first observation.
+    send(
+        &mut first,
+        PartyRequest::End {
+            room: snapshot.room,
+        },
+    )
+    .await?;
+    while !matches!(next(&mut first, host).await?, PartyEvent::Left { .. }) {}
+    let (first_result, second_result) = tokio::try_join!(
+        finish(&server, &logins[0], &a),
+        finish(&server, &logins[1], &b)
+    )?;
+    assert_ne!(
+        first_result.completion_applied,
+        second_result.completion_applied
+    );
+    assert_eq!(finish(&server, &logins[1], &b).await?, second_result);
+    for (account, count) in [(host, 2), (viewer, 1)] {
+        let corpus = state
+            .unit_of_work()
+            .content_access
+            .resolve_corpus(account)
+            .await?;
+        let history = state
+            .postgres()
+            .query_global_watch_authorized(
+                &corpus,
+                &ferrex_core::domain::watch::GlobalWatchQuery {
+                    version: ferrex_core::domain::watch::GLOBAL_WATCH_VERSION,
+                    media_ids: vec![a.binding.media_id],
+                },
+            )
+            .await?;
+        assert_eq!(history.items[0].completion_count, count);
+    }
+    // A fresh solo play on the departed device never inherits the group.
+    let solo = begin(&server, &logins[1]).await?;
+    assert!(finish(&server, &logins[1], &solo).await?.completion_applied);
+    Ok(())
+}

@@ -191,6 +191,8 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                     trace("roster","boot" to value.bootId,"rev" to value.revision.toString(),"devices" to devices)
                 }
             }
+            // Room events have no authority over ordinary playback.
+            is RemoteUpdate.Party -> Unit
             is RemoteUpdate.Command -> adapter.command(update.command)
             is RemoteUpdate.Pong -> {
                 reconnect.reset()

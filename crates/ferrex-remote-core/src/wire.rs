@@ -350,6 +350,9 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Intent {
+    Party {
+        request: crate::party::PartyRequest,
+    },
     Play {
         to: DeviceKey,
         item: Item,
@@ -495,7 +498,7 @@ pub enum CommandResult {
     Err { detail: Text },
 }
 // Unknown variants are decode errors. The shell feeds Event::Invalid to obtain Error + Close.
-// Unknown object fields are accepted by serde. No extra client request family is reserved.
+// Unknown fields are accepted. Party operations use the existing Intent family.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ClientFrame {
@@ -565,7 +568,10 @@ pub enum ServerFrame {
         you: DeviceKey,
         boot_id: Uuid,
         server_us: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        party_version: Option<u16>,
     },
+    Party(crate::party::PartyEvent),
     Roster(Roster),
     Command(Command),
     IntentStatus {

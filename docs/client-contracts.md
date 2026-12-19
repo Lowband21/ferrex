@@ -510,6 +510,63 @@ label it synchronized. The adapter emits factual State before the matching
 Follow result on the same ordered link. A load-ready or seek acknowledgement
 alone is insufficient. Cancel the handle on authority or command replacement.
 
+## Watch parties on the remote link
+
+A device-bound link opts in with `Intent::Party` only after its authenticated
+Welcome advertises `party_version = 1`. A missing or unfamiliar version disables
+parties. A server sends party events only to participating or requesting links.
+The ordinary one-member playback session, its queue, output ownership, account
+roster and handoff receipts keep their existing meanings.
+
+A party holds one movie or episode and its exact file for up to ten screens.
+Each participant is a separate authenticated device, including two devices on
+one account. A host shares a six-character code. Signed-in screens may discover
+rooms on their own account by device name. Neither route grants content access.
+The server resolves the typed item and file under each account at admission,
+on reconnect and every minute. It checks `media:stream` plus `sync:create`
+for a host or `sync:join` for a viewer. Only screens with hosting access can
+receive the code through transfer or automatic succession. Each player obtains
+its own stream and records its own ordinary viewing progress. Names, platform
+labels, room-local seat IDs, host status and readiness are shared. Private
+device names stay within the account. Only the current host receives the
+code. Keep codes out of logs, history and persisted preferences.
+
+Creation pauses at the host's current scene. Play, pause and absolute seek
+compare the transport revision and establish a new anchor on the remote
+server clock. The host may restrict controls, transfer hosting or end the
+room. A regular remote targeting a member uses that member's permission.
+Leave before moving to a different title or handing playback off. Audio,
+subtitles, output gain and volume stay local. Late arrivals catch up. A
+previously settled screen that buffers for two seconds pauses the group until
+recovery or departure. A deliberate host action cancels the automatic resume.
+
+Use `PartyClient` for pending requests, admission cancellation and reconnect
+under the same authority. Fence native loads by room, account, link generation
+and exact target. A disconnected player pauses. Rejoin on the same boot within
+30 seconds to keep the seat. Host departure promotes an eligible screen,
+preferring one still connected. The room ends if it becomes empty, has no
+eligible successor, reaches 24 hours or the server restarts. The shared
+timeline never proves native EOF or authorizes advancing a private queue.
+
+Each ordinary viewing keeps its own authenticated device, delivery, revision
+and exact command receipts. When several screens on one account qualify for
+completion in the same live room, the ledger records one contribution for that
+account. The server derives its identity from the room and account. The creator
+retains the current delivery and joiners open their own. A delayed observation
+from a guest's prior solo viewing stays with that viewing, even for the same
+file. If Leave or End beats a terminal HTTP observation, the server still
+recognizes that exact delivery for 30 seconds. A new solo delivery never
+inherits the room. This association is in memory and ends on server restart.
+The ledger still honors a committed receipt after this window. A playback
+clock or a seat alone earns no progress.
+
+Feed `PartyFollower` fresh observations from that screen only. A hard jump
+on a fine output reuses muted handoff acquisition. Subsequent small drift uses
+bounded rate correction, then another measurement at normal speed. Coarse
+players follow by play, pause and seek and report best effort. Send readiness
+changes for the current transport revision. Restore temporary rate and gain
+on every exit, including failed load, link loss and authority replacement.
+
 ## Retry, uncertain outcomes and recovery
 
 Persist the original operation identity and exact payload before sending a

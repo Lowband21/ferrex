@@ -1,4 +1,6 @@
+mod parties;
 use crate::wire::*;
+pub use parties::{PartyCheck, PartyGrant};
 use std::collections::{BTreeMap, VecDeque};
 use uuid::Uuid;
 
@@ -47,11 +49,21 @@ pub enum Event {
         key: DeviceKey,
         name: Text,
     },
+    /// Reply from the authenticated link's content resolver.
+    PartyAccess {
+        link: LinkId,
+        check: PartyCheck,
+        grant: Option<Box<PartyGrant>>,
+    },
     Tick,
     Shutdown,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
+    CheckParty {
+        link: LinkId,
+        check: PartyCheck,
+    },
     Send {
         link: LinkId,
         frame: ServerFrame,
@@ -82,6 +94,11 @@ struct LiveDevice {
     sent: VecDeque<(Uuid, u64)>,
 }
 impl LiveDevice {
+    fn ping_deadline(&self) -> u64 {
+        let interval = if self.state.background { 15 } else { 5 };
+        self.last_ping.saturating_add(3 * interval * SECOND)
+    }
+
     fn presence(&self, now: Now) -> Presence {
         if self.link.is_some() {
             Presence::Online
@@ -187,6 +204,7 @@ pub struct HubCore {
     pending: BTreeMap<IntentKey, Pending>,
     results: VecDeque<Completed>,
     effects: Vec<Effect>,
+    parties: parties::Parties,
 }
 impl HubCore {
     pub fn new(boot_id: Uuid) -> Self {
@@ -198,6 +216,7 @@ impl HubCore {
             pending: BTreeMap::new(),
             results: VecDeque::new(),
             effects: Vec::new(),
+            parties: parties::Parties::default(),
         }
     }
     /// The actor must deliver Tick even without inbound traffic. All times use its injected clock.
@@ -206,6 +225,7 @@ impl HubCore {
         let before_rev = self.roster_rev;
         // Timeouts happen before inbound work, so late progress cannot revive an expired intent.
         self.expire(now);
+        self.expire_parties(now);
         self.reclaim_floors();
         match event {
             Event::Connect { key, link, hello } => {
@@ -225,7 +245,15 @@ impl HubCore {
             Event::Overflow { link } => {
                 self.close(link, ErrorCode::Overflow, now)
             }
+            Event::PartyAccess { link, check, grant } => {
+                self.party_access(link, check, grant.map(|g| *g), now);
+            }
             Event::Revoke { key } => {
+                self.drop_member(
+                    key,
+                    Some(crate::party::PartyProblem::Unavailable),
+                    now,
+                );
                 if let Some(link) = self.devices.get(&key).and_then(|d| d.link)
                 {
                     self.close(link, ErrorCode::Revoked, now);
@@ -371,7 +399,10 @@ impl HubCore {
             let d = self.devices.get_mut(&key).unwrap();
             d.link = None;
             d.tie_adopt = None;
-            d.lost_at = if bye { None } else { Some(now.us) };
+            // A delayed Tick cannot extend either the ordinary ten-second
+            // reconnect window or a party's reserved seat.
+            d.lost_at = (!bye).then(|| now.us.min(d.ping_deadline()));
+            self.party_disconnected(key, link, bye, now);
             self.changed();
             let affected: Vec<_> = self
                 .pending
@@ -470,6 +501,7 @@ impl HubCore {
                 you: key,
                 boot_id: self.boot_id,
                 server_us: now.us,
+                party_version: Some(crate::party::PARTY_VERSION),
             },
             now,
         );
@@ -558,6 +590,20 @@ impl HubCore {
                     self.devices.get_mut(&key).unwrap().state = state;
                     self.changed();
                 }
+            }
+            ClientFrame::Intent {
+                id,
+                intent: Intent::Party { request },
+            } => {
+                self.party_request(
+                    link,
+                    IntentKey {
+                        controller: key,
+                        id,
+                    },
+                    request,
+                    now,
+                );
             }
             ClientFrame::Intent { id, intent } => self.intent(
                 IntentKey {
@@ -698,6 +744,9 @@ impl HubCore {
             _ => None,
         };
         let target = match &intent {
+            Intent::Party { .. } => {
+                unreachable!("party intents are routed at receipt")
+            }
             Intent::Play { to, .. }
             | Intent::Move { to, .. }
             | Intent::Volume { to, .. } => *to,
@@ -732,6 +781,10 @@ impl HubCore {
             if let Some(l) = self.devices[&key.controller].link {
                 self.close(l, ErrorCode::InvalidData, now);
             }
+            return;
+        }
+        if self.party_remote_intent(key, &intent, target, source.as_ref(), now)
+        {
             return;
         }
         if self.pending.len() == MAX_PENDING {
@@ -1549,19 +1602,11 @@ impl HubCore {
     fn expire(&mut self, now: Now) {
         let links: Vec<_> = self
             .devices
-            .iter()
-            .filter_map(|(key, d)| {
-                let interval = if d.state.background { 15 } else { 5 };
-                let lost_at = d.last_ping.saturating_add(3 * interval * SECOND);
-                (now.us >= lost_at)
-                    .then_some(d.link.map(|link| (*key, link, lost_at)))
-                    .flatten()
-            })
+            .values()
+            .filter_map(|d| d.link.filter(|_| now.us >= d.ping_deadline()))
             .collect();
-        for (key, link, lost_at) in links {
+        for link in links {
             self.close(link, ErrorCode::PingTimeout, now);
-            // A delayed Tick cannot lengthen the existing 10-second reconnect bound.
-            self.devices.get_mut(&key).unwrap().lost_at = Some(lost_at);
         }
         // Publish exactly once when Reconnecting becomes Offline, even with no incoming frames.
         let mut changed = false;
@@ -2076,6 +2121,9 @@ impl HubCore {
             }
         }
         let body = match p.intent.clone() {
+            Intent::Party { .. } => {
+                unreachable!("party intents are never device commands")
+            }
             Intent::Play {
                 item,
                 from,
@@ -2355,11 +2403,12 @@ impl HubCore {
         }
     }
     fn referenced_device(&self, key: DeviceKey) -> bool {
-        self.pending.iter().any(|(k, p)| {
-            k.controller == key
-                || p.target == key
-                || p.source.as_ref().is_some_and(|s| s.key == key)
-        })
+        self.parties.retains(key)
+            || self.pending.iter().any(|(k, p)| {
+                k.controller == key
+                    || p.target == key
+                    || p.source.as_ref().is_some_and(|s| s.key == key)
+            })
     }
     fn reclaim_devices(&mut self, now: Now) {
         let dead: Vec<_> = self

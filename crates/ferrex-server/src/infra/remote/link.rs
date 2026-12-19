@@ -69,7 +69,9 @@ pub async fn upgrade(
     Ok(ws
         .max_message_size(ferrex_remote_core::wire::MAX_MESSAGE_BYTES)
         .max_frame_size(ferrex_remote_core::wire::MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| serve_registered(socket, hub, registration)))
+        .on_upgrade(move |socket| {
+            serve_registered(socket, hub, registration, Some(state))
+        }))
 }
 async fn serialize_off_thread(
     hub: &RemoteHub,
@@ -165,12 +167,13 @@ async fn finish(socket: &mut WebSocket, code: ErrorCode) {
 #[cfg(test)]
 async fn serve(socket: WebSocket, hub: RemoteHub, key: DeviceKey) {
     let registration = hub.register(key);
-    serve_registered(socket, hub, registration).await
+    serve_registered(socket, hub, registration, None).await
 }
 async fn serve_registered(
     mut socket: WebSocket,
     hub: RemoteHub,
     registration: Registration,
+    access: Option<AppState>,
 ) {
     let mut attached = None;
     let mut terminal = registration.observed.clone();
@@ -203,6 +206,22 @@ async fn serve_registered(
             tokio::select! {
                 biased;
                 _ = terminal.changed() => (*terminal.borrow()).unwrap_or(ErrorCode::ServerRestarting),
+                // Content reads are bounded to one in flight per requesting
+                // link. Neither a slow catalog nor cancellation blocks the
+                // account hub, clock exchange or other players.
+                code = async {
+                    while let Some(check) = incoming.checks.recv().await {
+                        let decision = if let Some(state) = &access {
+                            tokio::time::timeout(Duration::from_secs(8),
+                                super::party::authorize(state, registration.key, check))
+                                .await.ok().flatten()
+                        } else { None };
+                        if !hub.party_access(link, check, decision).await {
+                            break;
+                        }
+                    }
+                    ErrorCode::ServerRestarting
+                } => code,
                 code = async {
                     let mut welcomed = false;
                     loop {

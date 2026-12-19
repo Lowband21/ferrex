@@ -134,6 +134,10 @@ pub enum RemoteUpdate {
         you: DeviceKey,
         boot_id: uuid::Uuid,
         server_us: u64,
+        party_version: Option<u16>,
+    },
+    Party {
+        event: crate::party::PartyEvent,
     },
     RosterChanged {
         boot_id: uuid::Uuid,
@@ -186,6 +190,7 @@ impl RemoteClientHandle {
                 you,
                 boot_id,
                 server_us,
+                party_version,
             } => {
                 if !state.welcome(&context, you, boot_id) {
                     state.close();
@@ -195,6 +200,7 @@ impl RemoteClientHandle {
                     you,
                     boot_id,
                     server_us,
+                    party_version,
                 }
             }
             ServerFrame::Error { code } => {
@@ -216,6 +222,7 @@ impl RemoteClientHandle {
                 }
                 update
             }
+            ServerFrame::Party(event) => RemoteUpdate::Party { event },
             ServerFrame::Command(command) => RemoteUpdate::Command { command },
             ServerFrame::IntentStatus { id, status } => {
                 RemoteUpdate::IntentStatus { id, status }
@@ -568,4 +575,68 @@ pub fn shared_remote_needs_state(
         now_us,
         discontinuity,
     )
+}
+
+#[derive(Debug, uniffi::Object)]
+pub struct PartyClientHandle(Mutex<crate::party_client::PartyClient>);
+
+#[uniffi::export]
+impl PartyClientHandle {
+    #[uniffi::constructor]
+    pub fn new(run: uuid::Uuid) -> Self {
+        Self(Mutex::new(crate::party_client::PartyClient::new(run)))
+    }
+
+    pub fn step(
+        &self,
+        input: crate::party_client::PartyInput,
+        now_us: u64,
+    ) -> crate::party_client::PartyStep {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .step(input, now_us)
+    }
+}
+
+#[derive(Debug, uniffi::Object)]
+pub struct PartyFollowerHandle(Mutex<crate::follow::PartyFollower>);
+
+#[uniffi::export]
+impl PartyFollowerHandle {
+    #[uniffi::constructor]
+    pub fn new(target: PlaybackTimeline, lead: Lead, fine: bool) -> Self {
+        Self(Mutex::new(crate::follow::PartyFollower::new(
+            target, lead, fine,
+        )))
+    }
+    pub fn retarget(&self, target: PlaybackTimeline) {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retarget(target)
+    }
+    pub fn resync(&self) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).resync()
+    }
+    pub fn buffering(
+        &self,
+        now_us: u64,
+        requested_us: u64,
+    ) -> crate::follow::PartySyncStep {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .buffering(now_us, requested_us)
+    }
+    pub fn advance(
+        &self,
+        now_us: u64,
+        sample: Option<Sample>,
+    ) -> crate::follow::PartySyncStep {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .advance(now_us, sample)
+    }
 }

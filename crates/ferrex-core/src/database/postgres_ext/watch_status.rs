@@ -239,6 +239,39 @@ impl PostgresDatabase {
             )
             .await
     }
+    pub async fn current_ordinary_delivery_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        device: Uuid,
+        media: crate::types::MediaID,
+    ) -> Result<Option<(Uuid, Uuid)>> {
+        self.watch_status_repository()
+            .current_ordinary_delivery(corpus, device, media)
+            .await
+    }
+
+    /// The authenticated remote hub supplies the room. Neither a room nor
+    /// an event ID on a client request can select this completion identity.
+    pub async fn observe_party_viewing_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        device: Uuid,
+        viewing: Uuid,
+        request: &crate::domain::watch::OrdinaryViewingObservationRequest,
+        room: Uuid,
+    ) -> Result<crate::domain::watch::OrdinaryViewingReceipt> {
+        let event = Uuid::new_v5(&room, corpus.account_id().as_bytes());
+        self.watch_status_repository()
+            .observe_ordinary_with_completion(
+                corpus,
+                device,
+                viewing,
+                request,
+                Some(event),
+            )
+            .await
+    }
+
     pub async fn apply_watch_command_authorized(
         &self,
         corpus: &crate::domain::content_access::AuthorizedCorpus,

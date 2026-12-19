@@ -896,6 +896,7 @@ mod tests {
                             you,
                             boot_id: Uuid::new_v4(),
                             server_us: 0,
+                            party_version: None,
                         },
                         received: Instant::now(),
                     },

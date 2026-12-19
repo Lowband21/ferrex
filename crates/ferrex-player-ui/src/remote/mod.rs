@@ -774,6 +774,8 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                     .observe(state.remote.boot, c0, s1, s2, c3);
                 Task::none()
             }
+            // A server must only address a room to an opted-in device.
+            ServerFrame::Party(_) => Task::none(),
             ServerFrame::Roster(roster) => {
                 channel_playback::set_device_names(
                     state,

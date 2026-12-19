@@ -1,4 +1,7 @@
-use ferrex_remote_core::{Effect, Event, HubCore, LinkId, Now, wire::*};
+use super::party_progress::PartyProgress;
+use ferrex_remote_core::{
+    Effect, Event, HubCore, LinkId, Now, hub::PartyCheck, wire::*,
+};
 use std::sync::{Arc, Mutex};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -20,6 +23,7 @@ use uuid::Uuid;
 #[derive(Clone, Debug)]
 pub struct RemoteHub {
     tx: mpsc::Sender<Input>,
+    pub(crate) party_progress: PartyProgress,
     security: SecurityLinks,
     revoked: Arc<Notify>,
     cached_revocations: Arc<Mutex<BTreeMap<DeviceKey, bool>>>,
@@ -39,11 +43,17 @@ enum Input {
         output: Output,
     },
     Event(Event),
+    PartyAccess {
+        link: LinkId,
+        check: PartyCheck,
+        decision: Option<super::party::Access>,
+    },
 }
 #[derive(Debug)]
 struct Output {
     key: DeviceKey,
     commands: mpsc::Sender<ServerFrame>,
+    checks: mpsc::Sender<PartyCheck>,
     roster: watch::Sender<Option<Roster>>,
     terminal: watch::Sender<Option<ErrorCode>>,
 }
@@ -63,6 +73,7 @@ impl Drop for Registration {
 }
 pub struct Incoming {
     pub commands: mpsc::Receiver<ServerFrame>,
+    pub checks: mpsc::Receiver<PartyCheck>,
     pub roster: watch::Receiver<Option<Roster>>,
     pub terminal: watch::Receiver<Option<ErrorCode>>,
 }
@@ -74,8 +85,10 @@ impl RemoteHub {
         let security = SecurityLinks::default();
         let revoked = Arc::new(Notify::new());
         let cached_revocations = Arc::new(Mutex::new(BTreeMap::new()));
+        let party_progress = PartyProgress::default();
         tokio::spawn(run(
             rx,
+            party_progress.clone(),
             security.clone(),
             revoked.clone(),
             cached_revocations.clone(),
@@ -84,6 +97,7 @@ impl RemoteHub {
         ));
         Self {
             tx,
+            party_progress,
             security,
             revoked,
             cached_revocations,
@@ -102,6 +116,7 @@ impl RemoteHub {
         (
             Self {
                 tx,
+                party_progress: PartyProgress::default(),
                 security: SecurityLinks::default(),
                 revoked: Arc::new(Notify::new()),
                 cached_revocations: Arc::new(Mutex::new(BTreeMap::new())),
@@ -162,6 +177,21 @@ impl RemoteHub {
     pub async fn event(&self, event: Event) -> bool {
         self.tx.send(Input::Event(event)).await.is_ok()
     }
+    pub(super) async fn party_access(
+        &self,
+        link: LinkId,
+        check: PartyCheck,
+        decision: Option<super::party::Access>,
+    ) -> bool {
+        self.tx
+            .send(Input::PartyAccess {
+                link,
+                check,
+                decision,
+            })
+            .await
+            .is_ok()
+    }
     pub async fn rename(&self, key: DeviceKey, name: Text) -> bool {
         for (registered, _, slot) in self.security.lock().unwrap().values() {
             if *registered == key {
@@ -207,12 +237,14 @@ impl RemoteHub {
         let link = registration.link;
         let key = registration.key;
         let (commands, rx) = mpsc::channel(64);
+        let (checks, checks_rx) = mpsc::channel(1);
         let (roster, roster_rx) = watch::channel(None);
         let terminal = registration.terminal.clone();
         let terminal_rx = registration.observed.clone();
         if terminal.borrow().is_some() {
             return Some(Incoming {
                 commands: rx,
+                checks: checks_rx,
                 roster: roster_rx,
                 terminal: terminal_rx,
             });
@@ -230,6 +262,7 @@ impl RemoteHub {
                 output: Output {
                     key,
                     commands,
+                    checks,
                     roster,
                     terminal,
                 },
@@ -238,6 +271,7 @@ impl RemoteHub {
             .ok()?;
         Some(Incoming {
             commands: rx,
+            checks: checks_rx,
             roster: roster_rx,
             terminal: terminal_rx,
         })
@@ -245,6 +279,7 @@ impl RemoteHub {
 }
 async fn run(
     mut rx: mpsc::Receiver<Input>,
+    party_progress: PartyProgress,
     security: SecurityLinks,
     revoked: Arc<Notify>,
     cached_revocations: Arc<Mutex<BTreeMap<DeviceKey, bool>>>,
@@ -252,10 +287,13 @@ async fn run(
     clock: Instant,
 ) {
     let mut core = HubCore::new(Uuid::new_v4());
+    let mut membership = core.party_membership_revision();
+    let mut last_sweep = Instant::now();
     let mut outputs = BTreeMap::<LinkId, Output>::new();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     loop {
         let stopping;
+        let mut opening = None;
         let events = tokio::select! {
             biased;
             _ = shutdown.cancelled() => { stopping = true; vec![Event::Shutdown] }
@@ -275,6 +313,15 @@ async fn run(
                         if let Some(name) = display_name.lock().unwrap().clone() { events.push(Event::Rename { key, name }); }
                         events
                     }
+                    Some(Input::PartyAccess { link, check, decision }) => {
+                        // An expired, refused or superseded check cannot create
+                        // its freshly allocated room, so its hint is discarded.
+                        let grant = decision.map(|access| {
+                            opening = access.existing.map(|ids| (access.grant.room, ids));
+                            access.grant
+                        });
+                        vec![Event::PartyAccess { link, check, grant }]
+                    }
                     Some(Input::Event(event)) => {
                         if let Event::Lost { link } = &event { outputs.remove(link); security.lock().unwrap().remove(link); }
                         vec![event]
@@ -282,7 +329,14 @@ async fn run(
                     None => break,
                 }
             }
-            _ = tick.tick() => { stopping = false; vec![Event::Tick] }
+            _ = tick.tick() => {
+                stopping = false;
+                if last_sweep.elapsed() >= Duration::from_secs(1) {
+                    last_sweep = Instant::now();
+                    party_progress.expire(last_sweep);
+                }
+                vec![Event::Tick]
+            }
         };
         let mut events = VecDeque::from(events);
         while let Some(event) = events.pop_front() {
@@ -295,6 +349,10 @@ async fn run(
                     .as_millis() as u64,
             };
             let effects = core.step(event, now);
+            if membership != core.party_membership_revision() {
+                membership = core.party_membership_revision();
+                party_progress.sync(&core, Instant::now(), opening.take());
+            }
             // Only keys currently retained by the pure core are observed;
             // offline revocations coalesce without depending on socket presence.
             {
@@ -307,6 +365,17 @@ async fn run(
             }
             for effect in effects {
                 match effect {
+                    Effect::CheckParty { link, check } => {
+                        if let Some(out) = outputs.get(&link)
+                            && out.checks.try_send(check).is_err()
+                        {
+                            events.push_back(Event::PartyAccess {
+                                link,
+                                check,
+                                grant: None,
+                            });
+                        }
+                    }
                     Effect::Send {
                         link,
                         frame: ServerFrame::Error { code },

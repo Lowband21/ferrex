@@ -452,6 +452,16 @@ pub(crate) async fn observe_on(
 ) -> Result<ObservationResult> {
     let owner = corpus.account_id();
     let row = viewing_on(tx, owner, viewing).await?;
+    observe_bound_on(tx, corpus, row, observation, None).await
+}
+
+async fn observe_bound_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    row: ViewingRow,
+    observation: &ConfirmedObservation,
+    party_completion: Option<Uuid>,
+) -> Result<ObservationResult> {
     let mut observation = observation.clone();
     let duration = observation
         .duration_ms
@@ -502,7 +512,8 @@ pub(crate) async fn observe_on(
     }) {
         return Err(invalid("watch_observation_bounds"));
     }
-    apply_observation_on(tx, corpus, row, observation, true).await
+    apply_observation_on(tx, corpus, row, observation, true, party_completion)
+        .await
 }
 
 /// Finish a pending channel viewing from its acknowledged saved cursor on
@@ -539,7 +550,7 @@ pub(crate) async fn finish_saved_channel_viewing_on(
         duration_ms,
         intent: WatchObservationIntent::Eof,
     };
-    apply_observation_on(tx, corpus, row, &observation, false).await?;
+    apply_observation_on(tx, corpus, row, &observation, false, None).await?;
     Ok(())
 }
 
@@ -576,6 +587,7 @@ async fn apply_observation_on(
     row: ViewingRow,
     observation: &ConfirmedObservation,
     record_signal: bool,
+    party_completion: Option<Uuid>,
 ) -> Result<ObservationResult> {
     let owner = corpus.account_id();
     let viewing = row.viewing_id;
@@ -653,7 +665,10 @@ async fn apply_observation_on(
     }
     let mut applied = false;
     if completes && !row.completion_recorded {
-        applied=sqlx::query!("INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution,viewing_id) VALUES($1,$2,$3,$4,'completion',1,true,$5) ON CONFLICT DO NOTHING" ,owner,Uuid::now_v7(),key.storage_key(),serde_json::to_value(media)?,viewing).execute(&mut **tx).await?.rows_affected()>0;
+        // Only the completion contribution is shared. A second screen still
+        // closes its own viewing, advances its revision and earns its receipt.
+        let event_id = party_completion.unwrap_or_else(Uuid::now_v7);
+        applied=sqlx::query!("INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution,viewing_id) VALUES($1,$2,$3,$4,'completion',1,true,$5) ON CONFLICT DO NOTHING" ,owner,event_id,key.storage_key(),serde_json::to_value(media)?,viewing).execute(&mut **tx).await?.rows_affected()>0;
         if applied {
             project_on(tx, owner, key).await?;
         }
@@ -690,6 +705,45 @@ impl PostgresWatchStatusRepository {
             return Err(MediaError::NotFound("content access changed".into()));
         }
         Ok(())
+    }
+}
+
+async fn open_ordinary_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    key: CanonicalMediaKey,
+    device: Uuid,
+) -> Result<Option<Uuid>> {
+    Ok(sqlx::query_scalar!("SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND canonical_media_key=$2 AND device_id=$3 AND channel_id IS NULL AND NOT playback_closed FOR UPDATE" ,owner,key.storage_key(),device).fetch_optional(&mut **tx).await?)
+}
+
+impl PostgresWatchStatusRepository {
+    /// A party can start around a movie which already has an ordinary
+    /// delivery. Capture its identity without resuming or reissuing playback.
+    pub(crate) async fn current_ordinary_delivery(
+        &self,
+        corpus: &AuthorizedCorpus,
+        device: Uuid,
+        media: MediaID,
+    ) -> Result<Option<(Uuid, Uuid)>> {
+        let mut tx = self.pool.begin().await?;
+        Self::lock_identified_on(&mut tx, corpus).await?;
+        let (resolved, key) = resolve_on(&mut tx, corpus, media).await?;
+        let owner = corpus.account_id();
+        let result = if let Some(id) =
+            open_ordinary_on(&mut tx, owner, key, device).await?
+        {
+            let row = viewing_on(&mut tx, owner, id).await?;
+            let matches = resolved == media
+                && row.media_id == serde_json::to_value(media)?;
+            row.delivery_id
+                .filter(|_| matches)
+                .map(|delivery| (id, delivery))
+        } else {
+            None
+        };
+        tx.commit().await?;
+        Ok(result)
     }
 }
 
@@ -744,7 +798,7 @@ pub(crate) async fn begin_ordinary_viewing_in_transaction(
         }
         Some(row.viewing_id)
     } else {
-        sqlx::query_scalar!("SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND canonical_media_key=$2 AND device_id=$3 AND channel_id IS NULL AND NOT playback_closed FOR UPDATE" ,owner,key.storage_key(),device).fetch_optional(&mut **tx).await?
+        open_ordinary_on(tx, owner, key, device).await?
     };
     let existing = if request.intent
         == OrdinaryViewingStartIntent::ReplayFromBeginning
@@ -903,6 +957,17 @@ pub(crate) async fn observe_ordinary_viewing_in_transaction(
     viewing: Uuid,
     request: &OrdinaryViewingObservationRequest,
 ) -> Result<OrdinaryViewingReceipt> {
+    observe_ordinary_on(tx, corpus, device, viewing, request, None).await
+}
+
+async fn observe_ordinary_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    device: Uuid,
+    viewing: Uuid,
+    request: &OrdinaryViewingObservationRequest,
+    party_completion: Option<Uuid>,
+) -> Result<OrdinaryViewingReceipt> {
     PostgresWatchStatusRepository::lock_identified_on(tx, corpus).await?;
     let owner = corpus.account_id();
     let input = json!({"ordinary_observation":request,"device_id":device,"viewing_id":viewing});
@@ -928,10 +993,10 @@ pub(crate) async fn observe_ordinary_viewing_in_transaction(
     {
         return Err(conflict("watch_viewing_binding_changed"));
     }
-    let result = observe_on(
+    let result = observe_bound_on(
         tx,
         corpus,
-        viewing,
+        row,
         &ConfirmedObservation {
             device_id: device,
             delivery_id: request.binding.delivery_id,
@@ -948,6 +1013,7 @@ pub(crate) async fn observe_ordinary_viewing_in_transaction(
                 OrdinaryViewingTerminal::Stop => WatchObservationIntent::Stop,
             },
         },
+        party_completion,
     )
     .await?;
     let response = OrdinaryViewingReceipt {
@@ -962,6 +1028,37 @@ pub(crate) async fn observe_ordinary_viewing_in_transaction(
     };
     store_receipt_on(tx, corpus, request.command_id, input, &response).await?;
     Ok(response)
+}
+
+impl PostgresWatchStatusRepository {
+    pub(crate) async fn observe_ordinary_with_completion(
+        &self,
+        corpus: &AuthorizedCorpus,
+        device: Uuid,
+        viewing: Uuid,
+        request: &OrdinaryViewingObservationRequest,
+        completion: Option<Uuid>,
+    ) -> Result<OrdinaryViewingReceipt> {
+        use super::super::transaction_retry::{
+            TransactionIsolation, retry_transaction,
+        };
+        retry_transaction(
+            &self.pool,
+            TransactionIsolation::ReadCommitted,
+            "watch_retry",
+            |tx| {
+                let corpus = corpus.clone();
+                let request = request.clone();
+                Box::pin(async move {
+                    observe_ordinary_on(
+                        tx, &corpus, device, viewing, &request, completion,
+                    )
+                    .await
+                })
+            },
+        )
+        .await
+    }
 }
 
 #[async_trait]
@@ -1029,23 +1126,8 @@ impl IdentifiedWatchStatusRepository for PostgresWatchStatusRepository {
         viewing: Uuid,
         request: &OrdinaryViewingObservationRequest,
     ) -> Result<OrdinaryViewingReceipt> {
-        use super::super::transaction_retry::{
-            TransactionIsolation, retry_transaction,
-        };
-        retry_transaction(
-            &self.pool,
-            TransactionIsolation::ReadCommitted,
-            "watch_retry",
-            |tx| {
-                let corpus = corpus.clone();
-                let request = request.clone();
-                Box::pin(async move {
-                    observe_ordinary_viewing_in_transaction(
-                        tx, &corpus, device, viewing, &request,
-                    )
-                    .await
-                })
-            },
+        self.observe_ordinary_with_completion(
+            corpus, device, viewing, request, None,
         )
         .await
     }

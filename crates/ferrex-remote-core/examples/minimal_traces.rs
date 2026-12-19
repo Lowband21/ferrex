@@ -14,7 +14,7 @@ fn visible(effects: &[Effect]) -> Vec<Value> {
                 Some(json!({"link":link.0,"frame":frame}))
             }
             Effect::Close { link } => Some(json!({"close":link.0})),
-            Effect::Roster { .. } => None,
+            Effect::Roster { .. } | Effect::CheckParty { .. } => None,
         })
         .collect()
 }

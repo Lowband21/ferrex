@@ -691,12 +691,16 @@ pub async fn ordinary_viewing_begin_handler(
         device_session_id,
     )
     .await?;
-    Ok(Json(ApiResponse::success(
-        state
-            .postgres()
-            .begin_ordinary_viewing_authorized(&corpus, device, &request)
-            .await?,
-    )))
+    let binding = state
+        .postgres()
+        .begin_ordinary_viewing_authorized(&corpus, device, &request)
+        .await?;
+    state
+        .context()
+        .remote()
+        .party_progress
+        .issued(user.id, &binding);
+    Ok(Json(ApiResponse::success(binding)))
 }
 pub async fn ordinary_viewing_observation_handler(
     State(state): State<AppState>,
@@ -717,12 +721,23 @@ pub async fn ordinary_viewing_observation_handler(
         device_session_id,
     )
     .await?;
-    Ok(Json(ApiResponse::success(
+    let groups = state.context().remote().party_progress;
+    let registration =
+        groups.room(user.id, device, &request.binding, request.terminal);
+    let result = if let Some(room) = registration {
+        state
+            .postgres()
+            .observe_party_viewing_authorized(
+                &corpus, device, viewing, &request, room,
+            )
+            .await?
+    } else {
         state
             .postgres()
             .observe_ordinary_viewing_authorized(
                 &corpus, device, viewing, &request,
             )
-            .await?,
-    )))
+            .await?
+    };
+    Ok(Json(ApiResponse::success(result)))
 }
