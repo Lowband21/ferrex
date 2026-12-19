@@ -6,7 +6,7 @@ use tokio::io::AsyncReadExt;
 use crate::error::Result;
 
 #[derive(Debug, Default)]
-pub(super) struct IgnoreRules {
+pub(in crate::domain::scan) struct IgnoreRules {
     configured: Vec<GlobMatcher>,
     jellyfin: Vec<Gitignore>,
     empty_marker: bool,
@@ -61,7 +61,7 @@ fn compile_glob(pattern: &str) -> Option<GlobMatcher> {
 }
 
 impl IgnoreRules {
-    pub(super) async fn load(
+    pub(in crate::domain::scan) async fn load(
         root: &Path,
         directory: &Path,
         configured: &[String],
@@ -122,7 +122,7 @@ impl IgnoreRules {
         Ok(rules)
     }
 
-    pub(super) fn excludes(
+    pub(in crate::domain::scan) fn excludes(
         &self,
         root: &Path,
         path: &Path,

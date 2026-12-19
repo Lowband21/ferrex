@@ -23,7 +23,7 @@ use crate::domain::scan::orchestration::context::{
 use crate::error::{MediaError, Result};
 use ferrex_model::{MediaID, VideoMediaType};
 
-mod ignore_rules;
+pub(in crate::domain::scan) mod ignore_rules;
 use ignore_rules::IgnoreRules;
 pub(in crate::domain::scan) use ignore_rules::{
     is_ignore_marker, is_scan_sidecar,
@@ -164,6 +164,10 @@ impl ScannerFileFilterPolicy {
 
     pub fn media_extensions(&self) -> impl Iterator<Item = &str> {
         self.media_extensions.iter().map(String::as_str)
+    }
+
+    pub(in crate::domain::scan) fn ignored_path_patterns(&self) -> &[String] {
+        &self.ignored_path_patterns
     }
 
     pub fn ignored_extensions(&self) -> impl Iterator<Item = &str> {

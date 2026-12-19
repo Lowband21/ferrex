@@ -15,6 +15,7 @@
 //! existing callers; new code should prefer the owning deep module.
 
 pub mod actors;
+pub mod catalog;
 pub mod fs_watch;
 pub mod orchestration;
 pub mod scanner;

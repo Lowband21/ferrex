@@ -85,3 +85,32 @@ pub async fn open_checked(
     }
     Ok(file)
 }
+
+#[cfg(feature = "scan-runtime")]
+pub(crate) async fn read_bounded(
+    root: &Path,
+    relative: &Path,
+    cap: usize,
+) -> io::Result<Option<Vec<u8>>> {
+    use tokio::io::AsyncReadExt;
+    let stamp = match observe(root, relative).await {
+        Ok(stamp) => stamp,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let size = usize::try_from(stamp.byte_len).map_err(|_| unsafe_path())?;
+    if size > cap {
+        return Err(unsafe_path());
+    }
+    let mut file = open_checked(root, relative, &stamp)
+        .await?
+        .take(cap as u64 + 1);
+    let mut bytes = Vec::with_capacity(size);
+    file.read_to_end(&mut bytes).await?;
+    if bytes.len() != size || observe(root, relative).await? != stamp {
+        return Err(unsafe_path());
+    }
+    Ok(Some(bytes))
+}

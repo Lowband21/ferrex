@@ -10,7 +10,6 @@ use std::{
     collections::HashMap,
     fmt,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::Arc,
     time::Duration,
 };
@@ -20,14 +19,10 @@ use regex::{Captures, Regex};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tokio::{
-    fs,
-    io::{self, AsyncRead, AsyncReadExt},
-    process::Command,
-    time,
-};
+use tokio::{fs, io};
 use uuid::Uuid;
 
+use super::process::{BoundedCommandError, read_capped, run_bounded_command};
 use crate::{
     api::types::intelligence::TimedTextSourceKind,
     database::repository_ports::transcripts::{
@@ -853,6 +848,7 @@ impl TimedTextExtractor {
         ];
         let probe = match run_bounded_command(
             &self.config.ffprobe_path,
+            None,
             &probe_args,
             self.config.probe_timeout,
             self.config.max_probe_json_bytes,
@@ -988,6 +984,7 @@ impl TimedTextExtractor {
             ];
             let converted = match run_bounded_command(
                 &self.config.ffmpeg_path,
+                None,
                 &convert_args,
                 self.config.convert_timeout,
                 self.config.max_converted_subtitle_bytes,
@@ -1723,12 +1720,6 @@ fn classify_embedded_codec(codec_name: &str) -> EmbeddedCodecClass {
 }
 
 #[derive(Debug)]
-struct CappedBytes {
-    bytes: Vec<u8>,
-    truncated: bool,
-}
-
-#[derive(Debug)]
 enum ReadCappedError {
     TooLarge,
     Io(io::Error),
@@ -1749,103 +1740,6 @@ async fn read_file_capped(
     } else {
         Ok(capped.bytes)
     }
-}
-
-async fn read_capped<R: AsyncRead + Unpin>(
-    mut reader: R,
-    cap: usize,
-) -> io::Result<CappedBytes> {
-    let mut bytes = Vec::with_capacity(cap.min(8192));
-    let mut truncated = false;
-    let mut chunk = [0u8; 8192];
-    loop {
-        let read = reader.read(&mut chunk).await?;
-        if read == 0 {
-            break;
-        }
-        if bytes.len() < cap {
-            let remaining = cap - bytes.len();
-            let keep = remaining.min(read);
-            bytes.extend_from_slice(&chunk[..keep]);
-            if keep < read {
-                truncated = true;
-            }
-        } else {
-            truncated = true;
-        }
-    }
-    Ok(CappedBytes { bytes, truncated })
-}
-
-#[derive(Debug)]
-struct BoundedCommandOutput {
-    status: std::process::ExitStatus,
-    stdout: Vec<u8>,
-    stdout_truncated: bool,
-}
-
-#[derive(Debug)]
-enum BoundedCommandError {
-    TimedOut,
-    Io(io::ErrorKind),
-    Join,
-}
-
-async fn run_bounded_command(
-    program: &Path,
-    args: &[String],
-    timeout: Duration,
-    stdout_cap: usize,
-    stderr_cap: usize,
-) -> std::result::Result<BoundedCommandOutput, BoundedCommandError> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| BoundedCommandError::Io(err.kind()))?;
-
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or(BoundedCommandError::Io(io::ErrorKind::Other))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or(BoundedCommandError::Io(io::ErrorKind::Other))?;
-
-    let stdout_task = tokio::spawn(read_capped(stdout, stdout_cap));
-    let stderr_task = tokio::spawn(read_capped(stderr, stderr_cap));
-
-    let status = match time::timeout(timeout, child.wait()).await {
-        Ok(status) => {
-            status.map_err(|err| BoundedCommandError::Io(err.kind()))?
-        }
-        Err(_) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            let _ = stdout_task.await;
-            let _ = stderr_task.await;
-            return Err(BoundedCommandError::TimedOut);
-        }
-    };
-
-    let stdout = stdout_task
-        .await
-        .map_err(|_| BoundedCommandError::Join)?
-        .map_err(|err| BoundedCommandError::Io(err.kind()))?;
-    let _stderr = stderr_task
-        .await
-        .map_err(|_| BoundedCommandError::Join)?
-        .map_err(|err| BoundedCommandError::Io(err.kind()))?;
-
-    Ok(BoundedCommandOutput {
-        status,
-        stdout: stdout.bytes,
-        stdout_truncated: stdout.truncated,
-    })
 }
 
 fn exit_detail(command: &str, code: Option<i32>) -> String {

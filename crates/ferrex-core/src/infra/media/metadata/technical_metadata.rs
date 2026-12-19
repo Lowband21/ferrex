@@ -125,9 +125,9 @@ impl TechnicalMetadataExtractor {
                                 i, width, height, codec_name
                             );
 
-                            // MJPEG and attached pictures are cover art, never the video
-                            let is_attached_pic = codec_name == "mjpeg"
-                                || stream.disposition().contains(
+                            // The codec alone cannot distinguish a camera film from
+                            // a cover attached to an audio recording.
+                            let is_attached_pic = stream.disposition().contains(
                                     ffmpeg::format::stream::Disposition::ATTACHED_PIC,
                                 );
                             // Small streams are usually thumbnails, but an SD encode

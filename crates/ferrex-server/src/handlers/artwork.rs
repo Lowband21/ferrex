@@ -10,9 +10,7 @@ use ferrex_core::{
     database::repositories::artwork::PostgresArtworkRepository,
     domain::content_access::AuthorizedCorpus,
 };
-use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 use sha2::{Digest, Sha256};
-use std::io::Cursor;
 use uuid::Uuid;
 
 type PrivateJson<T> = (
@@ -109,60 +107,19 @@ pub async fn cancel(
     Ok(private_json(()))
 }
 fn decode(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), AppError> {
-    let format = image::guess_format(bytes)
-        .map_err(|_| AppError::bad_request("artwork_invalid_image"))?;
-    if !matches!(
-        format,
-        ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP
-    ) {
-        return Err(AppError::bad_request("artwork_unsupported_image"));
-    }
-    let dimensions = ImageReader::with_format(Cursor::new(bytes), format)
-        .into_dimensions()
-        .map_err(|_| AppError::bad_request("artwork_invalid_image"))?;
-    if dimensions.0 == 0
-        || dimensions.1 == 0
-        || dimensions.0 > 8192
-        || dimensions.1 > 8192
-        || u64::from(dimensions.0) * u64::from(dimensions.1) > 20_000_000
-    {
-        return Err(AppError::bad_request("artwork_image_dimensions"));
-    }
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(160 * 1024 * 1024);
-    reader.limits(limits);
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|_| AppError::bad_request("artwork_invalid_image"))?;
-    let orientation = decoder
-        .orientation()
-        .map_err(|_| AppError::bad_request("artwork_invalid_image"))?;
-    let mut decoded = image::DynamicImage::from_decoder(decoder)
-        .map_err(|_| AppError::bad_request("artwork_invalid_image"))?;
-    decoded.apply_orientation(orientation);
-    let normalized = if decoded.width() > 2048 || decoded.height() > 2048 {
-        decoded.thumbnail(2048, 2048)
-    } else {
-        decoded
-    }
-    .to_rgb8();
-    let (width, height) = normalized.dimensions();
-    let mut output = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, 88)
-        .encode_image(&normalized)
-        .map_err(|_| AppError::internal("artwork_processing_failed"))?;
-    if output.len() > ARTWORK_MAX_UPLOAD_BYTES {
-        return Err(AppError::bad_request("artwork_processed_size"));
-    }
-    Ok((output, width, height))
+    ferrex_core::infra::media::artwork::normalize_artwork(bytes).map_err(
+        |code| match code {
+            "artwork_processing_failed" => AppError::internal(code),
+            _ => AppError::bad_request(code),
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::{ImageDecoder, ImageFormat, ImageReader};
+    use std::io::Cursor;
     #[test]
     fn decode_rejects_malformed_and_normalizes_uploaded_bytes() {
         assert!(decode(b"not an image").is_err());
