@@ -701,13 +701,13 @@ pub(crate) async fn refresh_collection_rule_handler(
 {
     let id = collection_id(id);
     authorize_collection_mutation(&state, &user, &permissions, id).await?;
-    let access = state
+    let unrestricted = state
         .unit_of_work()
         .content_access
-        .get_policy(user.id)
+        .can_read_all_libraries(user.id)
         .await
         .map_err(CollectionHttpError::from_media_error)?;
-    if !access.all_libraries {
+    if !unrestricted {
         return Err(CollectionHttpError::from_media_error(
             MediaError::InvalidMedia(
                 "Use permission-scoped live discovery for restricted accounts"
@@ -779,10 +779,9 @@ pub(crate) async fn tmdb_import_collection_handler(
     if !state
         .unit_of_work()
         .content_access
-        .get_policy(user.id)
+        .can_read_all_libraries(user.id)
         .await
         .map_err(CollectionHttpError::from_media_error)?
-        .all_libraries
     {
         return Err(CollectionHttpError::from_media_error(
             MediaError::InvalidMedia(

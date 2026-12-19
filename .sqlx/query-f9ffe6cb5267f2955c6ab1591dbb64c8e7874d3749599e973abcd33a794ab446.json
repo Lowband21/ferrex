@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, name, library_type, private_owner_id IS NOT NULL AS \"private!\", enabled\n               FROM libraries WHERE id = ANY($1) AND ferrex.content_account_can_read_library($2,id)\n               ORDER BY lower(name),id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "library_type",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "private!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "enabled",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "f9ffe6cb5267f2955c6ab1591dbb64c8e7874d3749599e973abcd33a794ab446"
+}

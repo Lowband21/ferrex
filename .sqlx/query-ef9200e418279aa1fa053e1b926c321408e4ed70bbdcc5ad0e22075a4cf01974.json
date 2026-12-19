@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.server_id, p.revision, s.corpus_revision, ARRAY(SELECT l.id FROM libraries l WHERE p.all_libraries OR EXISTS (SELECT 1 FROM account_library_grants g WHERE g.account_id = p.account_id AND g.library_id = l.id) ORDER BY l.id) AS \"library_ids!\" FROM account_content_policies p JOIN users u ON u.id = p.account_id CROSS JOIN content_access_server s WHERE p.account_id = $1 AND u.is_active",
+  "query": "SELECT s.server_id, p.revision, s.corpus_revision,\n        ferrex.content_library_ids(p.account_id) AS \"library_ids!\"\n        FROM account_content_policies p JOIN users u ON u.id=p.account_id CROSS JOIN content_access_server s\n        WHERE p.account_id=$1 AND u.is_active FOR SHARE OF p,u,s",
   "describe": {
     "columns": [
       {
@@ -36,5 +36,5 @@
       null
     ]
   },
-  "hash": "b5a6fa105dc44572b509314ad2e9318ab3b8a3cafe214aa45e0e568f11b74c4c"
+  "hash": "ef9200e418279aa1fa053e1b926c321408e4ed70bbdcc5ad0e22075a4cf01974"
 }

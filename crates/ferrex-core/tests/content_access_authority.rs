@@ -182,7 +182,7 @@ async fn policy_updates_are_atomic_concurrent_safe_and_membership_invalidates_sn
         )
         .await;
     assert!(matches!(bad, Err(MediaError::InvalidMedia(_))));
-    assert_eq!(repo.get_policy(child).await.unwrap().revision, 1);
+    assert_eq!(repo.get_policy(child, child).await.unwrap().revision, 1);
     repo.update_policy(
         child,
         admin,
@@ -246,6 +246,20 @@ async fn watch_history_and_resume_cards_never_reveal_hidden_library_media(
     };
     for id in [public_id, private_id] {
         sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,0,100,1000,1000,1000)").bind(account).bind(id).execute(&pool).await.unwrap();
+    }
+    // Completing a film retires its direct resume row. Use distinct films
+    // for the completion history and the still-resumable progress above.
+    let (MediaID::Movie(MovieID(public_done)), ..) =
+        movie(&pool, allowed, "public-done", 43).await
+    else {
+        unreachable!()
+    };
+    let (MediaID::Movie(MovieID(private_done)), ..) =
+        movie(&pool, hidden, "private-done", 44).await
+    else {
+        unreachable!()
+    };
+    for id in [public_done, private_done] {
         sqlx::query("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) VALUES($1,$2,0,1000)").bind(account).bind(id).execute(&pool).await.unwrap();
     }
     let authority = PostgresContentAccessRepository::new(pool.clone());
@@ -270,7 +284,7 @@ async fn watch_history_and_resume_cards_never_reveal_hidden_library_media(
     assert_eq!(state.in_progress.len(), 1);
     assert!(state.in_progress.contains_key(&public_id));
     assert_eq!(state.completed.len(), 1);
-    assert!(state.completed.contains(&public_id));
+    assert!(state.completed.contains(&public_done));
     let cards = watch
         .get_continue_watching_authorized(&corpus, 10)
         .await
@@ -521,4 +535,137 @@ async fn batched_authority_matches_single_item_checks_and_stale_corpora(
         repo.authorize_blob(&current, &public.3).await.unwrap(),
         BlobAuthorization::Denied
     );
+}
+
+// A second account has the broad default policy. A normal grant alone must
+// not be enough to discover a private library, even after a policy edit.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn private_membership_intersects_policy_and_invalidates_cached_scopes(
+    pool: PgPool,
+) {
+    let owner = user(&pool, "owner").await;
+    let other = user(&pool, "viewer").await;
+    let ordinary = library(&pool, "Movies").await;
+    let private = LibraryId::new();
+    let access = PostgresContentAccessRepository::new(pool.clone());
+
+    let missing_owner = sqlx::query("INSERT INTO libraries(name,library_type,paths) VALUES('bad','personal_videos',ARRAY['/bad'])")
+        .execute(&pool).await.unwrap_err();
+    assert_eq!(
+        missing_owner.as_database_error().unwrap().constraint(),
+        Some("libraries_personal_owner")
+    );
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths,private_owner_id) VALUES($1,'home','personal_videos',ARRAY['/family'],$2)")
+        .bind(private.0).bind(owner).execute(&pool).await.unwrap();
+
+    use ferrex_core::database::{
+        repositories::library::PostgresLibraryRepository,
+        repository_ports::library::LibraryRepository,
+    };
+    let libraries = PostgresLibraryRepository::new(pool.clone());
+    let viewer = access.resolve_corpus(other).await.unwrap();
+    let admin = access.resolve_corpus(owner).await.unwrap();
+    let private_root = libraries
+        .catalog_directory(&admin)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|library| library.id == private)
+        .unwrap();
+    assert!(private_root.private);
+    assert_eq!(
+        private_root.family,
+        ferrex_model::catalog::LibraryFamily::PersonalVideos
+    );
+    assert_eq!(libraries.catalog_directory(&viewer).await.unwrap().len(), 1);
+    assert_eq!(
+        libraries.video_references_in(&admin).await.unwrap().len(),
+        1
+    );
+    assert!(libraries.get_library(private).await.unwrap().is_none());
+    let can_read = |id: Uuid| {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT content_account_can_read_library($1,$2)",
+        )
+        .bind(id)
+        .bind(private.0)
+        .fetch_one(&pool)
+    };
+    assert!(can_read(owner).await.unwrap());
+    assert!(!can_read(other).await.unwrap());
+    assert!(access.can_read_all_libraries(owner).await.unwrap());
+    assert!(!access.can_read_all_libraries(other).await.unwrap());
+    assert_eq!(
+        access.resolve_corpus(other).await.unwrap().library_ids(),
+        &[ordinary]
+    );
+    assert!(
+        access
+            .resolve_corpus(owner)
+            .await
+            .unwrap()
+            .permits_library(private)
+    );
+
+    access
+        .update_policy(
+            other,
+            owner,
+            UpdateContentAccessRequest {
+                expected_revision: 1,
+                all_libraries: false,
+                library_ids: vec![ordinary, private],
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!can_read(other).await.unwrap());
+    // The general policy API must not reveal a private ID to a reviewer
+    // outside the audience, or let a hidden grant be overwritten.
+    let reviewer = user(&pool, "reviewer").await;
+    let saved = access.get_policy(other, owner).await.unwrap();
+    assert!(saved.library_ids.contains(&private));
+    assert!(access.get_policy(other, reviewer).await.is_err());
+    let update = |revision, ids| UpdateContentAccessRequest {
+        expected_revision: revision,
+        all_libraries: false,
+        library_ids: ids,
+    };
+    assert!(
+        access
+            .update_policy(
+                other,
+                reviewer,
+                update(saved.revision, vec![ordinary])
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        access
+            .update_policy(reviewer, reviewer, update(1, vec![private]))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        access.get_policy(other, owner).await.unwrap().revision,
+        saved.revision
+    );
+    let pair = sqlx::query("INSERT INTO private_library_members(library_id,owner_id,account_id) VALUES($1,$2,$3)")
+        .bind(private.0).bind(owner).bind(other).execute(&pool).await.unwrap();
+    assert_eq!(pair.rows_affected(), 1);
+    assert!(can_read(other).await.unwrap());
+    let shared = access.resolve_corpus(other).await.unwrap();
+    assert!(shared.permits_library(private));
+    assert!(!access.can_read_all_libraries(other).await.unwrap());
+    let timestamp = Utc::now();
+    let snapshot = shared.verification_snapshot(timestamp);
+    sqlx::query("DELETE FROM private_library_members WHERE library_id=$1 AND account_id=$2")
+        .bind(private.0).bind(other).execute(&pool).await.unwrap();
+    let revoked = access.resolve_corpus(other).await.unwrap();
+    assert!(!revoked.verifies_snapshot(&snapshot, timestamp));
+    assert_eq!(revoked.library_ids(), &[ordinary]);
+    assert!(!can_read(other).await.unwrap());
+    assert!(sqlx::query("UPDATE libraries SET library_type='music', private_owner_id=NULL WHERE id=$1")
+        .bind(private.0).execute(&pool).await.is_err());
 }

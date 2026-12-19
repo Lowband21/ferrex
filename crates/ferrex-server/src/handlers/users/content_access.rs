@@ -111,13 +111,14 @@ pub async fn verify_snapshot(
 /// the path is the *target*, never the authority used to grant access.
 pub async fn get_policy(
     State(state): State<AppState>,
+    Extension(admin): Extension<User>,
     Path(account_id): Path<Uuid>,
 ) -> AppResult<Json<ApiResponse<AccountContentPolicy>>> {
     Ok(Json(ApiResponse::success(
         state
             .unit_of_work()
             .content_access
-            .get_policy(account_id)
+            .get_policy(account_id, admin.id)
             .await?,
     )))
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT p.account_id, p.all_libraries, p.revision, p.updated_at, p.updated_by, ARRAY(SELECT library_id FROM account_library_grants g WHERE g.account_id = p.account_id ORDER BY library_id) AS \"library_ids!\" FROM account_content_policies p WHERE p.account_id = $1",
+  "query": "SELECT p.account_id, p.all_libraries, p.revision, p.updated_at, p.updated_by, ARRAY(SELECT library_id FROM account_library_grants g WHERE g.account_id = p.account_id ORDER BY library_id) AS \"library_ids!\" FROM account_content_policies p WHERE p.account_id = $1 AND ferrex.content_can_review_policy($2,p.account_id)",
   "describe": {
     "columns": [
       {
@@ -36,6 +36,7 @@
     ],
     "parameters": {
       "Left": [
+        "Uuid",
         "Uuid"
       ]
     },
@@ -48,5 +49,5 @@
       null
     ]
   },
-  "hash": "32eb193718edc65a0f89abba41040dee8de61b98d3bbf944fad511f6b23962cb"
+  "hash": "0c68c5a635ca96b1460f1ec36f0d493942a60ac3a2002b30687864721fb0feef"
 }

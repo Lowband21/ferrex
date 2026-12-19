@@ -465,15 +465,11 @@ pub async fn get_libraries_with_media_handler(
     let uow = state.unit_of_work();
 
     let refs_started = Instant::now();
-    let mut libraries = Vec::with_capacity(corpus.library_ids().len());
-    for id in corpus.library_ids() {
-        libraries.push(
-            uow.libraries
-                .get_library_reference(id.0)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-        );
-    }
+    let libraries = uow
+        .libraries
+        .video_references_in(&corpus)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let libraries = demo_mode::filter_library_references(&state, libraries);
     let refs_elapsed = refs_started.elapsed();
 
@@ -1021,17 +1017,12 @@ pub async fn list_libraries_handler(
 ) -> Result<Json<ApiResponse<Vec<LibraryReference>>>, StatusCode> {
     info!("Listing all libraries");
 
-    let mut libraries = Vec::with_capacity(corpus.library_ids().len());
-    for id in corpus.library_ids() {
-        libraries.push(
-            state
-                .unit_of_work()
-                .libraries
-                .get_library_reference(id.0)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-        );
-    }
+    let libraries = state
+        .unit_of_work()
+        .libraries
+        .video_references_in(&corpus)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(ApiResponse::success(
         demo_mode::filter_library_references(&state, libraries),
     )))

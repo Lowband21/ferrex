@@ -946,7 +946,7 @@ async fn scoped_watch_fixture(
     let policy = state
         .unit_of_work()
         .content_access
-        .get_policy(user_id)
+        .get_policy(user_id, user_id)
         .await?;
     state
         .unit_of_work()

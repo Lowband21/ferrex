@@ -117,7 +117,7 @@ const MIDDLEWARE_STATEMENTS: [(&str, &str); 5] = [
     // ContentAccessRepository::resolve_corpus
     (
         "corpus",
-        "SELECT s.server_id, p.revision, s.corpus_revision, ARRAY(SELECT l.id FROM libraries l",
+        "SELECT s.server_id, p.revision, s.corpus_revision, ferrex.content_library_ids(p.account_id)",
     ),
     // RbacRepository::get_user_permissions (roles, grants, overrides)
     ("rbac", "user_roles ur"),

@@ -36,6 +36,29 @@ pub trait LibraryRepository: Send + Sync {
     /// Lightweight library references for navigation and APIs.
     async fn list_library_references(&self) -> Result<Vec<LibraryReference>>;
 
+    /// All families visible to this account, without filesystem paths.
+    async fn catalog_directory(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+    ) -> Result<Vec<ferrex_model::catalog::CatalogLibrary>> {
+        Err(crate::error::MediaError::Internal(
+            "Catalog directory is unavailable".into(),
+        ))
+    }
+
+    /// Film/series archive consumers must never load an unrelated family
+    /// as a movie. Include disabled roots so administrators can re-enable them.
+    async fn video_references_in(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+    ) -> Result<Vec<LibraryReference>> {
+        let mut result = Vec::new();
+        for id in corpus.library_ids() {
+            result.push(self.get_library_reference(id.0).await?);
+        }
+        Ok(result)
+    }
+
     /// Fetch a single library reference by id (UUID of the library).
     async fn get_library_reference(
         &self,

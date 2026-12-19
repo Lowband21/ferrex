@@ -21,9 +21,7 @@ pub(crate) async fn corpus_on(
     owner: Uuid,
 ) -> Result<AuthorizedCorpus> {
     let row = sqlx::query!(r#"SELECT s.server_id, p.revision, s.corpus_revision,
-        ARRAY(SELECT l.id FROM libraries l WHERE p.all_libraries OR EXISTS
-            (SELECT 1 FROM account_library_grants g WHERE g.account_id=p.account_id AND g.library_id=l.id)
-            ORDER BY l.id) AS "library_ids!"
+        ferrex.content_library_ids(p.account_id) AS "library_ids!"
         FROM account_content_policies p JOIN users u ON u.id=p.account_id CROSS JOIN content_access_server s
         WHERE p.account_id=$1 AND u.is_active FOR SHARE OF p,u,s"#, owner)
         .fetch_optional(&mut *connection).await?

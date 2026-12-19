@@ -2263,9 +2263,29 @@ async fn series_bundle_fetch_and_collection_flatbuffers_are_complete_for_large_l
 async fn images_support_flatbuffers_manifest_and_iid_pending(
     pool: PgPool,
 ) -> Result<()> {
-    let (server, state, tempdir) = build_server(pool).await?;
+    let (server, state, tempdir) = build_server(pool.clone()).await?;
     let token = login_test_user(&server, &state, "media_fb_images").await?;
-    let iid = Uuid::now_v7();
+    // Pending and ready are cache states of readable posters. A guessed
+    // image ID has neither an owner nor a delivery grant.
+    let missing = replace_param(
+        v1::images::IID_ITEM,
+        "{iid}",
+        Uuid::now_v7().to_string(),
+    );
+    server
+        .get(&missing)
+        .add_header("Authorization", bearer(&token))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    let (library, movie, _) = seed_movie(&state, &pool).await?;
+    let (ready_movie, _) =
+        store_movie(&state, &pool, library, 101, "Ready").await?;
+    let poster = |movie: MovieID| {
+        sqlx::query_scalar::<_,Uuid>(
+        "SELECT id FROM tmdb_image_variants WHERE media_id=$1 AND image_variant='poster' AND is_primary"
+    ).bind(movie.to_uuid()).fetch_one(&pool)
+    };
+    let iid = poster(movie).await?;
 
     let manifest = server
         .post(v1::images::MANIFEST)
@@ -2303,7 +2323,7 @@ async fn images_support_flatbuffers_manifest_and_iid_pending(
     assert!(body.contains("pending"));
     assert!(!body.contains("/"));
 
-    let ready_iid = Uuid::now_v7();
+    let ready_iid = poster(ready_movie).await?;
     let png_bytes = b"\x89PNG\r\n\x1a\nready";
     let image_store = ImageBlobStore::new(ImageCacheRoot::new(
         tempdir.path().join("cache/images"),
@@ -2318,6 +2338,9 @@ async fn images_support_flatbuffers_manifest_and_iid_pending(
     }
     tokio::fs::write(&blob_path, png_bytes).await?;
 
+    sqlx::query("INSERT INTO cached_images(image_id,image_variant,width,height,size_variant,cache_key,integrity,byte_len)
+        VALUES($1,'poster',1,1,'original','mobile-ready-poster',$2,$3)")
+        .bind(ready_iid).bind(stored.integrity.to_string()).bind(png_bytes.len() as i64).execute(&pool).await?;
     let ready_path =
         replace_param(v1::images::IID_ITEM, "{iid}", ready_iid.to_string());
     let ready = server

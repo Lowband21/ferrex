@@ -139,7 +139,7 @@ impl ContentAccessRepository for PostgresContentAccessRepository {
         account_id: Uuid,
     ) -> Result<AuthorizedCorpus> {
         // One statement snapshots identity, revisions and grants atomically.
-        let row = sqlx::query!(r#"SELECT s.server_id, p.revision, s.corpus_revision, ARRAY(SELECT l.id FROM libraries l WHERE p.all_libraries OR EXISTS (SELECT 1 FROM account_library_grants g WHERE g.account_id = p.account_id AND g.library_id = l.id) ORDER BY l.id) AS "library_ids!" FROM account_content_policies p JOIN users u ON u.id = p.account_id CROSS JOIN content_access_server s WHERE p.account_id = $1 AND u.is_active"#, account_id)
+        let row = sqlx::query!(r#"SELECT s.server_id, p.revision, s.corpus_revision, ferrex.content_library_ids(p.account_id) AS "library_ids!" FROM account_content_policies p JOIN users u ON u.id = p.account_id CROSS JOIN content_access_server s WHERE p.account_id = $1 AND u.is_active"#, account_id)
             .fetch_optional(&self.pool).await?.ok_or_else(|| MediaError::NotFound("Account not found".into()))?;
         Ok(AuthorizedCorpus::from_policy(
             account_id,
@@ -149,11 +149,20 @@ impl ContentAccessRepository for PostgresContentAccessRepository {
             row.library_ids.into_iter().map(LibraryId).collect(),
         ))
     }
+    async fn can_read_all_libraries(&self, account_id: Uuid) -> Result<bool> {
+        Ok(sqlx::query_scalar!(
+            r#"SELECT ferrex.content_can_read_all_libraries($1) AS "allowed!""#,
+            account_id
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
     async fn get_policy(
         &self,
         account_id: Uuid,
+        reviewer: Uuid,
     ) -> Result<AccountContentPolicy> {
-        let row = sqlx::query!(r#"SELECT p.account_id, p.all_libraries, p.revision, p.updated_at, p.updated_by, ARRAY(SELECT library_id FROM account_library_grants g WHERE g.account_id = p.account_id ORDER BY library_id) AS "library_ids!" FROM account_content_policies p WHERE p.account_id = $1"#, account_id)
+        let row = sqlx::query!(r#"SELECT p.account_id, p.all_libraries, p.revision, p.updated_at, p.updated_by, ARRAY(SELECT library_id FROM account_library_grants g WHERE g.account_id = p.account_id ORDER BY library_id) AS "library_ids!" FROM account_content_policies p WHERE p.account_id = $1 AND ferrex.content_can_review_policy($2,p.account_id)"#, account_id,reviewer)
             .fetch_optional(&self.pool).await?.ok_or_else(|| MediaError::NotFound("Account not found".into()))?;
         Ok(AccountContentPolicy {
             account_id,
@@ -181,13 +190,13 @@ impl ContentAccessRepository for PostgresContentAccessRepository {
         ids.sort();
         ids.dedup();
         let mut tx = self.pool.begin().await?;
-        let revision = sqlx::query_scalar!("SELECT revision FROM account_content_policies WHERE account_id = $1 FOR UPDATE", account_id).fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::NotFound("Account not found".into()))?;
+        let revision = sqlx::query_scalar!("SELECT revision FROM account_content_policies WHERE account_id = $1 AND ferrex.content_can_review_policy($2,account_id) FOR UPDATE", account_id,updated_by).fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::NotFound("Account not found".into()))?;
         if revision != request.expected_revision {
             return Err(MediaError::Conflict(
                 "Content policy has changed; reload it before saving".into(),
             ));
         }
-        let existing = sqlx::query_scalar!("SELECT id FROM libraries WHERE id = ANY($1) ORDER BY id FOR KEY SHARE", &ids).fetch_all(&mut *tx).await?;
+        let existing = sqlx::query_scalar!("SELECT id FROM libraries WHERE id = ANY($1) AND (private_owner_id IS NULL OR ferrex.content_account_can_read_library($2,id)) ORDER BY id FOR KEY SHARE", &ids,updated_by).fetch_all(&mut *tx).await?;
         if existing.len() != ids.len() {
             return Err(MediaError::InvalidMedia(
                 "One or more libraries do not exist".into(),

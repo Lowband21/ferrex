@@ -127,10 +127,10 @@ impl LibraryRepository for PostgresLibraryRepository {
             return Ok(None);
         };
 
-        let library_type =
-            Self::decode_type(&row.library_type).ok_or_else(|| {
-                MediaError::InvalidMedia("Unknown library type".to_string())
-            })?;
+        let Some(library_type) = Self::decode_type(&row.library_type) else {
+            // This repository hydrates the film/TV scanner configuration.
+            return Ok(None);
+        };
 
         Ok(Some(Library {
             id: LibraryId(row.id),
@@ -331,6 +331,64 @@ impl LibraryRepository for PostgresLibraryRepository {
         Ok(libraries)
     }
 
+    async fn catalog_directory(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+    ) -> Result<Vec<ferrex_model::catalog::CatalogLibrary>> {
+        let scope: Vec<_> =
+            corpus.library_ids().iter().map(|id| id.0).collect();
+        let rows = sqlx::query!(
+            r#"SELECT id, name, library_type, private_owner_id IS NOT NULL AS "private!", enabled
+               FROM libraries WHERE id = ANY($1) AND ferrex.content_account_can_read_library($2,id)
+               ORDER BY lower(name),id"#,
+            &scope, corpus.account_id()
+        ).fetch_all(self.pool()).await?;
+        rows.into_iter()
+            .map(|row| {
+                let family = LibraryFamily::from_code(&row.library_type)
+                    .ok_or_else(|| {
+                        MediaError::InvalidMedia(
+                            "Unknown catalog family".into(),
+                        )
+                    })?;
+                Ok(ferrex_model::catalog::CatalogLibrary {
+                    id: LibraryId(row.id),
+                    name: row.name,
+                    family,
+                    private: row.private,
+                    enabled: row.enabled,
+                })
+            })
+            .collect()
+    }
+
+    async fn video_references_in(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+    ) -> Result<Vec<LibraryReference>> {
+        let scope: Vec<_> =
+            corpus.library_ids().iter().map(|id| id.0).collect();
+        let rows = sqlx::query!(
+            "SELECT id, name, library_type, paths FROM libraries WHERE id = ANY($1) AND library_type IN ('movies','tvshows') AND ferrex.content_account_can_read_library($2,id) ORDER BY id",
+            &scope, corpus.account_id()
+        ).fetch_all(self.pool()).await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(LibraryReference {
+                    id: LibraryId(row.id),
+                    name: row.name,
+                    library_type: Self::decode_type(&row.library_type)
+                        .ok_or_else(|| {
+                            MediaError::InvalidMedia(
+                                "Expected film or series library".into(),
+                            )
+                        })?,
+                    paths: row.paths.into_iter().map(PathBuf::from).collect(),
+                })
+            })
+            .collect()
+    }
+
     async fn get_library_reference(
         &self,
         id: Uuid,
@@ -351,7 +409,7 @@ impl LibraryRepository for PostgresLibraryRepository {
 
         let library_type =
             Self::decode_type(&row.library_type).ok_or_else(|| {
-                MediaError::InvalidMedia("Unknown library type".to_string())
+                MediaError::NotFound("Film or series library not found".into())
             })?;
 
         Ok(LibraryReference {

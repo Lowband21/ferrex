@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT revision FROM account_content_policies WHERE account_id = $1 FOR UPDATE",
+  "query": "SELECT revision FROM account_content_policies WHERE account_id = $1 AND ferrex.content_can_review_policy($2,account_id) FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -11,6 +11,7 @@
     ],
     "parameters": {
       "Left": [
+        "Uuid",
         "Uuid"
       ]
     },
@@ -18,5 +19,5 @@
       false
     ]
   },
-  "hash": "7993e8646158d35c14f31d12334ae54b060696584ee1d1a2605b946c64d54f87"
+  "hash": "5aa5746381b421b7997d32471bf6619a6a1d0efb3fb30aa652dfbfe55fca5609"
 }

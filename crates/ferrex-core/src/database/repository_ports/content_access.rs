@@ -25,9 +25,13 @@ pub trait ContentAccessRepository: Send + Sync {
         &self,
         account_id: Uuid,
     ) -> Result<AuthorizedCorpus>;
+    /// Unfiltered operations need both broad policy and access to private roots.
+    async fn can_read_all_libraries(&self, account_id: Uuid) -> Result<bool>;
+    /// A complete policy visible to the authenticated administrator.
     async fn get_policy(
         &self,
         account_id: Uuid,
+        reviewer: Uuid,
     ) -> Result<AccountContentPolicy>;
     async fn update_policy(
         &self,
@@ -108,7 +112,14 @@ impl ContentAccessRepository for DenyContentAccessRepository {
             "Content access repository is not configured".into(),
         ))
     }
-    async fn get_policy(&self, _: Uuid) -> Result<AccountContentPolicy> {
+    async fn can_read_all_libraries(&self, _: Uuid) -> Result<bool> {
+        Ok(false)
+    }
+    async fn get_policy(
+        &self,
+        _: Uuid,
+        _: Uuid,
+    ) -> Result<AccountContentPolicy> {
         Err(crate::error::MediaError::Internal(
             "Content access repository is not configured".into(),
         ))

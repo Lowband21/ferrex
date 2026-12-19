@@ -204,47 +204,26 @@ pub async fn auth_middleware(
     // Scanning is an administrative operation. Global monitoring contains
     // paths/counts for the full server and is unavailable to restricted accounts.
     let path = request.uri().path();
-    if path.starts_with("/api/v1/intelligence")
-        || path.starts_with("/api/v1/lab")
-    {
-        let policy = state
-            .unit_of_work()
-            .content_access
-            .get_policy(user.id)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if !policy.all_libraries {
-            return Err(StatusCode::FORBIDDEN);
-        }
+    let scan = path.starts_with("/api/v1/scan/");
+    if scan && !permissions.has_permission("libraries:scan") {
+        return Err(StatusCode::FORBIDDEN);
     }
-    if path == ferrex_core::api::routes::v1::admin::STATS
+    let unscoped = scan
+        || path.starts_with("/api/v1/intelligence")
+        || path.starts_with("/api/v1/lab")
+        || path == ferrex_core::api::routes::v1::admin::STATS
         || path == ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER
         || path.starts_with("/api/v1/admin/dev/")
-        || path.starts_with("/api/v1/admin/demo/")
+        || path.starts_with("/api/v1/admin/demo/");
+    if unscoped
+        && !state
+            .unit_of_work()
+            .content_access
+            .can_read_all_libraries(user.id)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     {
-        let policy = state
-            .unit_of_work()
-            .content_access
-            .get_policy(user.id)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if !policy.all_libraries {
-            return Err(StatusCode::FORBIDDEN);
-        }
-    }
-    if path.starts_with("/api/v1/scan/") {
-        if !permissions.has_permission("libraries:scan") {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        let policy = state
-            .unit_of_work()
-            .content_access
-            .get_policy(user.id)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if !policy.all_libraries {
-            return Err(StatusCode::FORBIDDEN);
-        }
+        return Err(StatusCode::FORBIDDEN);
     }
     if let Some(rest) = path.strip_prefix("/api/v1/libraries/")
         && let Some(id) = library_scope(rest)?
