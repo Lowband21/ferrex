@@ -28,6 +28,8 @@ pub use chrono_stub as chrono;
 #[cfg(feature = "connect")]
 pub mod connection;
 
+/// Family-neutral catalog identities, editions and presentation contracts.
+pub mod catalog;
 /// Scoped channel playback identity.
 pub mod channels;
 /// Metadata detail records sourced from TMDB and stored with media references.

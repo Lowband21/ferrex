@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use async_trait::async_trait;
-use ferrex_model::MovieReferenceBatchSize;
+use ferrex_model::{MovieReferenceBatchSize, catalog::LibraryFamily};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -30,18 +30,11 @@ impl PostgresLibraryRepository {
     }
 
     fn encode_type(library_type: LibraryType) -> &'static str {
-        match library_type {
-            LibraryType::Movies => "movies",
-            LibraryType::Series => "tvshows",
-        }
+        LibraryFamily::from(library_type).code()
     }
 
     fn decode_type(value: &str) -> Option<LibraryType> {
-        match value {
-            "movies" => Some(LibraryType::Movies),
-            "tvshows" => Some(LibraryType::Series),
-            _ => None,
-        }
+        LibraryFamily::from_code(value)?.video_library()
     }
 }
 
