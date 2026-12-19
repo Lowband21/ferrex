@@ -112,7 +112,14 @@ class RemoteLinkTest {
                 }
             }
             link.opened(); assertTrue(link.connected); assertFalse(link.terminated)
-            now=59_000_000L; link.checkLiveness(); assertFalse(link.terminated)
+            now = 37_000_000L
+            link.checkLiveness(inParty = true)
+            assertFalse(link.terminated)
+            now = 39_000_000L
+            link.checkLiveness()
+            assertFalse(link.terminated)
+            link.checkLiveness(inParty = true)
+            assertTrue(link.terminated)
         } finally { link.close(); server.shutdown(); http.dispatcher.executorService.shutdownNow(); http.connectionPool.evictAll() }
     }
     @Test fun saturatedDataQueueStillTerminatesAndNewSocketRecovers()=runBlocking {

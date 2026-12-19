@@ -38,10 +38,10 @@ internal class RemoteLink(private val http: WebSocket.Factory,private val nowUs:
         if(socket == null) socket = candidate
         return socket === candidate
     }
-    private fun terminate(webSocket: WebSocket, onlyIfSilent: Boolean = false) {
+    private fun terminate(webSocket: WebSocket, silenceLimitUs: Long? = null) {
         synchronized(this) {
             if(socket !== webSocket || terminated) return
-            if(onlyIfSilent && nowUs()-receivedAtUs < SILENCE_US) return
+            if (silenceLimitUs != null && nowUs() - receivedAtUs < silenceLimitUs) return
             connected=false
             terminal.value=true
         }
@@ -100,9 +100,11 @@ internal class RemoteLink(private val http: WebSocket.Factory,private val nowUs:
     @Synchronized fun opened() { if(socket != null && !terminated) connected=true }
     /** A queued send is not liveness. Includes upgrade/Welcome and half-open
      * sockets after suspend; the owner's monotonic loop checks on resume too. */
-    fun checkLiveness() {
-        val current=socket ?: return
-        if(nowUs()-receivedAtUs >= SILENCE_US) terminate(current, onlyIfSilent = true)
+    fun checkLiveness(inParty: Boolean = false) {
+        val current = socket ?: return
+        // A joined screen pings every second even when the app is in the background.
+        val limit = if (inParty) 8_000_000L else SILENCE_US
+        if (nowUs() - receivedAtUs >= limit) terminate(current, silenceLimitUs = limit)
     }
     /** Queues the frame for this socket. Rust refusing to encode it (invalid values, over
      *  the byte budget) or a saturated socket queue ends the socket. */

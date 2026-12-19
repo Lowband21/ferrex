@@ -62,6 +62,7 @@ private fun remoteFailure(reason: FailedReason): String = when(reason) {
 internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,origin: Any,
     originCurrent: () -> Boolean): PhoneCompanionRootBinding {
     val runtime=root?.remote
+    val partyOpen by runtime?.party?.panel?.collectAsState() ?: remember { mutableStateOf(false) }
     val roster by runtime?.roster?.roster?.collectAsState() ?: remember { mutableStateOf<RosterSnapshot?>(null) }
     val you by runtime?.you?.collectAsState() ?: remember { mutableStateOf<DeviceKey?>(null) }
     val followed by runtime?.followed?.collectAsState() ?: remember { mutableStateOf<SessionId?>(null) }
@@ -176,7 +177,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
         volume={level -> leader?.let { runtime?.volume(it.key,(level*1_000_000).toUInt()) }},
         chooseDevice=::choose,cancel=::cancelPending)
     val strip: (@Composable ()->Unit)? = if(playingUi!=null || pending!=null) { { PhoneRemoteBar(ui,{nowPlaying=true},actions) } } else null
-    return PhoneCompanionRootBinding(nowPlaying, request != null || intent?.status is Status.Confirm, {
+    return PhoneCompanionRootBinding(nowPlaying, partyOpen || request != null || intent?.status is Status.Confirm, {
         request = null
         nowPlaying = true
     }, { value,_ -> stageTarget(value) },PhonePlaybackDestination.capture(CompanionState(),true),
@@ -189,9 +190,10 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
                 root?.remoteMediaDisplay(it)?.title
             }.orEmpty()
             PhoneRemoteNowPlayingPanel(ui.copy(devices = devices), actions, onCollapse = { nowPlaying = false },
-                queue = followedQueue, onOpenQueue = { queuePaged = false; queueOpen = true })
+                watchParty = runtime?.party, queue = followedQueue, onOpenQueue = { queuePaged = false; queueOpen = true })
         },
         sheets={
+            root?.let { WatchPartyHost(it.remote.party, it.host.activeRoute != null, tv = false) }
             if (queueOpen) followedQueue?.let { queue ->
                 com.ferrex.android.ui.player.PlaybackQueueSheet(queue, false,
                     onDismiss = { queueOpen=false }, onPage = { queuePaged=true;queueOffset=it },
@@ -245,6 +247,9 @@ private val IntentView.pendingTransfer: Boolean
 private fun LocalPlaybackDevices(root: AndroidConnectedPlaybackRoot, roster: RosterSnapshot?, you: DeviceKey?,
     notice: String?, onCancel: (() -> Unit)?, current: () -> Boolean) {
     val runtime = root.remote
+    WatchPartyEntry(runtime.party, current)
+    val party by runtime.party.state.collectAsState()
+    if (party.current != null) return
     val local by runtime.state.collectAsState()
     val source = roster?.localMoveSource(you, local?.session, root.host.activeRoute?.logicalMediaId)
     val targets = if (roster == null || source == null) emptyList()

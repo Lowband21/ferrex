@@ -566,6 +566,181 @@ class RemoteAdapterCancellationTest {
         assertEquals(CommandResult.Ok,results.single {it.first.id==seek.id}.second)
     }
 
+    private fun playerPort(host: PlaybackSessionHost, resolve: suspend (PartyMedia) -> PlaybackRouteContract?) =
+        PartyPlayback(resolve) { route, current, complete ->
+            if (current() && host.launch(route, startPaused = true, origin = PlaybackInputOrigin.Receiver)) {
+                complete(null)
+                true
+            } else false
+        }
+
+    private fun screens() = listOf(
+        PartyMember(id(), "Host", "Desktop", PartyHealth.READY, true, false, false),
+        PartyMember(id(), "Guest", "Android", PartyHealth.LOADING, false, false, true),
+    )
+
+    @Test fun watchPartyJoinsAtRoomPositionAndRoutesOnlyGroupTransportThroughTheServer() = runTest(dispatcher) {
+        val host = host(backgroundScope, native = true)
+        val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }
+        var now = 1_000_000L
+        var starved = false
+        val media = PartyMedia(id(), id(), true, "Episode", 60_000_000u)
+        val route = PlaybackRouteContract(media.file, media.item, BrowseMediaType.Episode, 3.0, false, "synthetic")
+        val room = PartySnapshot(id(), media, null, screens(), true, false,
+            PlaybackTimeline(boot, 0u, 13_000_000u, 0), 4u, 10u)
+        val sent = mutableListOf<ClientFrame.Intent>()
+        val adapter = RemoteAdapter(host, backgroundScope, { clock }, { connection }, { boot }, { now },
+            { error("a party must never dispatch a handoff Load") }, {}, { _, _ -> }, deviceState("guest", true, false, 1_000_000u, null),
+            sampleFacts = { OrdinaryPlaybackFacts(host.launchId, media.item, now, now, 0,
+                13_000_000L.takeUnless { starved }, false, !starved, false, true, 1f, 1f, null) })
+        val party = WatchParty(host, backgroundScope, { clock }, { now }, playerPort(host) { route },
+            { sent.add(it as ClientFrame.Intent) }, adapter)
+        host.partyControl = party::intercept
+        adapter.party = party
+        try {
+            party.welcome(boot, 1u)
+            party.join("aBc-234")
+            party.receive(PartyEvent.Joined(sent.single().id, room))
+            runCurrent()
+            assertEquals(13.0, host.activeRoute!!.startPositionSeconds!!, 0.001)
+            now += 30_000
+            adapter.sample(null)
+            starved = true
+            now += 30_000
+            adapter.sample(null)
+            assertEquals(PartyRequest.Report(room.room, 4u, PartyHealth.BUFFERING), (sent.last().intent as Intent.Party).request)
+            val player = made.single()
+            val seeks = player.seekPositions.size
+            assertTrue(host.dispatchControl(PlaybackControl.Seek(25_000L)))
+            val intent = (sent.last().intent as Intent.Party).request
+            assertEquals(PartyRequest.Control(room.room, 4u, Action.Seek(media.item, 25_000_000u)), intent)
+            assertEquals("No speculative native seek", seeks, player.seekPositions.size)
+            val count = sent.size
+            assertTrue(host.dispatchControl(PlaybackControl.Volume(.35f)))
+            assertEquals(.35f, player.volume, .001f)
+            party.receive(PartyEvent.Changed(room.copy(shared = false, revision = 5u, sequence = 11u)))
+            assertFalse(host.dispatchControl(PlaybackControl.SetPlaying(true)))
+            assertEquals(count, sent.size)
+            party.disconnect()
+            assertTrue(party.state.value.reconnecting)
+            assertEquals("playing:false", player.nativeCalls.last())
+            party.leave()
+            assertFalse(party.active)
+            assertTrue(host.dispatchControl(PlaybackControl.Seek(5_000)))
+            assertEquals(5_000L, player.seekPositions.last())
+        } finally {
+            party.close()
+            clock.close()
+        }
+    }
+
+    @Test fun watchPartySystemPauseDuringCorrectionRetiresTheRemainingActionsOnThisScreen() = runTest(dispatcher) {
+        val host = host(backgroundScope, native = true)
+        val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }
+        var now = 1_000_000L
+        val media = PartyMedia(id(), id(), false, "Movie", null)
+        val route = PlaybackRouteContract(media.file, media.item, BrowseMediaType.Movie, 0.0, false, "synthetic")
+        val room = PartySnapshot(id(), media, null, screens(), true, false,
+            PlaybackTimeline(boot, 0u, 32_000_000u, 1_000_000), 3u, 4u)
+        val sent = mutableListOf<ClientFrame.Intent>()
+        val adapter = RemoteAdapter(host, backgroundScope, { clock }, { connection }, { boot }, { now },
+            { error("No handoff") }, {}, { _, _ -> }, deviceState("guest", true, false, 1_000_000u, null),
+            sampleFacts = { OrdinaryPlaybackFacts(host.launchId, media.item, now, now, 0, 0,
+                false, true, false, true, 1f, 1f, null) })
+        val party = WatchParty(host, backgroundScope, { clock }, { now }, playerPort(host) { route },
+            { sent.add(it as ClientFrame.Intent) }, adapter)
+        host.onPartyExit = party::withdraw
+        adapter.party = party
+        try {
+            party.welcome(boot, 1u)
+            party.join("ABC234")
+            party.receive(PartyEvent.Joined(sent.single().id, room))
+            runCurrent()
+            val player = made.single()
+            player.nativeCalls.clear()
+            player.onSeek = { player.events.systemPaused() }
+            now += 30_000
+            adapter.sample(null)
+            assertTrue(player.nativeCalls.contains("seekTo"))
+            assertFalse(party.active)
+            assertEquals(PartyRequest.Leave(room.room), (sent.last().intent as Intent.Party).request)
+            now += 1_000_000
+            adapter.sample(null)
+            assertFalse("Never restart a paused speaker", player.nativeCalls.contains("playing:true"))
+            assertEquals(1f, player.volume, .001f)
+        } finally {
+            party.close()
+            clock.close()
+        }
+    }
+
+    @Test fun watchPartyDelayedCreationCannotPauseAReplayOfTheSameFile() = runTest(dispatcher) {
+        val host = host(backgroundScope, native = true)
+        val route = route(Item(id(), Kind.VIDEO))
+        val media = PartyMedia(route.logicalMediaId, route.targetMediaId, false, "Movie", null)
+        val sent = mutableListOf<ClientFrame.Intent>()
+        val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }
+        val adapter = RemoteAdapter(host, backgroundScope, { clock }, { connection }, { boot }, { 1_000_000L },
+            { error("No handoff") }, {}, { _, _ -> }, deviceState("host", true, false, 1_000_000u, null),
+            sampleFacts = { OrdinaryPlaybackFacts(host.launchId, media.item, 1_000_000L, 990_000L, 0, 6_000_000,
+                true, false, false, true, 1f, 1f, null) })
+        val party = WatchParty(host, backgroundScope, { clock }, { 1_000_000L }, null,
+            { sent.add(it as ClientFrame.Intent) }, adapter)
+        adapter.party = party
+        try {
+            party.welcome(boot, 1u)
+            val target = admitted(host, route).value
+            host.launchReceived(target, 6.0, false)
+            runCurrent()
+            adapter.sample(null)
+            party.start()
+            val create = sent.single()
+            assertEquals(6_000_000uL, ((create.intent as Intent.Party).request as PartyRequest.Create).positionUs)
+            host.launchReceived(target, 0.0, false)
+            runCurrent()
+            val player = made.last()
+            val before = player.nativeCalls.toList()
+            val snapshot = PartySnapshot(id(), media, "ABC234",
+                listOf(PartyMember(id(), "Host", "Android", PartyHealth.LOADING, true, true, true)),
+                true, false, PlaybackTimeline(boot, 0u, 6_000_000u, 0), 1u, 1u)
+            party.receive(PartyEvent.Joined(create.id, snapshot))
+            assertFalse(party.active)
+            assertEquals(PartyRequest.Leave(snapshot.room), (sent.last().intent as Intent.Party).request)
+            assertEquals(before, player.nativeCalls)
+        } finally {
+            party.close()
+            clock.close()
+        }
+    }
+
+    @Test fun watchPartyDelayedAdmissionCannotReplaceANewerLocalLaunchOrPlayAnotherEdition() = runTest(dispatcher) {
+        for (replaced in listOf(false, true)) {
+            val host = host(backgroundScope)
+            val gate = CompletableDeferred<Unit>()
+            val media = PartyMedia(id(), id(), false, "Original", null)
+            val room = PartySnapshot(id(), media, null, screens(), true, false,
+                PlaybackTimeline(boot, 0u, 0u, 1_000_000), 1u, 1u)
+            val requests = mutableListOf<ClientFrame.Intent>()
+            val party = WatchParty(host, backgroundScope, { null }, { 0L }, playerPort(host) {
+                withContext(NonCancellable) { gate.await() }
+                val file = if (replaced) media.file else id()
+                PlaybackRouteContract(file, media.item, BrowseMediaType.Movie, 0.0, false, "first")
+            }, { requests.add(it as ClientFrame.Intent) }, adapter(host, backgroundScope) { error("no load") })
+            party.welcome(boot, 1u)
+            party.joinOwn(room.room)
+            party.receive(PartyEvent.Joined(requests.single().id, room))
+            runCurrent()
+            val replacement = if (replaced) route(Item(id(), Kind.VIDEO)) else null
+            if (replacement != null) host.launch(replacement)
+            gate.complete(Unit)
+            runCurrent()
+            assertFalse(party.active)
+            assertEquals(replacement, host.activeRoute)
+            assertEquals(PartyRequest.Leave(room.room), (requests.last().intent as Intent.Party).request)
+            party.close()
+        }
+    }
+
     private class FakePlayer(native: Boolean=false):SessionPlayer {
         val nativeCalls=mutableListOf<String>()
         val seekPositions=mutableListOf<Long>()
@@ -577,6 +752,7 @@ class RemoteAdapterCancellationTest {
         override val media3:androidx.media3.common.Player?=if(!native) null else java.lang.reflect.Proxy.newProxyInstance(
             androidx.media3.common.Player::class.java.classLoader,arrayOf(androidx.media3.common.Player::class.java)) { self,method,args ->
             when(method.name) {
+                "getPlaybackParameters" -> androidx.media3.common.PlaybackParameters(speed)
                 "setPlaybackParameters" -> {speed=(args?.get(0) as androidx.media3.common.PlaybackParameters).speed;null}
                 "setPlayWhenReady" -> {nativeCalls+="playing:${args?.get(0)}";null}
                 "seekTo" -> {nativeCalls+="seekTo";seekPositions+=(args?.last() as Number).toLong();onSeek();null}

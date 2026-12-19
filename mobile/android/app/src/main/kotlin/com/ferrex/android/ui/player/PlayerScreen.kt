@@ -323,6 +323,7 @@ fun PlayerScreen(
     chrome: PlayerChrome = PlayerChrome.Phone,
     onOpenDiagnostics: (() -> Unit)? = null,
     tvControlsContent: TvPlayerControlsContent? = null,
+    tvDialogVisible: Boolean = false,
     localDevices: (@Composable (current: () -> Boolean) -> Unit)? = null,
 ) {
     val visit = session.presentationVisit ?: return
@@ -396,6 +397,7 @@ fun PlayerScreen(
                 onBack = ::exitPlayback,
 
                 tvControlsContent = tvControlsContent,
+                tvDialogVisible = tvDialogVisible,
                 localDevices = localDevices,
             )
             is PlaybackPlayerState.Error -> if (!videoOnly) PlaybackErrorPanel(
@@ -922,6 +924,7 @@ private fun PlayerContent(
     onPhoneOrientationLockChange: (Boolean) -> Unit,
     onBack: () -> Unit,
     tvControlsContent: TvPlayerControlsContent? = null,
+    tvDialogVisible: Boolean = false,
     localDevices: (@Composable (current: () -> Boolean) -> Unit)? = null,
 ) {
     val picture = LocalPhonePictureInPicture.current.takeIf { chrome == PlayerChrome.Phone }
@@ -1030,6 +1033,7 @@ private fun PlayerContent(
                 player = exoPlayer,
                 onBack = onBack,
                 tvControlsContent = tvControlsContent,
+                tvDialogVisible = tvDialogVisible,
                 onOpenQueue = { session.host.queueBinding?.opened(); queueOpen = true },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1093,6 +1097,7 @@ private fun TvPlayerOverlay(
     player: Player,
     onBack: () -> Unit,
     tvControlsContent: TvPlayerControlsContent? = null,
+    tvDialogVisible: Boolean = false,
     modifier: Modifier = Modifier,
     onOpenQueue: () -> Unit = {},
 ) {
@@ -1182,8 +1187,8 @@ private fun TvPlayerOverlay(
         }
     }
 
-    LaunchedEffect(overlayState.controlsVisible, overlayState.isPlaying, overlayState.picker, interactionTick) {
-        if (overlayState.controlsVisible && overlayState.isPlaying && overlayState.picker == null) {
+    LaunchedEffect(overlayState.controlsVisible, overlayState.isPlaying, overlayState.picker, interactionTick, tvDialogVisible) {
+        if (!tvDialogVisible && overlayState.controlsVisible && overlayState.isPlaying && overlayState.picker == null) {
             delay(TV_AUTO_HIDE_MS)
             dispatch(TvPlaybackOverlayEvent.AutoHideTimeout)
         }

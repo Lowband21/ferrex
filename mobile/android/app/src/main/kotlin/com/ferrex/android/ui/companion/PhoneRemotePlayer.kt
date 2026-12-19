@@ -57,12 +57,13 @@ internal class RemotePlayerActions(val toggle: () -> Unit, val seekTo: (Long) ->
 
 internal fun deviceIcon(platform: String) = when (platform) {
     "android-tv" -> "tv"
-    "android-phone" -> "phone"
+    "android-phone", "ios" -> "phone"
     else -> "desktop"
 }
 internal fun platformLabel(platform: String) = when (platform) {
     "android-tv" -> "TV"
     "android-phone" -> "Phone"
+    "ios" -> "iPhone or iPad"
     else -> "Desktop"
 }
 
@@ -147,7 +148,8 @@ internal fun platformLabel(platform: String) = when (platform) {
 @Composable
 internal fun PhoneRemoteNowPlayingPanel(ui: RemotePlayerUi, actions: RemotePlayerActions, onCollapse: () -> Unit,
     artwork: (@Composable (Modifier) -> Unit)? = null,
-    queue: com.ferrex.presentation.core.Queue? = null, onOpenQueue: (() -> Unit)? = null) {
+    queue: com.ferrex.presentation.core.Queue? = null, onOpenQueue: (() -> Unit)? = null,
+    watchParty: com.ferrex.android.core.remote.WatchParty? = null) {
     val playing = ui.playing
     val threshold = with(LocalDensity.current) { 72.dp.toPx() }
     val (offset, drag) = rememberVerticalDrag(threshold * 4) { moved, velocity ->
@@ -162,6 +164,7 @@ internal fun PhoneRemoteNowPlayingPanel(ui: RemotePlayerUi, actions: RemotePlaye
                     onCollapse = onCollapse,
                     headerDrag = drag,
                     destinations = {
+                        watchParty?.let { WatchPartyEntry(it) }
                         PlaybackDestinations(ui.devices, if (playing != null) DeviceAction.Move else DeviceAction.Show,
                             actions.chooseDevice, notice = ui.transfer, onCancel = actions.cancel.takeIf { ui.transferring },
                             unavailable = if (!ui.connected) "Devices are unavailable. Check your connection." else null)

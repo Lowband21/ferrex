@@ -301,6 +301,12 @@ internal class AndroidConnectedPlaybackRoot(
     private suspend fun admitRemotePlayback(item: com.ferrex.remote.core.Item): PlaybackAdmission<BoundPlaybackTarget> =
         playback.admitVideo(item.id)
 
+    private suspend fun resolvePartyPlayback(media: com.ferrex.remote.core.PartyMedia): PlaybackRouteContract? {
+        val kind = if (media.episode) BrowseMediaType.Episode else BrowseMediaType.Movie
+        val target = (playbackTargets.resolve(kind, media.item) as? PlaybackAdmission.Ready)?.value
+        return target?.takeIf { it.identity.fileId == media.file && it.isCurrent() }?.route
+    }
+
     private fun preparedOrdinaryRoute(media: com.ferrex.android.core.companion.wire.MediaId): PlaybackRouteContract? {
         return playbackTargets.find(BrowseMediaType.fromApi(media.kind.name.lowercase()), media.id.value)?.route
     }
@@ -681,6 +687,7 @@ internal class AndroidConnectedPlaybackRoot(
             }
         }
         remote = com.ferrex.android.core.remote.RemoteRuntime(context,auth,interceptor,host,companionHttp,scope,::admitRemotePlayback,
+            partyPlayback = com.ferrex.android.core.remote.PartyPlayback(::resolvePartyPlayback, ordinaryPlayback::requestParty),
             definiteIdentityLoss = {
                 val state=connection.view.value?.state
                 state is com.ferrex.presentation.core.ConnectionState.SignedOut ||

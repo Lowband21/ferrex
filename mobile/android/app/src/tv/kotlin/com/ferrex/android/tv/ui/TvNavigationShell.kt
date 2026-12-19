@@ -36,7 +36,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
 private val sidebarDestinations = listOf(
     "home" to "Home", "browse" to "Browse", "collections" to "Collections", "channels" to "Channels",
 )
-private val sidebarUtilities = listOf("search" to "Search", "account" to "Account & Server", "more" to "More actions")
+private val sidebarUtilities = listOf("search" to "Search", "party" to "Watch party", "account" to "Account & Server", "more" to "More actions")
 
 /** About two thirds of the former 64dp rail: a 32dp icon cell with a 5dp margin each side. */
 internal val TvSidebarWidth = 42.dp
@@ -58,6 +58,7 @@ internal fun TvNavigationShell(
     channelsEnabled: Boolean = false,
     modernTypography: Boolean = false,
     homeFocusRestorer: TvFocusRestorer? = null,
+    onWatchParty: (() -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     if (!enabled) {
@@ -65,13 +66,13 @@ internal fun TvNavigationShell(
         return
     }
     var more by remember { mutableStateOf(false) }
-    var restoreMoreFocus by remember { mutableStateOf(false) }
+    var returnTo by remember { mutableStateOf<String?>(null) }
     var lastPaneFocus by remember(destination) { mutableStateOf<FocusRequester?>(null) }
     val requesters = remember(headerFocus) {
         TvHomeHeaderItems.associateWith { if (it == "home") headerFocus else FocusRequester() }
     }
     val home = destination == "home"
-    val availableKeys = tvHomeHeaderKeys(channelsEnabled)
+    val availableKeys = tvHomeHeaderKeys(channelsEnabled, onWatchParty != null)
     val retainedHeader = if (home) homeFocusRestorer?.restorationState?.lastTarget(homeFocusRestorer.screen)
         ?.takeIf { it.surface == TvHomeHeaderSurface } else null
     val allowed = LocalTvFocusAllowed.current && !modalVisible && !more
@@ -79,10 +80,11 @@ internal fun TvNavigationShell(
     val latestAllowed by rememberUpdatedState(allowed && home)
     LaunchedEffect(home, allowed, homeFocusRestorer) {
         if (!allowed) return@LaunchedEffect
-        if (restoreMoreFocus) {
-            restoreMoreFocus = false
+        val target = returnTo
+        if (target != null && target in availableKeys) {
             withFrameNanos { }
-            requesters.getValue("more").requestFocus()
+            if (target in latestKeys) requesters.getValue(target).requestFocus()
+            returnTo = null
         } else if (homeFocusRestorer != null && retainedHeader != null) {
             requestTvHomeHeaderFocus(homeFocusRestorer, retainedHeader, { latestKeys }, { latestAllowed },
                 attached = { withFrameNanos { } }, request = { key ->
@@ -98,7 +100,11 @@ internal fun TvNavigationShell(
             homeFocusRestorer?.cancelPendingFocusForNavigation()
             homeFocusRestorer?.record(TvHomeHeaderSurface, key)
         }
-        if (key == "more") more = true else onDestination(key)
+        when (key) {
+            "more" -> more = true
+            "party" -> onWatchParty?.let { returnTo = key; it() }
+            else -> onDestination(key)
+        }
     }
 
     ModernBrowseTypography(enabled = modernTypography || destination in setOf("home", "browse", "collections")) {
@@ -121,6 +127,7 @@ internal fun TvNavigationShell(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     (sidebarDestinations + sidebarUtilities).forEach { (key, label) ->
+                        if (key == "party" && onWatchParty == null) return@forEach
                         if (key == "search") Spacer(Modifier.height(12.dp))
                         SidebarItem(
                             key = key,
@@ -161,7 +168,7 @@ internal fun TvNavigationShell(
             }
         }
         if (more) {
-            val dismiss = { restoreMoreFocus = true; more = false }
+            val dismiss = { returnTo = "more"; more = false }
             TvScaledDialog(onDismissRequest = dismiss) {
                 BackHandler(onBack = dismiss)
                 Surface(color = ModernBrowseTheme.Drawer, contentColor = ModernBrowseTheme.Text) {

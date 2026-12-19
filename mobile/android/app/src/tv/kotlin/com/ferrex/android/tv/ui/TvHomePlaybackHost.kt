@@ -1,6 +1,7 @@
 package com.ferrex.android.tv.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import com.ferrex.android.core.playback.PlaybackProgressReporter
 import com.ferrex.android.core.playback.PlaybackResumeProgressProvider
 import com.ferrex.android.core.playback.PlaybackRouteContract
@@ -24,6 +25,7 @@ internal fun TvHomePlaybackHost(
     onSignOut: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     channelNext: com.ferrex.android.tv.ui.channels.TvChannelPlayerPresentation? = null,
+    watchParty: com.ferrex.android.core.remote.WatchParty? = null,
 ): Boolean {
     if (
         playbackContract == null || playbackSession == null ||
@@ -34,7 +36,10 @@ internal fun TvHomePlaybackHost(
         return false
     }
 
+    val partyOpen = watchParty?.panel?.collectAsState()?.value == true
+    val inParty = watchParty?.state?.collectAsState()?.value?.current != null
     PlayerScreen(
+        tvDialogVisible = partyOpen,
         session = playbackSession,
         chrome = PlayerChrome.Tv,
         onBack = onBack,
@@ -47,7 +52,9 @@ internal fun TvHomePlaybackHost(
             TvCompactPlayerControls(position, duration, playing, audio, subtitle, safeFocus,
                 back, seekBack, toggle, seekForward, openAudio, openSubtitle,
                 channelNext = channelNext?.let { next -> next.copy(next = { guarded(next.next) }) },
-                queue = queue, onPrevious = previous, onNext = next, onQueue = openQueue, bufferedPositionMs = buffered)
+                onWatchParty = watchParty?.let { { guarded(it::open) } },
+                partyOpen = partyOpen, inParty = inParty,
+                queue = queue.takeUnless { inParty }, onPrevious = previous, onNext = next, onQueue = openQueue, bufferedPositionMs = buffered)
 
         },
     )

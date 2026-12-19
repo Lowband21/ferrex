@@ -39,6 +39,10 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     /** Native latency learned on this output across moves (Rust returns it with every step).
      *  Seeded from a current phone, where a Media3 start lands 446-478 ms after the request. */
     private var lead=Lead(460_000u,460_000u,1_000_000u,1_000_000u,false,false,false)
+    internal var party: WatchParty? = null
+    fun newPartyFollower(timeline: PlaybackTimeline) = PartyFollowerHandle(timeline, lead, true)
+    fun applyPartyActions(actions: List<Act>, current: () -> Boolean) { apply(actions, current) }
+    fun restorePartyOutput() = restoreOutput()
     private var fadeStart: Long?=null
     /** A finished acquisition stays with its follower so a re-sent Follow does not re-acquire. */
     private var aligned: Follower?=null
@@ -472,6 +476,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
             // A shared leader republishes small drift for its followers; a follower
             // publishes its measured timeline when acquisition completes.
             if(changed || (rendering==Rendering.LOADING && pending!=null) || publicationNeeded(lastPublished,state,!held && mapped.needsState)) publish()
+            party?.observe(native, rendering, mapped, sample(native, rendering, mapped))
             val p=pending
             if(rendering==Rendering.LOADING && p!=null) loading.add(p.command.id)
             if(p!=null && native.requestedUs>p.applied) {
@@ -511,14 +516,17 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private fun follow(p: Pending,body: CommandBody.Follow,rendering: Rendering,native: OrdinaryPlaybackFacts,mapped: RemoteSampleEstimate): Boolean {
         val now=mapped.nowUs.toLongUs()
         val follower=p.follower ?: start(p,body,now)?.also { p.follower=it } ?: return false
-        val sample=native.positionUs?.let { position ->
+        return step(follower,now,sample(native, rendering, mapped))
+    }
+
+    private fun sample(native: OrdinaryPlaybackFacts, rendering: Rendering, mapped: RemoteSampleEstimate): Sample? =
+        native.positionUs?.let { position ->
             val uncertainty=listOf(mapped.uncertaintyUs.toLongUs(),native.uncertaintyUs,outputUncertaintyUs())
                 .fold(0L) { sum,it -> if(it>Long.MAX_VALUE-sum) Long.MAX_VALUE else sum+it }
             Sample(mapped.requestedUs,mapped.observedUs,position.toULongUs(),rendering,
                 kotlin.math.round(native.rate*1_000_000).toInt(),uncertainty.toULongUs())
         }
-        return step(follower,now,sample)
-    }
+
     /** A new acquisition for this Follow, fenced to the connection, owner and command. */
     private fun start(p: Pending,body: CommandBody.Follow,now: Long): Follower? {
         val remote=connection() ?: return null
@@ -547,9 +555,10 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         pending=null; complete(p.command,CommandResult.Ok)
     }
     /** Executes acquisition actions through the host's ordinary entry points; true when done. */
-    private fun apply(acts: List<Act>): Boolean {
+    private fun apply(acts: List<Act>, current: () -> Boolean = { true }): Boolean {
         var done=false
         for(act in acts) {
+            if (!current()) return false
             if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","follow_act act=$act lead=$lead local_us=${nowUs()}")
             when(act) {
                 Act.Mute -> { fadeStart=null; host.setOutputGain(0f) }

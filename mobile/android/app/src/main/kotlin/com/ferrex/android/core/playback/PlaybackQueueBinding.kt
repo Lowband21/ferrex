@@ -199,7 +199,7 @@ internal class PlaybackQueueBinding(
                 host.finish(expectedLaunch, priorityStop = true)
             }
         }
-        if (queue?.facts?.source != QueueSource.SERIES || !queue.canNext) {
+        if (host.partyEndedLaunch == expectedLaunch || queue?.facts?.source != QueueSource.SERIES || !queue.canNext) {
             exitEnded()
             return true
         }

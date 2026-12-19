@@ -34,7 +34,8 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
     onBack: () -> Unit, onSeekBack: () -> Unit, onPlayPause: () -> Unit, onSeekForward: () -> Unit,
     onAudio: () -> Unit, onSubtitle: () -> Unit, channelNext: TvChannelPlayerPresentation? = null,
     modifier: Modifier = Modifier, queue: com.ferrex.presentation.core.Queue? = null,
-    onPrevious: () -> Unit = {}, onNext: () -> Unit = {}, onQueue: () -> Unit = {}, bufferedPositionMs: Long = positionMs) {
+    onPrevious: () -> Unit = {}, onNext: () -> Unit = {}, onQueue: () -> Unit = {}, bufferedPositionMs: Long = positionMs,
+    onWatchParty: (() -> Unit)? = null, partyOpen: Boolean = false, inParty: Boolean = false) {
 
     ModernBrowseTypography {
         Column(modifier.fillMaxWidth().height(92.dp).background(Brush.verticalGradient(
@@ -60,6 +61,21 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
                 PlayerDivider()
                 PlayerIconControl("audio", "Audio track picker. Current audio: $audioSummary", onAudio)
                 PlayerIconControl("subtitle", "Subtitle track picker. Current subtitles: $subtitleSummary", onSubtitle)
+                if (onWatchParty != null) {
+                    val requester = remember { FocusRequester() }
+                    var restore by remember { mutableStateOf(false) }
+                    PlayerIconControl("party", if (inParty) "Watch party controls" else "Watch party", {
+                        restore = true
+                        onWatchParty()
+                    }, requester)
+                    androidx.compose.runtime.LaunchedEffect(partyOpen) {
+                        if (restore && !partyOpen) {
+                            androidx.compose.runtime.withFrameNanos { }
+                            requester.requestFocus()
+                            restore = false
+                        }
+                    }
+                }
                 if (queue != null) {
                     PlayerDivider()
                     PlayerIconControl("next", queue.nextLabel, onNext, enabled = queue.canNext)
@@ -154,6 +170,10 @@ private fun PlayerSeekGlyph(seconds: Int, forward: Boolean, enabled: Boolean) {
 
 @Composable
 private fun PlayerGlyph(kind: String, enabled: Boolean) {
+    if (kind == "party") {
+        com.ferrex.android.ui.components.BrowseIcon("party", size = 24.dp)
+        return
+    }
     Canvas(Modifier.size(24.dp)) {
         val c = Color(0xFFF2F2EB).copy(alpha = if (enabled) 1f else .4f)
         val scale = size.width / 24f

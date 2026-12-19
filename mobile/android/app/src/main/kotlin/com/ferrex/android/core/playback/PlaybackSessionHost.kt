@@ -44,6 +44,14 @@ internal class PlaybackSessionHost(
     var notificationDisplay: () -> com.ferrex.android.core.companion.CompanionDisplay? = { null }
     var onOrdinarySourceSelection: () -> Unit = {}
     var onOrdinaryDiscontinuity: () -> Unit = {}
+    /** A room owns transport only. null delegates local tracks and volume to the ordinary player. */
+    internal var partyControl: ((PlaybackControl) -> Boolean?)? = null
+    internal var onPartyExit: () -> Unit = {}
+    internal var partyEndedLaunch: Long? = null
+    internal fun partySpeed() = player?.playbackParameters?.speed ?: 1f
+    internal fun partySkipMs(forward: Boolean): Long = player?.let {
+        if (forward) it.seekForwardIncrement else -it.seekBackIncrement
+    } ?: 0L
     internal var onNativePlaybackEnded: (NativePlaybackEnd) -> Unit = {}
     internal var channelControl: ((PlaybackControl, ChannelExecutionContext, PlaybackInputOrigin, () -> Boolean, (PlaybackControlResult) -> Unit) -> Boolean)? = null
     internal var channelRecoveryCurrent: (ChannelExecutionContext) -> Boolean = { false }
@@ -217,6 +225,7 @@ internal class PlaybackSessionHost(
     internal fun pauseDismissedPicture(visit: PresentationVisit) {
         fun current() = presentationVisit === visit && !remoteControlSelected && playbackAuthorityCurrent
         if (!current()) return
+        onPartyExit()
         val native = player
         val paused = native != null && native.playbackState != Player.STATE_ENDED &&
             dispatchControl(PlaybackControl.SetPlaying(false), stillCurrent = ::current)
@@ -451,7 +460,7 @@ internal class PlaybackSessionHost(
                     if (accepts(id)) controller.onPlaybackReady()
                 }
                 override fun activity() {
-                    if (accepts(id)) session.nativeEnd = null
+                    if (accepts(id)) { session.nativeEnd = null; partyEndedLaunch = null }
                     if (session.context is ChannelExecutionContext && accepts(id)) report(session)
                     if (dependencies.preparationSource == null && accepts(id) && !transferSuspended && session.terminalReported) {
                         // A real seek/replay starts another reporting segment, not another player launch.
@@ -472,6 +481,11 @@ internal class PlaybackSessionHost(
                         // the acknowledgement synchronously retires the owner.
                         if (reportEnd) dependencies.ended(end.positionMs, end.durationMs)
                     }
+                }
+                override fun systemPaused() {
+                    // The player already stopped for output loss. Never let a later
+                    // synchronization tick start it again over the speaker.
+                    if (accepts(id) && live === session && session.player === player) onPartyExit()
                 }
                 override fun paused() {
                     report(session)
@@ -759,6 +773,10 @@ internal class PlaybackSessionHost(
             val mutation = localMutationSequence
             val current = { nativeGeneration == expectedGeneration && localMutationSequence == mutation && live === original && queueStartCurrent(original) && stillCurrent() }
             if (!current()) { completed(PlaybackControlResult.Rejected); return false }
+            if (origin == PlaybackInputOrigin.Local && partyControl?.invoke(control) != null) {
+                completed(PlaybackControlResult.Rejected)
+                return false
+            }
             return queueBinding?.submit(control, current, completed) ?: run { completed(PlaybackControlResult.Rejected); false }
         }
         val captured = player
@@ -794,7 +812,15 @@ internal class PlaybackSessionHost(
                 return@dispatchOrdinary
             }
             delivered = true
-            if (origin == PlaybackInputOrigin.Local) beforeLocalMutation()
+            if (origin == PlaybackInputOrigin.Local) {
+                beforeLocalMutation()
+                val party = partyControl?.invoke(control)
+                if (party != null) {
+                    delivered = party
+                    completed(if (party) PlaybackControlResult.Applied else PlaybackControlResult.Rejected)
+                    return@dispatchOrdinary
+                }
+            }
             val outcome = try {
                 control.applyTo(captured, ::setVolume, ::setMuted)
                 if(control !is PlaybackControl.Volume && control !is PlaybackControl.Muted) onOrdinaryDiscontinuity()

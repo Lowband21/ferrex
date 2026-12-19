@@ -1704,6 +1704,7 @@ internal fun PhoneHomeScreen(
                     collectionActionId != null || companionRoot.modalVisible ||
                     (browseVisible && (browseEditorOpen || browsePanels.open != null)),
                 onOpenNowPlaying = companionRoot.openNowPlaying,
+                onOpenWatchParty = connectedPlayback?.remote?.party?.let { it::open },
                 onRefreshCollections = { collectionSaveController?.loadDirectory() },
                 onManageHome = homeController?.let { { approvedAuthoring.openHome(false) } },
                 onSaveBrowse = browseQuery.admittedOrder?.let { { approvedAuthoring.createBrowse() } },

@@ -3,6 +3,8 @@ package com.ferrex.android.ui.home
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -84,12 +86,14 @@ internal fun AuthenticatedPhoneShell(
     onOpenDiagnostics: () -> Unit = {},
     onManageHome: (() -> Unit)? = null,
     onSaveBrowse: (() -> Unit)? = null,
+    onOpenWatchParty: (() -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val selectDestination by rememberUpdatedState(onDestinationSelected)
     val openNowPlaying by rememberUpdatedState(onOpenNowPlaying)
+    val openWatchParty by rememberUpdatedState(onOpenWatchParty)
     var more by remember { mutableStateOf(false) }
     fun select(destination: PhoneShellDestination) {
         more = false
@@ -116,9 +120,15 @@ internal fun AuthenticatedPhoneShell(
                         ShellIconButton("close", "Close navigation") { scope.launch { drawer.close() } }
                         Text("FERREX", fontSize = 15.sp, letterSpacing = 2.sp, color = ModernBrowseTheme.Teal, fontWeight = FontWeight.Medium)
                     }
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 16.dp)) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 16.dp)) {
                         listOf(PhoneShellDestination.Home, PhoneShellDestination.Libraries, PhoneShellDestination.Collections, PhoneShellDestination.Channels).forEach { destination ->
                             DrawerRow(destination.shellLabel(), destination.shellIcon(), if (inspectionTitle != null) destination == PhoneShellDestination.Collections else selectedDestination == destination) { select(destination) }
+                        }
+                        onOpenWatchParty?.let {
+                            DrawerRow("Watch party", "party", false) {
+                                more = false
+                                scope.launch { drawer.close(); openWatchParty?.invoke() }
+                            }
                         }
                         onOpenNowPlaying?.let {
                             DrawerRow("Now Playing", "channels", nowPlayingSelected) {
@@ -127,7 +137,6 @@ internal fun AuthenticatedPhoneShell(
                             }
                         }
                     }
-                    Spacer(Modifier.weight(1f))
                     Column(Modifier.padding(12.dp)) {
                         DrawerRow("Search", "search", selectedDestination == PhoneShellDestination.Search) { select(PhoneShellDestination.Search) }
                         DrawerRow("Account", "account", selectedDestination == PhoneShellDestination.AccountServer) { select(PhoneShellDestination.AccountServer) }

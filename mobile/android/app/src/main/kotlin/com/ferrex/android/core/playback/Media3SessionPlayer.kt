@@ -44,6 +44,7 @@ internal interface SessionPlayer {
         fun activity()
         fun ended()
         fun paused()
+        fun systemPaused() {}
         fun error(failure: PlaybackFailure)
         fun audioWarning(warning: String?)
     }
@@ -235,6 +236,12 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 }
                 // A retried item may reach its end without passing READY; its EOF is still real.
                 if (state == Player.STATE_ENDED) { endAudioRecovery(); events.ended() }
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
+                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)) {
+                    events.systemPaused()
+                }
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (recoveringAudio) return

@@ -142,6 +142,7 @@ internal fun TvHomeScreen(
     searchPresentationProvider: com.ferrex.android.tv.ui.search.TvSearchPresentationProvider? = null,
     channelFeature: com.ferrex.android.tv.ui.channels.TvChannelFeatureBindings? = null,
     ordinaryPlayback: com.ferrex.android.core.di.AndroidOrdinaryPlaybackRoot? = null,
+    watchParty: com.ferrex.android.core.remote.WatchParty? = null,
     /** The Activity's navigation owner; QA hosts without one get a screen-scoped owner. */
     shellNavigation: com.ferrex.android.tv.navigation.TvShellNavigation? = null,
 ) {
@@ -348,7 +349,8 @@ internal fun TvHomeScreen(
     LaunchedEffect(collectionSaveController, noticesAllowed) {
         if (noticesAllowed) collectionSaveController?.notices()?.collect { saveNotice = it }
     }
-    val modalVisible = collectionState.layer != null || collectionActionId != null || browseEditorVisit != null || saveNotice != null
+    val partyOpen by watchParty?.panel?.collectAsState() ?: remember { mutableStateOf(false) }
+    val modalVisible = partyOpen || collectionState.layer != null || collectionActionId != null || browseEditorVisit != null || saveNotice != null
     val indexedMovieCards = com.ferrex.android.core.browse.IndexedMovieCards(
         if (browseTab == HomeLibraryTab.Movies) queryOwner.cards else emptyList(), invalidIndexCount = 0, appendedMissingCount = 0)
     val selectedSeriesCards = if (browseTab == HomeLibraryTab.Series) queryOwner.cards else emptyList()
@@ -1011,7 +1013,13 @@ internal fun TvHomeScreen(
             },
             onOpenDiagnostics = onOpenDiagnostics,
             channelNext = channelPlayerPresentation,
+            watchParty = watchParty.takeIf { channelPlayerContext == null },
         )
+    watchParty?.let {
+        TvUiScaled(homeRows) {
+            com.ferrex.android.ui.companion.WatchPartyHost(it, showingPlayback && channelPlayerContext == null, tv = true)
+        }
+    }
     // Keep the remaining composition conditional; an early return from key can
     // leave a NON_LOCAL_RETURN compiler marker that D8 cannot encode.
     if (!showingPlayback) {
@@ -1304,6 +1312,7 @@ internal fun TvHomeScreen(
         onRefresh = if(childScreen == TvHomeChild.Collections && inspection == null) ({ collectionSaveController?.loadDirectory() }) else null,
         onDiagnostics = onOpenDiagnostics, onNavigationInterrupted = { browsePlayRequest = null }, channelsEnabled = channelFeature != null,
         modernTypography = childScreen == TvHomeChild.Search || childScreen == TvHomeChild.Channels,
+        onWatchParty = watchParty?.let { it::open },
         homeFocusRestorer = homeFocusRestorer) { rootPadding ->
     // Home and its rows preview: the same stage, each with its own place and focus.
     val homeStage: @Composable (Int, TvFocusRestorer, androidx.compose.foundation.ScrollState,
@@ -1345,7 +1354,7 @@ internal fun TvHomeScreen(
                 channelRows = homeChannelRows,
                 scrollState = scroll,
                 railStates = rails,
-                homeHeaderKeys = tvHomeHeaderKeys(channelFeature != null),
+                homeHeaderKeys = tvHomeHeaderKeys(channelFeature != null, watchParty != null),
                 onFocusHeader = focusHeader,
                 onRetryLibraries = { syncSelectedLibrary(selectedTab) },
                 onSyncSelected = { syncSelectedLibrary(selectedTab) },

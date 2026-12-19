@@ -3,6 +3,17 @@
 package com.ferrex.android.core.di
 
 import android.app.Application
+import com.ferrex.android.core.remote.PartyPlayback
+import com.ferrex.android.core.remote.WatchParty
+import com.ferrex.remote.core.ClientFrame
+import com.ferrex.remote.core.Intent
+import com.ferrex.remote.core.PartyEvent
+import com.ferrex.remote.core.PartyHealth
+import com.ferrex.remote.core.PartyMedia
+import com.ferrex.remote.core.PartyMember
+import com.ferrex.remote.core.PartyRequest
+import com.ferrex.remote.core.PartySnapshot
+import com.ferrex.remote.core.PlaybackTimeline
 import androidx.media3.common.Player
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.auth.AuthenticatedDeviceIdentity
@@ -342,6 +353,55 @@ class AndroidOrdinaryPlaybackRootTest {
                 } finally {f.host.close();f.server.shutdown()}
             }
         } finally {Dispatchers.resetMain()}
+    }
+
+    @Test fun watchPartyUsesIdentifiedPausedStartAndARealEofWithoutAdvancingThePrivateQueue() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val f = Fixture(backgroundScope, false, episode = true)
+        val sent = mutableListOf<ClientFrame.Intent>()
+        val id = { java.util.UUID.randomUUID().toString() }
+        val media = PartyMedia(f.route.logicalMediaId, f.route.targetMediaId, true, "Episode", null)
+        val members = listOf(
+            PartyMember(id(), "Host", "Desktop", PartyHealth.READY, true, false, false),
+            PartyMember(id(), "Viewer", "Android", PartyHealth.LOADING, false, false, true),
+        )
+        val room = PartySnapshot(id(), media, null, members, true, false,
+            PlaybackTimeline(CH_CHANNEL, 0u, 43_000_000u, 0), 1u, 1u)
+        val playback = PartyPlayback({ f.route }, f.root::requestParty)
+        val party = WatchParty(f.host, backgroundScope, { null }, { 0L }, playback,
+            { sent.add(it as ClientFrame.Intent) }, f.adapter())
+        f.host.onOrdinarySourceSelection = party::withdraw
+        f.host.onNativePlaybackEnded = party::ended
+        try {
+            f.release.countDown()
+            val next = f.route.copy(targetMediaId = rxId(97).value, logicalMediaId = rxId(96).value)
+            f.installQueue(listOf(f.route, next))
+            party.welcome(CH_CHANNEL, 1u)
+            party.join("ABC234")
+            party.receive(PartyEvent.Joined(sent.single().id, room))
+            settle { f.prepared.isNotEmpty() }
+            assertTrue(party.active)
+            assertNotNull(f.host.context as? ServiceIssuedPlaybackContext)
+            assertFalse(f.prepared.single().playWhenReady)
+            assertEquals(43_000L, f.prepared.single().startPositionMs)
+            val issued = connectedJson.decodeFromString<BeginOrdinaryViewingRequest>(f.begins.single())
+            assertEquals(f.binding.mediaId, issued.mediaId)
+            f.queue!!.refresh()
+            assertTrue(f.queue!!.state.value!!.canNext)
+            f.events.ended()
+            settle { f.host.activeRoute == null }
+            assertFalse(party.active)
+            val terminal = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(f.observations.single())
+            assertEquals(issued.commandId, terminal.binding.viewingId)
+            assertEquals(OrdinaryTerminal.Eof, terminal.terminal)
+            assertEquals(1, f.begins.size)
+            assertEquals(PartyRequest.Leave(room.room), (sent.last().intent as Intent.Party).request)
+        } finally {
+            party.close()
+            f.host.close()
+            f.server.shutdown()
+            Dispatchers.resetMain()
+        }
     }
 
     @Test fun coldPlayerPlaceRestoresThroughFreshOrdinaryAdmissionPausedAtExactPosition() = runTest {

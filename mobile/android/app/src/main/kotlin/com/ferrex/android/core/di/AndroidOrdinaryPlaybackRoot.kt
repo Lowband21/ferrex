@@ -327,6 +327,14 @@ internal class AndroidOrdinaryPlaybackRoot(
         }
     }
 
+    /** Party transport never supplies viewing authority. Keep the same journal,
+     * confirmed pauses, terminal receipts and recovery as a local Play. */
+    fun requestParty(route: PlaybackRouteContract, current: () -> Boolean, complete: (String?) -> Unit): Boolean =
+        request(route, startPaused = true, callerCurrent = current, completeWhenStale = true,
+            origin = PlaybackInputOrigin.Receiver) { result ->
+            complete((result as? OrdinaryLaunchResult.Unavailable)?.message)
+        }
+
     /** Shared ordinary queue admission for local and followed continuous series. */
     fun requestQueue(route: PlaybackRouteContract, current: () -> Boolean,
         continuation: com.ferrex.android.core.remote.RemoteSeriesContinuation? = null,
@@ -394,7 +402,9 @@ internal class AndroidOrdinaryPlaybackRoot(
             currentAdmission()?.let { refuse(it); return@launch }
             val outgoing = host.context as? ChannelExecutionContext
             if (outgoing != null) {
-                host.finish() // The existing Channel owner captures the actual terminal observation.
+                // Keep the channel's own terminal observation. An authorized
+                // receiver replacement must not look like a local cancellation.
+                host.finish(priorityStop = origin == PlaybackInputOrigin.Receiver)
                 // Only this intentional finish may replace the baseline, immediately before awaiting its Exit.
                 originating = OrdinaryLaunchOrigin(host)
                 channels.state.first { it.mode?.active_channel_id == null || it.failure != null || it.binding != outgoing.channel.binding }

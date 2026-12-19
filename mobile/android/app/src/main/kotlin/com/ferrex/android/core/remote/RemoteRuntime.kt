@@ -23,7 +23,9 @@ import java.util.UUID
 internal class RemoteRuntime(context: Context,private val auth: AuthManager,private val credentials: AuthInterceptor,
     private val host: PlaybackSessionHost,http: OkHttpClient,parent: CoroutineScope,admit: suspend (Item)->PlaybackAdmission<BoundPlaybackTarget>,
     private val definiteIdentityLoss: () -> Boolean = { false },
-    channels: com.ferrex.android.core.playback.ChannelRemotePlaybackPort? = null) : AutoCloseable {
+    channels: com.ferrex.android.core.playback.ChannelRemotePlaybackPort? = null,
+    partyPlayback: PartyPlayback? = null,
+) : AutoCloseable {
     private val scope=CoroutineScope(parent.coroutineContext+SupervisorJob(parent.coroutineContext[Job])+Dispatchers.Main.immediate)
     private val link=RemoteLink(http)
     /** This connection's boot clock (Rust); replaced at every Welcome. */
@@ -75,16 +77,20 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         result={ command,value -> if(welcomed) link.send(ClientFrame.Result(command.id,value)) },
         initial=deviceState(friendlyDeviceName(context),false,false,1_000_000u,null),overflow={ lost() },
         outputUncertaintyUs={ if(wirelessOutput) WIRELESS_OUTPUT_UNCERTAINTY_US else 0 },channels=channels)
+    val party = WatchParty(host, scope, { clock }, ::nowUs, partyPlayback, ::send, adapter)
     private val connectivity=context.getSystemService(ConnectivityManager::class.java)
     private val network=object:ConnectivityManager.NetworkCallback() { override fun onAvailable(network: Network) { scope.launch {
-        link.checkLiveness()
+        link.checkLiveness(welcomed && party.active)
         if(link.terminated) lost()
         if(!link.connected) reconnect.reset()
     } } }
     init {
-        host.onOrdinarySourceSelection=adapter::localSelection
+        adapter.party = party
+        host.partyControl = party::intercept
+        host.onPartyExit = party::withdraw
+        host.onOrdinarySourceSelection = { party.withdraw(); adapter.localSelection() }
         host.onOrdinaryDiscontinuity=adapter::discontinuity
-        host.onNativePlaybackEnded=adapter::nativePlaybackEnded
+        host.onNativePlaybackEnded = { end -> adapter.nativePlaybackEnded(end); party.ended(end) }
         runCatching { connectivity.registerDefaultNetworkCallback(network) }
         runCatching { audio.registerAudioDeviceCallback(outputs,null) }
         scope.launch {
@@ -110,15 +116,16 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 val next=device?.let { Triple(it.serverUrl,it.accountId,it.loginGeneration) }
                 val definite=definiteIdentityLoss()
                 if(identity!=next && (next!=null || definite)) {
+                    party.reset()
                     link.close(); welcomed=false; connecting=false; if(identity!=null || definite) adapter.identityChanged() else adapter.reset(); roster.replace(null); _you.value=null; controller=null; intents.clear(); identity=next; reconnect.reset()
                     epoch++; linkContext=null; linkDevice=null; clock?.close(); clock=null
                 }
                 val now=now()
-                link.checkLiveness()
+                link.checkLiveness(welcomed && party.active)
                 if(link.terminated) lost()
                 val foreground=PlaybackServiceConnection.isForeground
                 if(!visible && adopted!=null) { if(intents.followed==adopted) intents.followed=null; adopted=null }
-                val active=device!=null && (visible || foreground || (intents.followed!=null && intents.followed!=adopted))
+                val active=device!=null && (visible || foreground || party.retained || (intents.followed!=null && intents.followed!=adopted))
                 if(active) lastActive=now
                 val retained=device!=null && (active || now-lastActive<30_000)
                 if(retained && !connecting && !link.connected && reconnect.ready(now)) {
@@ -138,18 +145,19 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 // resume, ping under the 45s background deadline before State
                 // shortens it to 15s, or a valid socket can expire mid-wake.
                 // A Follow pings quickly so the clock mapping is tight while it acquires.
-                val pingEvery=if(adapter.following) 250L else if(visible) 5000L else 15_000L
+                val pingEvery=if(adapter.following) 250L else if(party.active) 1_000L else if(visible) 5000L else 15_000L
                 if(welcomed && now-lastPing>=pingEvery) { lastPing=now; link.send(ClientFrame.Ping(nowUs().toULongUs(),clock?.rttUs())) }
                 adapter.availability(device!=null && visible,!visible)
                 intents.tick(roster.roster.value)
                 adapter.tick()
+                party.tick()
                 }
                 delay(if(healthy) 10 else 250) // Main-looper work: a frozen application cannot renew presence.
             }
         }
         scope.launch { while(isActive) {
             val healthy=recoverLoop("remote playback sample") { adapter.sample(roster.roster.value) }
-            delay(if(healthy && (adapter.shared || (com.ferrex.android.BuildConfig.DEBUG && qaNativeSampling))) 10 else 250)
+            delay(if(healthy && party.active) 20 else if(healthy && (adapter.shared || (com.ferrex.android.BuildConfig.DEBUG && qaNativeSampling))) 10 else 250)
         } }
     }
     /** The single main-loop entry for pushed server facts Rust already decoded and fenced. */
@@ -169,6 +177,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 // applied locally. Align the peer's deadline with our cadence.
                 if(helloState != null && helloState != adapter.state) link.send(ClientFrame.State(adapter.state))
                 helloState=null
+                party.welcome(boot,update.partyVersion)
             }
             is RemoteUpdate.RosterChanged -> {
                 val value=snapshot ?: return
@@ -191,8 +200,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                     trace("roster","boot" to value.bootId,"rev" to value.revision.toString(),"devices" to devices)
                 }
             }
-            // Room events have no authority over ordinary playback.
-            is RemoteUpdate.Party -> Unit
+            is RemoteUpdate.Party -> party.receive(update.event)
             is RemoteUpdate.Command -> adapter.command(update.command)
             is RemoteUpdate.Pong -> {
                 reconnect.reset()
@@ -212,6 +220,13 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         reconcileFollow()
     }
     private fun reconcileFollow() {
+        if (party.active) {
+            // This screen has joined as its own output. A previously adopted
+            // leader must no longer own the Now Playing strip or its controls.
+            if (intents.followed != null) intents.followed = null
+            adopted = null
+            return
+        }
         // An adopted session that ended makes room for whatever plays next.
         if(adopted!=null && intents.followed==adopted && roster.roster.value?.followedLeader(adopted)==null) { intents.followed=null; adopted=null }
         if(intents.followed!=null) return
@@ -244,7 +259,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         helloState=null
         welcomed=false; connecting=false; link.close(); roster.replace(null); reconnect.lost(now())
         // A native callback failure must not kill the connection owner itself.
-        try { adapter.cancelUnpromoted() }
+        try { party.disconnect(); adapter.cancelUnpromoted() }
         catch(cancelled: CancellationException) { throw cancelled }
         catch(failure: Exception) { android.util.Log.e("FerrexRemote", "Remote playback cleanup failed", failure) }
     }
@@ -277,7 +292,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         fields.forEach { (key,item) -> value.put(key,item ?: org.json.JSONObject.NULL) }
         android.util.Log.d("FerrexRemote",value.toString())
     }
-    override fun close() { host.onOrdinarySourceSelection={}; host.onOrdinaryDiscontinuity={}; host.onNativePlaybackEnded={}; link.close(); adapter.cancelUnpromoted(); clock?.close(); clock=null; runCatching { connectivity.unregisterNetworkCallback(network) }; runCatching { audio.unregisterAudioDeviceCallback(outputs) }; scope.cancel() }
+    override fun close() { host.partyControl=null; host.onPartyExit={}; party.close(); adapter.party=null; host.onOrdinarySourceSelection={}; host.onOrdinaryDiscontinuity={}; host.onNativePlaybackEnded={}; link.close(); adapter.cancelUnpromoted(); clock?.close(); clock=null; runCatching { connectivity.unregisterNetworkCallback(network) }; runCatching { audio.unregisterAudioDeviceCallback(outputs) }; scope.cancel() }
 }
 
 /** Connected outputs that take media audio by default and report latency approximately. */

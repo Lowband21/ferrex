@@ -27,6 +27,7 @@ fun BrowseIcon(name: String, modifier: Modifier = Modifier, size: Dp = 20.dp, ti
         "menu" -> "M3 6h18M3 12h18M3 18h18"
         "close" -> "m5 5 14 14M19 5 5 19"
         "channels" -> "M3 5h18v15H3ZM9 9l6 3.5-6 3.5ZM7 2h10"
+        "party" -> "M12 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M2 21v-2a6 6 0 0 1 12 0v2M16 4a4 4 0 0 1 0 8M17 14a6 6 0 0 1 5 6v1"
         "account" -> "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21v-3a8 8 0 0 1 16 0v3"
         "back" -> "m10 5-7 7 7 7M3 12h18"
         "check" -> "M5 12l4 4L19 6"
