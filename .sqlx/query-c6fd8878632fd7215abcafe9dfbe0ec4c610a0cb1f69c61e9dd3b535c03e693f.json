@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id,library_type,paths FROM ferrex.libraries\n              WHERE enabled AND watch_for_changes AND library_type NOT IN ('movies','tvshows')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_type",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "paths",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c6fd8878632fd7215abcafe9dfbe0ec4c610a0cb1f69c61e9dd3b535c03e693f"
+}

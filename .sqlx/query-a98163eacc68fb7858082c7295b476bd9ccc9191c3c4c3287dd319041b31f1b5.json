@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_assets SET issue='replacement_pending',\n                      seen_generation=$3,available=false WHERE library_id=$1 AND id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a98163eacc68fb7858082c7295b476bd9ccc9191c3c4c3287dd319041b31f1b5"
+}

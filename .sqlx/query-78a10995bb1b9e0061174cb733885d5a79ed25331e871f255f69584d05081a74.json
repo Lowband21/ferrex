@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ferrex.catalog_aliases WHERE library_id=$1 AND item_id=$2 AND provenance='info.json'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "78a10995bb1b9e0061174cb733885d5a79ed25331e871f255f69584d05081a74"
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_scans AS s(library_id,generation)\n               SELECT id,1 FROM ferrex.libraries WHERE id=$1 AND library_type=$2 AND paths=$3 AND enabled\n               ON CONFLICT(library_id) DO UPDATE SET generation=s.generation+1,\n                   started_at=clock_timestamp(),completed_at=NULL\n               RETURNING generation AS \"generation!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "generation!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "aa296286f7c2b827f5018e69ddefaee584148515d3615afd7c6a6c70493b7e0e"
+}

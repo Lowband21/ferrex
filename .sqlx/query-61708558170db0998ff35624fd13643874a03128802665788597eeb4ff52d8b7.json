@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_credits(library_id,item_id,role,position,credited_as,provenance)\n                VALUES($1,$2,$3,0,$4,'local') ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "61708558170db0998ff35624fd13643874a03128802665788597eeb4ff52d8b7"
+}

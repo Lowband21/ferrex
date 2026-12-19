@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_local_bindings AS b(library_id,asset_id,item_id,metadata_key,dependencies,album)\n             VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(library_id,asset_id) DO UPDATE SET\n                metadata_key=CASE WHEN $7 THEN excluded.metadata_key ELSE b.metadata_key END,\n                album=CASE WHEN $7 THEN excluded.album ELSE b.album END,\n                dependencies=CASE WHEN $8 THEN b.dependencies ELSE excluded.dependencies END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "TextArray",
+        "Text",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "beefd579e4b50a9dfb9d2dccad5d4a78f1e9cfef608d88187314bdcd4af1641f"
+}

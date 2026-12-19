@@ -18,7 +18,7 @@ use crate::{
     error::{MediaError, Result},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -101,6 +101,18 @@ pub async fn list_folder(
     family: LibraryFamily,
     filters: &ScannerFileFilterPolicy,
 ) -> Result<Folder> {
+    list_selected(root, relative, family, filters, None).await
+}
+
+/// Count all siblings to decide whether short artwork names are ambiguous.
+/// Only inspect files that depend on a changed sidecar or image.
+pub(crate) async fn list_selected(
+    root: &Path,
+    relative: &Path,
+    family: LibraryFamily,
+    filters: &ScannerFileFilterPolicy,
+    selected: Option<&HashSet<PathBuf>>,
+) -> Result<Folder> {
     if local_kind(family).is_none()
         || !root.is_absolute()
         || (!relative.as_os_str().is_empty() && !path::safe_relative(relative))
@@ -120,7 +132,8 @@ pub async fn list_folder(
     while let Some(entry) = listing.next_entry().await? {
         let kind = entry.file_type().await?;
         let path = relative.join(entry.file_name());
-        if kind.is_symlink()
+        if entry.file_name().to_string_lossy().starts_with('.')
+            || kind.is_symlink()
             || !path::safe_relative(&path)
             || rules.excludes(root, &entry.path(), kind.is_dir())
         {
@@ -136,6 +149,9 @@ pub async fn list_folder(
         }
     }
     let single_owner = files.len() == 1;
+    if let Some(selected) = selected {
+        files.retain(|p| selected.contains(p));
+    }
     let mut candidates = Vec::with_capacity(files.len());
     for relative in files {
         let observed = path::observe(root, &relative).await?;

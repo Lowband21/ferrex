@@ -1060,6 +1060,24 @@ pub async fn get_library_handler(
     }
 }
 
+/// The overlap guard compares canonical paths, including for a film root
+/// introduced after a private library. Resolve before registering a watcher.
+async fn configured_roots(
+    paths: Vec<String>,
+) -> Result<Vec<PathBuf>, StatusCode> {
+    let mut resolved = Vec::with_capacity(paths.len());
+    for path in paths {
+        let root =
+            ferrex_core::infra::media::catalog_file::resolve_configured_root(
+                std::path::Path::new(&path),
+            )
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        resolved.push(root);
+    }
+    Ok(resolved)
+}
+
 /// Create a new library
 pub async fn create_library_handler(
     State(state): State<AppState>,
@@ -1098,7 +1116,7 @@ pub async fn create_library_handler(
         id: library_id,
         name: request.name,
         library_type: request.library_type,
-        paths: request.paths.into_iter().map(PathBuf::from).collect(),
+        paths: configured_roots(request.paths).await?,
         scan_interval_minutes: request.scan_interval_minutes,
         enabled: request.enabled,
         last_scan: None,
@@ -1243,7 +1261,13 @@ pub async fn update_library_handler(
         library.name = name;
     }
     if let Some(paths) = request.paths {
-        library.paths = paths.into_iter().map(PathBuf::from).collect();
+        if !paths
+            .iter()
+            .map(std::path::Path::new)
+            .eq(previous_paths.iter().map(PathBuf::as_path))
+        {
+            library.paths = configured_roots(paths).await?;
+        }
     }
     if let Some(scan_interval) = request.scan_interval_minutes {
         if let Some(message) = validate_scan_interval(scan_interval) {

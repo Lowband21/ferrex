@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.account_content_policies SET revision=revision+1,updated_by=$1,updated_at=now() WHERE account_id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "96f0ef6d06f166e8a24c2084ca85f01b8f7e83dd0c6c94299bb452ed4251382b"
+}

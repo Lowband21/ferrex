@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_aliases(library_id,item_id,provider,entity,external_id,provenance)\n                     VALUES($1,$2,$3,'video',$4,'info.json') ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "abc973b91259c86c1580f5d907926dda402e5d09e1cda0ea829de4a9781409a9"
+}

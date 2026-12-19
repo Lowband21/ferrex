@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.account_library_grants(account_id,library_id) VALUES($1,$2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a5b3c7e880e00e346881342ba74032bae8d48291ffe5fd49c0ab7ffaf6e668ea"
+}

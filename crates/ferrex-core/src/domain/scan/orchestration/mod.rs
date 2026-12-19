@@ -33,6 +33,7 @@
 //!   path that owns the type or function.
 
 pub mod budget;
+pub mod catalog;
 pub mod config;
 pub mod context;
 pub mod correlation;

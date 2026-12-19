@@ -315,6 +315,11 @@ impl DefaultFolderScanActor {
             let name_string = entry.file_name().to_string_lossy().to_string();
             let (is_dir, size, modified_ms) = match entry.metadata().await {
                 Ok(metadata) => {
+                    // Alias files can cross library audiences, even when the
+                    // configured roots themselves are disjoint.
+                    if metadata.file_type().is_symlink() {
+                        continue;
+                    }
                     let is_dir = metadata.is_dir();
                     let size = metadata.len();
                     let modified_ms = metadata

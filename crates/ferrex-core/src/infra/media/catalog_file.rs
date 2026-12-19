@@ -114,3 +114,38 @@ pub(crate) async fn read_bounded(
     }
     Ok(Some(bytes))
 }
+
+/// Normalize a configured library address before checking for an overlapping
+/// audience. Keep absent mount points usable by resolving the closest
+/// existing ancestor. A dangling link or ambiguous parent traversal fails.
+pub async fn resolve_configured_root(
+    path: &Path,
+) -> io::Result<std::path::PathBuf> {
+    if path.as_os_str().is_empty()
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(unsafe_path());
+    }
+    let absolute = std::path::absolute(path)?;
+    for ancestor in absolute.ancestors() {
+        match fs::symlink_metadata(ancestor).await {
+            Ok(_) => {
+                let resolved = fs::canonicalize(ancestor).await?;
+                if !fs::metadata(&resolved).await?.is_dir() {
+                    return Err(unsafe_path());
+                }
+                let suffix = absolute
+                    .strip_prefix(ancestor)
+                    .map_err(|_| unsafe_path())?;
+                return if suffix.as_os_str().is_empty() {
+                    Ok(resolved)
+                } else {
+                    Ok(resolved.join(suffix))
+                };
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(unsafe_path())
+}

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.catalog_asset_locations(library_id,asset_id,root_path,relative_path,generation)\n                      VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "50ebeb67693c7da3f54c6c03650996687badb1dfd7aa4f8a016a8e0a6a6ade9c"
+}

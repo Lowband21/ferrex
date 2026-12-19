@@ -1,0 +1,355 @@
+//! Durable inventory. A generation owns both publication and negative
+//! evidence from a complete walk. No transaction stays open across a probe.
+use super::*;
+use crate::{
+    domain::scan::catalog::{Candidate, Inspection, Selection, StreamFacts},
+    infra::media::catalog_file::Observation,
+};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use uuid::Uuid;
+
+mod publish;
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug)]
+pub(crate) struct Inventory {
+    pub library: LibraryId,
+    pub generation: i64,
+}
+
+#[derive(Clone)]
+pub(crate) struct Previous {
+    id: AssetId,
+    root: PathBuf,
+    relative: PathBuf,
+    observed: Observation,
+    facts: Option<StreamFacts>,
+    available: bool,
+    item: Option<ItemId>,
+    curated: bool,
+    metadata_key: Option<String>,
+}
+
+pub(crate) struct Inspected {
+    previous: Option<Previous>,
+    result: Inspection,
+}
+
+fn text(path: &Path) -> Result<&str> {
+    path.to_str().ok_or_else(invalid)
+}
+
+impl PostgresCatalogRepository {
+    pub(crate) async fn dependent_files(
+        &self,
+        library: LibraryId,
+        root: &Path,
+        paths: &[String],
+    ) -> Result<Vec<PathBuf>> {
+        let root = text(root)?;
+        let files=sqlx::query_scalar!(
+            "SELECT a.relative_path FROM ferrex.catalog_local_bindings b
+               JOIN ferrex.catalog_assets a ON a.library_id=b.library_id AND a.id=b.asset_id
+              WHERE b.library_id=$1 AND a.root_path=$2 AND b.dependencies && $3",
+            library.0,root,paths
+        ).fetch_all(&self.pool).await?;
+        Ok(files.into_iter().map(PathBuf::from).collect())
+    }
+
+    pub(crate) async fn start_inventory(
+        &self,
+        source: &CatalogSource,
+    ) -> Result<Inventory> {
+        let paths: Vec<_> = source
+            .roots
+            .iter()
+            .map(|p| text(p).map(str::to_owned))
+            .collect::<Result<_>>()?;
+        let generation=sqlx::query_scalar!(
+            r#"INSERT INTO ferrex.catalog_scans AS s(library_id,generation)
+               SELECT id,1 FROM ferrex.libraries WHERE id=$1 AND library_type=$2 AND paths=$3 AND enabled
+               ON CONFLICT(library_id) DO UPDATE SET generation=s.generation+1,
+                   started_at=clock_timestamp(),completed_at=NULL
+               RETURNING generation AS "generation!""#,
+            source.id.0,source.family.code(),&paths
+        ).fetch_optional(&self.pool).await?.ok_or_else(missing)?;
+        Ok(Inventory {
+            library: source.id,
+            generation,
+        })
+    }
+
+    async fn current_scan(
+        &self,
+        run: &Inventory,
+    ) -> Result<Transaction<'_, Postgres>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query!(
+            "SELECT s.generation FROM ferrex.catalog_scans s JOIN ferrex.libraries l ON l.id=s.library_id
+             WHERE s.library_id=$1 AND s.generation=$2 AND s.completed_at IS NULL AND l.enabled FOR SHARE OF s,l",
+            run.library.0,run.generation
+        ).fetch_optional(&mut *tx).await?.ok_or_else(conflict)?;
+        Ok(tx)
+    }
+
+    async fn previous(
+        &self,
+        run: &Inventory,
+        candidate: &Candidate,
+    ) -> Result<Option<Previous>> {
+        let root = text(&candidate.root)?;
+        let relative = text(&candidate.relative)?;
+        let mut rows=sqlx::query!(
+            r#"SELECT a.id,a.root_path,a.relative_path,a.byte_len,a.modified_ns,a.file_key,
+                      a.content,a.media_type,a.duration_ms,a.audio_codec,a.video_codec,a.available,
+                      a.embedded_title,a.embedded_artist,a.embedded_album,a.attached_picture,
+                      b.item_id AS "item?",b.metadata_key AS "metadata_key?",
+                      (b.item_id IS NULL AND EXISTS(
+                        SELECT FROM ferrex.catalog_parts p WHERE p.library_id=a.library_id AND p.asset_id=a.id
+                      )) AS "curated!"
+                 FROM ferrex.catalog_assets a
+                 LEFT JOIN ferrex.catalog_local_bindings b ON b.library_id=a.library_id AND b.asset_id=a.id
+                WHERE a.library_id=$1 AND ((a.root_path=$2 AND a.relative_path=$3) OR a.file_key=$4)
+                ORDER BY (a.root_path=$2 AND a.relative_path=$3) DESC LIMIT 2"#,
+            run.library.0,root,relative,candidate.observed.file_key
+        ).fetch_all(&self.pool).await?.into_iter();
+        let Some(row) = rows.next() else {
+            return Ok(None);
+        };
+        let observed = Observation {
+            byte_len: row.byte_len,
+            modified_ns: row.modified_ns,
+            file_key: row.file_key,
+        };
+        if row.root_path != root || row.relative_path != relative {
+            // A copy or hard link is an independent item. Reuse an identity
+            // only if the old location is verifiably gone on a mounted root.
+            let prior_root = Path::new(&row.root_path);
+            if rows.next().is_some()
+                || candidate.observed != observed
+                || !tokio::fs::metadata(prior_root)
+                    .await
+                    .is_ok_and(|m| m.is_dir())
+                || !matches!(tokio::fs::symlink_metadata(prior_root.join(&row.relative_path)).await,
+                    Err(error) if error.kind()==std::io::ErrorKind::NotFound)
+            {
+                return Ok(None);
+            }
+        }
+        let facts = match (row.content, row.media_type) {
+            (Some(code), Some(media_type)) => Some(StreamFacts {
+                content: Content::from_code(&code).ok_or_else(invalid)?,
+                media_type,
+                duration_ms: row.duration_ms,
+                audio_codec: row.audio_codec,
+                video_codec: row.video_codec,
+                title: row.embedded_title,
+                artist: row.embedded_artist,
+                album: row.embedded_album,
+                attached_picture: row
+                    .attached_picture
+                    .map(|index| index as u32),
+            }),
+            _ => None,
+        };
+        Ok(Some(Previous {
+            id: AssetId(row.id),
+            root: row.root_path.into(),
+            relative: row.relative_path.into(),
+            observed,
+            facts,
+            available: row.available,
+            curated: row.curated,
+            item: row.item.map(ItemId),
+            metadata_key: row.metadata_key,
+        }))
+    }
+
+    pub(crate) async fn inspect_asset(
+        &self,
+        run: &Inventory,
+        candidate: Candidate,
+        tools: &crate::domain::scan::catalog::MediaTools,
+    ) -> Result<Inspected> {
+        let previous = self.previous(run, &candidate).await?;
+        let cached = previous
+            .as_ref()
+            .filter(|p| p.observed == candidate.observed)
+            .and_then(|p| p.facts.clone());
+        let result = candidate.resolve(tools, cached).await?;
+        Ok(Inspected { previous, result })
+    }
+
+    pub(crate) async fn admit(
+        &self,
+        run: &Inventory,
+        inspection: Inspected,
+        report: &mut ScanReport,
+    ) -> Result<()> {
+        let Inspected { previous, result } = inspection;
+        let previous = previous.as_ref();
+        let mut tx = self.current_scan(run).await?;
+        let library = run.library.0;
+        let candidate = &result.candidate;
+        let stamp = &candidate.observed;
+        let root = text(&candidate.root)?;
+        let relative = text(&candidate.relative)?;
+        let asset = previous.map_or_else(AssetId::generate, |p| p.id);
+        report.inspected += 1;
+        if let Some(prior) = previous {
+            if (prior.curated || prior.item.is_some())
+                && prior.observed != *stamp
+            {
+                // Never give the replacement bytes the original's history.
+                sqlx::query!("UPDATE ferrex.catalog_assets SET issue='replacement_pending',
+                      seen_generation=$3,available=false WHERE library_id=$1 AND id=$2",
+                      library,asset.0,run.generation).execute(&mut *tx).await?;
+                if prior.available {
+                    Self::invalidate_assets(&mut tx, library, &[asset.0])
+                        .await?;
+                }
+                tx.commit().await?;
+                report.quarantined += 1;
+                return Ok(());
+            }
+            if prior.root != candidate.root
+                || prior.relative != candidate.relative
+            {
+                let old_root = text(&prior.root)?;
+                let old_path = text(&prior.relative)?;
+                sqlx::query!("INSERT INTO ferrex.catalog_asset_locations(library_id,asset_id,root_path,relative_path,generation)
+                      VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+                      library,asset.0,old_root,old_path,run.generation).execute(&mut *tx).await?;
+            }
+        }
+        let facts = result.streams.as_ref();
+        let issue = match (&result.item, facts) {
+            (None, None) => Some("probe_failed"),
+            (None, Some(_)) => Some("family_mismatch"),
+            (Some(item), _) if item.metadata_invalid => {
+                Some("invalid_metadata")
+            }
+            (Some(item), _)
+                if item
+                    .artwork
+                    .iter()
+                    .any(|a| matches!(a.selection, Selection::Invalid)) =>
+            {
+                Some("invalid_artwork")
+            }
+            _ => None,
+        };
+        let ready = result.item.is_some();
+        let changed = previous.is_some_and(|p| p.observed != *stamp);
+        sqlx::query!(
+            "INSERT INTO ferrex.catalog_assets AS a(library_id,id,root_path,relative_path,byte_len,
+                modified_ns,file_key,content,media_type,duration_ms,audio_codec,video_codec,
+                embedded_title,embedded_artist,embedded_album,attached_picture,available,issue,seen_generation)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+             ON CONFLICT(library_id,id) DO UPDATE SET root_path=excluded.root_path,relative_path=excluded.relative_path,
+                byte_len=excluded.byte_len,modified_ns=excluded.modified_ns,file_key=excluded.file_key,
+                content=excluded.content,media_type=excluded.media_type,duration_ms=excluded.duration_ms,
+                audio_codec=excluded.audio_codec,video_codec=excluded.video_codec,
+                embedded_title=excluded.embedded_title,embedded_artist=excluded.embedded_artist,
+                embedded_album=excluded.embedded_album,attached_picture=excluded.attached_picture,
+                available=excluded.available,issue=excluded.issue,seen_generation=excluded.seen_generation,
+                revision=a.revision+CASE WHEN $20 THEN 1 ELSE 0 END,missing_since=NULL",
+            library,asset.0,root,relative,stamp.byte_len,stamp.modified_ns,stamp.file_key,
+            facts.map(|f|f.content.code()),facts.map(|f|f.media_type.as_str()),
+            facts.and_then(|f|f.duration_ms), facts.and_then(|f|f.audio_codec.as_deref()),
+            facts.and_then(|f|f.video_codec.as_deref()),facts.and_then(|f|f.title.as_deref()),
+            facts.and_then(|f|f.artist.as_deref()),facts.and_then(|f|f.album.as_deref()),
+            facts.and_then(|f|f.attached_picture).and_then(|n|i32::try_from(n).ok()),
+            ready,issue,run.generation,changed
+        ).execute(&mut *tx).await?;
+        if let Some(prior) = previous.filter(|p| p.curated) {
+            // A curator detached the single-file import. Continue tracking
+            // the bytes for every existing use without inventing a new work.
+            if prior.available != ready {
+                Self::invalidate_assets(&mut tx, library, &[asset.0]).await?;
+                report.published += 1;
+            } else {
+                report.unchanged += 1;
+            }
+            if issue.is_some() {
+                report.warnings += 1;
+            }
+        } else if let Some(item) = result.item {
+            let content = facts.ok_or_else(invalid)?.content;
+            if Self::publish_local(
+                &mut tx,
+                run.library,
+                asset,
+                content,
+                item,
+                previous,
+            )
+            .await?
+            {
+                report.published += 1;
+            } else {
+                report.unchanged += 1;
+            }
+            if issue.is_some() {
+                report.warnings += 1;
+            }
+        } else {
+            if previous.is_some_and(|p| p.available) {
+                Self::invalidate_assets(&mut tx, library, &[asset.0]).await?;
+            }
+            report.quarantined += 1;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn invalidate_assets(
+        tx: &mut PgConnection,
+        library: Uuid,
+        assets: &[Uuid],
+    ) -> Result<()> {
+        sqlx::query!(
+            "UPDATE ferrex.catalog_items i SET title=i.title WHERE i.library_id=$1 AND i.id IN
+               (SELECT e.item_id FROM ferrex.catalog_editions e JOIN ferrex.catalog_renditions r
+                     ON r.library_id=e.library_id AND r.edition_id=e.id
+                 JOIN ferrex.catalog_parts p ON p.library_id=r.library_id AND p.rendition_id=r.id
+                 WHERE e.library_id=$1 AND p.asset_id=ANY($2))",
+            library,assets
+        ).execute(tx).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn complete_inventory(
+        &self,
+        run: &Inventory,
+        full: bool,
+        grace: Duration,
+        report: &mut ScanReport,
+    ) -> Result<()> {
+        let mut tx = self.current_scan(run).await?;
+        let library = run.library.0;
+        if full {
+            sqlx::query!("UPDATE ferrex.catalog_assets SET missing_since=clock_timestamp()
+                WHERE library_id=$1 AND available AND seen_generation>0 AND seen_generation<$2 AND missing_since IS NULL",
+                library,run.generation).execute(&mut *tx).await?;
+            let gone=sqlx::query_scalar!(
+                "UPDATE ferrex.catalog_assets SET available=false,issue='missing'
+                  WHERE library_id=$1 AND available AND seen_generation>0 AND seen_generation<$2
+                    AND missing_since <= clock_timestamp()-make_interval(secs=>$3) RETURNING id",
+                library,run.generation,grace.as_secs_f64()
+            ).fetch_all(&mut *tx).await?;
+            if !gone.is_empty() {
+                Self::invalidate_assets(&mut tx, library, &gone).await?;
+            }
+            report.unavailable = gone.len() as u64;
+        }
+        sqlx::query!("UPDATE ferrex.catalog_scans SET completed_at=clock_timestamp() WHERE library_id=$1 AND generation=$2",
+            library,run.generation).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
