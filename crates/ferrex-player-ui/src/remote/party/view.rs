@@ -1,0 +1,672 @@
+//! One measured focus scope for mouse, keyboard, gamepad and couch mode.
+use super::*;
+use crate::{
+    domains::ui::{
+        shell_ui::remote_scope,
+        theme::{self, Button, MediaServerTheme as Palette},
+        views::components::primitives::PinnedPanel,
+        widgets::keyboard_action::{
+            keyboard_action_with_id, keyboard_action_with_id_and_focus_ring,
+        },
+    },
+    infra::design_tokens::{SizeProvider, SurfaceTokens},
+};
+use iced::{
+    Alignment, Element, Length,
+    widget::{
+        self, Space, button, column, container, row, scrollable, text,
+        text_input,
+    },
+};
+
+fn msg(input: Input) -> DomainMessage {
+    DomainMessage::Remote(Message::Party(Box::new(input)))
+}
+
+fn health(health: PartyHealth) -> &'static str {
+    match health {
+        PartyHealth::Loading => "Opening…",
+        PartyHealth::Aligning => "Syncing…",
+        PartyHealth::Ready => "In sync",
+        PartyHealth::BestEffort => "Best effort",
+        PartyHealth::Buffering => "Buffering…",
+        PartyHealth::Reconnecting => "Reconnecting…",
+    }
+}
+
+fn status_detail(health: PartyHealth) -> &'static str {
+    match health {
+        PartyHealth::Loading => "This screen is opening its copy of the title.",
+        PartyHealth::Aligning => {
+            "The player is matching its position to the party clock."
+        }
+        PartyHealth::Ready => {
+            "Recent playback positions match the party clock."
+        }
+        PartyHealth::BestEffort => {
+            "This screen follows the party clock, but the player can’t verify precise timing."
+        }
+        PartyHealth::Buffering => {
+            "This player needs more video. A sustained stall can pause the party."
+        }
+        PartyHealth::Reconnecting => {
+            "This screen is paused while it reconnects to the server."
+        }
+    }
+}
+
+fn problem(reason: PartyProblem) -> &'static str {
+    match reason {
+        PartyProblem::Unavailable => {
+            "Check the code, your watch party permissions and access to this title on the same server."
+        }
+        PartyProblem::Busy => {
+            "Finish the current device transfer or leave your other party first."
+        }
+        PartyProblem::Full => "This party already has ten screens.",
+        PartyProblem::TooManyAttempts => {
+            "Too many tries. Wait a minute and try again."
+        }
+        PartyProblem::HostOnly => {
+            "Only the host can change playback right now."
+        }
+        PartyProblem::Changed => "Playback just changed. Try again.",
+        PartyProblem::Ended => {
+            "The watch party ended. You can continue on this screen."
+        }
+        PartyProblem::Disconnected => {
+            "The server didn’t respond. Check your connection and try again."
+        }
+    }
+}
+
+struct Style<'s> {
+    sizes: &'s SizeProvider,
+    colors: SurfaceTokens,
+    body: f32,
+    title: f32,
+    secondary: iced::Color,
+}
+
+impl<'s> Style<'s> {
+    fn new(state: &'s State) -> Self {
+        let sizes = &state.domains.ui.state.size_provider;
+        let colors = SurfaceTokens::from_sizes(sizes);
+        let tv = state.interface_mode.is_tenfoot();
+        Self {
+            sizes,
+            colors,
+            body: if tv {
+                sizes.font.subtitle
+            } else {
+                sizes.font.body
+            },
+            title: if tv {
+                sizes.font.display
+            } else {
+                sizes.font.title
+            },
+            secondary: colors.secondary(Palette::TEXT_SECONDARY),
+        }
+    }
+
+    fn action<'a>(
+        &self,
+        label: impl Into<String>,
+        message: Input,
+        id: impl Into<widget::Id>,
+        role: Button,
+    ) -> Element<'a, DomainMessage> {
+        self.button(label, msg(message), id, role)
+    }
+
+    fn button<'a>(
+        &self,
+        label: impl Into<String>,
+        message: DomainMessage,
+        id: impl Into<widget::Id>,
+        role: Button,
+    ) -> Element<'a, DomainMessage> {
+        let primary = matches!(role, Button::Primary);
+        let b = button(text(label.into()).size(self.body))
+            .on_press(message.clone())
+            .padding([self.sizes.scale(10.), self.sizes.scale(15.)])
+            .style(theme::resolved_button_style(self.colors, role));
+        if primary {
+            keyboard_action_with_id_and_focus_ring(
+                b,
+                message,
+                self.sizes.scale,
+                id,
+                Palette::BLACK,
+            )
+        } else {
+            keyboard_action_with_id(b, message, self.sizes.scale, id)
+        }
+    }
+
+    fn detail<'a>(
+        &self,
+        copy: impl Into<String>,
+    ) -> Element<'a, DomainMessage> {
+        text(copy.into())
+            .size(self.body)
+            .color(self.secondary)
+            .into()
+    }
+}
+
+type Body<'a> = widget::Column<'a, DomainMessage>;
+
+fn lobby<'a>(
+    state: &'a State,
+    style: &Style<'_>,
+    mut body: Body<'a>,
+) -> Body<'a> {
+    let v = view(state);
+    let gap = style.sizes.spacing.sm;
+    if !v.available {
+        return body.push(style.detail(if state.remote.linked {
+            "This server doesn’t support watch parties yet."
+        } else {
+            "Waiting for a connection to the server…"
+        }));
+    }
+    if v.joining {
+        return body.push(style.detail("Checking access to this title…"));
+    }
+    if playing_here(state).is_some() {
+        body = body.push(style.action(
+            "Start a party here", Input::Start, "party-start", Button::Primary,
+        ))
+            .push(style.detail("Pauses this scene while people join. Everyone can control playback until you switch to host only."));
+    } else {
+        body = body.push(
+            style.detail("Play a movie or episode here to host a party."),
+        );
+    }
+    if !v.rooms.is_empty() {
+        body = body.push(text("On your devices").size(style.body));
+        for room in &v.rooms {
+            body = body.push(style.action(
+                format!(
+                    "Join {}  ·  {} watching",
+                    room.device.as_str(),
+                    room.screens
+                ),
+                Input::JoinOwn(room.room),
+                format!("party-own-{}", room.room),
+                Button::Secondary,
+            ));
+        }
+    }
+    body =
+        body.push(text("Join with a code").size(style.title))
+            .push(style.detail(
+            "Ask the host for the six characters. Use the same Ferrex server.",
+        ));
+    let code = &state.remote.party.code;
+    if state.interface_mode.is_tenfoot() {
+        let mut characters = code
+            .chars()
+            .chain(std::iter::repeat('·'))
+            .take(6)
+            .collect::<Vec<_>>();
+        characters.insert(3, ' ');
+        let characters: String = characters.into_iter().collect();
+        body = body.push(
+            row![
+                text(characters)
+                    .font(iced::Font::MONOSPACE)
+                    .size(style.title),
+                style.action(
+                    "Erase",
+                    Input::Erase,
+                    "party-erase",
+                    Button::Secondary
+                ),
+                style.action(
+                    "Join",
+                    Input::Join,
+                    "party-join",
+                    Button::Primary
+                )
+            ]
+            .spacing(gap)
+            .align_y(Alignment::Center)
+            .wrap(),
+        );
+        for band in ["ABCDEFGH", "JKLMNPQR", "STUVWXYZ", "23456789"] {
+            let mut keys = row![].spacing(gap);
+            for key in band.chars() {
+                let message = msg(Input::Key(key));
+                let button = button(
+                    text(key.to_string())
+                        .font(iced::Font::MONOSPACE)
+                        .size(style.body)
+                        .width(Length::Fill)
+                        .center(),
+                )
+                .width(style.sizes.scale(58.))
+                .padding(style.sizes.scale(10.))
+                .style(theme::resolved_button_style(
+                    style.colors,
+                    Button::Secondary,
+                ))
+                .on_press(message.clone());
+                keys = keys.push(keyboard_action_with_id(
+                    button,
+                    message,
+                    style.sizes.scale,
+                    format!("party-key-{key}"),
+                ));
+            }
+            body = body.push(keys.wrap());
+        }
+    } else {
+        body = body.push(
+            row![
+                text_input("Party code", code)
+                    .id("party-code")
+                    .style(theme::resolved_input_style(
+                        style.colors,
+                        theme::TextInput::style(),
+                    ))
+                    .on_input(|v| msg(Input::Code(v)))
+                    .on_submit(msg(Input::Join))
+                    .font(iced::Font::MONOSPACE)
+                    .size(style.body)
+                    .padding(style.sizes.scale(12.)),
+                style.action(
+                    "Join",
+                    Input::Join,
+                    "party-join",
+                    Button::Primary
+                )
+            ]
+            .align_y(Alignment::Center)
+            .spacing(gap),
+        );
+    }
+    body.push(style.action(
+        "Refresh my devices",
+        Input::Refresh,
+        "party-refresh",
+        Button::Text,
+    ))
+}
+
+fn in_room<'a>(
+    state: &'a State,
+    room: &'a PartySnapshot,
+    style: &Style<'_>,
+    mut body: Body<'a>,
+) -> Body<'a> {
+    let gap = style.sizes.spacing.sm;
+    let running = room.timeline.rate_ppm > 0;
+    let disconnected = view(state).reconnecting;
+    let status = if disconnected {
+        "Reconnecting… Playback is paused on this screen."
+    } else if room.waiting {
+        "Waiting for buffering to finish. Playback will resume together."
+    } else if state.remote.party.loading.is_some() {
+        "Opening this title on your screen…"
+    } else if running {
+        "Playing together"
+    } else {
+        "Paused"
+    };
+    body = body
+        .push(text(room.media.title.as_str()).size(style.sizes.font.title))
+        .push(style.detail(status));
+    if let Some(code) =
+        room.code.as_ref().and_then(|v| normalized_code(v.as_str()))
+        && !disconnected
+    {
+        body = body
+            .push(style.detail("Share this code with people on your server"))
+            .push(
+                row![
+                    text(format!("{}  {}", &code[..3], &code[3..]))
+                        .font(iced::Font::MONOSPACE)
+                        .size(style.title * 1.3),
+                    style.action(
+                        if state.remote.party.copied {
+                            "Copied"
+                        } else {
+                            "Copy code"
+                        },
+                        Input::Copy,
+                        "party-copy",
+                        Button::Secondary
+                    )
+                ]
+                .spacing(gap)
+                .align_y(Alignment::Center)
+                .wrap(),
+            );
+    }
+    if !disconnected {
+        let mut actions = row![].spacing(gap);
+        if room.can_control() {
+            actions = actions.push(style.action(
+                if room.waiting {
+                    "Play anyway"
+                } else if running {
+                    "Pause for all"
+                } else {
+                    "Play for all"
+                },
+                Input::Toggle,
+                "party-toggle",
+                Button::Primary,
+            ));
+        }
+        if state.remote.party.bound.is_some() {
+            actions = actions.push(style.action(
+                "Resync here",
+                Input::Resync,
+                "party-resync",
+                Button::Secondary,
+            ));
+            if let Some(me) = room.members.iter().find(|m| m.yours) {
+                actions = actions.push(style.detail(health(me.health)));
+            }
+        }
+        body = body.push(actions.align_y(Alignment::Center).wrap());
+    }
+    body = body.push(style.detail(if room.shared {
+        "Everyone can play, pause and seek."
+    } else {
+        "Only the host can control playback."
+    }));
+    if room.host() && !disconnected {
+        body = body.push(style.action(
+            if room.shared {
+                "Switch to host only"
+            } else {
+                "Let everyone control playback"
+            },
+            Input::Share,
+            "party-share",
+            Button::Secondary,
+        ));
+    }
+    body = body.push(
+        text(format!("Watching  ·  {} of 10", room.members.len()))
+            .size(style.body),
+    );
+    for (index, m) in room.members.iter().enumerate() {
+        let name = format!(
+            "{}{}{}",
+            m.name.as_str(),
+            if m.yours { " · You" } else { "" },
+            if m.host { " · Host" } else { "" }
+        );
+        let details = column![
+            text(name).size(style.body),
+            style.detail(format!(
+                "{} {}  ·  {}",
+                m.platform.as_str(),
+                index + 1,
+                health(m.health)
+            ))
+        ]
+        .spacing(3)
+        .width(Length::Fill);
+        if !m.yours
+            && m.can_host
+            && room.host()
+            && m.health != PartyHealth::Reconnecting
+            && !disconnected
+        {
+            let action = style.action(
+                "Make host",
+                Input::Transfer(m.id),
+                format!("party-host-{}", m.id),
+                Button::Secondary,
+            );
+            let line = row![details, action]
+                .spacing(gap)
+                .align_y(Alignment::Center);
+            body = body
+                .push(container(line).padding([gap, 0.0]).width(Length::Fill));
+        } else {
+            // A viewer has no transfer buttons. Give every row a real action
+            // so D-pad movement can reveal the full roster, including guests.
+            let expanded = state.remote.party.details == Some(m.id);
+            let line = row![
+                details,
+                style.detail(if expanded { "Less" } else { "Details" })
+            ]
+            .spacing(gap)
+            .align_y(Alignment::Center);
+            let mut content = column![line].spacing(gap);
+            if expanded {
+                content = content.push(style.detail(status_detail(m.health)));
+            }
+            let message = msg(Input::Details(m.id));
+            let row = button(content)
+                .on_press(message.clone())
+                .padding(gap)
+                .width(Length::Fill)
+                .style(theme::resolved_button_style(
+                    style.colors,
+                    Button::Text,
+                ));
+            body = body.push(keyboard_action_with_id(
+                row,
+                message,
+                style.sizes.scale,
+                format!("party-screen-{}", m.id),
+            ));
+        }
+    }
+    body = body
+        .push(style.detail("Audio, subtitles and volume stay on this screen."));
+    if room.host() {
+        if room.members.len() > 1 {
+            body = body.push(style.detail(
+                if room.members.iter().any(|m| !m.yours && m.can_host) {
+                    "If you leave, another screen will host."
+                } else {
+                    "Leaving ends the party. No other screen can host."
+                },
+            ));
+        }
+        if !disconnected {
+            body = body.push(style.action(
+                "End for everyone…",
+                Input::End,
+                "party-end",
+                Button::Danger,
+            ));
+        }
+    }
+    body
+}
+
+pub(in crate::remote) fn panel<'a>(
+    state: &'a State,
+    content: Element<'a, DomainMessage>,
+) -> Element<'a, DomainMessage> {
+    let style = Style::new(state);
+    let sizes = style.sizes;
+    let v = view(state);
+    let party = &state.remote.party;
+    let mut body = column![]
+        .spacing(if state.interface_mode.is_tenfoot() {
+            sizes.spacing.sm
+        } else {
+            sizes.spacing.md
+        })
+        .padding(sizes.spacing.sm)
+        .width(Length::Fill);
+    let mut footer =
+        row![].spacing(sizes.spacing.sm).align_y(Alignment::Center);
+    if let Some(confirm) = &party.confirm {
+        let (question, answer) = match confirm {
+            Confirm::End(_) => (
+                "End the party and pause playback on every screen?".to_string(),
+                "End party",
+            ),
+            Confirm::Transfer { member, .. } => {
+                let name = current(state)
+                    .and_then(|room| {
+                        room.members
+                            .iter()
+                            .enumerate()
+                            .find(|(_, m)| m.id == *member)
+                    })
+                    .map_or_else(
+                        || "the selected screen".into(),
+                        |(index, m)| {
+                            format!(
+                                "{} on {} {}",
+                                m.name.as_str(),
+                                m.platform.as_str(),
+                                index + 1
+                            )
+                        },
+                    );
+                (
+                    format!(
+                        "Make {name} the host? They’ll control invites and can end the party."
+                    ),
+                    "Make host",
+                )
+            }
+            Confirm::Replace(_) => (
+                "Replace what’s playing here and join the party?".into(),
+                "Replace and join",
+            ),
+        };
+        body = body.push(text(question).size(style.body));
+        footer = footer
+            .push(style.action(
+                "Cancel",
+                Input::Back,
+                "remote-close",
+                Button::Secondary,
+            ))
+            .push(style.action(
+                answer,
+                Input::Confirm,
+                "party-confirm",
+                Button::Primary,
+            ));
+    } else {
+        if let Some(message) = party.notice.or_else(|| v.problem.map(problem)) {
+            body = body.push(text(message).size(style.body));
+        }
+        body = if let Some(room) = &v.current {
+            if admitting(state) {
+                body.push(style.detail(if v.reconnecting {
+                    "Reconnecting…"
+                } else {
+                    "Opening this title on your screen…"
+                }))
+            } else {
+                in_room(state, room, &style, body)
+            }
+        } else {
+            lobby(state, &style, body)
+        };
+        footer = footer.push(style.action(
+            if admitting(state) {
+                "Cancel"
+            } else {
+                "Back to devices"
+            },
+            Input::Back,
+            "remote-close",
+            Button::Secondary,
+        ));
+        if v.current.is_some() && !admitting(state) {
+            footer = footer.push(style.action(
+                "Leave party",
+                Input::Leave,
+                "party-leave",
+                Button::Text,
+            ));
+        }
+    }
+    let mut header = row![
+        text("Watch party").size(style.title),
+        Space::new().width(Length::Fill)
+    ]
+    .align_y(Alignment::Center)
+    .spacing(sizes.spacing.sm);
+    if party.confirm.is_none() && !admitting(state) {
+        header = header.push(style.button(
+            "Close",
+            DomainMessage::Remote(Message::CloseController),
+            "party-close",
+            Button::Secondary,
+        ));
+    }
+    let dialog = container(
+        PinnedPanel::new(
+            scrollable(body).id("party-body").height(Length::Shrink),
+            footer.wrap(),
+        )
+        .header(header)
+        .spacing(sizes.spacing.md),
+    )
+    .id("party-dialog")
+    .width(sizes.scale(if state.interface_mode.is_tenfoot() {
+        680.
+    } else {
+        540.
+    }))
+    .max_height((state.window_size.height - sizes.spacing.lg * 2.).max(1.))
+    .padding(sizes.spacing.lg)
+    .style(theme::resolved_modal_style(style.colors));
+    let modal = widget::opaque(
+        container(dialog)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .padding(sizes.spacing.md)
+            .style(theme::resolved_modal_backdrop(style.colors)),
+    );
+    widget::stack![content, remote_scope::controller_scope(state, modal)].into()
+}
+
+pub(in crate::remote) fn indicator<'a>(
+    state: &'a State,
+    content: Element<'a, DomainMessage>,
+) -> Element<'a, DomainMessage> {
+    let Some(room) = current(state) else {
+        return content;
+    };
+    let v = view(state);
+    let p = &state.domains.player.state;
+    let important = v.reconnecting || room.waiting;
+    if !important && !p.controls {
+        return content;
+    }
+    let status = if v.reconnecting {
+        "Reconnecting…"
+    } else if room.waiting {
+        "Waiting for buffering…"
+    } else {
+        room.members
+            .iter()
+            .find(|m| m.yours)
+            .map_or("Opening…", |m| health(m.health))
+    };
+    let style = Style::new(state);
+    let badge = style.action(
+        format!("Watch party  ·  {}  ·  {}", room.members.len(), status),
+        Input::Open,
+        "party-status",
+        Button::Secondary,
+    );
+    widget::stack![
+        content,
+        container(badge)
+            .center_x(Length::Fill)
+            .padding([style.sizes.spacing.md, style.sizes.spacing.sm])
+    ]
+    .into()
+}

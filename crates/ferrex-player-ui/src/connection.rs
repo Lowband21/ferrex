@@ -638,7 +638,9 @@ fn step_at(
         .api_service
         .set_connection_epoch(state.connection.epoch());
     let host = &mut state.connection;
-    if (streaming && !host.network_actions()) || epoch != host.epoch() {
+    let interrupted =
+        (streaming && !host.network_actions()) || epoch != host.epoch();
+    if interrupted {
         // Every stream stops with network actions, or restarts under the
         // new epoch: each runs fresh once allowed again.
         for run in host.runs() {
@@ -648,7 +650,13 @@ fn step_at(
             };
         }
     }
-    let mut result = DomainUpdateResult::task(Task::none());
+    // Removing a subscription drops its socket without a Disconnected
+    // message. Retire the old stream before a pending launch can complete.
+    let mut result = DomainUpdateResult::task(if interrupted && streaming {
+        crate::remote::stream_interrupted(state)
+    } else {
+        Task::none()
+    });
     for effect in step.effects {
         result = join(result, execute(state, effect));
     }

@@ -4,9 +4,7 @@ use crate::common::ui_utils::icon_text;
 use ferrex_remote_core::controller::IntentWait;
 use iced::{
     Alignment, Element, Length,
-    widget::{
-        Space, button, column, container, row, scrollable, text, text_input,
-    },
+    widget::{Space, button, column, container, row, scrollable, text},
 };
 use lucide_icons::Icon;
 
@@ -40,7 +38,7 @@ impl Owner {
             .unwrap_or(fallback)
     }
 }
-fn action<'a>(
+pub(super) fn action<'a>(
     label: impl Into<String>,
     message: Message,
     id: impl Into<iced::advanced::widget::Id>,
@@ -67,6 +65,7 @@ fn platform(value: &Text) -> &'static str {
     match value.as_str() {
         "android-phone" => "Phone",
         "android-tv" => "TV",
+        "ios" => "iPhone",
         _ => "Desktop",
     }
 }
@@ -111,6 +110,20 @@ pub fn followed_session(state: &State) -> Option<&Session> {
 pub fn is_open(state: &State) -> bool {
     state.remote.controller.open
 }
+/// Match the measured modal's scene and rotate held controller input only
+/// on structural transitions, never on a new timestamp or health update.
+pub(crate) fn scene(state: &State) -> &'static str {
+    if !is_open(state) {
+        "remote-closed"
+    } else if party::is_open(state) {
+        party::scene(state)
+    } else if queue_is_open(state) {
+        "remote-queue"
+    } else {
+        "remote-controller"
+    }
+}
+
 pub fn queue_is_open(state: &State) -> bool {
     state.remote.controller.queue_open
 }
@@ -269,12 +282,16 @@ pub(super) fn update(
 ) -> Task<DomainMessage> {
     match message {
         Message::OpenController => {
+            party::open_controller(state);
             state.domains.ui.state.tenfoot_shell.header_focus = None;
             state.remote.controller.open = true;
             state.remote.controller.staged = None;
             state.remote.controller.header_return = None;
         }
         Message::CloseController => {
+            if party::close_controller(state) {
+                return Task::none();
+            }
             state.remote.controller.open = false;
             state.remote.controller.queue_open = false;
             if let Some(target) = state.remote.controller.header_return.take() {
@@ -341,6 +358,7 @@ pub(super) fn update(
             }
         }
         Message::PlayOn { item, from } => {
+            party::hide(state);
             state.remote.controller.header_return = None;
             state.remote.controller.staged = Some((item, from));
             state.remote.controller.open = true;
@@ -526,7 +544,10 @@ pub fn wrap<'a>(
         return content;
     }
     if !state.remote.controller.open {
-        return content;
+        return party::indicator(state, content);
+    }
+    if party::is_open(state) {
+        return party::panel(state, content);
     }
     if state.remote.controller.queue_open {
         if let Some((_, session)) = current(state) {
@@ -557,6 +578,17 @@ pub fn wrap<'a>(
         .align_y(Alignment::Center)
     ]
     .spacing(16);
+    if state.remote.controller.staged.is_none() {
+        panel = panel.push(action(
+            if party::active(state) {
+                "Return to watch party"
+            } else {
+                "Watch party"
+            },
+            Message::Party(Box::new(party::Input::Open)),
+            "party-open",
+        ));
+    }
     if let Some((device, session)) = current(state) {
         panel = panel.push(
             text(format!(
@@ -789,7 +821,7 @@ pub fn wrap<'a>(
             container(
                 row![
                     icon_text(match device.platform.as_str() {
-                        "android-phone" => Icon::Smartphone,
+                        "android-phone" | "ios" => Icon::Smartphone,
                         "android-tv" => Icon::Tv,
                         _ => Icon::Monitor,
                     }),

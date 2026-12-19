@@ -229,14 +229,20 @@ pub fn update(
 
         // Route player messages to the player domain handler
         DomainMessage::Player(player_msg) => {
-            crate::remote::observe_input(state, &player_msg);
-            if crate::playback_runtime::dispatch_live_control(
-                state,
-                &player_msg,
-            ) {
-                DomainUpdateResult::task(Task::none())
+            if let Some(task) =
+                crate::remote::party::intercept(state, &player_msg)
+            {
+                DomainUpdateResult::task(task)
             } else {
-                update_player(state, player_msg)
+                crate::remote::observe_input(state, &player_msg);
+                if crate::playback_runtime::dispatch_live_control(
+                    state,
+                    &player_msg,
+                ) {
+                    DomainUpdateResult::task(Task::none())
+                } else {
+                    update_player(state, player_msg)
+                }
             }
         }
 

@@ -1017,7 +1017,11 @@ fn overlay(
         },
         command_button(
             OUTPUTS_ID,
-            "Devices",
+            if crate::remote::party::active(state) {
+                "Party"
+            } else {
+                "Devices"
+            },
             PlayerMessage::OpenOutputPicker,
             &focused_id,
             scale

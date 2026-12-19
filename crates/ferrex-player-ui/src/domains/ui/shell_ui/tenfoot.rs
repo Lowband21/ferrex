@@ -318,7 +318,7 @@ pub fn synchronize_controller(state: &mut State) {
         state.domains.ui.state.collection_save.visible,
         state.domains.ui.state.tenfoot_shell.confirm_sign_out,
         state.domains.ui.state.poster_menu_open,
-        crate::remote::controller::is_open(state),
+        crate::remote::controller::scene(state),
     );
     let shell = &mut state.domains.ui.state.tenfoot_shell;
     if shell.controller_signature.as_ref() != Some(&signature) {

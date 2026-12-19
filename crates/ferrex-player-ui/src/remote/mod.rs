@@ -1,6 +1,7 @@
 //! Remote projection and adapter over the ordinary application player.
 pub mod controller;
 mod link;
+pub mod party;
 use crate::domains::ui::channels::remote_playback as channel_playback;
 use crate::{
     common::messages::DomainMessage,
@@ -48,6 +49,7 @@ pub enum Message {
         >,
     },
     Tick,
+    Party(Box<party::Input>),
     OpenController,
     CloseController,
     PlayOn {
@@ -143,6 +145,7 @@ pub struct Owner {
     /// A finished acquisition stays with its follower so a re-sent Follow does not re-acquire.
     aligned: Option<(SessionId, Item, Acquisition)>,
     controller: controller::Controller,
+    party: party::Party,
     proposed_name: String,
     continuation: Option<SeriesContinuation>,
     source_exit: Option<SourceExitContinuation>,
@@ -193,6 +196,7 @@ impl Default for Owner {
             muted_output: false,
             aligned: None,
             controller: controller::Controller::default(),
+            party: party::Party::default(),
             proposed_name: friendly_name(),
             continuation: None,
             source_exit: None,
@@ -264,8 +268,17 @@ impl Owner {
         }
     }
 }
+/// The connection lifecycle withdrew network actions. Fence queued socket
+/// events and content reads, keeping the original party admission or seat.
+pub(crate) fn stream_interrupted(state: &mut State) -> Task<DomainMessage> {
+    state.remote.run = Uuid::new_v4();
+    update(state, Message::Disconnected)
+}
+
 pub fn revoke(state: &mut State) -> Task<DomainMessage> {
-    let task = cancel_unpromoted(state);
+    let task =
+        Task::batch([party::disconnect(state), cancel_unpromoted(state)]);
+    state.remote.party = party::Party::default();
     state.remote.run = Uuid::new_v4();
     state.remote.linked = false;
     state.remote.you = None;
@@ -679,14 +692,16 @@ pub fn begin_series_continuation(
 }
 /// Local source selection uses the ordinary cancellation path before its new start.
 pub fn local_start(state: &mut State) -> Task<DomainMessage> {
+    let party = party::withdraw(state);
     state.remote.continuation = None;
     state.remote.source_exit = None;
     let task = cancel_unpromoted(state);
     state.remote.template = None;
-    task
+    Task::batch([party, task])
 }
 pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
     match message {
+        Message::Party(input) => party::update(state, *input),
         message @ (Message::OpenController
         | Message::CloseController
         | Message::PlayOn { .. }
@@ -714,7 +729,10 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             }
         }
         Message::Connected => {
-            let task = cancel_unpromoted(state);
+            let task = Task::batch([
+                party::disconnect(state),
+                cancel_unpromoted(state),
+            ]);
             state.remote.linked = true;
             // DeviceKey survives a transient socket loss. Account revocation
             // clears it together with the controller outbox in revoke().
@@ -742,7 +760,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
         Message::Disconnected => {
             state.remote.linked = false;
             state.remote.roster = None;
-            cancel_unpromoted(state)
+            Task::batch([party::disconnect(state), cancel_unpromoted(state)])
         }
         Message::Ended(end) => Task::done(DomainMessage::Connection(
             crate::connection::Message::StreamEnded {
@@ -751,7 +769,12 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             },
         )),
         Message::Wire { frame, received } => match frame {
-            ServerFrame::Welcome { you, boot_id, .. } => {
+            ServerFrame::Welcome {
+                you,
+                boot_id,
+                party_version,
+                ..
+            } => {
                 let task = cancel_unpromoted(state);
                 state.remote.you = Some(you);
                 state.remote.boot = boot_id;
@@ -764,7 +787,10 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                     c0,
                     rtt_us: self::rtt(&state.remote),
                 });
-                task
+                Task::batch([
+                    task,
+                    party::welcome(state, boot_id, party_version),
+                ])
             }
             ServerFrame::Pong { c0, s1, s2 } => {
                 let c3 = state.remote.us(received);
@@ -774,8 +800,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                     .observe(state.remote.boot, c0, s1, s2, c3);
                 Task::none()
             }
-            // A server must only address a room to an opted-in device.
-            ServerFrame::Party(_) => Task::none(),
+            ServerFrame::Party(event) => party::receive(state, event),
             ServerFrame::Roster(roster) => {
                 channel_playback::set_device_names(
                     state,
@@ -900,7 +925,10 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             }
             ServerFrame::Error { .. } => {
                 state.remote.linked = false;
-                cancel_unpromoted(state)
+                Task::batch([
+                    party::disconnect(state),
+                    cancel_unpromoted(state),
+                ])
             }
             ServerFrame::IntentStatus { id, status } => {
                 controller::status(state, id, status);
@@ -1760,6 +1788,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
     let now = Instant::now();
     controller::tick(state);
     let mut tasks = Vec::new();
+    party::tick(state, &mut tasks);
     if state
         .remote
         .pending
@@ -1784,6 +1813,8 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
         });
     let ping_every = if following {
         Duration::from_millis(250)
+    } else if party::active(state) {
+        Duration::from_secs(1)
     } else {
         Duration::from_secs(5)
     };
@@ -1955,8 +1986,13 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                     == ferrex_player_playback::contract::PlaybackState::Loading
                 },
             );
-    let interval =
-        Duration::from_millis(if shared && !loading { 10 } else { 250 });
+    let interval = Duration::from_millis(if shared && !loading {
+        10
+    } else if party::active(state) && !loading {
+        20
+    } else {
+        250
+    });
     let sample_due = state
         .remote
         .last_sample_request

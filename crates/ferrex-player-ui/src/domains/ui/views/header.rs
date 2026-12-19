@@ -916,15 +916,17 @@ pub(super) fn header_icon<'a>(
     .width(width)
     .height(64.0 * scale);
     let control: Element<'a, UiMessage> = if let Some(message) = message {
-        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-            control,
-            message,
-            scale,
-            if label == "Save as collection" {
+        let id = match &message {
+            UiMessage::Shell(UiShellMessage::OpenRemoteController) => {
+                "remote-open".into()
+            }
+            _ if label == "Save as collection" => {
                 "browse-save-as-collection".into()
-            } else {
-                format!("global-{label}")
-            },
+            }
+            _ => format!("global-{label}"),
+        };
+        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+            control, message, scale, id,
         )
         .into()
     } else {

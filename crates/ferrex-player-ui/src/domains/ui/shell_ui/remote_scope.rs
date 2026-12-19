@@ -45,14 +45,14 @@ pub fn controller_scope<'a>(
     let mut scope = scope_widget(
         state,
         content,
-        "remote-controller".into(),
-        Some(Id::from(
-            if crate::remote::controller::queue_is_open(state) {
-                "remote-queue-close"
-            } else {
-                "remote-close"
-            },
-        )),
+        crate::remote::controller::scene(state).into(),
+        Some(if crate::remote::party::is_open(state) {
+            crate::remote::party::preferred_focus(state)
+        } else if crate::remote::controller::queue_is_open(state) {
+            Id::from("remote-queue-close")
+        } else {
+            Id::from("remote-close")
+        }),
         false,
     );
     scope.modal = true;
@@ -60,6 +60,7 @@ pub fn controller_scope<'a>(
     scope.allow_header = false;
     scope.header = false;
     scope.reveal_on_layout = true;
+    scope.reveal_on_reflow = crate::remote::party::is_open(state);
     scope.back = DomainMessage::Remote(
         if crate::remote::controller::queue_is_open(state) {
             crate::remote::Message::CloseQueue
@@ -101,7 +102,11 @@ pub fn controller_input(
             state.focus.input_generation(),
         ),
         NativeOperation {
-            id: Id::from("native-input:remote-controller"),
+            id: Id::from(format!(
+                "native-input:{}:{}",
+                crate::remote::controller::scene(state),
+                state.domains.ui.state.tenfoot_shell.controller_epoch.0,
+            )),
             action,
             result: None,
         },

@@ -313,7 +313,8 @@ pub fn update_player(
         crate::domains::ui::playback_ui::ordinary::legacy::capture(state);
     let navigator = PlayerEpisodeNavigator {
         accessor: state.domains.ui.state.repo_accessor.clone(),
-        auto_play_next: state.domains.settings.playback.auto_play_next,
+        auto_play_next: state.domains.settings.playback.auto_play_next
+            && !crate::remote::party::active(state),
     };
 
     let api_service: Arc<dyn ApiService> = Arc::clone(&state.api_service);

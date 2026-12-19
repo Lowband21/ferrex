@@ -3526,7 +3526,7 @@ async fn remote_controller_native_entries_and_back_work_without_content_authorit
             frame.state.domains.ui.state.tenfoot_shell.header_focus =
                 Some(HeaderTarget::Search);
             frame
-                .controller(SpatialAction::Move(SpatialDirection::Right))
+                .controller(SpatialAction::Move(SpatialDirection::Down))
                 .await;
             assert_eq!(
                 frame.state.domains.ui.state.tenfoot_shell.header_focus,
@@ -4204,4 +4204,403 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
         "authority":"real bounded loopback capabilities and schema-2 Home SDK admission; current directory/summaries and image metadata explicitly seeded after that admission",
         "limits":["native production root view with actual shader renderer, not a composited window","capture-only Resume label; no playback start or backend mutation","fixed visual preconditions do not establish live visibility subscriptions or physical controller input"]
     })).unwrap()).unwrap();
+}
+
+fn load_party_capture_fonts() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").is_some() {
+            let mut fonts =
+                iced_wgpu::graphics::text::font_system().write().unwrap();
+            fonts.load_font(
+                include_bytes!(
+                    "../../../../../../../design/assets/fonts/Inter.ttf"
+                )
+                .as_slice()
+                .into(),
+            );
+            fonts.load_font(lucide_icons::lucide_font_bytes().into());
+        }
+    });
+}
+
+#[tokio::test]
+async fn watch_party_invitation_is_reachable_by_keyboard_and_couch_and_back_restores_the_caller()
+ {
+    use crate::remote::{self, Message as Remote};
+    use ferrex_remote_core::{
+        party::{PARTY_VERSION, PartyRequest},
+        wire,
+    };
+    use uuid::Uuid;
+    load_party_capture_fonts();
+    for mode in [
+        crate::state::InterfaceMode::Desktop,
+        crate::state::InterfaceMode::TenFoot,
+    ] {
+        let mut state =
+            crate::domains::ui::home_rows::runtime::layout::tests::fixture()
+                .await;
+        state.interface_mode = mode;
+        let mut frame = Frame::new(Box::new(state)).await;
+        frame.size = Size::new(1280., 720.);
+        frame.state.window_size = frame.size;
+        let attempt = frame.state.domains.player.state.playback_attempt;
+        for message in [
+            Remote::Connected,
+            Remote::Wire {
+                received: std::time::Instant::now(),
+                frame: wire::ServerFrame::Welcome {
+                    you: wire::DeviceKey {
+                        account_id: Uuid::new_v4(),
+                        client_device_id: Uuid::new_v4(),
+                    },
+                    boot_id: Uuid::new_v4(),
+                    server_us: 1000,
+                    party_version: Some(PARTY_VERSION),
+                },
+            },
+        ] {
+            let task = frame.output(DomainMessage::Remote(message));
+            frame.drain(task).await;
+        }
+        if mode.is_tenfoot() {
+            frame.state.domains.ui.state.tenfoot_shell.header_focus =
+                Some(tenfoot::HeaderTarget::Search);
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Down))
+                .await;
+            frame.controller(SpatialAction::Activate).await;
+        } else {
+            frame.assert_native_action_visible(&Id::from("remote-open"));
+            frame.operate(Box::new(operation::focusable::focus::<()>(
+                Id::from("remote-open"),
+            )));
+            for event in
+                iced_test::simulator::tap_key(Key::Named(Named::Enter), None)
+            {
+                frame.raw_input(event, mouse::Cursor::Unavailable).await;
+            }
+        }
+        frame.layout_tick().await;
+        frame.assert_native_action_visible(&Id::from("party-open"));
+        if mode.is_tenfoot() {
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Down))
+                .await;
+            frame.controller(SpatialAction::Activate).await;
+        } else {
+            frame.click_text("Watch party").await;
+        }
+        frame.layout_tick().await;
+        frame.assert_native_action_visible(&Id::from("remote-close"));
+        if let Some(dir) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") {
+            let name = if mode.is_tenfoot() {
+                "party-tv.png"
+            } else {
+                "party-desktop.png"
+            };
+            frame
+                .capture_native_root(&std::path::PathBuf::from(dir).join(name));
+        }
+        if mode.is_tenfoot() {
+            // Start on the first letter and follow actual spatial movement
+            // across six keys. Every activation must preserve native focus.
+            for key in "ABCDEF".chars() {
+                if key != 'A' {
+                    frame
+                        .controller(SpatialAction::Move(
+                            SpatialDirection::Right,
+                        ))
+                        .await;
+                }
+                let id = Id::from(format!("party-key-{key}"));
+                frame.assert_native_action_visible(&id);
+                assert!(
+                    frame
+                        .measurement()
+                        .nodes
+                        .iter()
+                        .any(|n| n.focused && n.id == id)
+                );
+                frame.controller(SpatialAction::Activate).await;
+            }
+            frame.layout_tick().await;
+            let join = Id::from("party-join");
+            assert!(
+                frame
+                    .measurement()
+                    .nodes
+                    .iter()
+                    .any(|n| n.focused && n.id == join)
+            );
+            frame.assert_native_action_visible(&join);
+            frame.controller(SpatialAction::Activate).await;
+        } else {
+            frame.assert_focused_input_visible();
+            frame.hardware_text("abc-def").await;
+            for event in
+                iced_test::simulator::tap_key(Key::Named(Named::Enter), None)
+            {
+                frame.raw_input(event, mouse::Cursor::Unavailable).await;
+            }
+        }
+        let protocol = remote::test_protocol_frames(&frame.state);
+        let mut codes = Vec::new();
+        while let Ok(frame) = protocol.lock().await.try_recv() {
+            if let wire::ClientFrame::Intent {
+                intent:
+                    wire::Intent::Party {
+                        request: PartyRequest::Join { code },
+                    },
+                ..
+            } = frame
+            {
+                codes.push(code.as_str().to_owned());
+            }
+        }
+        assert_eq!(codes, vec!["ABCDEF"]);
+        assert_eq!(frame.state.domains.player.state.playback_attempt, attempt);
+        if mode.is_tenfoot() {
+            frame.controller(SpatialAction::Back).await;
+            assert_eq!(
+                frame.state.domains.ui.state.tenfoot_shell.header_focus,
+                Some(tenfoot::HeaderTarget::NowPlaying)
+            );
+        } else {
+            for event in
+                iced_test::simulator::tap_key(Key::Named(Named::Escape), None)
+            {
+                frame.raw_input(event, mouse::Cursor::Unavailable).await;
+            }
+            assert!(
+                frame
+                    .measurement()
+                    .nodes
+                    .iter()
+                    .any(|n| n.id == Id::from("remote-open") && n.focused)
+            );
+        }
+        assert!(!remote::controller::is_open(&frame.state));
+        assert!(matches!(
+            protocol.lock().await.try_recv(),
+            Ok(wire::ClientFrame::Intent {
+                intent: wire::Intent::Party {
+                    request: PartyRequest::Cancel { .. }
+                },
+                ..
+            })
+        ));
+    }
+}
+
+#[tokio::test]
+async fn watch_party_couch_reveals_the_full_roster_and_requires_a_separate_host_confirmation()
+ {
+    use crate::remote::{self, Message as Remote};
+    use ferrex_remote_core::{
+        party::{
+            PARTY_VERSION, PartyEvent, PartyHealth, PartyMedia, PartyMember,
+            PartyRequest, PartySnapshot,
+        },
+        party_client::PartyInput,
+        wire::{ClientFrame, Intent, PlaybackTimeline, Text},
+    };
+    use uuid::Uuid;
+
+    load_party_capture_fonts();
+    let mut state =
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    let mut frame = Frame::new(Box::new(state)).await;
+    frame.size = Size::new(1280., 720.);
+    frame.state.window_size = frame.size;
+    let task = frame.output(DomainMessage::Remote(Remote::Connected));
+    frame.drain(task).await;
+    // Hydration and both real players have a separate native exercise. Use a
+    // full room in the measured shell with no authority over a local decoder.
+    let boot = Uuid::new_v4();
+    let room = Uuid::new_v4();
+    let client = remote::party::test_client(&mut frame.state);
+    client.step(
+        PartyInput::Welcome {
+            boot,
+            version: Some(PARTY_VERSION),
+        },
+        0,
+    );
+    let media = PartyMedia {
+        item: Uuid::new_v4(),
+        file: Uuid::new_v4(),
+        title: Text::new("Movie night").unwrap(),
+        episode: false,
+        duration_us: Some(6_000_000_000),
+    };
+    let create = client.step(
+        PartyInput::Request {
+            request: PartyRequest::Create {
+                target: media.target(),
+                position_us: 12_000_000,
+                shared: true,
+            },
+        },
+        1,
+    );
+    let ClientFrame::Intent { id, .. } = create.outgoing[0] else {
+        panic!("missing create")
+    };
+    let members: Vec<_> = (0..10)
+        .map(|i| PartyMember {
+            id: Uuid::new_v4(),
+            name: Text::new(format!("Viewer {}", i + 1)).unwrap(),
+            platform: Text::new("TV").unwrap(),
+            health: PartyHealth::Ready,
+            host: i == 0,
+            yours: i == 0,
+            can_host: true,
+        })
+        .collect();
+    let last = members.last().unwrap().id;
+    let snapshot = PartySnapshot {
+        room,
+        code: Some(Text::new("ABC234").unwrap()),
+        media,
+        shared: true,
+        waiting: false,
+        members,
+        revision: 7,
+        sequence: 17,
+        timeline: PlaybackTimeline {
+            clock_id: boot,
+            anchor_us: 2,
+            position_us: 12_000_000,
+            rate_ppm: 0,
+        },
+    };
+    client.step(
+        PartyInput::Received {
+            event: PartyEvent::Joined {
+                request: id,
+                snapshot,
+            },
+        },
+        2,
+    );
+    let task = frame.output(DomainMessage::Remote(Remote::OpenController));
+    frame.drain(task).await;
+    frame.layout_tick().await;
+    let capture = |frame: &mut Frame, name: &str| {
+        if let Some(dir) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") {
+            frame
+                .capture_native_root(&std::path::PathBuf::from(dir).join(name));
+        }
+    };
+    capture(&mut frame, "party-host.png");
+    let last_button = Id::from(format!("party-host-{last}"));
+    let mut route = vec![];
+    for _ in 0..20 {
+        frame
+            .controller(SpatialAction::Move(SpatialDirection::Down))
+            .await;
+        frame.layout_tick().await;
+        let Some(focused) = frame.measurement().nodes.into_iter().find(|n| {
+            n.focused && n.owners.contains(&Id::from("party-dialog"))
+        }) else {
+            panic!("D-pad lost party focus after {route:?}")
+        };
+        frame.assert_native_action_visible(&focused.id);
+        route.push(focused.id.clone());
+        if focused.id == last_button {
+            break;
+        }
+    }
+    capture(&mut frame, "party-roster.png");
+    assert_eq!(route.last(), Some(&last_button), "route {route:?}");
+    frame.controller(SpatialAction::Activate).await;
+    frame.layout_tick().await;
+    frame.assert_native_action_visible(&Id::from("party-confirm"));
+    assert!(
+        frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|n| n.focused && n.id == Id::from("remote-close")),
+        "focus Cancel before a transfer"
+    );
+    capture(&mut frame, "party-confirm.png");
+    let protocol = remote::test_protocol_frames(&frame.state);
+    while let Ok(frame) = protocol.lock().await.try_recv() {
+        assert!(!matches!(
+            frame,
+            ClientFrame::Intent {
+                intent: Intent::Party { .. },
+                ..
+            }
+        ));
+    }
+    frame.controller(SpatialAction::Back).await;
+    frame.layout_tick().await;
+    assert!(remote::party::is_open(&frame.state));
+    assert!(remote::party::active(&frame.state));
+    frame.assert_native_action_visible(&last_button);
+    assert!(
+        frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|n| n.focused && n.id == last_button),
+        "Back returns to the chosen screen"
+    );
+    assert!(protocol.lock().await.try_recv().is_err());
+
+    // With no host actions, scrolling must still reveal the last viewer.
+    frame.controller(SpatialAction::Back).await;
+    let client = remote::party::test_client(&mut frame.state);
+    let mut guest = client.view().current.clone().unwrap();
+    guest.sequence += 1;
+    guest.revision += 1;
+    guest.code = None;
+    guest.shared = false;
+    guest.members[0].host = false;
+    guest.members[1].host = true;
+    guest.members.last_mut().unwrap().health = PartyHealth::BestEffort;
+    for member in &mut guest.members {
+        member.can_host = false;
+    }
+    client.step(
+        PartyInput::Received {
+            event: PartyEvent::Changed { snapshot: guest },
+        },
+        3,
+    );
+    let task = frame.output(DomainMessage::Remote(Remote::OpenController));
+    frame.drain(task).await;
+    frame.layout_tick().await;
+    let last_viewer = Id::from(format!("party-screen-{last}"));
+    for _ in 0..16 {
+        frame
+            .controller(SpatialAction::Move(SpatialDirection::Down))
+            .await;
+        frame.layout_tick().await;
+        if frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|n| n.focused && n.id == last_viewer)
+        {
+            break;
+        }
+    }
+    assert!(
+        frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|n| n.focused && n.id == last_viewer)
+    );
+    frame.controller(SpatialAction::Activate).await;
+    frame.layout_tick().await;
+    frame.assert_native_action_visible(&last_viewer);
+    capture(&mut frame, "party-guest.png");
+    assert!(protocol.lock().await.try_recv().is_err());
 }

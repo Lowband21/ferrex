@@ -1,0 +1,388 @@
+//! Two independent decoder owners on a private display, joined through the
+//! real hub with delayed in-memory delivery and a preloaded test file.
+//! WebSocket admission and file access have a separate server contract test.
+use super::*;
+use ferrex_core::player_prelude::{LibraryId, MediaFile};
+use ferrex_player_playback::{
+    contract::{BackendRequest, PlaybackSource, PlaybackTarget},
+    video::open_playback_session,
+};
+use ferrex_remote_core::{
+    Effect, Event, HubCore, LinkId, Now, hub::PartyGrant,
+};
+
+struct Pair {
+    started: Instant,
+    devices: [Box<State>; 2],
+    hub: HubCore,
+    links: [LinkId; 2],
+    uplink: [VecDeque<(Instant, Event)>; 2],
+    downlink: [VecDeque<(Instant, ServerFrame)>; 2],
+    media: PartyMedia,
+}
+
+async fn screen(file: &MediaFile, volume: f64) -> Box<State> {
+    let mut state = Box::new(
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await,
+    );
+    let mut video = open_playback_session(
+        &PlaybackSource::new(url::Url::from_file_path(&file.path).unwrap()),
+        Duration::ZERO,
+        SessionGeneration::INITIAL,
+        BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
+    )
+    .expect("private display and libmpv required");
+    video.set_volume(volume);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        video.synchronize_snapshot();
+        let snapshot = video.snapshot();
+        assert!(
+            Instant::now() < deadline,
+            "decoder failed to start: {:?} error={:?} time={:?}",
+            snapshot.state,
+            snapshot.last_error,
+            snapshot.position
+        );
+        if video.has_video() && snapshot.state == Native::Paused {
+            break;
+        }
+        if video.has_video() && snapshot.state == Native::Playing {
+            video.set_paused(true);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    state.domains.ui.state.view = crate::domains::ui::types::ViewState::Player;
+    let p = &mut state.domains.player.state;
+    p.current_media_id = Some(file.media_id);
+    p.current_media = Some(file.clone());
+    p.volume = volume;
+    p.playback_attempt = 1;
+    p.playback_generation = SessionGeneration::INITIAL;
+    p.video_opt = Some(video);
+    drop(crate::remote::update(&mut state, Message::Connected));
+    state
+}
+
+impl Pair {
+    fn drive(&mut self) {
+        let mut events = VecDeque::from([Event::Tick]);
+        for i in 0..self.devices.len() {
+            let now = Instant::now();
+            while self.downlink[i].front().is_some_and(|(at, _)| *at <= now) {
+                let (_, frame) = self.downlink[i].pop_front().unwrap();
+                self.receive(i, frame);
+            }
+            while self.uplink[i].front().is_some_and(|(at, _)| *at <= now) {
+                events.push_back(self.uplink[i].pop_front().unwrap().1);
+            }
+            let link = self.links[i];
+            let delay = self.delay(i, false);
+            let state = &mut self.devices[i];
+            drop(crate::remote::tick(state));
+            let mut rx = state.remote.rx.try_lock().unwrap();
+            while let Ok(frame) = rx.try_recv() {
+                self.uplink[i].push_back((
+                    Instant::now() + delay,
+                    match frame {
+                        ClientFrame::Hello(hello) => Event::Connect {
+                            key: DeviceKey {
+                                account_id: Uuid::from_u128(10 + i as u128),
+                                client_device_id: Uuid::from_u128(
+                                    20 + i as u128,
+                                ),
+                            },
+                            link,
+                            hello,
+                        },
+                        frame => Event::Frame { link, frame },
+                    },
+                ));
+            }
+        }
+        while let Some(event) = events.pop_front() {
+            let us = self.started.elapsed().as_micros() as u64;
+            for effect in self.hub.step(
+                event,
+                Now {
+                    us,
+                    unix_ms: us / 1000,
+                },
+            ) {
+                match effect {
+                    Effect::CheckParty { link, check } => {
+                        assert_eq!(check.target, self.media.target());
+                        events.push_back(Event::PartyAccess {
+                            link,
+                            check,
+                            grant: Some(Box::new(PartyGrant {
+                                media: self.media.clone(),
+                                can_host: true,
+                                can_join: true,
+                                name: Text::new("Viewer").unwrap(),
+                                member: Uuid::new_v4(),
+                                room: Uuid::new_v4(),
+                                code: Text::new("ABC234").unwrap(),
+                            })),
+                        });
+                    }
+                    Effect::Send { link, frame } => {
+                        let Some(index) =
+                            self.links.iter().position(|id| *id == link)
+                        else {
+                            continue;
+                        };
+                        let delay = self.delay(index, true);
+                        self.downlink[index]
+                            .push_back((Instant::now() + delay, frame));
+                    }
+                    Effect::Roster { .. } => {}
+                    Effect::Close { link } => {
+                        assert!(!self.links.contains(&link), "link closed")
+                    }
+                }
+            }
+        }
+    }
+
+    // FIFO transport with unlike uplink and downlink latency plus jitter.
+    // Timestamp the delivered Pong at the receiver, as the socket does.
+    fn delay(&self, index: usize, down: bool) -> Duration {
+        let one_way = match (index, down) {
+            (0, false) => 5,
+            (0, true) => 10,
+            (_, false) => 45,
+            (_, true) => 65,
+        };
+        Duration::from_millis(
+            one_way + (self.started.elapsed().as_micros() % 15) as u64,
+        )
+    }
+
+    fn receive(&mut self, index: usize, frame: ServerFrame) {
+        let state = &mut self.devices[index];
+        if index == 1
+            && current(state).is_none()
+            && let ServerFrame::Party(event @ PartyEvent::Joined { .. }) = frame
+        {
+            // The guest's disposable file is open already. Use
+            // the same guest admission and installation fence.
+            let now = state.remote.us(Instant::now());
+            let change = state
+                .remote
+                .party
+                .client
+                .step(PartyInput::Received { event }, now);
+            assert!(
+                matches!(change.effect, Some(PartyEffect::Load { media, .. }) if media == self.media)
+            );
+            assert_eq!(source(state), Some(self.media.target()));
+            bind(state);
+        } else {
+            drop(crate::remote::update(
+                state,
+                Message::Wire {
+                    frame,
+                    received: Instant::now(),
+                },
+            ));
+        }
+    }
+
+    async fn run_for(&mut self, duration: Duration) {
+        let end = Instant::now() + duration;
+        while Instant::now() < end {
+            self.drive();
+            tokio::time::sleep(Duration::from_millis(8)).await;
+        }
+    }
+
+    async fn measure(&mut self, label: &str, playing: bool) {
+        let end = Instant::now() + Duration::from_secs(1);
+        let mut errors = Vec::new();
+        let mut last = [None; 2];
+        while Instant::now() < end {
+            self.drive();
+            let mut offsets = [0i64; 2];
+            let mut fresh = true;
+            for (i, state) in self.devices.iter().enumerate() {
+                let snapshot =
+                    state.domains.player.state.playback_snapshot().unwrap();
+                assert_eq!(
+                    snapshot.state,
+                    if playing {
+                        Native::Playing
+                    } else {
+                        Native::Paused
+                    },
+                    "{label} screen {i}"
+                );
+                let sample =
+                    snapshot.native_sample.as_ref().expect("decoder read");
+                if last[i] == Some(sample.sampled_at) {
+                    fresh = false;
+                }
+                let room = current(state).unwrap();
+                assert_eq!(room.members.len(), 2);
+                assert_eq!(room.timeline.rate_ppm > 0, playing);
+                // Ground truth is the hub clock, independent of each
+                // client's estimated offset over its simulated network.
+                let at = sample
+                    .sampled_at
+                    .saturating_duration_since(self.started)
+                    .as_micros() as u64;
+                offsets[i] = sample.position.as_micros() as i64
+                    - room.timeline.position_at(at) as i64;
+            }
+            if fresh {
+                for (i, state) in self.devices.iter().enumerate() {
+                    last[i] = Some(
+                        state
+                            .domains
+                            .player
+                            .state
+                            .playback_snapshot()
+                            .unwrap()
+                            .native_sample
+                            .as_ref()
+                            .unwrap()
+                            .sampled_at,
+                    );
+                }
+                // Check the pair and the shared anchor. Two stuck decoders
+                // at the same incorrect position must not pass.
+                errors.push(
+                    offsets[0]
+                        .abs_diff(offsets[1])
+                        .max(offsets[0].unsigned_abs())
+                        .max(offsets[1].unsigned_abs()),
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(8)).await;
+        }
+        errors.sort_unstable();
+        assert!(errors.len() >= 6, "{label}: too few independent reads");
+        let p95 = errors[(errors.len() - 1) * 95 / 100];
+        eprintln!(
+            "{label} measured_pairs={} p95_us={p95} max_us={}",
+            errors.len(),
+            errors.last().unwrap()
+        );
+        assert!(p95 < 125_000, "{label}: {errors:?}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated display, libmpv and FERREX_TRANSFER_SMOKE_MEDIA pointing to a disposable silent video of at least 55 s"]
+async fn watch_party_two_native_decoders_follow_join_seek_pause_and_resume() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let path = std::env::var_os("FERREX_TRANSFER_SMOKE_MEDIA").unwrap();
+    let item = MovieID::new_uuid();
+    let file = MediaFile::new(
+        MediaID::Movie(item),
+        path.into(),
+        LibraryId(Uuid::new_v4()),
+    )
+    .unwrap();
+    let devices = [screen(&file, 0.34).await, screen(&file, 0.76).await];
+    let mut pair = Pair {
+        started: Instant::now(),
+        devices,
+        hub: HubCore::new(Uuid::new_v4()),
+        links: [LinkId(Uuid::new_v4()), LinkId(Uuid::new_v4())],
+        uplink: Default::default(),
+        downlink: Default::default(),
+        media: PartyMedia {
+            item: item.0,
+            file: file.id,
+            episode: false,
+            title: Text::new("Synthetic").unwrap(),
+            duration_us: None,
+        },
+    };
+    pair.run_for(Duration::from_millis(650)).await;
+    drop(update(&mut pair.devices[0], Input::Start));
+    pair.run_for(Duration::from_millis(300)).await;
+    assert!(current(&pair.devices[0]).unwrap().host());
+    drop(intercept(&mut pair.devices[0], &PlayerMessage::Play).unwrap());
+    pair.run_for(Duration::from_secs(3)).await;
+    drop(request(
+        &mut pair.devices[1],
+        PartyRequest::Join {
+            code: Text::new("ABC234").unwrap(),
+        },
+    ));
+    pair.run_for(Duration::from_secs(7)).await;
+    pair.measure("late_join", true).await;
+    drop(
+        intercept(
+            &mut pair.devices[1],
+            &PlayerMessage::SeekTo(Duration::from_secs(24)),
+        )
+        .unwrap(),
+    );
+    pair.run_for(Duration::from_secs(7)).await;
+    assert!(
+        current(&pair.devices[0]).unwrap().timeline.position_us >= 24_000_000
+    );
+    pair.measure("guest_seek", true).await;
+    drop(intercept(&mut pair.devices[0], &PlayerMessage::Pause).unwrap());
+    pair.run_for(Duration::from_secs(2)).await;
+    pair.measure("host_pause", false).await;
+    drop(intercept(&mut pair.devices[1], &PlayerMessage::Play).unwrap());
+    pair.run_for(Duration::from_secs(4)).await;
+    pair.measure("guest_resume", true).await;
+    let guest = &mut pair.devices[1];
+    let seat = current(guest)
+        .unwrap()
+        .members
+        .iter()
+        .find(|m| m.yours)
+        .unwrap()
+        .id;
+    drop(crate::remote::update(guest, Message::Disconnected));
+    pair.downlink[1].clear();
+    pair.uplink[1].clear();
+    pair.uplink[1].push_back((
+        Instant::now(),
+        Event::Lost {
+            link: pair.links[1],
+        },
+    ));
+    pair.links[1] = LinkId(Uuid::new_v4());
+    pair.run_for(Duration::from_millis(950)).await;
+    assert!(view(&pair.devices[1]).reconnecting);
+    assert_eq!(
+        pair.devices[1]
+            .domains
+            .player
+            .state
+            .playback_snapshot()
+            .unwrap()
+            .state,
+        Native::Paused
+    );
+    drop(crate::remote::update(
+        &mut pair.devices[1],
+        Message::Connected,
+    ));
+    pair.run_for(Duration::from_secs(7)).await;
+    pair.measure("rejoin", true).await;
+    assert!(
+        current(&pair.devices[1])
+            .unwrap()
+            .members
+            .iter()
+            .any(|m| m.yours && m.id == seat)
+    );
+    drop(update(&mut pair.devices[0], Input::Leave));
+    pair.run_for(Duration::from_millis(400)).await;
+    assert!(current(&pair.devices[1]).unwrap().host());
+    drop(update(&mut pair.devices[1], Input::Leave));
+    for (state, volume) in pair.devices.iter_mut().zip([0.34, 0.76]) {
+        assert!(!active(state));
+        assert!(!state.remote.muted_output);
+        assert_eq!(state.domains.player.state.volume, volume);
+        assert!(intercept(state, &PlayerMessage::Play).is_none());
+    }
+}
