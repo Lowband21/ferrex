@@ -32,6 +32,7 @@ internal class ChannelController(
     private var sceneSerial = 0L
     private var readSerial = 0L
     private var readJob: Job? = null
+    private var directoryDeferred = false
     private val mutableFollowing = MutableStateFlow(ChannelFollowingReadState())
     val followingChanges: Flow<Unit> = mutableFollowing.map { Unit }
     private var followingSerial = 0L
@@ -274,52 +275,94 @@ internal class ChannelController(
         if (!current(binding) || !validHomeSummaryRequest(request)) return false
         val old = mutableHome.value
         val same = old.key?.binding == binding && old.key.channelIds == request.channel_ids
-        if (same && homeVisible && homeFlight == old.key) {
+        if (same && homeVisible && homeFlight != null) {
             if (refresh) { homeDirty = true; mutableHome.value = old.copy(fresh = false) }
             return true
         }
         if (same && homeVisible && old.fresh && !refresh) return true
+        // The shelf is measured after Resume on a cold Home. If all pending
+        // identities remain visible, extend the target without cancelling the
+        // first read. The flight keeps its original key until its reply arrives.
+        if (!refresh && homeVisible && homeFlight != null && old.key?.binding == binding &&
+            request.channel_ids.containsAll(old.key.channelIds)) {
+            homeSerial = Math.addExact(homeSerial, 1)
+            mutableHome.value = old.copy(key = ChannelHomeReadKey(binding, homeSerial, request.channel_ids))
+            return true
+        }
+        // A viewport shift does not change the owner or the Home snapshot.
+        // Keep successful cards in the intersection and retry unavailable IDs.
+        val reusable = old.summaries?.takeIf { homeVisible && !refresh && old.fresh && old.key?.binding == binding }
+        val retained = reusable?.cards.orEmpty().filter { it.channel_id in request.channel_ids }
+        val cached = reusable?.takeIf { retained.isNotEmpty() }?.copy(cards = retained, unavailable_channel_ids = emptyList())
+        val known = retained.mapTo(hashSetOf()) { it.channel_id }
+        val missing = request.copy(channel_ids = request.channel_ids.filterNot(known::contains))
         homeJob?.cancel(); homeVisible = true; homeDirty = false; homeSerial = Math.addExact(homeSerial, 1)
         val first = ChannelHomeReadKey(binding, homeSerial, request.channel_ids)
+        if (cached != null && missing.channel_ids.isEmpty()) {
+            homeFlight = null; homeJob = null
+            mutableHome.value = ChannelHomeReadState(first, supported = true, fresh = true, summaries = cached)
+            return true
+        }
         homeFlight = first
-        mutableHome.value = ChannelHomeReadState(first, loading = true, summaries = old.summaries.takeIf { same })
+        mutableHome.value = ChannelHomeReadState(first, loading = true, summaries = cached ?: old.summaries.takeIf { same },
+            supported = cached?.let { true }, fresh = cached != null)
         homeJob = scope.launch {
             var key = first; var refreshDescriptor = refresh
+            var partial = cached
+            var pending = missing
+            fun remaining(target: ChannelHomeReadKey): HomeChannelSummariesRequestV1 {
+                val done = partial?.let { it.cards.map { card -> card.channel_id } + it.unavailable_channel_ids }.orEmpty()
+                return request.copy(channel_ids = target.channelIds.filterNot(done::contains))
+            }
             while (true) {
                 val primary = state.first { it.binding != binding || it.capabilities != null ||
                     (it.status == ChannelFeatureStatus.Failed && it.failure?.delivery == ChannelDelivery.ReadOnly) }.capabilities
                 if (!synchronized(lock) { matchesHome(key) }) return@launch
                 val result: ChannelResult<HomeChannelSummariesV1?> = if (primary?.personalSupported != true || !primary.collectionSupported) ChannelResult.Success(null)
                 else try {
-                    val cached = synchronized(lock) { if (standardKnown && !refreshDescriptor) true to standardCapability else false to null }
-                    val descriptorResult = if (cached.first) ChannelResult.Success(cached.second) else transport.standardDesktopCapabilities(binding)
+                    val descriptor = synchronized(lock) { if (standardKnown && !refreshDescriptor) true to standardCapability else false to null }
+                    val descriptorResult = if (descriptor.first) ChannelResult.Success(descriptor.second) else transport.standardDesktopCapabilities(binding)
                     when (descriptorResult) {
                         is ChannelResult.Failure -> descriptorResult
                         is ChannelResult.Success -> {
                             synchronized(lock) {
                                 if (!matchesHome(key)) return@launch
                                 standardKnown = true; standardCapability = descriptorResult.value
+                                pending = remaining(requireNotNull(mutableHome.value.key))
                             }
                             if (descriptorResult.value?.version != 1 || descriptorResult.value.home_summaries_version != 1) ChannelResult.Success(null)
-                            else transport.homeSummaries(binding, request, primary.negotiation())
+                            else transport.homeSummaries(binding, pending, primary.negotiation())
                         }
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { ChannelResult.Failure(ChannelFailure("channel_home_read_unavailable", null, ChannelDelivery.ReadOnly)) }
                 val next = synchronized(lock) {
                     if (!matchesHome(key)) return@launch
-                    if (homeDirty) {
+                    val reply = (result as? ChannelResult.Success)?.value
+                    val target = requireNotNull(mutableHome.value.key)
+                    val retained = partial
+                    val valid = reply?.takeIf { validHomeSummaries(pending, it) }
+                    // Never combine cards across a mode switch or a refresh.
+                    if (homeDirty || (retained != null && valid != null && retained.mode != valid.mode)) {
+                        partial = null
                         homeDirty = false; homeSerial = Math.addExact(homeSerial, 1)
-                        ChannelHomeReadKey(binding, homeSerial, request.channel_ids).also {
+                        target.copy(generation = homeSerial).also {
                             homeFlight = it; mutableHome.value = mutableHome.value.copy(key = it, fresh = false, loading = true, failure = null)
                         }
+                    } else if (valid != null) {
+                        partial = if (retained == null) valid else valid.copy(
+                            cards = retained.cards + valid.cards,
+                            unavailable_channel_ids = retained.unavailable_channel_ids + valid.unavailable_channel_ids)
+                        val more = remaining(target).channel_ids.isNotEmpty()
+                        homeFlight = target.takeIf { more }
+                        mutableHome.value = ChannelHomeReadState(target, loading = more, supported = true, fresh = true, summaries = partial)
+                        homeFlight
                     } else {
                         homeFlight = null
                         val oldState = mutableHome.value
                         mutableHome.value = when (result) {
                             is ChannelResult.Success -> when {
-                                result.value == null -> ChannelHomeReadState(key, supported = false, fresh = true)
-                                validHomeSummaries(request, result.value) -> ChannelHomeReadState(key, supported = true, fresh = true, summaries = result.value)
+                                result.value == null -> ChannelHomeReadState(target, supported = false, fresh = true)
                                 else -> oldState.copy(loading = false, fresh = false, failure = ChannelFailure("channel_home_response_invalid", null, ChannelDelivery.ReadOnly))
                             }
                             is ChannelResult.Failure -> oldState.copy(loading = false, fresh = false, failure = result.error,
@@ -333,7 +376,8 @@ internal class ChannelController(
         }
         true
     }
-    private fun matchesHome(key: ChannelHomeReadKey) = homeVisible && current(key.binding) && mutableHome.value.key == key && homeFlight == key
+    private fun matchesHome(key: ChannelHomeReadKey) = homeVisible && current(key.binding) && homeFlight == key &&
+        mutableHome.value.key?.let { it.binding == key.binding && it.channelIds.containsAll(key.channelIds) } == true
     fun hideHomeSummaries(expected: ChannelHomeReadKey): Boolean = synchronized(lock) {
         if (!current(expected.binding) || mutableHome.value.key != expected) return false
         homeVisible = false; homeJob?.cancel(); homeFlight = null; homeDirty = false
@@ -525,7 +569,7 @@ internal class ChannelController(
             }
         }
     }
-    fun bind(next: ChannelBinding?) = synchronized(lock) {
+    fun bind(next: ChannelBinding?, deferDirectory: Boolean = false) = synchronized(lock) {
         val admitted = next?.takeIf { runCatching { it.validate(); authorityCurrent(it) }.getOrDefault(false) }
         if (admitted == mutableState.value.binding) return@synchronized
         readJob?.cancel(); pollJob?.cancel(); followingJob?.cancel(); followingFlight = null; followingDirty = false
@@ -539,9 +583,13 @@ internal class ChannelController(
             pending = journal?.pending, recoveryRestored = journal?.restored == true,
             status = if (admitted == null) ChannelFeatureStatus.Detached else ChannelFeatureStatus.Loading)
         if (admitted != null) {
-            restoreJournal(admitted); reload()
+            restoreJournal(admitted); reload(capabilitiesOnly = deferDirectory && journal?.pending == null)
             if (journal?.restored == true && journal?.pending != null) scope.launch { yield(); retryPending() }
         }
+    }
+    /** Restored TV destinations can become visible without a navigation action. */
+    fun ensureDirectory(binding: ChannelBinding) = synchronized(lock) {
+        if (directoryDeferred && current(binding) && mutableState.value.scene.surface == ChannelSurface.Directory) reload()
     }
     fun showDirectory() = synchronized(lock) {
         val s = admittedState(); if (s.binding == null) return@synchronized
@@ -555,10 +603,11 @@ internal class ChannelController(
             session = retainedSessions[channelId], forecast = null, forecastFailure = null, preview = null, status = ChannelFeatureStatus.Loading, failure = null) }
         reload()
     }
-    fun reload(readJournal: Boolean = false, directoryVisit: Boolean = false) = synchronized(lock) {
+    fun reload(readJournal: Boolean = false, directoryVisit: Boolean = false, capabilitiesOnly: Boolean = false) = synchronized(lock) {
         val s = admittedState(); val binding = s.binding ?: return@synchronized
         // The compatibility flag may request a failed restore retry; an admitted scope is not rescanned.
         if (readJournal || !s.recoveryRestored) restoreJournal(binding)
+        directoryDeferred = capabilitiesOnly
         readJob?.cancel(); readSerial++; val fence = Fence(binding, s.scene, readSerial)
         readJob = scope.launch {
             if (!synchronized(lock) { accepts(fence) }) return@launch
@@ -576,26 +625,30 @@ internal class ChannelController(
                 if (!accepts(fence)) return@launch
                 change { it.copy(capabilities = capabilities) }
                 if (!capabilities.finiteSupported) { change { it.copy(status = ChannelFeatureStatus.Unsupported) }; return@launch }
+                // A cold Home needs negotiation, not every channel and session.
+                // Directory and board visits still perform their own authorized reads.
+                if (capabilitiesOnly && mutableState.value.pending == null) return@launch
             }
             val negotiation = capabilities.negotiation()
             val mode = when (val result = transport.mode(binding, negotiation)) {
                 is ChannelResult.Failure -> { readFailure(fence, result.error); return@launch }
                 is ChannelResult.Success -> result.value
             }
-            val definitions = when (val result = transport.list(binding, negotiation)) {
+            val board = fence.scene.surface == ChannelSurface.TurnBoard && fence.scene.channelId != null
+            val definitions = if (board) null else when (val result = transport.list(binding, negotiation)) {
                 is ChannelResult.Failure -> { readFailure(fence, result.error); return@launch }
                 is ChannelResult.Success -> result.value
             }
             synchronized(lock) {
                 if (!accepts(fence)) return@launch
-                if (!validMode(mode.mode) || mode.sessions.any { !validSession(it) } || definitions.any { !validDefinition(it) }) {
+                if (!validMode(mode.mode) || mode.sessions.any { !validSession(it) } || definitions.orEmpty().any { !validDefinition(it) }) {
                     fail("channel_response_invalid", ChannelDelivery.ReadOnly); return@launch
                 }
                 if (retainedMode == null || mode.mode.revision >= retainedMode!!.revision) {
                     retainedMode = mode.mode
                     mode.sessions.forEach { session -> if ((retainedSessions[session.channelId]?.revision ?: -1) <= session.revision) retainedSessions[session.channelId] = session }
                 }
-                change { it.copy(definitions = definitions, mode = retainedMode) }
+                change { it.copy(definitions = definitions ?: it.definitions, mode = retainedMode) }
             }
             val id = fence.scene.channelId
             if (id != null && fence.scene.surface == ChannelSurface.TurnBoard) {
@@ -617,7 +670,9 @@ internal class ChannelController(
                     if (retained != null && retained.revision > session.revision) return@launch
                     retainedSessions[id] = session
                     val future = (session as? ChannelSessionDocument.Personal)?.session?.future
-                    change { it.copy(selected = definition, session = session, forecast = future?.takeIf { f -> validForecast(binding, f, definition.revision) },
+                    change { it.copy(selected = definition, session = session,
+                        definitions = it.definitions.filterNot { previous -> previous.id == id } + definition,
+                        forecast = future?.takeIf { f -> validForecast(binding, f, definition.revision) },
                         failure = null).let { next -> next.copy(status = readyStatus(next)) } }
                 }
             } else synchronized(lock) { if (accepts(fence)) change { it.copy(failure = null).let { next -> next.copy(status = readyStatus(next)) } } }

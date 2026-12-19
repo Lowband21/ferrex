@@ -100,6 +100,19 @@ class ChannelProgrammeMetadataTest {
         assertNotNull(metadata.read(binding, second))
     }
 
+    @Test fun currentLibraryArtAvoidsDetailReadsButMissingIdentitiesStillHydrate() = runTest {
+        val current = ProgrammeMetadataDemand(binding, "visible", listOf(first, second, first))
+        val requests = mutableListOf<CollectionMediaId>()
+        val metadata = ChannelProgrammeMetadata({ _, media ->
+            requests += media
+            ApiResult.Success(detail(media))
+        }, { it == current }, hasLocalIdentity = { owner, media -> owner == binding && media == first })
+        metadata.load(current)
+        assertEquals(listOf(second), requests)
+        assertNull(metadata.read(binding, first))
+        assertNotNull(metadata.read(binding, second))
+    }
+
     @Test fun wrongOwnerAndWrongMediaNeverBecomePresentationFacts() = runTest {
         val current = ProgrammeMetadataDemand(binding, "visit", listOf(first, second))
         val metadata = ChannelProgrammeMetadata({ _, media -> ApiResult.Success(

@@ -23,10 +23,10 @@ internal class TvArtworkMaterial(val art: MediaArtObject, val resolution: ImageR
 
 @Composable
 internal fun rememberTvArtworkMaterial(key: ImageRequestKey?, resolution: ImageResolution?, scope: ServerCacheScope,
-    loader: ImageLoader?, fallback: String = "No poster"): TvArtworkMaterial {
+    loader: ImageLoader?, fallback: String = "No poster", reflectionEnabled: Boolean = true): TvArtworkMaterial {
     val art = remember(key, fallback) { MediaArtObject.forCategory(key?.category ?: BrowseImageCategory.Poster,
         request = key?.let { MediaArtRequest(it) }, fallbackLabel = fallback) }
-    val owner = rememberMediaArtImageState(scope, loader, reflectionEnabled = true)
+    val owner = rememberMediaArtImageState(scope, loader, reflectionEnabled = reflectionEnabled)
     val loaded = MediaArtVisualState.from(art, resolution, null) as? MediaArtVisualState.Loaded
     val binding = MediaArtImageBinding(key, resolution, loaded?.url, loaded?.quality?.name, art.treatment.category)
     return remember(art, resolution, owner, binding, scope, loader) { TvArtworkMaterial(art, resolution, owner, binding, scope, loader) }

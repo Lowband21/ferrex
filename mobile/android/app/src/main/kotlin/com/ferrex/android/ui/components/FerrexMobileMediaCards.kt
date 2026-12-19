@@ -245,6 +245,15 @@ fun FerrexMobileMediaCard(
     }
 }
 
+/** A channel can share its programme artwork with a direct Resume card.
+ * Keep its identity legible even when the TV layout has a single caption line. */
+@Composable
+internal fun ChannelArtworkLabel(modifier: Modifier = Modifier) {
+    Text("Channel", modifier.padding(6.dp).background(Color(0xDE0A1117), RoundedCornerShape(4.dp))
+        .padding(horizontal = 6.dp, vertical = 2.dp),
+        color = ModernBrowseTheme.Text, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+}
+
 /** The complete real Continue row uses one wide artwork card per item, with no separate hero. */
 @Composable
 fun FerrexMobileContinueCard(
@@ -261,7 +270,9 @@ fun FerrexMobileContinueCard(
     onPlay: (() -> Unit)? = null,
     playLabel: String? = null,
     resumeLabel: String? = null,
-    caption: HomeContinueCaption = HomeContinueCaption(
+    channel: Boolean = false,
+    channelBackdrop: com.ferrex.android.core.artwork.ArtworkVariant? = null,
+    caption: HomeContinueCaption? = HomeContinueCaption(
         if (state.enabled) ContinueDetailsAvailability.Available else ContinueDetailsAvailability.Unavailable,
         subtitle,
     ),
@@ -270,20 +281,28 @@ fun FerrexMobileContinueCard(
         if (resolution is ImageResolution.Pending || resolution is ImageResolution.Failed) art.runtimeFallback(serverUrl) else null
     }
     val progress = resumeLabel?.takeIf(String::isNotBlank) ?: state.progressLabel?.takeIf(String::isNotBlank)
-    val unavailableBlocks = unavailableContinueCaptionBlocks(caption, resumeLabel, state.progressLabel)
+    val unavailableBlocks = caption?.let { unavailableContinueCaptionBlocks(it, resumeLabel, state.progressLabel) }
     Column(
         modifier = modifier
             .heightIn(min = 48.dp)
             .then(if (testTag == null) Modifier else Modifier.testTag(testTag))
             .clickable(enabled = state.enabled, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
-                contentDescription = state.copy(artworkLabels = MobileMediaCardPresenter.artworkLabels(art, resolution, fallback))
-                    .contentDescription(title, unavailableBlocks?.joinToString(". ") ?: subtitle,
-                        progress.takeIf { unavailableBlocks == null })
+                // An explicit channel backdrop owns its own image state. The
+                // absent programme request says nothing about that override.
+                val labels = if (channelBackdrop != null) emptyList()
+                    else MobileMediaCardPresenter.artworkLabels(art, resolution, fallback)
+                val channelProgress = state.progressFraction?.takeIf { channel }?.let { "${(it * 100).toInt()}% watched" }
+                contentDescription = state.copy(artworkLabels = labels)
+                    .contentDescription(if (channel) "Channel · $title" else title, unavailableBlocks?.joinToString(". ") ?: subtitle,
+                        (channelProgress ?: progress).takeIf { unavailableBlocks == null })
             },
     ) {
         Box {
-            MobileMediaArtwork(art, resolution, imageLoader, fallback, title)
+            if (channelBackdrop == null) MobileMediaArtwork(art, resolution, imageLoader, fallback, title)
+            else com.ferrex.android.ui.artwork.ArtworkImage(channelBackdrop, com.ferrex.android.core.artwork.ArtworkSlot.Backdrop,
+                title, Modifier.fillMaxWidth().aspectRatio(art.displaySize.aspectRatio).clip(RoundedCornerShape(4.dp)), compactStatus = true)
+            if (channel) ChannelArtworkLabel(Modifier.align(Alignment.TopStart))
             state.progressFraction?.let {
                 // Source043 overlays the 2dp progress strip on the bottom of the artwork.
                 MobileMediaProgressBar(it, state.progressLabel ?: "$title progress", Modifier.align(Alignment.BottomCenter))
@@ -572,7 +591,7 @@ private fun MobileMediaArtwork(
 }
 
 @Composable
-private fun MobileMediaProgressBar(progress: Float, label: String, modifier: Modifier = Modifier) {
+internal fun MobileMediaProgressBar(progress: Float, label: String, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(2.dp).background(Color(0xFF33464B)).semantics { contentDescription = label }) {
         Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(2.dp).background(PhoneMediaColors.Accent))
     }

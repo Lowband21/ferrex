@@ -1,6 +1,10 @@
 package com.ferrex.android.core.home
 
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.artwork.ArtworkImageSource
+import com.ferrex.android.core.artwork.ArtworkVariant
+import com.ferrex.android.core.artwork.ArtworkCrop
+import com.ferrex.connectivity.HomeChannelArtwork
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.connectivity.HomeChannelList
 import com.ferrex.connectivity.HomeHandle
@@ -28,6 +32,13 @@ import com.ferrex.connectivity.HomeWatchStatus as CoreWatchStatus
  * transport's response thread (OkHttp's dispatcher), where the Kotlin decode ran; the Home UI reads the Kotlin result
  * only.
  */
+
+private fun HomeChannelArtwork.display(): ArtworkVariant {
+    val source = category?.let { ArtworkImageSource("catalog", it.name.lowercase()) }
+        ?: ArtworkImageSource("attached_blob")
+    return ArtworkVariant(iid, if (category == null) "uploaded" else "selected",
+        ArtworkCrop(x.toInt(), y.toInt(), width.toInt(), height.toInt()), source)
+}
 
 private const val NOT_UNDERSTOOD = "Home response was not understood"
 private const val WINDOW = 256u
@@ -74,6 +85,16 @@ private fun HomeHandle.home(): HomeResponse {
         return ids
     }
     val rowChannels = ids(HomeChannelList.ROW)
+    val resumeChannels = ids(HomeChannelList.RESUME)
+    val placements = mutableMapOf<String, HomeChannelPlacement>()
+    while (placements.size < rowChannels.size + resumeChannels.size) {
+        val page = channelPlacements(placements.size.toUInt(), WINDOW)
+        for (slot in page) {
+            placements[slot.channelId] = HomeChannelPlacement(slot.personal, slot.sessionId, slot.sessionRevision,
+                slot.progress, slot.continueIndex?.toInt(), slot.title, slot.poster?.display(), slot.backdrop?.display(), slot.hasPosition)
+        }
+        if (page.size < WINDOW.toInt()) break
+    }
     return HomeResponse(
         schema_version = summary.schemaVersion.toInt(),
         server_id = summary.serverId,
@@ -100,7 +121,8 @@ private fun HomeHandle.home(): HomeResponse {
             is CoreChannelsConfig.Configured -> HomeChannelsConfigState.Configured(HomeChannelsConfigV1(1, ids(HomeChannelList.SAVED)))
             CoreChannelsConfig.Unsupported -> HomeChannelsConfigState.Unsupported
         },
-        continue_channel_ids = ids(HomeChannelList.RESUME),
+        continue_channel_ids = resumeChannels,
+        channelPlacements = placements,
     )
 }
 

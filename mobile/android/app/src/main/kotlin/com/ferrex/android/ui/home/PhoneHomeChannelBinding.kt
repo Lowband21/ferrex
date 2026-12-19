@@ -3,6 +3,7 @@ package com.ferrex.android.ui.home
 import androidx.compose.runtime.Composable
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.home.HomeState
+import com.ferrex.android.core.home.canResume
 import com.ferrex.android.core.image.ImageRequestKey
 
 internal data class PhoneHomeChannelPlayerRequest(val fence: ChannelFeatureFence, val current: () -> Boolean)
@@ -20,17 +21,21 @@ internal fun rememberPhoneHomeChannelRows(rendered: HomeState, currentHome: () -
         val card = cards[id]?.takeIf(read.cardCurrent)
         fun cardCurrent() = card != null && read.cardCurrent(card)
         PhoneHomeChannelActions(onOpen = card?.let { { if (cardCurrent()) feature?.currentFence()?.let { onOpen(it, id) } } },
-            play = card?.let { play(requireNotNull(read.presentation?.key), it, ::cardCurrent, read.current) })
+            play = card?.takeIf { it.hasProgrammeOrSources }?.let {
+                play(requireNotNull(read.presentation?.key), it, ::cardCurrent, read.current)?.let { admitted ->
+                    if (read.placements[id].canResume(card)) admitted.copy(label = "Resume") else admitted
+                }
+            })
     }
     val continuingState = androidx.compose.foundation.lazy.rememberLazyListState()
     return buildMap {
         read.configuredRowKey?.let { key -> put(key, PhoneHomeChannelsRowBinding(read.configuredIds,
             read.presentation, read.listState, actions, read.onVisibleChannels,
             onChooseChannels = { if (read.current()) onChoose() }, onRetry = read.onRetry,
-            viewportReceiver = read.viewportReceiver)) }
+            viewportReceiver = read.viewportReceiver, placements = read.placements)) }
         read.continueRowKey?.takeIf { read.continueIds.isNotEmpty() }?.let { key ->
             put(key, PhoneHomeChannelsRowBinding(read.continueIds, read.presentation, continuingState, actions,
-                onVisibleChannels = {}, onRetry = read.onRetry))
+                onVisibleChannels = {}, onRetry = read.onRetry, placements = read.placements))
         }
     }
 }

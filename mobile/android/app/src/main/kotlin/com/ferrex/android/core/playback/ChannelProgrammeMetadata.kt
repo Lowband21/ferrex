@@ -21,6 +21,7 @@ internal data class ProgrammeMetadataDemand(val binding: ChannelBinding, val vis
 internal class ChannelProgrammeMetadata(
     private val resolve: suspend (ChannelBinding, CollectionMediaId) -> ApiResult<DetailLoadResult>,
     private val current: (ProgrammeMetadataDemand) -> Boolean,
+    private val hasLocalIdentity: (ChannelBinding, CollectionMediaId) -> Boolean = { _, _ -> false },
 ) {
     private var demand: ProgrammeMetadataDemand? = null
     private var generation = 0L
@@ -31,7 +32,8 @@ internal class ChannelProgrammeMetadata(
 
     fun read(binding: ChannelBinding, media: CollectionMediaId): DetailLoadResult? {
         val captured = demand ?: return null
-        return cache[media].takeIf { !closed && captured.binding == binding && media in captured.media && current(captured) }
+        val detail = cache[media] ?: return null
+        return detail.takeIf { !closed && captured.binding == binding && media in captured.media && current(captured) }
     }
 
     suspend fun load(next: ProgrammeMetadataDemand?) {
@@ -40,7 +42,9 @@ internal class ChannelProgrammeMetadata(
         if (next?.binding != demand?.binding) cache.clear()
         demand = next
         if (next == null || !current(next)) return
-        val missing = next.media.distinct().take(24).filter { it !in cache && it.kind in setOf("movie", "episode") }
+        val missing = next.media.distinct().take(24).filter {
+            it !in cache && (it.kind == "movie" || it.kind == "episode") && !hasLocalIdentity(next.binding, it)
+        }
         val permits = Semaphore(3)
         coroutineScope {
             missing.map { media -> async {

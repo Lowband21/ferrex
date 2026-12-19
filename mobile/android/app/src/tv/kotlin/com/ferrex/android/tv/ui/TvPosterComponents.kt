@@ -40,6 +40,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Path
@@ -94,6 +95,7 @@ internal fun TvPosterRow(
     /** Opens the row's whole collection from a See all card after the last poster (poster rows only). */
     onSeeAll: (() -> Unit)? = null,
     rowTitle: String = title.orEmpty(),
+    onRemoteKey: ((TvPosterEntry, android.view.KeyEvent) -> Boolean)? = null,
 ) {
     if (entries.isEmpty()) return
     val seeAll = onSeeAll?.takeIf { !wide }
@@ -155,9 +157,13 @@ internal fun TvPosterRow(
             items(railItems, key = { it.identity.focusKey }) { railItem ->
                 val entry = railItem.entry
                 val itemKey = railItem.identity.renderKey
+                val active = enabled(entry)
+                val remote = if (active && onRemoteKey != null) Modifier.onPreviewKeyEvent { event ->
+                    onRemoteKey(entry, event.nativeKeyEvent)
+                } else Modifier
                 TvPosterCard(
                     entry = entry,
-                    enabled = enabled(entry),
+                    enabled = active,
                     posterResolution = imageResolutions.posterResolution(entry),
                     backdropResolution = imageResolutions.backdropResolution(entry),
                     imageLoader = imageLoader,
@@ -166,7 +172,7 @@ internal fun TvPosterRow(
                     semanticLabel = railItem.identity.semanticLabel(entry.title),
                     onFocused = { focusRestorer.record(surfaceKey, itemKey); onFocusedEntry?.invoke(entry) },
                     onSelect = { onSelect(entry) },
-                    modifier = Modifier.width(if (wide) resumeWidth else cardWidth),
+                    modifier = remote.width(if (wide) resumeWidth else cardWidth),
                     density = if (wide) TvPosterCardDensity.Continue else TvPosterCardDensity.Standard,
                     testTag = FerrexQaTags.Tv.poster(surfaceKey, itemKey),
                     rowMetrics = rowMetrics,
@@ -553,6 +559,7 @@ internal data class TvPosterEntry(
     val playbackLabel: String? = null,
     val progressFraction: Float? = null,
     val channelId: String? = null,
+    val channelBackdrop: com.ferrex.android.core.artwork.ArtworkVariant? = null,
 )
 
 internal enum class TvPosterCardDensity {

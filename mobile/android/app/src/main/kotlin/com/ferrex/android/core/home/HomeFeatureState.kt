@@ -132,9 +132,14 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
             val item = row.items.firstOrNull { it.id == itemKey } ?: return null
             val source = if (row.kind == HomeRowKind.ContinueWatching) BrowseSourceSurface.HomeContinueWatching else BrowseSourceSurface.HomeShelf
             val route = playRoute(item, source)?.let { resolve(session, home, repository, it) } ?: return null
+            val start = if (row.kind != HomeRowKind.ContinueWatching) null else when (item.playback?.hint) {
+                HomePlaybackHint.Resume -> item.watch?.position_seconds?.takeIf { it.isFinite() && it >= 0.0 }
+                HomePlaybackHint.NextEpisode, HomePlaybackHint.Play -> 0.0
+                null -> null
+            }
             return HomePlayCapture(ServerCacheScope.canonicalizeServerUrl(session.serverUrl), session.user.id, session.sessionKey,
                 ContentAccessAuthority.state.value.epoch, home.server_id, home.authority, home.layout_revision, home.catalog_revision,
-                rowKey, itemKey, row.collection_id, row.definition_revision, route, item.playback)
+                rowKey, itemKey, row.collection_id, row.definition_revision, route, item.playback, start)
         }
 
         fun isCurrentPlay(capture: HomePlayCapture, controller: HomeController?, session: SignedInSession, repository: LibraryRepositoryState?): Boolean =

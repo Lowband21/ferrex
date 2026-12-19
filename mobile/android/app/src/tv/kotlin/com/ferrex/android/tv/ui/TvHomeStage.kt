@@ -220,9 +220,10 @@ internal fun TvHomeContent(
                     } else if (row.kind == HomeRowKind.ContinueWatching) {
                         // Pure projection of the row items and action availability; equal inputs keep one list instance.
                         val entries = remember(row.items, channelBinding) { tvHomeContinueEntries(row, channelBinding) }
+                        val ordinary = row.continueState
                         val continueState = if (channelBinding?.channelIds?.isNotEmpty() == true &&
-                            row.continueState.status == ContinueWatchingStatus.Empty)
-                            row.continueState.copy(status = ContinueWatchingStatus.Fresh(entries.size)) else row.continueState
+                            (ordinary.status == ContinueWatchingStatus.Empty || ordinary.status is ContinueWatchingStatus.Fresh))
+                            ordinary.copy(status = ContinueWatchingStatus.Fresh(entries.size)) else ordinary
                         ContinueWatchingSection(continueState, entries, imageResolutions, imageLoader, scope,
                             focusRestorer, preferred == row.surfaceKey, onRetryContinueWatching, { entry ->
                                 val id = entry.channelId
@@ -234,7 +235,16 @@ internal fun TvHomeContent(
                                 channelBinding?.isCurrent?.invoke() == true && (channelBinding.actions[id]?.play?.enabled == true ||
                                     channelBinding.actions[id]?.onOpen != null)
                             } ?: true }, listState = channelBinding?.listState ?: railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() },
-                            onBrowse = { onOpenGrid(selectedTab) }, rowTitle = row.title)
+                            onBrowse = { onOpenGrid(selectedTab) }, rowTitle = row.title,
+                            onRemoteKey = { entry, event ->
+                                val play = when (event.keyCode) {
+                                    android.view.KeyEvent.KEYCODE_INFO -> false
+                                    android.view.KeyEvent.KEYCODE_MEDIA_PLAY, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> true
+                                    else -> null
+                                }
+                                play != null && tvResumeRemoteAction(row, entry, channelBinding, homeActions, play, onDetails,
+                                    dispatch = event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0)
+                            })
                     } else {
                         // Only the actual collection destination can expose See all; no fixture route is promoted.
                         TvShelfSection(row, imageResolutions, imageLoader, scope, focusRestorer,
@@ -519,6 +529,7 @@ internal fun ContinueWatchingSection(
     onBrowse: (() -> Unit)? = null,
     enabled: (TvPosterEntry) -> Boolean = { true },
     rowTitle: String = "Continue Watching",
+    onRemoteKey: ((TvPosterEntry, android.view.KeyEvent) -> Boolean)? = null,
 ) {
     // At 4 rows the card keeps one line, so the focused card's full line moves to the header.
     val lineTier = LocalTvRowMetrics.current?.density?.resumeReading == TvResumeReading.Line
@@ -579,6 +590,7 @@ internal fun ContinueWatchingSection(
                 autoFocus = autoFocus,
                 onSelect = onSelect,
                 wide = true,
+                onRemoteKey = onRemoteKey,
                 listState = listState,
                 enabled = enabled,
                 onFocusedEntry = if (lineTier) ({ focusedEntry = it }) else null,
@@ -778,6 +790,30 @@ internal fun TvLibraryRecoveryPanel(
 
 internal fun shelfSurfaceKey(shelf: HomeFeatureRow): String = shelf.surfaceKey
 
+/** Dedicated Play and Info keys reach the other action without adding
+ * another D-pad stop. Preserve the remote's normal behavior for other keys. */
+internal fun tvResumeRemoteAction(row: HomeFeatureRow, entry: TvPosterEntry,
+    channels: com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding?, home: HomePresentationActions?,
+    play: Boolean, details: (TvPosterEntry) -> Unit, dispatch: Boolean): Boolean {
+    val id = entry.channelId
+    if (id != null) {
+        val binding = channels?.takeIf { it.isCurrent() && id in it.channelIds } ?: return false
+        val actions = binding.actions[id] ?: return false
+        if (if (play) actions.play?.enabled != true else actions.onOpen == null) return false
+        if (dispatch) com.ferrex.android.tv.ui.channels.tvHomeActivateChannel(binding, id, play)
+    } else {
+        val item = row.items.singleOrNull { it.card.stableKey == entry.stableKey } ?: return false
+        if (play) {
+            val start = home?.onPlay?.takeIf { item.playRoute != null } ?: return false
+            if (dispatch) start(row.key, entry.stableKey)
+        } else {
+            if (item.openRoute == null) return false
+            if (dispatch) details(entry)
+        }
+    }
+    return true
+}
+
 /** TV cards open details; Play/Resume is the initially focused detail action. */
 private fun HomeFeatureCard.homePlaybackLabel(actions: HomePresentationActions?): String? =
     if (playRoute != null && actions?.onPlay != null) {
@@ -786,21 +822,24 @@ private fun HomeFeatureCard.homePlaybackLabel(actions: HomePresentationActions?)
 
 /** Channel identity is separate from its current title, which can also have an ordinary card. */
 internal fun tvHomeContinueEntries(row: HomeFeatureRow,
-    channels: com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding?): List<TvPosterEntry> = buildList {
-    val cards = channels?.presentation?.cards.orEmpty().associateBy { it.channelId }
-    channels?.channelIds.orEmpty().distinct().forEach { id ->
-        val card = cards[id]
-        val poster = card?.current?.posterId?.let { ImageRequestKey(it, com.ferrex.android.core.image.BrowseImageCategory.Poster) }
-        val actions = channels?.actions?.get(id)
-        val play = actions?.play?.enabled == true
-        add(TvPosterEntry("channel:$id", card?.title ?: "Loading channel…",
-            card?.current?.let { listOfNotNull(it.seriesTitle, it.episodeLabel, it.title).joinToString(" · ") } ?: "Channel",
-            null, poster, null, null, badges = listOf("Channel"), backdropKey = poster,
-            actionLabel = if (play) "Resume channel" else if (actions?.onOpen != null) "Open channel" else "Channel unavailable",
-            playbackLabel = "Channel", channelId = id))
+    channels: com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding?): List<TvPosterEntry> =
+    homeContinueEntries(row, channels?.channelIds.orEmpty(), channels?.placements.orEmpty(), channels?.presentation).map { entry ->
+        when (entry) {
+            is HomeContinueEntry.Media -> entry.item.toHomePosterEntry()
+            is HomeContinueEntry.Channel -> {
+                val actions = channels?.actions?.get(entry.id)
+                val action = when {
+                    entry.unavailable -> "Channel unavailable"
+                    actions?.play?.enabled == true -> if (entry.progress != null || actions.play.label == "Resume") "Resume channel" else "Play channel"
+                    actions?.onOpen != null -> "Open channel"
+                    else -> "Loading channel"
+                }
+                TvPosterEntry(entry.key, entry.title, entry.programme, null, null, null, null,
+                    badges = listOf("Channel"), backdropKey = entry.art, actionLabel = action,
+                    progressFraction = entry.progress, channelId = entry.id, channelBackdrop = entry.backdrop)
+            }
+        }
     }
-    addAll(row.items.map { it.toHomePosterEntry() })
-}
 
 private fun HomeFeatureCard.toHomePosterEntry(playbackLabel: String? = null) = TvPosterEntry(
     stableKey = card.stableKey, title = card.title,

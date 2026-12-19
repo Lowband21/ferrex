@@ -3,6 +3,13 @@ package com.ferrex.android.core.channels
 import com.ferrex.android.core.api.ServerConfig
 
 import com.ferrex.android.core.api.ferrexTransport
+import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.connectivity.ContentId
+import com.ferrex.connectivity.ContentKind
+import com.ferrex.connectivity.FeatureGrant
+import com.ferrex.connectivity.FeatureMethod
+import com.ferrex.connectivity.ProgrammeReference
+import com.ferrex.connectivity.ReferenceRequestHandle
 
 import kotlinx.coroutines.*
 import kotlinx.serialization.*
@@ -119,7 +126,29 @@ internal class OkHttpChannelTransport(
             }
         }
     }
-    private suspend inline fun <reified T> execute(binding: ChannelBinding, path: String, method: String = "GET", body: String? = null, mutation: ChannelMutation? = null): ChannelResult<T> {
+    /** Use the same captured credential, origin fence and cancellation as the
+     * summary. Rust checks the grant and every item before exposing card art. */
+    suspend fun programmeReferences(binding: ChannelBinding, ids: List<CollectionMediaId>): List<ProgrammeReference> {
+        val grant = FeatureGrant(binding.route.identity.accountId, binding.route.identity.serverId,
+            binding.policyRevision, binding.corpusRevision, binding.route.permittedLibraries.toList())
+        val items = ids.map { ContentId(ContentKind.valueOf(it.kind.uppercase()), it.id) }
+        return ReferenceRequestHandle(grant, java.util.UUID.randomUUID().toString(), items).use { batch ->
+            val read = batch.request()
+            require(read.readOnly && read.method == FeatureMethod.POST && read.query.isEmpty())
+            val response = execute<ByteArray>(binding, read.path, "POST", requireNotNull(read.body).decodeToString(),
+                readBytes = { body ->
+                    val source = body.source()
+                    source.request(read.maximumBytes.toLong() + 1)
+                    require(source.buffer.size <= read.maximumBytes.toLong())
+                    source.readByteArray()
+                })
+            if (response !is ChannelResult.Success) return@use emptyList()
+            withContext(io) { batch.decodeProgrammes(200u, null, response.value) }
+        }
+    }
+
+    private suspend inline fun <reified T> execute(binding: ChannelBinding, path: String, method: String = "GET", body: String? = null,
+        mutation: ChannelMutation? = null, noinline readBytes: ((ResponseBody) -> T)? = null): ChannelResult<T> {
         val credentials = try { binding.validate(); capture(binding)?.takeIf { it.bearer.isNotBlank() && it.stillCurrent() } }
             catch (_: Exception) { null } ?: return channelLocalFailure("channel_authority_changed", mutation)
         val dispatched = AtomicBoolean(false)
@@ -154,6 +183,12 @@ internal class OkHttpChannelTransport(
                         override fun onResponse(call: Call, response: Response) {
                             val result: ChannelResult<T> = response.use { r ->
                                 try {
+                                    if (readBytes != null && r.isSuccessful) {
+                                        require(mutation == null && r.code == 200)
+                                        val value = readBytes(requireNotNull(r.body))
+                                        return@use if (credentials.stillCurrent()) ChannelResult.Success(value)
+                                            else channelFailure(null, dispatched, "channel_authority_changed", r.code)
+                                    }
                                     val text = readBounded(r.body, if (r.isSuccessful) 2_097_152 else 8192)
                                     if (!credentials.stillCurrent()) channelFailure(mutation, dispatched, "channel_authority_changed", r.code)
                                     else {

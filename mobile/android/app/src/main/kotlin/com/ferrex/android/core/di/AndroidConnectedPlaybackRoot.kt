@@ -98,10 +98,24 @@ internal class AndroidConnectedPlaybackRoot(
         context.noBackupFilesDir.toPath().resolve("ferrex/ordinary-viewings/v1")
     })
     private val streams = CapturedPlaybackStreamPreparation()
+    private val channelTransport = OkHttpChannelTransport(capture = { binding ->
+        channelCredential(binding)?.let { ChannelCredentials(it.bearer, it.answered, it.current) }
+    })
+    private val homeArtwork = HomeProgrammeArtwork(
+        resolve = channelTransport::programmeReferences,
+        current = { read -> !closed.get() && read.key?.binding?.let(::current) == true &&
+            channels.admittedHomeSummaries() === read },
+        local = { binding, media -> channelMediaIdentity(binding, media, null, null) { library.state.value } },
+    )
     private val programmeMetadata = ChannelProgrammeMetadata(
         resolve = { binding, media -> occurrences.resolve(CollectionAuthority(binding.origin,
             binding.route.identity.accountId, binding.route.sessionKey, binding.route.grantKey, binding.route.epoch), media) },
         current = { demand -> !closed.get() && current(demand.binding) && programmeDemand() == demand },
+        hasLocalIdentity = { binding, media ->
+            val identity = channelMediaIdentity(binding, media, null, null) { library.state.value }
+            identity?.posterId != null && identity.wideArt != null &&
+                (media.kind == "movie" || !identity.seriesTitle.isNullOrBlank())
+        },
     )
     private data class SelectedReceiverVisit(val fence: CompanionReadFence, val playback: SelectedCompanionPlayback)
     // Separate one-item presentation demand; never expands the channel Current/Next budget.
@@ -135,10 +149,8 @@ internal class AndroidConnectedPlaybackRoot(
         val controls = host.controlGeneration
         fun currentOrigin() = originating.current() && host.controlGeneration == controls
         fun currentHome(): Boolean {
-            val shown = channelFeature.homeSummarySnapshot()
             return !closed.get() && current(expected.binding) && callerCurrent() && localChannelDestinationSelected() && currentOrigin() &&
-                shown.key == expected && shown.supported == true && card.channelId in expected.channelIds &&
-                shown.cards.singleOrNull { it.channelId == card.channelId } == card
+                channelFeature.homeSummaryRead().matchesHomePlayback(expected, card)
         }
         if (!currentHome() || channelDispatchJob?.isActive == true || channels.admittedState().let {
                 !it.recoveryRestored || it.pending != null || it.sending
@@ -325,19 +337,13 @@ internal class AndroidConnectedPlaybackRoot(
     private fun programmeDemand(): ProgrammeMetadataDemand? {
         val binding = channelBinding() ?: return null
         val state = channels.admittedState()
-        val home = channels.admittedHomeSummaries().takeIf { it.key?.binding == binding }
         val noIdentity = ChannelMediaIdentityResolver { _, _, _ -> null }
         val board = state.takeIf { it.binding == binding }?.board(noIdentity)
         val boardMedia = state.takeIf { it.binding == binding }?.let { channelBoardProgrammeMedia(it, channelFeature.programmeViewport.value) }.orEmpty()
-        val cards = home?.let { channelHomePresentation(it, noIdentity).cards }.orEmpty().take(12)
-        val homeItems = cards.flatMap { listOfNotNull(it.current, it.nextPreview) }
-        val ids = (boardMedia + homeItems.map { it.mediaId }).distinct().take(24)
         val visit = listOf(state.scene, state.status, connection.session.value?.online,
             board?.current?.key, board?.future?.firstOrNull()?.key,
-            home?.key, cards.map { listOf(it.channelId, it.sessionId, it.previewRevision,
-                it.current?.occurrenceId, it.current?.turnId, it.nextPreview?.occurrenceId, it.nextPreview?.turnId) },
             host.context, host.nativeGeneration)
-        return ProgrammeMetadataDemand(binding, visit, ids)
+        return ProgrammeMetadataDemand(binding, visit, boardMedia)
     }
 
     private suspend fun prepareChannelSourceSeries(binding: ChannelBinding, libraryId: String): ChannelResult<LibraryRepositoryState> {
@@ -355,7 +361,8 @@ internal class AndroidConnectedPlaybackRoot(
 
     private fun channelIdentity(binding: ChannelBinding, media: CollectionMediaId, series: CanonicalSeriesKey?): ChannelMediaIdentity? {
         if (!current(binding)) return null
-        return channelMediaIdentity(binding, media, series, programmeMetadata.read(binding, media)) { library.state.value }
+        return homeArtwork.read(binding, media, series)
+            ?: channelMediaIdentity(binding, media, series, programmeMetadata.read(binding, media)) { library.state.value }
     }
     private fun companionDisplay(context: WirePlaybackContext): CompanionDisplay? {
         return companionMediaDisplay(context.media())
@@ -528,8 +535,7 @@ internal class AndroidConnectedPlaybackRoot(
             }?.let(playbackTargets::find)?.display
         }
         val preparation = AcknowledgedChannelStreamPreparation { channelCredential(it.binding) }
-        channelRuntime = ChannelRuntimeControllerBinding(host,
-            OkHttpChannelTransport(capture = { binding -> channelCredential(binding)?.let { ChannelCredentials(it.bearer, it.answered, it.current) } }),
+        channelRuntime = ChannelRuntimeControllerBinding(host, channelTransport,
             ChannelPendingFileStore(directory = { context.noBackupFilesDir.toPath().resolve("ferrex/channel-commands/v1") }), scope,
             authorityCurrent = ::current, authorityChanges = changes,
             routeResolver = ::route, streamPreparation = preparation::prepare, acknowledged = ::acknowledged,
@@ -555,7 +561,7 @@ internal class AndroidConnectedPlaybackRoot(
             object : ChannelRuntimeFeaturePort {
                 override val changes: Flow<*> = merge(channelRuntime.changes.map { Unit },
                     channelLaunchRefusalMutable.map { Unit },
-                    localReceiverMutable.map { Unit }, programmeMetadata.revisions.map { Unit }, library.state.map { Unit },
+                    localReceiverMutable.map { Unit }, programmeMetadata.revisions.map { Unit }, homeArtwork.revisions.map { Unit }, library.state.map { Unit },
                     this@AndroidConnectedPlaybackRoot.changes)
                 override fun readState(): ChannelRuntimeReadState {
                     check(Looper.myLooper() == Looper.getMainLooper())
@@ -580,7 +586,10 @@ internal class AndroidConnectedPlaybackRoot(
                 override fun retryRefusedLaunch(expected: ChannelPlaybackContext) = retryRefusedChannelLaunch(expected)
             }, ChannelMediaIdentityResolver(::channelIdentity), scope)
         scope.launch {
-            merge(channels.state.map { Unit }, channels.homeChanges, channelFeature.programmeViewport.map { Unit }, host.updates.map { Unit }, changes)
+            channels.homeChanges.map { channels.admittedHomeSummaries() }.distinctUntilChanged().collectLatest(homeArtwork::load)
+        }
+        scope.launch {
+            merge(channels.state.map { Unit }, channelFeature.programmeViewport.map { Unit }, host.updates.map { Unit }, changes)
                 .map { programmeDemand() }.distinctUntilChanged().collectLatest(programmeMetadata::load)
         }
         ordinaryPlayback = AndroidOrdinaryPlaybackRoot(host, channels, scope, changes, ordinaryStore, companionHttp,
@@ -699,7 +708,7 @@ internal class AndroidConnectedPlaybackRoot(
 
 
         scope.launch { changes.collect {
-            channels.bind(channelBinding())
+            channels.bind(channelBinding(), deferDirectory = true)
             ordinaryPlayback.publicationChanged()
             host.authorityChanged()
             host.onPlaybackChanged()
@@ -750,6 +759,7 @@ internal class AndroidConnectedPlaybackRoot(
             host.notificationDisplay = { null }
             host.onPlaybackChanged()
             programmeMetadata.close()
+            homeArtwork.clear()
             selectedReceiverMetadata.close()
             channels.bind(null); channelLaunchRefusalMutable.value = null
             channelDispatchFailureMutable.value = null

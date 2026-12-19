@@ -137,7 +137,8 @@ internal interface ChannelEffects {
 internal fun interface ChannelMediaIdentityResolver {
     fun resolve(binding: ChannelBinding, media: CollectionMediaId, series: CanonicalSeriesKey?): ChannelMediaIdentity?
 }
-internal data class ChannelMediaIdentity(val seriesTitle: String?, val seasonNumber: Int?, val episodeNumber: Int?, val posterId: String?)
+internal data class ChannelMediaIdentity(val seriesTitle: String?, val seasonNumber: Int?, val episodeNumber: Int?, val posterId: String?,
+    val wideArt: com.ferrex.android.core.image.ImageRequestKey? = null)
 internal data class ChannelItemPresentation(
     val key: String, val mediaId: CollectionMediaId, val title: String, val seriesTitle: String?,
     val episodeLabel: String?, val posterId: String?, val durationMs: Long?, val positionMs: Long,

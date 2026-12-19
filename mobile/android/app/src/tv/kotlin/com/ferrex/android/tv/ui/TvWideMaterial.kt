@@ -25,9 +25,12 @@ internal fun TvWideMaterial(entry: TvPosterEntry, images: Map<ImageRequestKey, I
     Column(modifier) {
         Box(Modifier.fillMaxWidth().then(if (artworkHeight == null) Modifier.aspectRatio(16f / 9f) else Modifier.height(artworkHeight)).clip(TvCompactGeometry.artShape)
             .then(if (artworkFocused) Modifier.border(1.5.dp, ModernBrowseTheme.Teal, TvCompactGeometry.artShape) else Modifier)) {
-            TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, images, loader, scope,
+            if (entry.channelBackdrop != null) com.ferrex.android.ui.artwork.ArtworkImage(entry.channelBackdrop,
+                com.ferrex.android.core.artwork.ArtworkSlot.Backdrop, entry.title, Modifier.fillMaxSize(), compactStatus = true)
+            else TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, images, loader, scope,
                 Modifier.fillMaxSize(), placeholderLabel = if (entry.artworkNotLoaded) "Artwork not loaded" else "No backdrop",
                 shape = RectangleShape, aspect = 16f / 9f) // exactly this Box's ratio: no subcomposition
+            if (entry.channelId != null) com.ferrex.android.ui.components.ChannelArtworkLabel(Modifier.align(Alignment.TopStart))
             entry.progressFraction?.takeIf { it.isFinite() && it in 0f..1f }?.let { progress ->
                 Canvas(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomCenter)) {
                     drawRect(ModernBrowseTheme.DetailsAction); drawRect(ModernBrowseTheme.Teal, size = size.copy(width = size.width * progress))
@@ -36,7 +39,7 @@ internal fun TvWideMaterial(entry: TvPosterEntry, images: Map<ImageRequestKey, I
         }
         Box(Modifier.fillMaxWidth()) {
             // The reflection fills a text-height slot, not 16:9, so it keeps the measured aspect.
-            TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, images, loader, scope,
+            if (entry.channelId == null) TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, images, loader, scope,
                 Modifier.matchParentSize(), reflection = true, shape = RectangleShape)
             Box(Modifier.matchParentSize().background(ModernBrowseTheme.Canvas.copy(alpha = .72f)))
             content()

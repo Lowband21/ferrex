@@ -169,8 +169,10 @@ class HomeFeatureStateTest {
     }
     @Test fun detailsIdentityNeverInventsPlayAndResumeCopyUsesSuppliedPosition() = runBlocking {
         fixture { controller, session, repo, response, commands ->
+            // Home carries seconds as f32. Keep the exact value after decoding.
+            val directPosition = 3723.9f.toDouble()
             response.set(response.get().copy(rows = response.get().rows.map { row -> row.copy(items = row.items.map {
-                if (row.row_key == "continue_watching") it.copy(watch = it.watch?.copy(position_seconds = 3723.9))
+                if (row.row_key == "continue_watching") it.copy(watch = it.watch?.copy(position_seconds = directPosition))
                 else it.copy(playback = null)
             }) }))
             controller.load().await()
@@ -179,6 +181,11 @@ class HomeFeatureStateTest {
             assertEquals("Resume · 1:02:03", resume.resumeLabel)
             assertEquals("Resume", resume.playLabel)
             assertEquals(HOME_OPERATION, resume.playRoute?.mediaId)
+            val captured = requireNotNull(HomeFeatureState.capturePlay(controller, session, repo, "continue_watching", resume.card.stableKey))
+            val global = com.ferrex.android.core.playback.PlaybackRouteContract(HOME_COLLECTION, HOME_OPERATION,
+                captured.route.mediaType, 25.0, false, "direct")
+            assertEquals(directPosition, captured.start(global).startPositionSeconds!!, 0.0)
+            assertEquals(0.0, captured.copy(startSeconds = 0.0).start(global).startPositionSeconds!!, 0.0)
             val ordinary = view.rows.first { it.key == "optional" }.items.single()
             assertNotNull(ordinary.openRoute)
             assertNull(ordinary.playRoute)

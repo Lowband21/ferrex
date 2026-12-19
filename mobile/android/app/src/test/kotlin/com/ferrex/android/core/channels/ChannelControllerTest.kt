@@ -77,7 +77,11 @@ internal class FakeChannelTransport : ChannelTransport {
             ChannelCommandReceipt(receiptId, request.expected_mode_revision + 1, session.revision, false, true))))
     }
     override suspend fun capabilities(binding: ChannelBinding): ChannelResult<ChannelCapabilities> { reads++; return ChannelResult.Success(capability) }
-    override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(listOf(ChannelDocument.Personal(personalDefinition())))
+    var directoryReads = 0
+    override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<List<ChannelDocument>> {
+        directoryReads++
+        return ChannelResult.Success(listOf(ChannelDocument.Personal(personalDefinition())))
+    }
     override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelDocument.Personal(personalDefinition()))
     override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelModeResponse(ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(ChannelSessionDocument.Personal(personalSession(binding)))))
     override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelSessionDocument.Personal(personalSession(binding)))
@@ -98,6 +102,77 @@ internal class FakeChannelTransport : ChannelTransport {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelControllerTest {
+    @Test fun coldHomeAndBoardNeedNoDirectoryAndViewportReusesOnlyTheSameMode() = runTest {
+        val binding = channelBinding()
+        val transport = FakeChannelTransport()
+        val controller = ChannelController(transport, MemoryChannelStore(), backgroundScope, { it == binding }, RecordingChannelEffects())
+        controller.bind(binding, deferDirectory = true)
+        assertTrue(controller.loadHomeSummaries(binding, listOf(CH_CHANNEL)))
+        runCurrent()
+        assertTrue(controller.admittedHomeSummaries().fresh)
+        assertEquals(0, transport.directoryReads)
+        assertNull(controller.admittedState().mode)
+        val both = listOf(CH_CHANNEL, CH_SOURCE)
+        assertTrue(controller.loadHomeSummaries(binding, both))
+        runCurrent()
+        assertEquals(listOf(CH_SOURCE), transport.homeRequests.last().second.channel_ids)
+        assertEquals(CH_CHANNEL, controller.admittedHomeSummaries().summaries!!.cards.single().channel_id)
+        assertEquals(listOf(CH_SOURCE), controller.admittedHomeSummaries().summaries!!.unavailable_channel_ids)
+        assertTrue(controller.loadHomeSummaries(binding, listOf(CH_CHANNEL)))
+        runCurrent()
+        assertEquals(2, transport.homeRequests.size)
+        transport.homeAnswer = { _, request ->
+            val reply = homeSummaryFixture(request.channel_ids)
+            ChannelResult.Success(reply.copy(mode = reply.mode.copy(revision = 81)))
+        }
+        controller.loadHomeSummaries(binding, both)
+        runCurrent()
+        assertEquals(listOf(listOf(CH_SOURCE), both), transport.homeRequests.takeLast(2).map { it.second.channel_ids })
+        assertEquals(81L, controller.admittedHomeSummaries().summaries!!.mode.revision)
+        controller.open(CH_CHANNEL)
+        runCurrent()
+        assertEquals(ChannelFeatureStatus.Ready, controller.admittedState().status)
+        assertEquals(CH_CHANNEL, controller.retainedDefinition(CH_CHANNEL)?.id)
+        assertEquals(0, transport.directoryReads)
+        controller.showDirectory()
+        runCurrent()
+        assertEquals(1, transport.directoryReads)
+    }
+
+    @Test fun measuringTheShelfDuringAColdReadNeverRequestsResumeTwice() = runTest {
+        val binding = channelBinding()
+        val transport = FakeChannelTransport()
+        val controller = ChannelController(transport, MemoryChannelStore(), backgroundScope, { it == binding }, RecordingChannelEffects())
+        controller.bind(binding, deferDirectory = true)
+        val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        transport.homeAnswer = { _, request ->
+            if (transport.homeRequests.size == 1) first.await() else second.await()
+            ChannelResult.Success(homeSummaryFixture(request.channel_ids))
+        }
+        controller.loadHomeSummaries(binding, listOf(CH_CHANNEL), refresh = true)
+        runCurrent()
+        val retired = controller.admittedHomeSummaries().key!!
+        val target = listOf(CH_CHANNEL, CH_SOURCE)
+        controller.loadHomeSummaries(binding, target)
+        runCurrent()
+        assertFalse(controller.hideHomeSummaries(retired))
+        assertEquals(1, transport.homeRequests.size)
+        first.complete(Unit)
+        runCurrent()
+        val partial = controller.admittedHomeSummaries()
+        assertEquals(target, partial.key!!.channelIds)
+        assertTrue(partial.fresh && partial.loading)
+        assertEquals(CH_CHANNEL, partial.summaries!!.cards.single().channel_id)
+        second.complete(Unit)
+        runCurrent()
+        val complete = controller.admittedHomeSummaries()
+        assertTrue(complete.fresh && !complete.loading)
+        assertEquals(listOf(CH_SOURCE), complete.summaries!!.unavailable_channel_ids)
+        assertEquals(listOf(listOf(CH_CHANNEL), listOf(CH_SOURCE)), transport.homeRequests.map { it.second.channel_ids })
+        assertEquals(0, transport.directoryReads)
+    }
+
     @Test fun homeFactsKeepCommittedEpisodeEmptyWaitingAndStaleTruthWithoutSeedingRuntime() = runTest {
         val binding = channelBinding(); val transport = FakeChannelTransport(); val store = MemoryChannelStore(); val effects = RecordingChannelEffects()
         val controller = ChannelController(transport, store, backgroundScope, { it == binding }, effects)
@@ -111,6 +186,14 @@ class ChannelControllerTest {
         val read = channelHomePresentation(controller.admittedHomeSummaries(), resolver)
         assertEquals("Leap to Faith", read.cards.single().current!!.title); assertEquals("The Good Place", read.cards.single().current!!.seriesTitle)
         assertEquals("S02 E08", read.cards.single().current!!.episodeLabel)
+        val raw = controller.admittedHomeSummaries()
+        val beforeArt = channelHomePresentation(raw) { _, _, _ -> null }.cards.single()
+        val key = requireNotNull(read.key)
+        assertNotEquals(beforeArt, read.cards.single())
+        assertTrue(raw.matchesHomePlayback(key, beforeArt))
+        assertFalse(raw.matchesHomePlayback(key, beforeArt.copy(sessionRevision = beforeArt.sessionRevision + 1)))
+        assertFalse(raw.matchesHomePlayback(key, beforeArt.copy(current = null)))
+        assertFalse(raw.copy(fresh = false).matchesHomePlayback(key, beforeArt))
         assertTrue(read.cards.single().futureEmpty); assertNotNull(read.cards.single().current); assertTrue(read.cards.single().previewStale)
         assertFalse(read.stale); assertEquals(listOf(CH_SOURCE), read.unavailableChannelIds)
         assertEquals(80L, read.acknowledgedMode!!.revision); assertEquals(mode, controller.admittedState().mode); assertEquals(session, controller.admittedState().session); assertEquals(scene, controller.admittedState().scene)

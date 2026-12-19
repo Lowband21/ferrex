@@ -1,5 +1,17 @@
 package com.ferrex.android.core.channels
 
+/** Artwork and series names can arrive while the player opens. Match the
+ * original authorized summary and occurrence, independent of display metadata. */
+internal fun ChannelHomeReadState.matchesHomePlayback(expected: ChannelHomeReadKey, card: ChannelHomeCardPresentation): Boolean {
+    if (key != expected || supported != true || !fresh || failure != null ||
+        card.channelId !in expected.channelIds || !card.hasProgrammeOrSources) return false
+    val row = summaries?.cards?.singleOrNull { it.channel_id == card.channelId } ?: return false
+    return row.kind == card.kind && row.definition_revision == card.definitionRevision &&
+        row.session_id == card.sessionId && row.session_revision == card.sessionRevision &&
+        row.current?.media_id == card.current?.mediaId && row.current?.occurrence_id == card.current?.occurrenceId &&
+        row.current?.turn_id == card.current?.turnId && row.current?.source_id == card.current?.sourceId
+}
+
 internal fun channelHomePresentation(state: ChannelHomeReadState, resolver: ChannelMediaIdentityResolver): ChannelHomePresentation {
     val key = state.key
     fun item(value: ChannelSummaryItemV1): ChannelHomeItemPresentation {
@@ -9,7 +21,7 @@ internal fun channelHomePresentation(state: ChannelHomeReadState, resolver: Chan
         val number = episode?.episode_number ?: identity?.episodeNumber
         return ChannelHomeItemPresentation(value.media_id, value.title, identity?.seriesTitle,
             if (season != null && number != null) "S${season.toString().padStart(2, '0')} E${number.toString().padStart(2, '0')}" else null,
-            identity?.posterId, value.occurrence_id, value.turn_id, value.source_id)
+            identity?.posterId, value.occurrence_id, value.turn_id, value.source_id, identity?.wideArt)
     }
     val byId = state.summaries?.cards.orEmpty().associateBy { it.channel_id }
     val cards = key?.channelIds.orEmpty().mapNotNull(byId::get).map { card ->

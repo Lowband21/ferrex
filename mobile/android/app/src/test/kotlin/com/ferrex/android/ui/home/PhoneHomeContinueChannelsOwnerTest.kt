@@ -94,7 +94,10 @@ class PhoneHomeContinueChannelsOwnerTest {
             assertEquals(configured, ui.rows.getValue("channels").channelIds)
             val retired = ui.rows.getValue("channels")
             retired.onVisibleChannels(configured.take(3)); ui.drain()
-            assertEquals(listOf(CH_CHANNEL) + configured.take(3), rig.transport.homeRequests.last().second.channel_ids)
+            assertEquals(configured.take(3), rig.transport.homeRequests.last().second.channel_ids)
+            val resume = ui.rows.getValue("continue_watching")
+            assertEquals(CH_CHANNEL, resume.presentation!!.cards.single().channelId)
+            assertTrue(resume.actions.getValue(CH_CHANNEL).play!!.enabled)
             assertTrue(rig.transport.homeRequests.all { it.second.channel_ids.size <= 20 })
             val count = rig.transport.homeRequests.size
             retired.onVisibleChannels(listOf("not-a-member")); ui.drain()

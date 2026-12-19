@@ -60,7 +60,12 @@ internal class ChannelFeatureAdapter(
     val changes: Flow<Unit> = merge(controller.state.map { Unit }, controller.followingChanges, controller.homeChanges, form.map { Unit }, picker.map { Unit }, manualPicker.map { Unit }, runtime.changes.map { Unit })
     fun loadHomeSummaries(binding: ChannelBinding, channelIds: List<String>, refresh: Boolean = false): Boolean = controller.loadHomeSummaries(binding, channelIds, refresh)
     fun hideHomeSummaries(expected: ChannelHomeReadKey): Boolean = controller.hideHomeSummaries(expected)
-    fun homeSummarySnapshot(): ChannelHomePresentation = channelHomePresentation(controller.admittedHomeSummaries(), identityResolver)
+    fun homeSummaryRead(): ChannelHomeReadState = controller.admittedHomeSummaries()
+    fun homeSummarySnapshot(): ChannelHomePresentation = channelHomePresentation(homeSummaryRead(), identityResolver)
+    fun homeSummaryFrame(): Pair<ChannelHomeReadState, ChannelHomePresentation> {
+        val read = homeSummaryRead()
+        return read to channelHomePresentation(read, identityResolver)
+    }
     fun loadFollowing(binding: ChannelBinding, refresh: Boolean = false): Boolean = controller.loadFollowing(binding, refresh)
     fun followControl(target: ChannelFollowTarget): ChannelFollowReadModel = controller.followControl(target)
     fun follow(expected: ChannelFollowingReadKey, target: ChannelFollowTarget): Boolean = controller.follow(expected, target)

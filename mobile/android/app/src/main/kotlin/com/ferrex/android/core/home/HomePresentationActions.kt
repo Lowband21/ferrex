@@ -1,6 +1,7 @@
 package com.ferrex.android.core.home
 
 import com.ferrex.android.core.browse.MediaRouteArgs
+import com.ferrex.android.core.playback.PlaybackRouteContract
 
 /** Read-only destination derived from a real Home row, never from its display title. */
 internal sealed interface HomeRowDestination {
@@ -33,7 +34,15 @@ internal data class HomePlayCapture(
     val definitionRevision: String?,
     val route: MediaRouteArgs,
     val playback: HomePlayback?,
-)
+    val startSeconds: Double? = null,
+) {
+    /** Keep the authorized target, file and caller. Only Home's direct
+     * position can seed this Resume, even after a global watch refresh. */
+    fun start(contract: PlaybackRouteContract): PlaybackRouteContract {
+        if (startSeconds == null || contract.logicalMediaId != route.mediaId || contract.mediaType != route.mediaType) return contract
+        return contract.copy(startPositionSeconds = startSeconds, startOver = false)
+    }
+}
 
 /** Preview membership is not inferred from row names or from a copied local grouping. */
 internal fun HomeRow.destination(): HomeRowDestination? {

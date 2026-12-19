@@ -30,6 +30,45 @@ class TvHomeChannelsBindingTest {
         assertEquals("channel:$CH_CHANNEL", entries[0].stableKey)
         assertEquals("Resume channel", entries[0].actionLabel)
         assertNull(entries[1].channelId); assertEquals(route, entries[1].route)
+        val ranked = binding.copy(placements = mapOf(CH_CHANNEL to HomeChannelPlacement(true, CH_SESSION, 2uL, .25f, 1)))
+        val mixed = tvHomeContinueEntries(row, ranked)
+        assertEquals(route, mixed[0].route)
+        assertEquals(entries[0].stableKey, mixed[1].stableKey)
+        assertEquals(.25f, mixed[1].progressFraction)
+        val cold = ranked.copy(presentation = null, actions = emptyMap(), placements = mapOf(CH_CHANNEL to
+            ranked.placements.getValue(CH_CHANNEL).copy(title = "Following")))
+        val loading = tvHomeContinueEntries(row, cold)[1]
+        assertEquals("Following", loading.title)
+        assertEquals("Loading programme…", loading.subtitle)
+        assertNull(loading.progressFraction)
+        val chosen = com.ferrex.android.core.artwork.ArtworkVariant(CH_MEDIA, "uploaded",
+            com.ferrex.android.core.artwork.ArtworkCrop(x = 500, width = 9000),
+            com.ferrex.android.core.artwork.ArtworkImageSource("attached_blob"))
+        val themed = ranked.copy(placements = mapOf(CH_CHANNEL to ranked.placements.getValue(CH_CHANNEL).copy(backdrop = chosen)))
+        assertEquals(chosen, tvHomeContinueEntries(row, themed)[1].channelBackdrop)
+        val revoked = themed.copy(presentation = presentation.copy(unavailableChannelIds = listOf(CH_CHANNEL)))
+        assertNull(tvHomeContinueEntries(row, revoked)[1].channelBackdrop)
+        var opened = 0
+        var directPlays = 0
+        val remote = ranked.copy(actions = mapOf(CH_CHANNEL to TvHomeChannelActions({ opened++ }, binding.actions[CH_CHANNEL]?.play)))
+        val home = HomePresentationActions({ _, _ -> fail("unexpected details") }, { key, id ->
+            assertEquals(row.key, key)
+            assertEquals(media.stableKey, id)
+            directPlays++
+        })
+        val playable = row.copy(items = listOf(ordinary.copy(playRoute = route)))
+        assertTrue(tvResumeRemoteAction(playable, mixed[1], remote, home, false, { fail() }, true))
+        assertTrue(tvResumeRemoteAction(playable, mixed[0], remote, home, true, { fail() }, false))
+        assertEquals(0, directPlays)
+        assertTrue(tvResumeRemoteAction(playable, mixed[0], remote, home, true, { fail() }, true))
+        assertEquals(1, directPlays)
+        assertEquals(1, opened)
+        assertEquals(0, plays)
+        assertTrue(mixed[1].subtitle.orEmpty().contains("S02 E04"))
+        val advanced = ranked.copy(presentation = presentation.copy(cards = listOf(card.copy(sessionRevision = 3))))
+        assertNull(tvHomeContinueEntries(row, advanced)[1].progressFraction)
+        val denied = ranked.copy(presentation = presentation.copy(cards = emptyList(), unavailableChannelIds = listOf(CH_CHANNEL)))
+        assertEquals("Channel unavailable", tvHomeContinueEntries(row, denied)[1].title)
         val changed = tvHomeContinueEntries(row, binding.copy(presentation = presentation.copy(cards = listOf(card.copy(current = current.copy(title = "Next episode"))))))
         assertEquals(entries[0].stableKey, changed[0].stableKey)
         tvHomeActivateChannel(binding, entries[0].channelId!!, true); assertEquals(1, plays)
@@ -42,9 +81,12 @@ class TvHomeChannelsBindingTest {
         val card = ChannelHomeCardPresentation(CH_CHANNEL, HomeChannelKindV1.Personal, "Following", 1,
             CH_SESSION, 2, HomeChannelServerStateV1.Personal(PersonalSessionStatus.Playing), null, 1, false,
             next.copy(title = "Current"), next, "preview", true)
-        assertNull(tvHomeChannelNext(card, false))
+        assertNull(card.disclosedNext(false))
+        val unstarted = card.copy(current = null, previewStale = false)
+        assertEquals(next, unstarted.featured(false))
+        assertNull(unstarted.featured(true))
         assertEquals(next.copy(occurrenceId = CH_OCCURRENCE, turnId = CH_TURN),
-            tvHomeChannelNext(card.copy(nextPreview = next.copy(occurrenceId = CH_OCCURRENCE, turnId = CH_TURN)), true))
+            card.copy(nextPreview = next.copy(occurrenceId = CH_OCCURRENCE, turnId = CH_TURN)).disclosedNext(true))
         val facts = ChannelHomePresentation(null, false, true, false, listOf(card), emptyList(), null, null)
         var current = true; var opened = 0; var played = 0
         val selected = listOf("selected-b", "selected-a")

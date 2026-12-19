@@ -21,4 +21,5 @@ internal data class TvHomeChannelsRowBinding(
     val onVisibleChannels: (List<String>) -> Unit,
     val onRetry: (() -> Unit)? = null,
     val viewportReceiver: Any? = null,
+    val placements: Map<String, com.ferrex.android.core.home.HomeChannelPlacement> = emptyMap(),
 )

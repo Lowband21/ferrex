@@ -1,5 +1,6 @@
 package com.ferrex.android.core.clientcore
 
+import com.ferrex.android.core.artwork.ArtworkVariant
 import com.ferrex.android.core.diagnostics.DiagnosticLog
 import com.ferrex.android.core.home.HomeBinding
 import com.ferrex.android.core.home.HomeChannelsConfigState
@@ -22,8 +23,11 @@ import com.ferrex.android.core.home.HomeItem as AndroidItem
 import com.ferrex.android.core.home.HomeRow as AndroidRow
 import com.ferrex.android.navigation.RouteRestoreBinding
 import com.ferrex.android.navigation.RouteRestoreIdentity
+import com.ferrex.connectivity.HomeArtworkCategory
 import com.ferrex.connectivity.HomeCatalogStatus
+import com.ferrex.connectivity.HomeChannelArtwork
 import com.ferrex.connectivity.HomeChannelList
+import com.ferrex.connectivity.HomeChannelPlacement
 import com.ferrex.connectivity.HomeChannelsConfig
 import com.ferrex.connectivity.HomeEnrollment
 import com.ferrex.connectivity.HomeHandle
@@ -84,6 +88,7 @@ class HomeClientCoreParityTest {
     private data class HomeProjection(
         val summary: HomeSummary, val rows: List<HomeRow>,
         val rowChannels: List<String>, val savedChannels: List<String>, val resumeChannels: List<String>,
+        val placements: List<HomeChannelPlacement>,
     )
     /** The Home read a capabilities answer leads to: its path, or none when the client does not read this Home. */
     private data class ReadChoice(val path: String?)
@@ -189,8 +194,14 @@ class HomeClientCoreParityTest {
                 }
                 return ids
             }
+            val placements = buildList {
+                do {
+                    val page = handle.channelPlacements(size.toUInt(), 2u)
+                    addAll(page)
+                } while (page.size == 2)
+            }
             Outcome.Reads(HomeProjection(handle.summary(), rows, list(HomeChannelList.ROW), list(HomeChannelList.SAVED),
-                list(HomeChannelList.RESUME)))
+                list(HomeChannelList.RESUME), placements))
         }
     } catch (e: ResponseException) { Outcome.Fails(e.describe()) }
 
@@ -259,7 +270,22 @@ class HomeClientCoreParityTest {
         )
         return HomeProjection(summary, home.rows.map(::row),
             home.rows.firstNotNullOfOrNull { it.source as? HomeSource.Channels }?.channel_ids.orEmpty(),
-            (config as? HomeChannelsConfigState.Configured)?.config?.channel_ids.orEmpty(), home.continue_channel_ids)
+            (config as? HomeChannelsConfigState.Configured)?.config?.channel_ids.orEmpty(), home.continue_channel_ids,
+            home.channelPlacements.map { (id, card) ->
+                HomeChannelPlacement(id, requireNotNull(card.title), card.poster?.core(), card.backdrop?.core(),
+                    card.personal, card.sessionId, card.sessionRevision, card.hasPosition, card.progress,
+                    card.continueIndex?.toUInt())
+            })
+    }
+
+    private fun ArtworkVariant.core(): HomeChannelArtwork {
+        val source = requireNotNull(image_source)
+        val category = when (source.kind) {
+            "attached_blob" -> null
+            "catalog" -> HomeArtworkCategory.valueOf(requireNotNull(source.category).uppercase())
+            else -> error("Unrecognized artwork source")
+        }
+        return HomeChannelArtwork(iid, category, crop.x.toUShort(), crop.y.toUShort(), crop.width.toUShort(), crop.height.toUShort())
     }
 
     private fun row(row: AndroidRow) = HomeRow(
@@ -489,7 +515,17 @@ class HomeClientCoreParityTest {
         }
         if (withItems >= 0) {
             val items = rows[withItems].getValue("items").jsonArray
-            for (count in listOf(20, 21)) rule("$count items", "/data/rows/$withItems/items", reads = count == 20) { JsonArray(List(count) { items[it % items.size] }) }
+            // Typed Resume positions share the twenty-card window with media.
+            // A legacy list of channel IDs alone has no placement in that window.
+            val mixed = rows[withItems].getValue("kind").jsonPrimitive.content == "continue_watching" &&
+                (data["channel_slots"] as? JsonArray).orEmpty().isNotEmpty()
+            val channelCount = if (mixed) (data["continue_channel_ids"] as? JsonArray).orEmpty().size else 0
+            for (count in setOf(20 - channelCount, 21 - channelCount, 20, 21)) {
+                rule("$count media items and $channelCount channel cards", "/data/rows/$withItems/items",
+                    reads = count + channelCount <= 20) {
+                    JsonArray(List(count) { items[it % items.size] })
+                }
+            }
             val (kind, id) = items.first().jsonObject.getValue("media_id").jsonObject.entries.single()
             val other = if (kind == "Movie") "series" else "movie"
             rule("an item id of another kind", "/data/rows/$withItems/items/0/id") { JsonPrimitive("$other:${id.jsonPrimitive.content}") }

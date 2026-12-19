@@ -18,14 +18,14 @@ internal data class HomeChannelRowReadBinding(val row: HomeRow, val channelIds: 
     val cardCurrent: (ChannelHomeCardPresentation) -> Boolean, val identityCurrent: (ChannelHomeCardPresentation) -> Boolean,
     val onVisibleChannels: (List<String>) -> Unit, val onRetry: () -> Unit,
     val configuredRowKey: String?, val configuredIds: List<String>, val continueRowKey: String?, val continueIds: List<String>,
-    val viewportReceiver: Any)
+    val viewportReceiver: Any, val placements: Map<String, HomeChannelPlacement>)
 internal data class HomeChannelLocalPlayAction(val label: String, val onPlay: () -> Boolean)
 internal typealias HomeChannelLocalPlayFactory =
     (ChannelHomeReadKey, ChannelHomeCardPresentation, () -> Boolean, () -> Unit) -> HomeChannelLocalPlayAction?
 
 private data class HomeChannelSourceFrame(val server: String, val authority: HomeAuthority, val layout: Long,
     val catalog: String, val row: HomeRow, val configuredRowKey: String?, val configuredIds: List<String>,
-    val continueRowKey: String?, val continueIds: List<String>)
+    val continueRowKey: String?, val continueIds: List<String>, val placements: Map<String, HomeChannelPlacement>)
 private fun homeChannelSource(state: HomeState, includeContinueChannels: Boolean): HomeChannelSourceFrame? {
     val home = state.home?.takeIf { it.channelsSupported } ?: return null
     val configured = home.rows.singleOrNull { it.kind == HomeRowKind.Channels && it.row_key == "channels" &&
@@ -36,18 +36,19 @@ private fun homeChannelSource(state: HomeState, includeContinueChannels: Boolean
     val configuredIds = (configured?.source as? HomeSource.Channels)?.channel_ids.orEmpty()
     val allIds = (resumeIds + configuredIds).distinct()
     return HomeChannelSourceFrame(home.server_id, home.authority, home.layout_revision, home.catalog_revision,
-        row.copy(source = HomeSource.Channels(1, allIds)), configured?.row_key, configuredIds, continuing?.row_key, resumeIds)
+        row.copy(source = HomeSource.Channels(1, allIds)), configured?.row_key, configuredIds, continuing?.row_key, resumeIds, home.channelPlacements)
 }
 private class HomeChannelReadVisit {
     var active = true
     var key: ChannelHomeReadKey? = null
+    var refreshed: Long? = null
 }
 private class HomeChannelReadLifetime(var current: HomeChannelReadVisit? = null)
 private fun hideHomeChannelRead(feature: ChannelFeatureAdapter?, lifetime: HomeChannelReadLifetime, visit: HomeChannelReadVisit) {
     if (lifetime.current !== visit) return
     val expected = visit.key
     // The existing read owner can advance its generation while repairing a dirty in-flight read.
-    val latest = feature?.homeSummarySnapshot()?.key?.takeIf { key -> expected != null &&
+    val latest = feature?.homeSummaryRead()?.key?.takeIf { key -> expected != null &&
         key.binding == expected.binding && key.channelIds == expected.channelIds && key.generation >= expected.generation }
     latest?.let { feature?.hideHomeSummaries(it) }
     lifetime.current = null
@@ -59,7 +60,7 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
     feature: ChannelFeatureAdapter?, visible: Boolean, refresh: Long, authorityCurrent: () -> Boolean,
     onImageDemand: (Set<ImageRequestKey>) -> Unit, onReloadHome: () -> Unit = {},
     includeContinueChannels: Boolean = false): HomeChannelRowReadBinding? {
-    val source = homeChannelSource(rendered, includeContinueChannels)
+    val source = remember(rendered.home, includeContinueChannels) { homeChannelSource(rendered, includeContinueChannels) }
     val ids = (source?.row?.source as? HomeSource.Channels)?.channel_ids.orEmpty()
     var changes by remember(feature) { mutableLongStateOf(0) }
     LaunchedEffect(feature, visible) { if (visible) feature?.changes?.collect { changes++ } }
@@ -92,7 +93,8 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
     }
     val visit = remember(feature, source, binding, visible, foreground, foregroundVisit) { HomeChannelReadVisit() }
     fun current(): Boolean = visit.active && visible && foreground && authorityCurrent() && source != null &&
-        currentHome()?.let { homeChannelSource(it, includeContinueChannels) } == source && feature?.currentFence()?.binding == binding && binding != null
+        currentHome()?.let { it.home === rendered.home || homeChannelSource(it, includeContinueChannels) == source } == true &&
+        binding != null && feature?.currentFence()?.binding == binding
     DisposableEffect(visit) {
         onDispose {
             visit.active = false
@@ -103,15 +105,18 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
     val admitted = current()
     LaunchedEffect(visit, demand, refresh, rendered.status, admitted) {
         if (current() && rendered.status == HomeStatus.Ready && demand.isNotEmpty() &&
-            feature?.loadHomeSummaries(requireNotNull(binding), demand, refresh = true) == true) {
-            visit.key = feature.homeSummarySnapshot().key
+            feature?.loadHomeSummaries(requireNotNull(binding), demand, refresh = visit.refreshed != refresh) == true) {
+            visit.refreshed = refresh
+            visit.key = feature.homeSummaryRead().key
             lifetime.current = visit
         }
     }
-    val presentation = remember(feature, changes, source, binding, demand) {
-        feature?.homeSummarySnapshot()?.takeIf { it.key?.binding == binding && it.key?.channelIds == demand &&
-            demand.all(ids::contains) }
+    val frame = remember(feature, changes, source, binding, demand, admitted) {
+        feature?.takeIf { admitted }?.homeSummaryFrame()?.takeIf { (read, _) ->
+            read.key?.binding == binding && read.key?.channelIds == demand && demand.all(ids::contains)
+        }
     }
+    val presentation = frame?.second
     // Bounded state transitions expose cold-start admission stalls without logging identities.
     if (com.ferrex.android.BuildConfig.DEBUG) {
         val diagnostic = "visible=$visible foreground=$foreground source=${source != null} " +
@@ -122,19 +127,26 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
             "failure=${presentation?.failure != null}"
         LaunchedEffect(diagnostic) { android.util.Log.d("FerrexHomeChannels", diagnostic) }
     }
+    val art = remember(presentation, source, configuredDemand) {
+        buildSet<ImageRequestKey> {
+            presentation?.cards.orEmpty().forEach { card ->
+                val item = card.featured(presentation?.stale == true) ?: return@forEach
+                val placement = source?.placements?.get(card.channelId)
+                if (placement?.backdrop == null && card.channelId in source?.continueIds.orEmpty()) item.resumeArt()?.let { add(it) }
+                if (placement?.poster == null && card.channelId in configuredDemand) item.posterId?.let { add(ImageRequestKey(it, BrowseImageCategory.Poster)) }
+            }
+        }
+    }
     SideEffect {
         presentation?.key?.takeIf { visit.active && lifetime.current === visit }?.let { visit.key = it }
-        val keys = if (current()) presentation?.cards.orEmpty().filter { it.channelId in ids }
-            .mapNotNull { it.current?.posterId?.let { id -> ImageRequestKey(id, BrowseImageCategory.Poster) } }.toSet() else emptySet()
-        onImageDemand(keys)
+        onImageDemand(if (current() && frame != null && frame.first === feature?.homeSummaryRead()) art else emptySet())
     }
     if (source == null || !visible) return null
+    // Check the exact immutable read we projected. Re-resolving all programme
+    // identities for every card causes quadratic cache work during scrolling.
     fun identityCurrent(card: ChannelHomeCardPresentation) = current() && card.channelId in ids &&
-        feature?.homeSummarySnapshot()?.let {
-            it.key == presentation?.key && it.supported == true &&
-                it.cards.singleOrNull { candidate -> candidate.channelId == card.channelId } == card &&
-                card.channelId !in it.unavailableChannelIds
-        } == true
+        frame != null && frame.first === feature?.homeSummaryRead() && presentation?.supported == true &&
+        card in presentation.cards && card.channelId !in presentation.unavailableChannelIds
     fun cardCurrent(card: ChannelHomeCardPresentation) = identityCurrent(card) && currentHome()?.status == HomeStatus.Ready &&
         presentation?.stale == false && presentation.failure == null
     return HomeChannelRowReadBinding(source.row, ids, presentation.takeIf { current() }, listState, ::current, ::cardCurrent, ::identityCurrent,
@@ -144,8 +156,9 @@ internal fun rememberHomeChannelRowRead(rendered: HomeState, currentHome: () -> 
         }, onRetry = { if (current() && currentHome()?.status == HomeStatus.Ready) {
             if (demand.isEmpty()) onReloadHome()
             else if (feature?.loadHomeSummaries(requireNotNull(binding), demand, refresh = true) == true) {
-                visit.key = feature.homeSummarySnapshot().key; lifetime.current = visit
+                visit.key = feature.homeSummaryRead().key; lifetime.current = visit
             }
         } }, configuredRowKey = source.configuredRowKey, configuredIds = source.configuredIds,
-        continueRowKey = source.continueRowKey, continueIds = source.continueIds, viewportReceiver = visit)
+        continueRowKey = source.continueRowKey, continueIds = source.continueIds, viewportReceiver = visit,
+        placements = if (admitted) source.placements else source.placements.mapValues { it.value.copy(title = null, poster = null, backdrop = null) })
 }

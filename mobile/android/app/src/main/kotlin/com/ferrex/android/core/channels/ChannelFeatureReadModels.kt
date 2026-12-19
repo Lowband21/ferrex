@@ -9,11 +9,21 @@ internal data class ChannelHomeReadKey(val binding: ChannelBinding, val generati
 internal data class ChannelHomeReadState(val key: ChannelHomeReadKey? = null, val loading: Boolean = false,
     val supported: Boolean? = null, val fresh: Boolean = false, val summaries: HomeChannelSummariesV1? = null, val failure: ChannelFailure? = null)
 internal data class ChannelHomeItemPresentation(val mediaId: com.ferrex.android.core.collections.CollectionMediaId, val title: String,
-    val seriesTitle: String?, val episodeLabel: String?, val posterId: String?, val occurrenceId: String?, val turnId: String?, val sourceId: String?)
+    val seriesTitle: String?, val episodeLabel: String?, val posterId: String?, val occurrenceId: String?, val turnId: String?, val sourceId: String?,
+    val wideArt: com.ferrex.android.core.image.ImageRequestKey? = null)
 internal data class ChannelHomeCardPresentation(val channelId: String, val kind: HomeChannelKindV1, val title: String,
     val definitionRevision: Long, val sessionId: String, val sessionRevision: Long, val acknowledgedState: HomeChannelServerStateV1,
     val followRole: String?, val sourceCount: Int, val futureEmpty: Boolean, val current: ChannelHomeItemPresentation?,
-    val nextPreview: ChannelHomeItemPresentation?, val previewRevision: String?, val previewStale: Boolean)
+    val nextPreview: ChannelHomeItemPresentation?, val previewRevision: String?, val previewStale: Boolean) {
+    val hasProgrammeOrSources: Boolean get() = current != null || sourceCount > 0
+
+    /** A committed occurrence survives a stale forecast. A speculative one does not. */
+    fun disclosedNext(stale: Boolean) = nextPreview?.takeIf { item ->
+        (item.occurrenceId != null && (kind == HomeChannelKindV1.Finite || item.turnId != null)) ||
+            (!stale && !previewStale)
+    }
+    fun featured(stale: Boolean) = current ?: disclosedNext(stale)
+}
 /** Read identity/facts only. No Play capability, native-playing flag, ticket or current session seed. */
 internal data class ChannelHomePresentation(val key: ChannelHomeReadKey?, val loading: Boolean, val supported: Boolean?,
     val stale: Boolean, val cards: List<ChannelHomeCardPresentation>, val unavailableChannelIds: List<String>,

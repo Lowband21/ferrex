@@ -72,6 +72,12 @@ internal data class HomeRow(
     val definition_revision: String? = null, val evaluated_at_ms: Long? = null,
     val unavailable_reason: String? = null, val source: HomeSource? = null,
 ) { fun preference() = HomePreference(row_key, hidden, pinned, position) }
+/** A display position and a saved cursor, scoped to a single Home snapshot. */
+internal data class HomeChannelPlacement(val personal: Boolean, val sessionId: String, val sessionRevision: ULong,
+    val progress: Float?, val continueIndex: Int?, val title: String? = null,
+    val poster: com.ferrex.android.core.artwork.ArtworkVariant? = null,
+    val backdrop: com.ferrex.android.core.artwork.ArtworkVariant? = null,
+    val hasPosition: Boolean = progress != null)
 /** A Home answer client-core decoded and checked against its read (HomeClientCore.kt). */
 internal data class HomeResponse(
     val schema_version: Int, val server_id: String, val authority: HomeAuthority,
@@ -81,6 +87,7 @@ internal data class HomeResponse(
     val row_sources: HomeRowSources? = null,
     val channels_config_v1: HomeChannelsConfigState? = null,
     val continue_channel_ids: List<String> = emptyList(),
+    val channelPlacements: Map<String, HomeChannelPlacement> = emptyMap(),
 )
 @Serializable internal data class HomePreference(val row_key: String, val hidden: Boolean, val pinned: Boolean, val position: Int)
 internal fun homePreferences(rows: List<HomePreference>, sourceAware: Boolean = rows.any { it.row_key == "channels" }) {

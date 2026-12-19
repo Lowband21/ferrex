@@ -450,6 +450,9 @@ internal fun TvHomeScreen(
         channelFeature?.feature?.controller?.admittedState() ?: com.ferrex.android.core.channels.ChannelFeatureState()
     }
     val channelVisible = childScreen == TvHomeChild.Channels && playbackSession?.activeRoute == null && !modalVisible
+    LaunchedEffect(channelVisible, admittedChannels.binding, channelFeature) {
+        if (channelVisible) admittedChannels.binding?.let { channelFeature?.feature?.controller?.ensureDirectory(it) }
+    }
     val channelViewCaller = nav.caller
     /** Opens [route]'s detail over the frame [caller] names; a late open opens nothing (I2). */
     fun openDetail(route: MediaRouteArgs, caller: CallerToken = nav.caller) {
@@ -1057,12 +1060,12 @@ internal fun TvHomeScreen(
             else -> return
         })
     }
-    fun playResolved(detail: DetailLoadResult) {
+    fun playResolved(detail: DetailLoadResult, home: HomePlayCapture? = null) {
         val page = DetailPageMapper.toPage(detail, watchState = watchRepository?.state?.value ?: watchState,
             networkActionsEnabled = detailConnectionUi.networkActionsEnabled, networkActionMessage = detailConnectionUi.networkActionMessage)
         val action = page.actions.firstOrNull { it.kind == DetailPageActionKind.Resume && it.enabled && it.playbackContract != null }
             ?: page.actions.firstOrNull { it.kind == DetailPageActionKind.Play && it.enabled && it.playbackContract != null }
-        if (action?.playbackContract != null) launchPlayback(action.playbackContract)
+        if (action?.playbackContract != null) launchPlayback(home?.start(action.playbackContract) ?: action.playbackContract)
         else playbackNotice = page.actions.firstOrNull { it.kind in setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume) }?.disabledReason ?: "Playback is unavailable. Use Retry in Details."
     }
     val browsePlayActions = remember(repositoryState, watchState, browseBinding, state.online,
@@ -1176,7 +1179,7 @@ internal fun TvHomeScreen(
             if (!currentPlay()) return@launch
             homePlayRequest = null
             // Inline Resume keeps Home as the caller; Details is a separate explicit action.
-            playResolved(detail)
+            playResolved(detail, capture)
         }
     }
     fun openHomeRow(rowKey: String) {
@@ -1207,31 +1210,39 @@ internal fun TvHomeScreen(
             val card = cards[id]?.takeIf(read.identityCurrent)
             fun currentSource() = homeActionAllowed() && read.current() && id in read.channelIds
             fun currentPlay() = currentSource() && card != null && read.cardCurrent(card)
-            val play = card?.let { channelFeature?.captureHomePlay?.invoke(requireNotNull(read.presentation?.key), it, ::currentPlay) {
+            val play = card?.takeIf { it.hasProgrammeOrSources }?.let { channelFeature?.captureHomePlay?.invoke(requireNotNull(read.presentation?.key), it, ::currentPlay) {
                 if (read.current()) playbackNotice = "Channel action unavailable. Open the channel to review."
             } }
-            com.ferrex.android.tv.ui.channels.TvHomeChannelActions(onOpen = {
+            // Off-screen shelf cards need a focus target so the D-pad can reveal them.
+            // Explicitly unavailable cards have no actions.
+            val available = read.presentation?.supported != false && id !in read.presentation?.unavailableChannelIds.orEmpty() &&
+                (card != null || read.presentation?.failure == null)
+            com.ferrex.android.tv.ui.channels.TvHomeChannelActions(onOpen = if (!available) null else ({
                 val feature = channelFeature?.feature
                 val fence = feature?.currentFence()
-                if (currentSource() && feature != null && fence != null && feature.open(fence, id)) {
+                if (currentSource() && (card == null || read.identityCurrent(card)) &&
+                    feature != null && fence != null && feature.open(fence, id)) {
                     homePlayRequest = null; homeChannelReturnId = id; nav.selectDestination(NavDestination.CHANNELS)
                 }
-            }, play = play?.let { admitted -> com.ferrex.android.tv.ui.channels.TvHomeChannelPlayAction(admitted.label, currentPlay()) {
-                if (currentPlay()) admitted.onPlay()
-            } })
+            }), play = play?.let { admitted ->
+                val label = if (read.placements[id].canResume(card)) "Resume" else admitted.label
+                com.ferrex.android.tv.ui.channels.TvHomeChannelPlayAction(label, currentPlay()) {
+                    if (currentPlay()) admitted.onPlay()
+                }
+            })
         }
         buildMap {
             read.configuredRowKey?.let { key ->
                 homeFeature.rows.singleOrNull { it.key == key }?.let { homeRailStates[it.surfaceKey] = read.listState }
                 put(key, com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding(scope to homeFocusRestorer,
                     read.configuredIds, read.presentation, read.listState, actions, read.current, read.onVisibleChannels, read.onRetry,
-                    viewportReceiver = read.viewportReceiver))
+                    viewportReceiver = read.viewportReceiver, placements = read.placements))
             }
             read.continueRowKey?.takeIf { read.continueIds.isNotEmpty() }?.let { key ->
                 put(key, com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding(scope to homeFocusRestorer,
                     read.continueIds, read.presentation,
                     homeRailStates.getOrPut("continue-watching") { androidx.compose.foundation.lazy.LazyListState() },
-                    actions, read.current, {}, read.onRetry))
+                    actions, read.current, {}, read.onRetry, placements = read.placements))
             }
         }
     }.orEmpty()
