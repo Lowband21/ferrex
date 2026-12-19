@@ -230,7 +230,10 @@ async fn canonical_predecessor_upgrades_without_rewriting_existing_rows() {
         &after.1.as_array().unwrap()[..before.1.as_array().unwrap().len()],
         before.1.as_array().unwrap()
     );
-    assert_eq!(after.1.as_array().unwrap().last().unwrap()["version"], 63);
+    assert_eq!(
+        after.1.as_array().unwrap().last().unwrap()["version"],
+        MIGRATOR.iter().last().unwrap().version
+    );
     db.pool().close().await;
     f.cleanup().await;
 }
@@ -383,4 +386,98 @@ async fn pending_bootstrap_still_refuses_a_live_legacy_worker() {
     pool.close().await;
     db.pool().close().await;
     f.cleanup().await;
+}
+
+/// Rehearse the version directly preceding catalog families. Retain both
+/// roots, the scan command receipt, direct progress and the selected file,
+/// including an offline file. Reopening the database must never clone history.
+#[tokio::test]
+async fn catalog_upgrade_keeps_ownership_offline_membership_and_resume() {
+    let f = Fixture::new("catalog").await;
+    let old = f.pool().await;
+    sqlx::query("CREATE SCHEMA ferrex")
+        .execute(&old)
+        .await
+        .unwrap();
+    let pre_catalog = Migrator {
+        migrations: Cow::Owned(
+            MIGRATOR
+                .iter()
+                .take_while(|m| m.description != "catalog library families")
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    assert!(pre_catalog.iter().count() < MIGRATOR.iter().count());
+    pre_catalog.run(&old).await.unwrap();
+    let ids = seed(&old).await;
+    let (actor, library, _, _) = ids;
+    let file = Uuid::new_v4();
+    let film = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    sqlx::query("UPDATE libraries SET paths=ARRAY['/synthetic/bootstrap','/synthetic/annex'] WHERE id=$1")
+        .bind(library.0).execute(&old).await.unwrap();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Restricted','tvshows',ARRAY['/synthetic/other'])")
+        .bind(other).execute(&old).await.unwrap();
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false,revision=revision+1 WHERE account_id=$1")
+        .bind(actor).execute(&old).await.unwrap();
+    sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)")
+        .bind(actor).bind(library.0).execute(&old).await.unwrap();
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size,is_available)
+        VALUES($1,$2,$3,'movie','/synthetic/annex/A.mkv','A.mkv',10,false)")
+        .bind(file).bind(library.0).bind(film).execute(&old).await.unwrap();
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id)
+        VALUES($1,$2,$3,4001,'Offline',1)")
+        .bind(film).bind(library.0).bind(file).execute(&old).await.unwrap();
+    // The direct resume ledger can contain a legacy file alias.
+    sqlx::query("INSERT INTO user_resume_movies(user_id,media_uuid,media_type,position,duration,last_watched)
+        VALUES($1,$2,0,18.5,90,12345)")
+        .bind(actor).bind(file).execute(&old).await.unwrap();
+    let old_rows = catalog_inputs(&old).await;
+    let ledger = history(&old, "ferrex").await;
+    old.close().await;
+    for _ in 0..2 {
+        let db = f.database().await;
+        db.initialize_schema().await.unwrap();
+        let pool = db.pool();
+        let after = history(pool, "ferrex").await;
+        assert_eq!(after.0, ledger.0);
+        assert_eq!(
+            &after.1.as_array().unwrap()[..ledger.1.as_array().unwrap().len()],
+            ledger.1.as_array().unwrap()
+        );
+        assert_eq!(catalog_inputs(pool).await, old_rows);
+        verify_receipt(pool, ids).await;
+        let allowed: Vec<Uuid> =
+            sqlx::query_scalar("SELECT ferrex.content_library_ids($1)")
+                .bind(actor)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(allowed, vec![library.0]);
+        let files:Vec<(Uuid,Uuid,Uuid,bool,bool)>=sqlx::query_as(
+            "SELECT library_id,item_id,asset_id,available,film_file FROM ferrex.catalog_manifest_parts")
+            .fetch_all(pool).await.unwrap();
+        assert_eq!(files, vec![(library.0, film, file, false, true)]);
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM ferrex.catalog_positions")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 0);
+        db.pool().close().await;
+    }
+    f.cleanup().await;
+}
+
+async fn catalog_inputs(pool: &PgPool) -> serde_json::Value {
+    sqlx::query_scalar("SELECT jsonb_build_object(
+         'libraries',(SELECT jsonb_agg(to_jsonb(l)-'private_owner_id' ORDER BY id) FROM ferrex.libraries l),
+         'policy',(SELECT jsonb_agg(to_jsonb(p) ORDER BY account_id) FROM ferrex.account_content_policies p),
+         'grants',(SELECT jsonb_agg(to_jsonb(g) ORDER BY account_id,library_id) FROM ferrex.account_library_grants g),
+         'movies',(SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM ferrex.movie_references m),
+         'files',(SELECT jsonb_agg(to_jsonb(f) ORDER BY id) FROM ferrex.media_files f),
+         'resume',(SELECT jsonb_agg(to_jsonb(r) ORDER BY user_id,media_uuid) FROM ferrex.user_resume_movies r))")
+        .fetch_one(pool).await.unwrap()
 }

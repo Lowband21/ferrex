@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ferrex.catalog_positions SET revision=revision+1,manifest_revision=$5,\n                        location=$6,updated_at=now()\n                  WHERE account_id=$1 AND library_id=$2 AND item_id=$3 AND edition_id=$4 AND revision=$7",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c0831557ecb01dc7473a293aa75856f445cd91df0e3d8288db35e18da02186a8"
+}

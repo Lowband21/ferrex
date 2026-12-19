@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.kind AS \"kind!\", p.edition_id AS \"edition!\", p.rendition_id AS \"rendition!\",\n                      p.content AS \"content!\", p.preference AS \"preference!\"\n                 FROM ferrex.catalog_manifest_parts p\n                 JOIN ferrex.catalog_entries e ON e.id=p.item_id AND e.library_id=p.library_id\n                 JOIN ferrex.libraries l ON l.id=p.library_id AND l.enabled\n                WHERE p.library_id=$1 AND p.item_id=$2\n                  AND ($3::uuid IS NULL OR p.edition_id=$3)\n                  AND ($4::uuid IS NULL OR p.rendition_id=$4)\n                GROUP BY e.kind,p.edition_id,p.rendition_id,p.content,p.preference\n               HAVING bool_and(p.available)\n                ORDER BY p.preference,p.edition_id,p.rendition_id LIMIT $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "edition!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "rendition!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "content!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "preference!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "07d156aa6f7557e36b0dadd8267702d07082efb32eb4122a6e7d2efe014e8bdc"
+}

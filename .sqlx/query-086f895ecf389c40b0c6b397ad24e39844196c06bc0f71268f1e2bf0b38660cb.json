@@ -1,0 +1,98 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.kind AS \"kind!\",p.manifest_revision AS \"revision!\",p.content AS \"content!\",\n                      p.part_id AS \"part!\",p.asset_id AS \"asset!\",p.asset_revision AS \"asset_revision!\",\n                      p.duration_ms AS \"duration_ms?\",p.start_ms AS \"start_ms?\",p.end_ms AS \"end_ms?\",\n                      p.shared_ordinal AS \"shared_ordinal?\",p.film_file AS \"film_file!\",\n                      p.available AS \"available!\",p.position AS \"position!\"\n                 FROM ferrex.catalog_manifest_parts p\n                 JOIN ferrex.catalog_entries e ON e.id=p.item_id AND e.library_id=p.library_id\n                 JOIN ferrex.libraries l ON l.id=p.library_id AND l.enabled\n                WHERE p.library_id=$1 AND p.item_id=$2 AND p.edition_id=$3 AND p.rendition_id=$4\n                ORDER BY p.position LIMIT $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "content!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "part!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "asset!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "asset_revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "duration_ms?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "start_ms?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "end_ms?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "shared_ordinal?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 10,
+        "name": "film_file!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 11,
+        "name": "available!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 12,
+        "name": "position!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "086f895ecf389c40b0c6b397ad24e39844196c06bc0f71268f1e2bf0b38660cb"
+}

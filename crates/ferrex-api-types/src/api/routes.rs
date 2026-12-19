@@ -6,6 +6,24 @@ macro_rules! v1_path {
 
 /// Versioned API route definitions shared across Ferrex services
 pub mod v1 {
+    /// One coordinated catalog schema shared by every host.
+    pub mod catalog {
+        pub const LIBRARIES: &str = v1_path!("/catalog/libraries");
+        pub const MEMBERSHIP: &str = v1_path!("/catalog/membership");
+        pub const SCAN: &str = v1_path!("/catalog/libraries/{library}/scan");
+        pub const PAGE: &str = v1_path!("/catalog/page");
+        pub const CHANGES: &str = v1_path!("/catalog/changes");
+        pub const CHILDREN: &str = v1_path!("/catalog/children");
+        pub const DETAIL: &str = v1_path!("/catalog/detail");
+        pub const OPEN: &str = v1_path!("/catalog/open");
+        pub const POSITION: &str = v1_path!("/catalog/position");
+        pub const ARTWORK: &str =
+            v1_path!("/catalog/{library}/{item}/artwork/{slot}/{revision}");
+        pub const RESOURCE: &str = v1_path!(
+            "/catalog/{library}/{item}/{edition}/{rendition}/{part}/{manifest_revision}/{asset_revision}"
+        );
+    }
+
     pub mod artwork {
         pub const ENTITY: &str = v1_path!("/artwork/{kind}/{id}");
         pub const UPLOAD: &str = v1_path!("/artwork/uploads/{id}");

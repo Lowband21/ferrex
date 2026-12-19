@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT revision AS \"revision!\",library_type AS \"family!\" FROM ferrex.catalog_directory\n                WHERE library_id=$1 AND enabled",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "family!",
+        "type_info": "Varchar"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "84085a99d53f7350f62eb062927b513a2d8fa14502a26901d3799ccdbb513ef3"
+}

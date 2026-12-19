@@ -4,6 +4,9 @@
 //! so the media domain can stay decoupled from runtime dependencies.
 
 #[cfg(feature = "database")]
+pub mod catalog_file;
+
+#[cfg(feature = "database")]
 pub mod image_service;
 
 #[cfg(feature = "database")]

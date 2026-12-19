@@ -1,5 +1,6 @@
 //! PostgreSQL-backed repository implementations.
 
+pub mod catalog;
 pub mod channels;
 mod collection_rule_evaluator;
 pub mod collections;

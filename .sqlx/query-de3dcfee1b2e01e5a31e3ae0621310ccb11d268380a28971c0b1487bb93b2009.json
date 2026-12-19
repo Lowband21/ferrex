@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT revision FROM ferrex.catalog_position_receipts\n                  WHERE account_id=$1 AND operation_id=$2 AND library_id=$3 AND request=$4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "de3dcfee1b2e01e5a31e3ae0621310ccb11d268380a28971c0b1487bb93b2009"
+}
