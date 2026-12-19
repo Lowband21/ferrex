@@ -13,8 +13,12 @@ use crate::{
     types::watch::EpisodeKey,
 };
 use chrono::Utc;
-use ferrex_model::VideoMediaType;
+use ferrex_model::{
+    MediaID, VideoMediaType,
+    channels::{CanonicalMediaKey, CanonicalProvider},
+};
 use sqlx::{Postgres, Transaction};
+use std::collections::HashMap;
 use tracing::info;
 use uuid::Uuid;
 
@@ -40,6 +44,7 @@ struct PreparedTargetRow {
     season_number: Option<i16>,
     episode_number: Option<i16>,
     episode_identity_consistent: bool,
+    title: Option<String>,
 }
 
 // Every source-derived field, including the complete alias set and episode
@@ -88,6 +93,123 @@ fn check_type(requested: VideoMediaType, actual: VideoMediaType) -> Result<()> {
     Ok(())
 }
 
+fn canonical_key(
+    row: &PreparedTargetRow,
+    media_type: VideoMediaType,
+) -> Option<CanonicalMediaKey> {
+    match media_type {
+        VideoMediaType::Movie => {
+            row.tmdb_movie_id.filter(|id| *id > 0).map(|id| {
+                CanonicalMediaKey::Movie {
+                    provider: CanonicalProvider::Tmdb,
+                    movie_id: id as u64,
+                }
+            })
+        }
+        VideoMediaType::Episode
+            if row.tmdb_series_id == row.resolved_series_id
+                && row.episode_identity_consistent =>
+        {
+            match (row.tmdb_series_id, row.season_number, row.episode_number) {
+                (Some(id), Some(season), Some(episode))
+                    if id > 0 && season >= 0 && episode >= 0 =>
+                {
+                    Some(CanonicalMediaKey::Episode {
+                        provider: CanonicalProvider::Tmdb,
+                        series_id: id as u64,
+                        season_number: season as u16,
+                        episode_number: episode as u16,
+                    })
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+async fn targets_on(
+    tx: &mut Transaction<'_, Postgres>,
+    corpus: &AuthorizedCorpus,
+    ids: &[Uuid],
+    kinds: &[String],
+    hint: Option<Uuid>,
+    summary: bool,
+) -> Result<Vec<PreparedTargetRow>> {
+    debug_assert_eq!(ids.len(), kinds.len());
+    debug_assert!(if summary {
+        hint.is_none()
+    } else {
+        ids.len() == 1
+    });
+    let libraries: Vec<Uuid> =
+        corpus.library_ids().iter().map(|id| id.0).collect();
+    // Only a write can return the one bounded cleanup array and a second
+    // hint row. A read has exactly one fixed-shape result per input.
+    Ok(sqlx::query_file_as!(
+        PreparedTargetRow,
+        "src/database/repositories/watch_status/prepare_progress.sql",
+        ids,
+        kinds,
+        hint,
+        &libraries,
+        MAX_WATCH_PROGRESS_CLEANUP_UUIDS as i64,
+        (MAX_WATCH_PROGRESS_CLEANUP_UUIDS + 1) as i64,
+        summary
+    )
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+/// Use the writer's ownership, alias ambiguity and canonical-key checks for
+/// the two visible programmes per channel. No writer or cleanup is invoked.
+pub(crate) async fn programme_identities_on(
+    tx: &mut Transaction<'_, Postgres>,
+    corpus: &AuthorizedCorpus,
+    media: &[MediaID],
+) -> Result<HashMap<MediaID, (CanonicalMediaKey, String)>> {
+    if media.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut ids = Vec::with_capacity(media.len());
+    let mut kinds = Vec::with_capacity(media.len());
+    for target in media {
+        let kind = match target {
+            MediaID::Movie(_) => "movie",
+            MediaID::Episode(_) => "episode",
+            _ => {
+                return Err(MediaError::InvalidMedia(
+                    "watch_concrete_target_required".into(),
+                ));
+            }
+        };
+        ids.push(*target.as_uuid());
+        kinds.push(kind.to_owned());
+    }
+    let rows = targets_on(tx, corpus, &ids, &kinds, None, true).await?;
+    let mut result = HashMap::new();
+    for row in rows {
+        let Ok(kind) = check_owned(&row) else {
+            continue;
+        };
+        if check_footprint(&row).is_err() {
+            continue;
+        }
+        let id = media[row.slot as usize];
+        let expected = match id {
+            MediaID::Movie(_) => VideoMediaType::Movie,
+            MediaID::Episode(_) => VideoMediaType::Episode,
+            _ => continue,
+        };
+        check_type(expected, kind)?;
+        if let (Some(key), Some(title)) = (canonical_key(&row, kind), row.title)
+        {
+            result.insert(id, (key, title));
+        }
+    }
+    Ok(result)
+}
+
 pub(super) async fn prepare_on(
     tx: &mut Transaction<'_, Postgres>,
     corpus: &AuthorizedCorpus,
@@ -98,21 +220,18 @@ pub(super) async fn prepare_on(
             "invalid watch observation".into(),
         ));
     }
-    let libraries: Vec<Uuid> =
-        corpus.library_ids().iter().map(|id| id.0).collect();
-    // The query emits at most TWO fixed-shape rows, and at most ONE array of
-    // 4096 UUIDs. The limit+1 probe and CASE occur before SQLx array decoding.
-    let rows = sqlx::query_file_as!(
-        PreparedTargetRow,
-        "src/database/repositories/watch_status/prepare_progress.sql",
-        input.media_id,
-        input.media_type.map(|t| t.to_string().to_ascii_lowercase()),
+    let kind = input
+        .media_type
+        .map(|t| t.to_string().to_ascii_lowercase())
+        .unwrap_or_default();
+    let rows = targets_on(
+        tx,
+        corpus,
+        &[input.media_id],
+        &[kind],
         input.last_media_uuid,
-        &libraries,
-        MAX_WATCH_PROGRESS_CLEANUP_UUIDS as i64,
-        (MAX_WATCH_PROGRESS_CLEANUP_UUIDS + 1) as i64
+        false,
     )
-    .fetch_all(&mut **tx)
     .await?;
     let mut rows = rows.into_iter();
     let row = rows.next().ok_or_else(missing)?;
@@ -158,36 +277,7 @@ pub(super) async fn prepare_on(
             || input.validation == WatchProgressValidation::ExistingStreaming)
             .then_some(input.media_id)
     });
-    use ferrex_model::channels::{CanonicalMediaKey, CanonicalProvider};
-    let canonical_key = match media_type {
-        VideoMediaType::Movie => {
-            row.tmdb_movie_id.filter(|id| *id > 0).map(|id| {
-                CanonicalMediaKey::Movie {
-                    provider: CanonicalProvider::Tmdb,
-                    movie_id: id as u64,
-                }
-            })
-        }
-        VideoMediaType::Episode
-            if row.tmdb_series_id == row.resolved_series_id
-                && row.episode_identity_consistent =>
-        {
-            match (row.tmdb_series_id, row.season_number, row.episode_number) {
-                (Some(id), Some(season), Some(episode))
-                    if id > 0 && season >= 0 && episode >= 0 =>
-                {
-                    Some(CanonicalMediaKey::Episode {
-                        provider: CanonicalProvider::Tmdb,
-                        series_id: id as u64,
-                        season_number: season as u16,
-                        episode_number: episode as u16,
-                    })
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    };
+    let canonical_key = canonical_key(&row, media_type);
     Ok(PreparedProgress {
         canonical_key,
         progress: UpdateProgressRequest {

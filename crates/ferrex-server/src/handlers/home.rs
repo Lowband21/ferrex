@@ -77,9 +77,12 @@ async fn project(
     // visits members in order, so the first failure and its consequence (a
     // conflict, or an unavailable row) are the ones the per-member reads
     // produced. A failed batch surfaces at the first member that needed it.
-    let batched = members
-        .iter()
-        .map(|member| member.media_id)
+    // Use the same typed authority checks once per row. Awaiting media and
+    // both artwork permissions per card held up every later row on cold Home.
+    let ids: Vec<_> = members.iter().map(|member| member.media_id).collect();
+    let allowed = uow.content_access.ensure_media_access_many(c, &ids).await?;
+    let batched = ids
+        .into_iter()
         .filter(|id| matches!(id, MediaID::Movie(_) | MediaID::Series(_)))
         .collect::<Vec<_>>();
     let mut fields = if batched.is_empty() {
@@ -89,11 +92,7 @@ async fn project(
     };
     let mut items = vec![];
     for member in members {
-        if !uow
-            .content_access
-            .ensure_media_access(c, member.media_id)
-            .await?
-        {
+        if !allowed.contains(&member.media_id) {
             return Err(AppError::conflict("home_authority_changed"));
         }
         let mut item = DiscoveryItem::new(member.media_id, member.title);
@@ -171,16 +170,33 @@ async fn project(
             .release_date
             .as_deref()
             .and_then(release_year_from_date);
-        for art in [&mut item.poster_iid, &mut item.backdrop_iid] {
-            if let Some(id) = *art {
-                if !uow.content_access.ensure_image_access(c, id).await? {
-                    *art = None;
-                }
-            }
-        }
         items.push(item);
     }
+    authorize_row_art(state, c, &mut items).await?;
     Ok(items)
+}
+
+async fn authorize_row_art(
+    state: &AppState,
+    c: &AuthorizedCorpus,
+    items: &mut [DiscoveryItem],
+) -> AppResult<()> {
+    let iids: Vec<_> = items
+        .iter()
+        .flat_map(|item| [item.poster_iid, item.backdrop_iid])
+        .flatten()
+        .collect();
+    let allowed = state
+        .unit_of_work()
+        .content_access
+        .ensure_images_access(c, &iids)
+        .await?;
+    for item in items {
+        item.poster_iid = item.poster_iid.filter(|iid| allowed.contains(iid));
+        item.backdrop_iid =
+            item.backdrop_iid.filter(|iid| allowed.contains(iid));
+    }
+    Ok(())
 }
 
 async fn project_continue_backdrops(
@@ -220,7 +236,7 @@ async fn project_continue_backdrops(
         Err(MediaError::Conflict(reason))
             if reason == CATALOG_INDEX_PREPARING =>
         {
-            return Ok(());
+            return authorize_row_art(state, c, items).await;
         }
         Err(error) => return Err(error.into()),
     };
@@ -230,25 +246,15 @@ async fn project_continue_backdrops(
     let cards = cards.data.ok_or_else(|| {
         AppError::internal("home_card_projection_unavailable")
     })?;
-    for card in cards.items {
-        if let Some(id) = card.summary.and_then(|summary| summary.backdrop_iid)
-        {
-            if state
-                .unit_of_work()
-                .content_access
-                .ensure_image_access(c, id)
-                .await?
-            {
-                for item in items
-                    .iter_mut()
-                    .filter(|item| item.media_id == card.media_id)
-                {
-                    item.backdrop_iid = Some(id);
-                }
-            }
-        }
+    let backdrops: HashMap<_, _> = cards
+        .items
+        .into_iter()
+        .filter_map(|card| Some((card.media_id, card.summary?.backdrop_iid?)))
+        .collect();
+    for item in items.iter_mut() {
+        item.backdrop_iid = backdrops.get(&item.media_id).copied();
     }
-    Ok(())
+    authorize_row_art(state, c, items).await
 }
 pub async fn read(
     State(state): State<AppState>,

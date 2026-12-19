@@ -1667,14 +1667,12 @@ async fn continue_watching_statement_count_is_bounded_by_limit() -> Result<()> {
     assert_eq!(measured[0].0, 10);
     assert_eq!(measured[1].0, 20);
     assert!(
-        measured[0].1 > 10,
-        "sqlx statement events were not observed"
+        measured[0].1 >= 2 && measured[0].1 <= 10,
+        "expected bounded corpus, movie and series reads: {measured:?}"
     );
-    // 190 extra watched series may add at most the 10 extra admitted items'
-    // resume statements, never one statement per candidate series.
-    assert!(
-        measured[1].1 <= measured[0].1 + 10,
-        "continue statements grew with candidates: {measured:?}"
+    assert_eq!(
+        measured[0].1, measured[1].1,
+        "choosing more episode targets should require no extra reads"
     );
 
     drop(repo);

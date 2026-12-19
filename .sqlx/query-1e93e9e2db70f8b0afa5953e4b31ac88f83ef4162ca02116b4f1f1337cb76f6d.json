@@ -1,0 +1,112 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- A single write supplies one target and an optional file hint. A read\n-- supplies a bounded window of targets without a hint or cleanup arrays.\nWITH target AS MATERIALIZED (\n    SELECT (v.ordinal-1)::integer AS slot, v.raw_id, COALESCE(f.media_id,v.raw_id) AS logical_id,\n        COALESCE(f.media_type::text,NULLIF(v.kind,''),\n            CASE WHEN EXISTS(SELECT 1 FROM movie_references WHERE id=v.raw_id) THEN 'movie'\n                 WHEN EXISTS(SELECT 1 FROM episode_references WHERE id=v.raw_id) THEN 'episode' END) AS kind,\n        f.id IS NOT NULL AS is_alias, f.is_available AS input_available\n    FROM unnest($1::uuid[],$2::text[]) WITH ORDINALITY AS v(raw_id,kind,ordinal)\n    LEFT JOIN media_files f ON f.id=v.raw_id\n), inputs AS MATERIALIZED (\n    SELECT t.* FROM target t\n    UNION ALL\n    SELECT 1,$3::uuid,CASE\n            WHEN t.kind='episode' AND f.media_type='episode'\n                AND EXISTS (SELECT 1 FROM episode_file_memberships m\n                    WHERE m.file_id=f.id AND m.episode_id=t.logical_id)\n                THEN t.logical_id\n            ELSE COALESCE(f.media_id,$3) END,COALESCE(f.media_type::text,t.kind),\n        f.id IS NOT NULL,f.is_available\n    FROM target t LEFT JOIN media_files f ON f.id=$3\n    WHERE $3::uuid IS NOT NULL AND $3<>t.raw_id AND $3<>t.logical_id\n), ownership AS MATERIALIZED (\n    SELECT i.*, er.tmdb_series_id,er.season_number,er.episode_number,\n        mr.tmdb_id AS tmdb_movie_id, es.tmdb_id AS resolved_series_id,\n        COALESCE(eps.series_id=es.id AND eps.library_id=es.library_id\n            AND eps.season_number=er.season_number AND eps.tmdb_series_id=er.tmdb_series_id,false) AS episode_identity_consistent,\n        COALESCE((NOT i.is_alias OR i.input_available) AND CASE i.kind\n            WHEN 'movie' THEN mr.id IS NOT NULL AND mr.library_id=ANY($4::uuid[])\n                AND cf.id=mr.file_id AND cf.media_id=mr.id AND cf.media_type='movie'\n                AND cf.library_id=mr.library_id AND cf.is_available\n                AND (NOT i.is_alias OR cf.id=i.raw_id)\n            WHEN 'episode' THEN er.id IS NOT NULL AND es.library_id=ANY($4::uuid[])\n                AND cf.id=er.file_id AND (cf.media_id=er.id OR EXISTS (SELECT 1 FROM episode_file_memberships m WHERE m.file_id=cf.id AND m.episode_id=er.id)) AND cf.media_type='episode'\n                AND cf.library_id=es.library_id AND cf.is_available\n                AND (NOT i.is_alias OR cf.id=i.raw_id)\n            WHEN 'series' THEN sr.id IS NOT NULL AND sr.library_id=ANY($4::uuid[])\n            WHEN 'season' THEN se.id IS NOT NULL AND se.library_id=ANY($4::uuid[])\n                AND se.library_id=ss.library_id\n            ELSE false END,false) AS owned\n    FROM inputs i\n    LEFT JOIN movie_references mr ON i.kind='movie' AND mr.id=i.logical_id\n    LEFT JOIN episode_references er ON i.kind='episode' AND er.id=i.logical_id\n    LEFT JOIN series es ON es.id=er.series_id\n    LEFT JOIN season_references eps ON eps.id=er.season_id\n    LEFT JOIN series sr ON i.kind='series' AND sr.id=i.logical_id\n    LEFT JOIN season_references se ON i.kind='season' AND se.id=i.logical_id\n    LEFT JOIN series ss ON ss.id=se.series_id\n    LEFT JOIN media_files cf ON cf.id=COALESCE(mr.file_id,er.file_id)\n), cleanup AS MATERIALIZED (\n    SELECT i.slot,c.id FROM ownership i CROSS JOIN LATERAL (\n        SELECT i.logical_id AS id\n        UNION ALL\n        SELECT f.id FROM media_files f WHERE f.media_id=i.logical_id AND f.id<>i.logical_id\n        LIMIT $6::bigint\n    ) c WHERE i.owned\n)\nSELECT i.slot AS \"slot!\",i.logical_id AS \"logical_id!\",i.kind AS \"kind?\",i.is_alias AS \"is_alias!\",i.owned AS \"owned!\",\n    EXISTS(SELECT 1 FROM media_files f WHERE f.id=i.logical_id\n        AND (f.media_id<>i.logical_id OR f.media_type::text<>i.kind))\n    OR EXISTS(\n        SELECT 1 FROM cleanup c JOIN movie_references r ON r.id=c.id\n            WHERE c.slot=i.slot AND (c.id<>i.logical_id OR i.kind<>'movie')\n        UNION ALL SELECT 1 FROM cleanup c JOIN episode_references r ON r.id=c.id\n            WHERE c.slot=i.slot AND (c.id<>i.logical_id OR i.kind<>'episode')\n        UNION ALL SELECT 1 FROM cleanup c JOIN series r ON r.id=c.id\n            WHERE c.slot=i.slot AND (c.id<>i.logical_id OR i.kind<>'series')\n        UNION ALL SELECT 1 FROM cleanup c JOIN season_references r ON r.id=c.id\n            WHERE c.slot=i.slot AND (c.id<>i.logical_id OR i.kind<>'season')\n    ) AS \"ambiguous!\",\n    (SELECT count(*) FROM cleanup c WHERE c.slot=i.slot)>$5::bigint AS \"overflow!\",\n    CASE WHEN NOT $7::boolean AND i.slot=0 AND i.owned\n        AND (SELECT count(*) FROM cleanup c WHERE c.slot=i.slot)<=$5::bigint\n        THEN ARRAY(SELECT c.id FROM cleanup c WHERE c.slot=i.slot)\n        ELSE NULL::uuid[] END AS \"cleanup_ids?\",\n    i.tmdb_series_id AS \"tmdb_series_id?\",i.tmdb_movie_id AS \"tmdb_movie_id?\",\n    i.resolved_series_id AS \"resolved_series_id?\",i.season_number AS \"season_number?\",\n    i.episode_number AS \"episode_number?\",i.episode_identity_consistent AS \"episode_identity_consistent!\",\n    CASE WHEN $7 AND i.owned AND i.raw_id=i.logical_id THEN\n        CASE i.kind WHEN 'movie' THEN\n           (SELECT COALESCE(mm.title,mr.title) FROM movie_references mr\n            LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id WHERE mr.id=i.logical_id LIMIT 1)\n        WHEN 'episode' THEN\n           (SELECT COALESCE(em.name,'Episode '||er.episode_number::text) FROM episode_references er\n            LEFT JOIN episode_metadata em ON em.episode_id=er.id WHERE er.id=i.logical_id LIMIT 1)\n        END\n    END AS \"title?\"\nFROM ownership i ORDER BY i.slot\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "slot!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "logical_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "is_alias!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "owned!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "ambiguous!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "overflow!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "cleanup_ids?",
+        "type_info": "UuidArray"
+      },
+      {
+        "ordinal": 8,
+        "name": "tmdb_series_id?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "tmdb_movie_id?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "resolved_series_id?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "season_number?",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 12,
+        "name": "episode_number?",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 13,
+        "name": "episode_identity_consistent!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 14,
+        "name": "title?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "TextArray",
+        "Uuid",
+        "UuidArray",
+        "Int8",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      false,
+      false,
+      true,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "1e93e9e2db70f8b0afa5953e4b31ac88f83ef4162ca02116b4f1f1337cb76f6d"
+}

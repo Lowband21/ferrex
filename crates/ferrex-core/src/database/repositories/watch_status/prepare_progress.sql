@@ -1,12 +1,15 @@
+-- A single write supplies one target and an optional file hint. A read
+-- supplies a bounded window of targets without a hint or cleanup arrays.
 WITH target AS MATERIALIZED (
-    SELECT $1::uuid AS raw_id, COALESCE(f.media_id,$1) AS logical_id,
-        COALESCE(f.media_type::text,$2::text,
-            CASE WHEN EXISTS(SELECT 1 FROM movie_references WHERE id=$1) THEN 'movie'
-                 WHEN EXISTS(SELECT 1 FROM episode_references WHERE id=$1) THEN 'episode' END) AS kind,
+    SELECT (v.ordinal-1)::integer AS slot, v.raw_id, COALESCE(f.media_id,v.raw_id) AS logical_id,
+        COALESCE(f.media_type::text,NULLIF(v.kind,''),
+            CASE WHEN EXISTS(SELECT 1 FROM movie_references WHERE id=v.raw_id) THEN 'movie'
+                 WHEN EXISTS(SELECT 1 FROM episode_references WHERE id=v.raw_id) THEN 'episode' END) AS kind,
         f.id IS NOT NULL AS is_alias, f.is_available AS input_available
-    FROM (VALUES(1)) v(n) LEFT JOIN media_files f ON f.id=$1
+    FROM unnest($1::uuid[],$2::text[]) WITH ORDINALITY AS v(raw_id,kind,ordinal)
+    LEFT JOIN media_files f ON f.id=v.raw_id
 ), inputs AS MATERIALIZED (
-    SELECT 0::integer AS slot,t.* FROM target t
+    SELECT t.* FROM target t
     UNION ALL
     SELECT 1,$3::uuid,CASE
             WHEN t.kind='episode' AND f.media_type='episode'
@@ -66,11 +69,20 @@ SELECT i.slot AS "slot!",i.logical_id AS "logical_id!",i.kind AS "kind?",i.is_al
             WHERE c.slot=i.slot AND (c.id<>i.logical_id OR i.kind<>'season')
     ) AS "ambiguous!",
     (SELECT count(*) FROM cleanup c WHERE c.slot=i.slot)>$5::bigint AS "overflow!",
-    CASE WHEN i.slot=0 AND i.owned
+    CASE WHEN NOT $7::boolean AND i.slot=0 AND i.owned
         AND (SELECT count(*) FROM cleanup c WHERE c.slot=i.slot)<=$5::bigint
         THEN ARRAY(SELECT c.id FROM cleanup c WHERE c.slot=i.slot)
         ELSE NULL::uuid[] END AS "cleanup_ids?",
     i.tmdb_series_id AS "tmdb_series_id?",i.tmdb_movie_id AS "tmdb_movie_id?",
     i.resolved_series_id AS "resolved_series_id?",i.season_number AS "season_number?",
-    i.episode_number AS "episode_number?",i.episode_identity_consistent AS "episode_identity_consistent!"
+    i.episode_number AS "episode_number?",i.episode_identity_consistent AS "episode_identity_consistent!",
+    CASE WHEN $7 AND i.owned AND i.raw_id=i.logical_id THEN
+        CASE i.kind WHEN 'movie' THEN
+           (SELECT COALESCE(mm.title,mr.title) FROM movie_references mr
+            LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id WHERE mr.id=i.logical_id LIMIT 1)
+        WHEN 'episode' THEN
+           (SELECT COALESCE(em.name,'Episode '||er.episode_number::text) FROM episode_references er
+            LEFT JOIN episode_metadata em ON em.episode_id=er.id WHERE er.id=i.logical_id LIMIT 1)
+        END
+    END AS "title?"
 FROM ownership i ORDER BY i.slot
