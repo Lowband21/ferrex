@@ -1,27 +1,20 @@
-//! Controlled Home channel cards. The parent owns selection, disclosure, image
-//! demand, qualified actions and caller capture; this child only paints them.
+//! The same programme, progress and controls appear in both Home rows. The
+//! runtime supplies measured, authorized data and qualifies every action.
+use super::{ChannelCardStatus, ChannelSlot};
 use crate::domains::ui::views::components::primitives::hint_tooltip;
 use crate::{
-    common::ui_utils::icon_text_with_size,
+    common::ui_utils::{elide_label, icon_text_with_size},
     domains::ui::{
         messages::UiMessage, widgets::keyboard_action::keyboard_action_with_id,
     },
-    infra::{
-        design_tokens::{SizeProvider, SurfaceTokens},
-        shader_widgets::poster::{
-            animation::{AnimatedPosterBounds, PosterAnimationType},
-            artwork::{ReflectedArtwork, ReflectionAxis},
-            poster,
-        },
-        theme::accent,
-    },
+    infra::design_tokens::{SizeProvider, SurfaceTokens},
 };
 use iced::{
     Alignment, Border, Color, Element, Font, Length, Padding,
     font::Weight,
     widget::{
-        Id, Space, button, column, container, pin, row, shader, stack, text,
-        tooltip,
+        Id, Space, button, column, container, pin, progress_bar, row, stack,
+        text, tooltip,
     },
 };
 
@@ -65,86 +58,224 @@ pub struct Ids {
     pub playback: Id,
 }
 
-/// One already-authorized current-item handle, shared by sharp art/reflection.
-/// Both draw IDs are supplied by the owner; this view starts no image request.
 pub struct Artwork {
     pub handle: iced::widget::image::Handle,
-    pub poster_id: u64,
-    pub reflection_id: u64,
+    pub crop: Option<ferrex_core::api::types::artwork::ArtworkCrop>,
 }
 
-/// Explicit owner-supplied presentation. These states do not imply a programme
-/// fact or an action. All states retain the approved fixed artwork bounds.
-pub enum ArtworkPresentation {
-    Loaded(Artwork),
-    /// The current-item/artwork disclosure or handle is still loading.
-    Loading,
-    /// A Current item exists and its artwork is known to be absent.
-    KnownMissing,
-    /// There is no Current item; this is not a missing-artwork diagnosis.
-    NoCurrent,
-}
-
-impl ArtworkPresentation {
-    fn loaded(&self) -> Option<&Artwork> {
-        match self {
-            Self::Loaded(artwork) => Some(artwork),
-            Self::Loading | Self::KnownMissing | Self::NoCurrent => None,
-        }
+impl Artwork {
+    fn image<'a>(&self, width: f32, height: f32) -> Element<'a, UiMessage> {
+        super::super::artwork::card_image(
+            self.handle.clone(),
+            self.crop,
+            width,
+            height,
+        )
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct Item<'a> {
-    pub title: &'a str,
-    pub series: Option<&'a str>,
-    /// Already-formatted canonical coordinates, for example S02E01.
-    pub episode_code: Option<&'a str>,
+#[derive(Clone, Copy)]
+struct Programme<'a> {
+    title: &'a str,
+    series: Option<&'a str>,
+    code: Option<&'a str>,
 }
-
-/// The owner supplies truthful loading/empty/unavailable/source status. A
-/// retained Current is independent of Next or source count and is never hidden.
-#[derive(Debug, Clone, Copy)]
-pub enum Programme<'a> {
-    Item(Item<'a>),
-    Status(&'a str),
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum PlaybackLabel {
-    Play,
-    Resume,
-}
-
-impl PlaybackLabel {
-    fn text(self) -> &'static str {
-        match self {
-            Self::Play => "Play",
-            Self::Resume => "Resume",
-        }
+impl Programme<'_> {
+    fn description(self) -> String {
+        [self.series, self.code, Some(self.title)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 }
 
-pub struct Playback {
-    pub label: PlaybackLabel,
-    pub on_press: UiMessage,
+pub struct Content<'a> {
+    title: &'a str,
+    current: Option<Programme<'a>>,
+    next: Option<Programme<'a>>,
+    status: Option<&'static str>,
+    has_position: bool,
+    progress: Option<f32>,
+}
+
+impl<'a> Content<'a> {
+    pub fn from_slot(
+        state: &'a crate::state::State,
+        slot: &ChannelSlot,
+    ) -> Self {
+        let Some(card) = super::channel_slot_card(state, slot) else {
+            let unavailable = super::channel_slot_status(state, slot)
+                == Some(ChannelCardStatus::Unavailable);
+            let name = super::runtime::channels::loading_title(state, slot);
+            return Self {
+                title: if unavailable {
+                    "Channel unavailable"
+                } else {
+                    name.unwrap_or("Loading channel…")
+                },
+                current: None,
+                next: None,
+                status: name.map(|_| "Loading programme…"),
+                has_position: false,
+                progress: None,
+            };
+        };
+        let programme =
+            |item: &'a ferrex_player_api::channels::ChannelSummaryItemV1| {
+                let meta = super::channel_programme_metadata(state, slot, item);
+                (!meta.unavailable).then_some(Programme {
+                    title: &item.title,
+                    series: meta.series,
+                    code: meta.episode_code,
+                })
+            };
+        let current = card.current.and_then(programme);
+        let next = card.next.and_then(programme);
+        let status = if card.current.is_some() && current.is_none() {
+            Some("Programme unavailable")
+        } else if current.is_some() || next.is_some() {
+            None
+        } else if card.source_count == 0 || card.future_empty {
+            Some("No programmes scheduled")
+        } else if card.preview_stale {
+            Some("Preview unavailable")
+        } else {
+            Some("No current programme")
+        };
+        Self {
+            title: card.title,
+            current,
+            next,
+            status,
+            has_position: card.has_position && current.is_some(),
+            progress: card.progress.filter(|_| current.is_some()),
+        }
+    }
+    fn description(&self) -> String {
+        let mut label = self.title.to_owned();
+        if let Some(item) = self.current {
+            label.push_str(&format!("\nNow playing · {}", item.description()));
+        } else if let Some(status) = self.status {
+            label.push('\n');
+            label.push_str(status);
+        }
+        if let Some(item) = self.next {
+            label.push_str(&format!("\nUp next · {}", item.description()));
+        }
+        label
+    }
 }
 
 pub struct Props<'a> {
     pub layout: Layout,
-    pub title: &'a str,
-    pub current: Programme<'a>,
-    pub next: Programme<'a>,
-    pub artwork: ArtworkPresentation,
+    pub content: Content<'a>,
     pub ids: Ids,
-    /// Body Open is supplied independently of playback eligibility.
     pub open: Option<UiMessage>,
-    pub playback: Option<Playback>,
+    pub playback: Option<UiMessage>,
     pub focus: Focus,
 }
 
-/// Continue Watching shares its wide slot with ordinary media. Artwork leads;
-/// the channel and its resumable programme remain readable below the image.
+/// The current episode keeps its series and episode coordinates even before
+/// poster hydration finishes. Optional information yields space first on a
+/// short TV row. Reading the full tooltip never requires starting playback.
+fn caption<'a>(
+    content: &Content<'a>,
+    layout: Layout,
+    height: f32,
+    sizes: &SizeProvider,
+    surfaces: SurfaceTokens,
+) -> Element<'a, UiMessage> {
+    let primary = surfaces.primary(PRIMARY);
+    let muted = surfaces.secondary(MUTED);
+    let tv = layout == Layout::TenFoot;
+    let title_size = sizes.scale_font(if tv { 21.0 } else { 22.0 });
+    let main_size = sizes.scale_font(if tv { 18.0 } else { 16.0 });
+    let meta_size = sizes.scale_font(if tv { 16.0 } else { 14.0 });
+    let gap = sizes.scale(4.0);
+    let mut lines = column![
+        row![
+            caption_line(
+                content.title.to_owned(),
+                title_size,
+                primary,
+                Weight::Semibold
+            ),
+            icon_text_with_size(
+                lucide_icons::Icon::ChevronRight,
+                sizes.scale_font(17.0)
+            )
+            .color(muted),
+        ]
+        .spacing(gap)
+        .align_y(Alignment::Center)
+    ]
+    .spacing(gap);
+    let mut left = height - title_size * 1.2 - gap;
+    if let Some(item) = content.current {
+        if let Some(code) = item.code {
+            let header = row![
+                text(code)
+                    .size(meta_size)
+                    .color(surfaces.focus(FOCUS))
+                    .wrapping(text::Wrapping::None),
+                caption_line(
+                    item.series.unwrap_or(item.title).to_owned(),
+                    main_size,
+                    primary,
+                    Weight::Semibold,
+                ),
+            ]
+            .spacing(sizes.scale(8.0))
+            .align_y(Alignment::Center);
+            lines = lines.push(header);
+            left -= main_size * 1.3 + gap;
+            if item.series.is_some() && left >= meta_size * 1.3 {
+                lines = lines.push(caption_line(
+                    item.title.to_owned(),
+                    meta_size,
+                    muted,
+                    Weight::Normal,
+                ));
+                left -= meta_size * 1.3 + gap;
+            }
+        } else {
+            lines = lines.push(caption_line(
+                item.title.to_owned(),
+                main_size,
+                primary,
+                Weight::Normal,
+            ));
+            left -= main_size * 1.3 + gap;
+        }
+    } else if let Some(status) = content.status {
+        lines = lines.push(caption_line(
+            status.to_owned(),
+            main_size,
+            muted,
+            Weight::Normal,
+        ));
+        left -= main_size * 1.3 + gap;
+    }
+    if let Some(item) = content.next
+        && left >= meta_size * 1.3
+    {
+        lines = lines.push(caption_line(
+            format!("Up next · {}", item.description()),
+            meta_size,
+            muted,
+            Weight::Normal,
+        ));
+    }
+    container(lines)
+        .width(Length::Fill)
+        .height(height.max(1.0))
+        .clip(true)
+        .into()
+}
+
+/// Wide Resume matches the adjacent movie and series art, reading area and
+/// progress bar. Only the artwork is the native detail focus target.
 pub fn view_continue<'a>(
     props: Props<'a>,
     artwork: Vec<Artwork>,
@@ -153,164 +284,131 @@ pub fn view_continue<'a>(
     surfaces: SurfaceTokens,
 ) -> Element<'a, UiMessage> {
     let scale = sizes.scale;
-    let primary = surfaces.primary(PRIMARY);
-    let muted = surfaces.secondary(MUTED);
     let ink = surfaces.background(INK);
-    let focus_color = surfaces.focus(FOCUS);
-    let focus = props.focus;
-    // Let the channel identity sit on its artwork. Keep the same bounded slot
-    // as ordinary Continue Watching cards, with a compact programme strip.
-    let art_height = (size.height - sizes.scale(128.0)).max(sizes.scale(130.0));
-    let body_height = size.height - sizes.scale(48.0);
-    let current = match props.current {
-        Programme::Item(item) => match (item.series, item.episode_code) {
-            (Some(series), Some(code)) => {
-                format!("{series} · {code}\n{}", item.title)
-            }
-            _ => item.title.to_owned(),
-        },
-        Programme::Status(status) => status.to_owned(),
-    };
-    let next = match props.next {
-        Programme::Item(item) => format!("Next · {}", item.title),
-        Programme::Status(status) => status.to_owned(),
-    };
-    let title = container(
-        text(props.title)
-            .size(sizes.scale_font(22.0))
-            .line_height(1.15)
-            .color(primary)
-            .font(Font {
-                weight: Weight::Semibold,
-                ..Font::DEFAULT
-            }),
+    let wide_height = (size.width * 0.41).clamp(130.0 * scale, 220.0 * scale);
+    let body_height = (size.height - 48.0 * scale).max(1.0);
+    let art_height = wide_height.min((body_height - 98.0 * scale).max(1.0));
+    let header = container(
+        row![
+            icon_text_with_size(
+                lucide_icons::Icon::MonitorPlay,
+                sizes.scale_font(15.0)
+            ),
+            text("Channel").size(sizes.scale_font(13.0))
+        ]
+        .spacing(6.0 * scale)
+        .align_y(Alignment::Center),
     )
-    .width(Length::Fill)
-    .max_height(sizes.scale(54.0))
-    .clip(true);
-    let art = stack![
-        collage(artwork, size.width, art_height, ink, scale),
-        container(title)
-            .padding([sizes.scale(12.0), sizes.scale(16.0)])
-            .width(size.width)
-            .height(art_height)
-            .align_y(Alignment::End),
-        container(Space::new())
-            .width(size.width)
-            .height(art_height)
-            .style(move |_| container::Style {
-                border: Border {
-                    color: focus_color,
-                    width: if focus == Focus::None {
-                        0.0
-                    } else {
-                        2.0 * scale
+    .padding([4.0 * scale, 9.0 * scale])
+    .style(move |_| container::Style {
+        background: Some(INK.scale_alpha(0.86).into()),
+        text_color: Some(PRIMARY),
+        border: Border {
+            radius: surfaces.control_radius(6.0 * scale).into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let mut art = stack![collage(artwork, size.width, art_height, ink, scale)];
+    if art_height > 44.0 * scale {
+        art = art.push(container(header).padding(12.0 * scale));
+    }
+    let focused = props.focus == Focus::Body;
+    let art = art
+        .push(
+            container(Space::new())
+                .width(size.width)
+                .height(art_height)
+                .style(move |_| container::Style {
+                    border: Border {
+                        color: surfaces.focus(FOCUS),
+                        width: if focused { 3.0 * scale } else { 0.0 },
+                        radius: surfaces.card_radius(10.0 * scale).into(),
                     },
-                    radius: surfaces.card_radius(12.0 * scale).into()
-                },
-                ..Default::default()
-            }),
-    ]
-    .width(size.width)
-    .height(art_height);
+                    ..Default::default()
+                }),
+        )
+        .width(size.width)
+        .height(art_height);
     let art: Element<'a, UiMessage> = match props.open.clone() {
         Some(message) => {
             keyboard_action_with_id(art, message, scale, props.ids.body.clone())
         }
         None => container(art).id(props.ids.body.clone()).into(),
     };
-    let reading = column![
-        container(
-            text(current)
-                .size(sizes.scale_font(15.0))
-                .line_height(1.25)
-                .color(primary)
-        )
-        .width(Length::Fill)
-        .height(sizes.scale(38.0))
-        .clip(true),
-        clipped_line_owned(next, sizes.scale_font(13.0), muted),
-    ]
-    .spacing(sizes.scale(4.0))
-    .padding([sizes.scale(8.0), sizes.scale(16.0)]);
-    let content = column![art, reading].width(size.width).height(body_height);
-    let body = button(content)
-        .padding(0)
-        .width(size.width)
-        .height(body_height)
-        .clip(true)
-        .on_press_maybe(props.open.clone())
-        .style(move |_, status| button::Style {
-            text_color: primary,
-            background: matches!(status, button::Status::Hovered)
-                .then_some(Color::from_rgba(1.0, 1.0, 1.0, 0.04).into()),
-            border: Border {
-                color: focus_color,
-                width: 0.0,
-                radius: surfaces.card_radius(12.0 * scale).into(),
-            },
-            ..Default::default()
-        });
-    let body: Element<'a, UiMessage> = body.into();
-    let description = format!(
-        "{}{}{}",
-        props.title,
-        programme_description("Current", props.current),
-        programme_description("Next", props.next)
-    );
-    let body = hint_tooltip(
-        body,
-        text(description).size(sizes.scale_font(16.0)),
-        tooltip::Position::Top,
-        scale,
+    let pad = 16.0 * scale;
+    let caption_height = (body_height - art_height - 22.0 * scale).max(1.0);
+    let reading = container(column![
+        caption(
+            &props.content,
+            props.layout,
+            caption_height,
+            sizes,
+            surfaces
+        ),
+        Space::new().height(Length::Fill),
+        progress(props.content.progress, scale),
+    ])
+    .height((body_height - art_height).max(1.0))
+    .width(size.width)
+    .padding(
+        Padding::ZERO
+            .top(10.0 * scale)
+            .left(pad)
+            .right(pad)
+            .bottom(4.0 * scale),
     )
-    .snap_within_viewport(true);
-    let controls = playback(
-        props.playback,
-        props.ids.playback,
-        props.layout,
-        focus,
-        sizes,
-        surfaces,
-    );
-    let foreground = column![body, controls]
-        .width(size.width)
-        .height(size.height);
-    // Keep the composed card inside ordinary widget clipping. The legacy
-    // reflected-poster shader can paint beyond a scrolled row's bounds.
-    container(foreground)
-        .id(props.ids.slot)
-        .width(size.width)
-        .height(size.height)
-        .clip(true)
-        .style(move |_| container::Style {
-            background: Some(ink.into()),
-            text_color: Some(primary),
-            border: Border {
-                color: surfaces.surface(EDGE),
-                width: scale,
-                radius: surfaces.card_radius(12.0 * scale).into(),
-            },
-            ..Default::default()
-        })
-        .into()
+    .clip(true);
+    let body = column![art, reading].width(size.width).height(body_height);
+    frame(props, body.into(), size, true, sizes, surfaces)
 }
 
-fn clipped_line_owned<'a>(
+fn progress<'a>(fraction: Option<f32>, scale: f32) -> Element<'a, UiMessage> {
+    match fraction {
+        Some(fraction) => progress_bar(0.0..=1.0, fraction.clamp(0.0, 1.0))
+            .girth(4.0 * scale)
+            .into(),
+        None => Space::new().height(4.0 * scale).into(),
+    }
+}
+
+fn caption_line<'a>(
     content: String,
     size: f32,
     color: Color,
+    weight: Weight,
 ) -> Element<'a, UiMessage> {
-    container(
-        text(content)
-            .size(size)
-            .color(color)
-            .wrapping(text::Wrapping::None),
-    )
-    .width(Length::Fill)
-    .height(size * 1.3)
-    .clip(true)
-    .into()
+    let font = Font {
+        weight,
+        ..Font::with_name("Inter")
+    };
+    let height = if weight == Weight::Semibold { 1.2 } else { 1.3 };
+    // Fit after the episode code and chevron have taken their space. Retain
+    // the shaped line across Home redraws until its inputs or bounds change.
+    let line = iced::widget::lazy(
+        (content, size.to_bits(), weight),
+        move |(value, ..)| {
+            let value = value.replace(['\r', '\n'], " ");
+            iced::widget::responsive(move |bounds| {
+                text(elide_label(&value, bounds.width, size, font))
+                    .size(size)
+                    .font(font)
+                    .shaping(iced::advanced::text::Shaping::Advanced)
+                    .line_height(height)
+                    .wrapping(text::Wrapping::None)
+                    .into()
+            })
+        },
+    );
+    container(line)
+        .style(move |_| container::Style {
+            text_color: Some(color),
+            ..Default::default()
+        })
+        .width(Length::Fill)
+        .height(size * height)
+        .clip(true)
+        .into()
 }
 
 fn collage<'a>(
@@ -321,14 +419,12 @@ fn collage<'a>(
     scale: f32,
 ) -> Element<'a, UiMessage> {
     let count = artwork.len();
+    if count == 0 {
+        return placeholder(width, height, ink, scale);
+    }
     let mut tiles = row![];
     for art in artwork {
-        tiles = tiles.push(
-            iced::widget::image(art.handle)
-                .content_fit(iced::ContentFit::Cover)
-                .width(width / count as f32)
-                .height(height),
-        );
+        tiles = tiles.push(art.image(width / count as f32, height));
     }
     let mut layers = stack![
         container(tiles)
@@ -380,104 +476,100 @@ fn collage<'a>(
             });
     layers.push(fade).width(width).height(height).into()
 }
-
+/// The shelf keeps a portrait for the current programme. The title and
+/// playback target keep their bounds through loading and failed image reads.
 pub fn view<'a>(
     props: Props<'a>,
+    artwork: Option<Artwork>,
     sizes: &SizeProvider,
     surfaces: SurfaceTokens,
 ) -> Element<'a, UiMessage> {
     let size = props.layout.size(sizes);
-    let focus = props.focus;
-    let scale = sizes.scale;
-    let footer_height = sizes.scale(48.0);
-    let body_height = (size.height - footer_height).max(1.0);
-    let ink = surfaces.background(INK);
-    let primary = surfaces.primary(PRIMARY);
-    let muted = surfaces.secondary(MUTED);
-    let focus_color = surfaces.focus(FOCUS);
-    let heading_size = match props.layout {
-        Layout::Desktop => 18.0,
-        Layout::TenFoot => 20.0,
+    let s = sizes.scale;
+    let body_height = size.height - 48.0 * s;
+    let portrait = |width: f32, height: f32| -> Element<'a, UiMessage> {
+        if let Some(art) = &artwork {
+            art.image(width, height)
+        } else {
+            placeholder(width, height, surfaces.background(INK), s)
+        }
     };
-    let heading = row![
-        clipped_line(props.title, sizes.scale_font(heading_size), primary),
-        icon_text_with_size(
-            lucide_icons::Icon::ChevronRight,
-            sizes.scale_font(16.0)
-        )
-        .color(focus_color),
-    ]
-    .spacing(sizes.scale(8.0))
-    .align_y(Alignment::Center);
     let body: Element<'a, UiMessage> = match props.layout {
         Layout::Desktop => column![
-            heading,
             row![
-                portrait(&props.artwork, 56.0, 84.0, 12.0, sizes, surfaces),
-                programme(
-                    "Current",
-                    props.current,
+                portrait(80.0 * s, 120.0 * s),
+                caption(
+                    &props.content,
                     props.layout,
+                    120.0 * s,
                     sizes,
                     surfaces
-                ),
-                programme("Next", props.next, props.layout, sizes, surfaces),
+                )
             ]
-            .spacing(sizes.scale(12.0)),
+            .spacing(14.0 * s),
+            Space::new().height(Length::Fill),
+            progress(props.content.progress, s),
         ]
-        .spacing(sizes.scale(8.0))
-        .padding(
-            Padding::ZERO
-                .top(sizes.scale(12.0))
-                .left(sizes.scale(12.0))
-                .right(sizes.scale(12.0)),
-        )
+        .padding(Padding::ZERO.top(10.0 * s).left(14.0 * s).right(14.0 * s))
         .height(body_height)
         .into(),
         Layout::TenFoot => column![
-            container(portrait(
-                &props.artwork,
-                88.0,
-                132.0,
-                14.0,
-                sizes,
-                surfaces
-            ))
-            .width(Length::Fill)
-            .height(sizes.scale(146.0))
-            .padding(
-                Padding::ZERO.top(sizes.scale(8.0)).bottom(sizes.scale(6.0))
-            )
-            .align_x(Alignment::Center),
-            container(heading)
-                .padding([0.0, sizes.scale(10.0)])
-                .height(sizes.scale(28.0)),
-            container(
-                column![
-                    programme(
-                        "Current",
-                        props.current,
-                        props.layout,
-                        sizes,
-                        surfaces
-                    ),
-                    programme(
-                        "Next",
-                        props.next,
-                        props.layout,
-                        sizes,
-                        surfaces
-                    ),
-                ]
-                .spacing(sizes.scale(6.0))
-            )
-            .padding([0.0, sizes.scale(10.0)]),
+            container(portrait(90.0 * s, 135.0 * s)).center_x(Length::Fill),
+            caption(&props.content, props.layout, 108.0 * s, sizes, surfaces),
+            Space::new().height(Length::Fill),
+            progress(props.content.progress, s),
         ]
+        .spacing(6.0 * s)
+        .padding(Padding::ZERO.top(8.0 * s).left(10.0 * s).right(10.0 * s))
         .height(body_height)
         .into(),
     };
-    let body = button(body)
-        .width(Length::Fill)
+    frame(props, body, size, false, sizes, surfaces)
+}
+
+fn placeholder<'a>(
+    width: f32,
+    height: f32,
+    ink: Color,
+    s: f32,
+) -> Element<'a, UiMessage> {
+    container(
+        icon_text_with_size(
+            lucide_icons::Icon::MonitorPlay,
+            (34.0 * s).min(width * 0.45).min(height * 0.45),
+        )
+        .color(FOCUS.scale_alpha(0.72)),
+    )
+    .center_x(width)
+    .center_y(height)
+    .style(move |_| container::Style {
+        background: Some(
+            iced::gradient::Linear::new(iced::Radians::PI / 3.0)
+                .add_stop(0.0, ink)
+                .add_stop(0.55, READING)
+                .add_stop(1.0, ink)
+                .into(),
+        ),
+        ..Default::default()
+    })
+    .into()
+}
+
+fn frame<'a>(
+    props: Props<'a>,
+    body: Element<'a, UiMessage>,
+    size: iced::Size,
+    wide: bool,
+    sizes: &SizeProvider,
+    surfaces: SurfaceTokens,
+) -> Element<'a, UiMessage> {
+    let s = sizes.scale;
+    let body_height = (size.height - 48.0 * s).max(1.0);
+    let primary = surfaces.primary(PRIMARY);
+    let focus = props.focus;
+    let focus_color = surfaces.focus(FOCUS);
+    let button = button(body)
+        .width(size.width)
         .height(body_height)
         .padding(0)
         .clip(true)
@@ -485,293 +577,67 @@ pub fn view<'a>(
         .style(move |_, status| button::Style {
             text_color: primary,
             background: matches!(status, button::Status::Hovered)
-                .then_some(Color::from_rgba(1.0, 1.0, 1.0, 0.035).into()),
-            border: Border {
-                color: if focus == Focus::Body {
-                    focus_color
-                } else {
-                    Color::TRANSPARENT
-                },
-                width: if focus == Focus::Body {
-                    2.0 * scale
-                } else {
-                    0.0
-                },
-                radius: 0.0.into(),
-            },
+                .then_some(Color::from_rgba(1.0, 1.0, 1.0, 0.06).into()),
             ..Default::default()
         });
-    let body: Element<'a, UiMessage> = match props.open {
-        Some(message) => {
-            keyboard_action_with_id(body, message, scale, props.ids.body)
-        }
-        None => container(body).id(props.ids.body).into(),
+    let body: Element<'a, UiMessage> = if wide {
+        button.into()
+    } else if let Some(open) = props.open {
+        keyboard_action_with_id(button, open, s, props.ids.body)
+    } else {
+        container(button).id(props.ids.body).into()
     };
-    let mut full_text = props.title.to_owned();
-    full_text.push_str(&programme_description("Current", props.current));
-    full_text.push_str(&programme_description("Next", props.next));
-    // Keep full native text and a full-title tooltip; only the reading plane is
-    // clipped. No destructive title truncation or fabricated shortened identity.
     let body = hint_tooltip(
         body,
-        text(full_text).size(sizes.scale_font(16.0)).color(primary),
+        text(props.content.description()).size(sizes.scale_font(16.0)),
         tooltip::Position::Top,
-        scale,
+        s,
     )
     .snap_within_viewport(true);
-    let playback = playback(
+    let label = if props.content.has_position {
+        "Resume"
+    } else {
+        "Play"
+    };
+    let controls = playback(
         props.playback,
         props.ids.playback,
+        label,
         props.layout,
         focus,
         sizes,
         surfaces,
     );
-    let foreground = column![body, playback]
-        .width(size.width)
-        .height(size.height);
-    let plane = reflection(&props.artwork, size, sizes, ink);
-    let edge = container(Space::new())
-        .width(size.width)
-        .height(size.height)
-        .style(move |_| container::Style {
-            border: Border {
-                color: if focus != Focus::None {
-                    focus_color
-                } else {
-                    EDGE
-                },
-                width: scale,
-                radius: surfaces.card_radius(4.0 * scale).into(),
-            },
-            ..Default::default()
-        });
-    container(stack![plane, foreground, edge])
+    container(column![body, controls])
         .id(props.ids.slot)
         .width(size.width)
         .height(size.height)
         .clip(true)
         .style(move |_| container::Style {
-            background: Some(surfaces.surface(READING).into()),
-            text_color: Some(muted),
+            background: Some(surfaces.background(INK).into()),
+            text_color: Some(primary),
             border: Border {
-                color: if focus != Focus::None {
+                color: if focus == Focus::Body && !wide {
                     focus_color
                 } else {
-                    EDGE
+                    surfaces.surface(EDGE)
                 },
-                width: scale,
-                radius: surfaces.card_radius(4.0 * scale).into(),
+                width: if focus == Focus::Body && !wide {
+                    2.5 * s
+                } else {
+                    s
+                },
+                radius: surfaces.card_radius(10.0 * s).into(),
             },
             ..Default::default()
         })
         .into()
 }
 
-fn clipped_line<'a>(
-    content: &'a str,
-    size: f32,
-    color: Color,
-) -> Element<'a, UiMessage> {
-    container(
-        text(content)
-            .size(size)
-            .color(color)
-            .line_height(1.2)
-            .wrapping(text::Wrapping::None)
-            .font(Font {
-                weight: Weight::Semibold,
-                ..Font::DEFAULT
-            }),
-    )
-    .width(Length::Fill)
-    .height(size * 1.2)
-    .clip(true)
-    .into()
-}
-
-fn programme<'a>(
-    cue: &'static str,
-    programme: Programme<'a>,
-    layout: Layout,
-    sizes: &SizeProvider,
-    surfaces: SurfaceTokens,
-) -> Element<'a, UiMessage> {
-    let primary = surfaces.primary(PRIMARY);
-    let muted = surfaces.secondary(MUTED);
-    let (title, item) = match programme {
-        Programme::Item(item) => (item.title, Some(item)),
-        Programme::Status(status) => (status, None),
-    };
-    let (title_size, meta_size, cue_size) = match layout {
-        Layout::Desktop => (16.0, 12.0, 11.0),
-        Layout::TenFoot => (18.0, 14.0, 12.0),
-    };
-    let title_size = sizes.scale_font(title_size);
-    let title_color = if item.is_some() { primary } else { muted };
-    let caption: Element<'a, UiMessage> = match layout {
-        Layout::TenFoot => row![
-            text(cue).size(sizes.scale_font(cue_size)).color(muted),
-            clipped_line(title, title_size, title_color),
-        ]
-        .spacing(sizes.scale(5.0))
-        .align_y(Alignment::Center)
-        .into(),
-        Layout::Desktop => column![
-            text(cue).size(sizes.scale_font(cue_size)).color(muted),
-            container(
-                text(title)
-                    .size(title_size)
-                    .line_height(1.25)
-                    .color(title_color)
-                    .font(Font {
-                        weight: Weight::Semibold,
-                        ..Font::DEFAULT
-                    })
-            )
-            .width(Length::Fill)
-            .height(title_size * 2.5)
-            .clip(true),
-        ]
-        .spacing(sizes.scale(3.0))
-        .into(),
-    };
-    let meta_size = sizes.scale_font(meta_size);
-    let identity: Element<'a, UiMessage> = if let Some(item) = item {
-        let mut identity = iced::widget::Row::new().align_y(Alignment::Center);
-        if let Some(series) = item.series {
-            identity = identity.push(clipped_line(series, meta_size, muted));
-        }
-        if let Some(code) = item.episode_code {
-            if item.series.is_some() {
-                identity =
-                    identity.push(text(" · ").size(meta_size).color(muted));
-            }
-            identity = identity.push(
-                text(code)
-                    .size(meta_size)
-                    .color(muted)
-                    .wrapping(text::Wrapping::None),
-            );
-        }
-        container(identity)
-            .height(meta_size * 1.35)
-            .width(Length::Fill)
-            .clip(true)
-            .into()
-    } else {
-        Space::new().height(meta_size * 1.35).into()
-    };
-    column![caption, identity]
-        .spacing(sizes.scale(1.0))
-        .width(Length::Fill)
-        .into()
-}
-
-fn programme_description(cue: &str, programme: Programme<'_>) -> String {
-    match programme {
-        Programme::Item(item) => format!(
-            "\n{cue}: {}{}{}",
-            item.title,
-            item.series
-                .map_or_else(String::new, |series| format!(" · {series}")),
-            item.episode_code
-                .map_or_else(String::new, |code| format!(" · {code}"))
-        ),
-        Programme::Status(status) => format!("\n{cue}: {status}"),
-    }
-}
-
-fn portrait<'a>(
-    artwork: &ArtworkPresentation,
-    width: f32,
-    height: f32,
-    caption_size: f32,
-    sizes: &SizeProvider,
-    surfaces: SurfaceTokens,
-) -> Element<'a, UiMessage> {
-    let width = sizes.scale(width);
-    let height = sizes.scale(height);
-    if let Some(artwork) = artwork.loaded() {
-        poster(artwork.handle.clone(), Some(artwork.poster_id))
-            .with_tight_bounds(AnimatedPosterBounds::new(width, height))
-            .radius(sizes.scale(2.0))
-            .with_animation(PosterAnimationType::None)
-            .hover_scale_enabled(false)
-            .into()
-    } else {
-        let known_missing =
-            matches!(artwork, ArtworkPresentation::KnownMissing);
-        let content: Element<'a, UiMessage> = if known_missing {
-            text("Missing\nposter")
-                .size(sizes.scale_font(caption_size))
-                .line_height(1.4)
-                .color(surfaces.secondary(MUTED))
-                .align_x(iced::alignment::Horizontal::Center)
-                .into()
-        } else {
-            Space::new().into()
-        };
-        container(content)
-            .width(width)
-            .height(height)
-            .center_x(width)
-            .center_y(height)
-            .style(move |_| container::Style {
-                background: Some(
-                    surfaces
-                        .surface(if known_missing {
-                            Color::from_rgb8(34, 52, 59)
-                        } else {
-                            READING
-                        })
-                        .into(),
-                ),
-                ..Default::default()
-            })
-            .into()
-    }
-}
-
-fn reflection<'a>(
-    artwork: &ArtworkPresentation,
-    size: iced::Size,
-    sizes: &SizeProvider,
-    ink: Color,
-) -> Element<'a, UiMessage> {
-    let Some(artwork) = artwork.loaded() else {
-        return container(Space::new())
-            .width(size.width)
-            .height(size.height)
-            .style(move |_| container::Style {
-                background: Some(ink.into()),
-                ..Default::default()
-            })
-            .into();
-    };
-    // Pin only the reflected half of the existing material into the reading
-    // plane. Its sharp source remains the same 2:3 crop as the visible poster.
-    let extent = size.width * 1.5;
-    let plane = shader(ReflectedArtwork {
-        handle: artwork.handle.clone(),
-        id: artwork.reflection_id,
-        axis: ReflectionAxis::Below,
-        extent,
-        blur_radius: sizes.scale(24.0),
-        fallback: ink,
-    })
-    .width(size.width)
-    .height(extent + size.height);
-    container(pin(plane).y(-extent).width(size.width).height(size.height))
-        .width(size.width)
-        .height(size.height)
-        .clip(true)
-        .into()
-}
-
 fn playback<'a>(
-    playback: Option<Playback>,
+    playback: Option<UiMessage>,
     id: Id,
+    label: &'static str,
     layout: Layout,
     focus: Focus,
     sizes: &SizeProvider,
@@ -784,8 +650,14 @@ fn playback<'a>(
     let scale = sizes.scale;
     let primary = surfaces.primary(PRIMARY);
     let focus_color = surfaces.focus(FOCUS);
+    let [r, g, b, _] = focus_color.into_linear();
+    let selected_text = if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    };
     let label_size = sizes.scale_font(match layout {
-        Layout::Desktop => 13.0,
+        Layout::Desktop => 14.0,
         Layout::TenFoot => 18.0,
     });
     let control = button(
@@ -794,52 +666,59 @@ fn playback<'a>(
                 lucide_icons::Icon::Play,
                 sizes.scale_font(15.0)
             ),
-            text(playback.label.text()).size(label_size),
+            text(label).size(label_size),
         ]
         .spacing(sizes.scale(6.0))
         .align_y(Alignment::Center),
     )
-    .on_press(playback.on_press.clone())
+    .on_press(playback.clone())
     .height(sizes.scale(36.0))
     .padding([sizes.scale(6.0), sizes.scale(10.0)])
-    .style(move |_, status| button::Style {
-        text_color: primary,
-        background: Some(
-            if status == button::Status::Hovered {
-                accent().scale_alpha(0.88)
-            } else {
-                accent().scale_alpha(0.72)
-            }
-            .into(),
-        ),
-        border: Border {
-            color: if focus == Focus::Playback {
-                focus_color
-            } else {
-                EDGE
+    .style(move |_, status| {
+        let selected = focus == Focus::Playback
+            || matches!(
+                status,
+                button::Status::Hovered | button::Status::Pressed
+            );
+        button::Style {
+            text_color: if selected { selected_text } else { primary },
+            background: Some(
+                if selected {
+                    focus_color
+                } else {
+                    surfaces.surface(READING)
+                }
+                .into(),
+            ),
+            border: Border {
+                color: if selected {
+                    focus_color
+                } else {
+                    surfaces.border(EDGE)
+                },
+                width: scale,
+                radius: surfaces.control_radius(7.0 * scale).into(),
             },
-            width: if focus == Focus::Playback {
-                2.0 * scale
-            } else {
-                scale
-            },
-            radius: surfaces.control_radius(2.0 * scale).into(),
-        },
-        ..Default::default()
+            ..Default::default()
+        }
     });
     let control = keyboard_action_with_id(
         container(control).height(height).center_y(height),
-        playback.on_press,
+        playback,
         scale,
         id,
     );
     container(control)
         .width(Length::Fill)
         .height(height)
-        .padding([0.0, sizes.scale(10.0)])
-        .align_x(match layout {
-            Layout::Desktop => Alignment::End,
-            Layout::TenFoot => Alignment::Start,
-        })
+        .padding([
+            0.0,
+            sizes.scale(if layout == Layout::Desktop {
+                16.0
+            } else {
+                10.0
+            }),
+        ])
+        .align_x(Alignment::Start)
         .into()
 }

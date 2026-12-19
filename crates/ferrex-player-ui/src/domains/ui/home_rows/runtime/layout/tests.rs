@@ -829,27 +829,48 @@ async fn completion_home_supplied_episode_resume_hydrates_only_exact_target_and_
     };
     use ferrex_core::{
         api::types::discovery::{DiscoveryWatchState, DiscoveryWatchSummary},
-        player_prelude::EpisodeID,
+        player_prelude::{EpisodeID, InProgressItem, UserWatchState},
     };
     let episode = MediaID::Episode(EpisodeID(Uuid::from_u128(21)));
-    for parent in [20, 22] {
+    for (parent, hint, expected) in [
+        (20, DiscoveryPlaybackHint::Resume, 45.0),
+        (20, DiscoveryPlaybackHint::NextEpisode, 0.0),
+        (22, DiscoveryPlaybackHint::Resume, 45.0),
+    ] {
         let configure = |wire: &mut HomeResponse| {
             let item = &mut wire.rows[0].items[2];
-            item.playback.as_mut().unwrap().hint =
-                DiscoveryPlaybackHint::Resume;
-            item.watch = Some(DiscoveryWatchSummary {
-                state: DiscoveryWatchState::InProgress,
-                progress: Some(0.25),
-                position_seconds: Some(45.0),
-                duration_seconds: Some(180.0),
-                last_watched_epoch_seconds: None,
-            });
+            item.playback.as_mut().unwrap().hint = hint;
+            item.watch = (hint == DiscoveryPlaybackHint::Resume).then_some(
+                DiscoveryWatchSummary {
+                    state: DiscoveryWatchState::InProgress,
+                    progress: Some(0.25),
+                    position_seconds: Some(45.0),
+                    duration_seconds: Some(180.0),
+                    last_watched_epoch_seconds: None,
+                },
+            );
         };
         let (mut state, server) = fixture_transport(
             configure,
             vec![reference_route(episode, episode_reference(parent))],
         )
         .await;
+        // The same episode is partially watched through a channel. The
+        // global cache is newer than the direct Resume or Next Up target.
+        let mut watch = UserWatchState {
+            in_progress: Default::default(),
+            completed: Default::default(),
+        };
+        watch.in_progress.insert(
+            *episode.as_uuid(),
+            InProgressItem {
+                media_id: *episode.as_uuid(),
+                position: 115.0,
+                duration: 180.0,
+                last_watched: 2000,
+            },
+        );
+        state.domains.media.state.user_watch_state = Some(watch);
         let key = snapshot(&state)
             .unwrap()
             .occurrences(&snapshot(&state).unwrap().wire().rows[0])
@@ -898,7 +919,7 @@ async fn completion_home_supplied_episode_resume_hydrates_only_exact_target_and_
             assert!(state.domains.ui.state.navigation.playing());
             assert_eq!(
                 state.domains.media.state.pending_resume_position,
-                Some(45.0)
+                Some(expected)
             );
             let mut outputs = iced_runtime::task::into_stream(next).unwrap();
             let mut starts = 0;
@@ -910,7 +931,7 @@ async fn completion_home_supplied_episode_resume_hydrates_only_exact_target_and_
                 )) = output
                 {
                     assert_eq!(start.media.media_id, episode);
-                    assert_eq!(start.position, Some(45.0));
+                    assert_eq!(start.position, Some(expected));
                     starts += 1;
                 }
             }

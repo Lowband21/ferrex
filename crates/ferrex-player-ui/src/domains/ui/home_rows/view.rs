@@ -1,5 +1,5 @@
 //! Existing native carousel/poster composition fed by bounded Home identities.
-use super::{ChannelAction, ChannelCardStatus, ChannelSlot, channel_card};
+use super::{ChannelAction, ChannelSlot, channel_card};
 use super::{
     actions::{self, Action},
     geometry,
@@ -108,22 +108,28 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                     total,
                     carousel,
                     move |index| {
-                        if let Some(slot) = slots.get(index) {
-                            return Some(
-                                container(source_channel_card(
-                                    state,
-                                    slot,
-                                    section.kind
-                                        == HomeRowKind::ContinueWatching,
-                                    geometry,
-                                ))
-                                .width(geometry.card_width)
-                                .height(geometry.card_height)
-                                .into(),
-                            );
-                        }
-                        let (occurrence, item) =
-                            occurrences.get(index - slots.len())?;
+                        use super::presentation::{RowMember, RowOrder};
+                        let ordinal = match RowOrder::from_slot(slots.first())
+                            .member(index)
+                        {
+                            RowMember::Media(ordinal) => ordinal,
+                            RowMember::Channel(ordinal) => {
+                                let slot = slots.get(ordinal)?;
+                                return Some(
+                                    container(source_channel_card(
+                                        state,
+                                        slot,
+                                        section.kind
+                                            == HomeRowKind::ContinueWatching,
+                                        geometry,
+                                    ))
+                                    .width(geometry.card_width)
+                                    .height(geometry.card_height)
+                                    .into(),
+                                );
+                            }
+                        };
+                        let (occurrence, item) = occurrences.get(ordinal)?;
                         Some(
                             container(source_media_card(
                                 state,
@@ -277,53 +283,6 @@ fn source_channel_card<'a>(
     geometry: SurfaceGeometry,
 ) -> Element<'a, UiMessage> {
     let sizes = &state.domains.ui.state.size_provider;
-    let card = super::channel_slot_card(state, slot);
-    let status = super::channel_slot_status(state, slot);
-    let unavailable = status == Some(ChannelCardStatus::Unavailable);
-    let programme = |item: Option<
-        &'a ferrex_player_api::channels::ChannelSummaryItemV1,
-    >,
-                     empty: &'static str| {
-        if let Some(item) = item {
-            let metadata = super::channel_programme_metadata(state, slot, item);
-            if metadata.unavailable {
-                channel_card::Programme::Status("Unavailable")
-            } else {
-                channel_card::Programme::Item(channel_card::Item {
-                    title: &item.title,
-                    series: metadata.series,
-                    episode_code: metadata.episode_code,
-                })
-            }
-        } else {
-            channel_card::Programme::Status(empty)
-        }
-    };
-    let (current, next) = if let Some(card) = card {
-        let next_empty = if card.preview_stale {
-            "Preview unavailable"
-        } else if card.source_count == 0 {
-            "No sources"
-        } else if card.future_empty {
-            "Nothing queued"
-        } else {
-            "No next item"
-        };
-        (
-            programme(card.current, "No current item"),
-            programme(card.next, next_empty),
-        )
-    } else {
-        let label = if unavailable {
-            "Unavailable"
-        } else {
-            "Loading…"
-        };
-        (
-            channel_card::Programme::Status(label),
-            channel_card::Programme::Status(label),
-        )
-    };
     let native_id = |action| {
         slot.action_id(action).unwrap_or_else(|| {
             Id::from(format!(
@@ -341,17 +300,7 @@ fn source_channel_card<'a>(
     };
     let props = channel_card::Props {
         layout: channel_card::Layout::Desktop,
-        title: card.map_or(
-            if unavailable {
-                "Channel unavailable"
-            } else {
-                "Channel"
-            },
-            |c| c.title,
-        ),
-        current,
-        next,
-        artwork: super::channel_artwork_presentation(state, slot),
+        content: channel_card::Content::from_slot(state, slot),
         ids: channel_card::Ids {
             slot: slot.widget_id(),
             body: native_id(ChannelAction::Open),
@@ -362,15 +311,7 @@ fn source_channel_card<'a>(
             state,
             slot,
             ChannelAction::PlayOrResume,
-        )
-        .map(|on_press| channel_card::Playback {
-            label: if card.is_some_and(|c| c.current.is_some()) {
-                channel_card::PlaybackLabel::Resume
-            } else {
-                channel_card::PlaybackLabel::Play
-            },
-            on_press,
-        }),
+        ),
         focus,
     };
     if continue_watching {
@@ -382,7 +323,12 @@ fn source_channel_card<'a>(
             SurfaceTokens::from_sizes(sizes),
         )
     } else {
-        channel_card::view(props, sizes, SurfaceTokens::from_sizes(sizes))
+        channel_card::view(
+            props,
+            super::channel_artwork_presentation(state, slot),
+            sizes,
+            SurfaceTokens::from_sizes(sizes),
+        )
     }
 }
 /// Existing wide/reflection and portrait geometry, independently of Channels.

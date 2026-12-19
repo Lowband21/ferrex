@@ -1155,36 +1155,18 @@ pub fn actual_height(state: &State) -> f32 {
 }
 
 pub(super) fn picker_text_width(label: &str, size: f32) -> f32 {
-    use iced::advanced::text::{Paragraph as _, Shaping, Text, Wrapping};
-    iced::advanced::graphics::text::Paragraph::with_text(Text {
-        content: label,
-        bounds: iced::Size::new(f32::INFINITY, f32::INFINITY),
-        size: size.into(),
-        line_height: Default::default(),
-        font: iced::Font::with_name("Inter"),
-        align_x: Default::default(),
-        align_y: iced::alignment::Vertical::Top,
-        shaping: Shaping::Advanced,
-        wrapping: Wrapping::None,
-    })
-    .min_bounds()
-    .width
-    .ceil()
+    crate::common::ui_utils::label_width(
+        label,
+        size,
+        iced::Font::with_name("Inter"),
+    )
 }
+
 pub(super) fn picker_elide(label: &str, width: f32, size: f32) -> String {
-    if picker_text_width(label, size) <= width {
-        return label.into();
-    }
-    let chars: Vec<_> = label.chars().collect();
-    let (mut low, mut high) = (0, chars.len());
-    while low < high {
-        let mid = (low + high).div_ceil(2);
-        let candidate = format!("{}…", chars[..mid].iter().collect::<String>());
-        if picker_text_width(&candidate, size) <= width {
-            low = mid;
-        } else {
-            high = mid - 1;
-        }
-    }
-    format!("{}…", chars[..low].iter().collect::<String>())
+    crate::common::ui_utils::elide_label(
+        label,
+        width,
+        size,
+        iced::Font::with_name("Inter"),
+    )
 }

@@ -95,6 +95,30 @@ fn visible_receipt(
     })
 }
 
+pub(crate) fn captured_action(
+    message: &crate::common::messages::DomainMessage,
+) -> Option<(Uuid, ChannelAction)> {
+    use crate::common::messages::DomainMessage;
+    use personal::home::HomeChannelIntent;
+    let action = match message {
+        DomainMessage::ContentScoped { message, .. } => {
+            return captured_action(message);
+        }
+        DomainMessage::Ui(UiMessage::Library(LibraryUiMessage::HomeRows(
+            super::super::Message::Channels(Message::Action(action)),
+        ))) => action,
+        _ => return None,
+    };
+    Some(match action.intent {
+        HomeChannelIntent::Open { channel_id, .. } => {
+            (channel_id, ChannelAction::Open)
+        }
+        HomeChannelIntent::PlayOrResume { channel_id, .. } => {
+            (channel_id, ChannelAction::PlayOrResume)
+        }
+    })
+}
+
 fn bound(message: UiMessage) -> Message {
     let UiMessage::Library(LibraryUiMessage::HomeRows(
         super::super::Message::Channels(message),
@@ -152,6 +176,23 @@ async fn continue_channel_slots_keep_row_identity_and_survive_removing_the_optio
                     let mut source = initial.clone();
                     source.schema_version = 2;
                     source.continue_channel_ids = vec![key.channel_id];
+                    source.channel_slots = vec![ferrex_core::api::types::home::HomeChannelSlot {
+                        channel_id: key.channel_id,
+                        title: "Evening queue".into(),
+                        poster:None,
+                        backdrop:Some(ferrex_core::api::types::artwork::ArtworkVariant{
+                            iid:Uuid::from_u128(8_861),
+                            origin:ferrex_core::api::types::artwork::ArtworkOrigin::Uploaded,
+                            image_source:Some(ferrex_core::api::types::artwork::ArtworkImageSource::AttachedBlob),
+                            crop:Default::default(),
+                        }),
+                        kind: ferrex_core::api::types::channels::HomeChannelKindV1::Personal,
+                        session_id: Uuid::from_u128(1001),
+                        session_revision: 2,
+                        position_ms: 30_000,
+                        duration_ms: Some(120_000),
+                        continue_index: Some(1),
+                    }];
                     let row = &mut source.rows[0];
                     row.row_key = "continue_watching".into();
                     row.kind = HomeRowKind::ContinueWatching;
@@ -201,7 +242,14 @@ async fn continue_channel_slots_keep_row_identity_and_survive_removing_the_optio
             follow_role: None,
             source_count: 1,
             future_empty: false,
-            current: None,
+            current: Some(ChannelSummaryItemV1 {
+                media_id: MediaID::Movie(MovieID(Uuid::from_u128(707))),
+                canonical_media_key: None,
+                title: "Playing now".into(),
+                occurrence_id: Some(Uuid::from_u128(708)),
+                turn_id: Some(Uuid::from_u128(709)),
+                source_id: Some(Uuid::from_u128(710)),
+            }),
             next_preview: None,
             preview_revision: None,
             preview_stale: false,
@@ -212,11 +260,22 @@ async fn continue_channel_slots_keep_row_identity_and_survive_removing_the_optio
             summary: HomeChannelSummaryV1,
         ) {
             read_source_home(state).await;
-            let directory = data(state).directory.clone().unwrap();
-            drop(update(
-                state,
-                Message::Directory(directory, Ok(Some(vec![key]))),
-            ));
+            assert!(
+                data(state).directory.is_none(),
+                "typed Home slots skip the directory"
+            );
+            assert_eq!(entries(state), &[key]);
+            assert!(
+                data(state).summaries.is_none(),
+                "summary demand needs visibility"
+            );
+            let slot =
+                super::slots_for_row(state, "continue_watching").remove(0);
+            assert_eq!(
+                super::loading_title(state, &slot),
+                Some("Evening queue")
+            );
+            assert!(super::slot_card(state, &slot).is_none());
             let measured = visible_receipt(state, &[key], true);
             drop(update(state, measured));
             let read = data(state).summaries.clone().unwrap();
@@ -245,6 +304,24 @@ async fn continue_channel_slots_keep_row_identity_and_survive_removing_the_optio
             .pop()
             .unwrap();
         assert_eq!(shelf.key(), resume.key());
+        assert_eq!((shelf.display_index(), resume.display_index()), (0, 1));
+        let chosen = super::card_images(&state, &resume)[0]
+            .unwrap()
+            .request(&state);
+        assert_eq!(chosen.iid, Uuid::from_u128(8_861));
+        assert!(matches!(chosen.size, ferrex_model::ImageSize::Backdrop(_)));
+        assert_ne!(
+            super::card_images(&state, &shelf),
+            super::card_images(&state, &resume)
+        );
+        assert_eq!(
+            super::slot_card(&state, &resume).unwrap().progress,
+            Some(0.25)
+        );
+        assert_eq!(
+            super::slot_card(&state, &shelf).unwrap().progress,
+            Some(0.25)
+        );
         assert_ne!(shelf.widget_id(), resume.widget_id());
         assert_ne!(
             shelf.action_id(ChannelAction::PlayOrResume),
@@ -278,7 +355,7 @@ async fn continue_channel_slots_keep_row_identity_and_survive_removing_the_optio
             drop(leaf::update_tenfoot_home(
                 &mut state,
                 TenFootHomeMessage::Move(
-                    crate::common::focus::SpatialDirection::Right,
+                    crate::common::focus::SpatialDirection::Left,
                 ),
             ));
             let Some(TenFootFocusId::Layout(LayoutFocusId::Item {
@@ -287,7 +364,7 @@ async fn continue_channel_slots_keep_row_identity_and_survive_removing_the_optio
             })) = &state.domains.ui.state.tenfoot_home.focus_id
             else {
                 panic!(
-                    "Right from the channel must reach the direct ordinary card"
+                    "Left from the channel must reach the direct ordinary card"
                 )
             };
             assert_eq!(
@@ -298,13 +375,13 @@ async fn continue_channel_slots_keep_row_identity_and_survive_removing_the_optio
             drop(leaf::update_tenfoot_home(
                 &mut state,
                 TenFootHomeMessage::Move(
-                    crate::common::focus::SpatialDirection::Left,
+                    crate::common::focus::SpatialDirection::Right,
                 ),
             ));
             assert_eq!(
                 state.domains.ui.state.tenfoot_home.focus_id,
                 Some(TenFootFocusId::Layout(channel.clone())),
-                "Left returns to the CW placement, not the same channel in its optional shelf"
+                "Right returns to the CW placement, not the same channel in its optional shelf"
             );
             let last = {
                 let snapshot = super::super::layout::snapshot(&state).unwrap();
@@ -369,10 +446,24 @@ async fn continue_channel_slots_keep_row_identity_and_survive_removing_the_optio
             "one channel appears alongside the three ordinary occurrences"
         );
 
+        // The old position survives a slow refresh, but a captured action
+        // cannot play from that inert presentation.
+        super::super::layout::invalidate(&mut state);
+        drop(reconcile(&mut state));
+        let held = super::slots_for_row(&state, "continue_watching").remove(0);
+        assert_eq!(held.display_index(), 1);
+        assert_eq!(super::loading_title(&state, &held), Some("Evening queue"));
+        assert!(
+            super::slot_action(&state, &held, ChannelAction::PlayOrResume)
+                .is_none()
+        );
+        assert!(!old_action.current(&state));
         {
             let mut stored = wire.lock().unwrap();
             let stored = stored.as_mut().unwrap();
             stored.layout_revision += 1;
+            stored.channel_slots[0].continue_index = Some(0);
+            stored.channel_slots[0].session_revision += 1;
             stored.rows.retain(|row| row.kind != HomeRowKind::Channels);
             let row = &mut stored.rows[0];
             row.items.clear();
@@ -395,6 +486,12 @@ async fn continue_channel_slots_keep_row_identity_and_survive_removing_the_optio
         assert!(
             super::slot_action(&state, &current, ChannelAction::PlayOrResume)
                 .is_some()
+        );
+        assert_eq!(current.display_index(), 0);
+        assert_eq!(
+            super::slot_card(&state, &current).unwrap().progress,
+            None,
+            "an old summary must not borrow a newer session's position"
         );
         let spec = super::super::specs(&state)
             .into_iter()
@@ -643,6 +740,52 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
             Some(CardStatus::Unavailable)
         );
         assert_eq!(card_status(&state, keys[1]), Some(CardStatus::Idle));
+        // Shrinking and expanding the measured viewport should preserve the
+        // committed cards and only read the entering ID. Prior actions expire.
+        let Message::Action(old_press) =
+            bound(action(&state, keys[0], ChannelAction::Open).unwrap())
+        else {
+            panic!()
+        };
+        let pending_art = data(&state)
+            .artwork_read
+            .as_ref()
+            .unwrap()
+            .request
+            .request_id;
+        let narrower = visible_receipt(&state, &visible[..2], true);
+        drop(update(&mut state, narrower));
+        assert!(data(&state).summaries.is_none());
+        assert!(!old_press.current(&state));
+        assert!(
+            card(&state, keys[0]).is_some() && card(&state, keys[17]).is_some()
+        );
+        let wider = visible_receipt(&state, &visible, true);
+        drop(update(&mut state, wider));
+        let pending = data(&state).summaries.clone().unwrap();
+        assert_eq!(pending.keys, [keys[24]]);
+        assert_eq!(
+            data(&state)
+                .artwork_read
+                .as_ref()
+                .unwrap()
+                .request
+                .request_id,
+            pending_art,
+            "revealing and hiding an unavailable channel cannot restart a retained programme read"
+        );
+        drop(update(
+            &mut state,
+            Message::Summaries(
+                pending,
+                Ok(Some(HomeChannelSummariesV1 {
+                    version: 1,
+                    mode: ChannelMode::default(),
+                    cards: vec![],
+                    unavailable_channel_ids: vec![keys[24].channel_id],
+                })),
+            ),
+        ));
         // A poster menu fences channel actions, never the published cards.
         let Message::Action(pressed) =
             bound(action(&state, keys[0], ChannelAction::Open).unwrap())
@@ -1263,6 +1406,14 @@ pub(crate) async fn native_visual_home()
             source.schema_version = 2;
             source.continue_channel_ids =
                 (0..4).map(|n| Uuid::from_u128(9000 + n)).collect();
+            source.channel_slots=source.continue_channel_ids.iter().enumerate().map(|(i,id)|
+                ferrex_core::api::types::home::HomeChannelSlot {
+                    poster:None,backdrop:None,
+                    channel_id:*id, title:format!("Channel {i}"), kind:ferrex_core::api::types::channels::HomeChannelKindV1::Personal,
+                    session_id:Uuid::from_u128(9500+i as u128), session_revision:2,
+                    position_ms:(1+i as u64)*15000, duration_ms:Some(90000),
+                    continue_index:Some([0,1,2,4][i]),
+                }).collect();
             source.rows.truncate(1);
             let row = &mut source.rows[0];
             row.row_key = "continue_watching".into();
@@ -1303,7 +1454,7 @@ pub(crate) async fn native_visual_home()
     .await
 }
 
-/// Directory, summaries and image metadata here are declared visual fixtures,
+/// Summaries and image metadata here are declared visual fixtures,
 /// not server mutation receipts. They use the already admitted Home selection.
 pub(crate) async fn install_native_visual_cards(
     state: &mut crate::state::State,
@@ -1315,14 +1466,8 @@ pub(crate) async fn install_native_visual_cards(
             kind: ChannelKind::Personal,
         })
         .collect();
-    let directory = data(state)
-        .directory
-        .clone()
-        .expect("current selected Home directory");
-    drop(update(
-        state,
-        Message::Directory(directory, Ok(Some(keys.clone()))),
-    ));
+    assert!(data(state).directory.is_none());
+    assert_eq!(entries(state), keys);
     let visibility = visible_receipt(state, &keys, true);
     drop(update(state, visibility));
     let read = data(state)
@@ -1415,8 +1560,13 @@ pub(crate) async fn install_native_visual_cards(
         };
         let media = MediaID::Movie(MovieID(Uuid::from_u128(9100 + n)));
         let d = super::data_mut(state);
-        d.artwork
-            .insert(media, super::ArtworkMetadata::Movie { poster });
+        d.artwork.insert(
+            media,
+            super::ArtworkMetadata::Movie {
+                poster,
+                backdrop: None,
+            },
+        );
         d.artwork_seen.insert(media);
         if let Some(iid) = poster {
             state.image_service.mark_loaded(

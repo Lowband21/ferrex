@@ -213,6 +213,17 @@ pub fn visible_rows(state: &State) -> impl Iterator<Item = &HomeRow> {
         .flat_map(|snapshot| snapshot.wire().rows.iter())
         .filter(|row| !row.hidden && row.kind != HomeRowKind::Channels)
 }
+/// Keep the last authorized row geometry during a same-visit refresh. This
+/// cannot authorize requests or actions. Those require selected_source.
+pub(super) fn displayed_source(
+    state: &State,
+) -> Option<&Arc<ChannelProjection>> {
+    if !current_scene(state) {
+        return None;
+    }
+    snapshot(state)?.channels.as_ref()
+}
+
 /// Only the accepted, settled source-aware snapshot can enroll Home slots.
 pub(super) fn selected_source(
     state: &State,

@@ -120,7 +120,7 @@ pub fn specs(state: &State) -> Vec<RowSpec> {
         .collect()
 }
 pub(super) fn row_total(state: &State, row: &HomeRow) -> usize {
-    super::channel_slots_for_row(state, &row.row_key).len()
+    channels::slot_count(state, &row.row_key)
         + if row.kind == HomeRowKind::Channels {
             0
         } else {
@@ -130,7 +130,7 @@ pub(super) fn row_total(state: &State, row: &HomeRow) -> usize {
 pub(super) fn display_state(state: &State, row: &HomeRow) -> HomeRowState {
     if row.kind == HomeRowKind::ContinueWatching
         && row.state != HomeRowState::Unavailable
-        && !super::channel_slots_for_row(state, &row.row_key).is_empty()
+        && channels::slot_count(state, &row.row_key) > 0
     {
         HomeRowState::Ready
     } else {
@@ -266,12 +266,12 @@ pub fn initialize(state: &mut State) {
             .map_or(width, |vc| vc.viewport_width);
         let total = spec.total;
         let metrics = super::view::row_geometry(state, spec.kind);
-        let channel_scrollable =
-            (!super::channel_slots_for_row(state, &spec.key.query).is_empty()
-                || spec.kind == HomeRowKind::Channels)
-                .then(|| {
-                    super::presentation::channel_scrollable_id(&spec.key.query)
-                });
+        let channel_scrollable = (channels::slot_count(state, &spec.key.query)
+            > 0
+            || spec.kind == HomeRowKind::Channels)
+            .then(|| {
+                super::presentation::channel_scrollable_id(&spec.key.query)
+            });
         let carousel = state.domains.ui.state.carousel_registry.ensure_default(
             spec.key.carousel,
             total,

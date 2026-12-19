@@ -161,6 +161,31 @@ fn dimensions(handle: &Handle) -> Option<(u32, u32)> {
         Handle::Path(..) => None,
     }
 }
+/// Use the same normalized editor crop in lists and detail views. Ordinary
+/// programme images have no crop and need no header or dimension read.
+pub(crate) fn card_image<'a>(
+    handle: Handle,
+    crop: Option<ArtworkCrop>,
+    width: f32,
+    height: f32,
+) -> Element<'a, UiMessage> {
+    let pixels =
+        crop.and_then(|crop| dimensions(&handle).map(|size| (crop, size)));
+    let mut widget = image(handle)
+        .width(width)
+        .height(height)
+        .content_fit(ContentFit::Cover)
+        .border_radius(4.0);
+    if let Some((crop, (w, h))) = pixels {
+        widget = widget.crop(Rectangle {
+            x: u32::from(crop.x) * w / 10000,
+            y: u32::from(crop.y) * h / 10000,
+            width: (u32::from(crop.width) * w / 10000).max(1),
+            height: (u32::from(crop.height) * h / 10000).max(1),
+        });
+    }
+    widget.into()
+}
 fn artwork_image<'a>(
     iid: Option<Uuid>,
     size: Option<ImageSize>,
@@ -173,21 +198,7 @@ fn artwork_image<'a>(
         iid.zip(size).and_then(|(iid, size)| handle_for(iid, size))
     });
     if let Some(handle) = handle {
-        let size = dimensions(&handle);
-        let mut widget = image(handle)
-            .width(width)
-            .height(height)
-            .content_fit(ContentFit::Cover)
-            .border_radius(4.0);
-        if let Some((w, h)) = size {
-            widget = widget.crop(Rectangle {
-                x: u32::from(crop.x) * w / 10000,
-                y: u32::from(crop.y) * h / 10000,
-                width: (u32::from(crop.width) * w / 10000).max(1),
-                height: (u32::from(crop.height) * h / 10000).max(1),
-            });
-        }
-        return widget.into();
+        return card_image(handle, Some(crop), width, height);
     }
     let placeholder: Element<'a, UiMessage> = if width < 80.0 || iid.is_none() {
         text(lucide_icons::Icon::Image.unicode())

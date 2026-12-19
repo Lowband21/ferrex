@@ -130,26 +130,36 @@ impl<'a> LayoutHome<'a> {
                 0
             }
     }
+    fn order(&self, row: &HomeRow) -> home_rows::presentation::RowOrder<'_> {
+        home_rows::presentation::RowOrder::from_slot(self.channels.iter().find(
+            |slot| {
+                slot.row_key() == row.row_key
+                    && row.state != HomeRowState::Unavailable
+            },
+        ))
+    }
     fn ordinal(&self, focus: &LayoutFocusId) -> Option<usize> {
         match focus {
             LayoutFocusId::Channel { .. } => {
-                Some(self.channel_slot(focus)?.ordinal())
+                Some(self.channel_slot(focus)?.display_index())
             }
             LayoutFocusId::Item { occurrence, .. } => Some(
-                occurrence.ordinal
-                    + self.channel_count(self.row(&occurrence.row_key)?),
+                self.order(self.row(&occurrence.row_key)?)
+                    .media_index(occurrence.ordinal),
             ),
             _ => Some(0),
         }
     }
     fn focus(&self, row: &HomeRow, index: usize, menu: bool) -> LayoutFocusId {
         let index = index.min(self.total(row).saturating_sub(1));
-        if index < self.channel_count(row)
+        use home_rows::presentation::RowMember;
+        let member = self.order(row).member(index);
+        if let RowMember::Channel(ordinal) = member
             && let Some(slot) = self
                 .channels
                 .iter()
                 .filter(|slot| slot.row_key() == row.row_key)
-                .nth(index)
+                .nth(ordinal)
         {
             return self.channel_focus(
                 slot,
@@ -161,10 +171,9 @@ impl<'a> LayoutHome<'a> {
             );
         }
         if layout_row_has_items(row)
-            && let Some((occurrence, _)) = self
-                .snapshot
-                .occurrences(row)
-                .nth(index.saturating_sub(self.channel_count(row)))
+            && let RowMember::Media(ordinal) = member
+            && let Some((occurrence, _)) =
+                self.snapshot.occurrences(row).nth(ordinal)
         {
             return LayoutFocusId::Item {
                 visit: self.visit,
@@ -331,11 +340,11 @@ fn layout_row_height(state: &State, row: &HomeRow, layout: Layout) -> f32 {
 fn minimum_shelf_height(state: &State, row: &HomeRow, layout: Layout) -> f32 {
     52.0 * layout.scale
         + if row.kind == HomeRowKind::Channels
-            && !home_rows::channel_slots_for_row(state, &row.row_key).is_empty()
+            && runtime::channels::slot_count(state, &row.row_key) > 0
         {
             328.0 * layout.scale + 8.0 * layout.scale
         } else if layout_row_has_items(row)
-            || !home_rows::channel_slots_for_row(state, &row.row_key).is_empty()
+            || runtime::channels::slot_count(state, &row.row_key) > 0
         {
             layout
                 .cards(row.kind == HomeRowKind::ContinueWatching)
@@ -356,7 +365,7 @@ fn layout_remembered(
             if let Some(slot) = data.channels.iter().find(|slot| {
                 slot.row_key() == row.row_key && slot.channel_id() == *id
             }) {
-                return slot.ordinal();
+                return slot.display_index();
             }
         }
         *home.layout_remembered.get(&row.row_key).unwrap_or(&0)
@@ -454,7 +463,7 @@ fn layout_resolved_focus(
                     // primary is available; this is not a removed secondary.
                     return Some(data.focus(
                         row,
-                        occurrence.ordinal + data.channel_count(row),
+                        data.order(row).media_index(occurrence.ordinal),
                         false,
                     ));
                 }
@@ -503,16 +512,18 @@ fn layout_resolved_focus(
                     row_key: row.row_key.clone(),
                 });
             }
-            let index = layout_recovered_index(
-                &row.items,
-                media,
-                ordinal,
-                layout_remembered(home, &data, row),
-            );
-            let logical_index = if media.is_some() {
-                index + data.channel_count(row)
+            let remembered = layout_remembered(home, &data, row);
+            let order = data.order(row);
+            let fallback = match order.member(remembered) {
+                home_rows::presentation::RowMember::Media(index) => index,
+                home_rows::presentation::RowMember::Channel(_) => ordinal,
+            };
+            let index =
+                layout_recovered_index(&row.items, media, ordinal, fallback);
+            let logical_index = if media.is_some() && !row.items.is_empty() {
+                order.media_index(index)
             } else {
-                layout_remembered(home, &data, row)
+                remembered
             };
             let candidate = data.focus(
                 row,
@@ -603,7 +614,7 @@ fn move_home_focus(
             .position(|candidate| candidate.row_key == row.row_key)?;
         if let LayoutFocusId::Channel { action, .. } = focus {
             let slot = data.channel_slot(focus)?;
-            let index = slot.ordinal();
+            let index = slot.display_index();
             match direction {
                 SpatialDirection::Left | SpatialDirection::Right => {
                     let next = if direction == SpatialDirection::Left {
@@ -668,7 +679,8 @@ fn move_home_focus(
                     return Some(TenFootFocusId::Layout(
                         data.focus(
                             row,
-                            (occurrence.ordinal + data.channel_count(row))
+                            data.order(row)
+                                .media_index(occurrence.ordinal)
                                 .saturating_sub(1),
                             *menu,
                         ),
@@ -678,7 +690,8 @@ fn move_home_focus(
                     return Some(TenFootFocusId::Layout(
                         data.focus(
                             row,
-                            (occurrence.ordinal + data.channel_count(row))
+                            data.order(row)
+                                .media_index(occurrence.ordinal)
                                 .saturating_add(1),
                             *menu,
                         ),
@@ -689,14 +702,14 @@ fn move_home_focus(
                 {
                     return Some(TenFootFocusId::Layout(data.focus(
                         row,
-                        occurrence.ordinal + data.channel_count(row),
+                        data.order(row).media_index(occurrence.ordinal),
                         true,
                     )));
                 }
                 SpatialDirection::Up if *menu => {
                     return Some(TenFootFocusId::Layout(data.focus(
                         row,
-                        occurrence.ordinal + data.channel_count(row),
+                        data.order(row).media_index(occurrence.ordinal),
                         false,
                     )));
                 }
@@ -1025,7 +1038,7 @@ fn layout_window(
         .channel_construction
         .as_ref()
         .filter(|slot| slot.row_key() == row.row_key)
-        .map(ChannelSlot::ordinal)
+        .map(ChannelSlot::display_index)
         .or_else(|| {
             focus
                 .as_ref()
@@ -1069,22 +1082,15 @@ pub(crate) fn layout_demands(state: &State) -> Vec<LayoutDemand> {
             let visible = layout.cards(wide).columns;
             let start = layout_window(state, &data, row, visible);
             let end = start.saturating_add(visible).min(data.total(row));
-            let offset = data.channel_count(row);
-            let media_start = start.saturating_sub(offset);
-            let media_end = end.saturating_sub(offset);
+            let order = data.order(row);
             let visible_row =
                 top + height >= vertical.start && top <= vertical.end;
-            for (occurrence, _) in data
-                .snapshot
-                .occurrences(row)
-                .skip(media_start.saturating_sub(1))
-                .take(
-                    media_end.saturating_add(1).min(row.items.len())
-                        - media_start.saturating_sub(1),
-                )
-            {
-                let priority = if visible_row
-                    && (start..end).contains(&(occurrence.ordinal + offset))
+            for (occurrence, _) in data.snapshot.occurrences(row) {
+                let display = order.media_index(occurrence.ordinal);
+                if display < start.saturating_sub(1) || display > end {
+                    continue;
+                }
+                let priority = if visible_row && (start..end).contains(&display)
                 {
                     Priority::Visible
                 } else {
@@ -1680,7 +1686,7 @@ fn remember_channel_point(
     home.channel_remembered
         .insert(slot.row_key().to_owned(), slot.channel_id());
     home.layout_remembered
-        .insert(slot.row_key().to_owned(), slot.ordinal());
+        .insert(slot.row_key().to_owned(), slot.display_index());
     let offset = *home.channel_offsets.get(slot.row_key()).unwrap_or(&0.0);
     if slot.row_key() == "channels" {
         home.layout_windows.insert(
@@ -2169,9 +2175,9 @@ fn view_layout_card<'a>(
             .height(layout.cards(wide).card_height)
             .into();
     };
-    let focus = data.focus(row, index + data.channel_count(row), false);
+    let focus = data.focus(row, data.order(row).media_index(index), false);
     let secondary_focus =
-        data.focus(row, index + data.channel_count(row), true);
+        data.focus(row, data.order(row).media_index(index), true);
     let primary_command = layout_primary(state, &focus);
     let play_command = layout_action_message(state, &focus, Action::Play);
     let primary_available = primary_command.is_some();
@@ -2397,26 +2403,6 @@ fn view_layout_card<'a>(
     }
 }
 
-fn channel_programme<'a>(
-    state: &'a State,
-    slot: &ChannelSlot,
-    item: Option<&'a ferrex_player_api::channels::ChannelSummaryItemV1>,
-    empty: &'static str,
-) -> channel_card::Programme<'a> {
-    let Some(item) = item else {
-        return channel_card::Programme::Status(empty);
-    };
-    let metadata = home_rows::channel_programme_metadata(state, slot, item);
-    if metadata.unavailable {
-        return channel_card::Programme::Status("Unavailable");
-    }
-    channel_card::Programme::Item(channel_card::Item {
-        title: &item.title,
-        series: metadata.series,
-        episode_code: metadata.episode_code,
-    })
-}
-
 fn view_channel_card<'a>(
     state: &'a State,
     data: &LayoutHome<'_>,
@@ -2424,32 +2410,6 @@ fn view_channel_card<'a>(
     focused: Option<&TenFootFocusId>,
     wide_size: Option<iced::Size>,
 ) -> Element<'a, UiMessage> {
-    let card = home_rows::channel_slot_card(state, slot);
-    let loading = matches!(
-        home_rows::channel_slot_status(state, slot),
-        Some(
-            home_rows::ChannelCardStatus::Idle
-                | home_rows::ChannelCardStatus::Loading
-        )
-    );
-    let empty = if loading { "Loading…" } else { "Unavailable" };
-    let current = card.map_or(channel_card::Programme::Status(empty), |card| {
-        channel_programme(state, slot, card.current, "No current item")
-    });
-    let next = card.map_or(channel_card::Programme::Status(empty), |card| {
-        channel_programme(
-            state,
-            slot,
-            card.next,
-            if card.source_count == 0 {
-                "No sources"
-            } else if card.preview_stale {
-                "Preview needs refresh"
-            } else {
-                "No upcoming item"
-            },
-        )
-    });
     let command = |action| -> Option<UiMessage> {
         home_rows::channel_slot_action(state, slot, action).map(|command| {
             TenFootHomeMessage::ChannelCommand {
@@ -2474,17 +2434,7 @@ fn view_channel_card<'a>(
     };
     let props = channel_card::Props {
         layout: channel_card::Layout::TenFoot,
-        title: card.map_or(
-            if loading {
-                "Loading channel…"
-            } else {
-                "Channel unavailable"
-            },
-            |card| card.title,
-        ),
-        current,
-        next,
-        artwork: home_rows::channel_artwork_presentation(state, slot),
+        content: channel_card::Content::from_slot(state, slot),
         ids: channel_card::Ids {
             slot: slot.widget_id(),
             body: slot
@@ -2495,16 +2445,7 @@ fn view_channel_card<'a>(
                 .unwrap_or_else(|| inactive_id("play")),
         },
         open: command(ChannelAction::Open),
-        playback: command(ChannelAction::PlayOrResume).map(|on_press| {
-            channel_card::Playback {
-                label: if card.is_some_and(|card| card.current.is_some()) {
-                    channel_card::PlaybackLabel::Resume
-                } else {
-                    channel_card::PlaybackLabel::Play
-                },
-                on_press,
-            }
-        }),
+        playback: command(ChannelAction::PlayOrResume),
         focus: if focused == Some(&body_focus) {
             channel_card::Focus::Body
         } else if focused == Some(&play_focus) {
@@ -2525,7 +2466,12 @@ fn view_channel_card<'a>(
             surfaces,
         )
     } else {
-        channel_card::view(props, sizes, surfaces)
+        channel_card::view(
+            props,
+            home_rows::channel_artwork_presentation(state, slot),
+            sizes,
+            surfaces,
+        )
     }
 }
 
@@ -2554,7 +2500,7 @@ fn channel_construction_ordinal(
             data.channel_slot(focus)
         })
         .filter(|slot| slot.row_key() == row.row_key)
-        .map(ChannelSlot::ordinal)
+        .map(ChannelSlot::display_index)
 }
 
 /// At most two bounded ranges: the actual viewport's construction window and
@@ -2834,31 +2780,35 @@ fn view_layout_row<'a>(
         let geometry = layout.cards(row.kind == HomeRowKind::ContinueWatching);
         let start = layout_window(state, data, row, geometry.columns);
         let end = start.saturating_add(geometry.columns).min(data.total(row));
-        let offset = data.channel_count(row);
+        let order = data.order(row);
         let slots = data
             .channels
             .iter()
             .filter(|slot| slot.row_key() == row.row_key)
             .collect::<Vec<_>>();
         let cards = iced::widget::row((start..end).map(|index| {
-            if let Some(slot) = slots.get(index) {
-                return container(view_channel_card(
-                    state,
-                    data,
-                    slot,
-                    focused,
-                    (row.kind == HomeRowKind::ContinueWatching).then_some(
-                        iced::Size::new(
-                            geometry.card_width,
-                            geometry.card_height,
-                        ),
-                    ),
-                ))
-                .center_x(geometry.card_width)
-                .center_y(geometry.card_height)
-                .into();
-            }
-            view_layout_card(state, data, row, index - offset, layout, focused)
+            use home_rows::presentation::RowMember;
+            let ordinal = match order.member(index) {
+                RowMember::Media(ordinal) => {
+                    return view_layout_card(
+                        state, data, row, ordinal, layout, focused,
+                    );
+                }
+                RowMember::Channel(ordinal) => ordinal,
+            };
+            let slot = slots[ordinal];
+            container(view_channel_card(
+                state,
+                data,
+                slot,
+                focused,
+                (row.kind == HomeRowKind::ContinueWatching).then_some(
+                    iced::Size::new(geometry.card_width, geometry.card_height),
+                ),
+            ))
+            .center_x(geometry.card_width)
+            .center_y(geometry.card_height)
+            .into()
         }))
         .spacing(layout.gap);
         if let Some(witness) = slots.first() {

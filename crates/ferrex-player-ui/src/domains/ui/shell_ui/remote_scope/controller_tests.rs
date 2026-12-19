@@ -4000,8 +4000,8 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
                     .contains(&later),
                 "second-row Lighthouse must be admitted by actual geometry"
             );
-            // Only the wide viewport can fit four channels and the ordinary
-            // fifth card and the whole second-row poster simultaneously. The
+            // Only the wide viewport can fit four channels and the interleaved
+            // movie and the whole second-row poster simultaneously. The
             // normal-height capture intentionally shows a clipped later row.
             // Prove the full ordinary actions where they actually fit, rather
             // than accepting an off-screen wire entry as visual evidence.
@@ -4041,6 +4041,17 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
         // before producing any screenshot artifact.
         assert!(!frame.state.loading);
         let texts = frame.text_bounds();
+        if name == "desktop-mixed-all-cases" {
+            assert!(
+                texts
+                    .0
+                    .iter()
+                    .any(|(text, bounds)| text.starts_with("An exceptionally")
+                        && text.ends_with('…')
+                        && bounds.x + bounds.width <= size.width + 0.1),
+                "long channel titles should end in a visible ellipsis"
+            );
+        }
         for label in ["Continue Watching", "Evening cinema", "Resume"] {
             assert!(
                 texts.0.iter().any(|(text, bounds)| text == label
@@ -4091,6 +4102,37 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
         );
         frame.capture_native_root(&output.join(format!("{name}.png")));
         if !mode.is_tenfoot() {
+            // Inspect the real widget messages without starting playback.
+            for action in [
+                home_rows::ChannelAction::Open,
+                home_rows::ChannelAction::PlayOrResume,
+            ] {
+                let id = slots[0].action_id(action).unwrap();
+                let position = measurement
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == id)
+                    .unwrap()
+                    .bounds
+                    .center();
+                let mut clicked = Vec::new();
+                for event in iced_test::simulator::click() {
+                    let cursor = mouse::Cursor::Available(position);
+                    let (_, messages) = frame.raw_event(&event, cursor);
+                    clicked.extend(messages);
+                }
+                frame.operate(Box::new(operation::focusable::focus::<()>(id)));
+                let (_, entered) = frame.raw_enter();
+                for messages in [clicked, entered] {
+                    assert_eq!(
+                        messages
+                            .iter()
+                            .filter_map(channels::tests::captured_action)
+                            .collect::<Vec<_>>(),
+                        [(slots[0].channel_id(), action)],
+                    );
+                }
+            }
             let info = Id::from("home-row-info:continue_watching");
             frame.assert_native_action_visible(&info);
             assert!(!home_rows::runtime::row_info_open(
@@ -4201,7 +4243,7 @@ async fn native_continue_channel_collage_and_tenfoot_focus() {
     }
     std::fs::write(output.join("native-channel-receipt.json"),serde_json::to_vec_pretty(&serde_json::json!({
         "cases":receipt,"artwork":"existing local curated-cinema-001 manifest; no downloads",
-        "authority":"real bounded loopback capabilities and schema-2 Home SDK admission; current directory/summaries and image metadata explicitly seeded after that admission",
+        "authority":"real bounded loopback capabilities and schema-2 Home SDK admission; typed Home slots with summaries and image metadata explicitly seeded after that admission",
         "limits":["native production root view with actual shader renderer, not a composited window","capture-only Resume label; no playback start or backend mutation","fixed visual preconditions do not establish live visibility subscriptions or physical controller input"]
     })).unwrap()).unwrap();
 }

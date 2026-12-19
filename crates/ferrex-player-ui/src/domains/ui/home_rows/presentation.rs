@@ -1,8 +1,8 @@
 //! Presentation/action identity stays available when art or summaries are absent.
 use ferrex_core::api::types::home::{
-    HomeResponse, HomeRowKind, HomeRowSource, HomeRowState,
+    HomeChannelSlot, HomeResponse, HomeRowKind, HomeRowSource, HomeRowState,
 };
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
 
 /// Immutable current-authority source projection, never the saved configuration.
@@ -12,6 +12,8 @@ pub(super) struct ChannelSelection {
     pub epoch: Uuid,
     pub row_key: String,
     pub ids: Vec<Uuid>,
+    /// Only the mixed Resume row has placements among other items.
+    pub placements: Vec<usize>,
     pub state: HomeRowState,
     pub hidden: bool,
     pub pinned: bool,
@@ -40,6 +42,7 @@ impl ChannelSelection {
             epoch: Uuid::new_v4(),
             row_key: row.row_key.clone(),
             ids: channel_ids.clone(),
+            placements: Vec::new(),
             state: row.state,
             hidden: row.hidden,
             pinned: row.pinned,
@@ -54,6 +57,7 @@ impl ChannelSelection {
 pub(super) struct ChannelProjection {
     pub epoch: Uuid,
     pub rows: Vec<Arc<ChannelSelection>>,
+    pub slots: HashMap<Uuid, HomeChannelSlot>,
 }
 impl ChannelProjection {
     pub fn from_wire(
@@ -78,6 +82,13 @@ impl ChannelProjection {
                     epoch: Uuid::new_v4(),
                     row_key: row.row_key.clone(),
                     ids: wire.continue_channel_ids.clone(),
+                    placements: wire
+                        .channel_slots
+                        .iter()
+                        .filter_map(|slot| {
+                            slot.continue_index.map(|i| i as usize)
+                        })
+                        .collect(),
                     state: HomeRowState::Ready,
                     hidden: row.hidden,
                     pinned: row.pinned,
@@ -89,6 +100,11 @@ impl ChannelProjection {
             Arc::new(Self {
                 epoch: Uuid::new_v4(),
                 rows,
+                slots: wire
+                    .channel_slots
+                    .iter()
+                    .map(|slot| (slot.channel_id, slot.clone()))
+                    .collect(),
             })
         })
     }
@@ -152,6 +168,15 @@ impl ChannelSlot {
     pub fn ordinal(&self) -> usize {
         self.ordinal
     }
+    /// Visual location. The underlying channel and media ordinals remain
+    /// unchanged when cards of the other kind enter or leave this row.
+    pub fn display_index(&self) -> usize {
+        self.selection
+            .placements
+            .get(self.ordinal)
+            .copied()
+            .unwrap_or(self.ordinal)
+    }
     pub fn scrollable_id(&self) -> iced::widget::Id {
         channel_scrollable_id(self.row_key())
     }
@@ -211,6 +236,16 @@ pub struct ChannelKey {
     pub kind: ChannelKind,
 }
 impl ChannelKey {
+    pub fn from_slot(slot: &HomeChannelSlot) -> Self {
+        use ferrex_core::api::types::channels::HomeChannelKindV1;
+        Self {
+            channel_id: slot.channel_id,
+            kind: match slot.kind {
+                HomeChannelKindV1::Finite => ChannelKind::Finite,
+                HomeChannelKindV1::Personal => ChannelKind::Personal,
+            },
+        }
+    }
     pub fn from_summary(
         card: &ferrex_player_api::channels::HomeChannelSummaryV1,
     ) -> Self {
@@ -236,12 +271,68 @@ pub enum ChannelAction {
 pub struct ChannelCard<'a> {
     pub key: ChannelKey,
     pub title: &'a str,
+    pub has_position: bool,
+    pub progress: Option<f32>,
     pub current: Option<&'a ferrex_player_api::channels::ChannelSummaryItemV1>,
     pub next: Option<&'a ferrex_player_api::channels::ChannelSummaryItemV1>,
     pub future_empty: bool,
     pub source_count: u16,
     pub preview_stale: bool,
     pub server_state: ferrex_player_api::channels::ChannelSummaryServerStateV1,
+}
+
+/// Bidirectional mapping for one row. Channels and media keep independent
+/// source ordinals for playback, authorization and focus restoration.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RowOrder<'a> {
+    positions: &'a [usize],
+    channels: usize,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowMember {
+    Channel(usize),
+    Media(usize),
+}
+
+impl<'a> RowOrder<'a> {
+    pub(crate) fn from_slot(first: Option<&'a ChannelSlot>) -> Self {
+        first.map_or(
+            Self {
+                positions: &[],
+                channels: 0,
+            },
+            |slot| Self {
+                positions: &slot.selection.placements,
+                channels: slot.selection.ids.len(),
+            },
+        )
+    }
+    pub(crate) fn member(self, index: usize) -> RowMember {
+        if self.positions.is_empty() {
+            return if index < self.channels {
+                RowMember::Channel(index)
+            } else {
+                RowMember::Media(index - self.channels)
+            };
+        }
+        match self.positions.binary_search(&index) {
+            Ok(ordinal) => RowMember::Channel(ordinal),
+            Err(before) => RowMember::Media(index - before),
+        }
+    }
+    pub(crate) fn media_index(self, ordinal: usize) -> usize {
+        if self.positions.is_empty() {
+            return ordinal + self.channels;
+        }
+        let mut index = ordinal;
+        for &position in self.positions {
+            if position > index {
+                break;
+            }
+            index += 1;
+        }
+        index
+    }
 }
 
 /// Existing Series caption shared with the ordinary poster composition.

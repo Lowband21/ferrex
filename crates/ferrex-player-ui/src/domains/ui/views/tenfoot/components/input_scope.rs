@@ -40,7 +40,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer>
         vec![Tree::new(&self.content)]
     }
     fn diff(&self, tree: &mut Tree) {
-        tree.children[0].diff(&self.content);
+        // A fresh Home cache can share the stateless tag with this wrapper
+        // before its first child exists.
+        tree.diff_children(std::slice::from_ref(&self.content));
     }
     fn size(&self) -> Size<Length> {
         self.content.as_widget().size()

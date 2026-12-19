@@ -20,7 +20,8 @@ use ferrex_core::api::types::channels::{
     ChannelDocument, ChannelSessionDocument, NegotiatedChannelModeResponse,
 };
 use ferrex_core::player_prelude::{
-    ImageRequest, ImageSize, LibraryId, Media, MediaID, Priority, SeriesID,
+    EpisodeSize, ImageRequest, ImageSize, LibraryId, Media, MediaID, Priority,
+    SeriesID,
 };
 use ferrex_player_api::channels::{
     HomeChannelSummariesRequestV1, HomeChannelSummariesV1,
@@ -311,16 +312,19 @@ enum ArtworkMetadata {
     },
     Movie {
         poster: Option<Uuid>,
+        backdrop: Option<Uuid>,
     },
     Episode {
         library: LibraryId,
         series: SeriesID,
         code: String,
+        still: Option<Uuid>,
     },
     Series {
         library: LibraryId,
         title: String,
         poster: Option<Uuid>,
+        backdrop: Option<Uuid>,
     },
     Unavailable,
 }
@@ -487,22 +491,59 @@ fn selection_current(
         .is_some_and(|current| Arc::ptr_eq(current, selection))
 }
 pub fn configured(state: &State) -> Option<ConfiguredChannels<'_>> {
-    let selection = super::layout::selected_source(state)?
+    let selection = super::layout::displayed_source(state)?
         .rows
         .iter()
         .find(|row| row.row_key == "channels")?;
     Some(ConfiguredChannels { selection })
 }
+fn selected_key(d: &StateData, id: Uuid) -> Option<ChannelKey> {
+    let projection = d.selection.as_ref()?;
+    if projection.slots.is_empty() {
+        return d.entries.iter().copied().find(|key| key.channel_id == id);
+    }
+    projection.slots.get(&id).map(ChannelKey::from_slot)
+}
 pub fn slots(state: &State) -> Vec<ChannelSlot> {
-    let Some(token) = token(state) else {
-        return vec![];
+    collect_slots(state, None)
+}
+fn display_projection(state: &State) -> Option<&Arc<ChannelProjection>> {
+    if !eligible(state) {
+        return None;
+    }
+    let projection = super::layout::displayed_source(state)?;
+    // A legacy response needs directory authority to associate an ID with
+    // a kind. Typed slots already have everything needed for an inert card.
+    if projection.slots.is_empty() {
+        token(state)?;
+    }
+    Some(projection)
+}
+pub(crate) fn slot_count(state: &State, row_key: &str) -> usize {
+    let Some(projection) = display_projection(state) else {
+        return 0;
     };
-    token
-        .selection
+    projection
+        .rows
+        .iter()
+        .find(|row| {
+            row.row_key == row_key
+                && !row.hidden
+                && row.state
+                    == ferrex_core::api::types::home::HomeRowState::Ready
+        })
+        .map_or(0, |row| row.ids.len())
+}
+fn collect_slots(state: &State, row_key: Option<&str>) -> Vec<ChannelSlot> {
+    let Some(projection) = display_projection(state) else {
+        return Vec::new();
+    };
+    projection
         .rows
         .iter()
         .filter(|row| {
-            !row.hidden
+            row_key.is_none_or(|key| row.row_key == key)
+                && !row.hidden
                 && row.state
                     == ferrex_core::api::types::home::HomeRowState::Ready
         })
@@ -511,11 +552,11 @@ pub fn slots(state: &State) -> Vec<ChannelSlot> {
                 ChannelSlot {
                     selection: selection.clone(),
                     ordinal,
-                    key: data(state)
-                        .entries
-                        .iter()
-                        .copied()
-                        .find(|key| key.channel_id == *id),
+                    key: if projection.slots.is_empty() {
+                        selected_key(data(state), *id)
+                    } else {
+                        projection.slots.get(id).map(ChannelKey::from_slot)
+                    },
                     kind_epoch: data(state).kind_epoch,
                 }
             })
@@ -523,10 +564,7 @@ pub fn slots(state: &State) -> Vec<ChannelSlot> {
         .collect()
 }
 pub fn slots_for_row(state: &State, row_key: &str) -> Vec<ChannelSlot> {
-    slots(state)
-        .into_iter()
-        .filter(|slot| slot.row_key() == row_key)
-        .collect()
+    collect_slots(state, Some(row_key))
 }
 pub fn configured_slots(state: &State) -> Vec<ChannelSlot> {
     slots_for_row(state, "channels")
@@ -541,12 +579,7 @@ pub(crate) fn slot_current(state: &State, slot: &ChannelSlot) -> bool {
         })
         && data(state).kind_epoch == slot.kind_epoch
         && slot.ordinal < slot.selection.ids.len()
-        && slot.key
-            == data(state)
-                .entries
-                .iter()
-                .copied()
-                .find(|key| key.channel_id == slot.channel_id())
+        && slot.key == selected_key(data(state), slot.channel_id())
 }
 pub fn slot_card<'a>(
     state: &'a State,
@@ -554,6 +587,21 @@ pub fn slot_card<'a>(
 ) -> Option<ChannelCard<'a>> {
     slot_current(state, slot).then_some(())?;
     card(state, slot.key?)
+}
+pub(crate) fn loading_title<'a>(
+    state: &'a State,
+    slot: &ChannelSlot,
+) -> Option<&'a str> {
+    let projection = display_projection(state)?;
+    if !projection
+        .rows
+        .iter()
+        .any(|row| Arc::ptr_eq(row, &slot.selection))
+        || slot_status(state, slot) == Some(CardStatus::Unavailable)
+    {
+        return None;
+    }
+    Some(&projection.slots.get(&slot.channel_id())?.title)
 }
 pub fn slot_status(state: &State, slot: &ChannelSlot) -> Option<CardStatus> {
     slot_current(state, slot).then_some(())?;
@@ -590,6 +638,7 @@ pub fn programme_metadata<'a>(
             library,
             series,
             code,
+            ..
         }) => {
             let title = match data(state).artwork.get(&MediaID::Series(*series))
             {
@@ -613,98 +662,139 @@ pub fn programme_metadata<'a>(
         _ => ProgrammeMetadata::default(),
     }
 }
-fn poster_iid(state: &State, media: MediaID) -> Option<Option<Uuid>> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardImage {
+    Poster(Uuid),
+    Backdrop(Uuid),
+    Still(Uuid),
+    Chosen(
+        Uuid,
+        ImageSize,
+        ferrex_core::api::types::artwork::ArtworkCrop,
+    ),
+}
+impl CardImage {
+    fn request(self, state: &State) -> ImageRequest {
+        let (id, size) = match self {
+            Self::Chosen(iid, size, _) => (iid, size),
+            Self::Still(iid) => (iid, ImageSize::Thumbnail(EpisodeSize::W512)),
+            Self::Poster(iid) => (
+                iid,
+                ImageSize::Poster(
+                    state.domains.settings.display.library_poster_quality,
+                ),
+            ),
+            Self::Backdrop(iid) => {
+                let width = 424.0 * state.domains.ui.state.size_provider.scale;
+                let size=crate::domains::ui::views::library_surface::wide_images::backdrop_size(state,iid,width);
+                (iid, ImageSize::Backdrop(size))
+            }
+        };
+        ImageRequest::new(id, size).with_priority(Priority::Visible)
+    }
+    fn loaded(
+        self,
+        state: &State,
+    ) -> Option<super::super::channel_card::Artwork> {
+        let (handle, _) = state
+            .image_service
+            .get_with_load_time(&self.request(state))?;
+        Some(super::super::channel_card::Artwork {
+            handle: handle.clone(),
+            crop: match self {
+                Self::Chosen(_, _, crop) => Some(crop),
+                _ => None,
+            },
+        })
+    }
+}
+fn programme_art(
+    state: &State,
+    media: MediaID,
+) -> Option<(Option<Uuid>, Option<Uuid>)> {
     match data(state).artwork.get(&media)? {
-        ArtworkMetadata::Movie { poster } => Some(*poster),
+        ArtworkMetadata::Movie { poster, backdrop } => {
+            Some((*poster, *backdrop))
+        }
         ArtworkMetadata::Episode {
             library, series, ..
         } => match data(state).artwork.get(&MediaID::Series(*series))? {
             ArtworkMetadata::Series {
                 library: owner,
                 poster,
+                backdrop,
                 ..
-            } if owner == library => Some(*poster),
+            } if owner == library => Some((*poster, *backdrop)),
             _ => None,
         },
         _ => None,
     }
 }
+
+/// Use the programme backdrop in a wide slot when available. Fall back to
+/// at most two distinct, disclosed posters. Both rows share image handles.
+fn card_images(state: &State, slot: &ChannelSlot) -> [Option<CardImage>; 2] {
+    let Some(card) = slot_card(state, slot) else {
+        return [None, None];
+    };
+    use ferrex_core::api::types::artwork::ArtworkImageCategory;
+    let wide = slot.row_key() == ferrex_core::domain::home::CONTINUE_WATCHING;
+    if let Some(placement) = data(state)
+        .selection
+        .as_ref()
+        .and_then(|s| s.slots.get(&slot.channel_id()))
+    {
+        let (art, target) = if wide {
+            (&placement.backdrop, ArtworkImageCategory::Backdrop)
+        } else {
+            (&placement.poster, ArtworkImageCategory::Poster)
+        };
+        if let Some(art) = art
+            && let Some(size) = art.image_size(target, None, true)
+        {
+            return [Some(CardImage::Chosen(art.iid, size, art.crop)), None];
+        }
+    }
+    let (poster, backdrop) = card
+        .current
+        .or(card.next)
+        .and_then(|item| programme_art(state, item.media_id))
+        .unwrap_or_default();
+    if !wide {
+        return [poster.map(CardImage::Poster), None];
+    }
+    if let Some(iid) = backdrop {
+        return [Some(CardImage::Backdrop(iid)), None];
+    }
+    if let Some(ArtworkMetadata::Episode {
+        still: Some(iid), ..
+    }) = card
+        .current
+        .or(card.next)
+        .and_then(|item| data(state).artwork.get(&item.media_id))
+    {
+        return [Some(CardImage::Still(*iid)), None];
+    }
+    let next = card
+        .next
+        .and_then(|item| programme_art(state, item.media_id)?.0)
+        .filter(|id| Some(*id) != poster);
+    [poster.map(CardImage::Poster), next.map(CardImage::Poster)]
+}
 pub(crate) fn artwork_presentation(
     state: &State,
     slot: &ChannelSlot,
-) -> super::super::channel_card::ArtworkPresentation {
-    use super::super::channel_card::ArtworkPresentation;
-    let Some(card) = slot_card(state, slot) else {
-        return ArtworkPresentation::Loading;
-    };
-    let Some(current) = card.current else {
-        return ArtworkPresentation::NoCurrent;
-    };
-    item_artwork(state, slot, current.media_id)
+) -> Option<super::super::channel_card::Artwork> {
+    card_images(state, slot)[0]?.loaded(state)
 }
-
-fn item_artwork(
-    state: &State,
-    slot: &ChannelSlot,
-    media_id: MediaID,
-) -> super::super::channel_card::ArtworkPresentation {
-    use super::super::channel_card::{Artwork, ArtworkPresentation};
-    use std::hash::{Hash, Hasher};
-    let Some(poster) = poster_iid(state, media_id) else {
-        return ArtworkPresentation::Loading;
-    };
-    let Some(iid) = poster else {
-        return ArtworkPresentation::KnownMissing;
-    };
-    let request = ImageRequest::new(
-        iid,
-        ImageSize::Poster(
-            state.domains.settings.display.library_poster_quality,
-        ),
-    )
-    .with_priority(Priority::Visible);
-    let Some((handle, _)) = state.image_service.get_with_load_time(&request)
-    else {
-        return ArtworkPresentation::Loading;
-    };
-    let draw_id = |role: &str| {
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        ("home-channel", slot.row_key(), slot.key(), media_id, role)
-            .hash(&mut hash);
-        hash.finish()
-    };
-    ArtworkPresentation::Loaded(Artwork {
-        handle: handle.clone(),
-        poster_id: draw_id("poster"),
-        reflection_id: draw_id("reflection"),
-    })
-}
-
-/// Only disclosed current/upcoming media may supply the Continue Watching
-/// composition. Repeated series posters occupy one tile, not a fake grid.
 pub(crate) fn collage_artwork(
     state: &State,
     slot: &ChannelSlot,
 ) -> Vec<super::super::channel_card::Artwork> {
-    use super::super::channel_card::ArtworkPresentation;
-    let Some(card) = slot_card(state, slot) else {
-        return Vec::new();
-    };
-    let mut seen = Vec::new();
-    [card.current, card.next]
+    card_images(state, slot)
         .into_iter()
         .flatten()
-        .filter_map(|item| {
-            let iid = poster_iid(state, item.media_id).flatten()?;
-            if seen.contains(&iid) {
-                return None;
-            }
-            seen.push(iid);
-            match item_artwork(state, slot, item.media_id) {
-                ArtworkPresentation::Loaded(artwork) => Some(artwork),
-                _ => None,
-            }
-        })
+        .filter_map(|image| image.loaded(state))
         .collect()
 }
 fn visible_programmes(state: &State) -> Vec<MediaID> {
@@ -727,34 +817,19 @@ fn artwork_work(state: &mut State) -> Task<DomainMessage> {
     let Some(projection) = data(state).published else {
         return Task::none();
     };
-    // Visible desktop Continue Watching cards compose disclosed Current/Next
-    // artwork. Other surfaces retain their current-item-only image demand.
-    for iid in data(state)
+    let mut seen = HashSet::new();
+    for request in data(state)
         .visible
         .iter()
-        .flat_map(|slot| {
-            let card = slot_card(state, slot);
-            let collage = super::layout::snapshot(state).is_some_and(|snapshot| {
-                    snapshot.wire().rows.iter().any(|row| row.row_key == slot.row_key()
-                        && row.kind == ferrex_core::api::types::home::HomeRowKind::ContinueWatching)
-                });
-            [card.as_ref().and_then(|c| c.current),
-             card.as_ref().filter(|_| collage).and_then(|c| c.next)]
-                .into_iter().flatten()
-                .filter_map(|item| poster_iid(state, item.media_id).flatten())
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|slot| card_images(state, slot))
+        .flatten()
+        .map(|image| image.request(state))
+        .filter(|request| seen.insert(request.clone()))
         .take(48)
     {
-        state.image_service.request_image(
-            ImageRequest::new(
-                iid,
-                ImageSize::Poster(
-                    state.domains.settings.display.library_poster_quality,
-                ),
-            )
-            .with_priority(Priority::Visible),
-        );
+        if !state.image_service.is_loaded(&request) {
+            state.image_service.request_image(request);
+        }
     }
     if data(state).artwork_read.is_some() {
         return Task::none();
@@ -915,6 +990,20 @@ pub fn entries(state: &State) -> &[ChannelKey] {
         &[]
     }
 }
+/// A stale forecast can still contain a confirmed next occurrence when the
+/// current programme became unavailable. Never show the same occurrence twice.
+fn disclosed_next(
+    card: &HomeChannelSummaryV1,
+) -> Option<&ferrex_player_api::channels::ChannelSummaryItemV1> {
+    card.next_preview.as_ref().filter(|next| {
+        !card.preview_stale
+            || (next.occurrence_id.is_some()
+                && card.current.as_ref().is_none_or(|current| {
+                    current.occurrence_id != next.occurrence_id
+                }))
+    })
+}
+
 pub fn card(state: &State, key: ChannelKey) -> Option<ChannelCard<'_>> {
     token(state)?;
     let d = data(state);
@@ -931,13 +1020,23 @@ pub fn card(state: &State, key: ChannelKey) -> Option<ChannelCard<'_>> {
         return None;
     }
     let c = d.cards.get(&key)?;
+    let cursor =
+        d.selection
+            .as_ref()?
+            .slots
+            .get(&key.channel_id)
+            .filter(|slot| {
+                c.current.is_some()
+                    && slot.session_id == c.session_id
+                    && slot.session_revision == c.session_revision
+            });
     Some(ChannelCard {
         key,
         title: &c.title,
+        has_position: cursor.is_some_and(|slot| slot.position_ms > 0),
+        progress: cursor.and_then(|slot| slot.progress()),
         current: c.current.as_ref(),
-        next: (!c.preview_stale)
-            .then_some(c.next_preview.as_ref())
-            .flatten(),
+        next: disclosed_next(c),
         future_empty: c.future_empty,
         source_count: c.source_count,
         preview_stale: c.preview_stale,
@@ -1013,6 +1112,12 @@ fn action_message(
         return None;
     }
     let summary = data(state).cards.get(&key)?;
+    if action == ChannelAction::PlayOrResume
+        && summary.current.is_none()
+        && summary.source_count == 0
+    {
+        return None;
+    }
     let intent = match action {
         ChannelAction::Open => personal::home::HomeChannelIntent::body(summary),
         ChannelAction::PlayOrResume => {
@@ -1232,6 +1337,27 @@ fn read_directory(state: &mut State) -> Task<DomainMessage> {
     let Some(token) = token(state) else {
         return Task::none();
     };
+    // Negotiated Home already authorized these typed slots. Fetching every
+    // definition to rediscover the kind delayed both Resume and the shelf.
+    if !token.selection.slots.is_empty() {
+        let mut seen = HashSet::new();
+        let d = data_mut(state);
+        d.entries = token
+            .selection
+            .rows
+            .iter()
+            .filter(|row| !row.hidden)
+            .flat_map(|row| &row.ids)
+            .filter(|id| seen.insert(**id))
+            .filter_map(|id| {
+                token.selection.slots.get(id).map(ChannelKey::from_slot)
+            })
+            .collect();
+        d.directory_ready = true;
+        d.kind_epoch = Uuid::new_v4();
+        d.status = Status::Ready;
+        return restore_focus(state);
+    }
     let api = match state.api_service.personal_channel_api() {
         Ok(api) => api,
         Err(_) => {
@@ -1327,12 +1453,10 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
     match message {
         Message::Artwork(read, result) => {
             if !read.token.current(state)
-                || data(state).published != Some(read.projection)
-                || data(state)
-                    .artwork_read
-                    .as_ref()
-                    .map(|r| r.request.request_id)
-                    != Some(read.request.request_id)
+                || data(state).artwork_read.as_ref().is_none_or(|pending| {
+                    data(state).published != Some(pending.projection)
+                        || pending.request.request_id != read.request.request_id
+                })
             {
                 return Task::none();
             }
@@ -1349,12 +1473,16 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                             Some(Media::Movie(movie)) => {
                                 ArtworkMetadata::Movie {
                                     poster: movie.details.primary_poster_iid,
+                                    backdrop: movie
+                                        .details
+                                        .primary_backdrop_iid,
                                 }
                             }
                             Some(Media::Episode(episode)) => {
                                 ArtworkMetadata::Episode {
                                     library: episode.library_id,
                                     series: episode.series_id,
+                                    still: episode.details.primary_still_iid,
                                     code: format!(
                                         "S{:02} E{:02}",
                                         episode.season_number.value(),
@@ -1367,6 +1495,9 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                                     library: series.library_id,
                                     title: series.title.to_string(),
                                     poster: series.details.primary_poster_iid,
+                                    backdrop: series
+                                        .details
+                                        .primary_backdrop_iid,
                                 }
                             }
                             _ => ArtworkMetadata::Unavailable,
@@ -1480,8 +1611,12 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 data_mut(state).native_outer = None;
             }
             let mut visible = report.geometry.visible;
-            visible.sort_by_key(|s| (s.row_key().to_owned(), s.ordinal));
-            visible.dedup_by_key(|s| (s.row_key().to_owned(), s.channel_id()));
+            visible.sort_by(|a, b| {
+                (a.row_key(), a.ordinal).cmp(&(b.row_key(), b.ordinal))
+            });
+            visible.dedup_by(|a, b| {
+                a.row_key() == b.row_key() && a.channel_id() == b.channel_id()
+            });
             data_mut(state).visible = visible;
             data_mut(state).present = report.geometry.present;
             data_mut(state).viewports = report
@@ -1557,24 +1692,70 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             if data(state).requested == demand.keys {
                 return Task::none();
             }
-            data_mut(state).requested = demand.keys.clone();
-            data_mut(state).cards.clear();
-            clear_artwork(data_mut(state));
-            data_mut(state).completed.clear();
-            data_mut(state).summaries = None;
-            data_mut(state).published = Some(Uuid::new_v4());
-            if !demand.keys.is_empty() {
-                return read_summaries(
-                    state,
-                    demand.keys.into_iter().take(20).collect(),
-                );
+            // Keep successful overlapping cards. A viewport change still
+            // revokes old actions, discards departed cards, and gives newly
+            // visible or unavailable IDs a fresh, bounded read.
+            let d = data_mut(state);
+            d.requested = demand.keys;
+            d.cards.retain(|key, _| d.requested.contains(key));
+            d.completed.retain(|key| d.cards.contains_key(key));
+            let projection = Uuid::new_v4();
+            d.published = Some(projection);
+            let mut keep = d
+                .cards
+                .values()
+                .flat_map(|card| [card.current.as_ref(), disclosed_next(card)])
+                .flatten()
+                .map(|item| item.media_id)
+                .collect::<HashSet<_>>();
+            for (id, meta) in &d.artwork {
+                if let ArtworkMetadata::Episode { series, .. } = meta
+                    && keep.contains(id)
+                {
+                    keep.insert(MediaID::Series(*series));
+                }
+            }
+            if let Some(mut read) = d.artwork_read.take() {
+                // Actions still expire on every viewport change. Carry a
+                // read only if every requested identity remains authorized
+                // and visible under the very same Home snapshot.
+                if read.request.media_ids.iter().all(|id| keep.contains(id)) {
+                    read.projection = projection;
+                    d.artwork_read = Some(read);
+                } else {
+                    for id in read.request.media_ids {
+                        d.artwork_seen.remove(&id);
+                    }
+                }
+            }
+            d.artwork.retain(|id, _| keep.contains(id));
+            d.artwork_seen.retain(|id| keep.contains(id));
+            if d.summaries.as_ref().is_some_and(|pending| {
+                pending.keys.iter().all(|key| d.requested.contains(key))
+            }) {
+                return artwork_work(state);
+            }
+            d.summaries = None;
+            let missing = d
+                .requested
+                .iter()
+                .filter(|key| !d.completed.contains(key))
+                .take(20)
+                .copied()
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                return Task::batch([
+                    read_summaries(state, missing),
+                    artwork_work(state),
+                ]);
             }
         }
         Message::Summaries(read, result) => {
             if !read.token.current(state)
-                || data(state).summaries.as_ref().map(|r| r.request_id)
-                    != Some(read.request_id)
-                || data(state).published != Some(read.visible_set)
+                || data(state).summaries.as_ref().is_none_or(|r| {
+                    r.request_id != read.request_id
+                        || r.visible_set != read.visible_set
+                })
                 || read.keys.iter().any(|k| !data(state).requested.contains(k))
             {
                 return Task::none();
@@ -1603,14 +1784,10 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                         return Task::none();
                     }
                     for card in &response.cards {
-                        for item in [
-                            card.current.as_ref(),
-                            (!card.preview_stale)
-                                .then_some(card.next_preview.as_ref())
-                                .flatten(),
-                        ]
-                        .into_iter()
-                        .flatten()
+                        for item in
+                            [card.current.as_ref(), disclosed_next(card)]
+                                .into_iter()
+                                .flatten()
                         {
                             if let Some(ferrex_core::api::types::channels::CanonicalMediaKey::Episode {
                                 season_number, episode_number, ..

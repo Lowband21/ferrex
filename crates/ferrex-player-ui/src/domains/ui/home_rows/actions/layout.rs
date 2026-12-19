@@ -79,6 +79,10 @@ fn target(
                     return None;
                 }
                 Some(position)
+            } else if playback.hint == DiscoveryPlaybackHint::NextEpisode {
+                // Next Up is untouched in the direct series. Omitting the
+                // position would resume this episode's channel watch instead.
+                Some(0.0)
             } else {
                 None
             };

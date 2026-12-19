@@ -22,6 +22,7 @@ use std::{
     sync::Arc,
 };
 use uuid::Uuid;
+pub(crate) use view::card_image;
 pub use view::{editor_view, entity_image, entry};
 
 #[derive(
@@ -297,27 +298,20 @@ pub fn synchronize(state: &mut State) -> Task<DomainMessage> {
                 .map(|s| Entity::Collection(s.identity.id.0)),
         );
     }
-    entities.extend(
-        state
-            .domains
-            .ui
-            .state
-            .channels
-            .personal
-            .channels
-            .iter()
-            .map(|s| Entity::Channel(s.id)),
-    );
-    entities.extend(
-        state
-            .domains
-            .ui
-            .state
-            .channels
-            .definitions
-            .iter()
-            .map(|s| Entity::Channel(s.id)),
-    );
+    // Home already has authorized channel overrides. Visiting Library after
+    // the channel directory must not re-read every saved channel's artwork.
+    if matches!(state.domains.ui.state.view, ViewState::Channels) {
+        let channels = &state.domains.ui.state.channels;
+        entities.extend(
+            channels
+                .personal
+                .channels
+                .iter()
+                .map(|s| Entity::Channel(s.id)),
+        );
+        entities
+            .extend(channels.definitions.iter().map(|s| Entity::Channel(s.id)));
+    }
     entities.extend(route);
     let art = &mut state.domains.ui.state.artwork;
     if art.route != route {
