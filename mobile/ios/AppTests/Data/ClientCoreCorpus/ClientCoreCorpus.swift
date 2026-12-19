@@ -18,6 +18,155 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
+    /// `catalog_directory/permitted.json`: Two permitted libraries including private clips. (1142 bytes)
+    static let catalogDirectory = Answer(path: "catalog_directory/permitted.json", status: 200, retryAfter: nil,
+        sha256: "25c9cccff2711a860c4d244c3f30e8da45f97a5cfc09a303d23605e651a7b4ec", text: #"""
+        {
+          "data": {
+            "scope": {
+              "account_id": "00000000-0000-4000-8000-000000000acc",
+              "corpus_revision": 11,
+              "policy_revision": 7,
+              "server_id": "00000000-0000-4000-8000-00000000005e"
+            },
+            "value": {
+              "access": {
+                "account_id": "00000000-0000-4000-8000-000000000acc",
+                "corpus_revision": 11,
+                "expires_at": "2023-11-15T22:13:20Z",
+                "permitted_library_ids": [
+                  "00000000-0000-4000-8000-0000000000a1",
+                  "00000000-0000-4000-8000-0000000000a2"
+                ],
+                "policy_revision": 7,
+                "server_id": "00000000-0000-4000-8000-00000000005e",
+                "verified_at": "2023-11-14T22:13:20Z"
+              },
+              "libraries": [
+                {
+                  "enabled": true,
+                  "family": "music",
+                  "id": "00000000-0000-4000-8000-0000000000a1",
+                  "name": "Records",
+                  "private": false
+                },
+                {
+                  "enabled": true,
+                  "family": "personal_videos",
+                  "id": "00000000-0000-4000-8000-0000000000a2",
+                  "name": "Clips",
+                  "private": true
+                }
+              ]
+            },
+            "version": "1"
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `catalog_page/music.json`: One recording with cover artwork and a continuation. (883 bytes)
+    static let catalogMusic = Answer(path: "catalog_page/music.json", status: 200, retryAfter: nil,
+        sha256: "2fdeb73e2aae53ffaf1461fbe5165b10452b796e6f7f2fca991fbb1ccc2b4d6d", text: #"""
+        {
+          "data": {
+            "scope": {
+              "account_id": "00000000-0000-4000-8000-000000000acc",
+              "corpus_revision": 11,
+              "policy_revision": 7,
+              "server_id": "00000000-0000-4000-8000-00000000005e"
+            },
+            "value": {
+              "entries": [
+                {
+                  "available": true,
+                  "cover_revision": 2,
+                  "kind": "music.recording",
+                  "revision": 3,
+                  "target": {
+                    "item": "00000000-0000-4000-8000-000000000033",
+                    "library": "00000000-0000-4000-8000-0000000000a1"
+                  },
+                  "title": "First light"
+                }
+              ],
+              "library": "00000000-0000-4000-8000-0000000000a1",
+              "next": {
+                "after": "00000000-0000-4000-8000-000000000033",
+                "library": "00000000-0000-4000-8000-0000000000a1",
+                "revision": 19
+              },
+              "revision": 19
+            },
+            "version": "1"
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `catalog_open/audio.json`: An audio-only rendition with a saved time. (1656 bytes)
+    static let catalogAudio = Answer(path: "catalog_open/audio.json", status: 200, retryAfter: nil,
+        sha256: "6500b448ab66729868dd4c8baff0a7627190fe345314ccc8d33334af1825a1e0", text: #"""
+        {
+          "data": {
+            "scope": {
+              "account_id": "00000000-0000-4000-8000-000000000acc",
+              "corpus_revision": 11,
+              "policy_revision": 7,
+              "server_id": "00000000-0000-4000-8000-00000000005e"
+            },
+            "value": {
+              "delivery": "catalog_resource",
+              "lease": {
+                "expires_at": "2023-11-15T02:13:20Z",
+                "id": "00000000-0000-4000-8000-000000000038"
+              },
+              "manifest": {
+                "content": "audio",
+                "edition": "00000000-0000-4000-8000-000000000034",
+                "kind": "music.recording",
+                "parts": [
+                  {
+                    "asset": "00000000-0000-4000-8000-000000000037",
+                    "asset_revision": 8,
+                    "duration_ms": 180000,
+                    "extent": {
+                      "kind": "whole"
+                    },
+                    "id": "00000000-0000-4000-8000-000000000036"
+                  }
+                ],
+                "rendition": "00000000-0000-4000-8000-000000000035",
+                "revision": 7,
+                "target": {
+                  "item": "00000000-0000-4000-8000-000000000033",
+                  "library": "00000000-0000-4000-8000-0000000000a1"
+                }
+              },
+              "position": {
+                "bookmark": {
+                  "edition": "00000000-0000-4000-8000-000000000034",
+                  "location": {
+                    "kind": "time",
+                    "offset_ms": 1234,
+                    "part": "00000000-0000-4000-8000-000000000036"
+                  },
+                  "manifest_revision": 7,
+                  "target": {
+                    "item": "00000000-0000-4000-8000-000000000033",
+                    "library": "00000000-0000-4000-8000-0000000000a1"
+                  }
+                },
+                "revision": 5
+              },
+              "presentation": "audio"
+            },
+            "version": "1"
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `admin_scans/manual.json`: A persisted manual run visible to a library operator. (631 bytes)
     static let adminScans = Answer(path: "admin_scans/manual.json", status: 200, retryAfter: nil,
         sha256: "10ff1f0138790df15b866450903f8d75a3a5bc1a6111c72ce8ed2e891d46a445", text: #"""
@@ -3139,6 +3288,9 @@ enum ClientCoreCorpus {
 
     /// Every answer above, for the byte check.
     static let all: [Answer] = [
+        catalogDirectory,
+        catalogMusic,
+        catalogAudio,
         adminScans,
         adminLibraries,
         adminSecurity,

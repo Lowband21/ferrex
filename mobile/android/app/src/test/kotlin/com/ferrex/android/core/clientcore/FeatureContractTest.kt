@@ -1,6 +1,11 @@
 package com.ferrex.android.core.clientcore
 
 import com.ferrex.connectivity.AccountClientHandle
+import com.ferrex.connectivity.CatalogOptions
+import com.ferrex.connectivity.CatalogRequestHandle
+import com.ferrex.connectivity.CatalogValue
+import com.ferrex.connectivity.Outputs
+import com.ferrex.connectivity.Presentation
 import com.ferrex.connectivity.CatalogIndexHandle
 import com.ferrex.connectivity.CatalogIndexQuery
 import com.ferrex.connectivity.CatalogIndexRequest
@@ -43,6 +48,43 @@ import org.junit.Test
 
 /** Server-rendered answers through the same generated bindings the mobile clients link. */
 class FeatureContractTest {
+    @Test fun catalogScopesTheContinuationAudioClockAndResource() {
+        val directory = CatalogRequestHandle.directory(grant).use { call ->
+            val dispatch = call.request(grant)
+            assertEquals("x-ferrex-catalog-version", dispatch.versionHeader)
+            assertEquals("1", dispatch.version)
+            val bytes = ClientCoreCorpus.fixture("catalog_directory", "permitted").bytes
+            (call.decode(grant, 0L, 200u, null, bytes).value as CatalogValue.Directory).session
+        }
+        directory.use {
+            val entries = it.libraries(grant)
+            assertEquals(listOf("music", "personal_videos"), entries.map { entry -> entry.family })
+            assertEquals(true, entries[1].isPrivate)
+            val page = it.page(entries[0].id, 1u).use { call ->
+                call.decode(grant, 0L, 200u, null, ClientCoreCorpus.fixture("catalog_page", "music").bytes)
+            }
+            val item = (page.value as CatalogValue.Page).page.titles.single()
+            val options = CatalogOptions(Outputs(true, false, false, false, false, false), Presentation.AUDIO, null, null)
+            val plan = it.open(item, options).use { call ->
+                assertEquals(false, call.request(grant).request.readOnly)
+                val bytes = ClientCoreCorpus.fixture("catalog_open", "audio").bytes
+                (call.decode(grant, 0L, 200u, null, bytes).value as CatalogValue.Opened).plan
+            }
+            val stale = grant.copy(policyRevision = 8, permittedLibraries = listOf(id(0xa1)))
+            requireNotNull(page.next).use { next ->
+                assertThrows(FeatureRequestException.Stale::class.java) { next.request(stale) }
+            }
+            plan.use { opened ->
+                val part = opened.parts(grant, 0u, 1u).single()
+                val clock = opened.timeline(grant, part.id)
+                assertEquals(true, clock.audio)
+                assertEquals(false, clock.videoSurface)
+                assertEquals(1234uL, clock.resumeSourceMs)
+                assertThrows(FeatureRequestException.Stale::class.java) { opened.resource(stale, part.id, 0L) }
+            }
+        }
+    }
+
     private fun id(n: Int) = "00000000-0000-4000-8000-" + n.toString(16).padStart(12, '0')
     private val grant = FeatureGrant(id(0xacc), id(0x5e), 7, 11, listOf(id(0xa1), id(0xa2)))
 

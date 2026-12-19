@@ -83,6 +83,150 @@ const fn channel_art_probe(path: &'static str, probe: Probe) -> Strict {
 
 pub(crate) const TABLE: &[Strict] = &[
     Strict {
+        root: "catalog_directory",
+        path: "$.data.value.libraries[].family",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "A library family controls import and admission rules.",
+        ),
+        fallback: "Hide the directory until compatible software is available.",
+    },
+    Strict {
+        root: "catalog_page",
+        path: "$.data.value.entries[].target",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared("ItemRef is used in detail and open requests."),
+        fallback: "Discard the page and cursor.",
+    },
+    Strict {
+        root: "catalog_page",
+        path: "$.data.value.next",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "A cursor is echoed by the next bounded page request.",
+        ),
+        fallback: "Restart the snapshot.",
+    },
+    Strict {
+        root: "catalog_open",
+        path: "$.data.value.manifest",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "Manifest defines the edition revision and permitted resources.",
+        ),
+        fallback: "Refuse the plan before resolving any resource.",
+    },
+    Strict {
+        root: "catalog_open",
+        path: "$.data.value.manifest.target",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "ItemRef identifies the authorized play or read target.",
+        ),
+        fallback: "Refuse the plan before resolving any resource.",
+    },
+    Strict {
+        root: "catalog_open",
+        path: "$.data.value.manifest.kind",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "A manifest kind determines which presentations are permitted.",
+        ),
+        fallback: "Refuse the plan before resolving any resource.",
+    },
+    Strict {
+        root: "catalog_open",
+        path: "$.data.value.manifest.content",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "The rendition must name a supported resource type.",
+        ),
+        fallback: "Refuse the plan before resolving any resource.",
+    },
+    Strict {
+        root: "catalog_open",
+        path: "$.data.value.manifest.parts[]",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "A part binds an asset revision and an optional cue interval.",
+        ),
+        fallback: "Refuse the plan before resolving any resource.",
+    },
+    Strict {
+        root: "catalog_open",
+        path: "$.data.value.manifest.parts[].extent",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "An extent controls the conversion to the source clock.",
+        ),
+        fallback: "Refuse the plan before resolving any resource.",
+    },
+    Strict {
+        root: "catalog_open",
+        path: "$.data.value.delivery",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::ResponseOnly(
+            "The selected transport determines the credentials used to acquire bytes.",
+        ),
+        fallback: "Refuse the plan before resolving any resource.",
+    },
+    Strict {
+        root: "catalog_open",
+        path: "$.data.value.presentation",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared("The requested output must be understood."),
+        fallback: "Refuse the plan before resolving any resource.",
+    },
+    Strict {
+        root: "catalog_open",
+        path: "$.data.value.position.bookmark",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared("Bookmark is echoed in a position command."),
+        fallback: "Refuse the plan before resolving any resource.",
+    },
+    Strict {
+        root: "catalog_open",
+        path: "$.data.value.position.bookmark.target",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "The item reference is part of a position command.",
+        ),
+        fallback: "Refuse the plan before resolving any resource.",
+    },
+    Strict {
+        root: "catalog_open",
+        path: "$.data.value.position.bookmark.location",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Locator selects a position space in a position command.",
+        ),
+        fallback: "Refuse the plan before resolving any resource.",
+    },
+    Strict {
+        root: "catalog_open",
+        path: "$.data.value.position.bookmark.location<time>",
+        probe: Probe::UnknownKey,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Timed coordinates are persisted as part of the position command.",
+        ),
+        fallback: "Refuse the plan before resolving any resource.",
+    },
+    Strict {
         root: "admin_scans",
         path: "$.data.runs[].mode",
         probe: Probe::UnknownVariant,

@@ -1,0 +1,16 @@
+[
+    CatalogFolder {
+        id: "00000000-0000-4000-8000-0000000000a1",
+        name: "Records",
+        family: "music",
+        is_private: false,
+        enabled: true,
+    },
+    CatalogFolder {
+        id: "00000000-0000-4000-8000-0000000000a2",
+        name: "Clips",
+        family: "personal_videos",
+        is_private: true,
+        enabled: true,
+    },
+]

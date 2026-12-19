@@ -5,6 +5,7 @@
 //! mismatch), so the types cross as they are, in this crate's namespace:
 //! `FerrexConnectFfi` in Swift and `com.ferrex.connectivity` in Kotlin.
 mod account;
+mod catalog;
 mod channels;
 mod collections;
 mod feature;

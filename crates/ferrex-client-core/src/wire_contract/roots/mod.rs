@@ -4,6 +4,7 @@
 mod account;
 mod administration;
 mod browse;
+mod catalog;
 mod catalog_index;
 mod channels;
 mod collections;
@@ -64,6 +65,7 @@ pub(crate) fn all() -> Vec<Root> {
         discover::root(),
         search::root(),
     ];
+    roots.extend(catalog::roots());
     roots.extend(home::roots());
     roots.extend(watch::roots());
     roots

@@ -25,6 +25,21 @@ const IOS: &str = concat!(
 /// order. Every fixture has exactly one entry.
 const IOS_ANSWERS: &[(&str, &str, &str)] = &[
     (
+        "catalog_directory/permitted.json",
+        "catalogDirectory",
+        "Two permitted libraries including private clips.",
+    ),
+    (
+        "catalog_page/music.json",
+        "catalogMusic",
+        "One recording with cover artwork and a continuation.",
+    ),
+    (
+        "catalog_open/audio.json",
+        "catalogAudio",
+        "An audio-only rendition with a saved time.",
+    ),
+    (
         "admin_scans/manual.json",
         "adminScans",
         "A persisted manual run visible to a library operator.",

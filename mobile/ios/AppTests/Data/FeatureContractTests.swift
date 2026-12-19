@@ -4,6 +4,41 @@ import FerrexConnectFfi
 
 /// Replay the same server answers as Android's FeatureContractTest through real Swift bindings.
 final class FeatureContractTests: XCTestCase {
+    func testCatalogBindsContinuationAudioAndResumeToOneAuthority() throws {
+        let request = try CatalogRequestHandle.directory(grant: grant)
+        let dispatch = try request.request(current: grant)
+        XCTAssertEqual(dispatch.versionHeader, "x-ferrex-catalog-version")
+        XCTAssertEqual(dispatch.version, "1")
+        let first = try request.decode(current: grant, nowMs: 0, status: 200, retryAfter: nil,
+                                       body: ClientCoreCorpus.catalogDirectory.body)
+        guard case .directory(let session) = first.value else { return XCTFail("Expected a directory") }
+        let entries = try session.libraries(current: grant)
+        XCTAssertEqual(entries.map { $0.family }, ["music", "personal_videos"])
+        XCTAssertTrue(entries[1].isPrivate)
+        let page = try session.page(library: entries[0].id, limit: 1)
+        let result = try page.decode(current: grant, nowMs: 0, status: 200, retryAfter: nil,
+                                     body: ClientCoreCorpus.catalogMusic.body)
+        guard case .page(let songs) = result.value else { return XCTFail("Expected a page") }
+        let options = CatalogOptions(outputs: Outputs(audio: true, video: false, visualization: false,
+                                                      pages: false, text: false, image: false),
+                                     presentation: .audio, edition: nil, rendition: nil)
+        let call = try session.open(summary: XCTUnwrap(songs.titles.first), options: options)
+        XCTAssertFalse(try call.request(current: grant).request.readOnly)
+        let opened = try call.decode(current: grant, nowMs: 0, status: 200, retryAfter: nil,
+                                     body: ClientCoreCorpus.catalogAudio.body)
+        guard case .opened(let plan) = opened.value else { return XCTFail("Expected an open plan") }
+        let part = try XCTUnwrap(plan.parts(current: grant, start: 0, count: 1).first)
+        let clock = try plan.timeline(current: grant, part: part.id)
+        XCTAssertTrue(clock.audio)
+        XCTAssertFalse(clock.videoSurface)
+        XCTAssertEqual(clock.resumeSourceMs, 1234)
+        let stale = FeatureGrant(accountId: grant.accountId, serverId: grant.serverId, policyRevision: 8,
+                                 corpusRevision: 11, permittedLibraries: [id(0xa1)])
+        let next = try XCTUnwrap(result.next)
+        XCTAssertThrowsError(try next.request(current: stale))
+        XCTAssertThrowsError(try plan.resource(current: stale, part: part.id, nowMs: 0))
+    }
+
     private func id(_ n: Int) -> String { String(format: "00000000-0000-4000-8000-%012x", n) }
 
     private var grant: FeatureGrant {

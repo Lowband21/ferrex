@@ -748,6 +748,35 @@ impl ApiClient {
         content_type: &'static str,
         headers: &[(&'static str, String)],
     ) -> std::result::Result<Vec<u8>, crate::history::HistoryError> {
+        self.native_request_bytes_with_refresh(
+            lineage,
+            method,
+            path,
+            query,
+            body,
+            mutation,
+            response_limit,
+            content_type,
+            headers,
+            true,
+        )
+        .await
+    }
+
+    /// A protocol may prohibit automatic replay even on token rotation.
+    pub(crate) async fn native_request_bytes_with_refresh(
+        &self,
+        lineage: &NativeLineage,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&[u8]>,
+        mutation: bool,
+        response_limit: usize,
+        content_type: &'static str,
+        headers: &[(&'static str, String)],
+        refresh: bool,
+    ) -> std::result::Result<Vec<u8>, crate::history::HistoryError> {
         use crate::history::{Delivery, HistoryError, HistoryFailure};
         let after_dispatch = if mutation {
             Delivery::Uncertain
@@ -802,7 +831,10 @@ impl ApiClient {
                     )
                 })?;
             self.check_native_lineage(lineage, after_dispatch)?;
-            if response.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
+            if refresh
+                && response.status() == StatusCode::UNAUTHORIZED
+                && attempt == 0
+            {
                 let _gate = self.refresh_gate.lock().await;
                 self.check_native_lineage(
                     lineage,
@@ -2699,6 +2731,110 @@ mod tests {
         })
         .await
         .expect("native reads opened another socket");
+    }
+
+    #[tokio::test]
+    async fn catalog_transport_uses_one_verified_login_and_never_replays_an_open()
+     {
+        use crate::catalog::{
+            CatalogData, CatalogOptions, Outputs, Presentation,
+        };
+        use crate::history::{Delivery, HistoryFailure};
+        use ferrex_core::api::types::{
+            ApiResponse,
+            catalog::{CatalogReply, Directory},
+        };
+        use ferrex_presentation::access_lease::{AccessGrant, AccessReceipt};
+        const DIRECTORY: &str = include_str!(
+            "../../ferrex-client-core/fixtures/catalog_directory/permitted.json"
+        );
+        const PAGE: &str = include_str!(
+            "../../ferrex-client-core/fixtures/catalog_page/music.json"
+        );
+        let snapshot = serde_json::from_str::<
+            ApiResponse<CatalogReply<Directory>>,
+        >(DIRECTORY)
+        .unwrap()
+        .data
+        .unwrap()
+        .value
+        .access;
+        let account = snapshot.account_id;
+        let now = crate::content_access::now().mono_us;
+        let receipt = AccessReceipt::new(
+            snapshot,
+            AccessGrant::Lease {
+                received_mono_us: now,
+                deadline_mono_us: now + 30_000_000,
+            },
+        );
+        let (url, server) = fake_server(3, |request| {
+            let lower = request.to_ascii_lowercase();
+            assert!(lower.contains("x-ferrex-catalog-version: 1\r\n"));
+            assert!(lower.contains("authorization: bearer scoped\r\n"));
+            let (status, body) =
+                if request.starts_with("GET /api/v1/catalog/libraries ") {
+                    ("200 OK", DIRECTORY)
+                } else if request.starts_with("POST /api/v1/catalog/page ") {
+                    ("200 OK", PAGE)
+                } else {
+                    assert!(request.starts_with("POST /api/v1/catalog/open "));
+                    ("401 Unauthorized", "{}")
+                };
+            (status, "application/json", body)
+        });
+        let client = ApiClient::new(url);
+        client.set_token(Some(fake_token("scoped"))).await;
+        assert!(client.catalog_connection(account).is_err());
+        client.publish_content_access(Some(receipt.clone()));
+        assert!(client.catalog_connection(uuid::Uuid::new_v4()).is_err());
+        let transport = client.catalog_connection(account).unwrap();
+        let directory = transport.directory().await.unwrap();
+        let grant = transport.grant().unwrap();
+        let music = directory
+            .libraries(&grant)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.family == "music")
+            .unwrap();
+        let page = directory.page(&music.id, 1).unwrap();
+        let CatalogData::Page(titles) =
+            transport.exchange(&page).await.unwrap().data
+        else {
+            panic!()
+        };
+        let rotations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = rotations.clone();
+        client.initialize_refresh_callback(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            async { Ok(fake_token("replacement")) }
+        });
+        let open = directory
+            .open(
+                &titles.titles[0],
+                CatalogOptions {
+                    outputs: Outputs {
+                        audio: true,
+                        ..Outputs::default()
+                    },
+                    presentation: Presentation::Audio,
+                    ..CatalogOptions::default()
+                },
+            )
+            .unwrap();
+        let error = transport.exchange(&open).await.unwrap_err();
+        assert_eq!(error.failure, HistoryFailure::Reauthentication);
+        assert_eq!(error.delivery, Delivery::Rejected);
+        assert_eq!(rotations.load(Ordering::SeqCst), 0);
+        server.join().unwrap();
+        client.set_token(None).await;
+        client.set_token(Some(fake_token("different-login"))).await;
+        client.publish_content_access(Some(receipt));
+        assert!(client.catalog_connection(account).is_ok());
+        assert_eq!(
+            transport.exchange(&page).await.unwrap_err().failure,
+            HistoryFailure::IdentityChanged
+        );
     }
 
     // Real loopback HTTP exercises reqwest's header replacement and body replay.

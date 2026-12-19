@@ -469,6 +469,7 @@ async fn versioned_private_clip_and_revocation(pool: PgPool) -> Result<()> {
         .add_header(LEASE_HEADER, resource.lease_id.to_string())
         .await
         .assert_status(StatusCode::NOT_FOUND);
+    client_round_trip(&server, &viewer, library).await?;
     Ok(())
 }
 
@@ -510,5 +511,166 @@ async fn ordinary_startup_keeps_catalog_operations_closed(
     let created:i64=sqlx::query_scalar("SELECT count(*) FROM ferrex.libraries WHERE private_owner_id IS NOT NULL")
        .fetch_one(&pool).await?;
     assert_eq!(created, 0);
+    Ok(())
+}
+
+// A directory can confirm access but cannot mint a verified grant. Obtain
+// the snapshot through the normal account route before opening the recording.
+use ferrex_client_core::{
+    catalog::{CatalogCall, CatalogData, CatalogLocation, CatalogOptions},
+    feature::{FeatureGrant, FeatureMethod},
+};
+
+async fn exchange(
+    server: &TestServer,
+    auth: &str,
+    grant: &FeatureGrant,
+    call: CatalogCall,
+) -> Result<CatalogData> {
+    let request = call.request(grant)?;
+    let (header, version) = ferrex_client_core::catalog::catalog_version();
+    let mut outgoing = match request.method {
+        FeatureMethod::Get => server.get(&request.path),
+        FeatureMethod::Post => server.post(&request.path),
+        _ => panic!("unexpected catalog method"),
+    }
+    .add_header("authorization", auth)
+    .add_header(header, version.as_str());
+    if let Some(body) = request.body {
+        outgoing = outgoing.content_type("application/json").bytes(body.into());
+    }
+    let response = outgoing.await;
+    response.assert_status_ok();
+    assert!(response.as_bytes().len() <= request.maximum_bytes as usize);
+    Ok(call
+        .decode(
+            grant,
+            chrono::Utc::now().timestamp_millis(),
+            response.status_code().as_u16(),
+            None,
+            response.as_bytes(),
+        )?
+        .data)
+}
+
+async fn client_round_trip(
+    server: &TestServer,
+    auth: &str,
+    library: LibraryId,
+) -> Result<()> {
+    let snapshot =
+        server
+            .get("/api/v1/users/me/content-access")
+            .add_header("authorization", auth)
+            .await
+            .json::<ApiResponse<
+                ferrex_core::domain::content_access::ContentAccessSnapshot,
+            >>()
+            .data
+            .unwrap();
+    let grant = FeatureGrant {
+        account_id: snapshot.account_id.to_string(),
+        server_id: snapshot.server_id.to_string(),
+        policy_revision: snapshot.policy_revision,
+        corpus_revision: snapshot.corpus_revision,
+        permitted_libraries: snapshot
+            .permitted_library_ids
+            .iter()
+            .map(|l| l.0.to_string())
+            .collect(),
+    };
+    let CatalogData::Directory(session) =
+        exchange(server, auth, &grant, CatalogCall::directory(&grant)?).await?
+    else {
+        panic!()
+    };
+    let library = library.0.to_string();
+    assert!(
+        session
+            .libraries(&grant)?
+            .iter()
+            .all(|l| l.family != "personal_videos")
+    );
+    let CatalogData::Page(page) =
+        exchange(server, auth, &grant, session.page(&library, 1)?).await?
+    else {
+        panic!()
+    };
+    let song = &page.titles[0];
+    assert_eq!(song.kind, "music.recording");
+    let CatalogData::Detail(detail) =
+        exchange(server, auth, &grant, session.detail(&song.target)?).await?
+    else {
+        panic!()
+    };
+    assert_eq!(detail.summary, *song);
+    let options = CatalogOptions {
+        outputs: Outputs {
+            audio: true,
+            ..Outputs::default()
+        },
+        presentation: Presentation::Audio,
+        edition: Some(detail.choices[0].edition.clone()),
+        rendition: None,
+    };
+    let call = session.open(song, options)?;
+    let CatalogData::Opened(plan) =
+        exchange(server, auth, &grant, call.clone()).await?
+    else {
+        panic!()
+    };
+    let part = plan.parts(&grant, 0, 1)?.pop().unwrap();
+    let clock = plan.timeline(&grant, &part.id)?;
+    assert!(clock.audio && !clock.video_surface && !clock.visualize);
+    let at = plan.time_location(&grant, &part.id, 300)?;
+    assert_eq!(
+        at,
+        CatalogLocation::Time {
+            part: part.id.clone(),
+            offset_ms: 300
+        }
+    );
+    let stream =
+        plan.resource(&grant, &part.id, chrono::Utc::now().timestamp_millis())?;
+    let response = server
+        .get(&stream.path)
+        .add_header("authorization", auth)
+        .add_header(VERSION_HEADER, VERSION)
+        .add_header(LEASE_HEADER, stream.lease_value.as_str())
+        .add_header("range", "bytes=0-3")
+        .await;
+    response.assert_status(StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.as_bytes().as_ref(), b"fLaC");
+    let save = plan.position(&Uuid::new_v4().to_string(), 0, at.clone())?;
+    for _ in 0..2 {
+        let CatalogData::Receipt(receipt) =
+            exchange(server, auth, &grant, save.clone()).await?
+        else {
+            panic!()
+        };
+        assert_eq!(receipt.revision, 1);
+    }
+    let CatalogData::Opened(updated) =
+        exchange(server, auth, &grant, call).await?
+    else {
+        panic!()
+    };
+    assert_eq!(updated.summary(&grant)?.resume, Some(at));
+    assert_eq!(
+        updated.timeline(&grant, &part.id)?.resume_source_ms,
+        Some(300)
+    );
+    let CatalogData::Changes(delta) = exchange(
+        server,
+        auth,
+        &grant,
+        session.changes(&library, page.revision)?,
+    )
+    .await?
+    else {
+        panic!()
+    };
+    assert_eq!(delta.through, page.revision);
+    assert!(delta.entries.is_empty());
     Ok(())
 }

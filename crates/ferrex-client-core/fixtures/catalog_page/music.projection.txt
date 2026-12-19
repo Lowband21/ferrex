@@ -1,0 +1,20 @@
+CatalogPage {
+    library: "00000000-0000-4000-8000-0000000000a1",
+    revision: 19,
+    titles: [
+        CatalogTitle {
+            target: CatalogTarget {
+                library: "00000000-0000-4000-8000-0000000000a1",
+                item: "00000000-0000-4000-8000-000000000033",
+            },
+            kind: "music.recording",
+            title: "First light",
+            revision: 3,
+            available: true,
+            cover_path: Some(
+                "/api/v1/catalog/00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-000000000033/artwork/cover/2",
+            ),
+        },
+    ],
+}
+more = true

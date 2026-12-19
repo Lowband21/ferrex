@@ -3,6 +3,12 @@ package com.ferrex.android.core.browse
 import com.ferrex.android.core.api.ServerConfig
 
 import com.ferrex.android.core.api.ferrexTransport
+import com.ferrex.connectivity.CatalogDispatch
+import com.ferrex.connectivity.CatalogRequestHandle
+import com.ferrex.connectivity.CatalogResult
+import com.ferrex.connectivity.FeatureGrant
+import com.ferrex.connectivity.FeatureMethod
+import com.ferrex.connectivity.FeatureRequestException
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +33,10 @@ internal sealed interface LibraryIndexResult<out T> {
     data class Incomplete(val matched: Int, val resolved: Int, val missing: Int) : LibraryIndexResult<Nothing>
 }
 
+internal fun LibraryIndexBinding.catalogGrant() = FeatureGrant(
+    route.identity.accountId, route.identity.serverId, policy, corpus, route.permittedLibraries.sorted(),
+)
+
 internal interface LibraryIndexTransport {
     fun isCurrent(binding: LibraryIndexBinding): Boolean
     suspend fun capabilities(binding: LibraryIndexBinding): LibraryIndexResult<LibraryIndexCapabilities>
@@ -46,18 +56,47 @@ internal class OkHttpLibraryIndexTransport(
     override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest) =
         execute(binding, request.path, request.body, false) { decodeLibraryIndexAnswer(request, it.code, it.retryAfter, it.bytes) }
 
+    /** Only the shared request handle selects the path, version and maximum body size.
+     * Preserve a failed position command for reconciliation by the caller. */
+    suspend fun catalog(binding: LibraryIndexBinding, call: CatalogRequestHandle): LibraryIndexResult<CatalogResult> {
+        if (!isCurrent(binding)) return LibraryIndexResult.Failure("Catalog access expired")
+        val grant = binding.catalogGrant()
+        val dispatch = try { call.request(grant) } catch (_: FeatureRequestException) {
+            return LibraryIndexResult.Failure("Catalog access changed")
+        }
+        val request = dispatch.request
+        if (!request.path.startsWith("/api/v1/catalog/") || request.query.isNotEmpty() ||
+            request.method != (if (request.body == null) FeatureMethod.GET else FeatureMethod.POST)) {
+            return LibraryIndexResult.Failure("Unsupported catalog request")
+        }
+        return execute(binding, request.path, request.body, false, dispatch) { received ->
+            if (received.code == 426 || (received.code == 404 && request.method == FeatureMethod.GET)) {
+                LibraryIndexResult.Unsupported("This server needs a compatible catalog version")
+            } else {
+                LibraryIndexResult.Success(call.decode(grant, System.currentTimeMillis(), received.code.toUShort(),
+                    received.retryAfter, received.bytes))
+            }
+        }
+    }
+
     private suspend fun <T> execute(binding: LibraryIndexBinding, path: String, body: ByteArray?, capability: Boolean,
+                                    catalog: CatalogDispatch? = null,
                                     decode: (Received.Body) -> LibraryIndexResult<T>): LibraryIndexResult<T> {
         val credentials = capture(binding) ?: return LibraryIndexResult.Failure("Library index authority changed; request not submitted")
         return try {
             val origin = ServerConfig.transportUrl(binding.origin).toHttpUrl()
+            val dispatched = java.util.concurrent.atomic.AtomicBoolean()
             val bound = client.newBuilder().addNetworkInterceptor { chain ->
+                if (catalog?.request?.readOnly == false && !dispatched.compareAndSet(false, true)) {
+                    throw IOException("Catalog write already dispatched")
+                }
                 val url = chain.request().url
                 if (!credentials.stillCurrent() || url.scheme != origin.scheme || url.host != origin.host || url.port != origin.port ||
                     !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw IOException("Library index authority changed")
                 chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
             }.build()
             val builder = Request.Builder().url(origin.toString().trimEnd('/') + path).header("Accept", "application/json")
+            if (catalog != null) builder.header(catalog.versionHeader, catalog.version)
             if (body == null) builder.get() else builder.post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
             val call = bound.newCall(builder.build())
             val received = suspendCancellableCoroutine<Received> { continuation ->
@@ -67,7 +106,7 @@ internal class OkHttpLibraryIndexTransport(
                         continuation.resume(Received.Early(LibraryIndexResult.Failure("Library index request unavailable")))
                     }
                     override fun onResponse(call: Call, response: Response) {
-                        continuation.resume(response.use { receive(it, credentials, capability) })
+                        continuation.resume(response.use { receive(it, credentials, capability, catalog?.request?.maximumBytes?.toInt()) })
                     }
                 })
             }
@@ -92,12 +131,12 @@ internal class OkHttpLibraryIndexTransport(
     }
 
     /** Callback thread: authority and size checks plus the bounded body read only. */
-    private fun receive(response: Response, credentials: LibraryIndexCredentials, capability: Boolean): Received {
+    private fun receive(response: Response, credentials: LibraryIndexCredentials, capability: Boolean, limit: Int?): Received {
         if (!credentials.stillCurrent()) return Received.Early(LibraryIndexResult.Failure("Library index response belongs to expired authority"))
         if (capability && response.code in listOf(404, 501)) return Received.Early(LibraryIndexResult.Unsupported("This server does not support library sorting and filters"))
         return try {
             val body = requireNotNull(response.body)
-            val maximum = if (response.isSuccessful && !capability) LIBRARY_INDEX_MAX_BYTES else 65536
+            val maximum = if (response.isSuccessful && !capability) (limit ?: LIBRARY_INDEX_MAX_BYTES).coerceIn(1, LIBRARY_INDEX_MAX_BYTES) else 65536
             require(body.contentLength() <= maximum)
             val bytes = body.byteStream().use { input ->
                 val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)

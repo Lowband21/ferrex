@@ -1,0 +1,58 @@
+{
+  "data": {
+    "scope": {
+      "account_id": "00000000-0000-4000-8000-000000000acc",
+      "corpus_revision": 11,
+      "policy_revision": 7,
+      "server_id": "00000000-0000-4000-8000-00000000005e"
+    },
+    "value": {
+      "delivery": "catalog_resource",
+      "lease": {
+        "expires_at": "2023-11-15T02:13:20Z",
+        "id": "00000000-0000-4000-8000-000000000038"
+      },
+      "manifest": {
+        "content": "audio",
+        "edition": "00000000-0000-4000-8000-000000000034",
+        "kind": "music.recording",
+        "parts": [
+          {
+            "asset": "00000000-0000-4000-8000-000000000037",
+            "asset_revision": 8,
+            "duration_ms": 180000,
+            "extent": {
+              "kind": "whole"
+            },
+            "id": "00000000-0000-4000-8000-000000000036"
+          }
+        ],
+        "rendition": "00000000-0000-4000-8000-000000000035",
+        "revision": 7,
+        "target": {
+          "item": "00000000-0000-4000-8000-000000000033",
+          "library": "00000000-0000-4000-8000-0000000000a1"
+        }
+      },
+      "position": {
+        "bookmark": {
+          "edition": "00000000-0000-4000-8000-000000000034",
+          "location": {
+            "kind": "time",
+            "offset_ms": 1234,
+            "part": "00000000-0000-4000-8000-000000000036"
+          },
+          "manifest_revision": 7,
+          "target": {
+            "item": "00000000-0000-4000-8000-000000000033",
+            "library": "00000000-0000-4000-8000-0000000000a1"
+          }
+        },
+        "revision": 5
+      },
+      "presentation": "audio"
+    },
+    "version": "1"
+  },
+  "status": "success"
+}

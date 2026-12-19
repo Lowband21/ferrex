@@ -1,0 +1,405 @@
+//! Convert host samples into validated edition coordinates. A stale bookmark
+//! still has a compare-and-swap revision, but supplies no automatic resume.
+use super::*;
+
+/// Request one presentation with the host's tested output capabilities.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogOptions {
+    /// Capabilities actually available on this device and output route.
+    pub outputs: Outputs,
+    /// Requested or selected presentation.
+    pub presentation: Presentation,
+    /// Edition UUID, when selected.
+    pub edition: Option<String>,
+    /// Rendition UUID, when selected.
+    pub rendition: Option<String>,
+}
+
+/// A position relative to an edition part. The variants use different units.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogLocation {
+    /// Timed audio or video.
+    Time {
+        /// Logical part UUID.
+        part: String,
+        /// Time since the part started.
+        offset_ms: u64,
+    },
+    /// Fixed-page resource.
+    Page {
+        /// Logical part UUID.
+        part: String,
+        /// Page index in the resource.
+        page: u32,
+        /// Fraction within the page, in millionths.
+        within_page_ppm: u32,
+    },
+    /// Reflowable text.
+    Text {
+        /// Logical part UUID.
+        part: String,
+        /// Fragment identifier when available.
+        fragment: Option<String>,
+        /// Fallback fraction, in millionths.
+        progression_ppm: u32,
+    },
+}
+
+impl From<&Locator> for CatalogLocation {
+    fn from(position: &Locator) -> Self {
+        let part = position.part().0.to_string();
+        match position {
+            Locator::Time { offset_ms, .. } => Self::Time {
+                part,
+                offset_ms: *offset_ms,
+            },
+            Locator::Page {
+                page,
+                within_page_ppm,
+                ..
+            } => Self::Page {
+                part,
+                page: *page,
+                within_page_ppm: *within_page_ppm,
+            },
+            Locator::Text {
+                fragment,
+                progression_ppm,
+                ..
+            } => Self::Text {
+                part,
+                fragment: fragment.clone(),
+                progression_ppm: *progression_ppm,
+            },
+        }
+    }
+}
+impl CatalogLocation {
+    fn into_locator(self) -> Result<Locator, Refusal> {
+        Ok(match self {
+            Self::Time { part, offset_ms } => Locator::Time {
+                part: PartId(id(&part)?),
+                offset_ms,
+            },
+            Self::Page {
+                part,
+                page,
+                within_page_ppm,
+            } => Locator::Page {
+                part: PartId(id(&part)?),
+                page,
+                within_page_ppm,
+            },
+            Self::Text {
+                part,
+                fragment,
+                progression_ppm,
+            } => Locator::Text {
+                part: PartId(id(&part)?),
+                fragment,
+                progression_ppm,
+            },
+        })
+    }
+}
+
+/// Presentation and saved position for a validated manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogPlan {
+    /// Library-qualified subject.
+    pub target: CatalogTarget,
+    /// Edition UUID, when selected.
+    pub edition: String,
+    /// Rendition UUID, when selected.
+    pub rendition: String,
+    /// Revision of the edition's coordinate space.
+    pub manifest_revision: i64,
+    /// Resource type code used to negotiate playback or reading.
+    pub content: String,
+    /// Requested or selected presentation.
+    pub presentation: Presentation,
+    /// Number of parts available through the windowed reader.
+    pub part_count: u32,
+    /// Resolve through the existing film or episode ticket service.
+    pub film_ticket: bool,
+    /// Use this in a subsequent position write, even when resume is absent.
+    pub position_revision: i64,
+    /// A position only when the current manifest can resolve it.
+    pub resume: Option<CatalogLocation>,
+}
+
+/// An ordered segment or resource in one rendition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogPart {
+    /// Canonical ID within the owning library.
+    pub id: String,
+    /// Resource UUID. It alone grants no access.
+    pub asset: String,
+    /// Expected revision of the resource bytes.
+    pub asset_revision: i64,
+    /// Whole source duration, if known, in milliseconds.
+    pub duration_ms: Option<u64>,
+    /// First millisecond of a verified cue interval.
+    pub start_ms: Option<u64>,
+    /// Exclusive end of a verified cue interval in milliseconds.
+    pub end_ms: Option<u64>,
+    /// Index within a shared source whose cue points are unknown.
+    pub shared_ordinal: Option<u32>,
+}
+impl From<&Part> for CatalogPart {
+    fn from(p: &Part) -> Self {
+        let (start_ms, end_ms, shared_ordinal) = match p.extent {
+            Extent::Whole => (None, None, None),
+            Extent::Shared { ordinal } => (None, None, Some(ordinal)),
+            Extent::Segment { start_ms, end_ms } => {
+                (Some(start_ms), Some(end_ms), None)
+            }
+        };
+        Self {
+            id: p.id.0.to_string(),
+            asset: p.asset.0.to_string(),
+            asset_revision: p.asset_revision,
+            duration_ms: p.duration_ms,
+            start_ms,
+            end_ms,
+            shared_ordinal,
+        }
+    }
+}
+
+/// Send the transient lease with the version header and authentication on
+/// this resource only. Never add it to URLs, images, caches or logs.
+#[derive(Clone)]
+pub struct CatalogResource {
+    /// Authenticated, origin-relative resource path.
+    pub path: String,
+    /// Header name for this resource's transient credential.
+    pub lease_header: String,
+    /// Sensitive value. Keep out of logs and persistent storage.
+    pub lease_value: String,
+    /// Unix milliseconds when the resource lease expires.
+    pub expires_ms: i64,
+}
+
+/// A checked plan for a single catalog item. Resource access and position
+/// commands stay bound to the grant that authorized this plan.
+#[derive(Clone)]
+pub struct OpenedCatalogItem {
+    pub(super) authority: Arc<Authority>,
+    pub(super) plan: OpenPlan,
+}
+
+impl OpenedCatalogItem {
+    /// Resolve a saved position only if it matches this edition and revision.
+    pub fn summary(
+        &self,
+        current: &FeatureGrant,
+    ) -> Result<CatalogPlan, Refusal> {
+        self.authority.check(current)?;
+        let m = &self.plan.manifest;
+        let saved = self.plan.position.as_ref();
+        let resume = saved
+            .filter(|s| m.resolve(&s.bookmark).is_some())
+            .map(|s| CatalogLocation::from(&s.bookmark.location));
+        Ok(CatalogPlan {
+            target: m.target.into(),
+            edition: m.edition.0.to_string(),
+            rendition: m.rendition.0.to_string(),
+            manifest_revision: m.revision,
+            content: m.content.code().into(),
+            presentation: self.plan.presentation,
+            part_count: m.parts.len() as u32,
+            film_ticket: self.plan.delivery == Delivery::FilmTicket,
+            position_revision: saved.map_or(0, |s| s.revision),
+            resume,
+        })
+    }
+
+    /// Read at most WINDOW_MAX ordered parts from the requested index.
+    pub fn parts(
+        &self,
+        current: &FeatureGrant,
+        start: u32,
+        count: u32,
+    ) -> Result<Vec<CatalogPart>, Refusal> {
+        self.authority.check(current)?;
+        if count == 0 || count as usize > crate::WINDOW_MAX {
+            return Err(Refusal::Invalid);
+        }
+        let parts = self
+            .plan
+            .manifest
+            .parts
+            .get(start as usize..)
+            .ok_or(Refusal::Invalid)?;
+        Ok(parts.iter().take(count as usize).map(Into::into).collect())
+    }
+
+    /// Authorize the exact part against this plan and the host time in Unix milliseconds.
+    pub fn resource(
+        &self,
+        current: &FeatureGrant,
+        part: &str,
+        now_ms: i64,
+    ) -> Result<CatalogResource, Refusal> {
+        self.authority.check(current)?;
+        let lease = self.plan.lease.as_ref().ok_or(Refusal::Unsupported)?;
+        let expires_ms = lease.expires_at.timestamp_millis();
+        if expires_ms <= now_ms {
+            return Err(Refusal::Stale);
+        }
+        let m = &self.plan.manifest;
+        let id = PartId(id(part)?);
+        let p = m
+            .parts
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or(Refusal::Invalid)?;
+        let request = ResourceRequest {
+            lease_id: lease.id,
+            target: m.target,
+            edition: m.edition,
+            rendition: m.rendition,
+            part: id,
+            manifest_revision: m.revision,
+            asset_revision: p.asset_revision,
+        };
+        Ok(CatalogResource {
+            path: request.path(),
+            lease_header: LEASE_HEADER.into(),
+            lease_value: lease.id.to_string(),
+            expires_ms,
+        })
+    }
+
+    /// Prepare a revision-checked write that can be retried with the same operation ID.
+    pub fn position(
+        &self,
+        operation_id: &str,
+        expected_revision: i64,
+        location: CatalogLocation,
+    ) -> Result<CatalogCall, Refusal> {
+        if self.plan.delivery != Delivery::CatalogResource {
+            return Err(Refusal::Unsupported);
+        }
+        let m = &self.plan.manifest;
+        let bookmark = Bookmark {
+            target: m.target,
+            edition: m.edition,
+            manifest_revision: m.revision,
+            location: location.into_locator()?,
+        };
+        if expected_revision < 0
+            || expected_revision == i64::MAX
+            || m.resolve(&bookmark).is_none()
+        {
+            return Err(Refusal::Invalid);
+        }
+        let command = SavePosition {
+            operation_id: id(operation_id)?,
+            expected_revision,
+            rendition: m.rendition,
+            bookmark,
+        };
+        Ok(CatalogCall {
+            authority: self.authority.clone(),
+            family: Some(m.kind.family()),
+            subject: Subject::Position(command),
+        })
+    }
+}
+
+/// One clock serves sound, video and local visualization. A shared source
+/// without cue points is playable as a whole, with no episode-relative seek.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogTimeline {
+    /// First source millisecond of this part.
+    pub source_start_ms: u64,
+    /// Exclusive source end, if known.
+    pub source_end_ms: Option<u64>,
+    /// Validated source seek target for this part, if any.
+    pub resume_source_ms: Option<u64>,
+    /// Several items share this file without known cue boundaries.
+    pub shared_file: bool,
+    /// The chosen source contains sound.
+    pub audio: bool,
+    /// The presentation requires a video surface.
+    pub video_surface: bool,
+    /// The host should attach its own local audio analysis.
+    pub visualize: bool,
+}
+
+impl OpenedCatalogItem {
+    /// Map a timed presentation to source coordinates for this part.
+    pub fn timeline(
+        &self,
+        current: &FeatureGrant,
+        part: &str,
+    ) -> Result<CatalogTimeline, Refusal> {
+        self.authority.check(current)?;
+        let manifest = &self.plan.manifest;
+        if !manifest.content.timed() {
+            return Err(Refusal::Unsupported);
+        }
+        let key = PartId(id(part)?);
+        let selected = manifest
+            .parts
+            .iter()
+            .find(|p| p.id == key)
+            .ok_or(Refusal::Invalid)?;
+        let (source_start_ms, source_end_ms, shared_file) =
+            match selected.extent {
+                Extent::Segment { start_ms, end_ms } => {
+                    (start_ms, Some(end_ms), false)
+                }
+                Extent::Shared { .. } => (0, selected.duration_ms, true),
+                Extent::Whole => (0, selected.duration_ms, false),
+            };
+        let resume_source_ms = self
+            .plan
+            .position
+            .as_ref()
+            .and_then(|saved| manifest.resolve(&saved.bookmark))
+            .and_then(|pos| match pos {
+                ResolvedPosition::Time { part, source_ms }
+                    if part.id == key =>
+                {
+                    Some(source_ms)
+                }
+                _ => None,
+            });
+        Ok(CatalogTimeline {
+            source_start_ms,
+            source_end_ms,
+            resume_source_ms,
+            shared_file,
+            audio: manifest.content.audio(),
+            video_surface: self.plan.presentation == Presentation::Video,
+            visualize: self.plan.presentation == Presentation::Visualize,
+        })
+    }
+
+    /// Guard both ends of a segment before reporting a sample. End is
+    /// exclusive. Samples before the cue or at EOF cannot become a resume.
+    pub fn time_location(
+        &self,
+        current: &FeatureGrant,
+        part: &str,
+        source_ms: u64,
+    ) -> Result<CatalogLocation, Refusal> {
+        let range = self.timeline(current, part)?;
+        if range.shared_file {
+            return Err(Refusal::Unsupported);
+        }
+        let offset_ms = source_ms
+            .checked_sub(range.source_start_ms)
+            .filter(|_| {
+                source_ms < range.source_end_ms.unwrap_or(i64::MAX as u64)
+            })
+            .ok_or(Refusal::Invalid)?;
+        Ok(CatalogLocation::Time {
+            part: part.to_owned(),
+            offset_ms,
+        })
+    }
+}

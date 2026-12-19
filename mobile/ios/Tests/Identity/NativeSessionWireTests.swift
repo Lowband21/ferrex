@@ -185,6 +185,11 @@ final class NativeSessionWireTests: XCTestCase {
     func testViewingPolicyIsMethodSpecificAndDefaultsToDeny() {
         let id = account
         let allowed: [NativeRequest] = [
+            .init(path: "api/v1/catalog/libraries"),
+            .init(path: "api/v1/catalog/\(id)/\(id)/artwork/cover/1"),
+            .init(path: "api/v1/catalog/\(id)/\(id)/\(id)/\(id)/\(id)/7/39"),
+            .init(.post, path: "api/v1/catalog/open"),
+            .init(.post, path: "api/v1/catalog/position"),
             .init(path: "api/v1/users/me/content-access"),
             .init(path: "api/v1/stream/\(id)/ticket"),
             .init(.post, path: "/api/v1/media/references:resolve"),
@@ -196,6 +201,11 @@ final class NativeSessionWireTests: XCTestCase {
         ]
         for item in allowed { XCTAssertTrue(NativeViewingPolicy.permits(item)) }
         let forbidden: [NativeRequest] = [
+            .init(.post, path: "api/v1/catalog/libraries"),
+            .init(.post, path: "api/v1/catalog/libraries/\(id)/scan"),
+            .init(.put, path: "api/v1/catalog/membership"),
+            .init(.get, path: "api/v1/catalog/\(id)/\(id)/artwork/%2f/1"),
+            .init(.get, path: "api/v1/catalog/\(id)/\(id)/\(id)/\(id)/\(id)/../1"),
             .init(path: "api/v1/admin/users"), .init(path: "api/v1/auth/device/list"),
             .init(.post, path: "api/v1/auth/tv/review"), .init(.post, path: "api/v1/auth/device/enrollment"),
             .init(.patch, path: "api/v1/users/me"), .init(.delete, path: "api/v1/libraries/\(id)"),

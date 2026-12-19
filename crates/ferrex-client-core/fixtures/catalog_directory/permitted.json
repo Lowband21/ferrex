@@ -1,0 +1,42 @@
+{
+  "data": {
+    "scope": {
+      "account_id": "00000000-0000-4000-8000-000000000acc",
+      "corpus_revision": 11,
+      "policy_revision": 7,
+      "server_id": "00000000-0000-4000-8000-00000000005e"
+    },
+    "value": {
+      "access": {
+        "account_id": "00000000-0000-4000-8000-000000000acc",
+        "corpus_revision": 11,
+        "expires_at": "2023-11-15T22:13:20Z",
+        "permitted_library_ids": [
+          "00000000-0000-4000-8000-0000000000a1",
+          "00000000-0000-4000-8000-0000000000a2"
+        ],
+        "policy_revision": 7,
+        "server_id": "00000000-0000-4000-8000-00000000005e",
+        "verified_at": "2023-11-14T22:13:20Z"
+      },
+      "libraries": [
+        {
+          "enabled": true,
+          "family": "music",
+          "id": "00000000-0000-4000-8000-0000000000a1",
+          "name": "Records",
+          "private": false
+        },
+        {
+          "enabled": true,
+          "family": "personal_videos",
+          "id": "00000000-0000-4000-8000-0000000000a2",
+          "name": "Clips",
+          "private": true
+        }
+      ]
+    },
+    "version": "1"
+  },
+  "status": "success"
+}

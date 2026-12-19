@@ -29,6 +29,8 @@ pub use api_types::*;
 /// Server setup status DTO.
 pub use auth::SetupStatus;
 
+/// Authenticated catalog requests shared with native clients.
+pub mod catalog;
 pub mod channels;
 pub mod discovery_events;
 

@@ -23,6 +23,8 @@ enum NativeViewingPolicy {
 
     private static let reads = [
         "users/me", "users/me/preferences", "users/me/permissions", "users/me/content-access",
+        "catalog/libraries", "catalog/:id/:id/artwork/:token/:number",
+        "catalog/:id/:id/:id/:id/:id/:number/:number",
         "native-capabilities", "home", "libraries", "libraries/:id", "libraries/:id/media",
         "libraries/:id/discovery", "libraries/indices/capabilities", "libraries/:id/indices/sorted",
         "libraries/:id/movie-batches", "libraries/:id/movie-batches/:token",
@@ -37,6 +39,7 @@ enum NativeViewingPolicy {
         "watch/movies/:id/watched", "watch/episodes/:id/watched", "watch/series/:number/watched",
     ]
     private static let posts = watched + [
+        "catalog/page", "catalog/changes", "catalog/children", "catalog/detail", "catalog/open", "catalog/position",
         "users/me/content-access/verify", "home/rows:read", "libraries/indices/all", "libraries/:id/indices/filter",
         "libraries/:id/movie-batches:sync", "libraries/:id/movie-batches:fetch",
         "libraries/:id/series-bundles:sync", "libraries/:id/series-bundles:fetch",

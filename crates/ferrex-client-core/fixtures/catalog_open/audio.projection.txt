@@ -1,0 +1,33 @@
+CatalogPlan {
+    target: CatalogTarget {
+        library: "00000000-0000-4000-8000-0000000000a1",
+        item: "00000000-0000-4000-8000-000000000033",
+    },
+    edition: "00000000-0000-4000-8000-000000000034",
+    rendition: "00000000-0000-4000-8000-000000000035",
+    manifest_revision: 7,
+    content: "audio",
+    presentation: Audio,
+    part_count: 1,
+    film_ticket: false,
+    position_revision: 5,
+    resume: Some(
+        Time {
+            part: "00000000-0000-4000-8000-000000000036",
+            offset_ms: 1234,
+        },
+    ),
+}
+[
+    CatalogPart {
+        id: "00000000-0000-4000-8000-000000000036",
+        asset: "00000000-0000-4000-8000-000000000037",
+        asset_revision: 8,
+        duration_ms: Some(
+            180000,
+        ),
+        start_ms: None,
+        end_ms: None,
+        shared_ordinal: None,
+    },
+]
