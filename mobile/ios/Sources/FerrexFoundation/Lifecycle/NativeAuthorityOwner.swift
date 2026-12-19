@@ -107,6 +107,15 @@ public final class NativeAuthorityOwner {
     private var refusedPrimary = false
     /// The local decoder's latest facts, also while a request is admitted.
     private(set) var localLatest: LocalPlaybackEngine.Observation?
+    private var localSyncRead: NativeMediaSession.Observation?
+
+    /// A prerolled decoder can still be short of its requested start. The
+    /// follower needs its real position to correct it or start a running room.
+    /// Progress and Now Playing keep their confirmed-start requirement.
+    public var localSynchronizationObservation: NativeMediaSession.Observation? {
+        guard lifetime?.isCurrent == true, activeEngine == .local, currentMedia != nil else { return nil }
+        return localSyncRead
+    }
     /// A local start position not yet confirmed by an observation: earlier
     /// positions are neither shown nor saved (the decoder seeks asynchronously).
     private var pendingStartUS: UInt64?
@@ -960,6 +969,10 @@ public final class NativeAuthorityOwner {
             mediaEnded()
             return
         }
+        let sample = NativeMediaSession.Observation(
+            positionUS: value.positionUS, durationUS: value.durationUS, playing: value.playing,
+            rate: value.playing ? 1 : 0, observedAtContinuousUS: HostClock.sample().continuousUS)
+        localSyncRead = sample
         if let start = pendingStartUS {
             guard value.positionUS + 1_500_000 >= start else {
                 // The start seek has not landed. A decoder that plays on from
@@ -973,9 +986,7 @@ public final class NativeAuthorityOwner {
             pendingStartUS = nil
         }
         if value.playing, value.displayedPictures > 0 { passedFallbackThreshold = true }
-        media.observeLocalDecoder(NativeMediaSession.Observation(
-            positionUS: value.positionUS, durationUS: value.durationUS, playing: value.playing,
-            rate: value.playing ? 1 : 0, observedAtContinuousUS: HostClock.sample().continuousUS))
+        media.observeLocalDecoder(sample)
     }
 
     /// The loaded AVPlayer item played to its end. A renewal's replacement
@@ -1819,6 +1830,7 @@ public final class NativeAuthorityOwner {
         activeEngine = nil
         pendingStartUS = nil
         localLatest = nil
+        localSyncRead = nil
         observation = nil
         playbackStop = nil
         ended = false
@@ -1949,6 +1961,12 @@ public final class NativeAuthorityOwner {
         }
         if engine == .primary { primaryReady() }
         timeline.milestone(.admission)
+        if request.startPaused && !continuing {
+            media.cancelAutomaticResume()
+            notePlayback()
+            notify()
+            return
+        }
         guard media.activateForPlayback(startingItem: true) else {
             // A pending pause or audio refusal keeps the authorized item
             // at its start. Neither runs the clock nor triggers a fallback.
@@ -2125,6 +2143,19 @@ public final class NativeAuthorityOwner {
                                           outcome: refused || inspectionFailed ? .failed : .completed)
     }
 
+    /// The lock screen shares the foreground controller's transport policy.
+    /// Only explicit user commands are routed. Corrections use the existing
+    /// authorized player methods without feeding another intent back.
+    public var routePlaybackCommand: (@MainActor (NativeMediaSession.Command) -> Bool)? {
+        get { media.routeUserCommand }
+        set { media.routeUserCommand = newValue }
+    }
+
+    public var onPlaybackSafetyPause: (@MainActor () -> Void)? {
+        get { media.onSafetyPause }
+        set { media.onSafetyPause = newValue }
+    }
+
     public func pause() {
         media.cancelAutomaticResume()
         command(.pause)
@@ -2134,7 +2165,11 @@ public final class NativeAuthorityOwner {
         command(.play)
     }
     public func seek(seconds: Double) { command(.seek(seconds: seconds)) }
-    private func command(_ command: NativeMediaSession.Command) {
+    public func seekForSynchronization(seconds: Double) {
+        command(.seek(seconds: seconds), precise: true)
+    }
+
+    private func command(_ command: NativeMediaSession.Command, precise: Bool = false) {
         wake() // a remote command can be the first thing a suspended process does
         redialIfPending()
         if currentMedia == nil, parked != nil {
@@ -2166,6 +2201,10 @@ public final class NativeAuthorityOwner {
             guard seconds.isFinite, seconds >= 0 else { return }
             if activeEngine == .local {
                 timeline.seekingLocal(to: seconds)
+                if precise, pendingStartUS != nil, seconds * 1_000_000 < Double(UInt64.max) {
+                    pendingStartUS = UInt64(seconds * 1_000_000)
+                    startSeekRepeated = false
+                }
                 do { try local.engine.seek(seconds: seconds) } catch {
                     timeline.finishLocalSeek(.failed)
                     park()
@@ -2173,16 +2212,17 @@ public final class NativeAuthorityOwner {
                 }
             } else {
                 let target = CMTime(seconds: seconds, preferredTimescale: 1000)
+                let tolerance: CMTime = precise ? .zero : .positiveInfinity
                 if let item = player.currentItem, let done = timeline.seekingPrimary() {
                     let initial = ObjectIdentifier(item)
-                    player.seek(to: target) { [weak self] finished in
+                    player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
                         Task { @MainActor [weak self] in
                             guard let self, self.lifetime?.isCurrent == true, let current = self.player.currentItem,
                                   ObjectIdentifier(current) == initial else { done(false); return }
                             done(finished)
                         }
                     }
-                } else { player.seek(to: target) }
+                } else { player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) }
             }
         }
         publishPlayback()

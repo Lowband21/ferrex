@@ -111,6 +111,19 @@ public final class ClientAppModel {
             let player = owner.map {
                 PlayerController(owner: $0, readiness: readiness, send: send, clock: composition.clock, layers: shell)
             }
+            if let player {
+                let clock = composition.clock
+                let time: @MainActor () -> UInt64 = { clock.now().monoUs }
+                let link = WatchPartyLink(now: time, identity: { [weak session] in
+                    guard case .ready(let identity) = session?.state else { return nil }
+                    return identity
+                }, dial: { [weak session] request in
+                    guard let session else { throw NativeRequestError.stale }
+                    return try session.openWebSocket(request)
+                })
+                player.party = WatchParty(player: player, records: records, link: link, now: time,
+                                          caller: { [weak shell] in shell?.view.caller })
+            }
             let playback: any DetailPlaybackRequesting
             if let player { playback = player } else { playback = UnavailableDetailPlayer() }
             var changes = data.detailChanges
@@ -139,7 +152,7 @@ public final class ClientAppModel {
         links.playing = { [weak self] in self?.player?.presented ?? false }
         links.presentingAction = { [weak self] in
             guard let self else { return true }
-            return self.browse?.features?.saveTarget != nil || self.account.isConfirming ||
+            return self.player?.party?.showing == true || self.browse?.features?.saveTarget != nil || self.account.isConfirming ||
                 self.account.isConfirmingDiagnosticsClear || self.account.diagnosticsPanel.isBusy ||
                 self.account.diagnosticsExport != nil
         }
@@ -226,6 +239,7 @@ public final class ClientAppModel {
     }
 
     private func endPrivateActivity() {
+        player?.party?.reset()
         verifiedLogin = nil
         account.endAccount()
         links.clear()

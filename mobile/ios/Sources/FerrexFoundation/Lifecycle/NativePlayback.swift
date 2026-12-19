@@ -64,6 +64,8 @@ public struct NativePlaybackRequest: Equatable, Sendable {
     public var title: String
     /// Where it starts, from Rust's start decision (`LaunchDecision.startMs`).
     public var startMS: UInt64
+    /// Load at the chosen position without starting either decoder's clock.
+    public var startPaused: Bool = false
     /// Rust's launch intent. Starting at zero alone does not mean replay.
     public var intent: ServerIntent
     /// What library sync knows of the file, for `choosePlaybackEngine`.

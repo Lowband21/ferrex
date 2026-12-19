@@ -57,6 +57,10 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     let owner: any PlaybackOwnerPort
+    var party: WatchParty?
+    var playbackGeneration: Int { generation }
+    var partySource: NativePlaybackRequest? { launched }
+    @ObservationIgnored private var startPaused = false
     /// Bumped whenever a playback closes.
     let changes = PlaybackChanges()
     @ObservationIgnored weak var layers: (any PlaybackLayerHost)?
@@ -115,6 +119,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         case .pending:
             return
         case .signedOut:
+            party?.reset()
             authority = nil
             if busy { close() }
         case .ready(let scope):
@@ -122,6 +127,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
             let changed = authority.map { !Self.sameSession($0, next) } ?? false
             authority = next
             if changed {
+                party?.reset()
                 step(.authorityChanged(authority: next))
                 if busy { close() }
             }
@@ -139,7 +145,17 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     // MARK: Play
 
     func play(_ request: DetailPlayRequest) {
+        party?.retire()
+        activate(request, paused: false)
+    }
+
+    func playInParty(_ request: DetailPlayRequest) {
+        activate(request, paused: true)
+    }
+
+    private func activate(_ request: DetailPlayRequest, paused: Bool) {
         guard let authority else { return }
+        startPaused = paused
         let tap = PlaybackDiagnostics.shared.playStart()
         replaceCurrent()
         self.tap = tap
@@ -166,6 +182,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     /// The user closed the player.
     func close() {
+        party?.retire()
         if request != nil, launched == nil, layer == nil { step(.back) }
         let played = launched != nil
         stopFollowing()
@@ -178,6 +195,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     // MARK: Controls
 
     func togglePlay() {
+        if let party, party.controlling { party.toggle(); return }
         switch status {
         case .playing, .buffering: owner.pause()
         case .paused, .loading: owner.resume()
@@ -195,6 +213,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         guard seconds.isFinite else { return }
         var target = max(0, seconds)
         if let duration = position?.duration, duration > 0 { target = min(target, duration) }
+        if let party, party.controlling { party.seek(to: target); return }
         owner.seek(seconds: target)
     }
 
@@ -284,13 +303,14 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         }
         layer = opened
         let subject = request.subject
-        let native = NativePlaybackRequest(
+        var native = NativePlaybackRequest(
             authority: authority, file: file, logical: logical, kind: subject.kind == .episode ? .episode : .movie,
             title: request.title, startMS: decision.startMs,
             facts: EngineFacts(fileExtension: subject.file.fileName.map { ($0 as NSString).pathExtension },
                                videoCodec: subject.file.videoCodec, audioCodec: subject.file.audioCodec,
                                colorTransfer: subject.file.colorTransfer, localEngine: true, primaryRefused: false),
             intent: decision.intent)
+        native.startPaused = startPaused
         launched = native
         awaitingAdmission = true
         lastSeconds = nil
@@ -368,6 +388,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         case .paused: status = .paused
         case .ended: finish()
         case .stopped(let stop):
+            party?.retire()
             if let failure = PlayerFailure(stop: stop, positionSeconds: lastSeconds, detail: detail) {
                 fail(failure)
             } else {
@@ -378,6 +399,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     /// The file played to its end; the owner wrote its whole duration.
     private func finish() {
+        party?.retire()
         stopFollowing()
         owner.stopPlayback()
         endLayer()
@@ -386,6 +408,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     private func fail(_ failure: PlayerFailure) {
+        party?.retire()
         tap?.finish(.failed)
         tap = nil
         let played = launched != nil

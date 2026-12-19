@@ -1,0 +1,313 @@
+import SwiftUI
+import UIKit
+import enum FerrexRemoteCoreFfi.PartyHealth
+import enum FerrexRemoteCoreFfi.PartyProblem
+import struct FerrexRemoteCoreFfi.PartySnapshot
+import struct FerrexRemoteCoreFfi.PartyMember
+
+extension View {
+    func watchPartySheet(_ party: WatchParty?, player: Bool) -> some View {
+        sheet(isPresented: Binding(get: {
+            party?.showing == true && party?.playingHere == player
+        }, set: { value in
+            if !value && party?.showing == true { party?.dismiss() }
+        }), onDismiss: { party?.didDismiss() }) {
+            if let party { WatchPartySheet(party: party) }
+        }
+    }
+}
+
+/// Stay out of the picture during ordinary playback. A group hold explains
+/// why a perfectly healthy local player has paused.
+struct WatchPartyStatus: View {
+    let party: WatchParty
+
+    var body: some View {
+        if let room = party.room, room.waiting || party.state.reconnecting {
+            VStack {
+                Label(party.state.reconnecting ? "Reconnecting to watch party…" : "Waiting for buffering to finish…",
+                      systemImage: "person.2")
+                    .font(.callout.weight(.medium))
+                    .padding(12)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.top, 64)
+                Spacer()
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+private extension PartySnapshot {
+    var hasSuccessor: Bool { members.contains { !$0.yours && $0.canHost } }
+}
+
+private struct WatchPartySheet: View {
+    let party: WatchParty
+    @State private var confirmation: Decision?
+    @State private var copied: String?
+    @FocusState private var editing: Bool
+
+    private enum Decision {
+        case join(String?)
+        case host(PartySnapshot, PartyMember, Int)
+        case end(String)
+
+        var title: String {
+            switch self {
+            case .join: "Replace what’s playing here and join the party?"
+            case .host(_, let member, let number):
+                "Make \(member.name) the host on \(member.platform) \(number)?"
+            case .end: "End the party and pause every screen?"
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let detail = party.notice ?? party.state.problem?.label {
+                    Section { Text(detail).accessibilityIdentifier("party-notice") }
+                }
+                if party.checking && (!party.state.reconnecting || party.room == nil) {
+                    Section {
+                        HStack(spacing: 12) {
+                            ProgressView()
+                            Text(party.resolving ? "Opening this copy…" : "Checking access to the title…")
+                        }
+                    }
+                } else if let room = party.room {
+                    controls(room)
+                    people(room)
+                } else if party.state.available {
+                    lobby
+                } else if party.unsupported {
+                    Text("This server doesn’t support watch parties yet.")
+                } else {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text("Connecting to your Ferrex server…")
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollDismissesKeyboard(.interactively)
+            .scrollContentBackground(.hidden)
+            .background(ShellPalette.canvas)
+            .navigationTitle("Watch party")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(party.resolving || (party.checking && party.room == nil) ? "Cancel" : "Close", action: party.dismiss)
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let room = party.room, !party.resolving {
+                    Button("Leave party") {
+                        if room.code != nil && room.members.count > 1 && !room.hasSuccessor && !party.state.reconnecting {
+                            confirmation = .end(room.room)
+                        } else { party.leave() }
+                    }
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(.bar)
+                }
+            }
+            .confirmationDialog(confirmation?.title ?? "", isPresented: Binding(
+                get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+                titleVisibility: .visible, presenting: confirmation) { decision in
+                switch decision {
+                case .join(let own): Button("Replace and join") { party.join(own: own) }
+                case .host(let room, let member, _):
+                    Button("Make host") { party.transfer(room.room, revision: room.revision, member: member.id) }
+                case .end(let room): Button("End party", role: .destructive) { party.end(room) }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+        .tint(ShellPalette.accent)
+        .preferredColorScheme(.dark)
+        .presentationDragIndicator(.visible)
+        .presentationDetents([.medium, .large])
+        .accessibilityIdentifier("watch-party")
+    }
+
+    @ViewBuilder private var lobby: some View {
+        if party.canHost {
+            Section {
+                Button(action: party.start) { Label("Start a party here", systemImage: "person.2.badge.plus") }
+                    .accessibilityIdentifier("party-start")
+            } footer: {
+                Text("Pauses this scene while people join. Everyone can control playback until you switch to host only.")
+            }
+        }
+        if !party.state.rooms.isEmpty {
+            Section("On your devices") {
+                ForEach(party.state.rooms, id: \.room) { room in
+                    Button { join(room.room) } label: {
+                        Label("Join \(room.device) · \(room.screens) watching", systemImage: "play.circle")
+                    }
+                }
+            }
+        }
+        Section {
+            TextField("Party code", text: Binding(get: { party.code }, set: { party.edit($0) }))
+                .font(.title2.monospaced().weight(.medium))
+                .textInputAutocapitalization(.characters)
+                .keyboardType(.asciiCapable)
+                .autocorrectionDisabled()
+                .focused($editing)
+                .submitLabel(.go)
+                .onSubmit { join(nil) }
+                .accessibilityIdentifier("party-code")
+            Button(action: { join(nil) }) { Label("Join party", systemImage: "person.2") }
+                .disabled(party.code.count != 6)
+                .accessibilityIdentifier("party-join")
+        } header: {
+            Text("Join with a code")
+        } footer: {
+            Text("Enter the six characters from a host on this server.")
+        }
+        Section {
+            Button(action: party.refresh) { Label("Refresh my devices", systemImage: "arrow.clockwise") }
+        } footer: {
+            if !party.playingHere { Text("Play a movie or episode here to host a party.") }
+        }
+    }
+
+    private func join(_ own: String?) {
+        editing = false
+        if party.playingHere { confirmation = .join(own) }
+        else { party.join(own: own) }
+    }
+
+    @ViewBuilder private func controls(_ room: PartySnapshot) -> some View {
+        let playing = room.timeline.ratePpm > 0
+        Section {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(room.media.title).font(.headline)
+                Text(party.state.reconnecting ? "Reconnecting… This screen is paused." :
+                     room.waiting ? "Waiting for buffering to finish. Playback will resume together." :
+                     playing ? "Playing together" : "Paused")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if party.canControl {
+                Button(action: party.toggle) {
+                    Label(room.waiting ? "Play anyway" : playing ? "Pause for all" : "Play for all",
+                          systemImage: playing ? "pause.fill" : "play.fill")
+                }
+                .accessibilityIdentifier("party-toggle")
+            }
+        }
+        if let code = room.code, !party.state.reconnecting {
+            Section("Invite people on your server") {
+                HStack {
+                    Text("\(code.prefix(3)) \(code.suffix(3))")
+                        .font(.title.monospaced().weight(.semibold)).minimumScaleFactor(0.7)
+                        .accessibilityLabel(code.map(String.init).joined(separator: " "))
+                        .privacySensitive()
+                    Spacer()
+                    Button(copied == code ? "Copied" : "Copy code") {
+                        UIPasteboard.general.setItems([["public.utf8-plain-text": code]],
+                            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+                        copied = code
+                    }
+                }
+            }
+        }
+        Section {
+            if room.code != nil && !party.state.reconnecting {
+                Button(room.shared ? "Switch to host only" : "Let everyone control playback", action: party.share)
+            }
+        } footer: {
+            Text(room.shared ? "Everyone can play, pause and seek." : "Only the host can control playback.")
+        }
+    }
+
+    @ViewBuilder private func people(_ room: PartySnapshot) -> some View {
+        Section {
+            ForEach(Array(room.members.enumerated()), id: \.element.id) { index, member in
+                DisclosureGroup {
+                    Text(member.health.detail)
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if room.code != nil && member.canHost && !member.yours && member.health != .reconnecting && !party.state.reconnecting {
+                        Button("Make host") { confirmation = .host(room, member, index + 1) }
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: 44)
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(member.name + (member.yours ? " · You" : "") + (member.host ? " · Host" : ""))
+                            .font(.body.weight(.medium))
+                        Text("\(member.platform) \(index + 1) · \(member.health.label)")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        } header: {
+            Text("Watching · \(room.members.count) of 10")
+        } footer: {
+            Text(room.code == nil ? "Audio, subtitles and volume stay on this screen."
+                : "Tap a screen for details or to change hosts. Audio, subtitles and volume stay on this screen.")
+        }
+        if !party.state.reconnecting {
+            Section {
+                HStack {
+                    Button("Resync here", action: party.resync)
+                    Spacer()
+                    if let me = room.members.first(where: { $0.yours }) {
+                        Text(me.health.label).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                if room.code != nil {
+                    Button("End for everyone…", role: .destructive) { confirmation = .end(room.room) }
+                }
+            } footer: {
+                if room.code != nil && room.members.count > 1 {
+                    Text(room.hasSuccessor ? "If you leave, another screen will host."
+                                            : "Leaving ends the party. No other screen can host.")
+                }
+            }
+        }
+    }
+}
+
+private extension PartyHealth {
+    var detail: String {
+        switch self {
+        case .loading: "This screen is opening its copy of the title."
+        case .aligning: "The player is matching its position to the party clock."
+        case .ready: "Recent playback positions match the party clock."
+        case .bestEffort: "This screen follows the party clock, but the player can’t verify precise timing."
+        case .buffering: "This player needs more video. A sustained stall can pause the party."
+        case .reconnecting: "This screen is paused while it reconnects to the server."
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .ready: "In sync"
+        case .aligning: "Syncing…"
+        case .bestEffort: "Best effort"
+        case .buffering: "Buffering…"
+        case .loading: "Opening…"
+        case .reconnecting: "Reconnecting…"
+        }
+    }
+}
+
+private extension PartyProblem {
+    var label: String {
+        switch self {
+        case .unavailable: "Check the code, your watch party permissions and access to this title on the same server."
+        case .busy: "Finish the current device transfer or leave your other party first."
+        case .full: "This party already has ten screens."
+        case .tooManyAttempts: "Too many tries. Wait a minute and try again."
+        case .hostOnly: "Only the host can change playback right now."
+        case .changed: "Playback just changed. Try again."
+        case .ended: "The watch party ended. You can continue on this screen."
+        case .disconnected: "The server didn’t respond. Check your connection and try again."
+        }
+    }
+}

@@ -21,20 +21,22 @@ struct PlayerScreen: View {
                 .ignoresSafeArea()
                 .accessibilityHidden(true)
             content
+            if let party = controller.party { WatchPartyStatus(party: party) }
         }
         .contentShape(Rectangle())
         .onTapGesture { controlsVisible.toggle() }
         .statusBarHidden(!controlsVisible)
+        .watchPartySheet(controller.party, player: true)
         .sheet(isPresented: $showsEvidence) { PlaybackEvidenceView(owner: controller.owner) }
         .task(id: hideKey) {
-            guard controlsVisible, controller.status == .playing, scrub == nil else { return }
+            guard controlsVisible, controller.status == .playing, scrub == nil, controller.party?.showing != true else { return }
             try? await Task.sleep(for: .seconds(4))
             if !Task.isCancelled { controlsVisible = false }
         }
     }
 
     /// Restarts the hide timer whenever what the controls show changes.
-    private var hideKey: String { "\(controlsVisible)-\(controller.status)-\(scrub != nil)" }
+    private var hideKey: String { "\(controlsVisible)-\(controller.status)-\(scrub != nil)-\(controller.party?.showing == true)" }
 
     @ViewBuilder
     private var content: some View {
@@ -93,6 +95,11 @@ struct PlayerScreen: View {
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
+            if let party = controller.party, controller.engine != nil || party.room != nil {
+                ShellIconButton(symbol: party.room == nil ? "person.2" : "person.2.fill",
+                                label: "Watch party", action: party.open)
+                    .accessibilityIdentifier("watch-party-open")
+            }
             if controller.engine != nil {
                 Button { showsEvidence = true } label: {
                     Image(systemName: "waveform.circle")
@@ -136,7 +143,10 @@ struct PlayerScreen: View {
         }
     }
 
-    private var isPlaying: Bool { controller.status == .playing || controller.status == .buffering }
+    private var isPlaying: Bool {
+        if let room = controller.party?.room { return room.timeline.ratePpm > 0 }
+        return controller.status == .playing || controller.status == .buffering
+    }
 
     private var scrubber: some View {
         let duration = controller.position?.duration ?? 0

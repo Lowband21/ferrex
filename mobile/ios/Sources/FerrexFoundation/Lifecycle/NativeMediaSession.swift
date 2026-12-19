@@ -68,6 +68,10 @@ public final class NativeMediaSession {
     private var revoking = false
     private let audio: PlaybackAudioSession
     var onAudioChange: (@MainActor (PlaybackDiagnostic.Phase) -> Void)?
+    /// A coordinated viewing can consume user input. System safety pauses
+    /// remain unconditional, even for a guest with host-only controls.
+    var routeUserCommand: (@MainActor (Command) -> Bool)?
+    var onSafetyPause: (@MainActor () -> Void)?
     func sampleAudio(into sound: inout PlaybackSound) { audio.sample(into: &sound) }
     private let player: AVPlayer
     private let command: @MainActor (Command) -> Void
@@ -187,29 +191,26 @@ public final class NativeMediaSession {
     /// A remote command accepted under the current lease.
     func perform(_ remote: RemoteCommand) {
         guard hasAuthority else { return }
+        let action: Command
         switch remote {
-        case .play:
-            userRequestedPlayback()
-            command(.play)
-        case .pause:
-            cancelAutomaticResume()
-            if !parked { command(.pause) }
+        case .play: action = .play
+        case .pause: action = .pause
         case .toggle:
-            if lastPlaying && !parked && !pauseInEffect {
-                cancelAutomaticResume()
-                command(.pause)
-            } else {
-                userRequestedPlayback()
-                command(.play)
-            }
+            action = lastPlaying && !parked && !pauseInEffect ? .pause : .play
         case .skip(let seconds):
             guard !parked, let position = lastPositionUS else { return }
             var target = max(0, Double(position) / 1_000_000 + seconds)
             if let duration = lastDurationUS { target = min(target, Double(duration) / 1_000_000) }
-            command(.seek(seconds: target))
-        case .seek(let seconds):
-            if !parked { command(.seek(seconds: seconds)) }
+            action = .seek(seconds: target)
+        case .seek(let seconds): action = .seek(seconds: seconds)
         }
+        if routeUserCommand?(action) == true { return }
+        switch action {
+        case .play: userRequestedPlayback()
+        case .pause: cancelAutomaticResume()
+        case .seek: break
+        }
+        if !parked || action == .play { command(action) }
     }
 
     /// The system interrupted the audio session (a call, Siri, an alarm,
@@ -224,6 +225,7 @@ public final class NativeMediaSession {
             resumeAfterInterruption = deadline != nil && !parked && !pauseInEffect
                 && (lastPlaying || player.rate > 0)
             holdPause()
+            onSafetyPause?()
             if deadline != nil, !parked { command(.pause) }
         } else {
             let resume = resumeAfterInterruption && shouldResume && hasAuthority && !parked
@@ -255,7 +257,7 @@ public final class NativeMediaSession {
     func routeChanged(_ reason: AVAudioSession.RouteChangeReason) {
         // An engine switch can be waiting for a ticket with no loaded item.
         // Remember an output loss there too, without commanding a retired item.
-        if reason == .oldDeviceUnavailable { cancelAutomaticResume() }
+        if reason == .oldDeviceUnavailable { cancelAutomaticResume(); onSafetyPause?() }
         guard deadline != nil, !parked else { return }
         onAudioChange?(.outputChange)
         if reason == .oldDeviceUnavailable { command(.pause) }
@@ -281,7 +283,13 @@ public final class NativeMediaSession {
         // refused activation. Admission alone cannot undo any of them.
         guard !startingItem || !pauseInEffect else { return false }
         let activated = audio.activate(engine: observationSource == .avPlayer ? .primary : .local)
-        if activated { pauseInEffect = false } else { holdPause() }
+        if activated {
+            pauseInEffect = false
+        } else {
+            holdPause()
+            // A remote timeline must not keep retrying a refused audio session.
+            onSafetyPause?()
+        }
         return activated
     }
     private func releaseAudio() { audio.release() }

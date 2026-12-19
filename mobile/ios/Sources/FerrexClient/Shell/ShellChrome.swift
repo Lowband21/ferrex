@@ -13,6 +13,7 @@ import FerrexPresentationCore
 /// root runs its own navigation stack with its own title, so it has none either.
 struct ShellHeader: View {
     let model: PhoneShellModel
+    @Environment(WatchParty.self) private var party: WatchParty?
     @Environment(\.ferrexDetail) private var detail
 
     var body: some View {
@@ -48,6 +49,10 @@ struct ShellHeader: View {
                     .padding(.leading, ShellBackAffordance.showsBackButton(back) ? 4 : 16)
             }
             Spacer(minLength: 8)
+            if view.top.surface == .root, view.playback == nil, let party {
+                ShellIconButton(symbol: "person.2", label: "Watch party", action: party.open)
+                    .accessibilityIdentifier("watch-party-open")
+            }
             if view.destination == .home, view.top.surface == .root, view.playback == nil,
                let indicator = model.connection?.indicator {
                 ShellConnectionButton(indicator: indicator) { model.select(.account) }

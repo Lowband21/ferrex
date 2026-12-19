@@ -54,6 +54,30 @@ final class NativeMediaSessionPolicyTests: XCTestCase {
         }
     }
 
+    func testCoordinatedLockScreenInputCannotInterceptOutputLoss() throws {
+        var local: [NativeMediaSession.Command] = []
+        var shared: [NativeMediaSession.Command] = []
+        var safety = 0
+        let audio = RecordingAudioSession()
+        let media = NativeMediaSession(player: AVPlayer(), audio: audio,
+                                       command: { local.append($0) }, observation: { _ in })
+        try media.start(observeSystemEvents: false)
+        defer { media.stop() }
+        authorize(media)
+        media.routeUserCommand = { shared.append($0); return true }
+        media.onSafetyPause = { safety += 1 }
+        media.perform(.play)
+        media.perform(.seek(seconds: 35))
+        media.routeChanged(.oldDeviceUnavailable)
+        XCTAssertEqual(shared, [.play, .seek(seconds: 35)])
+        XCTAssertEqual(local, [.pause])
+        XCTAssertEqual(safety, 1)
+        audio.refused = true
+        XCTAssertFalse(media.activateForPlayback())
+        XCTAssertEqual(safety, 2, "a refused activation must also retire the follower")
+        XCTAssertEqual(shared, [.play, .seek(seconds: 35)])
+    }
+
     func testManualPauseOrLostOutputDuringInterruptionPreventsAutomaticRestart() throws {
         var commands: [NativeMediaSession.Command] = []
         let media = NativeMediaSession(player: AVPlayer(), audio: RecordingAudioSession(),
