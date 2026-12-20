@@ -21,8 +21,15 @@ import com.ferrex.android.core.collections.CollectionMediaId
 @Composable
 internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle: (CollectionMediaId) -> String?,
     labels: (CollectionMediaId) -> String?, artwork: PhoneChannelArtwork, onReturn: () -> Unit,
-    refresh: () -> Unit, save: () -> Unit, recovery: @Composable () -> Unit, previewing: Boolean) {
+    refresh: () -> Unit, save: () -> Unit, recovery: @Composable () -> Unit, previewing: Boolean,
+    episodes: PhoneEpisodeActions? = null) {
     val personal = model as? ChannelAuthoringReadModel.Personal
+    val current = model.form.navigation.episodeEditor
+    if (current != null && episodes != null) {
+        val series = personal?.episodes?.find { it.editable && it.canonical_series_key == current.key && personal.preview?.preview_id == current.preview }
+        PhoneEpisodeEditor(current, series, episodes)
+        return
+    }
     val forecast = personal?.preview?.forecast
     val finite = (model as? ChannelAuthoringReadModel.Finite)?.preview
     val rows = forecast?.turns?.sumOf { it.items.size } ?: finite?.entries?.size ?: 0
@@ -55,6 +62,31 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
                     else -> "These titles will play in order and stop at the end."
                 }, color = ChannelPhoneColors.Muted)
                 recovery()
+            }
+        }
+        if (personal != null && episodes != null) {
+            val edits = (personal.form.draft as ChannelAuthoringDraft.Personal).episodeEdits
+            val choices = personal.episodes.filter { it.editable && it.title != null }
+            if (choices.isNotEmpty() || edits.isNotEmpty()) item("episode-choices") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Included episodes", style = MaterialTheme.typography.titleMedium)
+                    Text("Choose seasons or ranges for series using separate progress.", color = ChannelPhoneColors.Muted)
+                    if (edits.isNotEmpty()) TextButton({ episodes.preview(null, null) }, enabled = !previewing && !sending) {
+                        Text("Undo all episode changes")
+                    }
+                }
+            }
+            itemsIndexed(choices) { _, series ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(requireNotNull(series.title), style = MaterialTheme.typography.titleMedium)
+                    Text(series.selection.label(), color = ChannelPhoneColors.Muted)
+                    val edited = series.canonical_series_key in edits
+                    val preview = personal.preview?.preview_id
+                    TextButton({
+                        if (preview != null) episodes.navigate { EditingEpisodes(preview, series.canonical_series_key, series.selection) }
+                    }, enabled = !sending && preview != null && (edited || edits.size < 50)) { Text("Choose episodes") }
+                    if (edited) TextButton({ episodes.preview(series, null) }, enabled = !sending) { Text("Undo change") }
+                }
             }
         }
         if (finite != null) {

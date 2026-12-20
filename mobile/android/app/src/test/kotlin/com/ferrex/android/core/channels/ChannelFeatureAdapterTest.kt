@@ -92,6 +92,57 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
 }
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelFeatureAdapterTest {
+    @Test fun episodeChoicesUseTheCurrentPreviewAndOnlyTheNewPreviewCanBeSaved() = runTest {
+        val base = QualifiedEpisodes(CanonicalSeriesKey("tmdb", 42), IncludedEpisodes.All, 3, 2, 1,
+            CollectionMediaId("series", CH_MEDIA), "Pacific", true)
+        val requests = mutableListOf<EpisodePreviewRequest>()
+        var available = true
+        val rig = FeatureRig(backgroundScope) { fake -> object : ChannelTransport by fake {
+            override suspend fun standardDesktopCapabilities(binding: ChannelBinding) =
+                ChannelResult.Success(StandardDesktopChannelsCapabilityV1(1, emptyList(), independent_selection_version = 1))
+            override suspend fun episodePreview(binding: ChannelBinding, request: EpisodePreviewRequest,
+                negotiation: ChannelNegotiation): ChannelResult<EpisodePreviewResponse?> {
+                requests += request
+                if (!available) return ChannelResult.Success(null)
+                val row = base.copy(selection = request.edits.singleOrNull()?.selection ?: IncludedEpisodes.All)
+                return ChannelResult.Success(EpisodePreviewResponse(1, preview = featurePreview(binding, request.preview)
+                    .copy(preview_id = if (requests.size == 1) CH_OPERATION else CH_VIEWING), selections = listOf(row)))
+            }
+        } }
+        rig.bind(); runCurrent()
+        assertTrue(rig.new(ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft()))))
+        val original = rig.key()
+        assertTrue(rig.adapter.previewCurrent(original)); runCurrent()
+        val first = rig.adapter.snapshot().authoring as ChannelAuthoringReadModel.Personal
+        assertEquals(listOf(base), first.episodes)
+        val choice = episodeUnion(listOf(EpisodeWindow(2, 1, 5)))
+        assertFalse(rig.adapter.chooseEpisodes(original, CH_SESSION, base, choice))
+        assertFalse(rig.adapter.chooseEpisodes(original, CH_OPERATION, base.copy(selection_revision = 2), choice))
+        assertTrue(rig.adapter.editNavigation(original) { it.copy(reviewing = true, episodeEditor =
+            EditingEpisodes(CH_OPERATION, base.canonical_series_key, base.selection, season = "2")) })
+        assertFalse(rig.adapter.saveCurrent(original))
+        assertTrue(rig.adapter.chooseEpisodes(original, CH_OPERATION, base, choice))
+        assertFalse(rig.adapter.saveCurrent(original))
+        assertFalse(rig.adapter.saveCurrent(rig.key()))
+        runCurrent()
+        assertEquals(2, requests.size)
+        assertEquals(EpisodeEdit(base.series_id!!, 3, choice), requests.last().edits.single())
+        val second = rig.adapter.snapshot().authoring as ChannelAuthoringReadModel.Personal
+        assertEquals(choice, second.episodes.single().selection)
+        assertTrue(second.canSave)
+        assertNull(second.form.navigation.episodeEditor)
+        assertFalse(rig.adapter.chooseEpisodes(original, CH_OPERATION, base, null))
+        available = false
+        assertTrue(rig.adapter.chooseEpisodes(rig.key(), CH_VIEWING, second.episodes.single(), IncludedEpisodes.All))
+        runCurrent()
+        assertFalse(rig.adapter.snapshot().authoring!!.canSave)
+        assertEquals("channel_episode_choices_unavailable", rig.adapter.snapshot().failure?.code)
+        assertTrue(rig.adapter.chooseEpisodes(rig.key(), null, null, null))
+        runCurrent()
+        assertTrue(rig.adapter.snapshot().authoring!!.canSave)
+        assertTrue(rig.transport.mutations.isEmpty())
+    }
+
     @Test fun reviewKeepsThePreviewUntilAnEditAndNeverCommitsSourceSettings() = runTest {
         val rig = FeatureRig(backgroundScope)
         rig.bind(); runCurrent()

@@ -40,7 +40,7 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
     onEdit: (ChannelFormEdit) -> Unit, onPick: () -> Unit, onSource: (String) -> Unit,
     onBack: () -> Unit, onCancel: () -> Unit, onSave: () -> Unit, onPreview: () -> Unit, artwork: PhoneChannelArtwork,
     recovery: @Composable () -> Unit, modifier: Modifier = Modifier, maxEntries: Int = 50, maxSources: Int = 50,
-    onReview: (Boolean) -> Unit = {}, previewing: Boolean = false) {
+    onReview: (Boolean) -> Unit = {}, previewing: Boolean = false, episodes: PhoneEpisodeActions? = null) {
     val form = model.form
     val personal = model as? ChannelAuthoringReadModel.Personal
     val turnLengthControls = personal != null && (personal.choices.turnLengths.any { it != ChannelTurnLengthKind.OneItem } ||
@@ -48,7 +48,7 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
     var confirmDiscard by remember(form.key.generation) { mutableStateOf(false) }
     Box(modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
         if (form.navigation.reviewing) {
-            ChannelPreviewReview(model, seriesTitle, labels, artwork, { onReview(false) }, onPreview, onSave, recovery, previewing)
+            ChannelPreviewReview(model, seriesTitle, labels, artwork, { onReview(false) }, onPreview, onSave, recovery, previewing, episodes)
             return@Box
         }
         ChannelActionList(list, actions = {
@@ -101,6 +101,7 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                             Text(when {
                                 draft.sources.size >= maxSources -> "This channel has reached its limit of $maxSources sources."
                                 draft.sources.isEmpty() && form.editingChannelId != null -> "Saving without sources keeps your progress and current turn."
+                                form.sourceDefaults != null -> "Reruns have their own progress. Choose where to start each source. It will repeat when caught up."
                                 else -> "Each series or collection takes a turn. Choose a source to change its progress or repeats."
                             }, color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodyMedium)
                         }

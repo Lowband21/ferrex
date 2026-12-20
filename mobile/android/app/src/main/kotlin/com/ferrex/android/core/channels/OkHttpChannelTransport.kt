@@ -60,6 +60,55 @@ internal class OkHttpChannelTransport(
             }
         }
     }
+    override suspend fun activity(binding: ChannelBinding, channelId: String, cursor: String?,
+        negotiation: ChannelNegotiation): ChannelResult<ChannelActivityPage?> {
+        if (!negotiation.personal || !negotiation.collection || !validId(channelId) || !validChannelCursor(cursor))
+            return channelLocalFailure("channel_request_invalid")
+        val path = channelPage("/api/v1/channels/$channelId/activity", cursor, negotiation)
+        return standardV1(execute<JsonObject>(binding, path)) { value ->
+            channelRequestJson.decodeFromJsonElement<ChannelActivityPage>(value).also {
+                require(it.channel_id == channelId && it.items.size <= 20 && validChannelCursor(it.next_cursor))
+                require(it.items.distinctBy { event -> event.event_id }.size == it.items.size)
+                it.items.forEach(ChannelActivityEvent::validate)
+            }
+        }
+    }
+
+    override suspend fun savedEpisodes(binding: ChannelBinding, channelId: String, cursor: String?,
+        negotiation: ChannelNegotiation): ChannelResult<SavedEpisodePage?> {
+        if (!negotiation.personal || !negotiation.collection || !validId(channelId) || !validChannelCursor(cursor))
+            return channelLocalFailure("channel_request_invalid")
+        val path = channelPage("/api/v1/channels/$channelId/independent-selections", cursor, negotiation)
+        return standardV1(execute<JsonObject>(binding, path)) { value ->
+            channelRequestJson.decodeFromJsonElement<SavedEpisodePage>(value).also {
+                require(it.channel_id == channelId && it.definition_revision > 0 && it.items.size <= 20 && validChannelCursor(it.next_cursor))
+                validateEpisodeChoices(binding, it.items)
+            }
+        }
+    }
+
+    private fun channelPage(path: String, cursor: String?, negotiation: ChannelNegotiation): String {
+        val next = cursor?.let { "&cursor=" + java.net.URLEncoder.encode(it, "UTF-8") }.orEmpty()
+        return negotiated("$path?version=1&limit=20$next", negotiation)
+    }
+
+    override suspend fun episodePreview(binding: ChannelBinding, request: EpisodePreviewRequest,
+        negotiation: ChannelNegotiation): ChannelResult<EpisodePreviewResponse?> {
+        if (!negotiation.personal || !negotiation.collection || request.version != 1 || request.edits.size > 50 ||
+            request.edits.any { it.series_id.kind != "series" || !validId(it.series_id.id) || it.expected_selection_revision < 0 })
+            return channelLocalFailure("channel_request_invalid")
+        val path = negotiated("/api/v1/channels/selection-preview?version=1", negotiation)
+        val response = execute<JsonObject>(binding, path, "POST", channelRequestJson.encodeToString(request))
+        return standardV1(response) { value ->
+            channelRequestJson.decodeFromJsonElement<EpisodePreviewResponse>(value).also {
+                require(it.channel_id == request.preview.channel_id && it.expected_definition_revision == request.preview.expected_definition_revision)
+                require(it.preview.channel_id == it.channel_id && it.preview.expected_definition_revision == it.expected_definition_revision)
+                require(it.preview.draft == request.preview.draft && it.preview.content_hash.isNotEmpty())
+                validateEpisodeChoices(binding, it.selections)
+            }
+        }
+    }
+
     override suspend fun homeSummaries(binding: ChannelBinding, request: HomeChannelSummariesRequestV1,
         negotiation: ChannelNegotiation): ChannelResult<HomeChannelSummariesV1?> {
         if (!validHomeSummaryRequest(request)) return channelLocalFailure("channel_home_summary_request_invalid")

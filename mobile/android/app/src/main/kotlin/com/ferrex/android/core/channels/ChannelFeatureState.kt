@@ -9,11 +9,11 @@ internal data class ChannelScene(val generation: Long, val surface: ChannelSurfa
 internal sealed interface ChannelAuthoringDraft {
     data class Finite(val request: FinitePreviewRequest) : ChannelAuthoringDraft
     data class Collection(val request: CollectionPreviewRequest) : ChannelAuthoringDraft
-    data class Personal(val request: PersonalPreviewRequest) : ChannelAuthoringDraft
+    data class Personal(val request: PersonalPreviewRequest, val episodeEdits: EpisodeEdits = emptyMap()) : ChannelAuthoringDraft
 }
 internal sealed interface ChannelAuthoringPreview {
     data class Finite(val value: FiniteChannelPreview) : ChannelAuthoringPreview
-    data class Personal(val value: PersonalChannelPreview) : ChannelAuthoringPreview
+    data class Personal(val value: PersonalChannelPreview, val episodes: List<QualifiedEpisodes> = emptyList()) : ChannelAuthoringPreview
     val id get() = when (this) { is Finite -> value.preview_id; is Personal -> value.preview_id }
     val expiresAt get() = when (this) { is Finite -> value.expires_at; is Personal -> value.expires_at }
 }

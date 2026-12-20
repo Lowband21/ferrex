@@ -152,6 +152,15 @@ internal class ChannelFeatureAdapter(
         // Incomplete/invalid inputs stay editable locally; they cannot enter preview/save admission.
         formGeneration++; resetManualPicker(); form.value = ChannelAuthoringForm(ChannelFormKey(fence.binding, formGeneration, 0), null, draft); true
     }
+    fun beginReruns(fence: ChannelFeatureFence, options: StandardDesktopChannelsCapabilityV1?): Boolean = synchronized(lock) {
+        val state = controller.admittedState()
+        if (state.scene.surface != ChannelSurface.Directory || !accepts(fence) || form.value != null) return false
+        val preset = options.reruns(state.capabilities) ?: return false
+        val draft = newPersonalDraft(state.capabilities, preset) ?: return false
+        if (!beginNew(fence, draft)) return false
+        form.value = form.value?.copy(sourceDefaults = preset.source_defaults)
+        true
+    }
     fun editSelected(fence: ChannelFeatureFence): Boolean = synchronized(lock) {
         val state = controller.admittedState(); val selected = state.selected ?: return false
         if (!accepts(fence) || !state.recoveryRestored || state.pending != null || state.sending || saveCapture != null) return false
@@ -179,6 +188,7 @@ internal class ChannelFeatureAdapter(
         var next = change(active.navigation)
         if (next.sourceEditor != active.navigation.sourceEditor || next.pickedSource != active.navigation.pickedSource)
             next = next.copy(settingsViewport = ChannelAuthoringViewport())
+        if (!next.reviewing) next = next.copy(episodeEditor = null)
         if (next.reviewing && (next.picker != null || next.sourceEditor != null || next.pickedSource != null)) return false
         if (next.picker != null && next.picker !in setOf("personal", "collection", "manual")) return false
         if (next.sourceEditor != null && (active.draft as? ChannelAuthoringDraft.Personal)?.request?.draft?.sources
@@ -197,6 +207,36 @@ internal class ChannelFeatureAdapter(
         if (active.editingChannelId == null) controller.showDirectory() else controller.open(active.editingChannelId)
         true
     }
+    /** Attach an edit only to the exact series revision displayed in the
+     * current review. A stale picker cannot change another draft. */
+    fun chooseEpisodes(expected: ChannelFormKey, previewID: String?, row: QualifiedEpisodes?, selection: IncludedEpisodes?): Boolean = synchronized(lock) {
+        val active = form.value ?: return false
+        val draft = active.draft as? ChannelAuthoringDraft.Personal ?: return false
+        val state = controller.admittedState()
+        if (expected != active.key || !active.visible || state.binding != expected.binding ||
+            state.pending != null || state.sending || saveCapture != null || active.saveOperationId != null) return false
+        val edits = draft.episodeEdits.toMutableMap()
+        if (row == null) {
+            if (edits.isEmpty() || selection != null) return false
+            edits.clear()
+        } else {
+            val preview = state.preview as? ChannelAuthoringPreview.Personal ?: return false
+            if (preview.id != previewID || active.stagedScene != state.scene || active.stagedFormRevision != expected.revision ||
+                active.stagedDraftRevision != state.draftRevision || state.draft != draft || !row.editable || row !in preview.episodes ||
+                row.series_id == null || row.title == null) return false
+            if (selection == null) {
+                if (edits.remove(row.canonical_series_key) == null) return false
+            } else {
+                edits[row.canonical_series_key] = EpisodeEdit(row.series_id, row.selection_revision, selection)
+                if (runCatching { edits.validate() }.isFailure) return false
+            }
+        }
+        val updated = active.copy(key = active.key.copy(revision = Math.addExact(expected.revision, 1)),
+            draft = draft.copy(episodeEdits = edits), stagedFormRevision = null, navigation = active.navigation.copy(episodeEditor = null))
+        form.value = updated
+        previewCurrent(updated.key)
+    }
+
     fun previewCurrent(expected: ChannelFormKey): Boolean = synchronized(lock) {
         val active = form.value ?: return false; val state = controller.admittedState()
         if (active.key != expected || !active.visible || state.binding != expected.binding || state.pending != null || state.sending || saveCapture != null ||
@@ -220,7 +260,7 @@ internal class ChannelFeatureAdapter(
         val active = form.value ?: return false
         if (active.key != expected || !active.visible || saveCapture != null) return false
         val state = controller.admittedState(); val model = snapshot().authoring ?: return false
-        if (!model.canSave || state.binding != expected.binding) return false
+        if (!model.canSave || active.navigation.episodeEditor != null || state.binding != expected.binding) return false
         val personal = active.draft is ChannelAuthoringDraft.Personal
         val kind = if (active.editingChannelId == null) {
             if (personal) ChannelMutationKind.SavePersonal else ChannelMutationKind.SaveFinite

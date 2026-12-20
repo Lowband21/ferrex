@@ -29,6 +29,7 @@ internal data class ChannelFailure(val code: String?, val httpStatus: Int?, val 
     val displayMessage get() = when (code) {
         "watch_state_initialization_required" -> "Watch state setup is required before using this channel. Reload after setup."
         "channel_personal_upgrade_required", "channel_source_upgrade_required", "channel_capability_unavailable" -> "This server does not support this channel action."
+        "channel_episode_choices_unavailable" -> "Episode choices are unavailable. Retry or undo your episode changes to continue."
         "channel_preview_stale" -> "The sources changed. Review a fresh forecast before saving."
         "channel_playback_owned_by_another_device" -> "This channel is playing on another device. Choose Play this channel here to move it."
         "channel_stale_ticket" -> "This channel moved or advanced. Reload to continue."
@@ -67,6 +68,12 @@ internal interface ChannelTransport {
     suspend fun capabilities(binding: ChannelBinding): ChannelResult<ChannelCapabilities>
     suspend fun standardDesktopCapabilities(binding: ChannelBinding): ChannelResult<StandardDesktopChannelsCapabilityV1?> =
         ChannelResult.Success(null)
+    suspend fun activity(binding: ChannelBinding, channelId: String, cursor: String?,
+        negotiation: ChannelNegotiation): ChannelResult<ChannelActivityPage?> = ChannelResult.Success(null)
+    suspend fun savedEpisodes(binding: ChannelBinding, channelId: String, cursor: String?,
+        negotiation: ChannelNegotiation): ChannelResult<SavedEpisodePage?> = ChannelResult.Success(null)
+    suspend fun episodePreview(binding: ChannelBinding, request: EpisodePreviewRequest,
+        negotiation: ChannelNegotiation): ChannelResult<EpisodePreviewResponse?> = ChannelResult.Success(null)
     suspend fun homeSummaries(binding: ChannelBinding, request: HomeChannelSummariesRequestV1,
         negotiation: ChannelNegotiation): ChannelResult<HomeChannelSummariesV1?> = ChannelResult.Success(null)
     suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<List<ChannelDocument>>

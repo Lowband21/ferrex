@@ -13,6 +13,7 @@ internal data class ChannelAuthoringNavigation(
     val pickerViewport: ChannelAuthoringViewport = ChannelAuthoringViewport(),
     val settingsViewport: ChannelAuthoringViewport = ChannelAuthoringViewport(),
     val reviewing: Boolean = false,
+    val episodeEditor: EditingEpisodes? = null,
 )
 
 internal data class ChannelAuthoringViewport(val index: Int = 0, val offset: Int = 0)
@@ -30,3 +31,17 @@ internal data class ChannelAuthoringPickerState(
     val seriesName: String? = null,
     val offset: Int = 0,
 )
+/** Staged numbers survive a rotation, but belong only to this draft preview. */
+internal data class EditingEpisodes(
+    val preview: String, val key: CanonicalSeriesKey, val choice: IncludedEpisodes,
+    val season: String = "", val first: String = "", val last: String = "",
+) {
+    val pending get() = season.isNotBlank() || first.isNotBlank() || last.isNotBlank()
+    val windows get() = (choice as? IncludedEpisodes.Only)?.windows.orEmpty()
+    val range get() = episodeWindow(season, first, last)
+    fun proposal(): IncludedEpisodes.Only? {
+        val window = range ?: return null
+        return episodeUnion(windows + window).takeIf { it != choice && it.windows.size <= 100 }
+    }
+    fun apply(inclusion: IncludedEpisodes) = copy(choice = inclusion, season = "", first = "", last = "")
+}

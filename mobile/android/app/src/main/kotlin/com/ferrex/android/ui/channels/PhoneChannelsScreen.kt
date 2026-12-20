@@ -103,6 +103,11 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     }
     val fence = model.fence
     val state = feature.controller.admittedState()
+    var options by remember(feature, binding, state.capabilities) { mutableStateOf<StandardDesktopChannelsCapabilityV1?>(null) }
+    LaunchedEffect(feature, binding, state.capabilities, fence?.scene?.surface) {
+        if (binding != null && state.binding == binding && options == null)
+            options = feature.controller.programmeOptions(binding)
+    }
     val visit = remember(feature, binding) { Any() }
     var activeVisit by remember(feature, binding) { mutableStateOf<Any?>(visit) }
     DisposableEffect(visit) { onDispose { activeVisit = null } }
@@ -178,6 +183,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
             picked != null -> navigate { it.copy(pickedSource = null, newSettings = null, picker = "personal") }
             sourceEditor != null -> navigate { it.copy(sourceEditor = null, originalSettings = null) }
             picker != null -> navigate { it.copy(picker = null) }
+            navigation.episodeEditor != null -> navigate { it.copy(episodeEditor = null) }
             navigation.reviewing -> navigate { it.copy(reviewing = false) }
             form != null -> feature.hideEditor(form.key)
             model.board != null -> if (fence == null || onBackFromBoard?.invoke(fence) != true) feature.controller.showDirectory()
@@ -236,13 +242,9 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                     onPickerState = { change -> navigate { it.copy(pickerState = change(it.pickerState)) } },
                     list = pickerList, onBack = { navigate { it.copy(picker = null) } },
                     onSource = { selected ->
-                        val choices = personal?.choices
-                        val progress = choices?.progress?.firstOrNull { it == ProgressPolicy.Ordinary } ?: choices?.progress?.firstOrNull()
-                        val processing = choices?.processing?.firstOrNull { it == CollectionProcessing.AfterTurn } ?: choices?.processing?.firstOrNull()
-                        val caughtUp = choices?.caughtUp?.firstOrNull { it == CaughtUp.Wait } ?: choices?.caughtUp?.firstOrNull()
-                        if (progress != null && processing != null && caughtUp != null) {
-                            navigate { it.copy(pickedSource = selected, newSettings = ChannelSourceSettings(processing, progress, if (progress == ProgressPolicy.Independent) choices?.startingPoints?.firstOrNull() else null, caughtUp), picker = null) }
-                        }
+                        val settings = personal?.choices?.newSource(authoring.form.sourceDefaults)
+                        if (settings != null) navigate { it.copy(pickedSource = selected, newSettings = settings, picker = null) }
+                        else notice = "This server doesn’t offer compatible source settings."
                     }, onLibrary = onLibraryRequested, artwork = artwork, cache = scopedLibrary)
                 authoring != null -> PhoneChannelAuthoring(authoring, editable, authorList, libraries, ::mediaLabel, ::episodeSeriesTitle, ::sourceLabel,
                     onEdit = { feature.edit(authoring.form.key, it) }, onPick = { navigate { it.copy(picker = when (authoring.form.draft) { is ChannelAuthoringDraft.Personal -> "personal"; is ChannelAuthoringDraft.Collection -> "collection"; else -> "manual" }) } },
@@ -255,7 +257,14 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                         notice = if (feature.saveCurrent(authoring.form.key)) null else "Refresh the preview before saving."
                     }, onPreview = { notice = null; feature.previewCurrent(authoring.form.key) }, artwork = artwork, recovery = recovery,
                     maxEntries = state.capabilities?.max_entries ?: 50, maxSources = state.capabilities?.personal_channels?.max_sources ?: 50,
-                    onReview = { reviewing -> navigate { it.copy(reviewing = reviewing) } }, previewing = previewing)
+                    onReview = { reviewing -> navigate { it.copy(reviewing = reviewing) } }, previewing = previewing,
+                    episodes = PhoneEpisodeActions(
+                        navigate = { change -> navigate { it.copy(episodeEditor = change(it.episodeEditor)) } },
+                        preview = { row, choice ->
+                            val accepted = feature.chooseEpisodes(authoring.form.key, personal?.preview?.preview_id, row, choice)
+                            notice = if (accepted) null else "Check the preview before choosing episodes again."
+                        },
+                    ))
                 model.board != null -> boardStates.SaveableStateProvider("${binding.hashCode()}:${model.board!!.board.channelId}") {
                     PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), ::back, {
                         val retained = feature.retainedForm()
@@ -267,7 +276,8 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                             if (fence != null && feature.snapshot().let { it.fence == fence && it.board?.localPlay == model.board.localPlay }) onPlay(fence)
                             else notice = "Playback changed. Check this channel again."
                         }, { fence?.let(onNextTurn) }, { if (model.board is ChannelBoardReadModel.Personal) feature.controller.refreshForecast() else fence?.let(feature::reload) }, artwork, recovery,
-                        currentFence = fence,
+                        currentFence = fence, reads = feature.controller.programmeReads, options = options,
+                        sourceLabel = ::sourceLabel, seriesTitle = ::episodeSeriesTitle,
                         onRelease = state.mode?.takeIf { fence != null && feature.canRelease(fence, it) }?.let { mode ->
                             { if (fence == null || !feature.release(fence, mode)) notice = "The selection changed. Refresh to check its status." }
                         },
@@ -293,14 +303,16 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                         val retained = feature.retainedForm()
                         PhoneChannelDirectory(directory, directoryList, state.capabilities?.collectionSupported == true, retained, editable,
                             onNewPersonal = {
-                                val c = feature.controller.admittedState().capabilities?.personal_channels
-                                val order = c?.source_orders?.firstOrNull { it == SourceOrder.ShuffledRounds } ?: c?.source_orders?.firstOrNull()
-                                if (fence != null && order != null && "one_item" in c?.turn_lengths.orEmpty()) feature.beginNew(fence, emptyPersonalDraft(order, TurnLength.OneItem))
+                                val draft = newPersonalDraft(feature.controller.admittedState().capabilities)
+                                if (fence == null || draft == null || !feature.beginNew(fence, draft))
+                                    notice = "Check the available schedule options and try again."
+                            }, onNewReruns = options.reruns(state.capabilities)?.let {
+                                { if (fence == null || !feature.beginReruns(fence, options)) notice = "This starting point is no longer available." }
                             }, onNewFinite = { fence?.let { feature.beginNew(it, emptyFiniteManualDraft(libraries.singleOrNull()?.id.orEmpty(), FiniteChannelPolicy(state.capabilities?.max_entries ?: 50))) } },
                             onNewCollection = { fence?.let { feature.beginNew(it, emptyFiniteCollectionDraft("", FiniteChannelPolicy(state.capabilities?.max_entries ?: 50))) } },
                             onContinue = { if (retained != null) fence?.let { feature.resumeAuthoring(it, retained.key) } },
                             onDiscard = { retained?.let { feature.hideEditor(it.key, discard = true) } },
-                            filters = filters,
+                            filters = filters, following = state.capabilities?.personal_channels?.follow == true,
                             onArchive = { item ->
                                 notice = if (fence?.let { feature.setArchived(it, item) } == true) null
                                     else "The channel changed. Check the latest guide before trying again."

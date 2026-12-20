@@ -687,6 +687,30 @@ internal class ChannelController(
         change { it.copy(failure = error, forecast = it.forecast?.copy(stale = true),
             status = if (it.pending != null) ChannelFeatureStatus.RecoveryRequired else ChannelFeatureStatus.Failed) }
     }
+    private val optionReads = Mutex()
+    val programmeReads = ChannelProgrammeReads(transport, ::admittedState, ::programmeOptions)
+
+    /** Share the negotiated extension with Home. A failed optional read must
+     * never suppress the base guide or a preview without selection changes. */
+    suspend fun programmeOptions(binding: ChannelBinding): StandardDesktopChannelsCapabilityV1? = optionReads.withLock {
+        synchronized(lock) {
+            val primary = mutableState.value.capabilities
+            if (!current(binding) || primary?.personalSupported != true || !primary.collectionSupported) return null
+            if (standardKnown) return standardCapability?.takeIf { it.version == 1 }
+        }
+        val result = try { transport.standardDesktopCapabilities(binding) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return null }
+        synchronized(lock) {
+            if (!current(binding) || result !is ChannelResult.Success) return null
+            if (!standardKnown) {
+                standardKnown = true
+                standardCapability = result.value?.takeIf { it.version == 1 }
+            }
+            standardCapability?.takeIf { it.version == 1 }
+        }
+    }
+
     fun beginAuthoring(draft: ChannelAuthoringDraft, editingChannelId: String? = null): Boolean = synchronized(lock) {
         val s = admittedState(); if (s.binding == null || !s.recoveryRestored || s.capabilities == null || s.pending != null || s.sending || mutationJob?.isActive == true) return false
         if (!validDraft(draft, s.capabilities)) { fail("channel_capability_unavailable"); return false }
@@ -726,7 +750,12 @@ internal class ChannelController(
             val result: ChannelResult<ChannelAuthoringPreview> = when (draft) {
                 is ChannelAuthoringDraft.Finite -> transport.finitePreview(binding, draft.request).mapPreview { ChannelAuthoringPreview.Finite(it) }
                 is ChannelAuthoringDraft.Collection -> transport.collectionPreview(binding, draft.request).mapPreview { ChannelAuthoringPreview.Finite(it) }
-                is ChannelAuthoringDraft.Personal -> transport.personalPreview(binding, draft.request, capabilities.negotiation()).mapPreview { ChannelAuthoringPreview.Personal(it) }
+                is ChannelAuthoringDraft.Personal -> {
+                    val independent = draft.request.draft.sources.any { it.progress_policy == ProgressPolicy.Independent }
+                    val selection = (independent || draft.episodeEdits.isNotEmpty()) && programmeOptions(binding)?.independent_selection_version == 1
+                    if (!synchronized(lock) { accepts(fence) }) return@launch
+                    transport.reviewPersonal(binding, draft, capabilities.negotiation(), selection)
+                }
             }
             synchronized(lock) {
                 if (!accepts(fence) || mutableState.value.draftRevision != revision) return@launch

@@ -36,10 +36,25 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
     displayedRemotePlay: ChannelDisplayedRemotePlay? = null,
     onDetails: ((ChannelItemPresentation) -> Unit)? = null,
     onRelease: (() -> Unit)? = null,
+    reads: ChannelProgrammeReads? = null, options: StandardDesktopChannelsCapabilityV1? = null,
+    sourceLabel: (PersonalSource) -> String? = { null },
+    seriesTitle: (com.ferrex.android.core.collections.CollectionMediaId) -> String? = { null },
     onVisibleProgramme: (Set<String>) -> Unit = {}) {
     val board = model.board
     val personal = model as? ChannelBoardReadModel.Personal
     val finite = (model as? ChannelBoardReadModel.Finite)?.session
+    val revision = when (model) {
+        is ChannelBoardReadModel.Personal -> model.definition.revision
+        is ChannelBoardReadModel.Finite -> model.definition.revision
+    }
+    var section by remember(currentFence, revision) { mutableStateOf<ProgrammeSection?>(null) }
+    val tab = section
+    if (tab != null && currentFence != null && reads != null) {
+        key(currentFence, revision, tab) {
+            PhoneProgrammeSection(tab, model, currentFence, reads, options, sourceLabel, seriesTitle, { section = null }, onManage)
+        }
+        return
+    }
     val current = board.current?.items?.firstOrNull()
     val remainder = board.current?.items.orEmpty().drop(1)
     val forecastDetails = onDetails?.takeUnless { board.forecastStale }
@@ -74,6 +89,10 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onManage, enabled = board.canEdit) { Text(if (personal != null) "Edit sources & schedule" else "Edit channel") }
+                            if (reads != null && currentFence != null) {
+                                if (personal != null) TextButton({ section = ProgrammeSection.Schedule }) { Text("Schedule") }
+                                if (options?.recent_activity_version == 1) TextButton({ section = ProgrammeSection.Activity }) { Text("Recent activity") }
+                            }
                             if (board.canEdit) EditArtworkButton(ArtworkEntity("channel", board.channelId), board.title)
                         }
                         recovery()

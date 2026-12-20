@@ -158,6 +158,7 @@ internal fun validDraft(draft: ChannelAuthoringDraft, capabilities: ChannelCapab
         }
         is ChannelAuthoringDraft.Collection -> draft.request.let { require(capabilities.collectionSupported); title(it.title); policy(it.policy); channelUuid(it.collection_id) }
         is ChannelAuthoringDraft.Personal -> draft.request.let {
+            draft.episodeEdits.validate()
             require(capabilities.personalSupported); title(it.draft.title)
             require((it.channel_id == null) == (it.expected_definition_revision == null)); it.channel_id?.let(::channelUuid)
             require(it.expected_definition_revision == null || it.expected_definition_revision >= 0)
@@ -196,6 +197,7 @@ internal fun validPreview(binding: ChannelBinding, draft: ChannelAuthoringDraft,
         is ChannelAuthoringPreview.Personal -> {
             val request = (draft as ChannelAuthoringDraft.Personal).request; val value = preview.value
             require(value.schema_version == 2 && value.channel_id == request.channel_id && value.expected_definition_revision == request.expected_definition_revision && value.draft == request.draft)
+            validateEpisodeChoices(binding, preview.episodes, draft.episodeEdits)
             val expectedRevision = Math.addExact(request.expected_definition_revision ?: 0, 1)
             require(validForecast(binding, value.forecast, expectedRevision))
             value.source_evidence.forEach { e ->

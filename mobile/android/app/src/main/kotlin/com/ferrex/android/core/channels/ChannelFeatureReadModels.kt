@@ -116,7 +116,8 @@ internal sealed interface ChannelAuthoringReadModel {
     data class Finite(override val form: ChannelAuthoringForm, override val issues: List<ChannelFormIssue>, val source: FiniteSource?,
         val preview: FiniteChannelPreview?, override val canPreview: Boolean, override val canSave: Boolean) : ChannelAuthoringReadModel
     data class Personal(override val form: ChannelAuthoringForm, override val issues: List<ChannelFormIssue>, val sources: List<ChannelAuthoringSourceRow>,
-        val choices: ChannelAuthoringChoices, val preview: PersonalChannelPreview?, override val canPreview: Boolean, override val canSave: Boolean) : ChannelAuthoringReadModel
+        val choices: ChannelAuthoringChoices, val preview: PersonalChannelPreview?, override val canPreview: Boolean, override val canSave: Boolean,
+        val episodes: List<QualifiedEpisodes> = emptyList()) : ChannelAuthoringReadModel
 }
 internal data class ChannelFeatureReadModel(val fence: ChannelFeatureFence?, val directory: ChannelDirectoryReadModel?,
     val board: ChannelBoardReadModel?, val authoring: ChannelAuthoringReadModel?, val recovery: ChannelPendingRecord?,
@@ -176,7 +177,8 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
                 }
                 ChannelAuthoringReadModel.Personal(it, issues, sources, ChannelAuthoringChoices(capability?.source_orders.orEmpty(), capability?.turn_lengths.orEmpty(),
                     capability?.collection_processing.orEmpty(), capability?.progress_policies.orEmpty(), capability?.independent_start.orEmpty(), capability?.caught_up.orEmpty(), capability?.max_turn_items ?: 0),
-                    preview, canPreview, canPreview && ready && fresh && preview != null && preview.initialization.none { entry -> entry.disposition == InitializationDisposition.RequiresChoice })
+                    preview, canPreview, canPreview && ready && fresh && preview != null && preview.initialization.none { entry -> entry.disposition == InitializationDisposition.RequiresChoice },
+                    (state.preview as? ChannelAuthoringPreview.Personal)?.episodes.orEmpty().takeIf { previewMatches }.orEmpty())
             }
             is ChannelAuthoringDraft.Finite -> ChannelAuthoringReadModel.Finite(it, issues, draft.request.source,
                 (state.preview as? ChannelAuthoringPreview.Finite)?.value?.takeIf { previewMatches }, canPreview, canPreview && ready && fresh && state.preview is ChannelAuthoringPreview.Finite)

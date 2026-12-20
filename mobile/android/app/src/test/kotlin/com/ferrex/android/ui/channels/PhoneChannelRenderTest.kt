@@ -180,6 +180,30 @@ class PhoneChannelRenderTest {
             assertNotSame(next, visible)
         } finally { screen.close(); scope.cancel() }
     }
+    @Test fun selectedEpisodesArePreviewedBeforeReturningToSave() {
+        val series = QualifiedEpisodes(CanonicalSeriesKey("tmdb", 42), IncludedEpisodes.All, 3, 2, 1,
+            CollectionMediaId("series", CH_MEDIA), "Evenings", true)
+        val state = mutableStateOf<EditingEpisodes?>(EditingEpisodes(CH_OPERATION, series.canonical_series_key, series.selection,
+            season = "3", first = "1", last = "5"))
+        var previewed: IncludedEpisodes? = null
+        PhoneScreen {
+            FerrexTheme {
+                PhoneChannelTheme {
+                    state.value?.let { editor ->
+                        PhoneEpisodeEditor(editor, series, PhoneEpisodeActions(
+                            navigate = { change -> state.value = change(state.value) },
+                            preview = { row, selection -> assertEquals(series, row); previewed = selection }))
+                    }
+                }
+            }
+        }.use { screen ->
+            screen.tap("Use this selection")
+            assertNull(previewed)
+            screen.tap("Preview choices")
+            assertEquals(IncludedEpisodes.Only(listOf(EpisodeWindow(3, 1, 5))), previewed)
+        }
+    }
+
     @Test fun onlyExplicitConfirmationAfterReviewSavesTheDraft() {
         val binding = channelBinding()
         val draft = ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft()))
@@ -212,7 +236,7 @@ class PhoneChannelRenderTest {
         }
     }
     @Test fun captureApprovedProductionLeavesAtBothDeclaredPhoneProfiles() {
-        captureScenes(listOf("guide", "empty", "board", "sources", "review", "source-editor"))
+        captureScenes(listOf("guide", "empty", "board", "sources", "review", "source-editor", "episodes"))
     }
     @Test fun turnLengthAndValidationAtBothDeclaredProfiles() {
         captureScenes(listOf("turn-count", "turn-duration", "turn-count-error"))
@@ -284,6 +308,12 @@ private fun CaptureScene(scene: String, longTitles: Boolean) {
         }
         "board" -> PhoneChannelTurnBoard(ChannelBoardReadModel.Personal(personalDefinition(), personalSession(), board, ChannelLocalPlayPlan(ChannelLocalPlayAction.Resume), true),
             rememberLazyListState(), {}, {}, {}, {}, {}, artwork, {})
+        "episodes" -> {
+            val series = QualifiedEpisodes(CanonicalSeriesKey("tmdb", 42), IncludedEpisodes.All, 1, 2, 1,
+                CollectionMediaId("series", CH_MEDIA), if (longTitles) "The Good Place and the adventures of Team Cockroach" else "The Good Place", true)
+            PhoneEpisodeEditor(EditingEpisodes(CH_OPERATION, series.canonical_series_key,
+                IncludedEpisodes.Only(listOf(EpisodeWindow(1), EpisodeWindow(2, 3, 8)))), series, PhoneEpisodeActions({}, { _, _ -> }))
+        }
         "sources" -> PhoneChannelAuthoring(ChannelAuthoringReadModel.Personal(form, emptyList(), listOf(
             ChannelAuthoringSourceRow(source, "Favorite sitcoms", null, ChannelStartingPointState.RequiresChoice, emptyList()),
             ChannelAuthoringSourceRow(second, "The Good Place", null, ChannelStartingPointState.NotApplicable, emptyList())), choices, null, true, false),

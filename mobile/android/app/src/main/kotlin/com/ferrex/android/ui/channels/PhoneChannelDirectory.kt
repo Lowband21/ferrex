@@ -38,7 +38,8 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
     collectionSupported: Boolean, retained: ChannelAuthoringForm?, editable: Boolean,
     onNewPersonal: () -> Unit, onNewFinite: () -> Unit, onNewCollection: () -> Unit,
     onContinue: () -> Unit, onDiscard: () -> Unit, onOpen: (String) -> Unit,
-    filters: GuideFilters, onArchive: (ChannelDirectoryItem) -> Unit, recovery: @Composable () -> Unit) {
+    filters: GuideFilters, onArchive: (ChannelDirectoryItem) -> Unit, recovery: @Composable () -> Unit,
+    onNewReruns: (() -> Unit)? = null, following: Boolean = false) {
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val scope = rememberCoroutineScope()
     var actionsOpen by remember { mutableStateOf(false) }
@@ -102,7 +103,7 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             if (empty && canCreate) item("create", span = { GridItemSpan(maxLineSpan) }) {
-                ChannelCreationOptions(directory, collectionSupported, onNewPersonal, onNewFinite, onNewCollection)
+                ChannelCreationOptions(directory, collectionSupported, onNewPersonal, onNewFinite, onNewCollection, onNewReruns, following)
             }
             if (directory != null && !directory.loading && !empty && matches.isEmpty() && directory.failure == null)
                 item("none", span = { GridItemSpan(maxLineSpan) }) {
@@ -128,7 +129,8 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             ChannelHeading("New channel")
             ChannelCreationOptions(directory, collectionSupported, { actionsOpen = false; onNewPersonal() },
-                { actionsOpen = false; onNewFinite() }, { actionsOpen = false; onNewCollection() })
+                { actionsOpen = false; onNewFinite() }, { actionsOpen = false; onNewCollection() },
+                onNewReruns?.let { reruns -> { actionsOpen = false; reruns() } }, following)
             TextButton({ actionsOpen = false }, Modifier.align(Alignment.End)) { Text("Cancel") }
         }
     }
@@ -186,15 +188,19 @@ private fun GuideRow(item: ChannelDirectoryItem, editable: Boolean, open: () -> 
 
 @Composable
 private fun ChannelCreationOptions(directory: ChannelDirectoryReadModel, collections: Boolean,
-    personal: () -> Unit, finite: () -> Unit, collection: () -> Unit) {
+    personal: () -> Unit, finite: () -> Unit, collection: () -> Unit, reruns: (() -> Unit)?, following: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (directory.canCreatePersonal) CreationOption("Personal channel",
             if (collections) "Rotate through series and collections. New episodes join automatically."
             else "Rotate through series. New episodes join automatically.", personal)
+        if (directory.canCreatePersonal && reruns != null) CreationOption("Favorite reruns",
+            "Shuffle your favorites one title at a time and repeat. Keep progress just for this channel.", reruns)
         if (directory.canCreateFinite) {
             CreationOption("Build a lineup", "Pick movies, series or episodes. Playback stops at the end.", finite)
             if (collections) CreationOption("Lineup from a collection", "Start with an existing collection and review the play order.", collection)
         }
+        if (directory.canCreatePersonal && following) Text("To build your Following channel, open a series and choose Follow.",
+            color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
