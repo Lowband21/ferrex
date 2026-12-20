@@ -78,6 +78,8 @@ final class PlayerSurfaceView: UIView, AVPictureInPictureControllerDelegate {
     private weak var playerWindow: UIWindow?
     private var originalOrientation: PlayerOrientation?
     private var previousIdleSetting: Bool?
+    /// The newest geometry request; an older one's failure is stale.
+    private var rotationRequest = 0
     fileprivate private(set) var orientation: PlayerOrientationPreference?
 
     override init(frame: CGRect) {
@@ -277,15 +279,28 @@ final class PlayerSurfaceView: UIView, AVPictureInPictureControllerDelegate {
         self.playerWindow = nil
     }
 
-    private func rotate(_ window: UIWindow, to mask: UIInterfaceOrientationMask) {
+    /// A geometry request made while the player's full-screen cover is still
+    /// presenting (or while another rotation runs) can fail even though the
+    /// scene then takes the locked orientation, which it does whatever the
+    /// device's rotation lock says. So a failure waits for the transition to
+    /// settle and asks once more; only a lock still unmet after that says so.
+    private func rotate(_ window: UIWindow, to mask: UIInterfaceOrientationMask, retrying: Bool = false) {
+        rotationRequest &+= 1
+        let request = rotationRequest
         var top = window.rootViewController
         while let presented = top?.presentedViewController { top = presented }
         top?.setNeedsUpdateOfSupportedInterfaceOrientations()
         window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.playerWindow != nil, self.orientation?.locked == true,
-                      self.orientation?.orientation != self.currentOrientation else { return }
-                self.display?.message = "This orientation is unavailable right now."
+                try? await Task.sleep(for: .milliseconds(700))
+                guard let self, self.rotationRequest == request, let playerWindow = self.playerWindow,
+                      let orientation = self.orientation, orientation.locked,
+                      orientation.orientation != self.currentOrientation else { return }
+                if retrying {
+                    self.display?.message = "This orientation is unavailable right now."
+                } else {
+                    self.rotate(playerWindow, to: orientation.supportedInterfaceOrientations, retrying: true)
+                }
             }
         }
     }
