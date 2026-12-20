@@ -105,10 +105,10 @@ internal fun TvChannelsScreen(
             }
             if (manager != null && p.board != null) ChannelTools(p, manager, panels, options, focus)
             when (val board = p.board) {
-                is ChannelBoardReadModel.Finite -> ChannelBoard(board.board, p, focus, images, imageLoader, scope,
-                    currentLabel = "Saved lineup", futureLabel = "Up next", nextLabel = "Next title", forecastList, currentScroll,
+                is ChannelBoardReadModel.Finite -> ChannelBoard(board.board, p, panels, focus, images, imageLoader, scope,
+                    currentLabel = if (board.updated?.canResume == true) "Current lineup" else "Saved lineup", futureLabel = "Up next", nextLabel = "Next title", forecastList, currentScroll,
                     modifier = Modifier.weight(1f))
-                is ChannelBoardReadModel.Personal -> ChannelBoard(board.board, p, focus, images, imageLoader, scope,
+                is ChannelBoardReadModel.Personal -> ChannelBoard(board.board, p, panels, focus, images, imageLoader, scope,
                     currentLabel = "Personal channel", futureLabel = "Up next", nextLabel = "Next turn", forecastList, currentScroll,
                     modifier = Modifier.weight(1f))
                 null -> when (p.state.scene.surface) {
@@ -230,7 +230,7 @@ private fun Directory(
                     }
                     if (!restore) Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         definition.place?.title?.let { TvCompactText(it, TvCompactTextRole.WideTitle, maxLines = 2) }
-                        definition.place?.positionMs?.takeIf { it > 0 }?.let {
+                        definition.place?.positionMs?.takeIf { it >= 1000 }?.let {
                             TvCompactText("Resume at ${channelTime(it)}", TvCompactTextRole.Control, color = ModernBrowseTheme.Teal)
                         }
                         definition.place?.fraction?.let { position ->
@@ -260,6 +260,8 @@ private fun ChannelTools(p: TvChannelPresentation, manager: TvChannelManagement,
     val actions = buildList {
         if (board is ChannelBoardReadModel.Personal)
             add(TvButtonAction("schedule", "Schedule", TvActionRole.Cache) { panels.open(ChannelPanel.Info(ProgrammeSection.Schedule)) })
+        if (board is ChannelBoardReadModel.Finite && board.updated?.canResume == true)
+            add(TvButtonAction("updated", "Review updated lineup", TvActionRole.Cache) { panels.open(ChannelPanel.Updated(board.updated)) })
         if (board is ChannelBoardReadModel.Finite) board.session?.takeIf {
             it.upcoming.isNotEmpty() && it.status != FiniteSessionStatus.Exhausted
         }?.let { session ->
@@ -286,7 +288,7 @@ private fun ChannelTools(p: TvChannelPresentation, manager: TvChannelManagement,
 }
 
 @Composable
-private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentation, focus: TvFocusRestorer,
+private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentation, panels: TvChannelPanels, focus: TvFocusRestorer,
     images: Map<ImageRequestKey, ImageResolution>, imageLoader: ImageLoader?, scope: ServerCacheScope,
     currentLabel: String, futureLabel: String, nextLabel: String, forecastList: LazyListState, currentScroll: androidx.compose.foundation.ScrollState, modifier: Modifier) {
     val preferred = focus.state.lastTarget(focus.screen)?.surface
@@ -315,7 +317,7 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                                 TvCompactText("${left / 60_000 + if (left % 60_000 > 0) 1 else 0} min left", TvCompactTextRole.Metadata)
                             }
                             Spacer(Modifier.height(12.dp))
-                            PlaybackActions(p, focus, nextLabel, preferred)
+                            PlaybackActions(p, panels, focus, nextLabel, preferred)
                             if (p.detailsBound && !item.unavailable) DetailsAction(item, p, focus)
                         }
                     }
@@ -327,7 +329,7 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                     (p.board as? ChannelBoardReadModel.Personal)?.definition?.sources?.isEmpty() == true -> "Add a series or collection to begin"
                     else -> "Ready to start"
                 })
-                PlaybackActions(p, focus, nextLabel, preferred)
+                PlaybackActions(p, panels, focus, nextLabel, preferred)
             }
             current.drop(1).forEach { item ->
                 TvCompactText("Then, in this turn", TvCompactTextRole.Metadata)
@@ -386,7 +388,12 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
 }
 
 @Composable
-private fun PlaybackActions(p: TvChannelPresentation, focus: TvFocusRestorer, nextLabel: String, preferred: String?) {
+private fun PlaybackActions(p: TvChannelPresentation, panels: TvChannelPanels, focus: TvFocusRestorer, nextLabel: String, preferred: String?) {
+    val finite = p.board as? ChannelBoardReadModel.Finite
+    val update = finite?.updated
+    val reviewFirst = update != null && !update.canResume
+    if (finite?.hasNewerOrder == true && update == null && p.state.mode?.active_channel_id != null)
+        TvCompactText("Exit the selected channel to start the updated lineup.", TvCompactTextRole.Metadata, maxLines = 3)
     val elsewhere = p.board?.localPlay?.reason == "channel_playback_owned_by_another_device"
     var confirming by remember(p.model.fence, elsewhere, p.state.mode?.revision) { mutableStateOf(false) }
     if (elsewhere) TvCompactText(if (confirming) "Take control from the other device?" else "Selected on another device", TvCompactTextRole.Metadata)
@@ -398,14 +405,17 @@ private fun PlaybackActions(p: TvChannelPresentation, focus: TvFocusRestorer, ne
         return
     }
     TvButtonRow(listOf(
-        TvButtonAction("play", when (p.board?.localPlay?.action) {
+        TvButtonAction("play", if (reviewFirst) "Review updated lineup" else when (p.board?.localPlay?.action) {
             ChannelLocalPlayAction.TakeOver -> "Play here"
             ChannelLocalPlayAction.Start -> if ((p.board as? ChannelBoardReadModel.Finite)?.session?.status == FiniteSessionStatus.Exhausted) "Start again" else "Play channel"
             ChannelLocalPlayAction.Resume -> "Resume"
             ChannelLocalPlayAction.Switch -> "Switch here"
             ChannelLocalPlayAction.RetryCurrent, ChannelLocalPlayAction.RetryRefusedLaunch -> "Retry"
             null -> "Play"
-        }, TvActionRole.Primary, enabled = p.playBound) { if (elsewhere) confirming = true else p.actions.play() },
+        }, TvActionRole.Primary, enabled = p.playBound) {
+            if (reviewFirst && update != null) panels.open(ChannelPanel.Updated(update))
+            else if (elsewhere) confirming = true else p.actions.play()
+        },
         TvButtonAction("next-turn", nextLabel, TvActionRole.Cache, enabled = (p.nextTurnBound || p.savedAdvanceBound) && !elsewhere) {
             if (p.nextTurnBound) p.actions.nextTurn() else p.actions.advanceSaved()
         },

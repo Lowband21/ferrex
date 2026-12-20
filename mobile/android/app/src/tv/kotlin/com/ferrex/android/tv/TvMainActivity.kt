@@ -39,6 +39,7 @@ class TvMainActivity : ComponentActivity() {
         val channelFeature = com.ferrex.android.tv.ui.channels.TvChannelFeatureBindings(
             connectedPlayback.channelFeature, connectedPlayback::playChannelLocal, connectedPlayback::nextChannelTurn,
             retryRecovery = connectedPlayback::retryChannelRecovery,
+            startUpdated = connectedPlayback::playUpdatedLineup,
             captureHomePlay = { key, card, callerCurrent, refused ->
                 val destination = com.ferrex.android.ui.home.PhonePlaybackDestination.capture(
                     connectedPlayback.companion.state.value, connectedPlayback.localPlaybackSelected)

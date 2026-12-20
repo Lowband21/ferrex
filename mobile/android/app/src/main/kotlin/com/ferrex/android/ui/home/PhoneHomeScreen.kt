@@ -1801,6 +1801,14 @@ internal fun PhoneHomeScreen(
                                     if (!channelPlayLocal(capture)) channelPlayerRequest = null
                                 } },
                                 onNextTurn = { capture -> if (channelCallerCurrent(capture)) channelNextLocal(capture) },
+                                onUpdated = { choice ->
+                                    if (!channelCallerCurrent(choice.fence)) false else {
+                                        channelPlayerRequest = choice.fence
+                                        val launched = connectedPlayback?.playUpdatedLineup(choice) == true
+                                        if (!launched) channelPlayerRequest = null
+                                        launched
+                                    }
+                                },
                                 onImageDemand = { capture, keys ->
                                     if (channelFeature.currentFence()?.binding == capture && capture.route.grantKey == scope.authorizationKey && capture.route.epoch == scope.authorizationEpoch)
                                         channelImageKeys = keys

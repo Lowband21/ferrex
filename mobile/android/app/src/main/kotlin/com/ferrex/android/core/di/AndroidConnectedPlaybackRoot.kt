@@ -189,11 +189,15 @@ internal class AndroidConnectedPlaybackRoot(
         return true
     }
     fun nextChannelTurn(fence: ChannelFeatureFence): Boolean = dispatchChannel(fence, nextTurn = true)
-    private fun dispatchChannel(fence: ChannelFeatureFence, nextTurn: Boolean): Boolean {
+    fun playUpdatedLineup(choice: UpdatedChannelLineup): Boolean =
+        dispatchChannel(choice.fence, nextTurn = false, updated = choice)
+
+    private fun dispatchChannel(fence: ChannelFeatureFence, nextTurn: Boolean, updated: UpdatedChannelLineup? = null): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
         if (closed.get() || !current(fence.binding) || channelDispatchJob?.isActive == true) return false
         val model = channelFeature.snapshot()
         if (model.fence != fence || (if (nextTurn) model.board?.canNextTurn != true else model.board?.localPlay?.action == null)) return false
+        if (updated != null && (remote.party.continuous || (model.board as? ChannelBoardReadModel.Finite)?.updated != updated)) return false
         if (!nextTurn && remote.party.continuous) {
             val board = model.board ?: return false
             val revision = when (board) {
@@ -206,6 +210,8 @@ internal class AndroidConnectedPlaybackRoot(
         channelDispatchJob = scope.launch {
             val result = try {
                 if (!host.resolveSourceChange()) ApiResult.NetworkError("Transfer source outcome is still unconfirmed")
+                else if (updated != null && remote.party.continuous) ApiResult.HttpError(409, "A watch party is active")
+                else if (updated != null) channelFeature.playUpdated(updated)
                 else if (nextTurn) channelFeature.nextTurn(fence) else channelFeature.playLocal(fence)
             }
             catch (cancelled: CancellationException) { throw cancelled }

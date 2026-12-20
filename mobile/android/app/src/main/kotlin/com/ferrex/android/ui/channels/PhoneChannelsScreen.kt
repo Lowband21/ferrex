@@ -39,6 +39,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     displayedRemotePlay: (ChannelFeatureFence, ChannelBoardReadModel) -> ChannelDisplayedRemotePlay? = { _, _ -> null },
     onRetryRecovery: ((ChannelFeatureFence, ChannelPendingRecord, ChannelSourceAction?, () -> Boolean) -> Boolean)? = null,
     onBackFromBoard: ((ChannelFeatureFence) -> Boolean)? = null,
+    onUpdated: ((UpdatedChannelLineup) -> Boolean)? = null,
     onDetails: (suspend (ChannelFeatureFence, ChannelItemPresentation) -> Boolean)? = null) {
     var observedModel by remember(feature) { mutableStateOf(feature.snapshot()) }
     val model = observedModel
@@ -137,6 +138,9 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                             else notice = "Playback changed. Check this channel again."
                         }, { fence?.let(onNextTurn) }, { if (model.board is ChannelBoardReadModel.Personal) feature.controller.refreshForecast() else fence?.let(feature::reload) }, artwork, recovery,
                         currentFence = fence, reads = feature.controller.programmeReads, options = options,
+                        onUpdated = onUpdated?.let { start -> { choice ->
+                            if (!start(choice)) notice = "Couldn’t start this order. Check the selected player and refresh the guide."
+                        } },
                         sourceLabel = library::sourceLabel, seriesTitle = library::episodeSeriesTitle,
                         onRelease = state.mode?.takeIf { fence != null && feature.canRelease(fence, it) }?.let { mode ->
                             { if (fence == null || !feature.release(fence, mode)) notice = "The selection changed. Refresh to check its status." }

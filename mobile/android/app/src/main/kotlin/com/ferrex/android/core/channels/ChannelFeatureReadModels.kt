@@ -61,12 +61,41 @@ internal data class ChannelLocalPlayPlan(val action: ChannelLocalPlayAction?, va
 /** Actual service ownership is injected. A server ticket in a read response does not establish it. */
 internal data class ChannelRuntimeReadState(val localDestinationSelected: Boolean, val ownedContext: ChannelPlaybackContext? = null,
     val capturedSwitchAvailable: Boolean = false, val refusedLaunchContext: ChannelPlaybackContext? = null)
+/** Start installs the saved definition. Resume stays on the exact run shown on the board. */
+internal data class UpdatedChannelLineup(
+    val fence: ChannelFeatureFence,
+    val mode: ChannelMode,
+    val definition: FiniteChannelDefinition,
+    val session: FiniteChannelSession,
+) {
+    val canResume get() = session.has_started && session.status == FiniteSessionStatus.Paused
+    val explanation get() = if (canResume)
+        "Starting this order replaces your current lineup and saved place. Cancel to keep watching the current one."
+    else "Start with the first title in this saved order."
+}
+
+internal fun ChannelFeatureState.updatedLineup(): UpdatedChannelLineup? {
+    val owner = binding ?: return null
+    val saved = (selected as? ChannelDocument.Finite) ?: return null
+    val run = (session as? ChannelSessionDocument.Finite)?.session ?: return null
+    val selection = mode ?: return null
+    if (!actionsReady() || status != ChannelFeatureStatus.Ready || capabilities?.finiteSupported != true ||
+        scene.surface != ChannelSurface.TurnBoard || scene.channelId != saved.id || run.channel_id != saved.id ||
+        saved.archived || saved.unavailable || saved.revision <= run.lineup.definition_revision ||
+        selection.active_channel_id != null || run.ticket != null || saved.definition.preview.entries.isEmpty() ||
+        (run.status != FiniteSessionStatus.Paused && run.status != FiniteSessionStatus.Exhausted)) return null
+    return UpdatedChannelLineup(ChannelFeatureFence(owner, scene), selection, saved.definition, run)
+}
+
 internal sealed interface ChannelBoardReadModel {
     val board: ChannelBoardPresentation
     val localPlay: ChannelLocalPlayPlan
     val canNextTurn: Boolean
     data class Finite(val definition: FiniteChannelDefinition, val session: FiniteChannelSession?, override val board: ChannelBoardPresentation,
-        override val localPlay: ChannelLocalPlayPlan, override val canNextTurn: Boolean) : ChannelBoardReadModel
+        override val localPlay: ChannelLocalPlayPlan, override val canNextTurn: Boolean,
+        val updated: UpdatedChannelLineup? = null) : ChannelBoardReadModel {
+        val hasNewerOrder get() = session?.let { definition.revision > it.lineup.definition_revision } == true
+    }
     data class Personal(val definition: PersonalChannelDefinition, val session: PersonalChannelSession?, override val board: ChannelBoardPresentation,
         override val localPlay: ChannelLocalPlayPlan, override val canNextTurn: Boolean) : ChannelBoardReadModel
 }
@@ -145,7 +174,13 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
         val canAdvance = ready && runtime.localDestinationSelected && (runtime.ownedContext == null || owns) &&
             state.mode?.active_channel_id == presentation.channelId && state.mode.device_id == binding.deviceId
         when (val definition = state.selected) {
-            is ChannelDocument.Finite -> ChannelBoardReadModel.Finite(definition.definition, (state.session as? ChannelSessionDocument.Finite)?.session, presentation, play, canAdvance && (owns || (state.session as? ChannelSessionDocument.Finite)?.session?.ticket != null))
+            is ChannelDocument.Finite -> {
+                val session = (state.session as? ChannelSessionDocument.Finite)?.session
+                val update = if (runtime.localDestinationSelected && runtime.ownedContext == null && runtime.refusedLaunchContext == null)
+                    state.updatedLineup() else null
+                ChannelBoardReadModel.Finite(definition.definition, session, presentation, play,
+                    canAdvance && (owns || session?.ticket != null), update)
+            }
             is ChannelDocument.Personal -> ChannelBoardReadModel.Personal(definition.definition, (state.session as? ChannelSessionDocument.Personal)?.session, presentation, play, canAdvance && (owns || (state.session as? ChannelSessionDocument.Personal)?.session?.let { it.ticket != null || it.status == PersonalSessionStatus.Waiting } == true))
             null -> null
         }

@@ -36,6 +36,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
     displayedRemotePlay: ChannelDisplayedRemotePlay? = null,
     onDetails: ((ChannelItemPresentation) -> Unit)? = null,
     onRelease: (() -> Unit)? = null,
+    onUpdated: ((UpdatedChannelLineup) -> Unit)? = null,
     reads: ChannelProgrammeReads? = null, options: StandardDesktopChannelsCapabilityV1? = null,
     sourceLabel: (PersonalSource) -> String? = { null },
     seriesTitle: (com.ferrex.android.core.collections.CollectionMediaId) -> String? = { null },
@@ -118,7 +119,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                                     finite != null -> "This lineup is empty."
                                     else -> "Ready to start. See what’s coming up below."
                                 }, style = MaterialTheme.typography.titleMedium)
-                                PlaybackActions(model, currentFence, displayedRemotePlay, onPlay, onNext)
+                                PlaybackActions(model, currentFence, displayedRemotePlay, onPlay, onNext, onUpdated)
                                 if (onRelease != null) TextButton(onRelease) { Text("Exit channel and keep my place") }
                             }
                         }
@@ -171,23 +172,30 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureFence?, displayedRemotePlay: ChannelDisplayedRemotePlay?,
-    onPlay: () -> Unit, onNext: () -> Unit) {
+    onPlay: () -> Unit, onNext: () -> Unit, onUpdated: ((UpdatedChannelLineup) -> Unit)?) {
+    val finite = model as? ChannelBoardReadModel.Finite
+    val update = finite?.updated?.takeIf { onUpdated != null }
+    var reviewing by remember(update) { mutableStateOf(false) }
+    if (reviewing && update != null && onUpdated != null)
+        UpdatedLineupSheet(update, dismiss = { reviewing = false }, start = { reviewing = false; onUpdated(update) })
     val selectedRemote = model.localPlay.reason == "channel_selected_destination_requires_companion"
     val remote = displayedRemotePlay?.takeIf { it.matches(fence, model) }
     val action = model.localPlay.action
     val otherDevice = model.localPlay.reason == "channel_playback_owned_by_another_device"
     var confirm by remember(fence, action, otherDevice) { mutableStateOf(false) }
-    val label = if (selectedRemote) "Play channel" else when (action) {
+    val reviewFirst = update != null && !update.canResume
+    val label = if (reviewFirst) "Review updated lineup" else if (selectedRemote) "Play channel" else when (action) {
         ChannelLocalPlayAction.TakeOver -> if (otherDevice) "Play here" else "Switch here"
         ChannelLocalPlayAction.Start -> if (model is ChannelBoardReadModel.Finite && model.session?.status == FiniteSessionStatus.Exhausted) "Start again" else "Play channel"
         ChannelLocalPlayAction.Switch -> "Switch channel"
         ChannelLocalPlayAction.RetryCurrent, ChannelLocalPlayAction.RetryRefusedLaunch -> "Retry playback"
-        ChannelLocalPlayAction.Resume -> "Resume"
+        ChannelLocalPlayAction.Resume -> if (update != null) "Resume current" else "Resume"
         null -> "Play channel"
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = {
-            if (selectedRemote) remote?.stage(fence, model)
+            if (reviewFirst) reviewing = true
+            else if (selectedRemote) remote?.stage(fence, model)
             else if (otherDevice) confirm = true
             else onPlay()
         }, enabled = if (selectedRemote) remote?.eligibleIdleTarget == true else action != null,
@@ -197,6 +205,7 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
             Spacer(Modifier.width(6.dp))
             Text(label, fontWeight = FontWeight.SemiBold)
         }
+        if (update?.canResume == true) ChannelButton("Review updated lineup") { reviewing = true }
         if (!selectedRemote && !otherDevice && model.canNextTurn) {
             ChannelButton(if (model is ChannelBoardReadModel.Finite) "Next title" else "Next turn", onClick = onNext)
         }
@@ -206,6 +215,8 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
         otherDevice -> "Selected on another device."
         model.localPlay.reason in setOf("channel_cross_kind_switch_unavailable", "channel_switch_capture_unavailable") -> "Exit the current channel before switching."
         model.localPlay.reason == "channel_target_unavailable" -> "This channel is unavailable. Refresh the guide."
+        finite?.hasNewerOrder == true && update == null && !selectedRemote && action != null ->
+            "This is your current order. Exit the selected channel to start the updated lineup."
         else -> null
     }
     if (reason != null) Text(reason, color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)

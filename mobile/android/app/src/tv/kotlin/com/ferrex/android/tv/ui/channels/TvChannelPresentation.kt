@@ -7,6 +7,7 @@ internal data class TvChannelPlaybackActions(
     val play: ((TvChannelPlaybackIntent) -> Boolean)? = null,
     val nextTurn: ((TvChannelPlaybackIntent) -> Boolean)? = null,
     val details: ((TvChannelItemIntent) -> Unit)? = null,
+    val startUpdated: ((UpdatedChannelLineup) -> Boolean)? = null,
 )
 
 /** Foundation injects the feature using runtimeBinding.controller, never a second controller. */
@@ -15,6 +16,7 @@ internal data class TvChannelFeatureBindings(
     val playLocal: ((ChannelFeatureFence) -> Boolean)? = null,
     val nextTurn: ((ChannelFeatureFence) -> Boolean)? = null,
     val details: ((TvChannelItemIntent) -> Unit)? = null,
+    val startUpdated: ((UpdatedChannelLineup) -> Boolean)? = null,
     val captureHomePlay: com.ferrex.android.ui.home.HomeChannelLocalPlayFactory? = null,
     val retryRecovery: ((ChannelFeatureFence, ChannelPendingRecord, ChannelSourceAction?, () -> Boolean) -> Boolean)? = null,
 )
@@ -103,6 +105,12 @@ internal class TvChannelActions internal constructor(
         return playback.play?.invoke(model.playbackIntent() ?: return false) ?: false
     }
 
+    fun startUpdated(choice: UpdatedChannelLineup): Boolean {
+        val current = currentPlayback()?.board as? ChannelBoardReadModel.Finite ?: return false
+        if (current.updated != choice || (capturedModel.board as? ChannelBoardReadModel.Finite)?.updated != choice) return false
+        return playback.startUpdated?.invoke(choice) == true
+    }
+
     fun nextTurn(): Boolean {
         val model = currentPlayback() ?: return false
         if (!capturedModel.ownedPlayback || !model.ownedPlayback || model.board?.canNextTurn != true) return false
@@ -149,7 +157,7 @@ internal fun tvChannelPresentation(bindings: TvChannelFeatureBindings, viewCurre
     fun recoveryCurrent() = viewCurrent() && feature.snapshot().let { it.fence == model.fence && it.recovery == pending } &&
         feature.controller.sourceRecovery()?.record == original?.record
     return tvChannelPresentation(feature.controller::admittedState, feature::snapshot,
-        TvChannelPlaybackActions(play, next, bindings.details), viewCurrent, feature::open, feature::reload,
+        TvChannelPlaybackActions(play, next, bindings.details, bindings.startUpdated), viewCurrent, feature::open, feature::reload,
         retryPending = { fence ->
             pending != null && recoveryCurrent() && (bindings.retryRecovery?.invoke(fence, pending, original, ::recoveryCurrent)
                 ?: (pending.source == null && feature.retryRecovery(fence)))

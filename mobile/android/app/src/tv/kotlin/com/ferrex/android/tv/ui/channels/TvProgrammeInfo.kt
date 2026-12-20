@@ -44,6 +44,49 @@ internal fun TvProgrammeInfo(
     }
 }
 
+@Composable
+internal fun TvUpdatedLineup(choice: UpdatedChannelLineup, p: TvChannelPresentation, panels: TvChannelPanels) {
+    val current = (p.board as? ChannelBoardReadModel.Finite)?.updated == choice
+    val preview = choice.definition.preview
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val earlier by remember { derivedStateOf { list.canScrollBackward } }
+    val later by remember { derivedStateOf { list.canScrollForward } }
+    fun scroll(direction: Int) {
+        val info = list.layoutInfo
+        val amount = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(60) * .75f
+        scope.launch { list.animateScrollBy(amount * direction) }
+    }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        TvCompactText("Updated lineup", TvCompactTextRole.Heading)
+        TvCompactText(if (current) choice.explanation else "This lineup changed. Return to the programme and review it again.", maxLines = 3)
+        TvButtonRow(buildList {
+            add(TvButtonAction("cancel", "Cancel", TvActionRole.Back, onSelect = panels::back))
+            if (current) {
+                if (earlier || later) {
+                    add(TvButtonAction("previous", "Page up", TvActionRole.Cache, earlier) { scroll(-1) })
+                    add(TvButtonAction("next", "Page down", TvActionRole.Cache, later) { scroll(1) })
+                }
+                add(TvButtonAction("start", "Start updated lineup", TvActionRole.Primary) { panels.act(p.actions.startUpdated(choice)) })
+            }
+        }, focusRestorer = null, surfaceKey = "channel-updated", autoFocus = true, compact = true)
+        if (current) LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(preview.warnings.distinct()) { TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 3) }
+            itemsIndexed(preview.entries) { index, item ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvCompactText((index + 1).toString().padStart(2, '0'), TvCompactTextRole.Control)
+                    Column(Modifier.weight(1f)) {
+                        TvCompactText(item.title, TvCompactTextRole.Section, maxLines = 3)
+                        if (item.resume_position_ms >= 1000)
+                            TvCompactText("Resume at ${channelTime(item.resume_position_ms)}", TvCompactTextRole.Metadata)
+                    }
+                    if (item.locked) TvCompactText("Required", TvCompactTextRole.Control)
+                }
+            }
+        }
+    }
+}
+
 /** Remote edits keep focus on the occurrence that moved. Save is the only
  * action that sends an order, and a newer session invalidates the whole edit. */
 @Composable

@@ -20,6 +20,7 @@ internal sealed interface ChannelPanel {
     data class Archive(val row: ChannelDirectoryItem) : ChannelPanel
     data class Discard(val draft: ChannelFormKey) : ChannelPanel
     data class Upcoming(val session: FiniteChannelSession) : ChannelPanel
+    data class Updated(val choice: UpdatedChannelLineup) : ChannelPanel
     data class Release(val mode: ChannelMode) : ChannelPanel
     data class Info(val section: ProgrammeSection) : ChannelPanel
 }
@@ -65,6 +66,7 @@ internal fun TvChannelPanel(
                     focusRestorer = focus, surfaceKey = "channel-info", autoFocus = true, compact = true)
             } else TvProgrammeInfo(board, panel.section, options, manager.feature.controller.programmeReads, fence, library, focus, panels::back)
         }
+        is ChannelPanel.Updated -> TvUpdatedLineup(panel.choice, p, panels)
         is ChannelPanel.Upcoming -> TvUpcoming(panel.session, p, panels, manager, focus)
         else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val cancel = TvButtonAction("cancel", "Cancel", TvActionRole.Back, onSelect = panels::back)

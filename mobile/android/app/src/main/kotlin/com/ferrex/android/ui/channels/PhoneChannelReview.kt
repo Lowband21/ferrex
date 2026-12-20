@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.ui.components.FerrexDialogSystemBars
 
 /** All sources reach this same review, including an existing server-authored programme.
  * Only the live preview held by the form can be saved. */
@@ -145,6 +146,33 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun UpdatedLineupSheet(choice: UpdatedChannelLineup, dismiss: () -> Unit, start: () -> Unit) {
+    val preview = choice.definition.preview
+    ModalBottomSheet(onDismissRequest = dismiss, containerColor = ChannelPhoneColors.Canvas,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        FerrexDialogSystemBars()
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Updated lineup", style = MaterialTheme.typography.titleLarge)
+            LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    Text(choice.explanation, style = MaterialTheme.typography.bodyMedium)
+                    preview.warnings.distinct().forEach { Text(it, color = ChannelPhoneColors.Accent) }
+                }
+                itemsIndexed(preview.entries) { index, item ->
+                    PreviewTitle(index + 1, item.title, item.duration_ms, item.resume_position_ms, item.locked)
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(dismiss) { Text("Cancel") }
+                ChannelButton("Start updated lineup", primary = true, onClick = start)
+            }
+        }
+    }
+}
+
 @Composable
 private fun PreviewTitle(number: Int, title: String, duration: Long?, start: Long, locked: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -153,7 +181,7 @@ private fun PreviewTitle(number: Int, title: String, duration: Long?, start: Lon
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(title, style = MaterialTheme.typography.bodyLarge)
                 val detail = listOfNotNull(duration?.let { "${it / 60_000 + if (it % 60_000 > 0) 1 else 0} min" },
-                    if (start > 0) "Resume at ${channelTime(start)}" else null, if (locked) "Required" else null)
+                    if (start >= 1000) "Resume at ${channelTime(start)}" else null, if (locked) "Required" else null)
                 if (detail.isNotEmpty()) Text(detail.joinToString(" · "), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
             }
         }

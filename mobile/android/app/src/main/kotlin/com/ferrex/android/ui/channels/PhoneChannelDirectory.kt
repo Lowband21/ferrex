@@ -169,7 +169,7 @@ private fun GuideRow(item: ChannelDirectoryItem, editable: Boolean, open: () -> 
                     item.place?.title?.let { name ->
                         Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    item.place?.takeIf { it.positionMs > 0 }?.let { place ->
+                    item.place?.takeIf { it.positionMs >= 1000 }?.let { place ->
                         ChannelProgress(place.positionMs, place.durationMs)
                     }
                 }

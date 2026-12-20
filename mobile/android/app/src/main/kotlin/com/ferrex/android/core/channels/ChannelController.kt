@@ -807,6 +807,13 @@ internal class ChannelController(
         val request = PersonalCommandRequest(commandId, mode.revision, checked?.revision, definition, binding.deviceId, command)
         submit(binding, ChannelMutation.personal(channelId, request, capabilities.negotiation()), runtime, startPaused, remoteOrigin, nativeContinuationCurrent)
     }
+    fun startUpdated(choice: UpdatedChannelLineup): Boolean = synchronized(lock) {
+        val id = choice.definition.id
+        if (admittedState().updatedLineup() != choice || retainedMode != choice.mode ||
+            (retainedSessions[id] as? ChannelSessionDocument.Finite)?.session != choice.session) return false
+        finite(choice.fence.binding, id, FiniteCommand.Start(id))
+    }
+
     /** Keep the session revision the user reviewed. A checkpoint can arrive without changing the lineup ID. */
     fun applyUpcoming(fence: ChannelFeatureFence, expected: FiniteChannelSession, order: List<String>): Boolean = synchronized(lock) {
         val state = admittedState()

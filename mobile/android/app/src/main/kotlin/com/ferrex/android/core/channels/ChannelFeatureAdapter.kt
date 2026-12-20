@@ -452,6 +452,12 @@ internal class ChannelFeatureAdapter(
         }
         return if (accepted) ApiResult.Success(Unit) else ApiResult.HttpError(409, "Channel action was not admitted")
     }
+    fun playUpdated(choice: UpdatedChannelLineup): ApiResult<Unit> = synchronized(lock) {
+        if (accepts(choice.fence) && (snapshot().board as? ChannelBoardReadModel.Finite)?.updated == choice &&
+            controller.startUpdated(choice)) ApiResult.Success(Unit)
+        else ApiResult.HttpError(409, "Lineup changed. Review it again.")
+    }
+
     suspend fun nextTurn(fence: ChannelFeatureFence): ApiResult<Unit> {
         val model = synchronized(lock) { if (!accepts(fence)) null else snapshot().board } ?: return ApiResult.HttpError(409, "Current channel is unavailable")
         if (!model.canNextTurn) return ApiResult.HttpError(409, "Current channel action is unavailable")

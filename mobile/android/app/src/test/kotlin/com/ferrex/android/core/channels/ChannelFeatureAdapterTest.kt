@@ -1381,6 +1381,59 @@ class ChannelFeatureAdapterTest {
         assertEquals(listOf(expected, expected), rig.runtime.launchRetries); assertEquals(expected, rig.runtime.owned)
         assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
     }
+    @Test fun updatedOrderRequiresAnExplicitCurrentReviewAndResumeKeepsTheOldRun() = runTest {
+        val media = CollectionMediaId("movie", CH_MEDIA)
+        val first = FiniteEntry(CH_OCCURRENCE, media, "Before", 100_000, 0, media)
+        val next = first.copy(occurrence_id = CH_VIEWING, title = "After", locked = true)
+        val preview = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "after",
+            FinitePreviewRequest("Movies", CH_CHANNEL, source = FiniteSource.Manual(listOf(media))), listOf(next), emptyList())
+        val saved = ChannelDocument.Finite(FiniteChannelDefinition(CH_CHANNEL, 1, 4, preview, false))
+        val session = FiniteChannelSession(CH_SESSION, CH_CHANNEL, 19, ChannelLineup(CH_TURN, 1, "before", listOf(first)),
+            0, true, 13_000, status = FiniteSessionStatus.Paused)
+        val loaded = ChannelSessionDocument.Finite(session)
+        val mode = ChannelMode(8, null, null, 3)
+        for (startNew in listOf(false, true)) {
+            val delegate = FakeChannelTransport().apply { answer = { awaitCancellation() } }
+            val transport = object : ChannelTransport by delegate {
+                override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(listOf(saved))
+                override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(saved)
+                override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelModeResponse(mode, listOf(loaded)))
+                override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(loaded)
+            }
+            val controller = ChannelController(transport, MemoryChannelStore(), backgroundScope, { true }, RecordingChannelEffects())
+            val runtime = FeatureRuntime()
+            val feature = ChannelFeatureAdapter(controller, FeatureSources(), runtime, { _, _, _ -> null }, backgroundScope)
+            controller.bind(channelBinding()); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
+            val board = feature.snapshot().board as ChannelBoardReadModel.Finite
+            val choice = requireNotNull(board.updated)
+            assertTrue(choice.canResume)
+            assertTrue(choice.definition.preview.entries.single().locked)
+            assertEquals("Before", board.board.current!!.items.single().title)
+            assertEquals(ChannelLocalPlayAction.Resume, board.localPlay.action)
+            assertNull(controller.admittedState().copy(mode = mode.copy(active_channel_id = CH_CHANNEL)).updatedLineup())
+            assertNull(controller.admittedState().copy(sending = true).updatedLineup())
+            assertTrue(feature.playUpdated(choice.copy(session = session.copy(revision = 18))) is ApiResult.HttpError)
+            assertTrue(feature.playUpdated(choice.copy(definition = saved.definition.copy(revision = 3))) is ApiResult.HttpError)
+            runtime.local = false
+            assertNull((feature.snapshot().board as ChannelBoardReadModel.Finite).updated)
+            assertTrue(feature.playUpdated(choice) is ApiResult.HttpError)
+            runtime.local = true
+            controller.showDirectory(); controller.open(CH_CHANNEL); runCurrent()
+            assertTrue(feature.playUpdated(choice) is ApiResult.HttpError)
+            assertTrue(delegate.mutations.isEmpty())
+            val review = (feature.snapshot().board as ChannelBoardReadModel.Finite).updated!!
+            val result = if (startNew) feature.playUpdated(review) else feature.playLocal(review.fence)
+            assertTrue(result is ApiResult.Success)
+            assertTrue(feature.playUpdated(review) is ApiResult.HttpError)
+            runCurrent()
+            val sent = channelJson.decodeFromString<FiniteCommandRequest>(delegate.mutations.single().body)
+            assertEquals(if (startNew) FiniteCommand.Start(CH_CHANNEL) else FiniteCommand.Resume(CH_CHANNEL), sent.command)
+            assertEquals(8L, sent.expected_mode_revision)
+            assertEquals(19L, sent.expected_session_revision)
+            assertEquals(4L, sent.expected_definition_revision)
+        }
+    }
+
     @Test fun reopeningAnEditedFiniteDefinitionDoesNotRebaseTheLocalDraftOntoANewerRevision() = runTest {
         val binding = channelBinding(); val delegate = FakeChannelTransport(); var revision = 1L
         val preview = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", FinitePreviewRequest("Finite", CH_CHANNEL,
