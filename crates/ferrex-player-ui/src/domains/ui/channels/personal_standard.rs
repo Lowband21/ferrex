@@ -125,6 +125,65 @@ pub(super) fn begin(
         state.navigate(Route::Sources(id), FocusKey::Name(id), true)
     }
 }
+/// A button which offered to open an existing channel must never turn
+/// into a Follow write after a refresh, a new query or a return visit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesChoice {
+    pub series: ferrex_model::SeriesID,
+    pub channel: Option<uuid::Uuid>,
+    scene: uuid::Uuid,
+    page: uuid::Uuid,
+    membership: uuid::Uuid,
+}
+impl SeriesChoice {
+    pub fn for_row(state: &PersonalState, item: &PickerItem) -> Option<Self> {
+        let SourceTarget::Series(series) = item.target else {
+            return None;
+        };
+        let draft = state.draft.as_ref()?;
+        let page = state.picker_page();
+        if !state.visible
+            || !following_entry(state)
+            || state.presentation.route != Route::Picker(draft.id)
+            || state.presentation.picker_tab != PickerTab::Series
+            || !page.loaded
+            || page.error.is_some()
+            || !state.following.loaded
+            || state.following.error.is_some()
+            || state.reads.in_flight(&ReadTarget::Following)
+            || state
+                .reads
+                .in_flight(&ReadTarget::Picker(draft.id, PickerTab::Series))
+            || !available(state, ChannelPresetV1::Following)
+            || pending_follow(state)
+        {
+            return None;
+        }
+        Some(Self {
+            series,
+            channel: state.following.get(series).map(|m| m.channel_id),
+            scene: state.scene,
+            page: page.generation,
+            membership: state.following.generation,
+        })
+    }
+    pub fn row<'a>(&self, state: &'a PersonalState) -> Option<&'a PickerItem> {
+        state.picker_page().items.iter().find(|item| {
+            item.target == SourceTarget::Series(self.series)
+                && Self::for_row(state, item).as_ref() == Some(self)
+        })
+    }
+}
+
+pub fn pending_follow(state: &PersonalState) -> bool {
+    state.preset_follow.is_some_and(|(_, command, _)| {
+        state
+            .writes
+            .get(&command)
+            .is_some_and(|attempt| attempt.unresolved())
+    })
+}
+
 pub(super) fn choose_following(
     state: &mut PersonalState,
     item: PickerItem,
@@ -132,12 +191,8 @@ pub(super) fn choose_following(
     let SourceTarget::Series(series) = item.target else {
         return Vec::new();
     };
-    if state.preset_follow.is_some_and(|(_, command, _)| {
-        state
-            .writes
-            .get(&command)
-            .is_some_and(|attempt| attempt.unresolved())
-    }) || !available(state, ChannelPresetV1::Following)
+    if pending_follow(state)
+        || !available(state, ChannelPresetV1::Following)
         || !state.following.loaded
     {
         return Vec::new();

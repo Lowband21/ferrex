@@ -578,6 +578,7 @@ async fn read(
                                         .collections
                                         .into_iter()
                                         .map(|c| PickerItem {
+                                            series_key: None,
                                             target: SourceTarget::Collection(
                                                 c.identity.id,
                                             ),
@@ -619,6 +620,7 @@ async fn read(
                             }
                             Some(PickerItem {
                                 target: SourceTarget::Series(series.id),
+                                series_key: series_key(series.tmdb_id),
                                 title: r.title,
                                 subtitle: r.subtitle,
                             })
@@ -667,25 +669,17 @@ async fn read(
                 if value.members.len() > 50 {
                     return Err(protocol(false));
                 }
-                let mut seen = std::collections::HashSet::new();
+                // Check source IDs, canonical aliases and the single-channel
+                // invariant together in FollowingCache::replace.
                 value
                     .members
                     .into_iter()
-                    .map(|m| {
-                        if !m.canonical_series_key.is_valid()
-                            || m.channel_id.is_nil()
-                            || m.source_id.is_nil()
-                            || !seen.insert(m.canonical_series_key)
-                        {
-                            return Err(protocol(false));
-                        }
-                        Ok(FollowMembership {
-                            canonical_series_key: m.canonical_series_key,
-                            channel_id: m.channel_id,
-                            source_id: m.source_id,
-                        })
+                    .map(|m| FollowMembership {
+                        canonical_series_key: m.canonical_series_key,
+                        channel_id: m.channel_id,
+                        source_id: m.source_id,
                     })
-                    .collect::<PersonalResult<_>>()?
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -1339,6 +1333,7 @@ mod source_successor_tests {
     use super::*;
     fn collection(id: u128, title: &str) -> PickerItem {
         PickerItem {
+            series_key: None,
             target: SourceTarget::Collection(
                 ferrex_core::api::types::collections::CollectionId(
                     Uuid::from_u128(id),

@@ -60,6 +60,7 @@ fn series() -> SeriesID {
 }
 fn item(series: SeriesID) -> PickerItem {
     PickerItem {
+        series_key: None,
         target: SourceTarget::Series(series),
         title: "A chosen series".into(),
         subtitle: None,
@@ -136,6 +137,29 @@ fn the_guide_reopens_following_as_a_series_picker_without_writing_a_second_chann
     assert!(!state.save_enabled());
 }
 
+fn series_result(
+    state: &mut PersonalState,
+    effects: &[Effect],
+    series: SeriesID,
+) {
+    let draft = state.draft.as_ref().unwrap().id;
+    let key = read_key(effects, ReadTarget::Picker(draft, PickerTab::Series));
+    update(
+        state,
+        Message::ReadCompleted {
+            key,
+            result: Ok(ReadResponse::Picker {
+                items: vec![item(series)],
+                next_cursor: None,
+                append: false,
+            }),
+        },
+    );
+}
+fn pick_series(state: &mut PersonalState, series: SeriesID) -> Vec<Effect> {
+    let choice = standard::SeriesChoice::for_row(state, &item(series)).unwrap();
+    update(state, Message::ChooseFollowing(choice))
+}
 fn begin_follow() -> (PersonalState, SeriesID, Uuid) {
     let mut state = standard_ready();
     let effects =
@@ -143,7 +167,8 @@ fn begin_follow() -> (PersonalState, SeriesID, Uuid) {
     let key = read_key(&effects, ReadTarget::Following);
     membership(&mut state, key, vec![]);
     let series = series();
-    let effects = update(&mut state, Message::Choose(item(series)));
+    series_result(&mut state, &effects, series);
+    let effects = pick_series(&mut state, series);
     let id = write(&effects);
     (state, series, id)
 }
@@ -286,6 +311,7 @@ fn standard_channel_reruns_retain_existing_cursor_and_keep_user_edits_during_cap
     update(
         &mut state,
         Message::Choose(PickerItem {
+            series_key: None,
             target: SourceTarget::Collection(collection),
             title: "Chosen collection".into(),
             subtitle: None,
@@ -373,6 +399,55 @@ fn standard_channel_reruns_retain_existing_cursor_and_keep_user_edits_during_cap
     );
 }
 #[test]
+fn channel_picker_resolves_the_series_without_a_detail_visit_and_never_converts_open_to_follow()
+ {
+    let mut state = standard_ready();
+    let effects =
+        update(&mut state, Message::NewPreset(ChannelPresetV1::Following));
+    let draft = state.draft.as_ref().unwrap().id;
+    let key = read_key(&effects, ReadTarget::Picker(draft, PickerTab::Series));
+    let mut row = item(series());
+    let canonical = series_key(53).unwrap();
+    row.series_key = Some(canonical);
+    update(
+        &mut state,
+        Message::ReadCompleted {
+            key,
+            result: Ok(ReadResponse::Picker {
+                items: vec![row.clone()],
+                next_cursor: None,
+                append: false,
+            }),
+        },
+    );
+    assert!(standard::SeriesChoice::for_row(&state, &row).is_none());
+    let id = Uuid::new_v4();
+    let member = || FollowMembership {
+        canonical_series_key: canonical,
+        channel_id: id,
+        source_id: Uuid::new_v4(),
+    };
+    membership(
+        &mut state,
+        read_key(&effects, ReadTarget::Following),
+        vec![member(), member()],
+    );
+    let open = standard::SeriesChoice::for_row(&state, &row).unwrap();
+    assert_eq!(open.channel, Some(id));
+    assert!(state.following.replace(vec![]));
+    assert!(update(&mut state, Message::ChooseFollowing(open)).is_empty());
+    let follow = standard::SeriesChoice::for_row(&state, &row).unwrap();
+    assert!(state.following.replace(vec![member()]));
+    assert!(update(&mut state, Message::ChooseFollowing(follow)).is_empty());
+    let open = standard::SeriesChoice::for_row(&state, &row).unwrap();
+    assert!(
+        matches!(update(&mut state, Message::ChooseFollowing(open)).as_slice(),
+        [Effect::OpenPersonal(channel)] if *channel == id)
+    );
+    assert!(state.writes.is_empty());
+}
+
+#[test]
 fn standard_channel_following_opens_the_empty_designated_role_and_preserves_settings()
  {
     let mut state = standard_ready();
@@ -443,6 +518,7 @@ fn standard_channel_following_uses_explicit_series_enrollment_and_original_uncer
         update(
             &mut state,
             Message::Choose(PickerItem {
+                series_key: None,
                 target: SourceTarget::Collection(CollectionId(Uuid::new_v4())),
                 title: "Not a Follow source".into(),
                 subtitle: None
@@ -451,7 +527,9 @@ fn standard_channel_following_uses_explicit_series_enrollment_and_original_uncer
         .is_empty()
     );
     let series = series();
-    let effects = update(&mut state, Message::Choose(item(series)));
+    series_result(&mut state, &current, series);
+    assert!(update(&mut state, Message::Choose(item(series))).is_empty());
+    let effects = pick_series(&mut state, series);
     let command = write(&effects);
     let original = state.writes[&command].payload.clone();
     assert!(
@@ -499,8 +577,8 @@ fn standard_channel_following_uses_explicit_series_enrollment_and_original_uncer
 fn standard_channel_late_follow_receipt_cannot_reenroll_a_removed_source() {
     let (mut state, series, command) = begin_follow();
     let old = state.request(ReadTarget::Following, ReadRequest::Following);
-    let effects = acknowledge(&mut state, series, command, Uuid::new_v4());
-    assert!(effects.iter().all(|effect| !matches!(
+    let refresh = acknowledge(&mut state, series, command, Uuid::new_v4());
+    assert!(refresh.iter().all(|effect| !matches!(
         effect,
         Effect::Playback { .. } | Effect::Write { .. }
     )));
@@ -523,7 +601,11 @@ fn standard_channel_late_follow_receipt_cannot_reenroll_a_removed_source() {
     assert!(effects.is_empty());
     assert!(matches!(state.presentation.route, Route::Picker(_)));
     assert_eq!(state.writes[&command].phase, WritePhase::Committed);
-    let new = update(&mut state, Message::Choose(item(series)));
+    // The receipt requests both the current membership and a fresh series page.
+    // Membership alone cannot re-enable actions on the old search results.
+    assert!(standard::SeriesChoice::for_row(&state, &item(series)).is_none());
+    series_result(&mut state, &refresh, series);
+    let new = pick_series(&mut state, series);
     assert_ne!(write(&new), command); // Only another explicit selection enrolls again.
 }
 #[test]

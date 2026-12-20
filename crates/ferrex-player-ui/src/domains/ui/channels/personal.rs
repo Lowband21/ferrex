@@ -270,6 +270,7 @@ pub enum Message {
     PickerSearch,
     PickerMore,
     Choose(PickerItem),
+    ChooseFollowing(standard::SeriesChoice),
     Refresh,
     ForecastDue {
         authority: Authority,
@@ -1273,9 +1274,16 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
         }
         Message::PickerSearch => state.picker(false),
         Message::PickerMore => state.picker(true),
+        Message::ChooseFollowing(shown) => {
+            let Some(item) = shown.row(state).cloned() else {
+                return vec![];
+            };
+            standard::choose_following(state, item)
+        }
         Message::Choose(item) => {
+            // Delayed Add source from an ordinary draft is never consent to Follow.
             if standard::following_entry(state) {
-                return standard::choose_following(state, item);
+                return Vec::new();
             }
             if !standard::seed_supported(state) {
                 return Vec::new();
@@ -1829,6 +1837,13 @@ fn read_completed(
                 next_cursor,
                 append,
             }) if matches!(key.target, ReadTarget::Picker(_, _)) => {
+                for item in &items {
+                    if let (SourceTarget::Series(id), Some(canonical)) =
+                        (&item.target, item.series_key)
+                    {
+                        state.following.bind_alias(*id, canonical);
+                    }
+                }
                 let page = state.picker_page_mut();
                 if !append {
                     page.items.clear();
@@ -1868,6 +1883,7 @@ fn read_completed(
                 if state.following.replace(members) {
                     effects.extend(standard::settle_following(state));
                 } else {
+                    state.following.invalidate();
                     state.following.error =
                         Some("Couldn’t confirm followed series.".into());
                 }
@@ -1889,6 +1905,7 @@ fn read_completed(
                     state.picker_page_mut().error = Some(error.to_string())
                 }
                 ReadTarget::Following => {
+                    state.following.invalidate();
                     state.following.error = Some(error.to_string())
                 }
                 ReadTarget::Watch(_) => {
@@ -2817,6 +2834,9 @@ pub fn action_id(message: &Message) -> iced::widget::Id {
         }
         Message::SetOrder(value) => focus_id(&FocusKey::Order(*value)),
         Message::PickerTab(tab) => focus_id(&FocusKey::PickerTab(*tab)),
+        Message::ChooseFollowing(choice) => focus_id(&FocusKey::PickerTarget(
+            SourceTarget::Series(choice.series),
+        )),
         Message::Choose(item) => {
             focus_id(&FocusKey::PickerTarget(item.target.clone()))
         }

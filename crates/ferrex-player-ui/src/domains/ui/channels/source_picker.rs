@@ -32,12 +32,6 @@ fn picker<'a>(
     let target = ReadTarget::Picker(draft.id, tab);
     let busy = state.reads.in_flight(&target);
     let following = super::standard::following_entry(state);
-    let following_busy = state.preset_follow.is_some_and(|(_, command, _)| {
-        state
-            .writes
-            .get(&command)
-            .is_some_and(|attempt| attempt.unresolved())
-    });
     let mut results = column![].spacing(c.scale(8.0));
     for item in &page.items {
         let added = draft
@@ -60,22 +54,32 @@ fn picker<'a>(
             ]
             .spacing(c.scale(16.0));
         }
-        result = result.push(c.action(
-            if following {
-                "Follow"
-            } else if added {
-                "Added"
-            } else {
-                "Add source"
-            },
-            Message::Choose(item.clone()),
-            !added
-                && super::standard::seed_supported(state)
-                && (!following || (state.following.loaded && !following_busy))
-                && draft.sources.len()
-                    < state.limits.as_ref().map_or(0, |l| l.max_sources),
-            !added,
-        ));
+        let offer = super::standard::SeriesChoice::for_row(state, item);
+        let can_choose = !following || offer.is_some();
+        result = result.push(
+            c.action(
+                if following
+                    && offer.as_ref().is_some_and(|c| c.channel.is_some())
+                {
+                    "Open Following"
+                } else if following {
+                    "Follow"
+                } else if added {
+                    "Added"
+                } else {
+                    "Add source"
+                },
+                offer
+                    .map(Message::ChooseFollowing)
+                    .unwrap_or_else(|| Message::Choose(item.clone())),
+                !added
+                    && super::standard::seed_supported(state)
+                    && can_choose
+                    && draft.sources.len()
+                        < state.limits.as_ref().map_or(0, |l| l.max_sources),
+                !added,
+            ),
+        );
         results = results.push(
             container(result)
                 .padding(c.scale(12.0))

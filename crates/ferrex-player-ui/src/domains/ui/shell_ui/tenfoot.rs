@@ -1974,9 +1974,16 @@ pub fn synchronize_follow(state: &mut State) -> Task<DomainMessage> {
     let visible = current_detail_context(state);
     let follow = match visible {
         Some(MediaID::Series(series_id)) => {
+            let canonical_series_key =
+                match state.domains.ui.state.repo_accessor.get(&series_id) {
+                    Ok(Media::Series(series)) if series.id == series_id => {
+                        personal::model::series_key(series.tmdb_id)
+                    }
+                    _ => None,
+                };
             Some(personal::model::FollowContext {
                 series_id,
-                canonical_series_key: None,
+                canonical_series_key,
             })
         }
         _ => None,

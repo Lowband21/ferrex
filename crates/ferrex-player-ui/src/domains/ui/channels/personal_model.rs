@@ -690,7 +690,19 @@ mod tests {
         let mut cache = FollowingCache::default();
         cache.bind_alias(first, canonical_series_key);
         cache.bind_alias(other, canonical_series_key);
-        assert!(cache.replace(vec![member.clone()]));
+        let second = FollowMembership {
+            source_id: Uuid::new_v4(),
+            ..member.clone()
+        };
+        assert!(!cache.replace(vec![member.clone(), member.clone()]));
+        assert!(!cache.replace(vec![
+            member.clone(),
+            FollowMembership {
+                channel_id: Uuid::new_v4(),
+                ..second.clone()
+            }
+        ]));
+        assert!(cache.replace(vec![member.clone(), second]));
         assert_eq!(cache.get(first), Some(&member));
         assert_eq!(cache.get(other), Some(&member));
         assert!(cache.replace(Vec::new()));
@@ -867,6 +879,7 @@ impl Preview {
 #[derive(Debug, Clone)]
 pub struct PickerItem {
     pub target: SourceTarget,
+    pub series_key: Option<CanonicalSeriesKey>,
     pub title: String,
     pub subtitle: Option<String>,
 }
@@ -915,6 +928,16 @@ pub struct FollowContext {
     /// Authenticated metadata hint for lookup; the server resolves enrollment.
     pub canonical_series_key: Option<CanonicalSeriesKey>,
 }
+/// Only a lookup hint from an authorized series reference. The server resolves
+/// the selected series again when it accepts a Follow command.
+pub(crate) fn series_key(tmdb_id: u64) -> Option<CanonicalSeriesKey> {
+    let key = CanonicalSeriesKey {
+        provider: ferrex_model::channels::CanonicalProvider::Tmdb,
+        series_id: tmdb_id,
+    };
+    key.is_valid().then_some(key)
+}
+
 #[derive(Debug)]
 pub struct FollowingCache {
     pub generation: Uuid,
@@ -960,16 +983,22 @@ impl FollowingCache {
             return false;
         }
         let mut next = HashMap::new();
+        let mut sources = std::collections::HashSet::new();
+        let channel = members.first().map(|member| member.channel_id);
         for member in members {
             if !member.canonical_series_key.is_valid()
                 || member.channel_id.is_nil()
+                || Some(member.channel_id) != channel
                 || member.source_id.is_nil()
-                || next.insert(member.canonical_series_key, member).is_some()
+                || !sources.insert(member.source_id)
             {
                 return false;
             }
+            // Each ordinary source gets its own turn. Membership is per series.
+            next.entry(member.canonical_series_key).or_insert(member);
         }
         self.members = next;
+        self.generation = Uuid::new_v4();
         self.loaded = true;
         self.error = None;
         true
