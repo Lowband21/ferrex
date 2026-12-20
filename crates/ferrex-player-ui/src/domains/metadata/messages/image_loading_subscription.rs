@@ -146,6 +146,33 @@ fn cache_theater_plate_analysis_from_encoded_bytes(
     }
 }
 
+/// Whether `bytes` are an image this player can show: a JPEG, PNG, WebP or AVIF signature and,
+/// for the formats this build decodes (not AVIF), a header with a non-empty size. Cheap: it
+/// parses the header only. Used for both network responses and disk-cache hits.
+pub(crate) fn encoded_image_is_readable(bytes: &[u8]) -> bool {
+    let jpeg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
+    let png =
+        bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+    let webp = bytes.len() >= 12
+        && &bytes[0..4] == b"RIFF"
+        && &bytes[8..12] == b"WEBP";
+    let avif = bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis");
+    if avif {
+        // No AVIF decoder in this build; the renderer handles it as before.
+        return true;
+    }
+    if !(jpeg || png || webp) {
+        return false;
+    }
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .is_some_and(|(width, height)| width > 0 && height > 0)
+}
+
 /// Bounds the decodes that run at once. Up to 128 fetches can be in flight,
 /// and each decode holds a full RGBA buffer on its own blocking thread.
 static DECODE_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| {
@@ -401,10 +428,21 @@ fn image_loader_stream_concurrent(
                                             .read_bytes(&request_for_fetch)
                                             .await
                                     {
-                                        return match decode_off_runtime(request_for_fetch.clone(), bytes, authority_epoch).await {
-                                            Ok((handle, estimated_bytes)) => MetadataMessage::UnifiedImageLoaded(request_for_fetch, handle, estimated_bytes, authority_epoch),
-                                            Err(e) => MetadataMessage::UnifiedImageLoadFailed(request_for_fetch, e),
-                                        };
+                                        if encoded_image_is_readable(&bytes) {
+                                            return match decode_off_runtime(request_for_fetch.clone(), bytes, authority_epoch).await {
+                                                Ok((handle, estimated_bytes)) => MetadataMessage::UnifiedImageLoaded(request_for_fetch, handle, estimated_bytes, authority_epoch),
+                                                Err(e) => MetadataMessage::UnifiedImageLoadFailed(request_for_fetch, e),
+                                            };
+                                        }
+                                        // An entry that is not a readable image would otherwise be
+                                        // served (blank) on every load. Drop it and fetch again.
+                                        log::warn!(
+                                            "discarding unreadable cached image (iid={}, size={:?}, {} bytes)",
+                                            request_for_fetch.iid,
+                                            request_for_fetch.size,
+                                            bytes.len()
+                                        );
+                                        cache.remove(&request_for_fetch).await;
                                     }
 
                                     let blob_path = replace_param(
@@ -454,51 +492,11 @@ fn image_loader_stream_concurrent(
                                         );
                                     }
 
-                                    // Quick header sniff: reject bodies that do not look like common image formats
-                                    // to avoid attempting to decode corrupt/partial data.
-                                    fn looks_like_supported_image(
-                                        b: &[u8],
-                                    ) -> bool
-                                    {
-                                        // JPEG: FF D8 FF
-                                        if b.len() >= 3
-                                            && b[0] == 0xFF
-                                            && b[1] == 0xD8
-                                            && b[2] == 0xFF
-                                        {
-                                            return true;
-                                        }
-                                        // PNG: 89 50 4E 47 0D 0A 1A 0A
-                                        if b.len() >= 8
-                                            && b[0..8]
-                                                == [
-                                                    0x89, 0x50, 0x4E, 0x47,
-                                                    0x0D, 0x0A, 0x1A, 0x0A,
-                                                ]
-                                        {
-                                            return true;
-                                        }
-                                        // WebP: RIFF....WEBP
-                                        if b.len() >= 12
-                                            && &b[0..4] == b"RIFF"
-                                            && &b[8..12] == b"WEBP"
-                                        {
-                                            return true;
-                                        }
-                                        // AVIF (ISOBMFF): ftyp + avif/avis brand
-                                        if b.len() >= 12
-                                            && &b[4..8] == b"ftyp"
-                                            && (&b[8..12] == b"avif"
-                                                || &b[8..12] == b"avis")
-                                        {
-                                            return true;
-                                        }
-                                        false
-                                    }
-
-                                    if !looks_like_supported_image(&bytes) {
+                                    // Reject bodies that are not readable images before they are cached
+                                    // or decoded: a bad entry would otherwise be served on every load.
+                                    if !encoded_image_is_readable(&bytes) {
                                         let msg = format!(
-                                            "Response does not look like a supported image for url {} ({} bytes)",
+                                            "Response is not a readable image for url {} ({} bytes)",
                                             full_url, byte_len
                                         );
                                         log::error!("{}", msg);
@@ -635,6 +633,34 @@ mod tests {
     use crate::infra::testing::stubs::TestApiService;
     use futures::FutureExt;
     use std::time::Duration;
+
+    #[test]
+    fn only_readable_images_pass_the_cache_and_response_check() {
+        use image::ImageEncoder;
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(
+                &[0u8; 4 * 2 * 3],
+                2,
+                3,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+        assert!(encoded_image_is_readable(&png));
+
+        assert!(!encoded_image_is_readable(b""));
+        assert!(!encoded_image_is_readable(b"<html>502 Bad Gateway</html>"));
+        assert!(!encoded_image_is_readable(b"{\"error\":\"unauthorized\"}"));
+        // A right signature followed by garbage is not an image.
+        let mut garbage = png[..8].to_vec();
+        garbage.extend_from_slice(&[0u8; 64]);
+        assert!(!encoded_image_is_readable(&garbage));
+        // AVIF is accepted on its signature: this build cannot decode it.
+        let mut avif = vec![0, 0, 0, 0x1c];
+        avif.extend_from_slice(b"ftypavif");
+        avif.extend_from_slice(&[0u8; 16]);
+        assert!(encoded_image_is_readable(&avif));
+    }
 
     #[tokio::test]
     async fn image_loader_terminates_without_a_live_wake_receiver() {

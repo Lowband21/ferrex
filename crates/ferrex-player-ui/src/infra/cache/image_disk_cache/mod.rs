@@ -361,6 +361,34 @@ impl PlayerDiskImageCache {
         }
     }
 
+    /// Drops one entry that turned out not to be a usable image, so the next load fetches it
+    /// again instead of serving the same bytes forever.
+    pub async fn remove(&self, request: &ImageRequest) {
+        let key = image_cache_key_for(request.iid, request.size);
+        let size = cacache::metadata(self.root().as_path(), key.as_str())
+            .await
+            .ok()
+            .flatten()
+            .map(|m| m.size as u64);
+        match self.blob_store.remove(&key).await {
+            Ok(()) => {
+                if let Some(size) = size {
+                    self.current_usage_bytes.sub_saturating(size);
+                }
+                self.last_touch.remove(&key);
+                self.access_index
+                    .lock()
+                    .await
+                    .remove(&KeyDigest::from_key_str(key.as_str()));
+            }
+            Err(e) => log::warn!(
+                "disk image cache failed to remove an unusable entry; key={}, err={}",
+                key.as_str(),
+                e
+            ),
+        }
+    }
+
     pub async fn cleanup_once(&self) {
         let _guard = self.cleanup_lock.lock().await;
 
@@ -911,6 +939,27 @@ mod tests {
 
         assert!(cache2.current_usage_bytes().await.as_bytes() <= 600);
         assert!(cache2.read_bytes(&req_a).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn remove_drops_an_entry_and_its_usage() {
+        let dir = tempdir().unwrap();
+        let root = ImageCacheRoot::new(dir.path().join("images"));
+        let cache = PlayerDiskImageCache::try_new_for_root(
+            root.clone(),
+            unbounded_limits(),
+        )
+        .unwrap();
+        let request = poster_request();
+        cache
+            .write_bytes(&request, b"<html>not an image</html>")
+            .await;
+        assert!(cache.read_bytes(&request).await.is_some());
+
+        cache.remove(&request).await;
+        assert!(cache.read_bytes(&request).await.is_none());
+        assert!(!present(&root, &request).await);
+        assert_eq!(cache.current_usage_bytes().await.as_bytes(), 0);
     }
 
     fn poster_request() -> ferrex_model::ImageRequest {
