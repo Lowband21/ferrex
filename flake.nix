@@ -978,7 +978,10 @@
           } ''
             contents="$out/Applications/Ferrex Player.app/Contents"
             mkdir -p "$contents/MacOS" "$contents/Resources" "$out/bin"
-            makeWrapper "${darwinPlayerBin}/bin/ferrex-player" "$contents/MacOS/ferrex-player" \
+            # Run a copy inside the bundle: macOS takes the app's identity (Dock, menu bar,
+            # icon) from the running executable's path, not from the wrapper's.
+            cp "${darwinPlayerBin}/bin/ferrex-player" "$contents/MacOS/ferrex-player-bin"
+            makeWrapper "$contents/MacOS/ferrex-player-bin" "$contents/MacOS/ferrex-player" \
               --set GST_PLUGIN_SYSTEM_PATH_1_0 "${darwinGstPluginPath}" \
               --set GST_PLUGIN_PATH_1_0 "${darwinGstPluginPath}" \
               --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
