@@ -77,6 +77,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.testTag
 import com.ferrex.android.core.collections.*
+import com.ferrex.android.core.channels.containsProgramme
 import com.ferrex.android.ui.collections.CollectionSaveDialog
 import com.ferrex.android.ui.collections.PhoneCollectionsScreen
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
@@ -1198,6 +1199,29 @@ internal fun PhoneHomeScreen(
             }
         }
     }
+    suspend fun inspectChannelItem(fence: com.ferrex.android.core.channels.ChannelFeatureFence,
+        item: com.ferrex.android.core.channels.ChannelItemPresentation): Boolean {
+        val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return false
+        fun current(): Boolean = channelCallerCurrent(fence) && routes.activePlaybackContract == null &&
+            channelFeature?.snapshot()?.let { it.authoring == null && it.board?.board?.containsProgramme(item) == true } == true
+        if (!current()) return false
+        val id = item.mediaId
+        val local = withContext(Dispatchers.IO) {
+            val cache = libraryRepository ?: return@withContext null
+            val key = com.ferrex.android.core.library.CachedMediaLookupKey(
+                com.ferrex.android.core.library.CachedMediaType.valueOf(id.kind.replaceFirstChar(Char::uppercase)), id.id)
+            val library = cache.resolveCachedMedia(scope, key)?.libraryId ?: return@withContext null
+            if (library !in fence.binding.route.permittedLibraries) return@withContext null
+            DetailCache.resolve(cache.state.value, MediaRouteArgs(com.ferrex.android.core.browse.BrowseMediaType.fromApi(id.kind),
+                id.id, library, com.ferrex.android.core.browse.BrowseSourceSurface.LibraryGrid))
+        }
+        val detail = local?.takeUnless { it is DetailLoadResult.Missing } ?:
+            (collectionOccurrenceResolver?.resolve(authority, id) as? com.ferrex.android.core.api.ApiResult.Success)?.data ?: return false
+        if (!current() || detail is DetailLoadResult.Missing || detail.route.libraryId !in fence.binding.route.permittedLibraries) return false
+        hydratedDetail = detail
+        routes.openDetail(detail.route, channelCaller)
+        return true
+    }
     fun homeActionAllowedForRequest(requestId: String): Boolean {
         val collections = collectionSaveController?.state?.value
         return routes.selectedDestination == PhoneShellDestination.Home && routes.selectedDetailRoute == null &&
@@ -1793,7 +1817,7 @@ internal fun PhoneHomeScreen(
                                     connectedPlayback?.retryChannelRecovery(shownFence, pending, originalSource) {
                                         channelCallerCurrent(shownFence) && visitCurrent()
                                     } == true
-                                }, onBackFromBoard = { shown ->
+                                }, onDetails = ::inspectChannelItem, onBackFromBoard = { shown ->
                                     if (homeChannelReturnId == shown.scene.channelId && channelCallerCurrent(shown)) {
                                         homeChannelReturnId = null; routes.selectDestination(PhoneShellDestination.Home); true
                                     } else false

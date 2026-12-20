@@ -103,7 +103,8 @@ internal class ChannelFeatureAdapter(
     fun snapshot(): ChannelFeatureReadModel = synchronized(lock) {
         val state = controller.admittedState()
         val options = names.values.takeIf { picker.value.key?.binding == state.binding }.orEmpty()
-        channelFeatureReadModel(state, form.value, options.toList(), runtime.readState(), identityResolver, now())
+        channelFeatureReadModel(state, form.value, options.toList(), runtime.readState(), identityResolver, now(),
+            if (state.scene.surface == ChannelSurface.Directory) controller.guideSessions(state) else emptyMap())
     }
     /** A hidden local draft is available for explicit continuation, never automatic Save/replay. */
     fun retainedForm(): ChannelAuthoringForm? = synchronized(lock) {
@@ -124,6 +125,26 @@ internal class ChannelFeatureAdapter(
     fun open(fence: ChannelFeatureFence, id: String): Boolean = synchronized(lock) {
         if (!accepts(fence)) return false
         form.value = form.value?.copy(visible = false); controller.open(id); true
+    }
+    /** Release a restored local selection at its saved cursor. A live engine must exit through its player. */
+    fun canRelease(fence: ChannelFeatureFence, mode: ChannelMode): Boolean = synchronized(lock) {
+        val state = controller.admittedState()
+        val runtimeState = runtime.readState()
+        accepts(fence) && state.mode == mode && mode.device_id == fence.binding.deviceId &&
+            state.scene.surface == ChannelSurface.TurnBoard && state.selected?.id == mode.active_channel_id &&
+            state.session?.channelId == mode.active_channel_id && state.status == ChannelFeatureStatus.Ready &&
+            form.value?.visible != true && runtimeState.ownedContext == null && runtimeState.localDestinationSelected
+    }
+
+    fun release(fence: ChannelFeatureFence, mode: ChannelMode): Boolean = synchronized(lock) {
+        if (!canRelease(fence, mode)) return false
+        controller.releaseSelection(fence, mode)
+    }
+
+    fun setArchived(fence: ChannelFeatureFence, item: ChannelDirectoryItem): Boolean = synchronized(lock) {
+        if (!accepts(fence) || form.value?.visible == true || saveCapture != null ||
+            form.value?.editingChannelId == item.id) return false
+        controller.archiveFromDirectory(fence, item)
     }
     fun beginNew(fence: ChannelFeatureFence, draft: ChannelAuthoringDraft): Boolean = synchronized(lock) {
         val state = controller.admittedState()
@@ -375,7 +396,15 @@ internal class ChannelFeatureAdapter(
     suspend fun nextTurn(fence: ChannelFeatureFence): ApiResult<Unit> {
         val model = synchronized(lock) { if (!accepts(fence)) null else snapshot().board } ?: return ApiResult.HttpError(409, "Current channel is unavailable")
         if (!model.canNextTurn) return ApiResult.HttpError(409, "Current channel action is unavailable")
-        runtime.readState().ownedContext?.let { return runtime.nextTurn(it) }
+        val owned = runtime.readState().ownedContext
+        if (owned != null) {
+            val matches = owned.binding == fence.binding && when (model) {
+                is ChannelBoardReadModel.Finite -> owned is ChannelPlaybackContext.Finite && model.session?.ticket == owned.ticket
+                is ChannelBoardReadModel.Personal -> owned is ChannelPlaybackContext.Personal && model.session?.ticket == owned.ticket
+            }
+            if (!matches) return ApiResult.HttpError(409, "Active playback changed")
+            return runtime.nextTurn(owned)
+        }
         val accepted = when (model) {
             is ChannelBoardReadModel.Finite -> model.session?.ticket?.let { controller.finite(fence.binding, model.definition.id, FiniteCommand.Advance(it, FiniteAdvanceReason.UserSkip)) } ?: false
             is ChannelBoardReadModel.Personal -> model.session?.ticket?.let { controller.personal(fence.binding, model.definition.id, PersonalCommand.SkipTurn(it)) }
@@ -383,14 +412,11 @@ internal class ChannelFeatureAdapter(
         }
         return if (accepted) ApiResult.Success(Unit) else ApiResult.HttpError(409, "Channel action was not sent. Reload and try again.")
     }
-    fun applyUpcoming(fence: ChannelFeatureFence, lineupId: String, occurrenceIds: List<String>): Boolean = synchronized(lock) {
+    fun applyUpcoming(fence: ChannelFeatureFence, lineupId: String, occurrenceIds: List<String>, reviewed: FiniteChannelSession? = null): Boolean = synchronized(lock) {
         if (!accepts(fence)) return false
         val session = (controller.admittedState().session as? ChannelSessionDocument.Finite)?.session ?: return false
-        if (session.lineup.id != lineupId || occurrenceIds.size > 50 || occurrenceIds.distinct().size != occurrenceIds.size) return false
-        val future = session.lineup.entries.drop(session.cursor + 1)
-        val ids = future.map { it.occurrence_id }.toSet()
-        if (occurrenceIds.any { it !in ids } || future.any { it.locked && it.occurrence_id !in occurrenceIds }) return false
-        controller.finite(fence.binding, session.channel_id, FiniteCommand.ApplyUpcoming(session.channel_id, occurrenceIds))
+        if (session.lineup.id != lineupId || (reviewed != null && session != reviewed)) return false
+        controller.applyUpcoming(fence, session, occurrenceIds)
     }
 
     fun directoryReadVisit() = ChannelDirectoryReadVisit { expected ->
@@ -437,4 +463,3 @@ internal class ChannelDirectoryReadVisit(private val refresh: (ChannelBinding) -
         refresh(current)
     }
 }
-

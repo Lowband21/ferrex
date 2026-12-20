@@ -22,6 +22,8 @@ import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.*
 import com.ferrex.android.ui.components.FerrexAsyncImage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -36,7 +38,8 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     modifier: Modifier = Modifier,
     displayedRemotePlay: (ChannelFeatureFence, ChannelBoardReadModel) -> ChannelDisplayedRemotePlay? = { _, _ -> null },
     onRetryRecovery: ((ChannelFeatureFence, ChannelPendingRecord, ChannelSourceAction?, () -> Boolean) -> Boolean)? = null,
-    onBackFromBoard: ((ChannelFeatureFence) -> Boolean)? = null) {
+    onBackFromBoard: ((ChannelFeatureFence) -> Boolean)? = null,
+    onDetails: (suspend (ChannelFeatureFence, ChannelItemPresentation) -> Boolean)? = null) {
     var observedModel by remember(feature) { mutableStateOf(feature.snapshot()) }
     val model = observedModel
     LaunchedEffect(feature) { feature.changes.collect { observedModel = feature.snapshot() } }
@@ -70,6 +73,10 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     var notice by remember(binding, form?.key?.generation) { mutableStateOf<String?>(null) }
     val boardStates = rememberSaveableStateHolder()
     val directoryList = key(binding) { rememberLazyGridState() }
+    val filters = remember(binding) { GuideFilters() }
+    val detailsScope = rememberCoroutineScope()
+    var detailJob by remember(model.fence) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var openingDetails by remember(model.fence) { mutableStateOf(false) }
     val authorList = rememberChannelAuthoringListState(feature, model)
     val settingsList = key(binding, form?.key?.generation, sourceEditor, picked?.option?.key) {
         rememberLazyListState(navigation.settingsViewport.index, navigation.settingsViewport.offset)
@@ -188,7 +195,9 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
         val recovery: @Composable () -> Unit = {
             Column {
                 ChannelStateNotice(model, state.sending, { fence?.let(feature::reload) }, ::retryRecovery, { feature.controller.discardAndReload() })
+                if (state.status == ChannelFeatureStatus.Unsupported) Text("Channels aren’t available on this server.", color = ChannelPhoneColors.Muted)
                 notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (openingDetails) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (picked != null && !pickedCurrent) Text("Source changed. Go back to select it again.", color = MaterialTheme.colorScheme.error)
                 if (model.forecastFailure != null && model.authoring == null) Text("Upcoming turns unavailable.", color = ChannelPhoneColors.Muted)
             }
@@ -238,10 +247,33 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                     }, onBack = ::back, onCancel = { feature.hideEditor(authoring.form.key, discard = true) },
                     onSave = { feature.saveCurrent(authoring.form.key) }, onPreview = { feature.previewCurrent(authoring.form.key) }, artwork = artwork, recovery = recovery)
                 model.board != null -> boardStates.SaveableStateProvider("${binding.hashCode()}:${model.board!!.board.channelId}") {
-                    PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), ::back, { fence?.let(feature::editSelected) },
-                        { fence?.let(onPlay) }, { fence?.let(onNextTurn) }, { feature.controller.refreshForecast() }, artwork, recovery,
+                    PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), ::back, {
+                        val retained = feature.retainedForm()
+                        if (retained != null && retained.editingChannelId != model.board.board.channelId)
+                            notice = "Finish or discard the draft in Channels before editing another channel."
+                        else fence?.let(feature::editSelected)
+                    },
+                        {
+                            if (fence != null && feature.snapshot().let { it.fence == fence && it.board?.localPlay == model.board.localPlay }) onPlay(fence)
+                            else notice = "Playback changed. Check this channel again."
+                        }, { fence?.let(onNextTurn) }, { if (model.board is ChannelBoardReadModel.Personal) feature.controller.refreshForecast() else fence?.let(feature::reload) }, artwork, recovery,
                         currentFence = fence,
-                        onApplyUpcoming = { lineup, ids -> if (fence?.let { feature.applyUpcoming(it, lineup, ids) } != true) notice = "The upcoming lineup changed. Reload before applying this order." },
+                        onRelease = state.mode?.takeIf { fence != null && feature.canRelease(fence, it) }?.let { mode ->
+                            { if (fence == null || !feature.release(fence, mode)) notice = "The selection changed. Refresh to check its status." }
+                        },
+                        onApplyUpcoming = { base, ids -> fence?.let { feature.applyUpcoming(it, base.lineup.id, ids, base) } == true },
+                        onDetails = if (onDetails == null || fence == null) null else ({ item ->
+                            detailJob?.cancel()
+                            notice = null
+                            openingDetails = true
+                            detailJob = detailsScope.launch {
+                                val opened = onDetails(fence, item)
+                                if (isActive && feature.currentFence() == fence) {
+                                    openingDetails = false
+                                    if (!opened) notice = "Programme details are unavailable. Refresh the guide and try again."
+                                }
+                            }
+                        }),
                         displayedRemotePlay = fence?.let { displayedRemotePlay(it, model.board!!) },
                         onVisibleProgramme = { keys -> fence?.let { feature.showProgrammeViewport(it, keys) } })
                 }
@@ -258,7 +290,12 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                             onNewCollection = { fence?.let { feature.beginNew(it, emptyFiniteCollectionDraft("", FiniteChannelPolicy())) } },
                             onContinue = { if (retained != null) fence?.let { feature.resumeAuthoring(it, retained.key) } },
                             onDiscard = { retained?.let { feature.hideEditor(it.key, discard = true) } },
-                            onOpen = { id -> fence?.let { feature.open(it, id) } }, recovery = recovery)
+                            filters = filters,
+                            onArchive = { item ->
+                                notice = if (fence?.let { feature.setArchived(it, item) } == true) null
+                                    else "The channel changed. Check the latest guide before trying again."
+                            },
+                            onOpen = { id -> notice = null; fence?.let { feature.open(it, id) } }, recovery = recovery)
                     }
                 }
             }

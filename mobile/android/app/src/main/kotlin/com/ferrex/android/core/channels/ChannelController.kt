@@ -87,6 +87,10 @@ internal class ChannelController(
             ChannelResult.Success(Unit)
         }
     }
+    /** Only project sessions supplied for this grant's live directory. Never borrow another account's cursor. */
+    fun guideSessions(state: ChannelFeatureState): Map<String, ChannelSessionDocument> = synchronized(lock) {
+        if (state !== admittedState() || state.binding == null) emptyMap() else retainedSessions.toMap()
+    }
     fun retainedSession(channelId: String): ChannelSessionDocument? = synchronized(lock) { retainedSessions[channelId] }
     fun retainedDefinition(channelId: String): ChannelDocument? = synchronized(lock) { mutableState.value.definitions.find { it.id == channelId } }
 
@@ -774,13 +778,50 @@ internal class ChannelController(
         val request = PersonalCommandRequest(commandId, mode.revision, checked?.revision, definition, binding.deviceId, command)
         submit(binding, ChannelMutation.personal(channelId, request, capabilities.negotiation()), runtime, startPaused, remoteOrigin, nativeContinuationCurrent)
     }
+    /** Keep the session revision the user reviewed. A checkpoint can arrive without changing the lineup ID. */
+    fun applyUpcoming(fence: ChannelFeatureFence, expected: FiniteChannelSession, order: List<String>): Boolean = synchronized(lock) {
+        val state = admittedState()
+        if (state.binding != fence.binding || state.scene != fence.scene || state.scene.surface != ChannelSurface.TurnBoard ||
+            state.scene.channelId != expected.channel_id || state.status != ChannelFeatureStatus.Ready ||
+            (retainedSessions[expected.channel_id] as? ChannelSessionDocument.Finite)?.session != expected ||
+            (state.session as? ChannelSessionDocument.Finite)?.session != expected || !expected.acceptsUpcoming(order)) return false
+        finite(fence.binding, expected.channel_id, FiniteCommand.ApplyUpcoming(expected.channel_id, order))
+    }
+
+    fun releaseSelection(fence: ChannelFeatureFence, mode: ChannelMode): Boolean = synchronized(lock) {
+        val state = admittedState()
+        val id = mode.active_channel_id ?: return false
+        if (state.binding != fence.binding || state.scene != fence.scene || state.scene.channelId != id ||
+            retainedMode != mode || mode.device_id != fence.binding.deviceId || state.session != retainedSessions[id]) return false
+        when (state.session) {
+            is ChannelSessionDocument.Personal -> personal(fence.binding, id, PersonalCommand.Exit())
+            is ChannelSessionDocument.Finite -> finite(fence.binding, id, FiniteCommand.Exit())
+            null -> false
+        }
+    }
+
+    fun archiveFromDirectory(fence: ChannelFeatureFence, item: ChannelDirectoryItem): Boolean = synchronized(lock) {
+        val state = admittedState()
+        if (state.binding != fence.binding || state.scene != fence.scene || state.scene.surface != ChannelSurface.Directory ||
+            state.status != ChannelFeatureStatus.Ready || retainedMode == null) return false
+        val document = state.definitions.singleOrNull { it.id == item.id } ?: return false
+        if (document.revision != item.revision || document.archived != item.archived || item.activeMode ||
+            document.unavailable || retainedMode?.active_channel_id == item.id) return false
+        archive(state, document, !item.archived)
+    }
+
     fun archiveSelected(archived: Boolean): Boolean = synchronized(lock) {
-        val s = admittedState(); val binding = s.binding ?: return false; val document = s.selected ?: return false
+        val s = admittedState()
+        archive(s, s.selected ?: return false, archived)
+    }
+
+    private fun archive(s: ChannelFeatureState, document: ChannelDocument, archived: Boolean): Boolean {
+        val binding = s.binding ?: return false
         val capabilities = s.capabilities ?: return false
         if (retainedMode?.active_channel_id == document.id) return false
         val target = if (document is ChannelDocument.Personal) ChannelArchiveTarget.Personal else ChannelArchiveTarget.Finite
         if (target == ChannelArchiveTarget.Personal && !capabilities.personalSupported) return false
-        submit(binding, ChannelMutation.archive(document.id, ChannelArchiveRequest(document.revision, archived), capabilities.negotiation(), target))
+        return submit(binding, ChannelMutation.archive(document.id, ChannelArchiveRequest(document.revision, archived), capabilities.negotiation(), target))
     }
     private fun submit(binding: ChannelBinding, mutation: ChannelMutation, runtime: ChannelPlaybackContext? = null, startPaused: Boolean = false, remoteOrigin: Boolean = false, nativeContinuationCurrent: () -> Boolean = { true }): Boolean {
         val s = mutableState.value

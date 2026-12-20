@@ -11,6 +11,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.SideEffect
@@ -43,6 +46,36 @@ import kotlinx.coroutines.flow.emptyFlow
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneChannelRenderTest {
+    // Robolectric resets Choreographer across methods. Drive recomposition and
+    // layout together so the assertions observe the current, rendered form.
+    private class PhoneScreen(content: @Composable () -> Unit) : AutoCloseable {
+        private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        private val frames = BroadcastFrameClock()
+        private val scope = CoroutineScope(Dispatchers.Main.immediate)
+        private val recomposer = Recomposer(scope.coroutineContext)
+        private var frameTime = 0L
+        init {
+            scope.launch(frames) { recomposer.runRecomposeAndApplyChanges() }
+            activity.get().setContent(parent = recomposer, content = content)
+            activity.visible()
+        }
+        fun settle() {
+            val root = activity.get().window.decorView
+            repeat(3) {
+                Snapshot.sendApplyNotifications()
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
+                frames.sendFrame(++frameTime * 32_000_000L)
+                root.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
+                root.layout(0, 0, 1080, 900)
+            }
+        }
+        override fun close() {
+            activity.pause().stop().destroy()
+            recomposer.cancel()
+            scope.cancel()
+        }
+    }
     @Test fun directoryBoardAndLateReadPublicationsSurviveRepeatedCompositionEntryAtLargeText() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val binding = channelBinding(); val transport = FakeChannelTransport(); val effects = RecordingChannelEffects(); val store = MemoryChannelStore()
@@ -60,21 +93,14 @@ class PhoneChannelRenderTest {
         val feature = ChannelFeatureAdapter(owner, sources, runtime, { _, _, _ -> null }, scope)
         owner.bind(binding)
         val present = mutableStateOf(true)
-        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        activity.get().setContent {
+        val screen = PhoneScreen {
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(2.625f, 2f)) {
                 FerrexTheme {
                     if (present.value) PhoneChannelsScreen(feature, null, emptyMap(), null, {}, {}, { _, _ -> }, {})
                 }
             }
         }
-        activity.visible()
-        fun frame() {
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
-            val view = activity.get().window.decorView
-            view.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
-            view.layout(0, 0, 1080, 900)
-        }
+        fun frame() = screen.settle()
         try {
             repeat(6) {
                 frame(); assertEquals(CH_CHANNEL, feature.snapshot().directory!!.items.single().id)
@@ -84,7 +110,7 @@ class PhoneChannelRenderTest {
                 present.value = false; frame(); present.value = true; frame()
             }
             assertTrue(transport.mutations.isEmpty()); assertTrue(store.records.isEmpty()); assertTrue(effects.playback.isEmpty())
-        } finally { activity.pause().stop().destroy(); scope.cancel() }
+        } finally { screen.close(); scope.cancel() }
     }
     @Test fun hiddenDraftKeepsAuthoringScrollUntilDiscardOrAuthorityReplacement() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -106,31 +132,38 @@ class PhoneChannelRenderTest {
         val form = feature.snapshot().authoring!!.form
         val model = mutableStateOf(feature.snapshot())
         var visible: LazyListState? = null
-        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        activity.get().setContent {
-            val list = rememberChannelAuthoringListState(feature, model.value)
-            SideEffect { visible = list }
+        var rendered: ChannelFeatureReadModel? = null
+        val screen = PhoneScreen {
+            val shown = model.value
+            val list = rememberChannelAuthoringListState(feature, shown)
+            SideEffect { visible = list; rendered = shown }
             LazyColumn(state = list) { items(80) { Text("Draft row $it") } }
         }
-        activity.visible()
-        fun frame() { Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64)) }
-        frame(); val original = visible!!
-        original.requestScrollToItem(8, 11); frame()
-        assertEquals(8, original.firstVisibleItemIndex); assertEquals(11, original.firstVisibleItemScrollOffset)
-        assertTrue(feature.hideEditor(form.key)); model.value = feature.snapshot(); frame()
-        assertSame(original, visible); assertEquals(8, visible!!.firstVisibleItemIndex)
-        assertTrue(feature.resumeAuthoring(feature.snapshot().fence!!, form.key)); model.value = feature.snapshot(); frame()
-        assertSame(original, visible); assertEquals(11, visible!!.firstVisibleItemScrollOffset)
-        assertTrue(feature.hideEditor(form.key, discard = true)); model.value = feature.snapshot(); frame()
-        assertNotSame(original, visible)
-        assertTrue(feature.beginNew(feature.snapshot().fence!!, emptyPersonalDraft(SourceOrder.Ordered, TurnLength.OneItem)))
-        model.value = feature.snapshot(); frame(); val next = visible!!
-        binding = channelBinding(login = "replacement"); controller.bind(binding); model.value = feature.snapshot(); frame()
-        assertNotSame(next, visible)
-        activity.pause().stop().destroy(); scope.cancel()
+        fun frame() {
+            screen.settle()
+            assertSame("The current form must have been composed", model.value, rendered)
+        }
+        try {
+            frame(); val original = visible!!
+            original.requestScrollToItem(8, 11); frame()
+            assertEquals(8, original.firstVisibleItemIndex); assertEquals(11, original.firstVisibleItemScrollOffset)
+            assertTrue(feature.hideEditor(form.key)); model.value = feature.snapshot(); frame()
+            assertSame(original, visible); assertEquals(8, visible!!.firstVisibleItemIndex)
+            assertTrue(feature.resumeAuthoring(feature.snapshot().fence!!, form.key)); model.value = feature.snapshot(); frame()
+            assertSame(original, visible); assertEquals(11, visible!!.firstVisibleItemScrollOffset)
+            assertTrue(feature.hideEditor(form.key, discard = true)); model.value = feature.snapshot(); frame()
+            assertNull(feature.retainedForm())
+            assertNull(rendered?.authoring)
+            assertNotSame(original, visible)
+            assertEquals(0, visible!!.firstVisibleItemIndex)
+            assertTrue(feature.beginNew(feature.snapshot().fence!!, emptyPersonalDraft(SourceOrder.Ordered, TurnLength.OneItem)))
+            model.value = feature.snapshot(); frame(); val next = visible!!
+            binding = channelBinding(login = "replacement"); controller.bind(binding); model.value = feature.snapshot(); frame()
+            assertNotSame(next, visible)
+        } finally { screen.close(); scope.cancel() }
     }
     @Test fun captureApprovedProductionLeavesAtBothDeclaredPhoneProfiles() {
-        captureScenes(listOf("board", "sources", "source-editor"))
+        captureScenes(listOf("guide", "empty", "board", "sources", "source-editor"))
     }
     @Test fun captureProposedTurnLengthControlsAtBothDeclaredProfiles() {
         captureScenes(listOf("turn-count", "turn-duration", "turn-count-error"))
@@ -190,6 +223,16 @@ private fun CaptureScene(scene: String, longTitles: Boolean) {
         listOf(ChannelTurnPresentation("future", CH_SOURCE, ProgressPolicy.Independent, listOf(next), false)), emptyList(), false, false, true, true, true)
     val artwork: PhoneChannelArtwork = { _, _, modifier -> Box(modifier.background(ChannelPhoneColors.Raised)) }
     when (scene) {
+        "guide", "empty" -> {
+            val mix = ChannelDirectoryItem(CH_CHANNEL, 1, draft.title, ChannelProgramKind.Personal, null, 2, true,
+                place = ChannelGuidePlace("The Good Place · Derek", 756_000, 1_320_000))
+            val lineup = ChannelDirectoryItem(CH_OPERATION, 1, "Friday movie night", ChannelProgramKind.Finite, 5, null, false,
+                place = ChannelGuidePlace("The Lego Movie", 0, 6_000_000))
+            val saved = mix.copy(id = CH_VIEWING, title = "Following", activeMode = false, place = ChannelGuidePlace(waiting = true))
+            PhoneChannelDirectory(ChannelDirectoryReadModel(if (scene == "empty") emptyList() else listOf(mix, lineup, saved),
+                false, null, true, true), androidx.compose.foundation.lazy.grid.rememberLazyGridState(), true, null, true,
+                {}, {}, {}, {}, {}, {}, GuideFilters(), {}, {})
+        }
         "board" -> PhoneChannelTurnBoard(ChannelBoardReadModel.Personal(personalDefinition(), personalSession(), board, ChannelLocalPlayPlan(ChannelLocalPlayAction.Resume), true),
             rememberLazyListState(), {}, {}, {}, {}, {}, artwork, {})
         "sources" -> PhoneChannelAuthoring(ChannelAuthoringReadModel.Personal(form, emptyList(), listOf(

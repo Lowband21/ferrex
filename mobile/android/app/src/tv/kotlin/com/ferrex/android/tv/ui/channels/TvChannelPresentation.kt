@@ -43,6 +43,7 @@ internal data class TvChannelPresentation(
     val playBound: Boolean,
     val nextTurnBound: Boolean,
     val detailsBound: Boolean,
+    val savedAdvanceBound: Boolean = false,
 ) {
     val board get() = model.board
 }
@@ -103,27 +104,39 @@ internal class TvChannelActions internal constructor(
 
     fun nextTurn(): Boolean {
         val model = currentPlayback() ?: return false
-        if (model.board?.canNextTurn != true) return false
+        if (!capturedModel.ownedPlayback || !model.ownedPlayback || model.board?.canNextTurn != true) return false
         return playback.nextTurn?.invoke(model.playbackIntent() ?: return false) ?: false
     }
 
-    fun details(itemKey: String): Boolean {
+    /** A guide action for a saved cursor is separate from the live player's Next. */
+    fun advanceSaved(): Boolean {
+        val model = currentPlayback() ?: return false
+        if (capturedModel.ownedPlayback || model.ownedPlayback || model.board?.canNextTurn != true) return false
+        return playback.nextTurn?.invoke(model.playbackIntent() ?: return false) ?: false
+    }
+
+    fun details(itemKey: String, turnKey: String? = null): Boolean {
         val model = current() ?: return false
-        val displayed = capturedModel.board?.board?.current ?: return false
-        val current = model.board?.board?.current ?: return false
+        val displayed = capturedModel.board?.board?.inspectableTurn(turnKey) ?: return false
+        val active = model.board ?: return false
+        val current = active.board.inspectableTurn(turnKey) ?: return false
         val item = displayed.items.firstOrNull { it.key == itemKey } ?: return false
         if (current.key != displayed.key || current.items.none { it.key == itemKey && it.mediaId == item.mediaId }) return false
         val fence = model.fence ?: return false
-        val intent = when (model.board) {
+        val intent = when (active) {
             is ChannelBoardReadModel.Finite -> TvChannelItemIntent.Finite(fence, current.key, item)
             is ChannelBoardReadModel.Personal -> TvChannelItemIntent.Personal(fence, current.key, item)
-            null -> return false
         }
         val open = playback.details ?: return false
         open(intent)
         return true
     }
 }
+
+/** Row identity survives metadata enrichment. Expired programme previews cannot open details. */
+internal fun ChannelBoardPresentation.inspectableTurn(turnKey: String?): ChannelTurnPresentation? =
+    if (turnKey == null || turnKey == current?.key) current
+    else if (forecastStale) null else future.singleOrNull { it.key == turnKey }
 
 internal fun tvChannelPresentation(bindings: TvChannelFeatureBindings, viewCurrent: () -> Boolean): TvChannelPresentation {
     val feature = bindings.feature
@@ -159,7 +172,8 @@ internal fun tvChannelPresentation(
     return TvChannelPresentation(state, model, TvChannelActions(state, model, admitted, snapshot,
         viewCurrent, open, reload, retryPending, refreshForecast, playback),
         playback.play != null && model.board?.localPlay?.action != null,
-        playback.nextTurn != null && model.board?.canNextTurn == true, playback.details != null)
+        playback.nextTurn != null && model.ownedPlayback, playback.details != null,
+        playback.nextTurn != null && !model.ownedPlayback && model.board?.canNextTurn == true)
 }
 
 private fun ChannelFeatureReadModel.playbackIntent(): TvChannelPlaybackIntent? {

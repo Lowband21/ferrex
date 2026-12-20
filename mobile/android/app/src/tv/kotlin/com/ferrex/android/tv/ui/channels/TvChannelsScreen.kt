@@ -21,6 +21,7 @@ import com.ferrex.android.tv.ui.foundation.*
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,7 +32,7 @@ import com.ferrex.android.core.artwork.ArtworkEntity
 import com.ferrex.android.ui.artwork.EntityArtwork
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 
-/** Approved003 finite/personal TV viewing over the single retained shared feature. */
+/** TV viewing over the retained shared feature. */
 @Composable
 internal fun TvChannelsScreen(
     presentation: TvChannelPresentation,
@@ -72,10 +73,10 @@ internal fun TvChannelsScreen(
             }
             when (val board = p.board) {
                 is ChannelBoardReadModel.Finite -> ChannelBoard(board.board, p, focus, images, imageLoader, scope,
-                    currentLabel = "Current item", futureLabel = "Up next", nextLabel = "Next item", forecastList, currentScroll,
+                    currentLabel = "Saved lineup", futureLabel = "Up next", nextLabel = "Next title", forecastList, currentScroll,
                     modifier = Modifier.weight(1f))
                 is ChannelBoardReadModel.Personal -> ChannelBoard(board.board, p, focus, images, imageLoader, scope,
-                    currentLabel = "Current turn", futureLabel = "Later turns", nextLabel = "Next turn", forecastList, currentScroll,
+                    currentLabel = "Personal channel", futureLabel = "Up next", nextLabel = "Next turn", forecastList, currentScroll,
                     modifier = Modifier.weight(1f))
                 null -> when (p.state.scene.surface) {
                     ChannelSurface.Directory -> Directory(p, focus, directoryList, directoryAutoFocus, Modifier.weight(1f))
@@ -108,17 +109,24 @@ private fun Directory(p: TvChannelPresentation, focus: TvFocusRestorer, list: La
             }
             TvCompactButton(definition.title, { p.actions.open(definition.id) }, Modifier.fillMaxWidth(),
                 focusRequester = requester,
-                contentDescription = "${definition.title}, ${if (definition.kind == ChannelProgramKind.Finite) "finite" else "personal"} channel",
+                contentDescription = listOfNotNull(definition.title, definition.kindLabel, definition.statusLabel, definition.place?.title).joinToString(", "),
                 onFocused = { focus.record("channel-directory", definition.id) },
                 testTag = "tv-channel:${definition.id}") {
                 EntityArtwork(ArtworkEntity("channel", definition.id), definition.title, Modifier.width(88.dp).height(50.dp))
                 Spacer(Modifier.width(FerrexDesignTokens.Space.Md))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     TvCompactText(definition.title, TvCompactTextRole.Section, maxLines = 2)
-                    TvCompactText(if (definition.kind == ChannelProgramKind.Finite) "Collection channel" else "Personal channel", TvCompactTextRole.Metadata)
+                    TvCompactText(listOfNotNull(definition.kindLabel, definition.statusLabel).joinToString(" · "), TvCompactTextRole.Metadata)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    definition.place?.title?.let { TvCompactText(it, maxLines = 2) }
+                    definition.place?.fraction?.let { position ->
+                        LinearProgressIndicator(progress = { position }, color = ModernBrowseTheme.Teal,
+                            trackColor = ModernBrowseTheme.DetailsAction, modifier = Modifier.fillMaxWidth(.85f))
+                    }
                 }
                 Spacer(Modifier.width(FerrexDesignTokens.Space.Md))
-                TvCompactText("Open", TvCompactTextRole.Control)
+                TvCompactText("Guide  ›", TvCompactTextRole.Control)
             }
         }
     }
@@ -144,9 +152,12 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                         TvArtworkForeground(art, item.title, Modifier.width(122.dp).aspectRatio(2f / 3f))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Identity(item, primary = true)
-                            TvCompactText(if (item.progressPolicy == ProgressPolicy.Independent) "Independent progress" else "Normal progress", TvCompactTextRole.Metadata)
+                            TvCompactText(if (item.progressPolicy == ProgressPolicy.Independent) "Channel progress" else "Viewing progress", TvCompactTextRole.Metadata)
                             item.durationMs?.takeIf { it > 0 }?.let {
-                                TvCompactText("${((it - item.positionMs).coerceAtLeast(0) / 60_000)} min left", TvCompactTextRole.Metadata)
+                                val left = (it - item.positionMs).coerceAtLeast(0)
+                                LinearProgressIndicator(progress = { (item.positionMs.toFloat() / it).coerceIn(0f, 1f) },
+                                    color = ModernBrowseTheme.Teal, trackColor = ModernBrowseTheme.DetailsAction, modifier = Modifier.fillMaxWidth())
+                                TvCompactText("${left / 60_000 + if (left % 60_000 > 0) 1 else 0} min left", TvCompactTextRole.Metadata)
                             }
                             Spacer(Modifier.height(12.dp))
                             PlaybackActions(p, focus, nextLabel, preferred)
@@ -155,7 +166,12 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                     }
                 }
             } ?: Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                TvCompactText("No current item")
+                TvCompactText(when {
+                    (p.board as? ChannelBoardReadModel.Finite)?.session?.status == FiniteSessionStatus.Exhausted -> "Lineup finished"
+                    (p.board as? ChannelBoardReadModel.Personal)?.session?.status == PersonalSessionStatus.Waiting -> "Waiting for new episodes"
+                    (p.board as? ChannelBoardReadModel.Personal)?.definition?.sources?.isEmpty() == true -> "Add a series or collection to begin"
+                    else -> "Ready to start"
+                })
                 PlaybackActions(p, focus, nextLabel, preferred)
             }
             current.drop(1).forEach { item ->
@@ -185,10 +201,29 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                 autoFocus = preferred == "channel-forecast", compact = true)
             LazyColumn(Modifier.weight(1f), state = forecastList, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(board.future, key = { it.key }) { turn ->
-                    // Forecast has no click, play, selection mutation or watch effect.
-                    turn.items.forEach { MediaRow(it, images, imageLoader, scope) }
+                    // Opening details is read-only. Forecast rows never issue a playback command.
+                    turn.items.forEach { item ->
+                        if (p.detailsBound && !stale) {
+                            val requester = remember(item.key) { FocusRequester() }
+                            val allowed = LocalTvFocusAllowed.current
+                            val target = focus.state.lastTarget(focus.screen)
+                            LaunchedEffect(allowed, target, item.key) {
+                                if (allowed && target?.surface == "channel-upcoming" && target.item == item.key)
+                                    runCatching { requester.requestFocus() }
+                            }
+                            TvCompactButton("Details", { p.actions.details(item.key, turn.key) }, Modifier.fillMaxWidth(),
+                                contentDescription = "Details for ${item.title}", focusRequester = requester,
+                                onFocused = { focus.record("channel-upcoming", item.key) }) {
+                                MediaRow(item, images, imageLoader, scope)
+                            }
+                        } else MediaRow(item, images, imageLoader, scope)
+                    }
+                    if (turn.partial) TvCompactText("Only part of this turn is shown.", TvCompactTextRole.Metadata)
                 }
-                if (board.hasMore) item(key = "channel:more-forecast") { TvCompactText("More turns available") }
+                if (board.hasMore) item(key = "channel:more-forecast") { TvCompactText("More turns will appear as you watch.") }
+                else if (board.future.isEmpty()) item(key = "channel:end") {
+                    TvCompactText(if (p.board is ChannelBoardReadModel.Finite) "The lineup stops here." else "No upcoming turns.")
+                }
                 items(board.notices) { notice -> TvCompactText(notice.message) }
             }
         }
@@ -197,18 +232,30 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
 
 @Composable
 private fun PlaybackActions(p: TvChannelPresentation, focus: TvFocusRestorer, nextLabel: String, preferred: String?) {
+    val elsewhere = p.board?.localPlay?.reason == "channel_playback_owned_by_another_device"
+    var confirming by remember(p.model.fence, elsewhere, p.state.mode?.revision) { mutableStateOf(false) }
+    if (elsewhere) TvCompactText(if (confirming) "Take control from the other device?" else "Selected on another device", TvCompactTextRole.Metadata)
+    if (confirming) {
+        TvButtonRow(listOf(
+            TvButtonAction("cancel", "Cancel", TvActionRole.Back) { confirming = false },
+            TvButtonAction("takeover", "Play here", TvActionRole.Primary, enabled = p.playBound) { confirming = false; p.actions.play() }
+        ), focusRestorer = focus, surfaceKey = "channel-takeover", autoFocus = true, compact = true)
+        return
+    }
     TvButtonRow(listOf(
         TvButtonAction("play", when (p.board?.localPlay?.action) {
-            ChannelLocalPlayAction.TakeOver -> "Play this channel here"
-                            ChannelLocalPlayAction.Start -> "Start"
+            ChannelLocalPlayAction.TakeOver -> "Play here"
+            ChannelLocalPlayAction.Start -> if ((p.board as? ChannelBoardReadModel.Finite)?.session?.status == FiniteSessionStatus.Exhausted) "Start again" else "Play channel"
             ChannelLocalPlayAction.Resume -> "Resume"
             ChannelLocalPlayAction.Switch -> "Switch here"
             ChannelLocalPlayAction.RetryCurrent, ChannelLocalPlayAction.RetryRefusedLaunch -> "Retry"
             null -> "Play"
-        }, TvActionRole.Primary, enabled = p.playBound) { p.actions.play() },
-        TvButtonAction("next-turn", nextLabel, TvActionRole.Primary, enabled = p.nextTurnBound) { p.actions.nextTurn() },
+        }, TvActionRole.Primary, enabled = p.playBound) { if (elsewhere) confirming = true else p.actions.play() },
+        TvButtonAction("next-turn", nextLabel, TvActionRole.Cache, enabled = (p.nextTurnBound || p.savedAdvanceBound) && !elsewhere) {
+            if (p.nextTurnBound) p.actions.nextTurn() else p.actions.advanceSaved()
+        },
     ), focusRestorer = focus, surfaceKey = "channel-playback",
-        autoFocus = preferred == null || preferred == "channel-playback", compact = true)
+        autoFocus = preferred == null || preferred == "channel-playback" || preferred == "channel-takeover", compact = true)
 }
 
 @Composable

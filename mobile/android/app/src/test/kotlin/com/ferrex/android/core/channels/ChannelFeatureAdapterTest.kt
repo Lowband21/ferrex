@@ -92,6 +92,74 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
 }
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelFeatureAdapterTest {
+    @Test fun onlyTheSameLocalSelectionWithoutAnEngineCanExitFromTheGuide() = runTest {
+        val rig = FeatureRig(backgroundScope)
+        rig.bind(); runCurrent()
+        assertFalse(rig.adapter.setArchived(rig.fence(), rig.adapter.snapshot().directory!!.items.single()))
+        rig.controller.open(CH_CHANNEL); runCurrent()
+        val fence = rig.fence()
+        val mode = rig.controller.admittedState().mode!!
+        assertFalse(rig.adapter.release(fence, mode.copy(revision = 1)))
+        rig.runtime.owned = ChannelPlaybackContext.Personal(rig.active, 3, 2, personalTicket())
+        assertFalse(rig.adapter.release(fence, mode))
+        assertTrue(rig.transport.mutations.isEmpty())
+        rig.runtime.owned = null
+        assertTrue(rig.adapter.release(fence, mode)); runCurrent()
+        assertEquals(PersonalCommand.Exit(), channelRequestJson.decodeFromString<PersonalCommandRequest>(rig.transport.mutations.single().body).command)
+        assertNull(rig.controller.admittedState().mode?.active_channel_id)
+        assertFalse(rig.adapter.release(fence, mode))
+    }
+
+    @Test fun archiveUsesOnlyTheConfirmedDirectoryRevisionAndDoesNotSelectOrPlay() = runTest {
+        var definition = personalDefinition()
+        val rig = FeatureRig(backgroundScope) { delegate -> object : ChannelTransport by delegate {
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) =
+                ChannelResult.Success(ChannelModeResponse(ChannelMode(3, null, null, 3), listOf(ChannelSessionDocument.Personal(
+                    personalSession(binding).copy(ticket = null, status = PersonalSessionStatus.Paused)))))
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) =
+                ChannelResult.Success(listOf(ChannelDocument.Personal(definition)))
+            override suspend fun mutate(binding: ChannelBinding, mutation: ChannelMutation): ChannelResult<ChannelMutationValue> {
+                delegate.mutations += mutation
+                val request = channelRequestJson.decodeFromString<ChannelArchiveRequest>(mutation.body)
+                assertEquals(definition.revision, request.expected_revision)
+                definition = definition.copy(archived = request.archived, revision = definition.revision + 1)
+                return ChannelResult.Success(ChannelMutationValue.Archive(ChannelArchiveReceipt(definition.id, definition.revision, definition.archived)))
+            }
+        } }
+        rig.bind(); runCurrent()
+        val before = rig.adapter.snapshot().directory!!.items.single()
+        assertEquals("Derek", before.place?.title)
+        assertEquals(700L, before.place?.positionMs)
+        definition = definition.copy(revision = 2)
+        rig.controller.reload(); runCurrent()
+        assertFalse(rig.adapter.setArchived(rig.fence(), before))
+        assertTrue(rig.transport.mutations.isEmpty())
+        val current = rig.adapter.snapshot().directory!!.items.single()
+        assertTrue(rig.adapter.setArchived(rig.fence(), current)); runCurrent()
+        val archived = rig.adapter.snapshot().directory!!
+        assertTrue(archived.items.isEmpty())
+        assertNull(archived.archived.single().place)
+        assertFalse(rig.adapter.setArchived(rig.fence(), current))
+        assertTrue(rig.adapter.setArchived(rig.fence(), archived.archived.single())); runCurrent()
+        assertEquals(CH_CHANNEL, rig.adapter.snapshot().directory!!.items.single().id)
+        assertEquals(listOf(ChannelMutationKind.Archive, ChannelMutationKind.Archive), rig.transport.mutations.map { it.kind })
+        assertNull(rig.runtime.owned)
+        assertNull(rig.adapter.snapshot().board)
+    }
+
+    @Test fun upcomingBeforeFirstPlayIncludesFirstOccurrenceAndReviewExpiresOnCheckpoint() = runTest {
+        val first = FiniteEntry(CH_OCCURRENCE, finiteTicket().media_id, "Repeated title", 1000, 0, finiteTicket().media_id, true)
+        val second = first.copy(occurrence_id = CH_SOURCE, locked = false)
+        val session = FiniteChannelSession(CH_SESSION, CH_CHANNEL, 1, ChannelLineup(CH_TURN, 1, "hash", listOf(first, second)),
+            0, false, 0, 1000, FiniteSessionStatus.Paused)
+        val moved = UpcomingEdit(session).move(0, 1)
+        assertEquals(listOf(CH_SOURCE, CH_OCCURRENCE), moved.ids)
+        assertEquals(moved, moved.remove(1))
+        assertEquals(listOf(CH_OCCURRENCE), moved.remove(0).ids)
+        assertFalse(moved.remove(0).undo().undo().changed)
+        assertFalse(session.acceptsUpcoming(listOf(CH_SOURCE)))
+        assertEquals(listOf(second), session.copy(has_started = true).upcoming)
+    }
     @Test fun homeAdmissionFenceDoesNotResolveProgrammeAndRejectsRetiredAuthority() = runTest {
         val rig = FeatureRig(backgroundScope)
         var identityReads = 0
@@ -976,6 +1044,7 @@ class ChannelFeatureAdapterTest {
         assertFalse(rig.adapter.applyUpcoming(rig.fence(), CH_TURN, listOf(CH_SOURCE, CH_OCCURRENCE))) // current is immutable
         assertFalse(rig.adapter.applyUpcoming(rig.fence(), CH_TURN, listOf(CH_SOURCE, CH_SOURCE)))
         assertFalse(rig.adapter.applyUpcoming(rig.fence(), CH_SESSION, listOf(CH_SOURCE))) // stale lineup
+        assertFalse(rig.adapter.applyUpcoming(rig.fence(), CH_TURN, listOf(CH_SOURCE), session.copy(revision = 1)))
         assertTrue(rig.transport.mutations.isEmpty())
         assertTrue(rig.adapter.applyUpcoming(rig.fence(), CH_TURN, listOf(CH_OPERATION, CH_SOURCE))); runCurrent()
         val request = channelRequestJson.decodeFromString<FiniteCommandRequest>(rig.transport.mutations.single().body)

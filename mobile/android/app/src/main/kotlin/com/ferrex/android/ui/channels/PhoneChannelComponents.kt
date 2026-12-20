@@ -11,6 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
@@ -41,7 +43,7 @@ internal fun ChannelHeading(title: String, backLabel: String? = null, onBack: ()
         if (backLabel != null) TextButton(onClick = onBack, shape = RectangleShape,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) { Text("‹ $backLabel") }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f).semantics { heading() })
             action?.invoke()
         }
     }
@@ -127,4 +129,24 @@ internal fun SourceOrder.phoneLabel() = if (this == SourceOrder.Ordered) "In ord
 internal fun CollectionProcessing.phoneLabel() = when (this) { CollectionProcessing.AfterEpisode -> "After each episode"; CollectionProcessing.AfterTurn -> "After each turn"; CollectionProcessing.AfterSeries -> "After each series" }
 internal fun IndependentStart.phoneLabel() = if (this == IndependentStart.FromOrdinary) "From normal viewing progress" else "From the beginning"
 internal fun CaughtUp.phoneLabel() = if (this == CaughtUp.Wait) "Wait for new episodes" else "Repeat"
-internal fun channelTime(ms: Long): String = "${ms.coerceAtLeast(0) / 60_000}:${((ms.coerceAtLeast(0) / 1000) % 60).toString().padStart(2, '0')}"
+internal fun channelTime(ms: Long): String {
+    val seconds = ms.coerceAtLeast(0) / 1000
+    val minutes = seconds / 60
+    val prefix = if (minutes < 60) minutes.toString() else "${minutes / 60}:${(minutes % 60).toString().padStart(2, '0')}"
+    return "$prefix:${(seconds % 60).toString().padStart(2, '0')}"
+}
+
+@Composable
+internal fun ChannelProgress(position: Long, duration: Long?) {
+    val total = duration?.takeIf { it > 0 }
+    val remaining = total?.let { (it - position).coerceAtLeast(0) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (total != null && position > 0) {
+            LinearProgressIndicator(progress = { (position.toFloat() / total).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(4.dp), trackColor = ChannelPhoneColors.Raised)
+        }
+        if (position > 0 || remaining != null) Text(listOfNotNull(channelTime(position).takeIf { position > 0 },
+            remaining?.let { "${(it / 60_000) + if (it % 60_000 > 0) 1 else 0} min" + if (position > 0) " left" else "" }).joinToString(" · "),
+            color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+    }
+}

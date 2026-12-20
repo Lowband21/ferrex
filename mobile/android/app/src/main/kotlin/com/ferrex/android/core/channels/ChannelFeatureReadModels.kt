@@ -51,9 +51,11 @@ internal fun channelFollowReadModel(state: ChannelFeatureState, following: Chann
         following.failure ?: state.failure?.takeIf { pending?.operationId == it.operationId })
 }
 internal data class ChannelDirectoryItem(val id: String, val revision: Long, val title: String, val kind: ChannelProgramKind,
-    val savedItemCount: Int?, val sourceCount: Int?, val activeMode: Boolean)
+    val savedItemCount: Int?, val sourceCount: Int?, val activeMode: Boolean, val archived: Boolean = false,
+    val unavailable: Boolean = false, val activeElsewhere: Boolean = false, val place: ChannelGuidePlace? = null)
 internal data class ChannelDirectoryReadModel(val items: List<ChannelDirectoryItem>, val loading: Boolean,
-    val failure: ChannelFailure?, val canCreateFinite: Boolean, val canCreatePersonal: Boolean)
+    val failure: ChannelFailure?, val canCreateFinite: Boolean, val canCreatePersonal: Boolean,
+    val archived: List<ChannelDirectoryItem> = emptyList())
 internal enum class ChannelLocalPlayAction { Start, Resume, TakeOver, Switch, RetryCurrent, RetryRefusedLaunch }
 internal data class ChannelLocalPlayPlan(val action: ChannelLocalPlayAction?, val reason: String? = null)
 /** Actual service ownership is injected. A server ticket in a read response does not establish it. */
@@ -118,32 +120,32 @@ internal sealed interface ChannelAuthoringReadModel {
 }
 internal data class ChannelFeatureReadModel(val fence: ChannelFeatureFence?, val directory: ChannelDirectoryReadModel?,
     val board: ChannelBoardReadModel?, val authoring: ChannelAuthoringReadModel?, val recovery: ChannelPendingRecord?,
-    val failure: ChannelFailure?, val forecastFailure: ChannelFailure?)
+    val failure: ChannelFailure?, val forecastFailure: ChannelFailure?, val ownedPlayback: Boolean = false)
 
 private fun ChannelFeatureState.actionsReady() = binding != null && recoveryRestored && pending == null && !sending &&
     capabilities != null && status !in setOf(ChannelFeatureStatus.Detached, ChannelFeatureStatus.Unsupported)
 internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAuthoringForm?, sourceNames: List<ChannelSourceOption>,
-    runtime: ChannelRuntimeReadState, resolver: ChannelMediaIdentityResolver, now: Long): ChannelFeatureReadModel {
+    runtime: ChannelRuntimeReadState, resolver: ChannelMediaIdentityResolver, now: Long,
+    guide: Map<String, ChannelSessionDocument> = emptyMap()): ChannelFeatureReadModel {
     val binding = state.binding ?: return ChannelFeatureReadModel(null, null, null, null, null, null, null)
     val capabilities = state.capabilities
     val ready = state.actionsReady()
-    val directory = ChannelDirectoryReadModel(state.definitions.filterNot { when (it) {
-        is ChannelDocument.Finite -> it.definition.archived; is ChannelDocument.Personal -> it.definition.archived
-    } }.map { when (it) {
-        is ChannelDocument.Finite -> ChannelDirectoryItem(it.id, it.revision, it.title, ChannelProgramKind.Finite, it.definition.preview.entries.size, null, state.mode?.active_channel_id == it.id)
-        is ChannelDocument.Personal -> ChannelDirectoryItem(it.id, it.revision, it.title, ChannelProgramKind.Personal, null, it.definition.sources.size, state.mode?.active_channel_id == it.id)
-    } }, state.status == ChannelFeatureStatus.Loading, state.failure, ready && capabilities?.finiteSupported == true, ready && capabilities?.personalSupported == true)
+    val (archived, available) = state.definitions.map { it.guideItem(state.mode, binding.deviceId, guide[it.id]) }.partition { it.archived }
+    val directory = ChannelDirectoryReadModel(available, state.status == ChannelFeatureStatus.Loading, state.failure,
+        ready && capabilities?.finiteSupported == true, ready && capabilities?.personalSupported == true, archived)
+    val owned = runtime.ownedContext?.takeIf { it.binding == binding }
     val board = state.board(resolver)?.let { presentation ->
         val play = if (runtime.localDestinationSelected) localPlayPlan(state, runtime) else ChannelLocalPlayPlan(null, "channel_selected_destination_requires_companion")
-        val owned = runtime.ownedContext?.takeIf { it.binding == binding }
         val owns = when (owned) {
             is ChannelPlaybackContext.Finite -> owned.ticket.channel_id == presentation.channelId && (state.session as? ChannelSessionDocument.Finite)?.session?.ticket == owned.ticket
             is ChannelPlaybackContext.Personal -> owned.ticket.ticket.channel_id == presentation.channelId && (state.session as? ChannelSessionDocument.Personal)?.session?.ticket == owned.ticket
             null -> false
         }
+        val canAdvance = ready && runtime.localDestinationSelected && (runtime.ownedContext == null || owns) &&
+            state.mode?.active_channel_id == presentation.channelId && state.mode.device_id == binding.deviceId
         when (val definition = state.selected) {
-            is ChannelDocument.Finite -> ChannelBoardReadModel.Finite(definition.definition, (state.session as? ChannelSessionDocument.Finite)?.session, presentation, play, ready && runtime.localDestinationSelected && (owns || (state.session as? ChannelSessionDocument.Finite)?.session?.ticket != null))
-            is ChannelDocument.Personal -> ChannelBoardReadModel.Personal(definition.definition, (state.session as? ChannelSessionDocument.Personal)?.session, presentation, play, ready && runtime.localDestinationSelected && (owns || (state.session as? ChannelSessionDocument.Personal)?.session?.let { it.ticket != null || it.status == PersonalSessionStatus.Waiting } == true))
+            is ChannelDocument.Finite -> ChannelBoardReadModel.Finite(definition.definition, (state.session as? ChannelSessionDocument.Finite)?.session, presentation, play, canAdvance && (owns || (state.session as? ChannelSessionDocument.Finite)?.session?.ticket != null))
+            is ChannelDocument.Personal -> ChannelBoardReadModel.Personal(definition.definition, (state.session as? ChannelSessionDocument.Personal)?.session, presentation, play, canAdvance && (owns || (state.session as? ChannelSessionDocument.Personal)?.session?.let { it.ticket != null || it.status == PersonalSessionStatus.Waiting } == true))
             null -> null
         }
     }
@@ -182,13 +184,14 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
                 (state.preview as? ChannelAuthoringPreview.Finite)?.value?.takeIf { previewMatches }, canPreview, canPreview && ready && fresh && state.preview is ChannelAuthoringPreview.Finite)
         }
     }
-    return ChannelFeatureReadModel(ChannelFeatureFence(binding, state.scene), directory, board, authoring, state.pending, state.failure, state.forecastFailure)
+    return ChannelFeatureReadModel(ChannelFeatureFence(binding, state.scene), directory, board, authoring, state.pending, state.failure, state.forecastFailure, board?.canNextTurn == true && owned != null)
 }
 
 private fun localPlayPlan(state: ChannelFeatureState, runtime: ChannelRuntimeReadState): ChannelLocalPlayPlan {
     val binding = state.binding ?: return ChannelLocalPlayPlan(null, "channel_authority_changed")
     if (!state.actionsReady()) return ChannelLocalPlayPlan(null, "channel_recovery_required")
     val document = state.selected ?: return ChannelLocalPlayPlan(null, "channel_target_unavailable")
+    if (document.archived || document.unavailable) return ChannelLocalPlayPlan(null, "channel_target_unavailable")
     val mode = state.mode ?: return ChannelLocalPlayPlan(null, "channel_mode_unavailable")
     if (mode.active_channel_id != null && mode.device_id != binding.deviceId) return ChannelLocalPlayPlan(ChannelLocalPlayAction.TakeOver, "channel_playback_owned_by_another_device")
     // Only a real launchRejected callback can supply this context; a GET cannot create retry.

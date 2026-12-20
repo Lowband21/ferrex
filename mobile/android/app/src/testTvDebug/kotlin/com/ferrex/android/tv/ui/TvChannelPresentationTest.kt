@@ -9,7 +9,7 @@ import org.junit.Test
 /** New view-to-owner admission behavior; no rerun of the shared command/engine suites. */
 class TvChannelPresentationTest {
     private val resolver = ChannelMediaIdentityResolver { _, _, _ -> null }
-    private fun personal() = ChannelFeatureState(binding = channelBinding(),
+    private fun personal() = ChannelFeatureState(binding = channelBinding(), capabilities = channelCapabilities(),
         scene = ChannelScene(1, ChannelSurface.TurnBoard, CH_CHANNEL), status = ChannelFeatureStatus.Ready,
         selected = ChannelDocument.Personal(personalDefinition()), session = ChannelSessionDocument.Personal(personalSession()),
         mode = ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), recoveryRestored = true)
@@ -76,6 +76,28 @@ class TvChannelPresentationTest {
         assertFalse(unbound.actions.play())
     }
 
+    @Test fun missingCapabilitiesNeverExposePlaybackEvenWithASavedSession() {
+        val state = personal().copy(capabilities = null)
+        val board = model(state, ChannelRuntimeReadState(true, ownedContext = owned(state))).board!!
+        assertNull(board.localPlay.action)
+        assertFalse(board.canNextTurn)
+    }
+
+    @Test fun upcomingDetailsRequireTheDisplayedTurnAndFreshForecast() {
+        var state = personal()
+        val inspected = mutableListOf<TvChannelItemIntent>()
+        val view = tvChannelPresentation({ state }, { model(state) },
+            TvChannelPlaybackActions(play = { error("Inspection must not play") }, details = { inspected += it }),
+            { true }, { _, _ -> false }, { false }, { false }, {})
+        val turn = view.board!!.board.future.single()
+        val item = turn.items.single()
+        assertTrue(view.actions.details(item.key, turn.key))
+        assertEquals(item, inspected.single().item)
+        state = state.copy(forecast = channelForecast().copy(stale = true))
+        assertFalse(view.actions.details(item.key, turn.key))
+        assertEquals(1, inspected.size)
+    }
+
     @Test fun capturedCallbacksCannotTargetAnotherVisitAuthorityOrHiddenView() {
         val original = personal(); var state = original; var visible = true; var calls = 0
         val p = tvChannelPresentation({ state }, { model(state) },
@@ -96,7 +118,9 @@ class TvChannelPresentationTest {
         fun view() = tvChannelPresentation({ state }, { model(state, ChannelRuntimeReadState(true, ownedContext = owned(state).takeIf { ready })) }, ports, { true }, { _, _ -> true }, { true }, { false }, {})
         val cold = view()
         assertFalse(cold.nextTurnBound); assertFalse(cold.actions.nextTurn())
+        assertTrue(cold.savedAdvanceBound)
         ready = true
+        assertFalse(cold.actions.advanceSaved())
         val active = view()
         assertTrue(active.nextTurnBound); assertTrue(active.actions.nextTurn())
         ready = false

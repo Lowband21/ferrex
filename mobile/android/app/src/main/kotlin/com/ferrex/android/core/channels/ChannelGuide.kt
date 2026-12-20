@@ -1,0 +1,66 @@
+package com.ferrex.android.core.channels
+
+/** A saved place in the guide is descriptive only. A persisted "playing" session can outlive its player. */
+internal data class ChannelGuidePlace(
+    val title: String? = null,
+    val positionMs: Long = 0,
+    val durationMs: Long? = null,
+    val finished: Boolean = false,
+    val waiting: Boolean = false,
+    val needsAttention: Boolean = false,
+) {
+    val fraction: Float? get() = durationMs?.takeIf { it > 0 && positionMs > 0 }
+        ?.let { (positionMs.toFloat() / it).coerceIn(0f, 1f) }
+}
+
+internal val ChannelDocument.archived: Boolean get() = when (this) {
+    is ChannelDocument.Finite -> definition.archived
+    is ChannelDocument.Personal -> definition.archived
+}
+internal val ChannelDocument.unavailable: Boolean get() =
+    this is ChannelDocument.Finite && definition.collection_source_state == "unavailable"
+
+internal fun ChannelDocument.guideItem(mode: ChannelMode?, device: String, session: ChannelSessionDocument?): ChannelDirectoryItem {
+    val active = mode?.active_channel_id == id
+    val place = if (archived || unavailable || session?.channelId != id) null else when (this) {
+        is ChannelDocument.Finite -> (session as? ChannelSessionDocument.Finite)?.session?.let { saved ->
+            // Resume can still be pinned to an older lineup after a definition edit.
+            if (saved.status == FiniteSessionStatus.Exhausted) ChannelGuidePlace(finished = true)
+            else saved.lineup.entries.getOrNull(saved.cursor)?.let { item ->
+                ChannelGuidePlace(item.title, saved.position_ms, saved.duration_ms ?: item.duration_ms,
+                    needsAttention = saved.status == FiniteSessionStatus.NeedsAttention)
+            }
+        }
+        is ChannelDocument.Personal -> (session as? ChannelSessionDocument.Personal)?.session?.let { saved ->
+            val item = saved.current_turn?.items?.getOrNull(saved.item_index)
+            ChannelGuidePlace(item?.title, if (item == null) 0 else saved.position_ms, saved.duration_ms ?: item?.duration_ms,
+                waiting = saved.status == PersonalSessionStatus.Waiting,
+                needsAttention = saved.status == PersonalSessionStatus.NeedsAttention)
+        }
+    }
+    return ChannelDirectoryItem(id, revision, title, if (this is ChannelDocument.Personal) ChannelProgramKind.Personal else ChannelProgramKind.Finite,
+        (this as? ChannelDocument.Finite)?.definition?.preview?.entries?.size,
+        (this as? ChannelDocument.Personal)?.definition?.sources?.size, active, archived, unavailable,
+        active && mode?.device_id != device, place)
+}
+
+internal val ChannelDirectoryItem.kindLabel: String get() = when (kind) {
+    ChannelProgramKind.Personal -> "Personal · $sourceCount ${if (sourceCount == 1) "source" else "sources"}"
+    ChannelProgramKind.Finite -> "Lineup · $savedItemCount ${if (savedItemCount == 1) "title" else "titles"}"
+}
+
+internal val ChannelDirectoryItem.statusLabel: String? get() = when {
+    archived -> "Archived"
+    unavailable -> "Collection unavailable"
+    activeElsewhere -> "Selected on another device"
+    place?.needsAttention == true -> "Needs attention"
+    place?.waiting == true -> "Waiting for new episodes"
+    place?.finished == true -> "Lineup finished"
+    activeMode -> "Selected here"
+    else -> null
+}
+
+internal fun ChannelBoardPresentation.containsProgramme(expected: ChannelItemPresentation): Boolean {
+    fun matches(item: ChannelItemPresentation) = item.key == expected.key && item.mediaId == expected.mediaId
+    return current?.items?.any(::matches) == true || (!forecastStale && future.any { it.items.any(::matches) })
+}

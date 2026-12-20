@@ -43,7 +43,9 @@ import kotlin.math.roundToInt
     }
     val presentation = state?.presentations?.get(entity) ?: fallback
     val source = presentation?.imageSource(slot)
-    ArtworkImage(source?.variant, source?.sourceSlot ?: slot, title, modifier, compactStatus = true)
+    if (source == null && entity.kind == "channel") {
+        ChannelCover(title, modifier)
+    } else ArtworkImage(source?.variant, source?.sourceSlot ?: slot, title, modifier, compactStatus = true)
 }
 
 @Composable internal fun ArtworkImage(variant: ArtworkVariant?, slot: ArtworkSlot, title: String, modifier: Modifier = Modifier, localPath: String? = null,

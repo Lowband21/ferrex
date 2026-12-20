@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.tv.ui.channels.inspectableTurn
+
 import com.ferrex.android.tv.ui.channels.TvCollectionLayoutState
 
 import com.ferrex.android.core.appearance.SelectedBackgroundHost
@@ -466,7 +468,7 @@ internal fun TvHomeScreen(
         val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return
         fun itemCurrent(): Boolean {
             val live = channelFeature?.feature?.snapshot() ?: return false
-            val turn = live.board?.board?.current ?: return false
+            val turn = live.board?.board?.inspectableTurn(intent.turnKey) ?: return false
             return nav.caller == channelViewCaller && childScreen == TvHomeChild.Channels &&
                 playbackSession?.activeRoute == null && live.fence == intent.fence && turn.key == intent.turnKey &&
                 turn.items.any { it.key == intent.item.key && it.mediaId == intent.item.mediaId } &&

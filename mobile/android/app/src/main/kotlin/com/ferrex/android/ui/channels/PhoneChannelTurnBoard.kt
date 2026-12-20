@@ -1,31 +1,49 @@
 package com.ferrex.android.ui.channels
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.ferrex.android.core.artwork.ArtworkEntity
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
+import com.ferrex.android.ui.artwork.EditArtworkButton
+import com.ferrex.android.ui.artwork.EntityArtwork
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 internal typealias PhoneChannelArtwork = @Composable (ImageRequestKey?, String?, Modifier) -> Unit
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListState, onBack: () -> Unit,
     onManage: () -> Unit, onPlay: () -> Unit, onNext: () -> Unit, onForecast: () -> Unit,
     artwork: PhoneChannelArtwork, recovery: @Composable () -> Unit, modifier: Modifier = Modifier,
     currentFence: ChannelFeatureFence? = null,
-    onApplyUpcoming: ((String, List<String>) -> Unit)? = null, displayedRemotePlay: ChannelDisplayedRemotePlay? = null,
+    onApplyUpcoming: ((FiniteChannelSession, List<String>) -> Boolean)? = null,
+    displayedRemotePlay: ChannelDisplayedRemotePlay? = null,
+    onDetails: ((ChannelItemPresentation) -> Unit)? = null,
+    onRelease: (() -> Unit)? = null,
     onVisibleProgramme: (Set<String>) -> Unit = {}) {
     val board = model.board
+    val personal = model as? ChannelBoardReadModel.Personal
+    val finite = (model as? ChannelBoardReadModel.Finite)?.session
+    val current = board.current?.items?.firstOrNull()
+    val remainder = board.current?.items.orEmpty().drop(1)
+    val forecastDetails = onDetails?.takeUnless { board.forecastStale }
+    var editing by remember(currentFence) { mutableStateOf<FiniteChannelSession?>(null) }
     val publishVisible by rememberUpdatedState(onVisibleProgramme)
     LaunchedEffect(list, currentFence) {
         snapshotFlow { list.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet() }
@@ -35,139 +53,164 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
         val release = onVisibleProgramme
         onDispose { release(emptySet()) }
     }
-    val selectedRemote = model.localPlay.reason == "channel_selected_destination_requires_companion"
-    val remote = displayedRemotePlay?.takeIf { it.matches(currentFence, model) }
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-    BoxWithConstraints(Modifier.widthIn(max = 960.dp).fillMaxSize()) {
-    val expanded = maxWidth >= 760.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-    val next = board.future.firstOrNull().takeIf { expanded }
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        item("heading") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChannelHeading(board.title, "Channels", onBack) { TextButton(onManage, enabled = board.canEdit) { Text("Manage") } }
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    com.ferrex.android.ui.artwork.EntityArtwork(com.ferrex.android.core.artwork.ArtworkEntity("channel", board.channelId), board.title, Modifier.size(120.dp, 80.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(if (model is ChannelBoardReadModel.Personal) "Personal channel" else "Saved lineup", color = ChannelPhoneColors.Muted)
-                        if(board.canEdit) com.ferrex.android.ui.artwork.EditArtworkButton(com.ferrex.android.core.artwork.ArtworkEntity("channel", board.channelId), board.title)
+        BoxWithConstraints(Modifier.widthIn(max = 1040.dp).fillMaxSize()) {
+            val expanded = maxWidth >= 760.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+            // Keep the rest of this turn ahead of every forecast, even on wide screens.
+            val next = board.future.firstOrNull()?.takeIf { expanded && remainder.isEmpty() }
+            LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                item("heading") {
+                    Column {
+                        TextButton(onBack, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("‹ Channels") }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            val entity = ArtworkEntity("channel", board.channelId)
+                            EntityArtwork(entity, board.title, Modifier.width(88.dp).aspectRatio(1.5f))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(if (personal != null) "Personal channel" else "Saved lineup",
+                                    style = MaterialTheme.typography.labelLarge, color = ChannelPhoneColors.Accent)
+                                ChannelHeading(board.title)
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onManage, enabled = board.canEdit) { Text(if (personal != null) "Edit sources & schedule" else "Edit channel") }
+                            if (board.canEdit) EditArtworkButton(ArtworkEntity("channel", board.channelId), board.title)
+                        }
+                        recovery()
                     }
                 }
-                recovery()
-            }
-        }
-        item("current") {
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.Top) {
-            Surface(modifier = Modifier.weight(1f), color = ChannelPhoneColors.Surface, shape = RoundedCornerShape(4.dp)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Current turn", style = MaterialTheme.typography.labelLarge, color = ChannelPhoneColors.Muted)
-                    val current = board.current?.items?.firstOrNull()
-                    if (current != null) ChannelTurnItem(current, artwork, current = true)
-                    else Text(when {
-                        model is ChannelBoardReadModel.Finite && model.session?.status == FiniteSessionStatus.Exhausted -> "Lineup finished."
-                        model is ChannelBoardReadModel.Personal && model.definition.sources.isEmpty() -> "No sources yet."
-                        model is ChannelBoardReadModel.Personal && model.session?.status == PersonalSessionStatus.Waiting -> "Waiting for new episodes."
-                        else -> "Ready to start."
-                    }, style = MaterialTheme.typography.titleMedium)
-                    Row(Modifier.widthIn(max = 480.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        val label = if (selectedRemote) "Play channel" else when (model.localPlay.action) {
-                            ChannelLocalPlayAction.TakeOver -> "Play this channel here"
-                            ChannelLocalPlayAction.Start -> if (model is ChannelBoardReadModel.Finite && model.session?.status == FiniteSessionStatus.Exhausted) "Start again" else "Play channel"
-                            ChannelLocalPlayAction.Switch -> "Switch channel"
-                            ChannelLocalPlayAction.RetryCurrent, ChannelLocalPlayAction.RetryRefusedLaunch -> "Retry playback"
-                            else -> "Resume"
+                item("current") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.Top) {
+                        Surface(modifier = Modifier.weight(1f), color = ChannelPhoneColors.Surface, shape = RoundedCornerShape(12.dp)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Text(when {
+                                    finite != null && current != null -> "Title ${finite.cursor + 1} of ${finite.lineup.entries.size}"
+                                    current == null -> "Channel status"
+                                    remainder.isNotEmpty() -> "Current turn · ${remainder.size + 1} titles left"
+                                    else -> "Current programme"
+                                }, style = MaterialTheme.typography.labelLarge, color = ChannelPhoneColors.Accent)
+                                if (current != null) ChannelTurnItem(current, artwork, current = true, onDetails = onDetails)
+                                else Text(when {
+                                    finite?.status == FiniteSessionStatus.Exhausted -> "Lineup finished."
+                                    personal?.definition?.sources?.isEmpty() == true -> "Add a series or collection to start watching."
+                                    personal?.session?.status == PersonalSessionStatus.Waiting -> "You’re caught up. Check back for new episodes."
+                                    personal?.session?.status == PersonalSessionStatus.NeedsAttention -> "This channel needs attention."
+                                    finite == null && personal?.session == null -> "Checking your saved place…"
+                                    finite != null -> "This lineup is empty."
+                                    else -> "Ready to start. See what’s coming up below."
+                                }, style = MaterialTheme.typography.titleMedium)
+                                PlaybackActions(model, currentFence, displayedRemotePlay, onPlay, onNext)
+                                if (onRelease != null) TextButton(onRelease) { Text("Exit channel and keep my place") }
+                            }
                         }
-                        Button(onClick = { if (selectedRemote) remote?.stage(currentFence, model) else onPlay() },
-                            enabled = if (selectedRemote) remote?.eligibleIdleTarget == true else model.localPlay.action != null,
-                            colors = ButtonDefaults.buttonColors(containerColor = com.ferrex.android.ui.theme.ModernBrowseTheme.PlayAction, contentColor = ChannelPhoneColors.Canvas),
-                            shape = RoundedCornerShape(4.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                            Text(label)
+                        if (next != null) Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Up next", style = MaterialTheme.typography.labelLarge, color = ChannelPhoneColors.Accent)
+                            next.items.forEach { ChannelTurnItem(it, artwork, prominent = true, onDetails = forecastDetails) }
+                            if (next.partial) Text("Only part of this turn is shown.", color = ChannelPhoneColors.Muted)
                         }
-                        ChannelButton("Next turn", model.canNextTurn && !selectedRemote, modifier = Modifier.weight(1f), onClick = onNext)
                     }
-                    if (model.localPlay.reason == "channel_playback_owned_by_another_device") Text("Playing elsewhere.", color = ChannelPhoneColors.Muted)
-                    if (selectedRemote && remote?.eligibleIdleTarget != true) Text("Use the selected player's controls.", color = ChannelPhoneColors.Muted)
+                }
+                if (remainder.isNotEmpty()) item("remainder-title") { Text("Then in this turn", style = MaterialTheme.typography.titleMedium) }
+                items(remainder, key = { "current:${it.key}" }) { ChannelTurnItem(it, artwork, onDetails = onDetails) }
+                item("future-title") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(if (next == null) "Up next" else "Later", style = MaterialTheme.typography.titleLarge, modifier = Modifier.align(Alignment.CenterVertically).weight(1f))
+                            TextButton(onForecast) { Text("Refresh") }
+                            if (finite != null && finite.upcoming.isNotEmpty() && finite.status != FiniteSessionStatus.Exhausted && onApplyUpcoming != null)
+                                TextButton({ editing = finite }, enabled = board.canEdit) { Text("Edit upcoming") }
+                        }
+                        if (personal != null) Text(when {
+                            board.forecastStale -> "This preview may have changed. Refresh to check."
+                            personal.definition.source_order == SourceOrder.ShuffledRounds -> "Preview · sources shuffle each round."
+                            else -> "Preview · sources take turns in order."
+                        }, color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+                        board.notices.distinctBy { it.message }.forEach { Text(it.message, color = ChannelPhoneColors.Muted) }
+                    }
+                }
+                itemsIndexed(if (next != null) board.future.drop(1) else board.future, key = { _, turn -> "future:${turn.key}" }) { index, turn ->
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (personal != null) Text("Turn ${index + if (next == null) 1 else 2} · ${turn.policy.phoneLabel()}",
+                            style = MaterialTheme.typography.labelMedium, color = ChannelPhoneColors.Accent)
+                        turn.items.forEach { ChannelTurnItem(it, artwork, onDetails = forecastDetails) }
+                        if (turn.partial) Text("Only part of this turn is shown.", color = ChannelPhoneColors.Muted)
+                        HorizontalDivider(color = ChannelPhoneColors.Raised)
+                    }
+                }
+                if (board.hasMore) item("more") { Text("More turns will appear as you watch.", color = ChannelPhoneColors.Muted) }
+                else if (board.future.size <= (if (next != null) 1 else 0)) item("future-empty") {
+                    Text(if (personal != null) "No more turns in this preview." else "Playback stops at the end of this lineup.", color = ChannelPhoneColors.Muted)
                 }
             }
-            if (next != null) Surface(Modifier.weight(1f), color = ChannelPhoneColors.Raised, shape = RoundedCornerShape(4.dp)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Next turn", style = MaterialTheme.typography.labelLarge, color = ChannelPhoneColors.Muted)
-                    next.items.forEach { ChannelTurnItem(it, artwork, prominent = true) }
-                    if (next.partial) Text("Partial turn", color = ChannelPhoneColors.Muted)
-                }
-            }
-            }
-        }
-        val remainder = board.current?.items.orEmpty().drop(1)
-        if (remainder.isNotEmpty()) item("remainder-title") { Text("This turn", style = MaterialTheme.typography.titleMedium) }
-        items(remainder, key = { "current:${it.key}" }) { ChannelTurnItem(it, artwork); HorizontalDivider(color = ChannelPhoneColors.Raised) }
-        if (model is ChannelBoardReadModel.Finite && model.session != null && onApplyUpcoming != null) item("edit-upcoming") {
-            FiniteUpcomingEditor(model.session, onApplyUpcoming)
-        }
-        item("future-title") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (next != null) "Later turns" else "Upcoming turns", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onForecast) { Text("Refresh") }
-            }
-            if (board.forecastStale) Text("Forecast may have changed.", color = ChannelPhoneColors.Muted)
-        }
-        items(if (next != null) board.future.drop(1) else board.future, key = { "future:${it.key}" }) { turn ->
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                turn.items.forEach { ChannelTurnItem(it, artwork) }
-                if (turn.partial) Text("Partial turn", color = ChannelPhoneColors.Muted)
-                HorizontalDivider(color = ChannelPhoneColors.Raised)
-            }
-        }
-        if (board.future.size <= (if (next != null) 1 else 0)) item("future-empty") { Text(if (next != null) "No later turns." else "No upcoming turns.", color = ChannelPhoneColors.Muted) }
-        if (board.hasMore) item("more") { Text("More turns available.", color = ChannelPhoneColors.Muted) }
-        if (model is ChannelBoardReadModel.Personal) item("sources") {
-            Text("Sources", style = MaterialTheme.typography.titleMedium)
-            Text("${model.definition.sources.size} ${if (model.definition.sources.size == 1) "source" else "sources"}", color = ChannelPhoneColors.Muted)
-            TextButton(onManage) { Text("Sources and forecast") }
         }
     }
-}
-}
-}
-@Composable
-internal fun ChannelTurnItem(item: ChannelItemPresentation, artwork: PhoneChannelArtwork, current: Boolean = false, prominent: Boolean = false) {
-    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        artwork(item.posterId?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }, item.seriesTitle ?: item.title,
-            Modifier.width(if (current || prominent) 88.dp else 72.dp).aspectRatio(2f / 3f))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(item.seriesTitle ?: item.title, style = MaterialTheme.typography.titleMedium)
-            if (item.seriesTitle != null) Text(listOfNotNull(item.episodeLabel, item.title).joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
-            else {
-                item.episodeLabel?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                if (item.mediaId.kind == "episode") Text("Series unavailable", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            if (current) Text(channelTime(item.positionMs) + (item.durationMs?.let { " / ${channelTime(it)}" } ?: ""), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
-            Text(item.progressPolicy.phoneLabel(), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
-        }
+    editing?.let { base ->
+        if (onApplyUpcoming != null) UpcomingSheet(base, finite, board.canEdit, { editing = null }, onApplyUpcoming)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FiniteUpcomingEditor(session: FiniteChannelSession, onApply: (String, List<String>) -> Unit) {
-    var draft by remember(session.id) { mutableStateOf<List<FiniteEntry>?>(null) }
-    LaunchedEffect(session.lineup.id) { draft = null }
-    val current = draft
-    if (current == null) {
-        if (session.lineup.entries.size > session.cursor + 1) TextButton(onClick = { draft = session.lineup.entries.drop(session.cursor + 1) }) { Text("Edit upcoming") }
-        return
+private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureFence?, displayedRemotePlay: ChannelDisplayedRemotePlay?,
+    onPlay: () -> Unit, onNext: () -> Unit) {
+    val selectedRemote = model.localPlay.reason == "channel_selected_destination_requires_companion"
+    val remote = displayedRemotePlay?.takeIf { it.matches(fence, model) }
+    val action = model.localPlay.action
+    val otherDevice = model.localPlay.reason == "channel_playback_owned_by_another_device"
+    var confirm by remember(fence, action, otherDevice) { mutableStateOf(false) }
+    val label = if (selectedRemote) "Play channel" else when (action) {
+        ChannelLocalPlayAction.TakeOver -> if (otherDevice) "Play here" else "Switch here"
+        ChannelLocalPlayAction.Start -> if (model is ChannelBoardReadModel.Finite && model.session?.status == FiniteSessionStatus.Exhausted) "Start again" else "Play channel"
+        ChannelLocalPlayAction.Switch -> "Switch channel"
+        ChannelLocalPlayAction.RetryCurrent, ChannelLocalPlayAction.RetryRefusedLaunch -> "Retry playback"
+        ChannelLocalPlayAction.Resume -> "Resume"
+        null -> "Play channel"
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Upcoming lineup", style = MaterialTheme.typography.titleMedium)
-        current.forEachIndexed { index, entry ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(entry.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                TextButton(enabled = index > 0, onClick = { draft = current.toMutableList().also { it.add(index - 1, it.removeAt(index)) } }) { Text("Up") }
-                TextButton(enabled = index < current.lastIndex, onClick = { draft = current.toMutableList().also { it.add(index + 1, it.removeAt(index)) } }) { Text("Down") }
-                TextButton(enabled = !entry.locked, onClick = { draft = current.filterIndexed { at, _ -> at != index } }) { Text("Remove") }
-            }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = {
+            if (selectedRemote) remote?.stage(fence, model)
+            else if (otherDevice) confirm = true
+            else onPlay()
+        }, enabled = if (selectedRemote) remote?.eligibleIdleTarget == true else action != null,
+            colors = ButtonDefaults.buttonColors(containerColor = ModernBrowseTheme.PlayAction, contentColor = ChannelPhoneColors.Canvas),
+            shape = RoundedCornerShape(8.dp), modifier = Modifier.heightIn(min = 48.dp)) {
+            Icon(Icons.Default.PlayArrow, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text(label, fontWeight = FontWeight.SemiBold)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = { onApply(session.lineup.id, current.map { it.occurrence_id }) }) { Text("Apply upcoming") }
-            TextButton(onClick = { draft = null }) { Text("Cancel") }
+        if (!selectedRemote && !otherDevice && model.canNextTurn) {
+            ChannelButton(if (model is ChannelBoardReadModel.Finite) "Next title" else "Next turn", onClick = onNext)
         }
+    }
+    val reason = when {
+        selectedRemote && remote?.eligibleIdleTarget != true -> "Use the selected player’s controls."
+        otherDevice -> "Selected on another device."
+        model.localPlay.reason in setOf("channel_cross_kind_switch_unavailable", "channel_switch_capture_unavailable") -> "Exit the current channel before switching."
+        model.localPlay.reason == "channel_target_unavailable" -> "This channel is unavailable. Refresh the guide."
+        else -> null
+    }
+    if (reason != null) Text(reason, color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Play on this device?") },
+        text = { Text("This takes control from the other device and uses the last saved position.") },
+        confirmButton = { TextButton({ confirm = false; onPlay() }) { Text("Play here") } },
+        dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
+}
+
+@Composable
+internal fun ChannelTurnItem(item: ChannelItemPresentation, artwork: PhoneChannelArtwork, current: Boolean = false,
+    prominent: Boolean = false, onDetails: ((ChannelItemPresentation) -> Unit)? = null) {
+    val click = if (onDetails != null) Modifier.clickable(onClickLabel = "View details for ${item.title}") { onDetails(item) } else Modifier
+    Row(Modifier.fillMaxWidth().then(click).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        artwork(item.posterId?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }, item.seriesTitle ?: item.title,
+            Modifier.width(if (current || prominent) 82.dp else 56.dp).aspectRatio(2f / 3f))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(item.seriesTitle ?: item.title, style = if (current) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
+            if (item.seriesTitle != null) Text(listOfNotNull(item.episodeLabel, item.title).joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+            else item.episodeLabel?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            if (current || prominent) Text(item.progressPolicy.phoneLabel(), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+            ChannelProgress(item.positionMs, item.durationMs)
+        }
+        if (onDetails != null) Text("›", color = ChannelPhoneColors.Accent, style = MaterialTheme.typography.titleLarge)
     }
 }
