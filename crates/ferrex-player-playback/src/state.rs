@@ -182,6 +182,9 @@ pub struct PlayerDomainState {
     pub show_settings: bool,
     pub queue: Option<ferrex_presentation::queue::Queue>,
     pub queue_items: Vec<ferrex_presentation::queue::QueueItem>,
+    /// Projection of the server's channel transport capabilities for this queue.
+    pub channel_item_navigation: bool,
+    pub channel_allows_turn_skip: bool,
     pub queue_open: bool,
     pub queue_offset: u32,
     pub queue_catalogue_generation: Option<u64>,
@@ -395,6 +398,8 @@ impl Default for PlayerDomainState {
             show_settings: false,
             queue: None,
             queue_items: Vec::new(),
+            channel_item_navigation: false,
+            channel_allows_turn_skip: false,
             queue_open: false,
             queue_offset: 0,
             queue_catalogue_generation: None,
@@ -434,6 +439,24 @@ impl Default for PlayerDomainState {
     profiling::all_functions
 )]
 impl PlayerDomainState {
+    /// Keep Next turn separate from Next title. A turn can be
+    /// suspended even on its last title, except during item replay.
+    pub fn skip_turn_id(&self) -> Option<uuid::Uuid> {
+        let crate::channel_mode::PlaybackContext::Channel(ticket) =
+            &self.playback_context
+        else {
+            return None;
+        };
+        let queue = self.queue.as_ref()?;
+        (self.channel_item_navigation && self.channel_allows_turn_skip && !self.channel_suspended
+            && queue.facts.source == ferrex_presentation::queue::QueueSource::Channel && queue.can_next
+            && queue.facts.current_key.as_ref() == Some(&ticket.occurrence_id.to_string())
+            && matches!(&self.identified_playback,
+                Some(crate::channel_mode::IdentifiedPlaybackBinding::PersonalChannel(current))
+                if &crate::channel_mode::ChannelPlaybackTicket::from(current.ticket.clone()) == ticket))
+            .then_some(ticket.directive_id)
+    }
+
     /// The native EOF still belongs to this admitted installation. The
     /// ordinary progress writer and party queue use the same boundary.
     pub fn admits_playback_end(
@@ -495,6 +518,8 @@ impl PlayerDomainState {
         self.begin_playback_attempt();
         self.last_finished_attempt = Some(finished);
         self.channel_suspended = false;
+        self.channel_item_navigation = false;
+        self.channel_allows_turn_skip = false;
         self.playback_context = Default::default();
         self.identified_playback = None;
         self.pending_identified_playback = None;

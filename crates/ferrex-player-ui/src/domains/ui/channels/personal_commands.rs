@@ -481,6 +481,8 @@ async fn read(
             }
             api.check_current()?;
             Ok(ReadResponse::DirectoryStandard {
+                item_navigation: capabilities.item_navigation_version
+                    == Some(1),
                 facts,
                 limits: ready,
                 channels,
@@ -1229,6 +1231,7 @@ pub fn board(
         .collect::<PersonalResult<_>>()?;
     let names: HashMap<_, _> =
         sources.iter().map(|s| (s.id, s.title.clone())).collect();
+    let replaying = session.is_some_and(|s| s.replaying_item());
     let current = session.and_then(|s| {
         s.current_turn.as_ref().map(|t| TurnView {
             key: t.turn_id.to_string(),
@@ -1242,33 +1245,42 @@ pub fn board(
             items: t
                 .items
                 .iter()
+                // Appended only for display. The server still owns all
+                // navigation, and this delivery can belong to another turn.
+                .chain(s.next_item.iter().filter(|next| {
+                    replaying
+                        && t.items.iter().all(|item| {
+                            item.occurrence_id != next.occurrence_id
+                        })
+                }))
                 .enumerate()
-                .map(|(index, i)| ItemView {
-                    media_id: i.media_id,
-                    title: if i.notice.is_some() {
-                        "Unavailable programme".into()
-                    } else {
-                        i.title.clone()
-                    },
-                    subtitle: i
-                        .notice
-                        .as_ref()
-                        .map(|notice| notice.message.clone())
-                        .or_else(|| subtitle(i.canonical_media_key)),
-                    duration_ms: if index == usize::from(s.item_index) {
-                        s.duration_ms.or(i.duration_ms)
-                    } else {
-                        i.duration_ms
-                    },
-                    position_ms: if index == usize::from(s.item_index) {
-                        s.position_ms
-                    } else {
-                        i.initial_position_ms
-                    },
-                    occurrence_id: i
-                        .notice
-                        .is_none()
-                        .then_some(i.occurrence_id),
+                .map(|(index, i)| {
+                    if s.item_withdrawn(i.occurrence_id) {
+                        return ItemView {
+                            media_id: MediaID::default(),
+                            title: "Unavailable programme".into(),
+                            subtitle: None,
+                            duration_ms: None,
+                            position_ms: 0,
+                            occurrence_id: None,
+                        };
+                    }
+                    ItemView {
+                        media_id: i.media_id,
+                        title: i.title.clone(),
+                        subtitle: subtitle(i.canonical_media_key),
+                        duration_ms: if index == usize::from(s.item_index) {
+                            s.duration_ms.or(i.duration_ms)
+                        } else {
+                            i.duration_ms
+                        },
+                        position_ms: if index == usize::from(s.item_index) {
+                            s.position_ms
+                        } else {
+                            i.initial_position_ms
+                        },
+                        occurrence_id: Some(i.occurrence_id),
+                    }
                 })
                 .collect(),
         })
@@ -1303,6 +1315,7 @@ pub fn board(
             _ => PlaybackStatus::Ready,
         },
         has_started: current.is_some(),
+        replaying,
         current,
         item_index: session.map_or(0, |s| usize::from(s.item_index)),
         future: session.map_or_else(ForecastView::default, |s| {

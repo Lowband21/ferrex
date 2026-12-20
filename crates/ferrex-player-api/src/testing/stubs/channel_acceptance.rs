@@ -62,6 +62,7 @@ pub(super) struct ChannelAcceptanceFixture {
     command_receipts:
         HashMap<Uuid, (ChannelCommandRequest, ChannelCommandResponse)>,
     pub lose_next_save_response: bool,
+    pub item_navigation: bool,
 }
 
 fn invalid(detail: impl Into<String>) -> RepositoryError {
@@ -235,6 +236,7 @@ impl ChannelAcceptanceFixture {
             write_receipts: HashMap::new(),
             command_receipts: HashMap::new(),
             lose_next_save_response: false,
+            item_navigation: false,
         })
     }
 
@@ -630,6 +632,19 @@ impl super::TestApiService {
             .as_ref()
             .map(|f| f.effects.clone())
             .unwrap_or_default()
+    }
+    /// Advertise navigation on every guide reload during this visit.
+    /// Keep the older command path available to compatibility fixtures.
+    pub fn enable_channel_acceptance_item_navigation(
+        &self,
+    ) -> RepositoryResult<()> {
+        let mut state = self.inner.write().expect("lock poisoned");
+        state
+            .channel_acceptance
+            .as_mut()
+            .ok_or_else(|| invalid("Acceptance fixture is not configured"))?
+            .item_navigation = true;
+        Ok(())
     }
     /// The next newly committed write loses its response once; receipt replay
     /// does not commit or lose another response. No controller events are injected.

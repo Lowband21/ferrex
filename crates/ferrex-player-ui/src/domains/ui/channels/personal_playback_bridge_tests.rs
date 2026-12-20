@@ -224,6 +224,7 @@ async fn personal_bridge_uncertain_retry_preserves_request_and_late_receipt_cann
         session_revision: Some(3),
         definition_revision: Some(1),
         active_ticket: Some(ticket.clone()),
+        item_replay: false,
     };
     let capture = Capture::intent(
         &mut state,
@@ -231,6 +232,24 @@ async fn personal_bridge_uncertain_retry_preserves_request_and_late_receipt_cann
         PlaybackIntent::NextTurn(ticket.ticket.channel_id),
     )
     .unwrap();
+    // The same guide button on a replay must advance one delivery
+    // with the exact outgoing sample, never suspend the original turn again.
+    let mut replay = Runtime::new(client.personal_channel_api().unwrap());
+    capture
+        .clone()
+        .prepare(
+            &mut replay,
+            Context {
+                item_replay: true,
+                ..context.clone()
+            },
+        )
+        .unwrap();
+    assert!(
+        matches!(replay.commands.pending.as_ref().map(|r| &r.command),
+        Some(PersonalChannelCommand::NextItem { ticket: bound, observation: Some(sample) })
+            if bound == &ticket && sample.position_ms == 42_000)
+    );
     let pending = capture
         .clone()
         .prepare(&mut runtime, context.clone())

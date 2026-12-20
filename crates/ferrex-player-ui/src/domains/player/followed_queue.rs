@@ -39,7 +39,7 @@ pub(crate) fn projection(
         if let Some((facts, mut items)) = super::queue::channel_document_queue(state, document,
             channel.title.as_str().into(), current.clone(), true)
         {
-            if let Some(item) = items.iter_mut().find(|item| Some(&item.key) == current.as_ref()) {
+            if let Some(item) = items.iter_mut().find(|item| item.media_id.is_some() && Some(&item.key) == current.as_ref()) {
                 item.position_ms = position_us / 1000;
                 item.duration_ms = session.duration_us.map(|value| value / 1000).or(item.duration_ms);
             }
@@ -328,7 +328,7 @@ mod tests {
                 serde_json::from_value(serde_json::json!({"kind":"personal","session":session})).unwrap();
             let (facts, items) = super::super::queue::channel_document_queue(
                 &state,
-                document,
+                document.clone(),
                 "Channel".into(),
                 Some(id(index + 1).to_string()),
                 true,
@@ -345,6 +345,43 @@ mod tests {
                 "B1"
             }));
             assert!(queue.can_next && !queue.can_jump);
+
+            // A refresh can revoke a committed item and invalidate an older forecast.
+            // A host must still show the retained place without resolving that item's identity.
+            use ferrex_core::api::types::channels::{
+                ChannelItemNotice, ChannelSessionDocument,
+            };
+            let ChannelSessionDocument::Personal(mut session) = document else {
+                unreachable!()
+            };
+            session.future.stale = true;
+            let hidden = &mut session.current_turn.as_mut().unwrap().items[1];
+            hidden.notice = Some(ChannelItemNotice {
+                code: "unavailable".into(),
+                message: "Permission changed".into(),
+            });
+            let (facts, items) = super::super::queue::channel_document_queue(
+                &state,
+                ChannelSessionDocument::Personal(session),
+                "Channel".into(),
+                Some(id(index + 1).to_string()),
+                true,
+            )
+            .unwrap();
+            assert_eq!(items.len(), 2);
+            assert!(facts.next.is_none());
+            let withheld = &items[1];
+            assert!(withheld.media_id.is_none() && withheld.poster.is_none());
+            assert!(
+                withheld.subtitle.is_empty() && withheld.duration_ms.is_none()
+            );
+            assert!(withheld.needs_attention && !withheld.available);
+            assert_eq!(withheld.title, "Unavailable programme");
+            let queue = queue_window(facts, 0, &items);
+            assert!(
+                !queue.up_next_label.contains("A2")
+                    && !queue.up_next_label.contains("B1")
+            );
         }
     }
 }

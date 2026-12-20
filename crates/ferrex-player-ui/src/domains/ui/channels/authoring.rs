@@ -1070,7 +1070,7 @@ mod tests {
                     vec![],
                     ChannelModeResponse::default(),
                     Uuid::new_v4(),
-                    false,
+                    Default::default(),
                 )),
             ),
         );
@@ -1094,7 +1094,7 @@ mod tests {
                     vec![],
                     ChannelModeResponse::default(),
                     Uuid::new_v4(),
-                    false,
+                    Default::default(),
                 )),
             ),
         );
@@ -1117,7 +1117,7 @@ mod tests {
                     vec![],
                     ChannelModeResponse::default(),
                     Uuid::new_v4(),
-                    false,
+                    Default::default(),
                 )),
             ),
         );

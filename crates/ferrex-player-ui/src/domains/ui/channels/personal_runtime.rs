@@ -86,7 +86,7 @@ impl Runtime {
             input,
         )
     }
-    /// Retained-owner Pause/LoadFailed captured before suspend/reset. Matching
+    /// Retained-owner controls captured before suspend/reset. Matching
     /// retries preserve the original command before inspecting newer input.
     pub fn prepare_captured_command(
         &mut self,
@@ -108,6 +108,20 @@ impl Runtime {
                 if input.observation.as_ref() == Some(observation) =>
             {
                 &observation.ticket
+            }
+            PersonalChannelCommand::NextItem {
+                ticket,
+                observation,
+            }
+            | PersonalChannelCommand::PreviousItem {
+                ticket,
+                observation,
+            } if input.observation == *observation
+                && observation
+                    .as_ref()
+                    .is_none_or(|sample| &sample.ticket == ticket) =>
+            {
+                ticket
             }
             PersonalChannelCommand::LoadFailed { ticket } => ticket,
             _ => {

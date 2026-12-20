@@ -99,6 +99,9 @@ impl Facts {
     ) {
         use wire::PersonalSessionStatus::*;
         self.selected = selected;
+        self.title = None;
+        self.position = 0;
+        self.duration = None;
         self.note = match session.status {
             Waiting => Some("Waiting for new episodes"),
             NeedsAttention => Some("Needs attention"),
@@ -110,9 +113,14 @@ impl Facts {
                 .current_turn
                 .as_ref()
                 .and_then(|t| t.items.get(usize::from(session.item_index)))
-            && item.notice.is_none()
-            && !item.title.trim().is_empty()
         {
+            if session.item_withdrawn(item.occurrence_id) {
+                self.note = Some("Needs attention");
+                return;
+            }
+            if item.title.trim().is_empty() {
+                return;
+            }
             self.title = Some(item.title.clone());
             self.position = session.position_ms;
             self.duration = session.duration_ms.or(item.duration_ms);

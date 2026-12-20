@@ -256,8 +256,21 @@ pub struct ChannelObservation {
 
 /// Requests to the authoritative channel controller. It assigns a stable
 /// command ID once and preserves it when retrying the HTTP operation.
+/// The controller resolves the adjacent delivery. No local queue index or
+/// guessed media ID may authorize a jump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelStep {
+    Previous,
+    Next,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelCommand {
+    Navigate {
+        step: ChannelStep,
+        ticket: ChannelPlaybackTicket,
+        observation: Option<ChannelObservation>,
+    },
     Observation(ChannelObservation),
     Skip {
         ticket: ChannelPlaybackTicket,

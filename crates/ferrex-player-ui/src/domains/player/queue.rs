@@ -51,8 +51,13 @@ pub(crate) fn upcoming(state: &State) -> Vec<ferrex_remote_core::wire::Item> {
 
 /// Refresh the currently visible queue without creating a playback owner.
 pub(crate) fn refresh(state: &mut State) {
-    if let Some((facts, items)) = channel_queue(state) {
+    let navigate = state.domains.ui.state.channels.personal.item_navigation;
+    state.domains.player.state.channel_item_navigation = false;
+    state.domains.player.state.channel_allows_turn_skip = false;
+    if let Some((facts, items, turn_skip)) = channel_queue(state, navigate) {
         let player = &mut state.domains.player.state;
+        player.channel_item_navigation = navigate;
+        player.channel_allows_turn_skip = turn_skip;
         let cursor = items
             .iter()
             .position(|item| Some(&item.key) == facts.current_key.as_ref())
@@ -233,7 +238,10 @@ pub(crate) fn refresh(state: &mut State) {
     patch_progress(state);
 }
 
-fn channel_queue(state: &State) -> Option<(QueueFacts, Vec<QueueItem>)> {
+fn channel_queue(
+    state: &State,
+    navigate: bool,
+) -> Option<(QueueFacts, Vec<QueueItem>, bool)> {
     use crate::domains::ui::channels::{
         playback_bridge::personal, remote_playback,
     };
@@ -250,13 +258,18 @@ fn channel_queue(state: &State) -> Option<(QueueFacts, Vec<QueueItem>)> {
             _ => None,
         })
         .map(|key| key.to_string());
-    channel_document_queue(
+    let turn_skip = matches!(&session,
+        ferrex_core::api::types::channels::ChannelSessionDocument::Personal(s)
+            if s.current_turn.is_some() && !s.replaying_item());
+    let (facts, items) = document_queue(
         state,
         session,
         title,
         current,
         remote_playback::queue_can_next(state),
-    )
+        navigate,
+    )?;
+    Some((facts, items, turn_skip))
 }
 
 pub(crate) fn channel_document_queue(
@@ -266,10 +279,23 @@ pub(crate) fn channel_document_queue(
     current: Option<String>,
     allow_next: bool,
 ) -> Option<(QueueFacts, Vec<QueueItem>)> {
+    // A followed destination has its own capability and action contract.
+    document_queue(state, session, title, current, allow_next, false)
+}
+
+fn document_queue(
+    state: &State,
+    session: ferrex_core::api::types::channels::ChannelSessionDocument,
+    title: String,
+    current: Option<String>,
+    allow_next: bool,
+    navigate: bool,
+) -> Option<(QueueFacts, Vec<QueueItem>)> {
     use ferrex_core::api::types::channels::{
         ChannelSessionDocument, ChannelSessionStatus, PersonalSessionStatus,
     };
     let mut rows = Vec::new();
+    let previous;
     let next;
     let natural_next;
     let next_turn;
@@ -287,6 +313,12 @@ pub(crate) fn channel_document_queue(
                     index < session.cursor,
                     false,
                 );
+                if entry.locked {
+                    if !row.subtitle.is_empty() {
+                        row.subtitle.push_str(" · ");
+                    }
+                    row.subtitle.push_str("Required");
+                }
                 if Some(&row.key) == current.as_ref() {
                     row.position_ms = session.position_ms;
                     row.duration_ms = session.duration_ms.or(row.duration_ms);
@@ -295,6 +327,16 @@ pub(crate) fn channel_document_queue(
                 }
                 rows.push(row);
             }
+            previous = session
+                .cursor
+                .checked_sub(1)
+                .filter(|_| {
+                    navigate
+                        && allow_next
+                        && session.status != ChannelSessionStatus::Exhausted
+                })
+                .and_then(|index| rows.get(index))
+                .cloned();
             next = rows.get(session.cursor + 1).cloned();
             natural_next = next.clone();
             next_turn = false;
@@ -305,6 +347,7 @@ pub(crate) fn channel_document_queue(
         ChannelSessionDocument::Personal(session) => {
             if let Some(turn) = &session.current_turn {
                 for (index, entry) in turn.items.iter().enumerate() {
+                    let withdrawn = session.item_withdrawn(entry.occurrence_id);
                     let mut row = channel_item(
                         state,
                         entry.occurrence_id.to_string(),
@@ -313,9 +356,9 @@ pub(crate) fn channel_document_queue(
                         entry.duration_ms,
                         entry.initial_position_ms,
                         index < usize::from(session.item_index),
-                        entry.notice.is_some(),
+                        withdrawn,
                     );
-                    if Some(&row.key) == current.as_ref() {
+                    if !withdrawn && Some(&row.key) == current.as_ref() {
                         row.position_ms = session.position_ms;
                         row.duration_ms =
                             session.duration_ms.or(row.duration_ms);
@@ -325,31 +368,85 @@ pub(crate) fn channel_document_queue(
                     rows.push(row);
                 }
             }
+            // A replay is one delivery long. Its real successor can belong
+            // to another turn, with more history before the next forecast.
+            let replay = session.next_item.as_ref().filter(|entry| {
+                !rows
+                    .iter()
+                    .any(|row| row.key == entry.occurrence_id.to_string())
+            });
+            if let Some(entry) = replay {
+                rows.push(channel_item(
+                    state,
+                    entry.occurrence_id.to_string(),
+                    entry.media_id,
+                    entry.title.clone(),
+                    entry.duration_ms,
+                    entry.initial_position_ms,
+                    false,
+                    session.item_withdrawn(entry.occurrence_id),
+                ));
+            }
             let next_turn_offset = rows.len();
-            for turn in &session.future.turns {
-                for (index, entry) in turn.items.iter().enumerate() {
-                    let mut row = channel_item(
-                        state,
-                        format!("forecast:{}:{index}", turn.preview_turn_key),
-                        entry.media_id,
-                        entry.title.clone(),
-                        entry.duration_ms,
-                        entry.resume_position_ms,
-                        false,
-                        false,
-                    );
-                    row.available = false;
-                    rows.push(row);
+            if !session.future.stale {
+                for turn in &session.future.turns {
+                    for (index, entry) in turn.items.iter().enumerate() {
+                        let mut row = channel_item(
+                            state,
+                            format!(
+                                "forecast:{}:{index}",
+                                turn.preview_turn_key
+                            ),
+                            entry.media_id,
+                            entry.title.clone(),
+                            entry.duration_ms,
+                            entry.resume_position_ms,
+                            false,
+                            false,
+                        );
+                        row.available = false;
+                        rows.push(row);
+                    }
                 }
             }
-            natural_next = rows
-                .iter()
-                .position(|row| Some(&row.key) == current.as_ref())
-                .and_then(|index| rows.get(index + 1))
-                .cloned();
-            next = rows.get(next_turn_offset).cloned();
-            next_turn = true;
-            can_next = allow_next;
+            // A previous delivery can be in another turn. Its authorized
+            // occurrence is the only source of a Previous label or action.
+            let neighbor = |entry: &ferrex_core::api::types::channels::CommittedTurnItem| {
+                channel_item(state, entry.occurrence_id.to_string(), entry.media_id,
+                    entry.title.clone(), entry.duration_ms, 0, false, false)
+            };
+            previous = session
+                .previous_item
+                .as_ref()
+                .filter(|entry| {
+                    navigate
+                        && allow_next
+                        && !session.item_withdrawn(entry.occurrence_id)
+                })
+                .map(neighbor);
+            natural_next = session
+                .next_item
+                .as_ref()
+                .and_then(|entry| {
+                    rows.iter()
+                        .find(|row| row.key == entry.occurrence_id.to_string())
+                })
+                .cloned()
+                .or_else(|| {
+                    rows.iter()
+                        .position(|row| Some(&row.key) == current.as_ref())
+                        .and_then(|index| rows.get(index + 1))
+                        .cloned()
+                });
+            next = if navigate {
+                natural_next.clone()
+            } else if session.replaying_item() {
+                None
+            } else {
+                rows.get(next_turn_offset).cloned()
+            };
+            next_turn = !navigate;
+            can_next = allow_next && (navigate || !session.replaying_item());
         }
     }
     Some((
@@ -358,7 +455,7 @@ pub(crate) fn channel_document_queue(
             title,
             current_key: current,
             total_entries: rows.len() as u32,
-            previous: None,
+            previous,
             next,
             channel_can_next: can_next,
             up_next: natural_next,
@@ -376,8 +473,23 @@ fn channel_item(
     duration_ms: Option<u64>,
     position_ms: u64,
     played: bool,
-    needs_attention: bool,
+    redacted: bool,
 ) -> QueueItem {
+    if redacted {
+        // Keep the row in order, without rehydrating revoked metadata from the local catalogue.
+        return QueueItem {
+            key,
+            media_id: None,
+            title: "Unavailable programme".into(),
+            subtitle: String::new(),
+            poster: None,
+            duration_ms: None,
+            position_ms: 0,
+            played: false,
+            needs_attention: true,
+            available: false,
+        };
+    }
     let episode = state
         .domains
         .ui
@@ -409,8 +521,8 @@ fn channel_item(
         duration_ms,
         position_ms,
         played,
-        needs_attention,
-        available: !needs_attention,
+        needs_attention: false,
+        available: true,
     }
 }
 
@@ -461,7 +573,7 @@ fn patch_progress(state: &mut State) {
             follower,
         );
         for row in &mut queue.entries {
-            if row.is_current {
+            if row.is_current && row.item.media_id.is_some() {
                 row.item.position_ms = duration
                     .map_or(position, |duration| position.min(duration));
                 row.item.duration_ms = duration.or(row.item.duration_ms);

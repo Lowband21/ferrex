@@ -142,6 +142,12 @@ impl ChannelsState {
         self.personal_finite = true;
     }
 }
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GuideSupport {
+    pub collections: bool,
+    pub item_navigation: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ChannelDraft {
     pub editing: Option<(Uuid, u64)>,
@@ -255,7 +261,12 @@ pub enum ChannelsMessage {
     Loaded(
         Uuid,
         Result<
-            (Vec<ChannelDefinition>, ChannelModeResponse, Uuid, bool),
+            (
+                Vec<ChannelDefinition>,
+                ChannelModeResponse,
+                Uuid,
+                GuideSupport,
+            ),
             String,
         >,
     ),
@@ -426,9 +437,13 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
                 definitions,
                 mode,
                 device_id,
-                capabilities
-                    .collection_source
-                    .is_some_and(|v| v.supports_v1()),
+                GuideSupport {
+                    collections: capabilities
+                        .collection_source
+                        .is_some_and(|v| v.supports_v1()),
+                    item_navigation: capabilities.item_navigation_version
+                        == Some(1),
+                },
             ))
         },
         move |result| ChannelsMessage::Loaded(request_id, result),
@@ -686,6 +701,8 @@ fn send_command_with_id(
             | ChannelCommand::Switch { .. }
             | ChannelCommand::Exit { .. }
             | ChannelCommand::Advance { .. }
+            | ChannelCommand::NextItem { .. }
+            | ChannelCommand::PreviousItem { .. }
     ) {
         s.runtime_notice = None;
     }
@@ -714,6 +731,8 @@ fn send_command_with_id(
             Some(observation.ticket.channel_id)
         }
         ChannelCommand::Advance { ticket, .. }
+        | ChannelCommand::PreviousItem { ticket, .. }
+        | ChannelCommand::NextItem { ticket, .. }
         | ChannelCommand::LoadFailed { ticket } => Some(ticket.channel_id),
         _ => s.mode.mode.active_channel_id,
     };
@@ -803,6 +822,8 @@ fn retry_command(state: &mut State) -> Task<DomainMessage> {
                 let critical = matches!(
                     request.command,
                     ChannelCommand::Advance { .. }
+                        | ChannelCommand::NextItem { .. }
+                        | ChannelCommand::PreviousItem { .. }
                         | ChannelCommand::Exit { .. }
                 );
                 let mut uncertain = false;
@@ -1030,6 +1051,8 @@ pub fn update(
                             ChannelCommand::Checkpoint { .. }
                                 | ChannelCommand::Pause { .. }
                                 | ChannelCommand::Advance { .. }
+                                | ChannelCommand::NextItem { .. }
+                                | ChannelCommand::PreviousItem { .. }
                                 | ChannelCommand::LoadFailed { .. }
                         )
                         && command_matches_active(
@@ -1294,9 +1317,10 @@ pub fn update(
                 });
             s.upcoming_applied = false;
             match result {
-                Ok((definitions, mode, device_id, collection_supported)) => {
-                    s.collection_supported = collection_supported;
-                    if !collection_supported {
+                Ok((definitions, mode, device_id, support)) => {
+                    s.personal.item_navigation = support.item_navigation;
+                    s.collection_supported = support.collections;
+                    if !support.collections {
                         s.lineup.collections = None;
                     }
                     s.device_id = device_id;
@@ -3169,6 +3193,8 @@ fn command_matches_active(
         ChannelCommand::Checkpoint { observation }
         | ChannelCommand::Pause { observation } => Some(&observation.ticket),
         ChannelCommand::Advance { ticket, .. }
+        | ChannelCommand::PreviousItem { ticket, .. }
+        | ChannelCommand::NextItem { ticket, .. }
         | ChannelCommand::LoadFailed { ticket } => Some(ticket),
         ChannelCommand::Switch { observation, .. }
         | ChannelCommand::Exit { observation } => {
@@ -3708,7 +3734,7 @@ mod tests {
                     latest.mode.revision += 1;
                     latest.sessions[0].revision += 1;
                 }
-                Ok((vec![], latest.clone(), s.device_id, false))
+                Ok((vec![], latest.clone(), s.device_id, Default::default()))
             };
             drop(update(&mut state, ChannelsMessage::Loaded(reload, answer)));
             let s = &state.domains.ui.state.channels;

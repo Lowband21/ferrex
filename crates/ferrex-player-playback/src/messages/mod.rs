@@ -110,6 +110,8 @@ pub enum PlayerMessage {
     // Episode navigation
     NextEpisode,
     PreviousEpisode,
+    /// Move past the remaining titles of this specific personal turn.
+    SkipChannelTurn(uuid::Uuid),
 
     // Video events
     VideoLoaded(bool), // Success flag
@@ -283,6 +285,7 @@ impl fmt::Debug for PlayerMessage {
             // Episode navigation
             PlayerMessage::NextEpisode => write!(f, "NextEpisode"),
             PlayerMessage::PreviousEpisode => write!(f, "PreviousEpisode"),
+            PlayerMessage::SkipChannelTurn(_) => write!(f, "SkipChannelTurn"),
 
             // Video events
             PlayerMessage::VideoLoaded(success) => {

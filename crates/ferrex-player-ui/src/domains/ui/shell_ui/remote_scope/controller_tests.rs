@@ -3080,6 +3080,7 @@ async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_
                 turn_size: TurnSize::OneItem,
                 status: PlaybackStatus::Ready,
                 has_started: false,
+                replaying: false,
                 current: None,
                 item_index: 0,
                 future: ForecastView::default(),

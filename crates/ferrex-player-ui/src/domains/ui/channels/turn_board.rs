@@ -133,7 +133,14 @@ pub(super) fn view<'a>(
             content = content.push(spotlight(state, c, board));
             if let Some(turn) = &board.current {
                 if turn.items.len() > board.item_index + 1 {
-                    content = content.push(c.label("Next in this turn", 19.));
+                    content = content.push(c.label(
+                        if board.replaying {
+                            "Next title"
+                        } else {
+                            "Next in this turn"
+                        },
+                        19.,
+                    ));
                     for (index, item) in
                         turn.items.iter().enumerate().skip(board.item_index + 1)
                     {
@@ -434,11 +441,15 @@ fn spotlight<'a>(
         };
         body = body.push(
             c.label(
-                format!(
-                    "{top}  ·  {} of {} in this turn",
-                    board.item_index + 1,
-                    turn.items.len()
-                ),
+                if board.replaying {
+                    format!("{top}  ·  Replay")
+                } else {
+                    format!(
+                        "{top}  ·  {} of {} in this turn",
+                        board.item_index + 1,
+                        turn.items.len()
+                    )
+                },
                 15.,
             )
             .color(p.accent),
@@ -514,9 +525,13 @@ fn spotlight<'a>(
                     true,
                 ));
             }
-            if retained {
+            if retained && (!board.replaying || state.item_navigation) {
                 controls = controls.push(c.action(
-                    "Next turn",
+                    if board.replaying {
+                        "Next title"
+                    } else {
+                        "Next turn"
+                    },
                     Message::NextTurn(id),
                     idle,
                     false,

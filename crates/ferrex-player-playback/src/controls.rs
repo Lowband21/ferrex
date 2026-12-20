@@ -331,11 +331,20 @@ impl PlayerDomainState {
                 )
                 .size(24.0 * scale)
                 .width(Length::Fill),
+                self.skip_turn_id().map(|id| button(text("Next turn"))
+                    .on_press(PlayerMessage::SkipChannelTurn(id))),
                 button(text("Close")).on_press(PlayerMessage::ToggleQueue)
             ]
+            .spacing(8.0 * scale)
             .align_y(Alignment::Center)
         ]
         .spacing(12.0 * scale);
+        if self.skip_turn_id().is_some() {
+            content = content.push(
+                text("Next turn saves the rest of this turn for later.")
+                    .size(14. * scale),
+            );
+        }
         if let Some(queue) = &self.queue {
             let mut entries = column![].spacing(4.0 * scale);
             let channel = queue.facts.source == QueueSource::Channel;
@@ -359,7 +368,8 @@ impl PlayerDomainState {
                             .offset
                             .saturating_add(index as u32)
                             .saturating_add(1),
-                        queue.facts.channel_next_turn,
+                        queue.facts.channel_next_turn || matches!(&self.identified_playback,
+                            Some(crate::channel_mode::IdentifiedPlaybackBinding::PersonalChannel(_))),
                         scale,
                     ));
                     continue;
@@ -447,8 +457,7 @@ impl PlayerDomainState {
             })
             .size(14.0 * scale)
             .color(iced::Color::WHITE);
-            // A rotation advances to the next turn, even if more episodes
-            // remain in this turn. Match the guide and remote's action label.
+            // Match the server-backed action. Older rotations advance a whole turn.
             let channel = self
                 .queue
                 .as_ref()

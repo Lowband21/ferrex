@@ -98,6 +98,7 @@ pub enum ReadResponse {
         channels: Vec<ChannelRow>,
     },
     DirectoryStandard {
+        item_navigation: bool,
         facts: guide::GuideFacts,
         limits: Option<Limits>,
         channels: Vec<ChannelRow>,
@@ -327,6 +328,8 @@ pub struct PersonalState {
     pub visible: bool,
     pub presentation: Presentation,
     pub limits: Option<Limits>,
+    /// Only an exact v1 response for this authority enables item controls.
+    pub item_navigation: bool,
     pub capability_checked: bool,
     pub standard: Option<
         ferrex_player_api::channels::StandardDesktopChannelsCapabilityV1,
@@ -1697,6 +1700,7 @@ fn read_completed(
                 state.limits = limits;
                 state.channels = channels;
                 state.capability_checked = true;
+                state.item_navigation = false;
                 state.standard = None;
                 state.guide.facts.clear();
                 state.guide.confirm = None;
@@ -1704,6 +1708,7 @@ fn read_completed(
                 state.error = None;
             }
             Ok(ReadResponse::DirectoryStandard {
+                item_navigation,
                 facts,
                 limits,
                 channels,
@@ -1713,6 +1718,7 @@ fn read_completed(
                 state.limits = limits;
                 state.channels = channels;
                 state.standard = standard;
+                state.item_navigation = item_navigation;
                 state.guide.facts = facts;
                 state.guide.confirm = None;
                 state.selection.missing_route = false;
@@ -2239,6 +2245,7 @@ mod tests {
             turn_size: TurnSize::OneItem,
             status: PlaybackStatus::Ready,
             has_started: false,
+            replaying: false,
             current: None,
             item_index: 0,
             future: ForecastView::default(),

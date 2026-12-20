@@ -445,6 +445,7 @@ pub struct Prepared {
     definition: ChannelDocument,
     device: Uuid,
     limits: personal::model::Limits,
+    item_navigation: bool,
 }
 #[derive(Debug, Default)]
 pub struct StateData {
@@ -2142,6 +2143,7 @@ fn activate(state: &mut State, mut action: Action) -> Task<DomainMessage> {
                 .and_then(personal::commands::limits)
                 .ok_or(())?;
             let prepared = Prepared {
+                item_navigation: caps.item_navigation_version == Some(1),
                 mode,
                 session,
                 definition: definition.map_err(|_| ())?,
@@ -2194,6 +2196,8 @@ fn prepared(
     }
     let bound = crate::domains::ui::channels::personal_root::synchronize(state);
     data_mut(state).submitted = Some(action.projection);
+    state.domains.ui.state.channels.personal.item_navigation =
+        prepared.item_navigation;
     match (prepared.definition, prepared.session) {
         (
             ChannelDocument::Personal(_),

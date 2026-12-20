@@ -95,6 +95,7 @@ enum TrackChoice {
     Audio(TrackId),
     Queue(String, u64),
     QueuePage(u32),
+    SkipTurn(uuid::Uuid),
     Close(PlayerMenu),
 }
 impl TrackChoice {
@@ -107,6 +108,7 @@ impl TrackChoice {
             Self::Queue(key, attempt) => {
                 PlayerMessage::QueueJump(key.clone(), *attempt)
             }
+            Self::SkipTurn(id) => PlayerMessage::SkipChannelTurn(*id),
             Self::QueuePage(offset) => PlayerMessage::QueuePage(*offset),
             Self::Close(PlayerMenu::Queue) => PlayerMessage::ToggleQueue,
             Self::Close(PlayerMenu::Subtitles) => {
@@ -152,6 +154,12 @@ fn track_choices(
                 })
                 .unwrap_or_default();
             if let Some(queue) = &player.queue {
+                if let (Some(id), Some(at)) = (
+                    player.skip_turn_id(),
+                    queue.entries.iter().position(|row| row.is_current),
+                ) {
+                    rows.insert(at + 1, TrackChoice::SkipTurn(id));
+                }
                 if queue.offset > 0 {
                     rows.push(TrackChoice::QueuePage(
                         queue.offset.saturating_sub(256),
@@ -609,7 +617,9 @@ impl TenFootPlayerInputSnapshot {
                     |choice| {
                         if matches!(
                             choice,
-                            TrackChoice::Close(_) | TrackChoice::Subtitle(_)
+                            TrackChoice::Close(_)
+                                | TrackChoice::Subtitle(_)
+                                | TrackChoice::SkipTurn(_)
                         ) {
                             dismiss_menu_focus(menu);
                         }
@@ -1174,13 +1184,14 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             TrackChoice::Subtitle(None) => "Off".to_owned(),
             TrackChoice::Subtitle(Some(id)) => player.available_subtitle_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_subtitle_track),
             TrackChoice::Audio(id) => player.available_audio_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_audio_track),
+            TrackChoice::SkipTurn(_) => "Next turn · Save the rest for later".into(),
             TrackChoice::Queue(key, _) => player.queue.as_ref().and_then(|queue|{
-                let row=queue.entries.iter().find(|row| row.item.key == *key)?;
+                let (index, row)=queue.entries.iter().enumerate().find(|(_,row)| row.item.key == *key)?;
                 let channel=channel_lineup(player);
-                let status=if channel{ferrex_player_playback::controls::lineup_status(row,queue.facts.channel_next_turn)}
+                let status=if channel{ferrex_player_playback::controls::lineup_status(row,queue.facts.channel_next_turn || matches!(&player.identified_playback,Some(ferrex_player_playback::channel_mode::IdentifiedPlaybackBinding::PersonalChannel(_))))}
                     else{&row.status_label};
                 let mut parts=Vec::new();
-                if channel{parts.push(format!("{:02}",queue.offset.saturating_add(position as u32).saturating_add(1)));}
+                if channel{parts.push(format!("{:02}",queue.offset.saturating_add(index as u32).saturating_add(1)));}
                 if !row.item.subtitle.trim().is_empty(){parts.push(row.item.subtitle.clone());}
                 parts.push(row.item.title.clone());
                 parts.push(status.to_owned());

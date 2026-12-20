@@ -1260,6 +1260,7 @@ pub fn intercept(
         | PlayerMessage::EditionSelected(_)
         | PlayerMessage::NextEpisode
         | PlayerMessage::PreviousEpisode
+        | PlayerMessage::SkipChannelTurn(_)
         | PlayerMessage::QueueJump(..)
         | PlayerMessage::PlayExternal
         | PlayerMessage::ToggleShuffle

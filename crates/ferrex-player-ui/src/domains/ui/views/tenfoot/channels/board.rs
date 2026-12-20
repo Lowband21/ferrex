@@ -56,6 +56,7 @@ pub(super) fn next_turn(
     (state.limits.is_some()
         && state.authority.is_some()
         && state.playback_pending.is_none()
+        && (!board.replaying || state.item_navigation)
         && !state.takeover_offered(board.channel_id)
         && board
             .current
@@ -333,7 +334,9 @@ fn board_contents<'a>(
     let mut current = column![
         row![
             c.label(
-                if board.has_started {
+                if board.replaying {
+                    "Replay"
+                } else if board.has_started {
                     "Current programme"
                 } else {
                     "First up"
@@ -375,7 +378,11 @@ fn board_contents<'a>(
             controls::retained_domain_action(
                 c,
                 personal::focus_id(&FocusKey::NextTurn(id)),
-                "Next turn",
+                if board.replaying {
+                    "Next title"
+                } else {
+                    "Next turn"
+                },
                 next_turn(state, board).map(controls::message),
                 false,
                 pending_focus.as_ref()
@@ -397,7 +404,10 @@ fn board_contents<'a>(
     );
     if let Some(turn) = &board.current {
         if let Some(item) = turn.items.get(board.item_index) {
-            current = current.push(c.muted(c.turn_caption(turn, item), 22.));
+            if item.occurrence_id.is_some() {
+                current =
+                    current.push(c.muted(c.turn_caption(turn, item), 22.));
+            }
             current = current.push(item_row(
                 state,
                 c,
@@ -436,7 +446,14 @@ fn board_contents<'a>(
     content = content.push(playback_status(state, c, id));
     if let Some(turn) = &board.current {
         if turn.items.len() > board.item_index.saturating_add(1) {
-            content = content.push(c.label("Next in this turn", 28.));
+            content = content.push(c.label(
+                if board.replaying {
+                    "Next title"
+                } else {
+                    "Next in this turn"
+                },
+                28.,
+            ));
             for (index, item) in
                 turn.items.iter().enumerate().skip(board.item_index + 1)
             {
@@ -514,6 +531,15 @@ fn item_row<'a>(
         column![c.label(&item.title, if current { 32.0 } else { 28.0 })]
             .spacing(c.scale(8.0))
             .width(Length::Fill);
+    if item.occurrence_id.is_none() {
+        if let Some(message) = &item.subtitle {
+            copy = copy.push(c.muted(message, 24.));
+        }
+        return container(copy)
+            .padding(c.scale(18.))
+            .width(Length::Fill)
+            .into();
+    }
     if let Some(subtitle) = c.item_subtitle(item) {
         copy = copy.push(c.muted(subtitle, 24.0));
     }
@@ -529,15 +555,13 @@ fn item_row<'a>(
         .map(|id| id.to_string())
         .unwrap_or_else(|| format!("{index}:{:?}", item.media_id));
     let mut links = row![].spacing(c.scale(12.));
-    if item.occurrence_id.is_some() {
-        links = links.push(controls::action(
-            c,
-            "Details",
-            detail(state, item, turn, index),
-            true,
-            false,
-        ));
-    }
+    links = links.push(controls::action(
+        c,
+        "Details",
+        detail(state, item, turn, index),
+        true,
+        false,
+    ));
     links = links.push(controls::domain_action(
         c,
         iced::widget::Id::from(format!("tenfoot-watch:{turn}:{occurrence}")),

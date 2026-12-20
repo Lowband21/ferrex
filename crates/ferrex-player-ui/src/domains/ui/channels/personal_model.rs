@@ -789,6 +789,8 @@ pub struct Board {
     pub turn_size: TurnSize,
     pub status: PlaybackStatus,
     pub has_started: bool,
+    /// History precedes forecast, with a new occurrence for each replay.
+    pub replaying: bool,
     pub current: Option<TurnView>,
     pub item_index: usize,
     pub future: ForecastView,

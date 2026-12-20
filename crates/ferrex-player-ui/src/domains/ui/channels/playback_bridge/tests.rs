@@ -100,6 +100,8 @@ pub(super) fn playing() -> (State, ChannelPlaybackTicket) {
 enum DurableControl {
     Pause,
     Next,
+    Previous,
+    Turn(Uuid),
     Exit,
 }
 
@@ -126,6 +128,20 @@ async fn captured_control(
                 })
                 .into(),
             ))
+        }
+        DurableControl::Previous => {
+            crate::domains::player::update::update_player(
+                state,
+                PlayerMessage::PreviousEpisode,
+            )
+            .task
+        }
+        DurableControl::Turn(id) => {
+            crate::domains::player::update::update_player(
+                state,
+                PlayerMessage::SkipChannelTurn(id),
+            )
+            .task
         }
         DurableControl::Next => {
             crate::domains::player::update::update_player(
@@ -161,9 +177,7 @@ async fn captured_control(
     messages
 }
 
-#[tokio::test]
-async fn player_next_preserves_personal_viewing_identity_and_sample_in_one_skip_turn()
- {
+fn personal_turn() -> (State, PersonalChannelPlaybackTicket) {
     let (mut state, _) = playing();
     let wire:serde_json::Value=serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -173,6 +187,10 @@ async fn player_next_preserves_personal_viewing_identity_and_sample_in_one_skip_
         serde_json::from_value(wire["data"]["session"]["session"].clone())
             .unwrap();
     session.status = PersonalSessionStatus::Playing;
+    let items = &mut session.current_turn.as_mut().unwrap().items;
+    items[1].notice = None;
+    session.previous_item = Some(items[0].clone());
+    session.next_item = Some(items[2].clone());
     let current = session.ticket.clone().unwrap();
     let definition = PersonalChannelDefinitionV2 {
         id: session.channel_id,
@@ -199,6 +217,13 @@ async fn player_next_preserves_personal_viewing_identity_and_sample_in_one_skip_
     player.identified_playback = Some(
         engine::IdentifiedPlaybackBinding::PersonalChannel(current.clone()),
     );
+    (state, current)
+}
+
+#[tokio::test]
+async fn player_next_preserves_personal_viewing_identity_and_sample_in_one_skip_turn()
+ {
+    let (mut state, current) = personal_turn();
     let events = captured_control(&mut state, DurableControl::Next).await;
     let [
         ChannelsMessage::PersonalPlayback(personal_playback::Message::Engine(
@@ -214,6 +239,275 @@ async fn player_next_preserves_personal_viewing_identity_and_sample_in_one_skip_
     assert_eq!(ticket, &current);
     assert_eq!(sample.ticket, current);
     assert_eq!(sample.position_ms, 42_000);
+}
+
+#[tokio::test]
+async fn a_notice_on_either_copy_hides_the_same_delivery_in_guide_and_player() {
+    use crate::domains::ui::channels::authoring::personal::commands;
+    for adjacent in [false, true] {
+        let (mut state, ticket) = personal_turn();
+        let channels = &mut state.domains.ui.state.channels;
+        channels.personal.item_navigation = true;
+        let id = ticket.ticket.channel_id;
+        let mut session = channels.personal_playback.session(id).unwrap();
+        let definition = channels.personal_playback.definition(id).unwrap();
+        let withdrawn = ChannelItemNotice {
+            code: "unavailable".into(),
+            message: "Access changed".into(),
+        };
+        if adjacent {
+            session.previous_item.as_mut().unwrap().notice =
+                Some(withdrawn.clone());
+            session.next_item.as_mut().unwrap().notice = Some(withdrawn);
+        } else {
+            let items = &mut session.current_turn.as_mut().unwrap().items;
+            items[0].notice = Some(withdrawn.clone());
+            items[2].notice = Some(withdrawn);
+        }
+        // The same identity can also be duplicated in the directory snapshot.
+        let mut facts = crate::domains::ui::channels::authoring::personal::guide::Facts::default();
+        facts.personal(&session, true);
+        assert!(facts.title.is_some());
+        let mut directory = session.clone();
+        let mut duplicate =
+            directory.current_turn.as_ref().unwrap().items[1].clone();
+        duplicate.notice = Some(ChannelItemNotice {
+            code: "unavailable".into(),
+            message: "No access".into(),
+        });
+        directory.next_item = Some(duplicate);
+        facts.personal(&directory, true);
+        assert!(facts.title.is_none() && facts.duration.is_none());
+        assert_eq!(facts.position, 0);
+        assert_eq!(facts.note, Some("Needs attention"));
+        let board =
+            commands::board(&definition, Some(&session), &Default::default())
+                .unwrap();
+        let items = board.current.unwrap().items;
+        assert!(items[1].occurrence_id.is_some());
+        for i in [0, 2] {
+            assert!(
+                items[i].occurrence_id.is_none()
+                    && items[i].duration_ms.is_none()
+            );
+            assert_eq!(items[i].title, "Unavailable programme");
+        }
+        channels.personal_playback.retain_queue(definition, session);
+        crate::domains::player::queue::refresh(&mut state);
+        let player = &state.domains.player.state;
+        let queue = player.queue.as_ref().unwrap();
+        assert!(queue.facts.previous.is_none());
+        assert!(
+            queue
+                .facts
+                .up_next
+                .as_ref()
+                .is_some_and(|item| item.media_id.is_none())
+        );
+        assert!(player.queue_items[1].media_id.is_some());
+        for i in [0, 2] {
+            assert!(player.queue_items[i].media_id.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_last_title_can_be_deferred_until_replaying_the_same_programme() {
+    use crate::domains::ui::channels::authoring::personal::commands;
+    for (replaying, next) in [(false, false), (true, true), (true, false)] {
+        let (mut state, ticket) = personal_turn();
+        let channels = &mut state.domains.ui.state.channels;
+        channels.personal.item_navigation = true;
+        let channel = ticket.ticket.channel_id;
+        let mut session = channels.personal_playback.session(channel).unwrap();
+        let definition =
+            channels.personal_playback.definition(channel).unwrap();
+        let turn = session.current_turn.as_mut().unwrap();
+        turn.items = vec![turn.items[usize::from(session.item_index)].clone()];
+        session.item_index = 0;
+        session.item_replay = replaying;
+        if !next {
+            session.next_item = None;
+        }
+        session.future.stale = true;
+        let board =
+            commands::board(&definition, Some(&session), &Default::default())
+                .unwrap();
+        assert_eq!(board.replaying, replaying);
+        let actual = board.current.unwrap().items;
+        assert_eq!(actual.len(), if next { 2 } else { 1 });
+        let successor =
+            session.next_item.as_ref().map(|item| item.occurrence_id);
+        assert_eq!(
+            actual.get(1).and_then(|item| item.occurrence_id),
+            successor
+        );
+        channels.personal_playback.retain_queue(definition, session);
+        crate::domains::player::queue::refresh(&mut state);
+        let player = &state.domains.player.state;
+        let queue = player.queue.as_ref().unwrap();
+        assert!(queue.can_next);
+        assert_eq!(
+            queue.facts.up_next.as_ref().map(|i| i.key.clone()),
+            successor.map(|id| id.to_string())
+        );
+        assert_eq!(player.skip_turn_id().is_some(), !replaying);
+    }
+}
+
+#[tokio::test]
+async fn item_controls_use_the_committed_turn_and_the_exact_personal_viewing() {
+    for action in ["next", "previous", "turn"] {
+        let (mut state, current) = personal_turn();
+        state.domains.ui.state.channels.personal.item_navigation = true;
+        crate::domains::player::queue::refresh(&mut state);
+        let player = &state.domains.player.state;
+        let queue = player.queue.as_ref().unwrap();
+        assert!(
+            queue.can_previous
+                && queue.can_next
+                && !queue.facts.channel_next_turn
+        );
+        let id = player.skip_turn_id().unwrap();
+        let stale = crate::domains::player::update::update_player(
+            &mut state,
+            PlayerMessage::SkipChannelTurn(Uuid::new_v4()),
+        );
+        assert!(iced_runtime::task::into_stream(stale.task).is_none());
+        assert!(!state.domains.player.state.channel_suspended);
+        let message = match action {
+            "next" => DurableControl::Next,
+            "previous" => DurableControl::Previous,
+            _ => DurableControl::Turn(id),
+        };
+        let events = captured_control(&mut state, message).await;
+        let [
+            ChannelsMessage::PersonalPlayback(
+                personal_playback::Message::Engine(command),
+            ),
+        ] = events.as_slice()
+        else {
+            panic!("Expected one action with its viewing binding")
+        };
+        let (ticket, sample) = match (action, command) {
+            (
+                "next",
+                PersonalChannelCommand::NextItem {
+                    ticket,
+                    observation: Some(sample),
+                },
+            )
+            | (
+                "previous",
+                PersonalChannelCommand::PreviousItem {
+                    ticket,
+                    observation: Some(sample),
+                },
+            )
+            | (
+                "turn",
+                PersonalChannelCommand::SkipTurn {
+                    ticket,
+                    observation: Some(sample),
+                },
+            ) => (ticket, sample),
+            _ => panic!("Incorrect action for {action}"),
+        };
+        assert_eq!(ticket, &current);
+        assert_eq!(sample.ticket, current);
+        assert_eq!(sample.position_ms, 42_000);
+        let capture = personal::Capture::engine(
+            &mut state,
+            Uuid::new_v4(),
+            command.clone(),
+        )
+        .unwrap();
+        assert!(capture.is_current(&state));
+    }
+}
+
+#[tokio::test]
+async fn previous_replays_the_actual_lineup_occurrence_with_no_series_handoff()
+{
+    let (mut state, original) = playing();
+    state.domains.ui.state.channels.personal.item_navigation = true;
+    let mut authority = state.domains.ui.state.channels.mode.clone();
+    let denied = crate::domains::player::update::update_player(
+        &mut state,
+        PlayerMessage::PreviousEpisode,
+    );
+    assert!(iced_runtime::task::into_stream(denied.task).is_none());
+    assert!(!state.domains.player.state.channel_suspended);
+    let mut active = original.clone();
+    for (forward, cursor) in [(true, 1), (false, 0)] {
+        let control = if forward {
+            DurableControl::Next
+        } else {
+            DurableControl::Previous
+        };
+        let events = captured_control(&mut state, control).await;
+        assert_eq!(events.len(), 1);
+        for event in events {
+            drop(super::super::update(&mut state, event));
+        }
+        let request = state
+            .domains
+            .ui
+            .state
+            .channels
+            .commands
+            .pending
+            .clone()
+            .unwrap();
+        let (ticket, sample) = match (&request.command, forward) {
+            (
+                ChannelCommand::NextItem {
+                    ticket,
+                    observation: Some(sample),
+                },
+                true,
+            )
+            | (
+                ChannelCommand::PreviousItem {
+                    ticket,
+                    observation: Some(sample),
+                },
+                false,
+            ) => (ticket, sample),
+            _ => panic!("A deliberate step never reports completion"),
+        };
+        assert_eq!(*ticket, active);
+        assert_eq!(sample.position_ms, 42_000);
+        let transition = apply_channel_command(
+            &mut authority.mode,
+            &mut authority.sessions,
+            &request,
+        )
+        .unwrap();
+        let target = transition.response.directive.clone().unwrap();
+        drop(super::super::update(
+            &mut state,
+            ChannelsMessage::CommandCompleted(
+                request.command_id,
+                Ok(transition.response),
+            ),
+        ));
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
+        let session = &state.domains.ui.state.channels.mode.sessions[0];
+        assert_eq!(session.cursor, cursor);
+        assert_eq!(session.ticket.as_ref(), Some(&target));
+        if !forward {
+            assert_eq!(target.media_id, original.media_id);
+            assert_ne!(target.occurrence_id, original.occurrence_id);
+            assert_eq!(target.resume_position_ms, 0);
+        }
+        let player = &mut state.domains.player.state;
+        player.channel_suspended = false;
+        player.playback_context =
+            PlaybackContext::Channel(engine_ticket(target.clone()));
+        player.current_media_id = Some(target.media_id);
+        active = target;
+    }
 }
 
 #[tokio::test]

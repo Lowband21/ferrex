@@ -177,6 +177,7 @@ async fn pending(case: Case) -> (State, bridge::Completion, Uuid) {
                 session_revision: Some(3),
                 definition_revision: Some(1),
                 active_ticket: Some(ticket.clone()),
+                item_replay: false,
             },
         )
         .unwrap();

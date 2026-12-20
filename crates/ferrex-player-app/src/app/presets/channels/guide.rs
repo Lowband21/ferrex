@@ -170,6 +170,7 @@ pub(super) fn seed(state: &mut State, scenario: PlayerScenario) {
         turn_size: TurnSize::EpisodeCount(2),
         status: PlaybackStatus::Paused,
         has_started: true,
+        replaying: false,
         current: Some(current),
         item_index: 0,
         future: future.clone(),

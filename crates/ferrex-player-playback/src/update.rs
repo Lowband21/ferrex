@@ -702,6 +702,11 @@ where
         PlayerMessage::OpenOutputPicker => {
             return DomainUpdateResult::task(Task::none());
         }
+        PlayerMessage::SkipChannelTurn(id)
+            if state.skip_turn_id() != Some(*id) =>
+        {
+            return DomainUpdateResult::task(Task::none());
+        }
         PlayerMessage::ToggleQueue => {
             state.queue_open = !state.queue_open;
             state.controls = true;
@@ -780,6 +785,7 @@ where
             | PlayerMessage::StopForNavigation
             | PlayerMessage::NextEpisode
             | PlayerMessage::PreviousEpisode
+            | PlayerMessage::SkipChannelTurn(_)
             | PlayerMessage::Reload
             | PlayerMessage::PlayExternal
             | PlayerMessage::PlayExternalIfCurrent(_)
@@ -841,7 +847,47 @@ where
         ));
     }
     if let PlaybackContext::Channel(ticket) = state.playback_context.clone() {
+        use crate::channel_mode::ChannelStep;
         let command = match &message {
+            PlayerMessage::PreviousEpisode | PlayerMessage::NextEpisode
+                if state.channel_item_navigation =>
+            {
+                let Some(queue) = state.queue.as_ref() else {
+                    return DomainUpdateResult::task(Task::none());
+                };
+                let previous =
+                    matches!(message, PlayerMessage::PreviousEpisode);
+                if state.channel_suspended
+                    || queue.facts.source
+                        != ferrex_presentation::queue::QueueSource::Channel
+                    || queue.facts.current_key.as_ref()
+                        != Some(&ticket.occurrence_id.to_string())
+                    || !(if previous {
+                        queue.can_previous
+                    } else {
+                        queue.can_next
+                    })
+                {
+                    return DomainUpdateResult::task(Task::none());
+                }
+                Some(ChannelCommand::Navigate {
+                    ticket: ticket.clone(),
+                    step: if previous {
+                        ChannelStep::Previous
+                    } else {
+                        ChannelStep::Next
+                    },
+                    observation: None,
+                })
+            }
+            PlayerMessage::SkipChannelTurn(bound)
+                if state.skip_turn_id() == Some(*bound) =>
+            {
+                Some(ChannelCommand::Skip {
+                    ticket: ticket.clone(),
+                    observation: None,
+                })
+            }
             PlayerMessage::NextEpisode => Some(ChannelCommand::Skip {
                 ticket: ticket.clone(),
                 observation: None,
@@ -855,6 +901,7 @@ where
             }),
             // Series navigation/external handoff must never escape the exact lineup.
             PlayerMessage::PreviousEpisode
+            | PlayerMessage::SkipChannelTurn(_)
             | PlayerMessage::PlayExternal
             | PlayerMessage::PlayExternalIfCurrent(_)
             | PlayerMessage::ChapterSelected(_)
@@ -873,11 +920,18 @@ where
             // atomically checkpoint and pause/advance/exit after local freeze.
             match &mut command {
                 ChannelCommand::Skip { observation, .. }
+                | ChannelCommand::Navigate { observation, .. }
                 | ChannelCommand::Pause { observation, .. }
                 | ChannelCommand::Exit { observation, .. } => {
                     *observation = confirmed_channel_observation(state);
                 }
                 _ => {}
+            }
+            if matches!(
+                command,
+                ChannelCommand::Navigate { .. } | ChannelCommand::Skip { .. }
+            ) {
+                state.queue_open = false;
             }
             suspend_channel_control(state);
             if matches!(command, ChannelCommand::Exit { .. }) {
@@ -2197,6 +2251,9 @@ where
         }
 
         // Episode navigation: Next by ordering, Prev = restart or previous by ordering (<5%)
+        PlayerMessage::SkipChannelTurn(_) => {
+            return DomainUpdateResult::task(Task::none());
+        }
         PlayerMessage::NextEpisode => {
             let mode = current_playback_start_mode(state);
             let (current_episode_id, mid_opt) =
@@ -2791,6 +2848,30 @@ pub fn personal_command_from_engine(
                 ChannelObservationKind::LoadFailed => {
                     PersonalChannelCommand::LoadFailed {
                         ticket: ticket.clone(),
+                    }
+                }
+            })
+        }
+        ChannelCommand::Navigate {
+            ticket: t,
+            observation,
+            step,
+        } if t == expected => {
+            let observation = match observation {
+                Some(o) => Some(sample(o)?),
+                None => None,
+            };
+            Some(match step {
+                crate::channel_mode::ChannelStep::Previous => {
+                    PersonalChannelCommand::PreviousItem {
+                        ticket: ticket.clone(),
+                        observation,
+                    }
+                }
+                crate::channel_mode::ChannelStep::Next => {
+                    PersonalChannelCommand::NextItem {
+                        ticket: ticket.clone(),
+                        observation,
                     }
                 }
             })

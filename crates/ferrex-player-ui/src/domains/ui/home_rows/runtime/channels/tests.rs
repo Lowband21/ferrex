@@ -1232,6 +1232,7 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         };
         let device = Uuid::from_u128(304);
         let prepared = Prepared {
+            item_navigation: false,
             mode: NegotiatedChannelModeResponse {
                 mode: ChannelMode {
                     revision: 81,

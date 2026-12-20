@@ -1038,14 +1038,19 @@ impl ApiService for TestApiService {
         &self,
     ) -> RepositoryResult<ChannelCapabilities> {
         let state = self.inner.read().expect("lock poisoned");
-        let acceptance = state.channel_acceptance.as_ref().is_some_and(|f| {
+        let acceptance = state.channel_acceptance.as_ref().filter(|f| {
             state
                 .current_user
                 .as_ref()
                 .is_some_and(|u| u.id == f.owner_id)
         });
-        if state.channel_fixture.is_some() || acceptance {
-            Ok(ChannelCapabilities::default())
+        if state.channel_fixture.is_some() || acceptance.is_some() {
+            Ok(ChannelCapabilities {
+                item_navigation_version: acceptance
+                    .filter(|f| f.item_navigation)
+                    .map(|_| 1),
+                ..Default::default()
+            })
         } else {
             Err(RepositoryError::QueryFailed(
                 "Channels are unavailable on this server".into(),

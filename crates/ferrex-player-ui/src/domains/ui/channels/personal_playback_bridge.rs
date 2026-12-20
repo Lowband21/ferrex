@@ -40,6 +40,8 @@ pub(crate) struct Context {
     /// Current active session ticket, including when the command targets a
     /// different channel. Queued observations cannot cross a committed turn.
     pub active_ticket: Option<PersonalChannelPlaybackTicket>,
+    /// Only an item step can leave a replay, preserving the suspended schedule.
+    pub item_replay: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -302,7 +304,7 @@ fn suspend(state: &mut State) {
     }
 }
 impl Capture {
-    /// An acknowledged checkpoint already committed this exact sample. Exit
+    /// An acknowledged checkpoint already committed this exact sample. Controls
     /// may omit that repeated heartbeat before its first preparation, preserving
     /// the server's confirmed position. An uncertain checkpoint is never proof.
     pub fn omit_acknowledged_checkpoint(
@@ -316,9 +318,14 @@ impl Capture {
                 Command::Intent(PlaybackIntent::Exit(_)) => {
                     self.observation = None
                 }
-                Command::Engine(PersonalChannelCommand::Exit {
-                    observation,
-                }) => {
+                Command::Engine(
+                    PersonalChannelCommand::Exit { observation }
+                    | PersonalChannelCommand::NextItem { observation, .. }
+                    | PersonalChannelCommand::PreviousItem {
+                        observation, ..
+                    }
+                    | PersonalChannelCommand::SkipTurn { observation, .. },
+                ) => {
                     *observation = None;
                     self.observation = None;
                 }
@@ -400,6 +407,14 @@ impl Capture {
                 ..
             } if bound == &ticket => Some(observation.clone()),
             PersonalChannelCommand::SkipTurn {
+                ticket: bound,
+                observation,
+            }
+            | PersonalChannelCommand::NextItem {
+                ticket: bound,
+                observation,
+            }
+            | PersonalChannelCommand::PreviousItem {
                 ticket: bound,
                 observation,
             } if bound == &ticket => observation.clone(),
@@ -528,6 +543,23 @@ impl Capture {
                 .ok_or_else(invalid)
         };
         let prepared = match &self.command {
+            Command::Intent(PlaybackIntent::NextTurn(id))
+                if context.item_replay =>
+            {
+                let ticket = input
+                    .ticket
+                    .clone()
+                    .filter(|t| t.ticket.channel_id == *id)
+                    .ok_or_else(invalid)?;
+                runtime.prepare_captured_command(
+                    self.command_id,
+                    PersonalChannelCommand::NextItem {
+                        ticket,
+                        observation: input.observation.clone(),
+                    },
+                    input,
+                )
+            }
             Command::Intent(intent) => {
                 runtime.prepare(self.command_id, *intent, input)
             }
@@ -576,6 +608,8 @@ impl Capture {
             }
             Command::Engine(
                 command @ (PersonalChannelCommand::Pause { .. }
+                | PersonalChannelCommand::PreviousItem { .. }
+                | PersonalChannelCommand::NextItem { .. }
                 | PersonalChannelCommand::LoadFailed { .. }),
             ) => runtime.prepare_captured_command(
                 self.command_id,
@@ -597,6 +631,8 @@ impl Capture {
             ) | Command::Engine(
                 PersonalChannelCommand::Exit { .. }
                     | PersonalChannelCommand::SkipTurn { .. }
+                    | PersonalChannelCommand::NextItem { .. }
+                    | PersonalChannelCommand::PreviousItem { .. }
                     | PersonalChannelCommand::CompleteItem { .. }
             )
         )

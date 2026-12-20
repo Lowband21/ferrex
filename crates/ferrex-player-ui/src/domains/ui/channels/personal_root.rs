@@ -674,6 +674,7 @@ mod tests {
                 turn_size: TurnSize::OneItem,
                 status: PlaybackStatus::Paused,
                 has_started: true,
+                replaying: false,
                 current: Some(TurnView {
                     key: "committed-turn".into(),
                     source_id: Uuid::new_v4(),

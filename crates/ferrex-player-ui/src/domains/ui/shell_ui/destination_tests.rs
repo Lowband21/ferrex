@@ -915,6 +915,7 @@ async fn retained_channel_fixture() -> (State, Uuid, Uuid, Uuid) {
                 turn_size: TurnSize::OneItem,
                 status: PlaybackStatus::Ready,
                 has_started: false,
+                replaying: false,
                 current: None,
                 item_index: 0,
                 future: ForecastView::default(),

@@ -201,6 +201,8 @@ pub(super) fn accepts_observed_command(
         ChannelCommand::Checkpoint { observation }
         | ChannelCommand::Pause { observation } => Some(observation),
         ChannelCommand::Advance { observation, .. }
+        | ChannelCommand::NextItem { observation, .. }
+        | ChannelCommand::PreviousItem { observation, .. }
         | ChannelCommand::Switch { observation, .. }
         | ChannelCommand::Exit { observation } => observation.as_ref(),
         _ => None,
@@ -324,6 +326,7 @@ pub(super) fn command(
     if matches!(
         command,
         engine::ChannelCommand::Skip { .. }
+            | engine::ChannelCommand::Navigate { .. }
             | engine::ChannelCommand::Pause { .. }
             | engine::ChannelCommand::Resume { .. }
             | engine::ChannelCommand::Exit { .. }
@@ -376,6 +379,31 @@ pub(super) fn command(
                 engine::ChannelObservationKind::LoadFailed => {
                     ChannelCommand::LoadFailed { ticket }
                 }
+            }
+        }
+        engine::ChannelCommand::Navigate {
+            ticket,
+            step,
+            observation,
+        } => {
+            let ticket = wire(ticket);
+            if active_ticket(state).as_ref() != Some(&ticket) {
+                return Task::none();
+            }
+            let Ok(observation) =
+                control_observation(state, &ticket, observation)
+            else {
+                return Task::none();
+            };
+            match step {
+                engine::ChannelStep::Previous => ChannelCommand::PreviousItem {
+                    ticket,
+                    observation,
+                },
+                engine::ChannelStep::Next => ChannelCommand::NextItem {
+                    ticket,
+                    observation,
+                },
             }
         }
         engine::ChannelCommand::Skip {

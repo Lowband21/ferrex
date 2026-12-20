@@ -895,6 +895,8 @@ pub(crate) fn update(
                 PersonalChannelCommand::Pause { .. }
                     | PersonalChannelCommand::Exit { .. }
                     | PersonalChannelCommand::SkipTurn { .. }
+                    | PersonalChannelCommand::NextItem { .. }
+                    | PersonalChannelCommand::PreviousItem { .. }
                     | PersonalChannelCommand::Resume { .. }
             ) {
                 super::remote_playback::independent_input(state);
@@ -1111,6 +1113,10 @@ pub(crate) fn update(
                     mode: c.mode.clone(),
                     session_revision,
                     definition_revision,
+                    item_replay: channels.personal.item_navigation
+                        && c.sessions.get(&queued.target).is_some_and(|s| {
+                            s.ticket.is_some() && s.replaying_item()
+                        }),
                     active_ticket,
                 },
             ) {
@@ -1914,6 +1920,7 @@ fn freeze_connected(
             .get(&ticket.ticket.channel_id)
             .map(|d| d.revision),
         active_ticket: Some(ticket.clone()),
+        item_replay: session.replaying_item(),
     };
     let observation = PersonalChannelPlaybackObservation {
         ticket: ticket.clone(),

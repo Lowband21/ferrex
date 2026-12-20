@@ -245,6 +245,8 @@ fn state_record(state: &State) -> Value {
         "mode":channels.mode,
         "busy":channels.busy,
         "queue_open":player.queue_open,
+        "item_navigation":player.channel_item_navigation,
+        "guide_navigation":channels.personal.item_navigation,
         "tenfoot":state.interface_mode.is_tenfoot(),
         "draft":channels.draft.is_some(),
         "preview":channels.preview.is_some(),
@@ -535,6 +537,9 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
     let base = format!("http://{}", listener.local_addr().unwrap());
     let initial = AppConfig::new(&base).with_test_stubs(true);
     let (mut state, api) = presets::channels::acceptance_fixture(&initial);
+    // Exercise capability discovery on the actual post-save reload.
+    // The two-item EOF run still covers older servers.
+    api.enable_channel_acceptance_item_navigation().unwrap();
     let accepted = state.domains.ui.state.channels.preview.clone().unwrap();
     let mapping=accepted.entries.iter().map(|entry| {
         let media=state.domains.ui.state.repo_accessor.get(&entry.media_id).unwrap();
@@ -631,6 +636,20 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
                 && v["save_phase"].is_null()
                 && !v["selected"].is_null()
         },
+    );
+    use crate::domains::ui::channels::ChannelsMessage;
+    emulator.update(
+        &program,
+        DomainMessage::Ui(UiMessage::Channels(ChannelsMessage::Refresh)),
+    );
+    pump_until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &probe,
+        "item navigation advertised by the guide",
+        Duration::from_secs(10),
+        |v| v["busy"] == false && v["guide_navigation"] == true,
     );
     let saved = api.channel_acceptance_snapshot().unwrap();
     let saved_id = probe.lock().unwrap().latest["selected"]
@@ -956,6 +975,18 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
                             && s.ticket.as_ref() == Some(&interrupted_ticket)
                             && s.status == ChannelSessionStatus::Playing
                     })
+                // The decoder was already paused for preroll. The Pause
+                // action dispatches its checkpoint asynchronously. Begin
+                // measuring idle time only after that delivery is settled.
+                && api.channel_acceptance_command_requests().iter().any(|r| {
+                    matches!(
+                        &r.command,
+                        ChannelCommand::Checkpoint { observation }
+                            if observation.ticket == interrupted_ticket
+                    ) && api.channel_acceptance_effects().iter().any(|effect| {
+                        effect.command_id == r.command_id
+                    })
+                })
         },
     );
     capture(
@@ -1110,6 +1141,124 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
         &probe,
         &evidence.join("10-guide-stopped.png"),
     );
+    // The previous title in a channel may even be a movie. Step out and
+    // back across formats and layouts without asking a series for its queue.
+    click(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        r#"click "Resume channel""#,
+    );
+    pump_until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &probe,
+        "ready for item controls",
+        Duration::from_secs(20),
+        |v| {
+            v["player_view"] == true
+                && v["busy"] == false
+                && v["snapshot"]["state"] == "Playing"
+                && v["snapshot"]["position_ms"].as_u64().unwrap_or(0)
+                    > stopped.position_ms + 400
+        },
+    );
+    for (target, icon, file) in [
+        (1, lucide_icons::Icon::SkipForward, "11-next-title.png"),
+        (0, lucide_icons::Icon::SkipBack, "12-previous-title.png"),
+    ] {
+        if target == 0 {
+            emulator.update(&program, toggle_layout());
+        }
+        emulator.update(
+            &program,
+            DomainMessage::Player(PlayerMessage::ShowControls),
+        );
+        {
+            let observed = probe.lock().unwrap();
+            assert_eq!(observed.latest["guide_navigation"], true);
+            assert_eq!(observed.latest["item_navigation"], true);
+        }
+        let source = session().ticket.unwrap();
+        let generation =
+            probe.lock().unwrap().latest["generation"].as_u64().unwrap();
+        click(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            &format!(r#"click "{}""#, icon.unicode()),
+        );
+        pump_until(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            &probe,
+            "replacement item decoder",
+            Duration::from_secs(15),
+            |v| {
+                v["player_view"] == true
+                    && v["generation"].as_u64().unwrap_or(0) > generation
+            },
+        );
+        emulator.update(
+            &program,
+            DomainMessage::Player(PlayerMessage::ShowControls),
+        );
+        pump_until(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            &probe,
+            "new occurrence playing",
+            Duration::from_secs(15),
+            |v| {
+                v["busy"] == false
+                    && v["snapshot"]["state"] == "Playing"
+                    && v["snapshot"]["position_ms"].as_u64().unwrap_or(0) > 500
+                    && session().cursor == target
+            },
+        );
+        assert_eq!(probe.lock().unwrap().latest["tenfoot"], target == 0);
+        let now = session().ticket.unwrap();
+        assert_eq!(now.channel_id, saved_id);
+        assert_eq!(now.media_id, accepted.entries[target].media_id);
+        assert_ne!(now.occurrence_id, first_ticket.occurrence_id);
+        assert_ne!(now.directive_id, source.directive_id);
+        let commands = api.channel_acceptance_command_requests();
+        let samples = commands
+            .iter()
+            .filter_map(|request| match &request.command {
+                ChannelCommand::NextItem {
+                    ticket,
+                    observation,
+                } if target == 1 && ticket == &source => observation.as_ref(),
+                ChannelCommand::PreviousItem {
+                    ticket,
+                    observation,
+                } if target == 0 && ticket == &source => observation.as_ref(),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            samples.len(),
+            1,
+            "expected one observation for target {target}, got {commands:?}"
+        );
+        assert_eq!(samples[0].local_engine_generation, generation);
+        assert_eq!(samples[0].ticket, source);
+        capture(&mut emulator, &program, &probe, &evidence.join(file));
+    }
+    emulator.update(&program, DomainMessage::Player(PlayerMessage::Stop));
+    pump_until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &probe,
+        "stopped after replay",
+        Duration::from_secs(8),
+        paused_guide,
+    );
     let requests = server.requests.lock().unwrap().clone();
     assert!(!requests.is_empty());
     assert!(requests.iter().all(|r| r["authorized"] == true));
@@ -1152,7 +1301,7 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
             "paced native position: generation{generation}, wall{wall}, media{media}"
         );
     }
-    let report = json!({"status":"real decoder/controller gate passed; pixels require separate review","elapsed_seconds":started.elapsed().as_secs_f64(),"clip":clip,"clip_provenance":"target/design-study/channel-native-decoder-002/clip-provenance.json","mapping":mapping,"requests":requests,"first_ticket":first_ticket,"resume_ticket":resumed_ticket,"interrupted_resume_ticket":interrupted_ticket,"second_paused":second_paused,"paused":paused,"stopped":stopped,"commands":api.channel_acceptance_command_requests(),"effects":effects,"observations":probe.observations,"captures":probe.captures,"presentations":probe.presentations,"limits":["Isolated in-memory channel authority; no live account/database or provider.","Generated diagnostic clip substitutes for named library media; it proves decoding/presentation, not real-title availability.","One continuous Emulator lifetime with production playback/UI subscriptions; unrelated account/catalog background subscriptions excluded. Normal production video-widget redraws drain the actual GStreamer bus in a retained renderer; captures borrow current State. No injected position/duration/EOF or resolver bypass.","Save/Start/Resume and viewing both player lineups use pointer instructions. Pause/Back/Stop/ShowControls are production messages, not claimed keyboard/pointer coverage.","No EOF/Next/Switch/broadcast/MPV/HDR/platform acceptance.","Applied watch_observation effects are recorded; durable watch-state persistence is untested."]});
+    let report = json!({"status":"real decoder/controller gate passed; pixels require separate review","elapsed_seconds":started.elapsed().as_secs_f64(),"clip":clip,"clip_provenance":"target/design-study/channel-native-decoder-002/clip-provenance.json","mapping":mapping,"requests":requests,"first_ticket":first_ticket,"resume_ticket":resumed_ticket,"interrupted_resume_ticket":interrupted_ticket,"second_paused":second_paused,"paused":paused,"stopped":stopped,"commands":api.channel_acceptance_command_requests(),"effects":effects,"observations":probe.observations,"captures":probe.captures,"presentations":probe.presentations,"limits":["Isolated in-memory channel authority; no live account/database or provider.","Generated diagnostic clip substitutes for named library media; it proves decoding/presentation, not real-title availability.","One continuous Emulator lifetime with production playback/UI subscriptions; unrelated account/catalog background subscriptions excluded. Normal production video-widget redraws drain the actual GStreamer bus in a retained renderer; captures borrow current State. No injected position/duration/EOF or resolver bypass.","Save, Start, Resume, Next, Previous and both player lineups use pointer instructions. Pause/Back/Stop/ShowControls are production messages, not claimed keyboard/pointer coverage.","No EOF/Switch/broadcast/MPV/HDR/platform acceptance.","Applied watch_observation effects are recorded; durable watch-state persistence is untested."]});
     fs::write(
         evidence.join("run.json"),
         serde_json::to_vec_pretty(&report).unwrap(),
