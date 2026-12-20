@@ -53,6 +53,7 @@ pub fn view_with_editor<'a>(
     let c = PresentationContext::new(root);
     match state.presentation.route {
         Route::Directory => directory::view(state, c, editor),
+        Route::Picker(_) if crate::domains::ui::channels::authoring::personal::standard::following_picker(state) => follow::picker(state,c),
         Route::Board(id) => board::view(state, c, id, editor),
         Route::WatchRecord(id) => watch::view(root, state, c, id),
         _ => container(scrollable(

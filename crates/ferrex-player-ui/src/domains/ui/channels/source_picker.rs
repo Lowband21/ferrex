@@ -168,7 +168,9 @@ fn picker<'a>(
                     },
                     true
                 ),
-                row![
+                if following {
+                    Element::from(c.muted("Following keeps new episodes together and uses your regular watch progress.",15.))
+                } else {Element::from(row![
                     c.choice(
                         "Series",
                         tab == PickerTab::Series,
@@ -179,10 +181,10 @@ fn picker<'a>(
                         "Collections",
                         tab == PickerTab::Collections,
                         Message::PickerTab(PickerTab::Collections),
-                        !following
+                        true
                     ),
                 ]
-                .spacing(c.scale(8.0)),
+                .spacing(c.scale(8.0)))},
                 text_input(
                     if tab == PickerTab::Series {
                         "Search series"
@@ -201,8 +203,8 @@ fn picker<'a>(
                 .size(c.scale(15.0)),
                 results,
                 c.action(
-                    if following { "Cancel" } else { "Done" },
-                    if following {
+                    if following && super::standard::pending_follow(state) {"Back to guide"} else if following { "Cancel" } else { "Done" },
+                    if following && super::standard::pending_follow(state) {Message::Back} else if following {
                         Message::CancelEditing
                     } else {
                         Message::PickerDone

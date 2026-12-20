@@ -175,6 +175,7 @@ pub struct Guide {
     pub filter: Filter,
     pub query: String,
     pub finding: Option<(Uuid, String)>,
+    pub follow_choice: Option<(Uuid, super::standard::SeriesChoice)>,
     pub creating: bool,
     pub generation: Uuid,
     pub facts: GuideFacts,
@@ -230,6 +231,9 @@ impl Guide {
 pub enum Action {
     Search(String),
     Find,
+    FindSeries,
+    ReviewFollow(super::standard::SeriesChoice),
+    ConfirmFollow(Uuid),
     Key(Uuid, TenFootKeyboardKey),
     Show(Filter),
     Create,
@@ -344,17 +348,64 @@ pub fn update(state: &mut PersonalState, action: Action) -> Vec<Effect> {
         effects.extend(state.preview());
         return effects;
     }
-    if !matches!(state.presentation.route, Route::Directory) {
+    let series = super::standard::following_picker(state);
+    if series {
+        if !state.visible {
+            return vec![];
+        }
+        match &action {
+            Action::ReviewFollow(shown)
+                if state.guide.follow_choice.is_none()
+                    && state.guide.finding.is_none()
+                    && shown.row(state).is_some()
+                    && shown.channel.is_none() =>
+            {
+                state.guide.follow_choice =
+                    Some((Uuid::new_v4(), shown.clone()));
+                return vec![];
+            }
+            Action::ConfirmFollow(token) => {
+                if state
+                    .guide
+                    .follow_choice
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == token)
+                    && let Some((_, shown)) = state.guide.follow_choice.take()
+                {
+                    return super::update(
+                        state,
+                        Message::ChooseFollowing(shown),
+                    );
+                }
+                return vec![];
+            }
+            Action::Cancel => {
+                state.guide.follow_choice = None;
+                state.guide.finding = None;
+                return vec![];
+            }
+            Action::Find | Action::Key(_, _)
+                if state.guide.follow_choice.is_none() => {}
+            _ => return vec![],
+        }
+    } else if !matches!(state.presentation.route, Route::Directory) {
         return vec![];
     }
     match action {
+        Action::FindSeries if state.visible => {
+            return super::standard::find_series(state);
+        }
         Action::Search(s) => {
             state.guide.finding = None;
             state.guide.query = s;
         }
         Action::Find if state.visible => {
-            state.guide.finding =
-                Some((Uuid::new_v4(), state.guide.query.clone()));
+            let query = if series {
+                &state.presentation.series_query
+            } else {
+                &state.guide.query
+            };
+            state.guide.finding = Some((Uuid::new_v4(), query.clone()));
         }
         Action::Key(visit, key) => {
             let Some((owner, query)) = &mut state.guide.finding else {
@@ -372,8 +423,15 @@ pub fn update(state: &mut PersonalState, action: Action) -> Vec<Effect> {
                     QueryEdit::Clear => query.clear(),
                 },
                 TenFootKeyboardAction::ExecuteSearch => {
-                    state.guide.query = query.trim().to_owned();
+                    let query = query.trim().to_owned();
                     state.guide.finding = None;
+                    if series {
+                        return super::update(
+                            state,
+                            Message::PickerQuery(query),
+                        );
+                    }
+                    state.guide.query = query;
                 }
                 TenFootKeyboardAction::CloseKeyboard => {
                     state.guide.finding = None

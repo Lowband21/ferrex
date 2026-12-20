@@ -22,6 +22,43 @@ pub(super) fn view<'a>(
     responsive(move |bounds| contents(state, c.measured(bounds), editor)).into()
 }
 
+pub(super) fn keyboard<'a>(
+    c: PresentationContext<'a>,
+    visit: uuid::Uuid,
+    query: &str,
+    placeholder: &str,
+    context: String,
+) -> Element<'a, DomainMessage> {
+    use crate::domains::search::keyboard::TenFootKeyboardKey as K;
+    let keyboard = crate::domains::ui::views::tenfoot::search::keyboard::render(
+        c.root,
+        |row, col| {
+            iced::widget::Id::from(format!("channel-guide-key:{row}:{col}"))
+        },
+        move |key| {
+            let label = if key == K::Done {
+                "Cancel".into()
+            } else {
+                key.label()
+            };
+            (
+                label,
+                controls::message(Message::Guide(Action::Key(visit, key))),
+                false,
+            )
+        },
+    );
+    let text = if query.is_empty() { placeholder } else { query }.to_owned();
+    let view = column![c.muted(context, 21.), c.label(text, 32.), keyboard]
+        .spacing(c.scale(18.));
+    container(scrollable(view).id("tenfoot-channels-find"))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(c.scale(24.))
+        .style(move |_| c.palette.panel(c.palette.background))
+        .into()
+}
+
 fn contents<'a>(
     state: &'a PersonalState,
     c: PresentationContext<'a>,
@@ -31,55 +68,18 @@ fn contents<'a>(
     let loading = state.reads.in_flight(&ReadTarget::Directory);
     let guide = &state.guide;
     if let Some((visit, query)) = &guide.finding {
-        use crate::domains::search::keyboard::TenFootKeyboardKey as K;
         let count = guide.matching(&state.channels, query).len();
-        let keyboard =
-            crate::domains::ui::views::tenfoot::search::keyboard::render(
-                c.root,
-                |row, col| {
-                    iced::widget::Id::from(format!(
-                        "channel-guide-key:{row}:{col}"
-                    ))
-                },
-                |key| {
-                    let label = if key == K::Done {
-                        "Cancel".into()
-                    } else {
-                        key.label()
-                    };
-                    (
-                        label,
-                        controls::message(Message::Guide(Action::Key(
-                            *visit, key,
-                        ))),
-                        false,
-                    )
-                },
-            );
-        let text = if query.is_empty() {
-            "Find a channel or programme".into()
-        } else {
-            query.clone()
-        };
-        let view = column![
-            c.muted(
-                format!(
-                    "{}   ·   {count} {}",
-                    guide.filter.label(),
-                    if count == 1 { "match" } else { "matches" }
-                ),
-                21.
+        return keyboard(
+            c,
+            *visit,
+            query,
+            "Find a channel or programme",
+            format!(
+                "{}   ·   {count} {}",
+                guide.filter.label(),
+                if count == 1 { "match" } else { "matches" }
             ),
-            c.label(text, 32.),
-            keyboard,
-        ]
-        .spacing(c.scale(18.));
-        return container(scrollable(view).id("tenfoot-channels-find"))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(c.scale(24.))
-            .style(move |_| c.palette.panel(c.palette.background))
-            .into();
+        );
     }
     let mut top = row![
         c.label("Your channels", 38.0),
@@ -223,7 +223,15 @@ fn creation<'a>(
         ))
         .width(width.max(1.))
     };
-    if state.draft.is_some() {
+    if personal::standard::following_entry(state) {
+        choices = choices.push(choice(
+            Starter::Following,
+            "Continue following",
+            "Return to your series search.",
+            "tenfoot-channels-retained-draft",
+            Some(controls::message(Message::Guide(Action::ContinueDraft))),
+        ));
+    } else if state.draft.is_some() {
         choices = choices.push(choice(
             Starter::Personal,
             "Continue draft",
@@ -270,11 +278,7 @@ fn creation<'a>(
             (
                 ChannelPresetV1::Following,
                 "tenfoot-follow",
-                if state.following_channel.is_some() {
-                    "Open Following"
-                } else {
-                    "Follow a series"
-                },
+                "Follow a series",
                 "Keep up with shows using library progress.",
             ),
             (
@@ -284,11 +288,10 @@ fn creation<'a>(
                 "Shuffle favorites with separate progress.",
             ),
         ] {
-            let action = if preset == ChannelPresetV1::Following
-                && state.following_channel.is_some()
-                && personal::standard::available(state, preset)
-            {
-                Some(controls::message(Message::NewPreset(preset)))
+            let action = if preset == ChannelPresetV1::Following {
+                personal::standard::available(state, preset).then(|| {
+                    controls::message(Message::Guide(Action::FindSeries))
+                })
             } else {
                 editor(EditorTarget::ChannelPreset(preset))
             };
@@ -306,6 +309,18 @@ fn creation<'a>(
                 ));
             }
         }
+    }
+    if state.draft.is_none()
+        && state.following_channel.is_some()
+        && personal::standard::available(state, ChannelPresetV1::Following)
+    {
+        choices = choices.push(controls::action(
+            c,
+            "Open Following",
+            Message::NewPreset(ChannelPresetV1::Following),
+            true,
+            false,
+        ));
     }
     column![
         c.muted(

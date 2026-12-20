@@ -400,6 +400,8 @@ impl PersonalState {
         if self.authority.as_ref() != Some(&saved.authority) {
             return false;
         }
+        self.guide.finding = None;
+        self.guide.follow_choice = None;
         self.presentation = saved.token.presentation.clone();
         if matches!(self.presentation.route, Route::Directory)
             && let Some(FocusKey::Channel(id)) = self.presentation.focus
@@ -681,6 +683,7 @@ impl PersonalState {
             }
         }
         self.guide.finding = None;
+        self.guide.follow_choice = None;
         self.episodes = None;
         self.discard = None;
         self.presentation.route = route;
@@ -833,7 +836,13 @@ impl PersonalState {
             Route::Sources(_)
             | Route::SourceSettings(_, _)
             | Route::TurnSettings(_) => self.preview(),
-            Route::Picker(_) => self.picker(false),
+            Route::Picker(_) => {
+                let mut tasks = self.picker(false);
+                if standard::following_picker(self) {
+                    tasks.extend(self.refresh_following());
+                }
+                tasks
+            }
             Route::WatchRecord(id) => {
                 self.request(ReadTarget::Watch(id), ReadRequest::Watch(id))
             }
@@ -937,6 +946,7 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             state.episodes = None;
             state.discard = None;
             state.guide.finding = None;
+            state.guide.follow_choice = None;
             state.guide.confirm = None;
             state.visible = visible;
             state.scene = Uuid::new_v4();
@@ -1100,6 +1110,8 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             state.settings_snapshot = None;
             update(state, Message::Back)
         }
+        Message::Back if state.guide.finding.take().is_some() => vec![],
+        Message::Back if state.guide.follow_choice.take().is_some() => vec![],
         Message::Back if state.guide.confirm.take().is_some() => vec![],
         Message::Back if state.episodes.is_some() => {
             state.episodes = None;
@@ -1275,6 +1287,11 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
         Message::PickerSearch => state.picker(false),
         Message::PickerMore => state.picker(true),
         Message::ChooseFollowing(shown) => {
+            if state.guide.finding.is_some()
+                || state.guide.follow_choice.is_some()
+            {
+                return vec![];
+            }
             let Some(item) = shown.row(state).cloned() else {
                 return vec![];
             };
@@ -2834,9 +2851,10 @@ pub fn action_id(message: &Message) -> iced::widget::Id {
         }
         Message::SetOrder(value) => focus_id(&FocusKey::Order(*value)),
         Message::PickerTab(tab) => focus_id(&FocusKey::PickerTab(*tab)),
-        Message::ChooseFollowing(choice) => focus_id(&FocusKey::PickerTarget(
-            SourceTarget::Series(choice.series),
-        )),
+        Message::Guide(guide::Action::ReviewFollow(choice))
+        | Message::ChooseFollowing(choice) => focus_id(
+            &FocusKey::PickerTarget(SourceTarget::Series(choice.series)),
+        ),
         Message::Choose(item) => {
             focus_id(&FocusKey::PickerTarget(item.target.clone()))
         }

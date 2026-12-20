@@ -686,6 +686,8 @@ fn channel_scene(
     let base = format!("channels:{:?}", personal.presentation.route);
     if personal.guide.finding.is_some() {
         format!("{base}:find")
+    } else if let Some((id,_))=&personal.guide.follow_choice {
+        format!("{base}:follow:{id}")
     } else if let Some(pending) = personal.guide.confirm {
         format!("{base}:confirm:{}", pending.id)
     } else if personal.channels.is_empty() && matches!(personal.presentation.route,crate::domains::ui::channels::authoring::personal::model::Route::Directory) {
@@ -2034,6 +2036,15 @@ pub fn channels<'a>(
             Some(crate::domains::ui::channels::playback_recovery_id())
         } else if current.guide.finding.is_some() {
             Some(Id::from("channel-guide-key:0:0"))
+        } else if personal::standard::following_picker(current) {
+            let focus = if current.guide.follow_choice.is_some() {
+                personal::Message::Guide(personal::guide::Action::Cancel)
+            } else if personal::standard::pending_follow(current) {
+                personal::Message::Back
+            } else {
+                personal::Message::Guide(personal::guide::Action::Find)
+            };
+            Some(personal::action_id(&focus))
         } else if current.guide.confirm.is_some()
             && matches!(
                 current.presentation.route,

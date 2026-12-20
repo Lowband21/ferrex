@@ -160,6 +160,62 @@ fn pick_series(state: &mut PersonalState, series: SeriesID) -> Vec<Effect> {
     let choice = standard::SeriesChoice::for_row(state, &item(series)).unwrap();
     update(state, Message::ChooseFollowing(choice))
 }
+#[test]
+fn channel_following_picker_can_add_another_series_and_cannot_confirm_a_previous_choice()
+ {
+    use crate::domains::search::keyboard::TenFootKeyboardKey as K;
+    use guide::Action as A;
+    let mut state = standard_ready();
+    state.following_channel = Some(Uuid::new_v4());
+    state.guide.query = "Evening".into();
+    let initial = update(&mut state, Message::Guide(A::FindSeries));
+    assert!(standard::following_picker(&state));
+    let other = series();
+    series_result(&mut state, &initial, other);
+    membership(
+        &mut state,
+        read_key(&initial, ReadTarget::Following),
+        vec![],
+    );
+    update(&mut state, Message::Guide(A::Find));
+    let old = state.guide.finding.as_ref().unwrap().0;
+    update(&mut state, Message::Back);
+    assert!(standard::following_picker(&state));
+    update(&mut state, Message::Guide(A::Find));
+    let search = state.guide.finding.as_ref().unwrap().0;
+    update(&mut state, Message::Guide(A::Key(old, K::Character('O'))));
+    update(
+        &mut state,
+        Message::Guide(A::Key(search, K::Character('M'))),
+    );
+    let refresh = update(&mut state, Message::Guide(A::Key(search, K::Search)));
+    assert_eq!(state.presentation.series_query, "m");
+    assert_eq!(state.guide.query, "Evening");
+    let series = series();
+    series_result(&mut state, &refresh, series);
+    let offer = standard::SeriesChoice::for_row(&state, &item(series)).unwrap();
+    update(&mut state, Message::Guide(A::ReviewFollow(offer.clone())));
+    let first = state.guide.follow_choice.as_ref().unwrap().0;
+    update(&mut state, Message::Back);
+    update(&mut state, Message::Guide(A::ReviewFollow(offer)));
+    let prompt = state.guide.follow_choice.as_ref().unwrap().0;
+    assert_ne!(first, prompt);
+    assert!(
+        update(&mut state, Message::Guide(A::ConfirmFollow(first))).is_empty()
+    );
+    assert!(state.writes.is_empty());
+    let effects = update(&mut state, Message::Guide(A::ConfirmFollow(prompt)));
+    let id = write(&effects);
+    assert!(
+        matches!(&state.writes[&id].payload,WritePayload::Follow{series_id,..} if *series_id==series)
+    );
+    assert!(
+        update(&mut state, Message::Guide(A::ConfirmFollow(prompt))).is_empty()
+    );
+    assert_eq!(state.writes.len(), 1);
+    assert!(state.playback_pending.is_none());
+}
+
 fn begin_follow() -> (PersonalState, SeriesID, Uuid) {
     let mut state = standard_ready();
     let effects =

@@ -423,3 +423,88 @@ fn native_tenfoot_channel_editor_retains_draft_and_blocks_conflicting_channel()
         "draft_id":format!("{:?}",edited.0),
     })).unwrap()).unwrap();
 }
+
+#[test]
+#[ignore = "native WGPU and isolated XDG/capture directory required; no live services"]
+fn native_tenfoot_adding_another_follow_stays_on_the_couch_and_waits_for_consent()
+ {
+    use Step::Input as I;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let mut state = PlayerScenario::TenFootChannelsCreate.build(&config);
+    let output =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&output).unwrap();
+    let size = Size::new(1280., 720.);
+    state = stage(
+        state,
+        &[I("click \"Follow a series\"")],
+        &output.join("follow-start.png"),
+        size,
+    );
+    assert!(state.interface_mode.is_tenfoot());
+    let s = &mut state.domains.ui.state.channels.personal;
+    assert!(personal::standard::following_picker(s));
+    // The isolated preset has no authenticated search or membership transport.
+    // Supply a read result only; all subsequent inputs go to the real view.
+    s.reads.leave_scene();
+    s.error = None;
+    let series =
+        SeriesID(Uuid::from_u128(0x3000_0000_0000_7000_8000_0000_0000_0000));
+    s.series_picker = PickerPage {
+        loaded: true,
+        items: vec![PickerItem {
+            target: SourceTarget::Series(series),
+            series_key: None,
+            title: "Signal Grove".to_owned(),
+            subtitle: Some("Mystery · 2024".to_owned()),
+        }],
+        ..Default::default()
+    };
+    assert!(s.following.replace(vec![]));
+    state = stage(state, &[], &output.join("follow-series.png"), size);
+    state = super::collection_save_tests::stage_live(
+        state,
+        &[
+            Step::move_focus(crate::common::focus::SpatialDirection::Down),
+            I("type enter"),
+        ],
+        &output.join("follow-review.png"),
+        size,
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .guide
+            .follow_choice
+            .is_some()
+    );
+    // A repeated OK must land on Back, without writing or starting playback.
+    state = super::collection_save_tests::stage_live(
+        state,
+        &[I("type enter")],
+        &output.join("follow-back.png"),
+        size,
+    );
+    let s = &state.domains.ui.state.channels.personal;
+    assert!(
+        s.guide.follow_choice.is_none()
+            && s.writes.is_empty()
+            && s.playback_pending.is_none()
+    );
+    state = stage(
+        state,
+        &[I("click \"Find a series\"")],
+        &output.join("follow-search.png"),
+        size,
+    );
+    let s = &state.domains.ui.state.channels.personal;
+    assert!(s.guide.follow_choice.is_none() && s.guide.finding.is_some());
+    assert!(s.writes.is_empty() && s.playback_pending.is_none());
+    assert!(state.interface_mode.is_tenfoot());
+}

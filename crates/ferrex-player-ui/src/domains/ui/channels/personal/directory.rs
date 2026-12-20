@@ -303,7 +303,8 @@ fn starter<'a>(
         Message::NewPreset(ChannelPresetV1::FavoriteReruns) => {
             mark::Starter::Reruns
         }
-        Message::NewPreset(ChannelPresetV1::Following) => {
+        Message::Guide(Action::FindSeries)
+        | Message::NewPreset(ChannelPresetV1::Following) => {
             mark::Starter::Following
         }
         _ => mark::Starter::Lineup,
@@ -367,11 +368,7 @@ fn creation<'a>(
         for (preset, label, hint) in [
             (
                 ChannelPresetV1::Following,
-                if state.following_channel.is_some() {
-                    "Open Following"
-                } else {
-                    "Follow a series"
-                },
+                "Follow a series",
                 "Keep up with new episodes using your regular watch progress.",
             ),
             (
@@ -389,9 +386,23 @@ fn creation<'a>(
                     c,
                     label,
                     hint,
-                    Message::NewPreset(preset),
+                    if preset == ChannelPresetV1::Following {
+                        send(Action::FindSeries)
+                    } else {
+                        Message::NewPreset(preset)
+                    },
                     super::standard::available(state, preset),
                 ));
+                if preset == ChannelPresetV1::Following
+                    && state.following_channel.is_some()
+                {
+                    choices = choices.push(c.action(
+                        "Open Following",
+                        Message::NewPreset(preset),
+                        super::standard::available(state, preset),
+                        false,
+                    ));
+                }
             }
         }
     }

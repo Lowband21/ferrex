@@ -5,7 +5,7 @@ use crate::{
             ChannelsMessage,
             authoring::personal::{self, Message, PresentationContext},
         },
-        widgets::keyboard_action::keyboard_action_with_id,
+        widgets::keyboard_action::keyboard_action_with_id_and_focus_ring,
     },
 };
 use iced::{
@@ -66,10 +66,10 @@ pub(super) fn retained_domain_action<'a>(
                 p.ink
             },
             border: Border {
-                color: if (selected && enabled)
-                    || status == button::Status::Hovered
-                {
-                    p.accent
+                color: if selected && enabled {
+                    p.accent.scale_alpha(0.72)
+                } else if status == button::Status::Hovered {
+                    p.muted
                 } else {
                     p.line
                 },
@@ -79,17 +79,21 @@ pub(super) fn retained_domain_action<'a>(
             ..Default::default()
         });
     let control = container(control).id(id.clone()).width(Length::Shrink);
-    match action {
-        Some(action) => {
-            keyboard_action_with_id(control, action, c.scale(1.0), id)
-        }
-        None if retain_disabled_focus => keyboard_action_with_id(
+    // Selection and remote focus are independent. The accent marks a
+    // selected tab or primary action. A high-contrast inset marks only the
+    // button that OK will activate, even on a previously selected row.
+    if let Some(action) =
+        action.or_else(|| retain_disabled_focus.then_some(DomainMessage::NoOp))
+    {
+        keyboard_action_with_id_and_focus_ring(
             control,
-            DomainMessage::NoOp,
-            c.scale(1.0),
+            action,
+            c.scale(1.5),
             id,
-        ),
-        None => control.into(),
+            p.ink,
+        )
+    } else {
+        control.into()
     }
 }
 

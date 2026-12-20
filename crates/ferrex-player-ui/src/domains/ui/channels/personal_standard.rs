@@ -59,7 +59,7 @@ pub fn available(state: &PersonalState, preset: ChannelPresetV1) -> bool {
     descriptor(state, preset)
         .is_some_and(|descriptor| supported(state, descriptor))
 }
-pub(super) fn following_entry(state: &PersonalState) -> bool {
+pub fn following_entry(state: &PersonalState) -> bool {
     state
         .preset_seed
         .as_ref()
@@ -82,13 +82,32 @@ pub(super) fn begin(
     state: &mut PersonalState,
     preset: ChannelPresetV1,
 ) -> Vec<Effect> {
+    start(state, preset, true)
+}
+
+pub(super) fn find_series(state: &mut PersonalState) -> Vec<Effect> {
+    start(state, ChannelPresetV1::Following, false)
+}
+pub fn following_picker(state: &PersonalState) -> bool {
+    following_entry(state)
+        && state.presentation.picker_tab == PickerTab::Series
+        && state.draft.as_ref().is_some_and(|draft| {
+            state.presentation.route == Route::Picker(draft.id)
+        })
+}
+
+fn start(
+    state: &mut PersonalState,
+    preset: ChannelPresetV1,
+    open_existing: bool,
+) -> Vec<Effect> {
     let Some(seed) = descriptor(state, preset)
         .filter(|descriptor| supported(state, descriptor))
         .cloned()
     else {
         return Vec::new();
     };
-    if preset == ChannelPresetV1::Following {
+    if open_existing && preset == ChannelPresetV1::Following {
         if let Some(channel) = state.following_channel {
             return vec![Effect::OpenPersonal(channel)];
         }
@@ -110,6 +129,8 @@ pub(super) fn begin(
     state.preset_seed = Some(seed);
     state.preset_follow = None;
     if preset == ChannelPresetV1::Following {
+        state.presentation.series_query.clear();
+        state.series_picker = PickerPage::default();
         state.presentation.picker_tab = PickerTab::Series;
         let mut effects = state.navigate(
             Route::Picker(id),
