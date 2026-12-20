@@ -37,10 +37,13 @@ internal fun PhoneChannelTheme(content: @Composable () -> Unit) {
             bodyMedium = t.bodyMedium.copy(fontSize = 15.sp, lineHeight = 21.sp)), content = content)
     }
 }
+/** A TV rail can already provide the current step’s Back control. */
+internal val LocalChannelBackInShell = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 @Composable
 internal fun ChannelHeading(title: String, backLabel: String? = null, onBack: () -> Unit = {}, action: (@Composable () -> Unit)? = null) {
     Column {
-        if (backLabel != null) TextButton(onClick = onBack, shape = RectangleShape,
+        if (backLabel != null && !LocalChannelBackInShell.current) TextButton(onClick = onBack, shape = RectangleShape,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) { Text("‹ $backLabel") }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f).semantics { heading() })

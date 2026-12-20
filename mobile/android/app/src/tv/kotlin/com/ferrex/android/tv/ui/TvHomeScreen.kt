@@ -503,7 +503,8 @@ internal fun TvHomeScreen(
         }
     }
     val channelViews = curationViews.channels(admittedChannels.binding)
-    val channelSceneKey = "${admittedChannels.scene.surface}:${admittedChannels.scene.channelId}"
+    val channelSceneKey = if (channelPresentation?.model?.authoring != null) "channel-editor"
+        else "${admittedChannels.scene.surface}:${admittedChannels.scene.channelId}"
     val channelFocus = channelViews.focus(channelSceneKey)
     val channelDirectoryList = channelViews.directory
     val channelForecastList = channelViews.forecast(admittedChannels.scene.channelId.orEmpty())
@@ -652,8 +653,9 @@ internal fun TvHomeScreen(
     val channelForecastVisibleTurns by remember(channelForecastList) {
         derivedStateOf { channelForecastList.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet() }
     }
-    val channelImageKeys = remember(channelPresentation?.board, channelForecastVisibleTurns, channelVisible) {
-        if (!channelVisible) emptySet<com.ferrex.android.core.image.ImageRequestKey>() else {
+    var channelEditorKeys by remember(scope, admittedChannels.binding) { mutableStateOf(emptySet<com.ferrex.android.core.image.ImageRequestKey>()) }
+    val channelImageKeys = remember(channelPresentation?.board, channelPresentation?.model?.authoring != null, channelEditorKeys, channelForecastVisibleTurns, channelVisible) {
+        if (!channelVisible) emptySet<com.ferrex.android.core.image.ImageRequestKey>() else if (channelPresentation?.model?.authoring != null) channelEditorKeys else {
             val board = channelPresentation?.board?.board
             val visibleTurns = channelForecastVisibleTurns
             (board?.current?.items.orEmpty() + board?.future.orEmpty().filter { it.key in visibleTurns }.flatMap { it.items })
@@ -1414,7 +1416,15 @@ internal fun TvHomeScreen(
             channelFocus, imageResolutions, imageLoader, scope, onBack={
                 if (channelFeature?.feature?.currentFence() == p.model.fence) handleBack(BackSource.EXPLICIT)
             },contentPadding=rootPadding,showHeader=false,directoryList=channelDirectoryList,
-            forecastList=channelForecastList,directoryAutoFocus=true,currentScroll=channelCurrentScroll) }
+            forecastList=channelForecastList,directoryAutoFocus=true,currentScroll=channelCurrentScroll,
+            repository = repositoryState, editorDemand = { channelEditorKeys = it }, syncLibrary = { id ->
+                val binding = p.model.fence?.binding
+                if (p.management?.active() == true && binding != null && id in binding.route.permittedLibraries) {
+                    repositoryState?.libraries?.singleOrNull { it.id == id }?.let { library ->
+                        coroutineScope.launch { if (p.management.active()) syncLibrary(library) }
+                    }
+                }
+            }) }
         TvHomeChild.Search -> com.ferrex.android.tv.ui.search.TvSearchPanel(
             com.ferrex.android.tv.ui.search.tvSearchPresentation(controlledSearch),searchFocusRestorer,
             onDiagnostics=onOpenDiagnostics,contentPadding=rootPadding,showHeader=false)

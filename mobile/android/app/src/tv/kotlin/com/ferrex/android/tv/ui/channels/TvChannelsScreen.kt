@@ -16,6 +16,8 @@ import kotlinx.coroutines.launch
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.image.*
 import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.core.library.LibraryRepositoryState
+import com.ferrex.android.ui.channels.*
 import com.ferrex.android.tv.ui.*
 import com.ferrex.android.tv.ui.foundation.*
 import com.ferrex.android.ui.theme.ModernBrowseTypography
@@ -30,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import com.ferrex.android.core.artwork.ArtworkEntity
 import com.ferrex.android.ui.artwork.EntityArtwork
+import com.ferrex.android.ui.artwork.ChannelCover
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 
 /** TV viewing over the retained shared feature. */
@@ -47,8 +50,25 @@ internal fun TvChannelsScreen(
     forecastList: LazyListState = rememberLazyListState(),
     directoryAutoFocus: Boolean = false,
     currentScroll: androidx.compose.foundation.ScrollState = rememberScrollState(),
+    repository: LibraryRepositoryState? = null,
+    editorDemand: (Set<ImageRequestKey>) -> Unit = {},
+    syncLibrary: (String) -> Unit = {},
 ) {
     val p = presentation
+    val manager = p.management
+    val binding = p.model.fence?.binding
+    val filters = remember(binding) { GuideFilters() }
+    val panels = remember(p.model.fence) { TvChannelPanels() }
+    val library = manager?.let { ChannelLibrary(it.feature, binding, repository) }
+    val editorList = manager?.let { rememberChannelAuthoringListState(it.feature, p.model) }
+    var options by remember(binding, p.state.capabilities) { mutableStateOf<StandardDesktopChannelsCapabilityV1?>(null) }
+    if (manager != null) {
+        OpenSavedChannel(manager.feature, p.model, manager::active)
+        LaunchedEffect(manager.feature, binding, p.state.capabilities) {
+            if (binding != null) options = manager.feature.controller.programmeOptions(binding)
+        }
+    }
+    CompositionLocalProvider(LocalChannelBackInShell provides true) {
     ModernBrowseTypography {
     MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(background = ModernBrowseTheme.Canvas)) {
     TvFullScreenSurface(contentPadding = contentPadding) {
@@ -56,11 +76,23 @@ internal fun TvChannelsScreen(
             Modifier.fillMaxSize().padding(horizontal = TvCompactGeometry.pageSideInset, vertical = TvCompactGeometry.pageVerticalInset),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            val panel = panels.showing
+            val readyGuide = p.board == null && p.state.scene.surface == ChannelSurface.Directory &&
+                p.state.status == ChannelFeatureStatus.Ready && p.model.directory != null && manager != null
+            if (manager != null && library != null && editorList != null && p.model.authoring != null) {
+                TvChannelEditor(p, manager, library, editorList, images, imageLoader, editorDemand, syncLibrary, focus)
+                return@Column
+            }
+            if (manager != null && library != null && panel != null) {
+                key(panel) { TvChannelPanel(p, manager, panel, panels, focus, library, options) }
+                return@Column
+            }
+            panels.message?.let { TvCompactText(it, TvCompactTextRole.Metadata) }
             if (showHeader || p.board != null) TvCompactText(p.board?.board?.title ?: "Channels", TvCompactTextRole.Heading)
             p.state.failure?.let { TvCompactText(it.displayMessage) }
             if (!p.state.recoveryRestored && p.state.binding != null) TvCompactText("Loading channel recovery…")
             if (p.state.pending != null) TvCompactText(if (p.state.sending) "Updating channel…" else "Action needs recovery")
-            if (p.state.failure != null || p.state.pending != null || !p.state.recoveryRestored || p.board == null) {
+            if (p.state.failure != null || p.state.pending != null || !p.state.recoveryRestored || (!readyGuide && p.board == null)) {
                 TvButtonRow((listOf(
                     TvButtonAction("back", "Back", TvActionRole.Back, onSelect = onBack),
                 ) + if (p.state.failure != null || (p.board == null && p.state.status == ChannelFeatureStatus.Ready)) listOf(
@@ -71,6 +103,7 @@ internal fun TvChannelsScreen(
                     autoFocus = (p.board == null && p.state.scene.surface != ChannelSurface.Directory) ||
                         (!p.playBound && focus.state.lastTarget(focus.screen)?.surface == "channel-playback"), compact = true)
             }
+            if (manager != null && p.board != null) ChannelTools(p, manager, panels, options, focus)
             when (val board = p.board) {
                 is ChannelBoardReadModel.Finite -> ChannelBoard(board.board, p, focus, images, imageLoader, scope,
                     currentLabel = "Saved lineup", futureLabel = "Up next", nextLabel = "Next title", forecastList, currentScroll,
@@ -79,57 +112,162 @@ internal fun TvChannelsScreen(
                     currentLabel = "Personal channel", futureLabel = "Up next", nextLabel = "Next turn", forecastList, currentScroll,
                     modifier = Modifier.weight(1f))
                 null -> when (p.state.scene.surface) {
-                    ChannelSurface.Directory -> Directory(p, focus, directoryList, directoryAutoFocus, Modifier.weight(1f))
+                    ChannelSurface.Directory -> Directory(p, focus, directoryList, directoryAutoFocus, Modifier.weight(1f), panels, filters, onBack)
                     ChannelSurface.TurnBoard -> TvCompactText(if (p.state.status == ChannelFeatureStatus.Loading) "Loading channel…" else "Channel unavailable")
-                    ChannelSurface.Authoring -> TvCompactText("Channel editing unavailable on TV")
+                    ChannelSurface.Authoring -> {
+                        TvCompactText("Return to your channels to continue.")
+                        TvCompactButton("All channels", { if (manager?.active() == true) manager.feature.controller.showDirectory() else onBack() })
+                    }
                 }
             }
         }
+    }
     }
     }
     }
 }
 
 @Composable
-private fun Directory(p: TvChannelPresentation, focus: TvFocusRestorer, list: LazyListState, autoFocus: Boolean, modifier: Modifier) {
+private fun Directory(
+    p: TvChannelPresentation, focus: TvFocusRestorer, list: LazyListState, autoFocus: Boolean, modifier: Modifier,
+    panels: TvChannelPanels, filters: GuideFilters, onBack: () -> Unit,
+) {
     if (p.state.status == ChannelFeatureStatus.Loading) TvCompactText("Loading channels…")
-    if (p.model.directory?.items.orEmpty().isEmpty() && p.state.status == ChannelFeatureStatus.Ready) TvCompactText("No channels yet. Create one from a collection on your phone or desktop.")
-    val keys = p.model.directory?.items.orEmpty().map { it.id }
-    val target = keys.firstOrNull()?.let { focus.restoreItem("channel-directory", keys, it) }
+    val directory = p.model.directory
+    val all = directory?.items.orEmpty()
+    val archived = directory?.archived.orEmpty()
+    val manager = p.management
+    val retained = manager?.feature?.retainedForm()
+    val scope = rememberCoroutineScope()
+    val filter = filters.selected
+    val rows = when (filter) {
+        GuideFilter.All -> all
+        GuideFilter.Archive -> archived
+        GuideFilter.Personal -> all.filter { it.kind == ChannelProgramKind.Personal }
+        GuideFilter.Finite -> all.filter { it.kind == ChannelProgramKind.Finite }
+    }
+    val ready = p.state.status == ChannelFeatureStatus.Ready && p.state.pending == null && !p.state.sending && p.state.recoveryRestored
     val allowed = LocalTvFocusAllowed.current
     val lastSurface = focus.state.lastTarget(focus.screen)?.surface
+    if (manager != null && directory != null) {
+        val choices = buildList {
+            if (retained == null) {
+                if (directory.canCreatePersonal || directory.canCreateFinite)
+                    add(TvButtonAction("new", "New channel", TvActionRole.Primary, ready) { panels.open(ChannelPanel.Create) })
+            } else {
+                add(TvButtonAction("draft", "Continue draft", TvActionRole.Primary, ready) { panels.act(manager.resume(retained.key)) })
+                add(TvButtonAction("discard", "Discard draft…", TvActionRole.Cache, ready) { panels.open(ChannelPanel.Discard(retained.key)) })
+            }
+            for (group in GuideFilter.entries) {
+                if (group != filter && when (group) {
+                    GuideFilter.All -> false
+                    GuideFilter.Archive -> archived.isEmpty()
+                    GuideFilter.Personal -> all.none { it.kind == ChannelProgramKind.Personal }
+                    GuideFilter.Finite -> all.none { it.kind == ChannelProgramKind.Finite }
+                }) continue
+                add(TvButtonAction("show-$group", group.label, TvActionRole.Cache, selected = filter == group) {
+                    filters.selected = group
+                    panels.message = null
+                    scope.launch { list.scrollToItem(0) }
+                })
+            }
+            if (ready && p.state.failure == null) {
+                add(TvButtonAction("refresh", "Refresh", TvActionRole.Retry) { p.actions.reload() })
+                add(TvButtonAction("back", "Back", TvActionRole.Back, onSelect = onBack))
+            }
+        }
+        TvButtonRow(choices, focusRestorer = focus, surfaceKey = "channel-filters", autoFocus = autoFocus && ready &&
+            (rows.isEmpty() || lastSurface == "channel-filters"), compact = true)
+    }
+    if (rows.isEmpty() && ready) TvCompactText(when {
+        filter == GuideFilter.Archive -> "No archived channels."
+        all.isNotEmpty() -> "No channels here. Choose All to see your guide."
+        manager != null && archived.isNotEmpty() -> "Check Archived to restore a channel or start a new one."
+        manager != null -> "Choose New channel to set up a rotation or a lineup."
+        else -> "Your channels will appear here."
+    })
+    val keys = rows.map { it.id }
+    val target = keys.firstOrNull()?.let { focus.restoreItem("channel-directory", keys, it) }
     LazyColumn(modifier.tvCompactFocusViewport(), state = list, contentPadding = PaddingValues(TvCompactGeometry.focusViewportInset),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(p.model.directory?.items.orEmpty(), key = { it.id }) { definition ->
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(rows, key = { it.id }) { definition ->
             val requester = remember(definition.id) { FocusRequester() }
-            LaunchedEffect(allowed, autoFocus, target) {
-                if (allowed && autoFocus && target == definition.id && lastSurface in setOf(null, "channel-directory")) {
+            LaunchedEffect(allowed, autoFocus, target, definition.id) {
+                if (allowed && autoFocus && target == definition.id && lastSurface !in setOf("channel-filters", "channel-recovery")) {
                     runCatching { requester.requestFocus() }
                 }
             }
-            TvCompactButton(definition.title, { p.actions.open(definition.id) }, Modifier.fillMaxWidth(),
-                focusRequester = requester,
-                contentDescription = listOfNotNull(definition.title, definition.kindLabel, definition.statusLabel, definition.place?.title).joinToString(", "),
-                onFocused = { focus.record("channel-directory", definition.id) },
-                testTag = "tv-channel:${definition.id}") {
-                EntityArtwork(ArtworkEntity("channel", definition.id), definition.title, Modifier.width(88.dp).height(50.dp))
-                Spacer(Modifier.width(FerrexDesignTokens.Space.Md))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TvCompactText(definition.title, TvCompactTextRole.Section, maxLines = 2)
-                    TvCompactText(listOfNotNull(definition.kindLabel, definition.statusLabel).joinToString(" · "), TvCompactTextRole.Metadata)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    definition.place?.title?.let { TvCompactText(it, maxLines = 2) }
-                    definition.place?.fraction?.let { position ->
-                        LinearProgressIndicator(progress = { position }, color = ModernBrowseTheme.Teal,
-                            trackColor = ModernBrowseTheme.DetailsAction, modifier = Modifier.fillMaxWidth(.85f))
+            val restore = definition.archived
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvCompactButton(definition.title, {
+                    if (restore) panels.open(ChannelPanel.Archive(definition)) else p.actions.open(definition.id)
+                }, Modifier.weight(1f), enabled = !definition.unavailable && (!restore || ready),
+                    focusRequester = requester,
+                    contentDescription = listOfNotNull(if (restore) "Restore" else null, definition.title, definition.kindLabel,
+                        definition.statusLabel, definition.place?.title).joinToString(", "),
+                    onFocused = { focus.record("channel-directory", definition.id) },
+                    testTag = "tv-channel:${definition.id}") {
+                    EntityArtwork(ArtworkEntity("channel", definition.id), definition.title, Modifier.width(108.dp).height(68.dp))
+                    Spacer(Modifier.width(FerrexDesignTokens.Space.Md))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TvCompactText(definition.title, TvCompactTextRole.Section, maxLines = 2)
+                        TvCompactText(listOfNotNull(definition.kindLabel, definition.statusLabel).joinToString(" · "), TvCompactTextRole.Metadata)
                     }
+                    if (!restore) Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        definition.place?.title?.let { TvCompactText(it, TvCompactTextRole.WideTitle, maxLines = 2) }
+                        definition.place?.positionMs?.takeIf { it > 0 }?.let {
+                            TvCompactText("Resume at ${channelTime(it)}", TvCompactTextRole.Control, color = ModernBrowseTheme.Teal)
+                        }
+                        definition.place?.fraction?.let { position ->
+                            LinearProgressIndicator(progress = { position }, color = ModernBrowseTheme.Teal,
+                                trackColor = ModernBrowseTheme.DetailsAction, modifier = Modifier.fillMaxWidth(.85f))
+                        }
+                    }
+                    Spacer(Modifier.width(FerrexDesignTokens.Space.Md))
+                    TvCompactText(if (restore) "Restore" else "Guide  ›", TvCompactTextRole.Control)
                 }
-                Spacer(Modifier.width(FerrexDesignTokens.Space.Md))
-                TvCompactText("Guide  ›", TvCompactTextRole.Control)
+                if (!restore && manager != null && !definition.activeMode && !definition.unavailable && definition.id != retained?.editingChannelId)
+                    TvCompactButton("Archive", { panels.open(ChannelPanel.Archive(definition)) }, enabled = ready,
+                        contentDescription = "Archive ${definition.title}", onFocused = { focus.record("channel-directory", definition.id) })
             }
         }
     }
+}
+
+@Composable
+private fun ChannelTools(p: TvChannelPresentation, manager: TvChannelManagement, panels: TvChannelPanels,
+    options: StandardDesktopChannelsCapabilityV1?, focus: TvFocusRestorer) {
+    val board = p.board ?: return
+    val held = manager.feature.retainedForm()
+    val matches = held?.editingChannelId == board.board.channelId
+    val mode = p.state.mode
+    val fence = p.model.fence ?: return
+    val actions = buildList {
+        if (board is ChannelBoardReadModel.Personal)
+            add(TvButtonAction("schedule", "Schedule", TvActionRole.Cache) { panels.open(ChannelPanel.Info(ProgrammeSection.Schedule)) })
+        if (board is ChannelBoardReadModel.Finite) board.session?.takeIf {
+            it.upcoming.isNotEmpty() && it.status != FiniteSessionStatus.Exhausted
+        }?.let { session ->
+            add(TvButtonAction("upcoming", "Edit upcoming", TvActionRole.Cache, board.board.canEdit) {
+                panels.open(ChannelPanel.Upcoming(session))
+            })
+        }
+        if (options?.recent_activity_version == 1)
+            add(TvButtonAction("activity", "Recent activity", TvActionRole.Cache) { panels.open(ChannelPanel.Info(ProgrammeSection.Activity)) })
+        add(TvButtonAction("edit", when {
+            matches -> "Continue draft"
+            held != null -> "Draft in Channels"
+            board is ChannelBoardReadModel.Personal -> "Edit sources & schedule"
+            else -> "Edit channel"
+        }, TvActionRole.Cache, board.board.canEdit && (matches || held == null)) {
+            panels.act(manager.edit())
+        })
+        if (mode != null && manager.feature.canRelease(fence, mode))
+            add(TvButtonAction("exit", "Exit and keep my place", TvActionRole.Cache) { panels.open(ChannelPanel.Release(mode)) })
+    }
+    TvButtonRow(actions, focusRestorer = focus, surfaceKey = "channel-tools", compact = true,
+        autoFocus = focus.state.lastTarget(focus.screen)?.surface in setOf("channel-tools", "channel-records", "channel-order", "channel-edit-occurrence")
+            || (!p.playBound && p.state.failure == null && p.state.pending == null))
 }
 
 @Composable
@@ -149,7 +287,9 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                 val art = rememberTvArtworkMaterial(imageKey, imageKey?.let(images::get), scope, imageLoader)
                 TvArtworkReadingPlane(art, Modifier.fillMaxWidth().heightIn(min = 284.dp)) {
                     Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                        TvArtworkForeground(art, item.title, Modifier.width(122.dp).aspectRatio(2f / 3f))
+                        val poster = Modifier.width(122.dp).aspectRatio(2f / 3f)
+                        if (imageKey == null || imageLoader == null) ChannelCover(item.seriesTitle ?: item.title, poster)
+                        else TvArtworkForeground(art, item.title, poster)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Identity(item, primary = true)
                             TvCompactText(if (item.progressPolicy == ProgressPolicy.Independent) "Channel progress" else "Viewing progress", TvCompactTextRole.Metadata)
@@ -255,7 +395,8 @@ private fun PlaybackActions(p: TvChannelPresentation, focus: TvFocusRestorer, ne
             if (p.nextTurnBound) p.actions.nextTurn() else p.actions.advanceSaved()
         },
     ), focusRestorer = focus, surfaceKey = "channel-playback",
-        autoFocus = preferred == null || preferred == "channel-playback" || preferred == "channel-takeover", compact = true)
+        autoFocus = p.playBound && preferred !in setOf("channel-tools", "channel-current", "channel-upcoming",
+            "channel-forecast", "channel-records", "channel-order", "channel-edit-occurrence"), compact = true)
 }
 
 @Composable
@@ -265,7 +406,9 @@ private fun MediaRow(item: ChannelItemPresentation, images: Map<ImageRequestKey,
     val art = rememberTvArtworkMaterial(imageKey, imageKey?.let(images::get), scope, loader)
     TvArtworkReadingPlane(art, Modifier.fillMaxWidth().heightIn(min = 136.dp)) {
         Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.CenterVertically) {
-            TvArtworkForeground(art, item.title, Modifier.width(72.dp).aspectRatio(2f / 3f))
+            val poster = Modifier.width(72.dp).aspectRatio(2f / 3f)
+            if (imageKey == null || loader == null) ChannelCover(item.seriesTitle ?: item.title, poster)
+            else TvArtworkForeground(art, item.title, poster)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) { Identity(item, false) }
         }
     }

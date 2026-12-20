@@ -33,7 +33,8 @@ internal fun TurnLength.description(): String = when (this) {
 internal fun PhoneProgrammeSection(
     section: ProgrammeSection, model: ChannelBoardReadModel, fence: ChannelFeatureFence, reads: ChannelProgrammeReads,
     options: StandardDesktopChannelsCapabilityV1?, sourceLabel: (PersonalSource) -> String?,
-    seriesTitle: (CollectionMediaId) -> String?, back: () -> Unit, edit: () -> Unit,
+    seriesTitle: (CollectionMediaId) -> String?, back: () -> Unit, edit: (() -> Unit)?,
+    list: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
 ) {
     val history = section == ProgrammeSection.Activity
     val schedule = (model as? ChannelBoardReadModel.Personal)?.definition
@@ -52,7 +53,6 @@ internal fun PhoneProgrammeSection(
     var failed by remember { mutableStateOf(false) }
     var next by remember { mutableStateOf<String?>(null) }
     var seen by remember { mutableStateOf(emptySet<String>()) }
-    val list = rememberLazyListState()
     LaunchedEffect(request, available) {
         if (!available) return@LaunchedEffect
         busy = true
@@ -107,7 +107,7 @@ internal fun PhoneProgrammeSection(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("${schedule.source_order.phoneLabel()}   ·   ${schedule.turn_length.description()}")
                         Text("Each source gets a turn. Changes apply after the current turn.", color = ChannelPhoneColors.Muted)
-                        ChannelButton("Edit sources & schedule", model.board.canEdit, onClick = edit)
+                        if (edit != null) ChannelButton("Edit sources & schedule", model.board.canEdit, onClick = edit)
                     }
                 }
                 itemsIndexed(schedule.sources, key = { _, source -> source.source_id }) { index, source ->

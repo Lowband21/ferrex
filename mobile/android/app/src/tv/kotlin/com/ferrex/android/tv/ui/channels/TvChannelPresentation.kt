@@ -44,6 +44,7 @@ internal data class TvChannelPresentation(
     val nextTurnBound: Boolean,
     val detailsBound: Boolean,
     val savedAdvanceBound: Boolean = false,
+    val management: TvChannelManagement? = null,
 ) {
     val board get() = model.board
 }
@@ -153,6 +154,7 @@ internal fun tvChannelPresentation(bindings: TvChannelFeatureBindings, viewCurre
             pending != null && recoveryCurrent() && (bindings.retryRecovery?.invoke(fence, pending, original, ::recoveryCurrent)
                 ?: (pending.source == null && feature.retryRecovery(fence)))
         }, refreshForecast = feature.controller::refreshForecast, rendered = model)
+        .copy(management = TvChannelManagement(feature, model, viewCurrent))
 }
 
 /** Focused view-admission seam, with owner read models supplied unchanged. */
