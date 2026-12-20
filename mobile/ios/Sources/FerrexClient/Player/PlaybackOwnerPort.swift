@@ -33,6 +33,7 @@ protocol PlaybackOwnerPort: AnyObject {
     /// local decoder's `localSurface`.
     var engine: NativePlaybackEngine? { get }
     var position: PlaybackPosition? { get }
+    var channelPosition: NativeChannelPosition? { get }
     var sound: PlaybackSound? { get }
     var readiness: PlaybackReadiness? { get }
     func primaryDisplayReady(_ item: AVPlayerItem)
@@ -60,6 +61,10 @@ protocol PlaybackOwnerPort: AnyObject {
     func setSynchronizationGain(_ gain: Float)
 }
 
+extension PlaybackOwnerPort {
+    var channelPosition: NativeChannelPosition? { nil }
+}
+
 /// The live port over the product session's owner (`LiveSessionRuntime.owner`).
 @MainActor
 final class LivePlaybackOwner: PlaybackOwnerPort {
@@ -70,6 +75,7 @@ final class LivePlaybackOwner: PlaybackOwnerPort {
     }
 
     var phase: NativePlaybackState.Phase { owner.playback.phase }
+    var channelPosition: NativeChannelPosition? { owner.channelPosition }
     var engine: NativePlaybackEngine? { owner.playback.engine }
     var sound: PlaybackSound? { owner.playback.sound }
     var readiness: PlaybackReadiness? { owner.playback.readiness }

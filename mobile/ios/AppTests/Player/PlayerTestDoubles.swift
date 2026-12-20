@@ -14,6 +14,7 @@ final class FakePlaybackOwner: PlaybackOwnerPort {
     var phase: NativePlaybackState.Phase = .idle
     var engine: NativePlaybackEngine?
     var position: PlaybackPosition?
+    var channelPosition: NativeChannelPosition?
     var sound: PlaybackSound?
     var readiness: PlaybackReadiness?
     func primaryDisplayReady(_ item: AVPlayerItem) {}

@@ -1,5 +1,6 @@
 import SwiftUI
 import FerrexDesign
+import FerrexConnectFfi
 import FerrexFoundation
 
 /// The picture recognizer is a sibling behind the controls. A button, a
@@ -22,12 +23,12 @@ struct PlayerScreen: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             content
-            if let party = controller.party { WatchPartyStatus(party: party) }
+            if controller.channel == nil, let party = controller.party { WatchPartyStatus(party: party) }
         }
         .tint(.ferrex(.accent))
         .statusBarHidden(!visible)
         .persistentSystemOverlays(visible ? .automatic : .hidden)
-        .watchPartySheet(controller.party, player: true)
+        .watchPartySheet(controller.channel == nil ? controller.party : nil, player: true)
         .sheet(item: $sheet) { choice in
             PlayerOptions(choice: choice, controller: controller, display: display,
                           generation: controller.playbackGeneration)
@@ -116,11 +117,14 @@ struct PlayerScreen: View {
             }
             Spacer(minLength: 0)
             transport
+                .disabled(controller.channel?.changing == true)
             Spacer(minLength: 0)
             if controller.engine != nil {
                 VStack(spacing: 0) {
                     PlayerTimeline(controller: controller, scrubbing: $scrubbing, interacted: show)
                         .id(controller.playbackGeneration)
+                        .allowsHitTesting(controller.channel?.changing != true)
+                        .disabled(controller.channel?.changing == true)
                     actions
                 }
                 .padding(.horizontal, 14)
@@ -140,11 +144,14 @@ struct PlayerScreen: View {
         HStack(spacing: 4) {
             button("xmark", controller.party?.room?.programme == nil ? "Close player" : "Browse and stay in the party",
                    action: controller.close)
-            Text(controller.title)
-                .font(.headline).lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityAddTraits(.isHeader)
-                .allowsHitTesting(false)
+            VStack(alignment: .leading, spacing: 2) {
+                if let session = controller.channel {
+                    Text(session.title).font(.caption).foregroundStyle(GuideInk.accent).lineLimit(1)
+                }
+                Text(controller.title).font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .allowsHitTesting(false)
             if controller.status == .buffering {
                 ProgressView().tint(.white).accessibilityLabel("Buffering").padding(.horizontal, 6)
                     .allowsHitTesting(false)
@@ -154,7 +161,7 @@ struct PlayerScreen: View {
                 button(locked ? "lock.rotation" : "lock.open",
                        locked ? "Unlock rotation" : "Lock rotation") { display.lock(store) }
             }
-            if let party = controller.party, controller.engine != nil || party.room != nil {
+            if controller.channel == nil, let party = controller.party, controller.engine != nil || party.room != nil {
                 button(party.room == nil ? "person.2" : "person.2.fill", "Watch party", action: party.open)
                     .accessibilityIdentifier("watch-party-open")
             }
@@ -178,6 +185,8 @@ struct PlayerScreen: View {
 
     private var transport: some View {
         let queue = controller.canChangePlayback ? controller.episodes : nil
+        let session = controller.channel
+        let hasNeighbours = session?.view?.canPrevious == true || session?.view?.canNext == true
         let generation = controller.playbackGeneration
         return HStack(spacing: 0) {
             if let queue {
@@ -185,6 +194,11 @@ struct PlayerScreen: View {
                     controller.jump(to: queue.index - 1, generation: generation)
                 }
                 .disabled(queue.index == 0)
+            } else if let session, hasNeighbours {
+                button("backward.end.fill", "Previous title", size: 48) {
+                    controller.changeProgramme(.previous, generation: generation)
+                }
+                .disabled(!session.allows(.previous))
             }
             if controller.engine != nil {
                 Spacer(minLength: 4)
@@ -206,10 +220,34 @@ struct PlayerScreen: View {
                     controller.jump(to: queue.index + 1, generation: generation)
                 }
                 .disabled(queue.index + 1 == queue.entries.count)
+            } else if let session, hasNeighbours {
+                button("forward.end.fill", "Next title", size: 48) {
+                    controller.changeProgramme(.next, generation: generation)
+                }
+                .disabled(!session.allows(.next))
             }
         }
-        .frame(maxWidth: queue == nil ? 310 : 420)
+        .frame(maxWidth: queue == nil && !hasNeighbours ? 310 : 420)
         .padding(.horizontal, 8)
+    }
+
+    private func advance(_ channel: ChannelPlayerSession) -> some View {
+        let generation = controller.playbackGeneration
+        let label = channel.view?.session.kind == .finite ? "Skip title" : "Next turn"
+        return Button {
+            show()
+            controller.changeProgramme(.skipTurn, generation: generation)
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                Label(label, systemImage: "forward.fill")
+                    .font(.subheadline.weight(.semibold)).fixedSize()
+                Image(systemName: "forward.fill").font(.headline)
+            }
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: label))
+        .disabled(!channel.allows(.skipTurn))
     }
 
     private var actions: some View {
@@ -227,6 +265,10 @@ struct PlayerScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Playback speed")
                 .accessibilityValue(PlayerOptions.rateLabel(controller.owner.rate))
+                if let channel = controller.channel, channel.view?.canSkipTurn == true {
+                    Spacer(minLength: 0)
+                    advance(channel)
+                }
                 if controller.episodes != nil {
                     Spacer(minLength: 0)
                     button("list.number", "Episodes") { sheet = .episodes }

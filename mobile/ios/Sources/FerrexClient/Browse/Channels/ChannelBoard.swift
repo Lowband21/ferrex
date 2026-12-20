@@ -50,6 +50,7 @@ struct ChannelBoard: View {
     let refresh: () -> Void
     @Environment(\.dynamicTypeSize) private var type
     @State private var now = ContinuousClock.now
+    @State private var changingOrder = false
 
     private var card: ChannelCard { selection.detail.card }
     private var display: GuideProgramme { GuideProgramme(selection, at: now) }
@@ -63,9 +64,11 @@ struct ChannelBoard: View {
                 if let message { Text(message).foregroundStyle(GuideInk.quiet) }
                 spotlight
                 if session?.definitionRevision != nil && session?.definitionRevision != card.revision {
-                    Text(card.kind == .finite ? "The saved lineup has changed. This session keeps the play order you started with." :
-                            "Your schedule has changed. The current turn stays in place.")
-                        .font(.callout).foregroundStyle(GuideInk.quiet)
+                    Text(changeNotice).font(.callout).foregroundStyle(GuideInk.quiet)
+                }
+                if !selection.editable.isEmpty, let mode = directory.mode, mode.active == nil || mode.onThisDevice {
+                    Button("Edit upcoming", systemImage: "list.number") { changingOrder = true }
+                        .frame(minHeight: 44).disabled(busy)
                 }
                 programme
                 settings
@@ -73,6 +76,9 @@ struct ChannelBoard: View {
             .frame(maxWidth: 740, alignment: .leading)
             .padding(20)
             .frame(maxWidth: .infinity)
+        }
+        .sheet(isPresented: $changingOrder) {
+            EditUpcoming(features: features, directory: directory, selection: selection, refresh: refresh)
         }
         .accessibilityAction(.escape) { back() }
         .task(id: selection.validUntil) {
@@ -117,12 +123,27 @@ struct ChannelBoard: View {
             } else {
                 Text(emptyHint).foregroundStyle(GuideInk.quiet)
             }
+            if let programme = selection.programme, card.kind == .personal && display.current != nil {
+                Text(programme.independent ? "Separate channel progress" : "Normal viewing progress")
+                    .font(.caption).foregroundStyle(GuideInk.quiet)
+            }
+            GuidePlaybackControls(features: features, directory: directory, selection: selection,
+                                  navigator: navigator, busy: busy, refresh: refresh)
             if session?.phase == .needsAttention && display.current != nil {
                 Text("This programme needs attention. Refresh to check its availability.").font(.callout)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18).background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var changeNotice: String {
+        if card.kind == .personal { return "Your schedule has changed. The current turn stays in place." }
+        if directory.mode?.active != nil {
+            return "Exit the selected channel to start the updated lineup. Your current order is saved."
+        }
+        if session?.phase == .exhausted { return "Your next run will use the updated lineup." }
+        return "The saved lineup has changed. This session keeps the order you started with."
     }
 
     private var headline: String {

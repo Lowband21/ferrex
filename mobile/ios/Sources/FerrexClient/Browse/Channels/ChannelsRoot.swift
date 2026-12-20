@@ -42,6 +42,8 @@ enum GuideFilter: String, CaseIterable {
 @MainActor @Observable
 final class ChannelGuideMemory {
     var selectedID: String?
+    var revision = 0
+    var uncertainPlayback = false
     var filter = GuideFilter.all
     var search = ""
     var draft: ChannelEditorModel?
@@ -99,6 +101,9 @@ private struct ChannelList: View {
             if !writing { await load(id: guideState.selectedID) }
         }
         .onDisappear { visit = UUID(); readID &+= 1; reading = false }
+        .onChange(of: guideState.revision) { _, _ in
+            if !editing && !writing { Task { await load(id: guideState.selectedID) } }
+        }
         .onChange(of: phase) { _, next in
             if next == .active && !busy && !editing { reload(selected?.detail.card.id) }
         }
@@ -319,7 +324,12 @@ private struct ChannelList: View {
             selected = detail
             guideState.selectedID = detail?.detail.card.id
             returnID = detail?.detail.card.id
-            if id != nil && detail == nil { message = "The channel changed or is unavailable." }
+            if id != nil && detail == nil {
+                message = "The channel changed or is unavailable."
+            } else if guideState.uncertainPlayback {
+                message = "Playback stopped before the last update was confirmed. Showing your saved position."
+                guideState.uncertainPlayback = false
+            }
         } catch {
             if token == readID, !Task.isCancelled {
                 selected = nil

@@ -83,6 +83,9 @@ public final class NativeAuthorityOwner {
     private var currentMedia: UUID?
     /// The request whose item is loaded (`currentMedia` is its file).
     private var currentRequest: NativePlaybackRequest?
+    /// Includes the final engine observation after the item is released.
+    /// Consumers must match their exact local launch before using it.
+    public private(set) var channelPosition: NativeChannelPosition?
     /// The latest request, until the player is closed or the session ends.
     private var requested: NativePlaybackRequest?
     /// The attempt being admitted (ticket, stream, start seek), if any.
@@ -267,7 +270,7 @@ public final class NativeAuthorityOwner {
     )
     private let audioSession: any NativeAudioSessionPort
     private lazy var media = NativeMediaSession(player: player, audio: audioSession,
-        command: { [weak self] command in self?.command(command) },
+        command: { [weak self] command in self?.mediaCommand(command) },
         observation: { [weak self] value in self?.observed(value) })
     private lazy var lifecycle = ApplicationLifecycle(
         revoke: { [weak self] in self?.revoke() }, // only when the owner stops
@@ -1953,7 +1956,9 @@ public final class NativeAuthorityOwner {
         }
         currentMedia = request.file
         currentRequest = request
-        progress.start(NativeWatchMedia(logical: request.logical, kind: request.kind), binding: writes.viewingBinding,
+        if !continuing || channelPosition?.id != request.channelLaunchID { channelPosition = nil }
+        progress.start(NativeWatchMedia(logical: request.logical, kind: request.kind),
+                       binding: request.channelLaunchID == nil ? writes.viewingBinding : nil,
                        replay: request.intent == .replayFromBeginning, continuing: continuing)
         currentTitle = request.title
         lastProgressUS = HostClock.sample().continuousUS
@@ -2221,6 +2226,26 @@ public final class NativeAuthorityOwner {
         set { media.onSafetyPause = newValue }
     }
 
+    /// System playback requests share channel pause/resume sequencing with
+    /// the on-screen transport. Safety pauses still stop audio immediately.
+    public var onChannelTransport: (@MainActor (UUID, Bool) -> Void)?
+
+    private func mediaCommand(_ value: NativeMediaSession.Command) {
+        guard let launch = currentRequest?.channelLaunchID ?? parked?.request.channelLaunchID else {
+            command(value)
+            return
+        }
+        switch value {
+        case .pause:
+            command(.pause)
+            onChannelTransport?(launch, false)
+        case .play:
+            onChannelTransport?(launch, true)
+        case .seek:
+            command(value)
+        }
+    }
+
     public func pause() {
         media.cancelAutomaticResume()
         command(.pause)
@@ -2325,7 +2350,14 @@ public final class NativeAuthorityOwner {
         guard lifetime?.isCurrent == true, currentMedia != nil else { return }
         observation = value
         sampleSound(.sound, periodic: true)
-        if issuedPlay, value.playing { progress.observedPlaying() }
+        if issuedPlay, value.playing {
+            progress.observedPlaying()
+            if let id = currentRequest?.channelLaunchID, pendingStartUS == nil, !transport.replacingItem {
+                let duration = value.durationUS.map { $0 / 1_000 }.flatMap { $0 > 0 ? $0 : nil }
+                channelPosition = NativeChannelPosition(id: id, positionMS: value.positionUS / 1_000,
+                                                        durationMS: duration, ended: false)
+            }
+        }
         if value.playing, activeEngine == .primary { passedFallbackThreshold = true }
         notePlayback()
         // Position belongs to the observable playback state. Routing it
@@ -2336,6 +2368,14 @@ public final class NativeAuthorityOwner {
     }
 
     private func reportProgress(_ terminal: ViewingTerminal = .heartbeat) {
+        if let id = currentRequest?.channelLaunchID {
+            if (channelPosition?.id == id || terminal == .eof), let sample = progressSample(terminal) {
+                channelPosition = NativeChannelPosition(id: id, positionMS: UInt64(sample.positionMS),
+                                                        durationMS: sample.durationMS.map { UInt64($0) }, ended: terminal == .eof)
+            }
+            lastProgressUS = HostClock.sample().continuousUS
+            return
+        }
         do {
             if try progress.report(progressSample(terminal), terminal: terminal) {
                 lastProgressUS = HostClock.sample().continuousUS
@@ -2376,7 +2416,7 @@ public final class NativeAuthorityOwner {
         await writes.pump.drained()
     }
     private func checkpoint() {
-        guard issuedPlay, let lease = lifetime, lease.isCurrent, let permit = cachePermit, let media = currentMedia,
+        guard currentRequest?.channelLaunchID == nil, issuedPlay, let lease = lifetime, lease.isCurrent, let permit = cachePermit, let media = currentMedia,
               !transport.replacingItem, pendingStartUS == nil else { return }
         let position: Double
         let duration: Double

@@ -26,6 +26,7 @@ public struct FerrexClientRoot: View {
         @Bindable var integrations = app.integrations
         SessionGateView(model: app.session) {
             PhoneShellView(model: app.shell)
+                .environment(app.player)
                 .environment(app.player?.party)
                 .watchPartySheet(app.player?.party, player: false)
         }

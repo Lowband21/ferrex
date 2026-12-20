@@ -189,6 +189,17 @@ extension LiveFeatureData {
                                 programme: programme, committedCount: committed.count)
     }
 
+    func updatedLineup(_ order: [ChannelProgramme], for card: ChannelCard,
+                       from directory: ChannelDirectory) async throws -> [ChannelRow] {
+        guard directory.session.fullAccess, directory.cards.contains(card),
+              !card.unavailable, !card.archived, card.kind == .finite, directory.mode?.active == nil,
+              let run = directory.mode?.sessions.first(where: { $0.channelId == card.id && $0.kind == .finite }),
+              run.definitionRevision < card.revision, !order.isEmpty else { throw ChannelDeliveryError.changed }
+        let rows = try await channelRows(order, in: directory.session)
+        _ = try current(directory.session)
+        return rows
+    }
+
     func followsSeries(_ tmdb: UInt64, in session: FeatureSession) async throws -> Bool {
         let client = try await channelClient(in: session)
         let members = try await current(session).feature(client.following(), in: session, content: false) { a in

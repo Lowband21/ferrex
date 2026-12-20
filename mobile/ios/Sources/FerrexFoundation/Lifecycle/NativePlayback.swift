@@ -48,6 +48,22 @@ public enum NativePlaybackKind: String, Equatable, Sendable {
 }
 
 #if os(iOS)
+/// Confirmed position for one native channel launch. The identifier is
+/// local and has no relation to a server ticket or a library file ID.
+public struct NativeChannelPosition: Equatable, Sendable {
+    public let id: UUID
+    public let positionMS: UInt64
+    public let durationMS: UInt64?
+    public let ended: Bool
+
+    public init(id: UUID, positionMS: UInt64, durationMS: UInt64?, ended: Bool) {
+        self.id = id
+        self.positionMS = positionMS
+        self.durationMS = durationMS
+        self.ended = ended
+    }
+}
+
 /// One file to play (`NativeAuthorityOwner.play(_:)`): the media file the
 /// ticket and stream name, the movie or episode its progress belongs to, and
 /// the facts Rust picks its engine from.
@@ -66,6 +82,9 @@ public struct NativePlaybackRequest: Equatable, Sendable {
     public var startMS: UInt64
     /// Load at the chosen position without starting either decoder's clock.
     public var startPaused: Bool = false
+    /// Channel playback reports through its own receipt chain. It must never
+    /// create a parallel ordinary viewing or overwrite a local file bookmark.
+    public var channelLaunchID: UUID? = nil
     /// Rust's launch intent. Starting at zero alone does not mean replay.
     public var intent: ServerIntent
     /// What library sync knows of the file, for `choosePlaybackEngine`.

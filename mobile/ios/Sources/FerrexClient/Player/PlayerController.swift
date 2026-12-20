@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import FerrexFoundation
+import FerrexConnectFfi
 import FerrexPresentationCore
 import FerrexPresentationFfi
 
@@ -61,8 +62,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     private let records: (any DetailRecordSource)?
     private(set) var episodes: PlayerEpisodeQueue?
     var party: WatchParty?
+    private(set) var channel: ChannelPlayerSession?
     var playbackGeneration: Int { generation }
-    var partySource: NativePlaybackRequest? { launched }
+    var partySource: NativePlaybackRequest? { channel == nil ? launched : nil }
     @ObservationIgnored private var startPaused = false
     /// Bumped whenever a playback closes.
     let changes = PlaybackChanges()
@@ -102,6 +104,11 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         self.clock = clock
         self.layers = layers
         changes.session = (owner as? LivePlaybackOwner)?.owner.session
+        (owner as? LivePlaybackOwner)?.owner.onChannelTransport = { [weak self] launch, playing in
+            guard let self, let channel = self.channel, channel.launch == launch else { return }
+            if playing { channel.resume() }
+            else { channel.paused(self.owner.channelPosition) }
+        }
         watchOwner()
     }
 
@@ -111,6 +118,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     var position: PlaybackPosition? { owner.position }
     /// The failure offers Retry.
     var canRetry: Bool {
+        guard channel == nil else { return false }
         if case .failed(let failure) = status { return failure.retries && request != nil }
         return false
     }
@@ -171,11 +179,12 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         activate(request, paused: true)
     }
 
-    private func activate(_ request: DetailPlayRequest, paused: Bool, queue: PlayerEpisodeQueue? = nil) {
+    private func activate(_ request: DetailPlayRequest, paused: Bool,
+                          queue: PlayerEpisodeQueue? = nil, confirmed: Bool = false) {
         guard let authority else { return }
         startPaused = paused
         let tap = PlaybackDiagnostics.shared.playStart()
-        replaceCurrent(keepLayer: queue != nil)
+        if !confirmed { replaceCurrent(keepLayer: queue != nil) }
         episodes = queue
         self.tap = tap
         self.request = request
@@ -212,6 +221,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         let played = launched != nil
         stopFollowing()
         if played { owner.stopPlayback() }
+        let session = channel
+        channel = nil
+        session?.close(owner.channelPosition)
         endLayer()
         if played { playbackChanged() }
         reset()
@@ -227,7 +239,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     func jump(to index: Int, generation: Int) {
-        guard generation == self.generation, canChangePlayback, layer != nil, let request,
+        guard generation == self.generation, canChangePlayback, channel == nil, layer != nil, let request,
               var queue = episodes, queue.entries.indices.contains(index), queue.index != index else { return }
         let entry = queue.entries[index]
         queue.index = index
@@ -243,6 +255,17 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     func togglePlay() {
         if let party, party.controlling { party.toggle(); return }
+        if let channel {
+            guard !channel.changing else { return }
+            switch status {
+            case .playing, .buffering:
+                owner.pause()
+                channel.paused(owner.channelPosition)
+            case .paused: channel.resume()
+            default: break
+            }
+            return
+        }
         switch status {
         case .playing, .buffering: owner.pause()
         case .paused, .loading: owner.resume()
@@ -258,7 +281,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     func seek(to seconds: Double) {
-        guard seconds.isFinite else { return }
+        guard seconds.isFinite, channel?.changing != true else { return }
         var target = max(0, seconds)
         if let duration = position?.duration, duration > 0 { target = min(target, duration) }
         if let party, party.controlling { party.seek(to: target); return }
@@ -359,6 +382,12 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
                                colorTransfer: subject.file.colorTransfer, localEngine: true, primaryRefused: false),
             intent: decision.intent)
         native.startPaused = startPaused
+        if let channel {
+            guard let id = channel.launch, let confirmed = channel.view, let item = confirmed.load,
+                  item.mediaId == DetailKey.canonical(request.subject.media) else { fail(.failed); return }
+            native.channelLaunchID = id
+            native.startMS = confirmed.startMs
+        }
         launched = native
         awaitingAdmission = true
         lastSeconds = nil
@@ -377,7 +406,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
                 guard let self, self.generation == current else { return }
                 self.awaitingAdmission = false
                 self.ownerChanged()
-                if self.generation == current, self.episodes == nil, !self.startPaused, let records = self.records,
+                // A channel can play an episode, but only its acknowledged programme
+                // supplies navigation. Never load the ordinary series queue for it.
+                if self.generation == current, self.channel == nil, self.episodes == nil, !self.startPaused, let records = self.records,
                    let queue = await PlayerEpisodeQueue.load(subject, records: records),
                    !Task.isCancelled, self.generation == current {
                     self.episodes = queue
@@ -415,6 +446,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         withObservationTracking {
             _ = owner.phase
             _ = owner.position
+            _ = owner.channelPosition
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.ownerChanged()
@@ -437,7 +469,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         case .idle: break
         case .loading: if status != .loading { status = .loading }
         case .buffering: if status != .buffering { status = .buffering }
-        case .playing: if status != .playing { status = .playing }
+        case .playing:
+            if status != .playing { status = .playing }
+            channel?.observed(owner.channelPosition)
         case .paused: if status != .paused { status = .paused }
         case .ended: finish()
         case .stopped(let stop):
@@ -452,6 +486,12 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     /// The file played to its end; the owner wrote its whole duration.
     private func finish() {
+        if let channel {
+            let end = owner.channelPosition
+            _ = stopProgramme()
+            channel.ended(end)
+            return
+        }
         party?.browse(finished: true)
         stopFollowing()
         owner.stopPlayback()
@@ -461,6 +501,10 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     private func fail(_ failure: PlayerFailure) {
+        if let channel {
+            channel.failed(stopProgramme())
+            return
+        }
         party?.browse()
         tap?.finish(.failed)
         tap = nil
@@ -474,6 +518,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     /// A new Play replaces what plays.
     private func replaceCurrent(keepLayer: Bool) {
+        if channel != nil { closePlayback(); return }
         let played = launched != nil
         stopFollowing()
         if played { owner.stopPlayback() }
@@ -530,5 +575,70 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         request = nil
         episodes = nil
         lastSeconds = nil
+    }
+}
+
+// MARK: Channel engine
+
+extension PlayerController: ChannelEngine {
+    var canTune: Bool { !busy && authority != nil && owner.substrateReady && party?.room == nil && party?.checking != true }
+
+    /// Claim the caller's existing frame before sending anything. Switching
+    /// items keeps this layer open, even when the underlying view has gone.
+    @discardableResult
+    func playChannel(_ action: ChannelTune, title: String, caller: CallerToken, port: any ChannelPlaybackPort) -> Bool {
+        guard canTune, action != .exit, let opened = layers?.playStarted(caller: caller) else { return false }
+        layer = opened
+        let selection = ChannelPlayerSession(title: title, caller: caller, port: port, player: self)
+        channel = selection
+        self.title = title
+        status = .resolving("Checking channel…")
+        presented = true
+        selection.begin(action)
+        return true
+    }
+
+    func playConfirmed(_ session: ChannelPlayerSession, request: DetailPlayRequest) {
+        guard session === channel, layer != nil, authority != nil, session.launch != nil else {
+            session.close(nil)
+            return
+        }
+        activate(request, paused: false, confirmed: true)
+    }
+
+    func resumeConfirmed(_ session: ChannelPlayerSession) {
+        guard session === channel, let id = session.launch, id == launched?.channelLaunchID else { return }
+        owner.resume()
+    }
+
+    func changeProgramme(_ action: ChannelControl, generation: Int) {
+        guard generation == self.generation, let session = channel, session.allows(action), let id = session.launch,
+              id == launched?.channelLaunchID, !awaitingAdmission else { return }
+        let position = stopProgramme()
+        session.navigate(action, position: position)
+    }
+
+    /// Detach old native callbacks before stopping the current engine.
+    private func stopProgramme() -> NativeChannelPosition? {
+        let wasPlaying = launched != nil
+        stopFollowing()
+        if wasPlaying { owner.stopPlayback() }
+        request = nil
+        lastSeconds = nil
+        status = .resolving("Checking channel…")
+        return owner.channelPosition
+    }
+
+    func channelFinished(_ session: ChannelPlayerSession, failure: String?) {
+        guard channel === session else { return }
+        channel = nil
+        _ = stopProgramme()
+        endLayer()
+        changes.bump()
+        reset()
+        if let failure {
+            status = .failed(.refused(failure))
+            presented = true
+        }
     }
 }

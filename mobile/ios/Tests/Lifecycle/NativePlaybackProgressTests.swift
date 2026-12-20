@@ -252,6 +252,62 @@ final class NativePlaybackProgressTests: XCTestCase {
         XCTAssertEqual(last.duration, 18, accuracy: 0.5)
     }
 
+
+    func testChannelProgressReachesTheOwnerWithoutAnOrdinaryViewingOrBookmark() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 120))
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        owner.progressCadenceUS = 300_000
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        try await owner.browse()
+        let item = try XCTUnwrap(owner.items.first)
+        let launch = UUID()
+        var request = productRequest(file: origin.mediaID, kind: .movie, authority: identity.authority,
+                                     startMS: 35_000, extension: "mp4")
+        request.channelLaunchID = launch
+        try await owner.play(request)
+        try await eventually(seconds: 12) { (owner.channelPosition?.positionMS ?? 0) >= 36_000 }
+        owner.pause()
+        let sample = try XCTUnwrap(owner.channelPosition)
+        XCTAssertEqual(sample.id, launch)
+        XCTAssertFalse(sample.ended)
+        XCTAssertGreaterThan(try XCTUnwrap(sample.durationMS), 119_000)
+        owner.stopPlayback()
+        await owner.progressWritten()
+        await owner.checkpointsWritten()
+        XCTAssertTrue(fixture.begins.isEmpty)
+        XCTAssertTrue(fixture.progressWrites.isEmpty)
+        let scope = try WriteScope(identity)
+        XCTAssertTrue(try owner.writes.store.pending(OrdinaryViewing.name, in: scope).isEmpty)
+        try await owner.play(item)
+        XCTAssertEqual(owner.playback.request?.startMS, 0)
+        XCTAssertNil(owner.channelPosition)
+        try await eventually(seconds: 10) { !fixture.progressWrites.isEmpty }
+    }
+
+    func testChannelEndCarriesTheActualDurationAndSurvivesEngineRelease() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 16))
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        var request = productRequest(file: origin.mediaID, kind: .movie, authority: identity.authority,
+                                     startMS: 13_000, extension: "mp4")
+        let launch = UUID()
+        request.channelLaunchID = launch
+        try await owner.play(request)
+        try await eventually(seconds: 20) { owner.playback.phase == .ended }
+        await owner.progressWritten()
+        let end = try XCTUnwrap(owner.channelPosition)
+        XCTAssertEqual(end.id, launch)
+        XCTAssertTrue(end.ended)
+        XCTAssertEqual(end.positionMS, end.durationMS)
+        XCTAssertGreaterThan(end.positionMS, 15_000)
+        XCTAssertTrue(fixture.begins.isEmpty)
+        XCTAssertTrue(fixture.progressWrites.isEmpty)
+    }
+
     // MARK: - Helpers
 
     private func signedInOwner(_ origin: AuthenticatedPlaybackFixture) async throws -> (NativeAuthorityOwner, HintConnection) {
