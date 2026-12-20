@@ -162,7 +162,8 @@ def main():
                 run("install_name_tool", "-delete_rpath", old, str(target))
         if rpath not in rpaths(target):
             run("install_name_tool", "-add_rpath", rpath, str(target))
-        if target.parent == frameworks:
+        # Libraries and GStreamer plugins carry their own install name (executables do not).
+        if run("otool", "-D", str(target)).splitlines()[1:]:
             run("install_name_tool", "-id", f"@rpath/{target.name}", str(target))
 
     if collisions:
