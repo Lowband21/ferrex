@@ -95,9 +95,6 @@ pub enum MpvWorkerError {
     /// Owner thread panicked.
     #[error("libmpv owner thread panicked")]
     OwnerPanicked,
-    /// An AppKit-local operation was attempted outside its main-thread token.
-    #[error("the libmpv macOS operation requires the AppKit main thread")]
-    AppKitMainThreadRequired,
 }
 
 type Response<T> = SyncSender<Result<T, MpvSessionError>>;
@@ -447,11 +444,7 @@ impl MpvWorker {
 
     /// Begin ordered shutdown without waiting for native teardown.
     ///
-    /// This is the required first half of AppKit-safe shutdown. mpv's macOS VO
-    /// dispatches teardown work synchronously to the main queue, so an AppKit
-    /// event-loop callback must start shutdown, return to the run loop, and
-    /// poll [`Self::try_finish_shutdown`] later instead of blocking in
-    /// [`Self::shutdown`]. Calling this method repeatedly is idempotent.
+    /// Poll [`Self::try_finish_shutdown`] on subsequent event-loop turns.
     pub fn begin_shutdown(&mut self) -> Result<(), MpvWorkerError> {
         if self.shutdown_report.is_some() || self.shutdown_rx.is_some() {
             return Ok(());
@@ -552,9 +545,7 @@ impl MpvWorker {
     /// Stop, drain final events, destroy libmpv on its owner thread, and join.
     /// Calling this more than once returns the first report.
     ///
-    /// Do not call this blocking convenience from the AppKit main thread once
-    /// a macOS VO has been created. Use [`Self::begin_shutdown`] and
-    /// [`Self::try_finish_shutdown`] so the main run loop remains serviceable.
+    /// Event loops can poll [`Self::try_finish_shutdown`] instead.
     pub fn shutdown(&mut self) -> Result<MpvShutdownReport, MpvWorkerError> {
         if let Some(report) = self.shutdown_report.clone() {
             return Ok(report);
@@ -743,9 +734,7 @@ fn run_owner(
         session.wait_for_wakeup(config.recovery_wake_interval);
     };
 
-    // mpv's macOS VO may synchronously dispatch AppKit teardown from this
-    // drop. Publish completion only afterwards so poll-driven callers can
-    // safely release native hosts and the worker once they observe the report.
+    // Publish completion only after the native owner has released the core.
     drop(session);
     if let Some((response, report)) = shutdown_completion {
         let _ = response.send(report);
@@ -1570,9 +1559,7 @@ mod vulkan_owner_tests {
     }
 }
 
-// The macOS VO/AppKit ownership model remains an explicit P3 validation gate;
-// do not claim a background-thread owner there from a headless unit test.
-#[cfg(all(test, feature = "linked", not(target_os = "macos")))]
+#[cfg(all(test, feature = "linked"))]
 mod linked_tests {
     use super::*;
 

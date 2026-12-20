@@ -7,21 +7,28 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, c_char, c_void};
 use std::fmt;
+#[cfg(target_os = "linux")]
 use std::fs::{File, OpenOptions};
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd as _;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc::SyncSender};
 
+use ash::vk;
 use ash::vk::Handle as _;
-use ash::{ext, khr, vk};
+#[cfg(any(target_os = "linux", test))]
+use ash::{ext, khr};
 use ferrex_player_mpv::MpvVulkanRenderStartup;
+#[cfg(target_os = "linux")]
+use ferrex_player_mpv::render::MpvDrmDisplayParamsV2;
 use ferrex_player_mpv::render::{
-    MpvDrmDisplayParamsV2, MpvRenderApi, MpvVulkanInitParams,
-    MpvVulkanOutputMode, MpvVulkanOutputProfile, MpvVulkanQueue,
-    MpvVulkanTarget,
+    MpvRenderApi, MpvVulkanInitParams, MpvVulkanOutputMode,
+    MpvVulkanOutputProfile, MpvVulkanQueue, MpvVulkanTarget,
 };
 use ferrex_player_playback::vulkan_compositor::{
     MpvVulkanCompositorBroker, MpvVulkanCompositorDevice,
@@ -43,18 +50,21 @@ use iced_wgpu::{Engine, Renderer};
 
 use super::hdr_overlay::{HDR_TARGET_FORMAT, HdrOverlaySurface, SDR_UI_FORMAT};
 
-use super::wayland_color::{
-    OutputColorTarget, WaylandColorSelection, WaylandColorSession,
-    WaylandSdrFallbackReason, WaylandSurfaceColorDecision,
-};
+use super::output_color::{ColorSelection, ColorSession, OutputColorTarget};
 
+#[cfg(target_os = "macos")]
+const REQUIRED_VULKAN_VERSION: u32 = vk::API_VERSION_1_2;
+#[cfg(target_os = "linux")]
 const REQUIRED_VULKAN_VERSION: u32 = vk::API_VERSION_1_3;
+#[cfg(target_os = "linux")]
 const FIRST_SUPPORTED_PCI_VENDOR_ID: u32 = 0x1002;
+#[cfg(target_os = "linux")]
 const IMPORT_EXTENSIONS: [&CStr; 3] = [
     khr::external_memory_fd::NAME,
     ext::external_memory_dma_buf::NAME,
     ext::image_drm_format_modifier::NAME,
 ];
+#[cfg(target_os = "linux")]
 const DRM_RENDER_DIRECTORY: &str = "/dev/dri";
 
 /// Error produced by Ferrex's compositor integration.
@@ -118,9 +128,13 @@ pub struct GpuHostSurfacePolicyRequest<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GpuHostWindowHandle {
+    #[cfg(target_os = "linux")]
     /// A native Wayland display and its Ferrex-owned `wl_surface`.
     Wayland(GpuHostWaylandWindow),
-    /// A non-Wayland window that cannot use Ferrex's color-management path.
+    /// The borrowed NSView of the Ferrex window that wgpu presents to.
+    #[cfg(target_os = "macos")]
+    AppKit(NonNull<c_void>),
+    /// A window system without native color feedback.
     Unsupported,
 }
 
@@ -133,6 +147,11 @@ impl GpuHostWindowHandle {
         let display_handle = window.display_handle().ok()?.as_raw();
 
         match (window_handle, display_handle) {
+            #[cfg(target_os = "macos")]
+            (RawWindowHandle::AppKit(window), RawDisplayHandle::AppKit(_)) => {
+                Some(Self::AppKit(window.ns_view))
+            }
+            #[cfg(target_os = "linux")]
             (
                 RawWindowHandle::Wayland(window),
                 RawDisplayHandle::Wayland(display),
@@ -145,6 +164,7 @@ impl GpuHostWindowHandle {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Borrowed native Wayland identity for the compatible Iced window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuHostWaylandWindow {
@@ -152,6 +172,7 @@ pub struct GpuHostWaylandWindow {
     surface: NonNull<c_void>,
 }
 
+#[cfg(target_os = "linux")]
 impl GpuHostWaylandWindow {
     /// Borrow the native `wl_display` pointer.
     pub const fn display(self) -> *mut c_void {
@@ -591,7 +612,7 @@ struct VulkanHostFactory {
 struct PendingSurfaceColor {
     profile: MpvVulkanSurfaceColorProfile,
     target: OutputColorTarget,
-    wayland_session: Option<WaylandColorSession>,
+    feedback: Option<ColorSession>,
 }
 
 impl VulkanHostFactory {
@@ -617,7 +638,7 @@ impl VulkanHostFactory {
             request.instance,
             request.adapter,
         )? {
-            VulkanHostSupport::Supported(adapter_info) => adapter_info,
+            VulkanHostSupport::Supported { adapter, .. } => adapter,
             VulkanHostSupport::Unsupported(reason) => return decline(reason),
         };
 
@@ -625,32 +646,25 @@ impl VulkanHostFactory {
             .capabilities
             .formats
             .contains(&wgpu::TextureFormat::Rgba16Float);
-        let pacing = SurfacePacing::for_window(request.window);
-        let color_selection = match request.window {
-            Some(GpuHostWindowHandle::Wayland(window)) => {
-                WaylandColorSelection::discover(window, rgba16_float_advertised)
-            }
-            Some(GpuHostWindowHandle::Unsupported) => {
-                WaylandColorSelection::unsupported_window_system()
-            }
-            None => WaylandColorSelection::missing_window(),
-        };
+        let pacing = SurfacePacing::for_window(request.window.as_ref());
+        let color_selection =
+            ColorSelection::discover(request.window, rgba16_float_advertised);
         let decision = if self.force_sdr {
-            WaylandSurfaceColorDecision::SdrFallback(
-                WaylandSdrFallbackReason::ForcedSdr,
+            MpvVulkanSurfaceColorProfile::SdrFallback(
+                MpvVulkanSdrFallbackReason::ForcedSdr,
             )
         } else {
             color_selection.decision
         };
-        let profile = playback_surface_color_profile(decision);
-        let use_sc_rgb = decision.uses_sc_rgb();
+        let profile = decision;
+        let use_sc_rgb = decision.output_mode() == MpvVulkanOutputMode::ScRgb;
 
-        if !request
+        let surface_views = request
             .adapter
             .get_downlevel_capabilities()
             .flags
-            .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS)
-        {
+            .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
+        if cfg!(target_os = "linux") && !surface_views {
             return decline(
                 "the composited SDR surface path requires SURFACE_VIEW_FORMATS adapter support",
             );
@@ -662,6 +676,7 @@ impl VulkanHostFactory {
             request.capabilities,
             false,
             pacing,
+            surface_views,
         ) else {
             return decline(
                 "the composited output requires an advertised SDR fallback",
@@ -678,6 +693,7 @@ impl VulkanHostFactory {
             request.capabilities,
             use_sc_rgb,
             pacing,
+            surface_views,
         ) else {
             return decline(
                 "surface has no advertised render-attachment policy for the selected HDR/scRGB or SDR format",
@@ -694,7 +710,7 @@ impl VulkanHostFactory {
                     color_selection.target,
                     use_sc_rgb,
                 ),
-                wayland_session: color_selection.session,
+                feedback: color_selection.session,
             });
 
         log::info!(
@@ -736,14 +752,16 @@ impl VulkanHostFactory {
             (
                 selection.profile,
                 selection.target,
-                selection.wayland_session.take(),
+                selection.feedback.take(),
             )
         };
-        let adapter_info = match inspect_vulkan_host_support(
+        let (adapter_info, imports) = match inspect_vulkan_host_support(
             request.instance,
             request.adapter,
         )? {
-            VulkanHostSupport::Supported(adapter_info) => adapter_info,
+            VulkanHostSupport::Supported { adapter, imports } => {
+                (adapter, imports)
+            }
             VulkanHostSupport::Unsupported(reason) => return decline(reason),
         };
 
@@ -771,7 +789,7 @@ impl VulkanHostFactory {
                     .synchronization2(true);
             let callback: Box<wgpu::hal::vulkan::CreateDeviceCallback<'_>> =
                 Box::new(|args| {
-                    for required in IMPORT_EXTENSIONS {
+                    for &required in &imports {
                         if !args.extensions.contains(&required) {
                             args.extensions.push(required);
                         }
@@ -849,7 +867,7 @@ impl VulkanHostFactory {
         log::info!(
             "Ferrex adopted Vulkan GPU host device: adapter={:?}, api={}.{}, \
              queue_family={}, queue_index={}, queue_count={}, \
-             enabled_extensions={}, surface_format={:?}, drm_render_node={} ({}:{})",
+             enabled_extensions={}, surface_format={:?}",
             adapter_info.name,
             vk::api_version_major(graph.raw.instance_api_version),
             vk::api_version_minor(graph.raw.instance_api_version),
@@ -858,6 +876,10 @@ impl VulkanHostFactory {
             graph.raw.queue_count,
             graph.raw.enabled_extensions.len(),
             graph.raw.surface_format,
+        );
+        #[cfg(target_os = "linux")]
+        log::info!(
+            "Ferrex imported DRM render node {} ({}:{})",
             graph.drm_render_node.path.display(),
             graph.drm_render_node.major,
             graph.drm_render_node.minor,
@@ -915,7 +937,7 @@ impl Surface {
     fn new(
         raw: wgpu::Surface<'static>,
         host: Option<Arc<SharedGpuHost>>,
-        selection: Option<WaylandColorSelection>,
+        selection: Option<ColorSelection>,
         capabilities: wgpu::SurfaceCapabilities,
         pacing: SurfacePacing,
     ) -> Self {
@@ -947,22 +969,22 @@ impl Drop for Surface {
 }
 
 struct SurfaceColor {
-    feedback: Option<WaylandColorSession>,
+    feedback: Option<ColorSession>,
     observed: OutputColorTarget,
     target: OutputColorTarget,
-    decision: WaylandSurfaceColorDecision,
+    decision: MpvVulkanSurfaceColorProfile,
     applied: Option<(MpvVulkanOutputProfile, u64)>,
     dirty: bool,
 }
 
 impl SurfaceColor {
-    fn new(selection: WaylandColorSelection) -> Self {
+    fn new(selection: ColorSelection) -> Self {
         Self {
             feedback: selection.session,
             observed: selection.target,
             target: effective_output_target(
                 selection.target,
-                selection.decision.uses_sc_rgb(),
+                selection.decision.output_mode() == MpvVulkanOutputMode::ScRgb,
             ),
             decision: selection.decision,
             applied: None,
@@ -972,18 +994,18 @@ impl SurfaceColor {
 
     fn pump(&mut self) -> bool {
         if let Some(feedback) = self.feedback.as_mut() {
-            match feedback.pump_guest_queue() {
+            match feedback.poll() {
                 Ok(Some(target)) => {
                     self.observed = target;
                     self.target = target;
                     self.decision = if target.hdr {
-                        WaylandSurfaceColorDecision::WaylandScRgb
+                        MpvVulkanSurfaceColorProfile::WaylandScRgb
                     } else {
-                        WaylandSurfaceColorDecision::SdrFallback(
+                        MpvVulkanSurfaceColorProfile::SdrFallback(
                             if target.known {
-                                WaylandSdrFallbackReason::OutputSdr
+                                MpvVulkanSdrFallbackReason::OutputSdr
                             } else {
-                                WaylandSdrFallbackReason::OutputUnknown
+                                MpvVulkanSdrFallbackReason::OutputUnknown
                             },
                         )
                     };
@@ -992,15 +1014,15 @@ impl SurfaceColor {
                 Ok(None) => {}
                 Err(error) => {
                     log::error!(
-                        "Wayland output feedback failed; switching to SDR: {error}"
+                        "Display feedback failed. Switching to SDR: {error}"
                     );
                     self.target.hdr = false;
                     self.target.known = false;
                     self.target.reference_white_nits = 80.0;
                     self.target.peak_nits = 80.0;
                     self.observed = self.target;
-                    self.decision = WaylandSurfaceColorDecision::SdrFallback(
-                        WaylandSdrFallbackReason::ProtocolSetupFailed,
+                    self.decision = MpvVulkanSurfaceColorProfile::SdrFallback(
+                        MpvVulkanSdrFallbackReason::ProtocolSetupFailed,
                     );
                     self.feedback.take();
                     self.dirty = true;
@@ -1135,27 +1157,28 @@ impl Compositor {
             hdr_transport && !force_sdr,
         );
         if force_sdr {
-            color.decision = WaylandSurfaceColorDecision::SdrFallback(
-                WaylandSdrFallbackReason::ForcedSdr,
+            color.decision = MpvVulkanSurfaceColorProfile::SdrFallback(
+                MpvVulkanSdrFallbackReason::ForcedSdr,
             );
         } else if color.observed.hdr {
             color.decision = if hdr_transport {
                 // Creation/reconfiguration or new output feedback refreshes
                 // the surface's transport capabilities.
-                if color.decision == WaylandSurfaceColorDecision::GamescopeHdr {
-                    WaylandSurfaceColorDecision::GamescopeHdr
+                if color.decision == MpvVulkanSurfaceColorProfile::GamescopeHdr
+                {
+                    MpvVulkanSurfaceColorProfile::GamescopeHdr
                 } else {
-                    WaylandSurfaceColorDecision::WaylandScRgb
+                    MpvVulkanSurfaceColorProfile::WaylandScRgb
                 }
             } else {
-                WaylandSurfaceColorDecision::SdrFallback(
-                    WaylandSdrFallbackReason::Rgba16FloatUnavailable,
+                MpvVulkanSurfaceColorProfile::SdrFallback(
+                    MpvVulkanSdrFallbackReason::Rgba16FloatUnavailable,
                 )
             };
         }
         let target = color.target;
         let profile = output_profile(target);
-        let presentation = playback_surface_color_profile(color.decision);
+        let presentation = color.decision;
         let previous = color.applied;
         let policy = self.policy_for_surface(surface)?;
         let shared = surface.host.as_ref().expect("hosted color state").clone();
@@ -1236,6 +1259,7 @@ impl Compositor {
         W: compositor::Window + Clone,
     {
         let mut settings = Settings::from(graphics_settings);
+        #[cfg(target_os = "linux")]
         if let Some(backends) = wgpu::Backends::from_env() {
             settings.backends = backends;
         }
@@ -1243,14 +1267,58 @@ impl Compositor {
             settings.present_mode = present_mode;
         }
 
-        let instance = wgpu::util::new_instance_with_webgpu_detection(
-            &wgpu::InstanceDescriptor {
-                backends: settings.backends,
-                flags: wgpu::InstanceFlags::empty(),
-                ..Default::default()
-            },
-        )
-        .await;
+        #[cfg(target_os = "macos")]
+        {
+            // Playback always uses Vulkan. If even the Vulkan instance or
+            // adapter fails, leave the broker empty and keep the error UI
+            // available on the system Metal device.
+            settings.backends = wgpu::Backends::VULKAN;
+            match Self::request_device(
+                settings.clone(),
+                window.clone(),
+                shell.clone(),
+                broker.clone(),
+            )
+            .await
+            {
+                Ok(compositor) => return Ok(compositor),
+                Err(error) => {
+                    log::error!("Embedded Vulkan renderer unavailable: {error}")
+                }
+            }
+            settings.backends = wgpu::Backends::METAL;
+        }
+        Self::request_device(settings, window, shell, broker).await
+    }
+
+    async fn request_device<W>(
+        settings: Settings,
+        window: W,
+        shell: Shell,
+        broker: Arc<MpvVulkanCompositorBroker>,
+    ) -> Result<Self, graphics::Error>
+    where
+        W: compositor::Window + Clone,
+    {
+        let desc = wgpu::InstanceDescriptor {
+            backends: settings.backends,
+            flags: wgpu::InstanceFlags::empty(),
+            ..Default::default()
+        };
+        #[cfg(target_os = "linux")]
+        let instance =
+            wgpu::util::new_instance_with_webgpu_detection(&desc).await;
+        #[cfg(target_os = "macos")]
+        let instance = if settings.backends == wgpu::Backends::VULKAN {
+            super::moltenvk::instance().map_err(|error| {
+                graphics::Error::GraphicsAdapterNotFound {
+                    backend: "Vulkan",
+                    reason: error::Reason::RequestFailed(error.to_string()),
+                }
+            })?
+        } else {
+            wgpu::Instance::new(&desc)
+        };
         let native_window = GpuHostWindowHandle::from_window(&window);
         let compatible_surface = instance
             .create_surface(window.clone())
@@ -1360,6 +1428,22 @@ impl Compositor {
                             shell,
                         );
 
+                        // The Iced image worker submits outside present(). It
+                        // must never race libplacebo or consume the prepass's
+                        // one-shot HAL timeline signal. Keep the graph live
+                        // until the final asynchronous upload has returned.
+                        #[cfg(target_os = "macos")]
+                        let engine = {
+                            let graph = Arc::clone(&shared_host.lock().graph);
+                            engine.with_image_submit(move |queue, command| {
+                                let _guard = graph.queue_gate.guard();
+                                log::debug!(
+                                    "Ferrex Vulkan image worker submission"
+                                );
+                                queue.submit([command])
+                            })
+                        };
+
                         return Ok(Self {
                             force_sdr,
                             instance,
@@ -1465,23 +1549,17 @@ impl graphics::Compositor for Compositor {
         height: u32,
     ) -> Self::Surface {
         let native = GpuHostWindowHandle::from_window(&window);
-        let pacing = SurfacePacing::for_window(native);
+        let pacing = SurfacePacing::for_window(native.as_ref());
         let raw = self
             .instance
             .create_surface(window)
             .expect("create Ferrex presentation surface");
         let capabilities = raw.get_capabilities(&self.adapter);
-        let selection = self.host.as_ref().map(|_| match native {
-            Some(GpuHostWindowHandle::Wayland(window)) => {
-                WaylandColorSelection::discover(
-                    window,
-                    capabilities.formats.contains(&HDR_TARGET_FORMAT),
-                )
-            }
-            Some(GpuHostWindowHandle::Unsupported) => {
-                WaylandColorSelection::unsupported_window_system()
-            }
-            None => WaylandColorSelection::missing_window(),
+        let selection = self.host.as_ref().map(|_| {
+            ColorSelection::discover(
+                native,
+                capabilities.formats.contains(&HDR_TARGET_FORMAT),
+            )
         });
         let mut surface = Surface::new(
             raw,
@@ -1548,6 +1626,13 @@ impl graphics::Compositor for Compositor {
         viewport: &Viewport,
         background_color: Color,
     ) -> Vec<u8> {
+        #[cfg(target_os = "macos")]
+        let graph = self
+            .host
+            .as_ref()
+            .map(|host| Arc::clone(&host.lock().graph));
+        #[cfg(target_os = "macos")]
+        let _guard = graph.as_ref().map(|graph| graph.queue_gate.guard());
         renderer.screenshot(viewport, background_color)
     }
 }
@@ -1566,10 +1651,16 @@ impl Compositor {
             capabilities.formats.contains(&HDR_TARGET_FORMAT)
                 && !self.sdr_required(),
         );
+        let surface_views = self
+            .adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
         select_advertised_surface_policy(
             capabilities,
             target.hdr,
             surface.pacing,
+            surface_views,
         )
         .ok_or_else(|| {
             GpuHostError::new("output has no compatible SDR/HDR surface format")
@@ -1595,6 +1686,16 @@ impl Compositor {
                 });
         }
         surface.hdr_overlay.reset_target();
+        // The Vulkan HAL can call vkDeviceWaitIdle while rebuilding a
+        // swapchain. Unregister images first, then serialize that implicit
+        // queue access with libplacebo on the imported MoltenVK device.
+        #[cfg(target_os = "macos")]
+        let graph = surface
+            .host
+            .as_ref()
+            .map(|host| Arc::clone(&host.lock().graph));
+        #[cfg(target_os = "macos")]
+        let _queue = graph.as_ref().map(|graph| graph.queue_gate.guard());
         surface.raw.configure(&self.device, &configuration);
         surface.configuration = Some(configuration);
     }
@@ -1840,6 +1941,10 @@ struct SurfaceGeneration {
     id: u64,
     extent: [u32; 2],
     bridge_commands: HashMap<u64, vk::CommandBuffer>,
+    // Keep a one-to-one mapping with acquired images until the broker has
+    // synchronously unregistered every wrapped target for this generation.
+    #[cfg(target_os = "macos")]
+    unorm_targets: HashMap<u64, wgpu::Texture>,
     presented_frames: u64,
     color: Option<(MpvVulkanOutputProfile, u64)>,
 }
@@ -2011,23 +2116,55 @@ impl VulkanCompositingHost {
             })?;
         let timeline_value = self.next_timeline_value;
 
+        #[cfg(target_os = "macos")]
+        let intermediate = if surface_format.is_srgb() {
+            let key = vulkan_image(frame.texture)?.as_raw();
+            let generation =
+                self.surfaces.get_mut(&surface_id).ok_or_else(|| {
+                    MpvVulkanCompositorError::device(
+                        "missing surface generation",
+                    )
+                })?;
+            Some(generation.unorm_targets.entry(key).or_insert_with(|| {
+                self.graph._device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Ferrex UNORM video for native sRGB presentation"),
+                    size: frame.texture.size(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: surface_format.remove_srgb_suffix(),
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                })
+            }).clone())
+        } else {
+            None
+        };
+        #[cfg(target_os = "linux")]
+        let intermediate: Option<wgpu::Texture> = None;
+        let texture = intermediate.as_ref().unwrap_or(frame.texture);
         let raw_image =
-            self.graph.submit_host_prepass(frame, timeline_value)?;
-        let size = frame.texture.size();
+            self.graph.submit_host_prepass(texture, timeline_value)?;
+        let size = texture.size();
+        // wgpu ends submissions to WSI images in PRESENT. A private
+        // render-attachment stays in COLOR_ATTACHMENT_OPTIMAL. Return the
+        // same layout for wgpu's next transition in either case.
+        let layout = if intermediate.is_some() {
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+        } else {
+            vk::ImageLayout::PRESENT_SRC_KHR
+        };
         let target = MpvVulkanTarget {
             image: raw_image,
-            format: texture_format_to_vulkan(frame.texture.format())?,
+            format: texture_format_to_vulkan(texture.format())?,
             extent: vk::Extent2D {
                 width: size.width,
                 height: size.height,
             },
-            usage: texture_usage_to_vulkan(frame.texture.usage()),
-            // Every wgpu submission using an acquired surface texture merges
-            // its final usage to PRESENT. The host prepass therefore hands
-            // libmpv a PRESENT image; libmpv transitions it for rendering and
-            // must return it in PRESENT for Iced's following overlay submit.
-            current_layout: vk::ImageLayout::PRESENT_SRC_KHR,
-            final_layout: vk::ImageLayout::PRESENT_SRC_KHR,
+            usage: texture_usage_to_vulkan(texture.usage()),
+            current_layout: layout,
+            final_layout: layout,
             current_queue_family: vk::QUEUE_FAMILY_IGNORED,
             final_queue_family: vk::QUEUE_FAMILY_IGNORED,
             wait_semaphore: self.graph.native.host_to_mpv_semaphore,
@@ -2036,7 +2173,7 @@ impl VulkanCompositingHost {
             signal_value: timeline_value,
         };
 
-        // SAFETY: the exact acquired image and immutable metadata come from
+        // SAFETY: the target image and its immutable metadata come from
         // wgpu's Vulkan HAL guard. Both timeline semaphores and the imported
         // device remain owned by `graph`, and the image remains live until the
         // surface lifecycle callback synchronously unregisters it.
@@ -2084,6 +2221,22 @@ impl VulkanCompositingHost {
             self.unlock_queue_for_iced();
             return Err(error);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(source) = intermediate {
+            // This copy runs behind the same timeline wait as Iced. The
+            // destination is fully initialized before the overlay loads it.
+            let mut encoder = self.graph._device.create_command_encoder(
+                &wgpu::CommandEncoderDescriptor {
+                    label: Some("Ferrex native sRGB video copy"),
+                },
+            );
+            encoder.copy_texture_to_texture(
+                source.as_image_copy(),
+                frame.texture.as_image_copy(),
+                size,
+            );
+            self.graph._queue.submit([encoder.finish()]);
+        }
         self.pending_swaps.insert(surface_id, ticket);
 
         Ok(Self::frame_plan(surface_format, GpuHostLoadOp::Load))
@@ -2122,6 +2275,8 @@ impl VulkanCompositingHost {
                 id: generation,
                 extent: [surface.next.width, surface.next.height],
                 bridge_commands: HashMap::new(),
+                #[cfg(target_os = "macos")]
+                unorm_targets: HashMap::new(),
                 presented_frames: 0,
                 color: None,
             },
@@ -2277,6 +2432,7 @@ struct OwnedVulkanGraph {
     extension_pointers: ExtensionPointerStorage,
     feature_chain: MpvFeatureChain,
     native: NativeVulkanResources,
+    #[cfg(target_os = "linux")]
     drm_render_node: DrmRenderNode,
     _shell: Shell,
     _queue: wgpu::Queue,
@@ -2301,7 +2457,7 @@ impl OwnedVulkanGraph {
         // SAFETY: all public handles belong to the adopted Vulkan ownership
         // graph. Guards remain local, and only copyable native handles and
         // static extension-name references escape this block.
-        let (raw, ash_instance, ash_device) = unsafe {
+        let (raw, _ash_instance, ash_device) = unsafe {
             let hal_instance =
                 instance.as_hal::<Vulkan>().ok_or_else(|| {
                     GpuHostError::new("hosted instance is not Vulkan")
@@ -2340,7 +2496,10 @@ impl OwnedVulkanGraph {
                 physical_device: hal_adapter.raw_physical_device(),
                 device: hal_device.raw_device().handle(),
                 queue: hal_queue.as_raw(),
+                #[cfg(target_os = "linux")]
                 instance_api_version: shared_instance.instance_api_version(),
+                #[cfg(target_os = "macos")]
+                instance_api_version: super::moltenvk::INSTANCE_API,
                 _get_instance_proc_addr: shared_instance
                     .entry()
                     .static_fn()
@@ -2370,8 +2529,9 @@ impl OwnedVulkanGraph {
             ));
         }
 
+        #[cfg(target_os = "linux")]
         let drm_render_node =
-            open_matching_drm_render_node(&ash_instance, raw.physical_device)
+            open_matching_drm_render_node(&_ash_instance, raw.physical_device)
                 .map_err(GpuHostError::new)?;
         let extension_pointers =
             ExtensionPointerStorage::new(&raw.enabled_extensions)?;
@@ -2386,6 +2546,7 @@ impl OwnedVulkanGraph {
             extension_pointers,
             feature_chain,
             native,
+            #[cfg(target_os = "linux")]
             drm_render_node,
             _shell: shell.clone(),
             _queue: queue.clone(),
@@ -2397,12 +2558,10 @@ impl OwnedVulkanGraph {
 
     fn submit_host_prepass(
         &self,
-        frame: GpuHostFrame<'_>,
+        texture: &wgpu::Texture,
         timeline_value: u64,
     ) -> Result<vk::Image, MpvVulkanCompositorError> {
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self._device.create_command_encoder(
             &wgpu::CommandEncoderDescriptor {
                 label: Some("Ferrex host-to-mpv Vulkan pre-pass"),
@@ -2429,22 +2588,7 @@ impl OwnedVulkanGraph {
                 });
         }
 
-        let raw_image = unsafe {
-            frame
-                .texture
-                .as_hal::<Vulkan>()
-                .map(|texture| texture.raw_handle())
-        }
-        .ok_or_else(|| {
-            MpvVulkanCompositorError::device(
-                "wgpu did not expose the acquired Vulkan image",
-            )
-        })?;
-        if raw_image.is_null() {
-            return Err(MpvVulkanCompositorError::device(
-                "wgpu exposed a null acquired Vulkan image",
-            ));
-        }
+        let raw_image = vulkan_image(texture)?;
 
         let _queue_guard = self.queue_gate.guard();
         let hal_queue =
@@ -2810,6 +2954,7 @@ unsafe impl Send for MpvFeatureChain {}
 // for the graph lifetime.
 unsafe impl Sync for MpvFeatureChain {}
 
+#[cfg(target_os = "linux")]
 struct DrmRenderNode {
     path: PathBuf,
     file: File,
@@ -2869,16 +3014,19 @@ impl MpvVulkanCompositorDevice for OwnedVulkanGraph {
             unlock_queue: Some(unlock_imported_queue),
             queue_ctx: ptr::from_ref(&self.queue_gate).cast_mut().cast(),
         };
-        let drm = MpvDrmDisplayParamsV2::render_node(
+        #[cfg(target_os = "linux")]
+        let drm = Some(MpvDrmDisplayParamsV2::render_node(
             self.drm_render_node.file.as_raw_fd(),
-        );
+        ));
+        #[cfg(target_os = "macos")]
+        let drm = None;
 
         // SAFETY: every pointer and native object reachable from `init` is
         // retained by this graph. The broker retains the graph through render
         // owner teardown, and the linked render table matches the linked mpv
         // control API used by the playback adapter.
         Ok(unsafe {
-            MpvVulkanRenderStartup::new(MpvRenderApi::linked(), init, Some(drm))
+            MpvVulkanRenderStartup::new(MpvRenderApi::linked(), init, drm)
         }
         .with_frame_notifier(frame_notifier))
     }
@@ -2888,6 +3036,7 @@ impl MpvVulkanCompositorDevice for OwnedVulkanGraph {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn open_matching_drm_render_node(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
@@ -2941,6 +3090,7 @@ fn open_matching_drm_render_node(
     ))
 }
 
+#[cfg(target_os = "linux")]
 fn query_vulkan_drm_identity(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
@@ -2968,10 +3118,27 @@ fn query_vulkan_drm_identity(
     Ok((major, minor))
 }
 
+#[cfg(target_os = "linux")]
 fn linux_device_numbers(device: u64) -> (u32, u32) {
     let major = ((device >> 8) & 0x0fff) | ((device >> 32) & 0xffff_f000);
     let minor = (device & 0x00ff) | ((device >> 12) & 0xffff_ff00);
     (major as u32, minor as u32)
+}
+
+fn vulkan_image(
+    texture: &wgpu::Texture,
+) -> Result<vk::Image, MpvVulkanCompositorError> {
+    // SAFETY: the Vulkan device owns the texture throughout the handoff.
+    // This returns a borrowed handle, never a new owner.
+    unsafe {
+        texture
+            .as_hal::<Vulkan>()
+            .map(|texture| texture.raw_handle())
+    }
+    .filter(|image| !image.is_null())
+    .ok_or_else(|| {
+        MpvVulkanCompositorError::device("wgpu did not expose the Vulkan image")
+    })
 }
 
 fn texture_format_to_vulkan(
@@ -3008,7 +3175,10 @@ fn texture_usage_to_vulkan(usage: wgpu::TextureUsages) -> vk::ImageUsageFlags {
 }
 
 enum VulkanHostSupport {
-    Supported(wgpu::AdapterInfo),
+    Supported {
+        adapter: wgpu::AdapterInfo,
+        imports: Vec<&'static CStr>,
+    },
     Unsupported(String),
 }
 
@@ -3041,9 +3211,11 @@ fn inspect_vulkan_host_support(
     let instance_api_version = shared_instance.instance_api_version();
     if instance_api_version < REQUIRED_VULKAN_VERSION {
         return Ok(VulkanHostSupport::Unsupported(format!(
-            "Vulkan instance API {}.{} is below the required 1.3",
+            "Vulkan instance API {}.{} is below the required {}.{}",
             vk::api_version_major(instance_api_version),
-            vk::api_version_minor(instance_api_version)
+            vk::api_version_minor(instance_api_version),
+            vk::api_version_major(REQUIRED_VULKAN_VERSION),
+            vk::api_version_minor(REQUIRED_VULKAN_VERSION)
         )));
     }
 
@@ -3056,9 +3228,11 @@ fn inspect_vulkan_host_support(
         unsafe { raw_instance.get_physical_device_properties(physical_device) };
     if physical_properties.api_version < REQUIRED_VULKAN_VERSION {
         return Ok(VulkanHostSupport::Unsupported(format!(
-            "Vulkan physical-device API {}.{} is below the required 1.3",
+            "Vulkan physical-device API {}.{} is below the required {}.{}",
             vk::api_version_major(physical_properties.api_version),
-            vk::api_version_minor(physical_properties.api_version)
+            vk::api_version_minor(physical_properties.api_version),
+            vk::api_version_major(REQUIRED_VULKAN_VERSION),
+            vk::api_version_minor(REQUIRED_VULKAN_VERSION)
         )));
     }
 
@@ -3070,7 +3244,33 @@ fn inspect_vulkan_host_support(
         host_error("could not enumerate Vulkan device extensions", error)
     })?;
 
-    for required in IMPORT_EXTENSIONS {
+    #[cfg(target_os = "linux")]
+    let imports = IMPORT_EXTENSIONS.to_vec();
+    #[cfg(target_os = "macos")]
+    let imports = {
+        let mut driver = vk::PhysicalDeviceDriverProperties::default();
+        let mut properties =
+            vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
+        // SAFETY: driver properties are core in Vulkan 1.2. The live adapter
+        // owns the physical device and the driver node is borrowed for this call.
+        unsafe {
+            raw_instance.get_physical_device_properties2(
+                physical_device,
+                &mut properties,
+            )
+        };
+        if driver.driver_id != vk::DriverId::MOLTENVK {
+            return Ok(VulkanHostSupport::Unsupported(format!(
+                "Vulkan playback on macOS requires MoltenVK, found {:?}",
+                driver.driver_id
+            )));
+        }
+        super::moltenvk::device_imports(
+            physical_properties.api_version,
+            &supported_extensions,
+        )
+    };
+    for &required in &imports {
         if !extension_properties_contain(&supported_extensions, required) {
             return Ok(VulkanHostSupport::Unsupported(format!(
                 "Vulkan device lacks required import extension {}",
@@ -3078,6 +3278,7 @@ fn inspect_vulkan_host_support(
             )));
         }
     }
+    #[cfg(target_os = "linux")]
     if !extension_properties_contain(
         &supported_extensions,
         ext::physical_device_drm::NAME,
@@ -3086,6 +3287,7 @@ fn inspect_vulkan_host_support(
             "Vulkan device lacks VK_EXT_physical_device_drm".into(),
         ));
     }
+    #[cfg(target_os = "linux")]
     if let Err(reason) =
         open_matching_drm_render_node(raw_instance, physical_device)
     {
@@ -3125,7 +3327,10 @@ fn inspect_vulkan_host_support(
         ));
     }
 
-    Ok(VulkanHostSupport::Supported(adapter_info))
+    Ok(VulkanHostSupport::Supported {
+        adapter: adapter_info,
+        imports,
+    })
 }
 
 fn unsupported_adapter_reason(
@@ -3137,12 +3342,14 @@ fn unsupported_adapter_reason(
             adapter_info.backend
         ));
     }
+    #[cfg(target_os = "linux")]
     if adapter_info.vendor != FIRST_SUPPORTED_PCI_VENDOR_ID {
         return Some(format!(
             "Vulkan adapter vendor 0x{:04x} is not in the initial AMD/RADV support gate",
             adapter_info.vendor
         ));
     }
+    #[cfg(target_os = "linux")]
     if !adapter_info.driver.to_ascii_lowercase().contains("radv") {
         return Some(format!(
             "AMD Vulkan driver {:?} is not the validated RADV path",
@@ -3174,9 +3381,12 @@ enum SurfacePacing {
 }
 
 impl SurfacePacing {
-    fn for_window(window: Option<GpuHostWindowHandle>) -> Self {
+    fn for_window(window: Option<&GpuHostWindowHandle>) -> Self {
         match window {
+            #[cfg(target_os = "linux")]
             Some(GpuHostWindowHandle::Wayland(_)) => Self::FrameCallbacks,
+            #[cfg(target_os = "macos")]
+            Some(GpuHostWindowHandle::AppKit(_)) => Self::Fifo,
             Some(GpuHostWindowHandle::Unsupported) | None => Self::Fifo,
         }
     }
@@ -3203,6 +3413,7 @@ fn select_advertised_surface_policy(
     capabilities: &wgpu::SurfaceCapabilities,
     use_sc_rgb: bool,
     pacing: SurfacePacing,
+    surface_views: bool,
 ) -> Option<GpuHostSurfacePolicy> {
     // gpu-next's libplacebo target contract requires both raster rendering and
     // destination blits. `pl_vulkan_wrap` derives `renderable` from
@@ -3223,6 +3434,27 @@ fn select_advertised_surface_policy(
                 .formats
                 .contains(&wgpu::TextureFormat::Rgba16Float)
                 .then_some(wgpu::TextureFormat::Rgba16Float)?;
+            (format, None)
+        } else if !surface_views
+            || (cfg!(target_os = "macos")
+                && !capabilities.formats.iter().any(|format| {
+                    matches!(
+                        format,
+                        wgpu::TextureFormat::Bgra8Unorm
+                            | wgpu::TextureFormat::Rgba8Unorm
+                    )
+                }))
+        {
+            // MoltenVK may offer only a native sRGB swapchain or lack mutable
+            // views. Its matching UNORM mpv target is copied byte for byte.
+            let format =
+                capabilities.formats.iter().copied().find(|format| {
+                    matches!(
+                        format,
+                        wgpu::TextureFormat::Bgra8UnormSrgb
+                            | wgpu::TextureFormat::Rgba8UnormSrgb
+                    )
+                })?;
             (format, None)
         } else {
             // libplacebo's Vulkan target wrapper accepts the UNORM image formats,
@@ -3276,47 +3508,6 @@ fn select_advertised_surface_policy(
     })
 }
 
-fn playback_surface_color_profile(
-    decision: WaylandSurfaceColorDecision,
-) -> MpvVulkanSurfaceColorProfile {
-    match decision {
-        WaylandSurfaceColorDecision::GamescopeHdr => {
-            MpvVulkanSurfaceColorProfile::GamescopeHdr
-        }
-        WaylandSurfaceColorDecision::WaylandScRgb => {
-            MpvVulkanSurfaceColorProfile::WaylandScRgb
-        }
-        WaylandSurfaceColorDecision::SdrFallback(reason) => {
-            MpvVulkanSurfaceColorProfile::SdrFallback(match reason {
-                WaylandSdrFallbackReason::ForcedSdr => {
-                    MpvVulkanSdrFallbackReason::ForcedSdr
-                }
-                WaylandSdrFallbackReason::MissingWaylandHandle => {
-                    MpvVulkanSdrFallbackReason::MissingWaylandHandle
-                }
-                WaylandSdrFallbackReason::UnsupportedWindowSystem => {
-                    MpvVulkanSdrFallbackReason::UnsupportedWindowSystem
-                }
-                WaylandSdrFallbackReason::ColorManagementUnavailable => {
-                    MpvVulkanSdrFallbackReason::ColorManagementUnavailable
-                }
-                WaylandSdrFallbackReason::Rgba16FloatUnavailable => {
-                    MpvVulkanSdrFallbackReason::Rgba16FloatUnavailable
-                }
-                WaylandSdrFallbackReason::ProtocolSetupFailed => {
-                    MpvVulkanSdrFallbackReason::ProtocolSetupFailed
-                }
-                WaylandSdrFallbackReason::OutputSdr => {
-                    MpvVulkanSdrFallbackReason::OutputSdr
-                }
-                WaylandSdrFallbackReason::OutputUnknown => {
-                    MpvVulkanSdrFallbackReason::OutputUnknown
-                }
-            })
-        }
-    }
-}
-
 fn extension_properties_contain(
     properties: &[vk::ExtensionProperties],
     wanted: &CStr,
@@ -3364,6 +3555,7 @@ mod tests {
             &capabilities(vec![wgpu::TextureFormat::Bgra8Unorm]),
             false,
             SurfacePacing::FrameCallbacks,
+            true,
         )
         .unwrap();
         assert_eq!(
@@ -3396,6 +3588,7 @@ mod tests {
         assert_eq!(recovered.generation, prepared.generation);
     }
 
+    #[cfg(target_os = "linux")]
     fn radv_adapter_info() -> wgpu::AdapterInfo {
         wgpu::AdapterInfo {
             name: "AMD Radeon test adapter".into(),
@@ -3440,6 +3633,8 @@ mod tests {
             id,
             extent,
             bridge_commands: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            unorm_targets: HashMap::new(),
             presented_frames: 0,
             color: None,
         }
@@ -3502,6 +3697,7 @@ mod tests {
         assert_eq!(primary, None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn adapter_gate_accepts_only_vulkan_amd_radv() {
         let supported = radv_adapter_info();
@@ -3540,6 +3736,7 @@ mod tests {
             &capabilities,
             true,
             SurfacePacing::FrameCallbacks,
+            true,
         )
         .expect("advertised HDR policy");
 
@@ -3561,6 +3758,53 @@ mod tests {
     }
 
     #[test]
+    fn native_srgb_works_without_mutable_views_and_never_relabels_unorm() {
+        let caps = capabilities(vec![
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        ]);
+        let policy = select_advertised_surface_policy(
+            &caps,
+            false,
+            SurfacePacing::Fifo,
+            false,
+        )
+        .unwrap();
+        assert_eq!(policy.present_mode, wgpu::PresentMode::Fifo);
+        assert_eq!(policy.format, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert_eq!(policy.view_format, None);
+        let mut downlevel = compatible_downlevel_capabilities();
+        downlevel
+            .flags
+            .remove(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
+        assert!(policy.validate(&caps, &downlevel).is_ok());
+        #[cfg(target_os = "macos")]
+        {
+            let only_srgb =
+                capabilities(vec![wgpu::TextureFormat::Bgra8UnormSrgb]);
+            assert_eq!(
+                select_advertised_surface_policy(
+                    &only_srgb,
+                    false,
+                    SurfacePacing::Fifo,
+                    true
+                ),
+                Some(policy)
+            );
+        }
+        let unorm = capabilities(vec![wgpu::TextureFormat::Bgra8Unorm]);
+        assert!(
+            select_advertised_surface_policy(
+                &unorm,
+                false,
+                SurfacePacing::Fifo,
+                false
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn missing_hdr_format_selects_first_unorm_base_and_srgb_view() {
         let capabilities = capabilities(vec![
             wgpu::TextureFormat::Rgba8Unorm,
@@ -3572,6 +3816,7 @@ mod tests {
             &capabilities,
             false,
             SurfacePacing::FrameCallbacks,
+            true,
         )
         .expect("advertised SDR policy");
 
@@ -3601,6 +3846,7 @@ mod tests {
             &capabilities,
             false,
             SurfacePacing::FrameCallbacks,
+            true,
         )
         .expect("advertised SDR fallback policy");
 
@@ -3626,9 +3872,13 @@ mod tests {
         capabilities.alpha_modes = vec![wgpu::CompositeAlphaMode::Inherit];
 
         for pacing in [SurfacePacing::FrameCallbacks, SurfacePacing::Fifo] {
-            let policy =
-                select_advertised_surface_policy(&capabilities, false, pacing)
-                    .expect("advertised fallback modes");
+            let policy = select_advertised_surface_policy(
+                &capabilities,
+                false,
+                pacing,
+                true,
+            )
+            .expect("advertised fallback modes");
 
             assert_eq!(policy.present_mode, wgpu::PresentMode::Immediate);
             assert_eq!(policy.alpha_mode, wgpu::CompositeAlphaMode::Inherit);
@@ -3642,17 +3892,18 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn wayland_surfaces_present_in_mailbox_and_others_keep_fifo() {
         let wayland = SurfacePacing::for_window(Some(
-            GpuHostWindowHandle::Wayland(GpuHostWaylandWindow {
+            &GpuHostWindowHandle::Wayland(GpuHostWaylandWindow {
                 display: NonNull::dangling(),
                 surface: NonNull::dangling(),
             }),
         ));
         assert_eq!(wayland, SurfacePacing::FrameCallbacks);
         assert_eq!(
-            SurfacePacing::for_window(Some(GpuHostWindowHandle::Unsupported)),
+            SurfacePacing::for_window(Some(&GpuHostWindowHandle::Unsupported)),
             SurfacePacing::Fifo
         );
         assert_eq!(SurfacePacing::for_window(None), SurfacePacing::Fifo);
@@ -3684,7 +3935,12 @@ mod tests {
         let no_color_format =
             capabilities(vec![wgpu::TextureFormat::Rgba16Float]);
         assert_eq!(
-            select_advertised_surface_policy(&no_color_format, false, pacing),
+            select_advertised_surface_policy(
+                &no_color_format,
+                false,
+                pacing,
+                true
+            ),
             None
         );
 
@@ -3694,7 +3950,12 @@ mod tests {
         ]);
         no_required_usage.usages = wgpu::TextureUsages::COPY_SRC;
         assert_eq!(
-            select_advertised_surface_policy(&no_required_usage, false, pacing),
+            select_advertised_surface_policy(
+                &no_required_usage,
+                false,
+                pacing,
+                true
+            ),
             None
         );
 
@@ -3707,7 +3968,8 @@ mod tests {
             select_advertised_surface_policy(
                 &no_blit_destination,
                 false,
-                pacing
+                pacing,
+                true,
             ),
             None
         );
@@ -3723,7 +3985,7 @@ mod tests {
                     MpvVulkanSdrFallbackReason::MissingWaylandHandle,
                 ),
                 target: OutputColorTarget::unknown(),
-                wayland_session: None,
+                feedback: None,
             })),
         };
 
@@ -3891,6 +4153,7 @@ mod tests {
         worker.join().expect("queue gate test worker");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn linux_device_number_split_handles_drm_render_nodes() {
         fn make_device(major: u64, minor: u64) -> u64 {

@@ -51,7 +51,7 @@ fail_on_match \
   crates/ferrex-player-playback/src/companion_receiver/pause_probe.rs \
   crates/ferrex-player-playback/src/presenter.rs \
   crates/ferrex-player-playback/src/windows_presenter.rs \
-  crates/ferrex-player-playback/src/macos_presenter.rs
+  crates/ferrex-player-playback/src/native_presentation.rs
 
 # Subwave is concrete adapter state. Domain/view policy may use only the
 # Ferrex-owned session, snapshot, commands, events, and capability models.

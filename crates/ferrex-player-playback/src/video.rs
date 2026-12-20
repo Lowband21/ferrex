@@ -191,8 +191,8 @@ where
     let start = Duration::try_from_secs_f64(res_pos).unwrap_or_default();
 
     // Create the selected adapter synchronously and update state immediately.
-    // Auto prefers the in-process mpv target enabled by this build and keeps
-    // Subwave as the synchronous initialization fallback.
+    // Auto prefers the built in-process mpv target. macOS propagates
+    // initialization errors to this playback attempt without retrying.
     #[cfg(feature = "mpv-vulkan-composited")]
     let opened = open_playback_session_with_compositor(
         &source,
@@ -256,7 +256,12 @@ where
         }
         Err(e) => {
             log::error!("Failed to create video: {}", e);
-            ui.set_video_error(format!("{}", e));
+            let message = if cfg!(target_os = "macos") {
+                e.message
+            } else {
+                e.to_string()
+            };
+            ui.set_video_error(message);
             state.is_loading_video = false;
             Task::done(P::playback_message(PlayerMessage::VideoLoadCompleted {
                 attempt: state.playback_attempt,
@@ -308,6 +313,16 @@ fn open_playback_session_with_compositor(
     )
 }
 
+fn embedded_playback_unavailable(detail: &str) -> PlaybackError {
+    let mut error = PlaybackError::new(
+        crate::contract::PlaybackErrorKind::BackendUnavailable,
+        format!("Unable to start embedded playback. {detail}"),
+    );
+    error.backend = Some(BackendKind::Mpv);
+    error.recoverable = true;
+    error
+}
+
 fn open_playback_session_impl(
     source: &PlaybackSource,
     start: Duration,
@@ -325,6 +340,13 @@ fn open_playback_session_impl(
         }
         BackendRequest::Exact(_) => None,
     };
+    if cfg!(target_os = "macos")
+        && requested_mpv_target != Some(PlaybackTarget::MPV_VULKAN_COMPOSITED)
+    {
+        return Err(embedded_playback_unavailable(
+            "This playback mode is unavailable on macOS.",
+        ));
+    }
     let mut fallback = None;
 
     if let Some(requested_target) = requested_mpv_target
@@ -334,11 +356,6 @@ fn open_playback_session_impl(
             compositor,
         )
     {
-        log::warn!(
-            "playback_fallback code={} from={} to=gstreamer-auto detail={detail}",
-            fallback_reason_code_label(code),
-            playback_target_label(requested_target),
-        );
         fallback = Some((code, detail.to_string()));
     }
 
@@ -347,10 +364,6 @@ fn open_playback_session_impl(
         && fallback.is_none()
     {
         if let Some(detail) = packaged_mpv_platform_unavailability() {
-            log::warn!(
-                "playback_fallback code=unsupported_platform from={} to=gstreamer-auto detail={detail}",
-                playback_target_label(requested_target),
-            );
             fallback = Some((
                 FallbackReasonCode::UnsupportedPlatform,
                 detail.to_string(),
@@ -399,13 +412,9 @@ fn open_playback_session_impl(
                         presentation,
                     ));
                 }
+                Err(error) if cfg!(target_os = "macos") => return Err(error),
                 Err(error) => {
                     let code = mpv_initialization_fallback_code(&error);
-                    log::warn!(
-                        "playback_fallback code={} from={} to=gstreamer-auto detail={error}",
-                        fallback_reason_code_label(code),
-                        playback_target_label(requested_target),
-                    );
                     fallback = Some((code, error.to_string()));
                 }
             }
@@ -413,17 +422,30 @@ fn open_playback_session_impl(
     }
 
     #[cfg(not(feature = "mpv"))]
-    if let Some(requested_target) = requested_mpv_target
-        && fallback.is_none()
-    {
+    if requested_mpv_target.is_some() && fallback.is_none() {
         let detail = "in-process mpv support is disabled in this build";
-        log::warn!(
-            "playback_fallback code=backend_disabled from={} to=gstreamer-auto detail={detail}",
-            playback_target_label(requested_target),
-        );
         fallback = Some((FallbackReasonCode::BackendDisabled, detail.into()));
     }
 
+    // Every successful mpv open has returned above. Keep this guard at the
+    // provider boundary so a new rejection cannot silently choose Subwave.
+    if cfg!(target_os = "macos") {
+        let detail = fallback
+            .as_ref()
+            .map_or("The embedded renderer is unavailable.", |(_, detail)| {
+                detail.as_str()
+            });
+        return Err(embedded_playback_unavailable(detail));
+    }
+    if let (Some(target), Some((code, detail))) =
+        (requested_mpv_target, fallback.as_ref())
+    {
+        log::warn!(
+            "playback_fallback code={} from={} to=gstreamer-auto detail={detail}",
+            fallback_reason_code_label(*code),
+            playback_target_label(target),
+        );
+    }
     let mut adapter = SubwavePlaybackAdapter::open(source, start, generation)?;
     if let Some((code, detail)) = fallback {
         adapter.record_fallback(FallbackReason {
@@ -608,11 +630,16 @@ pub(crate) fn media_file_metadata_indicates_hdr(
         || primaries_are_wide
 }
 
-#[cfg(all(test, feature = "mpv", target_os = "linux"))]
+#[cfg(all(
+    test,
+    feature = "mpv",
+    any(target_os = "linux", target_os = "macos")
+))]
 mod tests {
+    #[cfg(target_os = "linux")]
+    use super::mpv_linux_platform_unavailability;
     use super::{
         fallback_reason_code_label, media_file_metadata_indicates_hdr,
-        mpv_linux_platform_unavailability,
         mpv_vulkan_composited_host_unavailability,
         retarget_replacement_fallback,
     };
@@ -738,6 +765,39 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn absent_compositor_and_legacy_targets_return_errors_without_opening_a_provider()
+     {
+        use crate::contract::{
+            BackendRequest, PlaybackErrorKind, PlaybackSource,
+            SessionGeneration,
+        };
+        let source =
+            PlaybackSource::new("file:///unavailable.mkv".parse().unwrap());
+        for request in [
+            BackendRequest::Auto,
+            BackendRequest::Exact(PlaybackTarget::MPV_VULKAN_COMPOSITED),
+            BackendRequest::Exact(PlaybackTarget::MPV_INTEGRATED),
+            BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
+            BackendRequest::Exact(PlaybackTarget::EXTERNAL_MPV),
+            BackendRequest::Exact(PlaybackTarget::GSTREAMER_EMBEDDED),
+        ] {
+            let result = super::open_playback_session(
+                &source,
+                std::time::Duration::ZERO,
+                SessionGeneration::new(7),
+                request,
+            );
+            let Err(error) = result else {
+                panic!("started an unexpected provider for {request:?}")
+            };
+            assert_eq!(error.kind, PlaybackErrorKind::BackendUnavailable);
+            assert!(error.recoverable);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn lgpl_package_rejects_x11_only_session_before_starting_mpv() {
         assert!(

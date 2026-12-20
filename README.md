@@ -25,7 +25,7 @@ A Rust‑native media server and player focused on delivering a smooth and low l
 
 - Feels local, because it is: batched rendering of custom UI primitives keeps latency spikes in check as you fling through high‑DPI posters.
 - Zero‑copy HDR on Wayland: a Wayland‑subsurface path uses current GStreamer stable HDR support to preserve metadata and avoid expensive copies.
-- Pragmatic elsewhere: on other platforms, Ferrex can hand off to mpv.
+- On Apple silicon, Ferrex draws video and playback controls together in its own window.
 
 Status: pre-alpha (0.1.0-alpha). Expect rapid changes while core surfaces continue to stabilize.
 
@@ -35,7 +35,7 @@ Existing home media tools are flexible but often not fast in the ways that feel 
 
 ## Who it’s for
 
-Self‑hosters and performance‑minded enthusiasts who value a fluid desktop experience and want to make use of their hardware efficiently—especially on Wayland, where full HDR zero‑copy playback relies on the GStreamer 1.28 stable series for correct HDR metadata passthrough (tested with **GStreamer 1.28.4**). Windows and macOS may utilize mpv hand‑off or the alternate player backend that does not include any HDR passthrough or tone-mapping.
+Self‑hosters and performance‑minded enthusiasts who value a fluid desktop experience and want to make use of their hardware efficiently—especially on Wayland, where full HDR zero‑copy playback relies on the GStreamer 1.28 stable series for correct HDR metadata passthrough (tested with **GStreamer 1.28.4**). On Apple silicon, Ferrex uses embedded libmpv with Vulkan through MoltenVK. The Windows player supports mpv hand‑off.
 
 ## Highlights
 
@@ -43,7 +43,7 @@ Self‑hosters and performance‑minded enthusiasts who value a fluid desktop ex
 - Animated poster grids that stream in as fast as your GPU can swallow textures.
 - Keyboard driven and animated UI navigation/scrolling.
 - Wayland HDR pipeline with a subsurface strategy tailored for native output.
-- mpv hand‑off with watch status tracking maintained.
+- Watch status tracking for both embedded playback and supported mpv hand‑offs.
 
 ## Quickstart
 
@@ -140,7 +140,8 @@ See `ferrexctl --help` for all packaging options.
   - Tested environment: Arch Linux (Hyprland WM). Please report results for GNOME/KDE/wlroots compositors.
   - Player specifics and platform notes: see [crates/ferrex-player/README.md](crates/ferrex-player/README.md).
 
-- Other platforms: playback via the cross‑platform backend or "Open with MPV" from detail views.
+- The macOS app includes its renderer and libmpv. See the [Mac playback notes](crates/ferrex-player/README.md#macos-playback).
+- Windows supports the cross‑platform backend or "Open with MPV" from detail views.
 
 ### Compatibility
 
@@ -149,7 +150,7 @@ See `ferrexctl --help` for all packaging options.
 | Linux (Wayland)   | GStreamer + subsurface     | Yes (1.28.x)    | Yes       | Primary, supported |
 | Linux (Xorg)      | Alt backend / mpv hand‑off | No              | No        | Works, less ideal  |
 | Windows           | Alt backend / mpv hand‑off | No (today)      | No        | Experimental       |
-| macOS             | Alt backend / mpv hand‑off | No (today)      | No        | Experimental       |
+| macOS (Apple silicon) | Embedded libmpv / MoltenVK | SDR tone mapping | No (VideoToolbox copy-back) | Experimental |
 
 ## Security notes
 

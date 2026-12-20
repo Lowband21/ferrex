@@ -2,7 +2,7 @@
 """Make a self-contained macOS app bundle from Nix-built Mach-O files.
 
 bundle-app.py APP --binary BIN --scanner GST_PLUGIN_SCANNER --icd VULKAN_ICD_JSON
-              [--plugins DIR]... [--system DIR]...
+              --mpv LIBMPV --loader VULKAN_LOADER [--plugins DIR]... [--system DIR]...
 
 APP must already hold Contents/Info.plist, Contents/MacOS/ferrex-player (the launcher
 script) and Contents/Resources. This copies the player to Contents/MacOS/ferrex-player-bin,
@@ -93,6 +93,8 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--scanner", type=Path, required=True)
     parser.add_argument("--icd", type=Path, required=True)
+    parser.add_argument("--loader", type=Path, required=True)
+    parser.add_argument("--mpv", type=Path, required=True)
     parser.add_argument("--plugins", type=Path, action="append", default=[])
     parser.add_argument("--system", type=Path, action="append", default=[])
     args = parser.parse_args()
@@ -130,7 +132,12 @@ def main():
     icd["ICD"]["library_path"] = f"../../../Frameworks/{driver.name}"
     (icd_dir / args.icd.name).write_text(json.dumps(icd, indent=2) + "\n")
 
-    copied = {driver.name: driver}
+    # ash dynamically opens libvulkan.dylib. Keep the normal loader install
+    # name for linked dependencies and make the dlopen spelling an alias.
+    loader = args.loader.resolve(strict=True)
+    writable_copy(loader, frameworks / args.loader.name)
+    work.append((frameworks / args.loader.name, loader, "@loader_path"))
+    copied = {driver.name: driver, args.loader.name: loader}
     collisions = set()
     queue = list(work)
     while queue:
@@ -168,6 +175,12 @@ def main():
 
     if collisions:
         sys.exit("different libraries share a name:\n  " + "\n  ".join(sorted(collisions)))
+    if copied.get(args.mpv.name) != args.mpv.resolve(strict=True):
+        sys.exit("the app must link the patched Vulkan libmpv")
+    if "libvulkan.dylib" not in copied:
+        (frameworks / "libvulkan.dylib").symlink_to(args.loader.name)
+    elif copied["libvulkan.dylib"] != loader:
+        sys.exit("conflicting Vulkan loaders in the bundle")
     leaks = []
     for target, _origin, _rpath in work:
         # The first line is the file's own path; only load commands matter.

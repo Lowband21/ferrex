@@ -74,6 +74,11 @@ fn player_overlay_window_settings(state: &State) -> window::Settings {
 /// Showing it is a separate operation that must only happen after a presenter
 /// confirms native attachment.
 pub fn open_player_overlay(state: &mut State) -> DomainUpdateResult {
+    // The composited Mac player never allocates a controls host, even for
+    // a deferred overlay message from a superseded playback attempt.
+    if cfg!(target_os = "macos") {
+        return DomainUpdateResult::task(Task::none());
+    }
     if let Some(id) = state.windows.get(WindowKind::PlayerOverlay) {
         return if state.windows.player_overlay_state()
             == PlayerOverlayWindowState::Active
@@ -426,7 +431,10 @@ mod tests {
     async fn opening_overlay_records_hidden_lifecycle_before_task_completion() {
         let mut state = State::default();
         let result = open_player_overlay(&mut state);
-
+        if cfg!(target_os = "macos") {
+            assert!(state.windows.get(WindowKind::PlayerOverlay).is_none());
+            return;
+        }
         assert!(state.windows.get(WindowKind::PlayerOverlay).is_some());
         assert_eq!(
             state.windows.player_overlay_state(),

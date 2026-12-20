@@ -84,6 +84,15 @@ tracy-client = { version = "0.18", default-features = false, optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Enable the Vulkan HAL on Apple platforms. Metal supplies NSView/CAMetalLayer
+# surface support and is also available for the UI when Vulkan cannot start.
+wgpu = { version = "=27.0.1", default-features = false, features = ["std", "metal", "vulkan-portability"], optional = true }
+objc2 = { version = "0.6.4", optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std", "NSApplication", "NSResponder", "NSView", "NSWindow", "NSScreen", "objc2-core-foundation",
+], optional = true }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "=0.13.2", optional = true }
 wayland-backend = { version = "0.3.16", features = ["client_system"], optional = true }
@@ -98,6 +107,9 @@ mpv = ["ferrex-player-ui/mpv"]
 mpv-vulkan-composited = [
     "dep:x11rb",
     "dep:ash",
+    "dep:wgpu",
+    "dep:objc2",
+    "dep:objc2-app-kit",
     "dep:ferrex-player-mpv",
     "dep:ferrex-player-playback",
     "dep:wayland-backend",

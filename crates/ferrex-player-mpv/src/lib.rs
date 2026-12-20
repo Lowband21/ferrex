@@ -9,8 +9,6 @@
 
 /// Raw function-table compatibility checks and libmpv handle ownership.
 pub mod ffi;
-/// AppKit main-thread and poll-driven native teardown boundary.
-pub mod macos;
 mod node;
 mod owner;
 mod raw;

@@ -1,0 +1,108 @@
+diff --git a/wgpu/src/engine.rs b/wgpu/src/engine.rs
+--- a/wgpu/src/engine.rs
++++ b/wgpu/src/engine.rs
+@@ -11,4 +11,5 @@
+     pub(crate) device: wgpu::Device,
+     pub(crate) queue: wgpu::Queue,
++    image_submit: Option<ImageSubmit>,
+     pub(crate) format: wgpu::TextureFormat,
+
+@@ -21,6 +22,20 @@
+     _shell: Shell,
+ }
++
++pub(crate) type ImageSubmit = Arc<
++    dyn Fn(&wgpu::Queue, wgpu::CommandBuffer) -> wgpu::SubmissionIndex + Send + Sync,
++>;
+
+ impl Engine {
++    // External queue users can serialize uploads made off the event thread.
++    pub fn with_image_submit(
++        mut self,
++        submit: impl Fn(&wgpu::Queue, wgpu::CommandBuffer) -> wgpu::SubmissionIndex
++            + Send + Sync + 'static,
++    ) -> Self {
++        self.image_submit = Some(Arc::new(submit));
++        self
++    }
++
+     pub fn new(
+         _adapter: &wgpu::Adapter,
+@@ -55,4 +70,5 @@
+             device,
+             queue,
++            image_submit: None,
+             _shell: shell,
+         }
+@@ -65,4 +81,5 @@
+             &self.queue,
+             &self._shell,
++            self.image_submit.clone(),
+         )
+     }
+diff --git a/wgpu/src/image/mod.rs b/wgpu/src/image/mod.rs
+--- a/wgpu/src/image/mod.rs
++++ b/wgpu/src/image/mod.rs
+@@ -215,4 +215,5 @@
+         queue: &wgpu::Queue,
+         shell: &Shell,
++        image_submit: Option<crate::engine::ImageSubmit>,
+     ) -> Cache {
+         Cache::new(
+@@ -222,4 +223,5 @@
+             self.texture_layout.clone(),
+             shell,
++            image_submit,
+         )
+     }
+diff --git a/wgpu/src/image/cache.rs b/wgpu/src/image/cache.rs
+--- a/wgpu/src/image/cache.rs
++++ b/wgpu/src/image/cache.rs
+@@ -35,9 +35,11 @@
+         layout: Arc<wgpu::BindGroupLayout>,
+         _shell: &Shell,
++        _image_submit: Option<crate::engine::ImageSubmit>,
+     ) -> Self {
+         #[cfg(all(feature = "image", not(target_arch = "wasm32")))]
+-        let worker =
+-            Worker::new(device, _queue, backend, layout.clone(), _shell);
++        let worker = Worker::new(
++            device, _queue, backend, layout.clone(), _shell, _image_submit,
++        );
+
+         Self {
+             atlas: Atlas::new(device, backend, layout),
+@@ -477,4 +479,5 @@
+             texture_layout: Arc<wgpu::BindGroupLayout>,
+             shell: &Shell,
++            image_submit: Option<crate::engine::ImageSubmit>,
+         ) -> Self {
+             let (jobs_sender, jobs_receiver) = mpsc::sync_channel(1_000);
+@@ -485,4 +488,5 @@
+                 device: device.clone(),
+                 queue: queue.clone(),
++                image_submit,
+                 backend,
+                 texture_layout,
+@@ -535,4 +539,5 @@
+         device: wgpu::Device,
+         queue: wgpu::Queue,
++        image_submit: Option<crate::engine::ImageSubmit>,
+         backend: wgpu::Backend,
+         texture_layout: Arc<wgpu::BindGroupLayout>,
+@@ -656,3 +661,7 @@
+             self.belt.finish();
+-            let submission = self.queue.submit([encoder.finish()]);
++            let command = encoder.finish();
++            let submission = match &self.image_submit {
++                Some(submit) => submit(&self.queue, command),
++                None => self.queue.submit([command]),
++            };
+             self.belt.recall();
+@@ -794,5 +803,5 @@
+         let layout = create_layout(&device);
+         let shell = Shell::headless();
+-        let mut cache = Cache::new(&device, &queue, backend, layout, &shell);
++        let mut cache = Cache::new(&device, &queue, backend, layout, &shell, None);
+
+         let handle = solid_handle(64);

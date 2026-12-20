@@ -832,20 +832,23 @@ impl PlayerDomainState {
                     container(Space::new().height(0.0))
                 },
                 Space::new().height(Length::Fixed(10.0 * scale)),
-                // External playback
-                row![
-                    text("External:").size(14.0 * scale),
-                    Space::new().width(Length::Fill),
-                    button(text("Play Externally").size(14.0 * scale))
-                        .on_press_maybe(
-                            (self.identified_playback.is_none()
-                                && !matches!(self.playback_context, crate::channel_mode::PlaybackContext::Channel(_)))
-                                .then_some(PlayerMessage::PlayExternal),
-                        )
-                        .style(theme::button_transparent)
-                        .padding(6.0 * scale),
-                ]
-                .align_y(Alignment::Center),
+                if crate::external_mpv::unavailable_reason().is_some() {
+                    row![]
+                } else {
+                    row![
+                        text("External:").size(14.0 * scale),
+                        Space::new().width(Length::Fill),
+                        button(text("Play Externally").size(14.0 * scale))
+                            .on_press_maybe(
+                                (self.identified_playback.is_none()
+                                    && !matches!(self.playback_context, crate::channel_mode::PlaybackContext::Channel(_)))
+                                    .then_some(PlayerMessage::PlayExternal),
+                            )
+                            .style(theme::button_transparent)
+                            .padding(6.0 * scale),
+                    ]
+                    .align_y(Alignment::Center)
+                },
                 Space::new().height(Length::Fixed(10.0 * scale)),
                 // Keyboard shortcuts info (more compact)
                 container(

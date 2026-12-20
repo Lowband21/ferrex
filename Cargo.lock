@@ -2885,6 +2885,8 @@ dependencies = [
  "libc",
  "log",
  "lucide-icons",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
  "png",
  "rkyv",
  "serde",
@@ -2899,6 +2901,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "wgpu",
  "x11rb",
 ]
 
@@ -3019,9 +3022,6 @@ dependencies = [
  "libloading",
  "log",
  "lucide-icons",
- "objc2 0.6.4",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
  "profiling",
  "serde",
  "serde_json",

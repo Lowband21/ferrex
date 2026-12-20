@@ -5,10 +5,7 @@
 //! Iced event-loop thread, queues pointer-free presenter events for the normal
 //! playback reducer, and exposes only a renderer-neutral video slot to views.
 
-#![cfg_attr(
-    all(test, not(any(target_os = "windows", target_os = "macos"))),
-    allow(dead_code)
-)]
+#![cfg_attr(all(test, not(target_os = "windows")), allow(dead_code))]
 
 use std::{
     cell::{Cell, RefCell},
@@ -37,7 +34,7 @@ use crate::{
 
 const PRESENTER_READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(target_os = "windows")]
 use crate::{
     contract::{FallbackReason, FallbackReasonCode},
     presenter::NativePresenter,
@@ -141,9 +138,8 @@ impl BridgeInner {
     }
 
     /// Re-query the platform-owned video root even when Iced's logical slot
-    /// geometry has not changed. Win32 owned windows do not follow their owner
-    /// and AppKit child windows still need occlusion/Space refreshes, so this
-    /// deliberately bypasses lifecycle geometry-revision deduplication.
+    /// geometry has not changed. Win32 owned windows do not follow their owner,
+    /// so this bypasses lifecycle geometry-revision deduplication.
     fn refresh_platform_window(
         &mut self,
         host: Option<&CapturedIcedHost>,
@@ -346,8 +342,6 @@ pub(crate) struct NativePresentation {
     fullscreen_request: Rc<Cell<Option<bool>>>,
     #[cfg(target_os = "windows")]
     windows_build_mode: crate::windows_presenter::WindowsPresenterBuildMode,
-    #[cfg(target_os = "macos")]
-    macos_build_mode: crate::macos_presenter::MacOsPresenterBuildMode,
 }
 
 impl fmt::Debug for NativePresentation {
@@ -374,8 +368,6 @@ impl NativePresentation {
         capabilities: PresenterCapabilities,
         #[cfg(target_os = "windows")]
         windows_build_mode: crate::windows_presenter::WindowsPresenterBuildMode,
-        #[cfg(target_os = "macos")]
-        macos_build_mode: crate::macos_presenter::MacOsPresenterBuildMode,
     ) -> Self {
         let presenter_generation = PresenterGeneration::INITIAL;
         let identity = PresenterIdentity::new(generation, presenter_generation);
@@ -404,8 +396,6 @@ impl NativePresentation {
             fullscreen_request: Rc::new(Cell::new(None)),
             #[cfg(target_os = "windows")]
             windows_build_mode,
-            #[cfg(target_os = "macos")]
-            macos_build_mode,
         }
     }
 
@@ -444,38 +434,6 @@ impl NativePresentation {
         Ok(Self::from_capabilities(
             generation,
             windows_presenter_capabilities(build_mode),
-            build_mode,
-        ))
-    }
-
-    /// Conservative macOS gate. This remains explicit-spike-only until the
-    /// representative Spaces/fullscreen/scale/teardown matrix is signed off.
-    #[cfg(target_os = "macos")]
-    pub(crate) fn try_new(
-        generation: SessionGeneration,
-    ) -> Result<Self, FallbackReason> {
-        use crate::macos_presenter::{
-            AppKitWindowSystem, MacOsPresenterBuildMode,
-            macos_presenter_capabilities,
-        };
-
-        let build_mode = MacOsPresenterBuildMode::compiled();
-        if matches!(build_mode, MacOsPresenterBuildMode::Disabled) {
-            return Err(mac_platform_fallback(
-                FallbackReasonCode::MissingCapability,
-                "macOS integrated presenter is disabled in this build",
-            ));
-        }
-        if !AppKitWindowSystem::main_thread_available() {
-            return Err(mac_platform_fallback(
-                FallbackReasonCode::UnsupportedPlatform,
-                "macOS integrated presenter is not running on the AppKit main thread",
-            ));
-        }
-
-        Ok(Self::from_capabilities(
-            generation,
-            macos_presenter_capabilities(build_mode),
             build_mode,
         ))
     }
@@ -561,9 +519,7 @@ impl NativePresentation {
     ) {
         #[cfg(target_os = "windows")]
         let ready = vo_configured && native_output_id.is_some();
-        #[cfg(target_os = "macos")]
-        let ready = vo_configured && native_output_id.is_some();
-        #[cfg(all(test, not(any(target_os = "windows", target_os = "macos"))))]
+        #[cfg(all(test, not(target_os = "windows")))]
         let ready = vo_configured;
 
         let previous_vo_configured = self.vo_configured.replace(vo_configured);
@@ -621,9 +577,9 @@ impl NativePresentation {
             }
         }
 
-        self.inner.borrow_mut().set_video_output_started(
-            video_output_started && cfg!(any(target_os = "macos", test)),
-        );
+        self.inner
+            .borrow_mut()
+            .set_video_output_started(video_output_started && cfg!(test));
 
         let previous_fullscreen =
             self.confirmed_fullscreen.replace(Some(fullscreen));
@@ -671,44 +627,7 @@ impl NativePresentation {
         }))
     }
 
-    #[cfg(target_os = "macos")]
-    fn create_platform_driver(
-        &self,
-        native_output_id: Option<i64>,
-    ) -> Result<Box<dyn PlatformPresenterDriver>, PlaybackError> {
-        use crate::macos_presenter::{
-            AppKitWindowSystem, MacOsPresenter, MacOsWindow,
-        };
-
-        let value = native_output_id.ok_or_else(|| {
-            presenter_error("mpv did not expose a macOS window-id")
-        })?;
-        let video_root = MacOsWindow::from_mpv_window_id(value)
-            .map_err(PlaybackError::from)?;
-        let appkit =
-            AppKitWindowSystem::new(video_root).map_err(PlaybackError::from)?;
-        if !appkit.is_live(video_root) {
-            return Err(presenter_error(
-                "mpv exposed a stale or destroyed macOS window-id",
-            ));
-        }
-
-        let fullscreen_request = Rc::clone(&self.fullscreen_request);
-        let fullscreen: MacOsFullscreenCallback = Box::new(move |value| {
-            fullscreen_request.set(Some(value));
-            Ok(())
-        });
-        Ok(Box::new(MacOsPresenterDriver {
-            presenter: MacOsPresenter::new(
-                appkit,
-                fullscreen,
-                video_root,
-                self.macos_build_mode,
-            ),
-        }))
-    }
-
-    #[cfg(all(test, not(any(target_os = "windows", target_os = "macos"))))]
+    #[cfg(all(test, not(target_os = "windows")))]
     fn create_platform_driver(
         &self,
         _native_output_id: Option<i64>,
@@ -863,10 +782,6 @@ impl Drop for NativePresentation {
 type WindowsFullscreenCallback =
     Box<dyn FnMut(bool) -> Result<(), PlaybackError>>;
 
-#[cfg(target_os = "macos")]
-type MacOsFullscreenCallback =
-    Box<dyn FnMut(bool) -> Result<(), PlaybackError>>;
-
 #[cfg(target_os = "windows")]
 struct WindowsPresenterDriver {
     presenter: crate::windows_presenter::WindowsPresenter<
@@ -894,58 +809,6 @@ impl PlatformPresenterDriver for WindowsPresenterDriver {
                 self.presenter.attach(
                     identity,
                     WindowsPresenterHost::from_captured_iced_host(host)?,
-                )
-            }
-            PresenterCommand::Synchronize { identity, geometry } => {
-                self.presenter.synchronize(identity, geometry)
-            }
-            PresenterCommand::SetVisible { identity, visible } => {
-                self.presenter.set_visible(identity, visible)
-            }
-            PresenterCommand::SetSuspended {
-                identity,
-                suspended,
-            } => self.presenter.set_suspended(identity, suspended),
-            PresenterCommand::SetFullscreen {
-                identity,
-                owner,
-                fullscreen,
-            } => self.presenter.set_fullscreen(identity, owner, fullscreen),
-            PresenterCommand::Detach { identity } => {
-                self.presenter.detach(identity);
-                Ok(())
-            }
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-struct MacOsPresenterDriver {
-    presenter: crate::macos_presenter::MacOsPresenter<
-        crate::macos_presenter::AppKitWindowSystem,
-        MacOsFullscreenCallback,
-    >,
-}
-
-#[cfg(target_os = "macos")]
-impl PlatformPresenterDriver for MacOsPresenterDriver {
-    fn execute(
-        &mut self,
-        command: PresenterCommand,
-        host: Option<&CapturedIcedHost>,
-    ) -> Result<(), PlaybackError> {
-        use crate::macos_presenter::MacOsPresenterHost;
-
-        match command {
-            PresenterCommand::Attach { identity } => {
-                let host = host.ok_or_else(|| {
-                    presenter_error(
-                        "macOS presenter attach requires a captured Iced host",
-                    )
-                })?;
-                self.presenter.attach(
-                    identity,
-                    MacOsPresenterHost::from_captured_iced_host(host)?,
                 )
             }
             PresenterCommand::Synchronize { identity, geometry } => {
@@ -1015,19 +878,6 @@ fn platform_fallback(detail: impl Into<String>) -> FallbackReason {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn mac_platform_fallback(
-    code: FallbackReasonCode,
-    detail: impl Into<String>,
-) -> FallbackReason {
-    FallbackReason {
-        code,
-        from: Some(PlaybackTarget::MPV_INTEGRATED),
-        to: PlaybackTarget::MPV_NATIVE_WINDOW,
-        detail: detail.into(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1091,7 +941,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     fn presentation() -> NativePresentation {
         NativePresentation::from_capabilities(
             SessionGeneration::new(17),
@@ -1343,7 +1193,7 @@ mod tests {
         )));
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn recreated_slot_replays_live_video_output_before_host_readiness() {
         let presentation = presentation();
@@ -1402,7 +1252,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn video_readiness_dispatch_recovers_a_detached_cached_handle() {
         let presentation = presentation();
@@ -1438,7 +1288,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn video_output_loss_rotates_the_slot_identity_before_recreation() {
         let presentation = presentation();

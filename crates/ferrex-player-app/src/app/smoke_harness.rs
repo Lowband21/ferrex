@@ -1,6 +1,6 @@
 //! Opt-in, state-driven smoke exercise for the real composited player runtime.
 //!
-//! The harness is intentionally unavailable outside the Linux
+//! The harness is intentionally unavailable outside the desktop
 //! `mpv-vulkan-composited` build. Even there, it remains inert unless an
 //! absolute local media path is supplied through [`SMOKE_MEDIA_ENV`].
 
@@ -82,6 +82,8 @@ struct SmokeConfig {
     hold: Duration,
     resize_policy: ResizePolicy,
     hdr_control_dir: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
+    expect_unavailable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +141,11 @@ impl SmokeConfig {
             Duration::from_secs(hold_secs),
         )?;
         config.resize_policy = resize_policy;
+        #[cfg(target_os = "macos")]
+        {
+            config.expect_unavailable =
+                env_bool("FERREX_MPV_VULKAN_SMOKE_EXPECT_UNAVAILABLE", false)?;
+        }
         if let Some(path) = std::env::var_os(SMOKE_HDR_CONTROL_ENV) {
             let path = PathBuf::from(path);
             if !path.is_absolute() || !path.is_dir() {
@@ -182,6 +189,8 @@ impl SmokeConfig {
             hold,
             resize_policy: ResizePolicy::AllowFullscreenReconfiguration,
             hdr_control_dir: None,
+            #[cfg(target_os = "macos")]
+            expect_unavailable: false,
         })
     }
 }
@@ -559,7 +568,14 @@ impl SmokeMachine {
                 if resize_is_proven(observation, target, baseline) {
                     self.phase = Phase::AwaitFullscreen {
                         expected: true,
-                        deferred_resize: None,
+                        // AppKit can report fullscreen during a transition
+                        // which it then cancels. Require rotating video on
+                        // the new swapchain before starting the hold.
+                        deferred_resize: if cfg!(target_os = "macos") {
+                            resize_baseline(observation)
+                        } else {
+                            None
+                        },
                     };
                     Action::ToggleFullscreen { expected: true }
                 } else if phase_elapsed > WINDOW_ACTION_TIMEOUT {
@@ -838,6 +854,10 @@ impl SmokeHarness {
             return self.execute(state, action);
         }
 
+        #[cfg(target_os = "macos")]
+        if self.config.expect_unavailable {
+            return self.check_unavailable(state);
+        }
         self.report_new_generation(state);
         if self.config.hdr_control_dir.is_some()
             && matches!(self.machine.phase, Phase::InitialHold)
@@ -1118,6 +1138,8 @@ impl SmokeHarness {
         let position = observation
             .playback
             .map_or(baseline.playback_position, |playback| playback.position);
+        #[cfg(target_os = "macos")]
+        report_macos_windows();
         log::info!(
             "FERREX_SMOKE event=fullscreen_reconfiguration_verified \
              baseline_generation={} generation={} \
@@ -1135,6 +1157,52 @@ impl SmokeHarness {
         );
     }
 
+    /// Drive the normal Auto open with the loader disabled for this process.
+    /// Allow a redraw before checking the terminal view and window ownership.
+    #[cfg(target_os = "macos")]
+    fn check_unavailable(&mut self, state: &mut State) -> Task<DomainMessage> {
+        use crate::domains::ui::types::ViewState;
+
+        let observation = observe(state);
+        if observation.compositor_ready
+            || observation.playback.is_some()
+            || state.domains.player.state.is_external_playback()
+        {
+            return self.execute(
+                state,
+                Action::ExitFailure(SmokeFailure::WrongPresentationTarget),
+            );
+        }
+        match self.machine.phase {
+            Phase::AwaitWindow if observation.window_ready => {
+                self.machine.phase = Phase::AwaitInitialPlayback;
+                self.phase_started_at = Instant::now();
+                self.execute(state, Action::Open { attempt: 0 })
+            }
+            Phase::AwaitInitialPlayback
+                if self.phase_started_at.elapsed()
+                    >= Duration::from_secs(1) =>
+            {
+                if matches!(&state.domains.ui.state.view,
+                    ViewState::VideoError { message } if message.contains("embedded playback"))
+                {
+                    self.machine.phase = Phase::Complete;
+                    report_macos_windows();
+                    log::info!("FERREX_SMOKE event=embedded_error_visible");
+                    self.execute(state, Action::ExitSuccess)
+                } else {
+                    self.execute(
+                        state,
+                        Action::ExitFailure(
+                            SmokeFailure::PlaybackBackendFailed,
+                        ),
+                    )
+                }
+            }
+            _ => Task::none(),
+        }
+    }
+
     fn report_new_generation(&mut self, state: &State) {
         let Some(snapshot) = state.domains.player.state.playback_snapshot()
         else {
@@ -1147,6 +1215,8 @@ impl SmokeHarness {
             return;
         }
         self.last_reported_generation = Some(generation);
+        #[cfg(target_os = "macos")]
+        report_macos_windows();
         log::info!(
             "FERREX_SMOKE event=playback_ready generation={} target={:?} native_hdr={} fallback_count={} last_fallback={:?}",
             generation,
@@ -1307,7 +1377,15 @@ impl SmokeHarness {
             }
             Action::ExitSuccess => {
                 self.outcome = Some(SmokeOutcome::Passed);
-                if self.config.hdr_control_dir.is_some() {
+                #[cfg(target_os = "macos")]
+                let unavailable = self.config.expect_unavailable;
+                #[cfg(not(target_os = "macos"))]
+                let unavailable = false;
+                if unavailable {
+                    log::info!(
+                        "FERREX_SMOKE event=complete status=passed unavailable=true"
+                    );
+                } else if self.config.hdr_control_dir.is_some() {
                     log::info!(
                         "FERREX_HDR_SMOKE event=complete status=passed command_sequence={}",
                         self.hdr_command_sequence,
@@ -1353,6 +1431,21 @@ fn verify_outcome(outcome: Option<SmokeOutcome>) -> Result<(), SmokeRunError> {
 
 fn main_window(state: &State) -> Option<window::Id> {
     state.windows.get(WindowKind::Main)
+}
+
+#[cfg(target_os = "macos")]
+fn report_macos_windows() {
+    // Only inspect this process's windows on the Iced event loop.
+    let visible = objc2::MainThreadMarker::new().map_or(0, |main| {
+        let windows =
+            objc2_app_kit::NSApplication::sharedApplication(main).windows();
+        (0..windows.count())
+            .filter(|&i| windows.objectAtIndex(i).isVisible())
+            .count()
+    });
+    log::info!(
+        "FERREX_SMOKE event=macos_presentation visible_windows={visible}"
+    );
 }
 
 fn observe(state: &State) -> Observation {
@@ -1708,8 +1801,26 @@ mod tests {
             machine.advance(resized, Duration::ZERO),
             Action::ToggleFullscreen { expected: true }
         );
-        let fullscreen =
-            observation(true, resized.window_size, true, Some(playing(1, 1.0)));
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            machine.advance(
+                Observation {
+                    fullscreen: true,
+                    ..resized
+                },
+                Duration::ZERO,
+            ),
+            Action::QueryFullscreen,
+        );
+        let fullscreen = Observation {
+            primary_surface: Some(surface_telemetry(3, [1920, 1200], 3, 5)),
+            ..observation(
+                true,
+                iced::Size::new(1920.0, 1200.0),
+                true,
+                Some(playing(1, 1.0)),
+            )
+        };
         assert_eq!(machine.advance(fullscreen, Duration::ZERO), Action::None);
         assert_eq!(
             machine.advance(fullscreen, config.hold),

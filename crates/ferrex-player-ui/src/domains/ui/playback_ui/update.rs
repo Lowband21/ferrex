@@ -68,8 +68,8 @@ fn play_media_with_mpv_mode(
     media_id: MediaID,
     external_process: bool,
 ) -> DomainUpdateResult {
-    // Backend-disabled builds retain the historical external-process action.
-    let external_process = external_process || !cfg!(feature = "mpv");
+    let external_process = external_process
+        || (!cfg!(target_os = "macos") && !cfg!(feature = "mpv"));
     state.domains.player.state.backend_request = if external_process {
         BackendRequest::Auto
     } else {
@@ -143,6 +143,16 @@ pub fn update_playback_ui(
     state: &mut State,
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
+    if matches!(message, PlaybackMessage::PlayMediaWithIdExternally(_))
+        && let Some(reason) =
+            ferrex_player_playback::external_mpv::unavailable_reason()
+    {
+        state.domains.ui.state.view =
+            super::super::types::ViewState::VideoError {
+                message: reason.into(),
+            };
+        return DomainUpdateResult::task(Task::none());
+    }
     let (message, start_paused) = match message {
         PlaybackMessage::PlayMediaWithOptions {
             id,
@@ -209,7 +219,8 @@ pub fn update_playback_ui(
     };
     let external =
         matches!(&message, PlaybackMessage::PlayMediaWithIdExternally(_))
-            || (!cfg!(feature = "mpv")
+            || (!cfg!(target_os = "macos")
+                && !cfg!(feature = "mpv")
                 && matches!(
                     &message,
                     PlaybackMessage::PlayMediaWithIdInMpv(_)
@@ -439,7 +450,8 @@ fn update_playback_ui_inner(
                 }
             };
             let external = mode == PlaybackStartMode::External
-                || (!cfg!(feature = "mpv")
+                || (!cfg!(target_os = "macos")
+                    && !cfg!(feature = "mpv")
                     && mode == PlaybackStartMode::MpvNativeWindow);
             let result = update_playback_ui_inner(state, next);
             fence_prepared_start(state, result, attempt, external, false, None)
@@ -524,9 +536,7 @@ fn update_playback_ui_inner(
         }
         PlaybackMessage::PlayMediaWithIdInMpv(media_id) => {
             // Explicitly select the same platform in-process libmpv target
-            // used by Auto. This action remains useful on surfaces that expose
-            // a backend override; initialization failures fall back to
-            // Subwave through the shared provider path.
+            // used by Auto, including the platform's failure policy.
             play_media_with_mpv_mode(state, media_id, false)
         }
         PlaybackMessage::PlayMediaWithIdExternally(media_id) => {

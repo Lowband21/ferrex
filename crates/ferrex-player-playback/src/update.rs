@@ -594,7 +594,8 @@ where
         return Some(channel_snapshot_task::<P>(state, snapshot, kind));
     }
 
-    if snapshot.state == PlaybackState::Failed
+    if !cfg!(target_os = "macos")
+        && snapshot.state == PlaybackState::Failed
         && snapshot.target.backend == BackendKind::Mpv
         && matches!(
             state.identified_playback,
@@ -625,7 +626,8 @@ where
             Some(finish_terminated_playback::<P>(state, snapshot))
         }
         PlaybackState::Failed
-            if snapshot.target.backend == BackendKind::Mpv =>
+            if !cfg!(target_os = "macos")
+                && snapshot.target.backend == BackendKind::Mpv =>
         {
             let fallback_reason = mpv_runtime_failure_reason(snapshot);
             let failed_target = if snapshot.target.is_mpv_vulkan_composited() {
@@ -1598,6 +1600,11 @@ where
             {
                 return DomainUpdateResult::task(Task::none());
             }
+            // The loader already displayed the specific embedded-renderer
+            // error. Keep it instead of overwriting it with a generic message.
+            if cfg!(target_os = "macos") && !success {
+                return DomainUpdateResult::task(Task::none());
+            }
             update_player::<P>(context, PlayerMessage::VideoLoaded(success))
         }
         PlayerMessage::ExternalPlaybackFinished {
@@ -2350,6 +2357,10 @@ where
             attempt,
         } => {
             if state.playback_attempt != attempt {
+                return DomainUpdateResult::task(Task::none());
+            }
+            if let Some(reason) = crate::external_mpv::unavailable_reason() {
+                context.ui.set_video_error(reason.into());
                 return DomainUpdateResult::task(Task::none());
             }
             let mut result = update_player::<P>(
@@ -3522,6 +3533,11 @@ where
         return DomainUpdateResult::task(Task::none());
     }
 
+    if let Some(reason) = crate::external_mpv::unavailable_reason() {
+        context.ui.set_video_error(reason.into());
+        return DomainUpdateResult::task(Task::none());
+    }
+
     // Resolve window attributes
     let is_fullscreen = state.is_fullscreen;
     let window_size = Some((
@@ -4262,6 +4278,23 @@ mod tests {
         assert!(!ui.player);
         assert!(ui.error.is_none());
 
+        if cfg!(target_os = "macos") {
+            let records = record_update(
+                &mut playback,
+                &mut ui,
+                PlayerMessage::ContinueMediaExternallyIfCurrent {
+                    media: requested,
+                    media_id: requested_id,
+                    attempt: 8,
+                },
+            );
+            assert!(records.is_empty());
+            assert_eq!(playback.playback_attempt, 8);
+            assert_eq!(playback.current_media_id, Some(newer_id));
+            assert!(ui.error.is_some());
+            return;
+        }
+
         // A current request binds its handoff to the attempt actually
         // accepted by the media reducer. Dropping its task avoids networking.
         assert_eq!(
@@ -4309,6 +4342,11 @@ mod tests {
             },
             PlayerMessage::PlayExternalIfCurrent(7),
         );
+        if cfg!(target_os = "macos") {
+            assert!(iced_runtime::task::into_stream(result.task).is_none());
+            assert!(ui.error.is_some());
+            return;
+        }
         playback.begin_playback_attempt();
         playback.current_media_id = Some(MediaID::Movie(MovieID::new_uuid()));
         playback.is_resolving_stream_url = false;
@@ -4723,6 +4761,7 @@ mod tests {
         assert!(reason.detail.contains("render worker stopped"));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn runtime_mpv_failure_reload_keeps_the_final_resume_position() {
         let _serial = RECORDING_TEST.lock().unwrap();
@@ -7203,6 +7242,89 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn missing_compositor_keeps_the_startup_error_on_the_current_attempt() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut state = PlayerDomainState {
+            current_media_id: Some(MediaID::Movie(MovieID::new_uuid())),
+            ..Default::default()
+        };
+        let attempt = state.begin_playback_attempt().unwrap();
+        let mut ui = TestUi::default();
+        record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::SetStreamSource(PlaybackSource::new(
+                "file:///test.mkv".parse().unwrap(),
+            )),
+        );
+        let generation = state.playback_generation;
+        let error = ui.error.clone().expect("an error was displayed");
+        assert!(error.contains("embedded playback"));
+        record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::VideoLoadCompleted {
+                attempt,
+                generation,
+                success: false,
+            },
+        );
+        assert_eq!(ui.error, Some(error));
+        assert!(state.video_opt.is_none());
+        assert!(!state.is_loading_video);
+        assert!(!state.is_external_playback());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn embedded_runtime_failure_stops_and_preserves_the_error() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        for identified in [true, false] {
+            let mut snapshot = m1_snapshot(10_000, Some(100_000));
+            snapshot.target = PlaybackTarget::MPV_VULKAN_COMPOSITED;
+            snapshot.state = PlaybackState::Failed;
+            snapshot.last_error = Some(crate::contract::PlaybackError::new(
+                crate::contract::PlaybackErrorKind::BackendUnavailable,
+                "render context lost",
+            ));
+            let mut state = m1_ordinary_state(snapshot.clone());
+            // m1_ordinary_state uses an external snapshot as test storage.
+            // Deliver the copied event directly, with no external owner.
+            state.external_mpv_snapshot = None;
+            state.last_valid_position = 10.0;
+            state.seeking = true;
+            if !identified {
+                state.identified_playback = None;
+            }
+            let generation = state.playback_generation;
+            let mut ui = TestUi::default();
+            RECORDS.lock().unwrap().clear();
+            drop(handle_synchronized_terminal::<RecordingPort>(
+                &mut state, &mut ui, &snapshot,
+            ));
+            assert!(
+                ui.error
+                    .as_deref()
+                    .is_some_and(|s| s.contains("render context lost"))
+            );
+            assert!(!state.ordinary_recovery_pending);
+            assert!(!state.seeking);
+            assert_eq!(state.last_valid_position, 0.0);
+            assert_eq!(state.backend_request, BackendRequest::Auto);
+            assert_eq!(state.playback_generation, generation);
+            assert!(state.playback_snapshot().is_none());
+            assert!(
+                !RECORDS.lock().unwrap().iter().any(|record| matches!(
+                    record,
+                    RecordedMessage::Recovery(_)
+                ))
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn m1_ordinary_runtime_fallback_awaits_fresh_server_delivery() {
         let _serial = RECORDING_TEST.lock().unwrap();
@@ -7226,6 +7348,7 @@ mod tests {
         assert!(state.ordinary_recovery_pending);
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn m1_ordinary_runtime_fallback_resumes_from_the_observed_position() {
         let _serial = RECORDING_TEST.lock().unwrap();
@@ -7246,6 +7369,7 @@ mod tests {
         assert_eq!(state.pending_resume_position, Some(40.0));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn m1_ordinary_runtime_fallback_keeps_the_hint_without_a_position() {
         let _serial = RECORDING_TEST.lock().unwrap();

@@ -82,7 +82,7 @@ pub struct PresenterCapabilities {
 
 /// UI-thread-local native presenter interface.
 ///
-/// The generic associated host may be a borrowed `Rc`/AppKit/Wayland value and
+/// The generic associated host may be a borrowed `Rc` or window-system value and
 /// intentionally has no `Send` bound.
 pub trait NativePresenter {
     /// Borrowed host representation used only while attaching.
@@ -313,7 +313,7 @@ impl PresenterLifecycle {
     #[cfg(all(
         feature = "mpv",
         feature = "ui",
-        any(target_os = "windows", target_os = "macos", test)
+        any(target_os = "windows", test)
     ))]
     pub(crate) const fn readiness(&self) -> (bool, bool, bool) {
         (self.host_ready, self.video_output_ready, self.attached)

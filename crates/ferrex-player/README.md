@@ -144,6 +144,29 @@ Ferrex’s Wayland HDR path relies on the GStreamer 1.28 stable series. The Nix
 and Flatpak packaging pin **GStreamer 1.28.4**; when building outside those
 environments, use matching GStreamer and plugin development headers.
 
+## macOS playback
+
+On Apple silicon the Nix app and portable zip use the same embedded renderer.
+The app supplies the Vulkan loader, MoltenVK driver and the patched LGPL
+libmpv with render API 2.6. Iced composites the controls over video in the
+Ferrex window. The in-process renderer ignores user mpv configuration.
+VideoToolbox decodes supported video with copy-back. Direct Metal plane
+imports failed Vulkan image validation on the M2 Pro. Rendering and overlay
+composition stay on the same GPU device.
+A missing device or failed render context shows a playback error in Ferrex.
+The Mac app does not launch an external player or allocate a controls window.
+
+The `ferrex-moltenvk-import` derivation checks the device import without
+opening a window. The Darwin Vulkan and HDR test packages run on the Mac
+builder. The `ferrex-player-macos-smoke` and `ferrex-player-macos-zip-smoke`
+packages provide interactive checks for the Nix app and portable archive.
+Each requires an active Mac desktop and opens local fixtures with a temporary
+profile. The smoke run checks validation output, presentation, seeking,
+resizing, fullscreen transitions, repeated opens and HDR-to-SDR mapping.
+A final launch with GPU drivers hidden from the Vulkan loader checks that
+playback fails visibly in the same Ferrex window.
+It does not install the app or change the active profile.
+
 ## Windows MPV override
 
 If MPV auto-detection fails on Windows, set `FERREX_MPV_PATH` to the full path

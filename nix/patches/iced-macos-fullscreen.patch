@@ -1,0 +1,40 @@
+diff --git a/winit/src/lib.rs b/winit/src/lib.rs
+--- a/winit/src/lib.rs
++++ b/winit/src/lib.rs
+@@ -1677,6 +1677,21 @@
+             window::Action::SetMode(id, mode) => {
+                 if let Some(window) = window_manager.get_mut(id) {
+                     window.raw.set_visible(conversion::visible(mode));
++                    #[cfg(target_os = "macos")]
++                    {
++                        use winit::platform::macos::WindowExtMacOS;
++                        // Keep playback on the same screen and Space. A native
++                        // green-button Space still exits through set_fullscreen.
++                        if window.raw.fullscreen().is_none()
++                            && (window.raw.simple_fullscreen()
++                                || window.raw.current_monitor().is_some())
++                        {
++                            window.raw.set_simple_fullscreen(
++                                matches!(mode, core::window::Mode::Fullscreen),
++                            );
++                            return;
++                        }
++                    }
+                     window.raw.set_fullscreen(conversion::fullscreen(
+                         window.raw.current_monitor(),
+                         mode,
+@@ -1691,6 +1706,14 @@
+             window::Action::GetMode(id, channel) => {
+                 if let Some(window) = window_manager.get_mut(id) {
+                     let mode = if window.raw.is_visible().unwrap_or(true) {
++                        #[cfg(target_os = "macos")]
++                        {
++                            use winit::platform::macos::WindowExtMacOS;
++                            if window.raw.simple_fullscreen() {
++                                let _ = channel.send(core::window::Mode::Fullscreen);
++                                return;
++                            }
++                        }
+                         conversion::mode(window.raw.fullscreen())
+                     } else {
+                         core::window::Mode::Hidden

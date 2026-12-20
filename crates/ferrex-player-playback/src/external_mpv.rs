@@ -16,6 +16,15 @@ use std::fs::{File, OpenOptions};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 
+/// A platform prohibition checked before handing off a viewing or resolving a URL.
+pub const fn unavailable_reason() -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        Some("External playback is unavailable on macOS.")
+    } else {
+        None
+    }
+}
+
 fn observe_native_pause(claimed: &AtomicBool, paused: Option<bool>) {
     if paused == Some(false) {
         claimed.store(true, Ordering::Relaxed);
@@ -82,6 +91,9 @@ impl ExternalMpvHandle {
         >,
         intent: Option<crate::contract::TrackPreferenceIntent>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        if let Some(reason) = unavailable_reason() {
+            return Err(reason.into());
+        }
         let native_pause_claimed = Arc::new(AtomicBool::new(false));
         let track_observation = Arc::new(Mutex::new(None));
         let audio_properties = Arc::new(Mutex::new(
@@ -1004,6 +1016,20 @@ fn search_in_path(exe: &str) -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn external_spawn_is_disabled_before_ipc_setup() {
+    let result =
+        ExternalMpvHandle::spawn("file:///unused", false, None, None, None);
+    let Err(error) = result else {
+        panic!("unexpected external process")
+    };
+    assert_eq!(
+        error.to_string(),
+        "External playback is unavailable on macOS."
+    );
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -61,9 +61,17 @@ pub struct FallbackPolicy {
 }
 
 impl FallbackPolicy {
-    /// Current migration policy: prefer the built in-process mpv target and
-    /// retain the integrated GStreamer targets as ordered fallbacks.
+    /// Prefer the built in-process mpv target. macOS requires an embedded
+    /// renderer and reports failures without a fallback chain.
     pub fn migration_default() -> Self {
+        // A missing host, a failed import and a renderer error all belong to
+        // the current playback attempt. Never retry that attempt in another VO.
+        if cfg!(target_os = "macos") {
+            return Self {
+                auto_order: vec![PlaybackTarget::MPV_VULKAN_COMPOSITED],
+                ..Self::strict()
+            };
+        }
         let mut auto_order = Vec::new();
         if let Some(target) = default_in_process_mpv_target() {
             auto_order.push(target);
@@ -97,15 +105,17 @@ impl FallbackPolicy {
 
 /// The in-process mpv presentation target enabled by this build.
 ///
-/// Builds without mpv retain GStreamer-only `Auto` behavior. Linux Vulkan
-/// composition takes precedence over the ordinary mpv-owned native window.
+/// macOS always requires the embedded renderer, including in a build
+/// missing its dependencies. Other platforms keep their migration policy.
 pub const fn default_in_process_mpv_target() -> Option<PlaybackTarget> {
-    if !cfg!(feature = "mpv") {
+    if cfg!(target_os = "macos") {
+        Some(PlaybackTarget::MPV_VULKAN_COMPOSITED)
+    } else if !cfg!(feature = "mpv") {
         None
     } else if cfg!(all(feature = "mpv-vulkan-composited", target_os = "linux"))
     {
         Some(PlaybackTarget::MPV_VULKAN_COMPOSITED)
-    } else if cfg!(any(target_os = "windows", target_os = "macos")) {
+    } else if cfg!(target_os = "windows") {
         Some(PlaybackTarget::MPV_INTEGRATED)
     } else {
         Some(PlaybackTarget::MPV_NATIVE_WINDOW)
@@ -159,6 +169,12 @@ pub fn select_backend(
     ordered.retain(|target| seen.insert(*target));
 
     let requested_target = ordered.first().copied();
+    if cfg!(target_os = "macos") {
+        ordered.retain(|target| {
+            target.is_mpv_vulkan_composited()
+                && Some(*target) == requested_target
+        });
+    }
     let mut first_rejection = None;
 
     for target in ordered {
@@ -266,6 +282,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn composited_auto_falls_back_to_gstreamer_not_an_mpv_window() {
         let candidates = [
@@ -306,6 +323,7 @@ mod tests {
         assert_eq!(fallback.from, Some(PlaybackTarget::MPV_VULKAN_COMPOSITED));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn integrated_mpv_failure_falls_back_to_native_window() {
         let candidates = [
@@ -334,6 +352,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn composited_mpv_failure_never_creates_an_mpv_owned_window() {
         let candidates = [
@@ -393,6 +412,7 @@ mod tests {
         assert_eq!(error.backend, Some(super::super::BackendKind::Mpv));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn hdr_requirement_never_selects_sdr_frame_upload_fallback() {
         let candidates = [
@@ -419,6 +439,36 @@ mod tests {
             decision.fallback.unwrap().code,
             FallbackReasonCode::MissingCapability
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_refuses_window_targets_even_when_advertised_and_explicit() {
+        let policy = FallbackPolicy::migration_default();
+        let forbidden = [
+            PlaybackTarget::MPV_INTEGRATED,
+            PlaybackTarget::MPV_NATIVE_WINDOW,
+            PlaybackTarget::EXTERNAL_MPV,
+            PlaybackTarget::GSTREAMER_EMBEDDED,
+            PlaybackTarget::GSTREAMER_INTEGRATED,
+        ];
+        let candidates =
+            forbidden.map(|target| BackendCandidate::available(target, true));
+        for request in std::iter::once(BackendRequest::Auto)
+            .chain(forbidden.map(BackendRequest::Exact))
+        {
+            assert_eq!(
+                select_backend(
+                    request,
+                    PlaybackRequirements::default(),
+                    &policy,
+                    &candidates
+                )
+                .unwrap_err()
+                .kind,
+                PlaybackErrorKind::BackendUnavailable
+            );
+        }
     }
 
     #[test]

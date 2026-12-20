@@ -40,114 +40,15 @@ const COLOR_MANAGER_INTERFACE: &str = "wp_color_manager_v1";
 const GAMESCOPE_CONTROL_INTERFACE: &str = "gamescope_control";
 const COLOR_MANAGER_MAX_VERSION: u32 = 2;
 
-/// Typed result of the native Wayland color capability gate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WaylandSurfaceColorDecision {
-    /// Gamescope's existing Vulkan WSI HDR path is available.
-    GamescopeHdr,
-    /// Standard Wayland color-management-v1 and WSI scRGB are validated.
-    WaylandScRgb,
-    /// The hosted Vulkan path remains active with an advertised sRGB format.
-    SdrFallback(WaylandSdrFallbackReason),
-}
+use super::output_color::{ColorSelection, ColorSession, OutputColorTarget};
+use ferrex_player_playback::vulkan_compositor::{
+    MpvVulkanSdrFallbackReason as WaylandSdrFallbackReason,
+    MpvVulkanSurfaceColorProfile as WaylandSurfaceColorDecision,
+};
 
-impl WaylandSurfaceColorDecision {
-    pub(super) const fn uses_sc_rgb(self) -> bool {
-        matches!(self, Self::GamescopeHdr | Self::WaylandScRgb)
-    }
-}
-
-/// Structured reason that HDR/scRGB was not selected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WaylandSdrFallbackReason {
-    ForcedSdr,
-    MissingWaylandHandle,
-    UnsupportedWindowSystem,
-    ColorManagementUnavailable,
-    Rgba16FloatUnavailable,
-    ProtocolSetupFailed,
-    OutputSdr,
-    OutputUnknown,
-}
-
-/// A complete compositor preference for this surface, not monitor EDID or a
-/// Vulkan format capability. Unknown metadata conservatively selects SDR.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct OutputColorTarget {
-    pub(super) hdr: bool,
-    pub(super) known: bool,
-    pub(super) reference_white_nits: f32,
-    pub(super) peak_nits: f32,
-    pub(super) headroom: f32,
-    pub(super) generation: u64,
-    pub(super) identity: Option<u64>,
-    pub(super) transfer_function: Option<u32>,
-}
-
-impl OutputColorTarget {
-    pub(super) const fn unknown() -> Self {
-        Self {
-            hdr: false,
-            known: false,
-            reference_white_nits: 80.0,
-            peak_nits: 80.0,
-            headroom: 1.0,
-            generation: 0,
-            identity: None,
-            transfer_function: None,
-        }
-    }
-
-    // Preserve the existing Gamescope WSI contract. This is capability-only
-    // provenance, not a measured/preferred display peak; leave tone mapping to
-    // Gamescope across the full scRGB signal range.
-    const fn gamescope_capability() -> Self {
-        Self {
-            hdr: true,
-            reference_white_nits: 203.0,
-            peak_nits: 10000.0,
-            headroom: 10000.0 / 203.0,
-            ..Self::unknown()
-        }
-    }
-}
-
-impl Default for OutputColorTarget {
-    fn default() -> Self {
-        Self::unknown()
-    }
-}
-
-/// Native selection retained between Iced policy and device creation.
-pub(super) struct WaylandColorSelection {
-    pub(super) decision: WaylandSurfaceColorDecision,
-    pub(super) target: OutputColorTarget,
-    pub(super) session: Option<WaylandColorSession>,
-}
-
-impl WaylandColorSelection {
-    pub(super) const fn missing_window() -> Self {
-        Self {
-            decision: WaylandSurfaceColorDecision::SdrFallback(
-                WaylandSdrFallbackReason::MissingWaylandHandle,
-            ),
-            target: OutputColorTarget::unknown(),
-            session: None,
-        }
-    }
-
-    pub(super) const fn unsupported_window_system() -> Self {
-        Self {
-            decision: WaylandSurfaceColorDecision::SdrFallback(
-                WaylandSdrFallbackReason::UnsupportedWindowSystem,
-            ),
-            target: OutputColorTarget::unknown(),
-            session: None,
-        }
-    }
-
+impl ColorSelection {
     /// Inspect a foreign Wayland window and validate regular-Wayland scRGB.
-    pub(super) fn discover(
+    pub(super) fn discover_wayland(
         window: GpuHostWaylandWindow,
         rgba16_float_advertised: bool,
     ) -> Self {
@@ -336,7 +237,7 @@ impl WaylandColorSelection {
         Ok(Self {
             decision,
             target,
-            session: Some(WaylandColorSession {
+            session: Some(ColorSession::Wayland(WaylandColorSession {
                 _connection: connection,
                 event_queue,
                 state,
@@ -345,7 +246,7 @@ impl WaylandColorSelection {
                 _surface: surface,
                 feedback: Some(feedback),
                 dispatch_failed: false,
-            }),
+            })),
         })
     }
 }

@@ -5,17 +5,9 @@ use std::time::Duration;
 #[cfg(feature = "mpv")]
 use std::ops::{Deref, DerefMut};
 
-#[cfg(all(
-    feature = "mpv",
-    feature = "ui",
-    any(target_os = "windows", target_os = "macos")
-))]
+#[cfg(all(feature = "mpv", feature = "ui", target_os = "windows"))]
 use crate::contract::PresenterEvent;
-#[cfg(all(
-    feature = "mpv",
-    feature = "ui",
-    any(target_os = "windows", target_os = "macos")
-))]
+#[cfg(all(feature = "mpv", feature = "ui", target_os = "windows"))]
 use crate::native_presentation::NativePresentation;
 use crate::{
     contract::{
@@ -58,10 +50,7 @@ enum BackendSession {
 pub(crate) struct MpvPresentationPlan {
     target: PlaybackTarget,
     fallback: Option<FallbackReason>,
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     presentation: Option<NativePresentation>,
 }
 
@@ -75,10 +64,7 @@ impl MpvPresentationPlan {
 #[cfg(feature = "mpv")]
 struct MpvBackendSession {
     adapter: Box<MpvPlaybackAdapter>,
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     presentation: Option<NativePresentation>,
 }
 
@@ -101,40 +87,25 @@ impl DerefMut for MpvBackendSession {
 #[cfg(feature = "mpv")]
 impl MpvBackendSession {
     fn new(adapter: MpvPlaybackAdapter, plan: MpvPresentationPlan) -> Self {
-        #[cfg(all(
-            feature = "ui",
-            any(target_os = "windows", target_os = "macos")
-        ))]
+        #[cfg(all(feature = "ui", target_os = "windows"))]
         let mut adapter = adapter;
 
-        #[cfg(all(
-            feature = "ui",
-            any(target_os = "windows", target_os = "macos")
-        ))]
+        #[cfg(all(feature = "ui", target_os = "windows"))]
         let presentation = plan.presentation;
 
-        #[cfg(all(
-            feature = "ui",
-            any(target_os = "windows", target_os = "macos")
-        ))]
+        #[cfg(all(feature = "ui", target_os = "windows"))]
         if let Some(presentation) = presentation.as_ref() {
             adapter.configure_integrated_presentation(
                 &presentation.capabilities(),
             );
         }
 
-        #[cfg(not(all(
-            feature = "ui",
-            any(target_os = "windows", target_os = "macos")
-        )))]
+        #[cfg(not(all(feature = "ui", target_os = "windows")))]
         let _ = plan;
 
         Self {
             adapter: Box::new(adapter),
-            #[cfg(all(
-                feature = "ui",
-                any(target_os = "windows", target_os = "macos")
-            ))]
+            #[cfg(all(feature = "ui", target_os = "windows"))]
             presentation,
         }
     }
@@ -143,10 +114,7 @@ impl MpvBackendSession {
         &mut self,
         command: PlaybackCommand,
     ) -> Result<(), PlaybackError> {
-        #[cfg(all(
-            feature = "ui",
-            any(target_os = "windows", target_os = "macos")
-        ))]
+        #[cfg(all(feature = "ui", target_os = "windows"))]
         {
             if let PlaybackCommand::SetFullscreen(fullscreen) = &command
                 && self.presentation.is_some()
@@ -177,19 +145,13 @@ impl MpvBackendSession {
 
     fn poll_events(&mut self) {
         self.adapter.poll_events();
-        #[cfg(all(
-            feature = "ui",
-            any(target_os = "windows", target_os = "macos")
-        ))]
+        #[cfg(all(feature = "ui", target_os = "windows"))]
         if let Err(error) = self.synchronize_presenter() {
             log::warn!("Could not synchronize native presenter: {error}");
         }
     }
 
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     fn synchronize_presenter(&mut self) -> Result<(), PlaybackError> {
         if let Some(presentation) = self.presentation.as_ref() {
             presentation.synchronize_native_output(
@@ -202,10 +164,7 @@ impl MpvBackendSession {
         self.drain_presenter_state()
     }
 
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     fn drain_presenter_state(&mut self) -> Result<(), PlaybackError> {
         let Some(presentation) = self.presentation.as_ref() else {
             return Ok(());
@@ -245,10 +204,7 @@ impl MpvBackendSession {
         Ok(())
     }
 
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     fn fail_host_capture(
         &mut self,
         window_id: iced::window::Id,
@@ -260,10 +216,7 @@ impl MpvBackendSession {
         }
     }
 
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     fn refresh_presenter(&mut self) -> Result<(), PlaybackError> {
         if let Some(presentation) = self.presentation.as_ref() {
             presentation.refresh_platform_window();
@@ -271,10 +224,7 @@ impl MpvBackendSession {
         self.drain_presenter_state()
     }
 
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     fn set_presenter_host_visible(
         &mut self,
         visible: bool,
@@ -315,22 +265,18 @@ impl PlaybackSession {
         requested_target: PlaybackTarget,
         generation: crate::contract::SessionGeneration,
     ) -> MpvPresentationPlan {
-        if requested_target != PlaybackTarget::MPV_INTEGRATED {
+        if cfg!(target_os = "macos")
+            || requested_target != PlaybackTarget::MPV_INTEGRATED
+        {
             return MpvPresentationPlan {
                 target: requested_target,
                 fallback: None,
-                #[cfg(all(
-                    feature = "ui",
-                    any(target_os = "windows", target_os = "macos")
-                ))]
+                #[cfg(all(feature = "ui", target_os = "windows"))]
                 presentation: None,
             };
         }
 
-        #[cfg(all(
-            feature = "ui",
-            any(target_os = "windows", target_os = "macos")
-        ))]
+        #[cfg(all(feature = "ui", target_os = "windows"))]
         {
             return match NativePresentation::try_new(generation) {
                 Ok(presentation) => MpvPresentationPlan {
@@ -346,10 +292,7 @@ impl PlaybackSession {
             };
         }
 
-        #[cfg(not(all(
-            feature = "ui",
-            any(target_os = "windows", target_os = "macos")
-        )))]
+        #[cfg(not(all(feature = "ui", target_os = "windows")))]
         {
             let _ = generation;
             MpvPresentationPlan {
@@ -515,10 +458,7 @@ impl PlaybackSession {
         match &mut self.backend {
             #[cfg(feature = "mpv")]
             BackendSession::Mpv(adapter) => {
-                #[cfg(all(
-                    feature = "ui",
-                    any(target_os = "windows", target_os = "macos")
-                ))]
+                #[cfg(all(feature = "ui", target_os = "windows"))]
                 if let Some(presentation) = adapter.presentation.as_ref() {
                     presentation.begin_media_load();
                 }
@@ -1064,11 +1004,7 @@ impl PlaybackSession {
         window_id: iced::window::Id,
         detail: String,
     ) {
-        #[cfg(all(
-            feature = "mpv",
-            feature = "ui",
-            any(target_os = "windows", target_os = "macos")
-        ))]
+        #[cfg(all(feature = "mpv", feature = "ui", target_os = "windows"))]
         if let BackendSession::Mpv(adapter) = &mut self.backend {
             adapter.fail_host_capture(window_id, detail);
         }
@@ -1076,7 +1012,7 @@ impl PlaybackSession {
         #[cfg(not(all(
             feature = "mpv",
             feature = "ui",
-            any(target_os = "windows", target_os = "macos")
+            target_os = "windows"
         )))]
         let _ = (window_id, detail);
     }
@@ -1085,11 +1021,7 @@ impl PlaybackSession {
     /// intentionally separate from decoded-frame/event polling because window
     /// movement and occlusion can change without producing an mpv event.
     pub fn refresh_native_presenter(&mut self) {
-        #[cfg(all(
-            feature = "mpv",
-            feature = "ui",
-            any(target_os = "windows", target_os = "macos")
-        ))]
+        #[cfg(all(feature = "mpv", feature = "ui", target_os = "windows"))]
         if let BackendSession::Mpv(adapter) = &mut self.backend
             && let Err(error) = adapter.refresh_presenter()
         {
@@ -1101,11 +1033,7 @@ impl PlaybackSession {
     /// native presenter. The presenter attaches while hidden; the shell calls
     /// this only after its retained main window has been hidden.
     pub fn set_native_presenter_host_visible(&mut self, visible: bool) -> bool {
-        #[cfg(all(
-            feature = "mpv",
-            feature = "ui",
-            any(target_os = "windows", target_os = "macos")
-        ))]
+        #[cfg(all(feature = "mpv", feature = "ui", target_os = "windows"))]
         if let BackendSession::Mpv(adapter) = &mut self.backend {
             return match adapter.set_presenter_host_visible(visible) {
                 Ok(available) => available,
@@ -1135,7 +1063,7 @@ impl PlaybackSession {
             BackendSession::Subwave(adapter) => adapter.widget(content_fit),
             #[cfg(feature = "mpv")]
             BackendSession::Mpv(adapter) => {
-                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                #[cfg(target_os = "windows")]
                 if let (Some(presentation), Some(window_id)) =
                     (adapter.presentation.as_ref(), _native_host_window)
                 {
@@ -1192,10 +1120,7 @@ impl PlaybackSession {
             }
             #[cfg(feature = "mpv")]
             BackendSession::Mpv(adapter) => {
-                #[cfg(all(
-                    feature = "ui",
-                    any(target_os = "windows", target_os = "macos")
-                ))]
+                #[cfg(all(feature = "ui", target_os = "windows"))]
                 if let Some(presentation) = adapter.presentation.as_ref() {
                     // Preserve the native-view detach performed by the
                     // ordinary Shutdown command before starting owner teardown.
@@ -1222,15 +1147,23 @@ impl Drop for PlaybackSession {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "mpv",
-    not(any(target_os = "windows", target_os = "macos"))
-))]
+#[cfg(all(test, feature = "mpv", not(target_os = "windows")))]
 mod tests {
     use super::*;
     use crate::contract::SessionGeneration;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn preflight_never_promotes_an_unsupported_request_to_native() {
+        let plan = PlaybackSession::preflight_mpv_presentation(
+            PlaybackTarget::MPV_INTEGRATED,
+            SessionGeneration::new(5),
+        );
+        assert_eq!(plan.target(), PlaybackTarget::MPV_INTEGRATED);
+        assert!(plan.fallback.is_none());
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn integrated_preflight_selects_native_controls_before_worker_spawn() {
         let plan = PlaybackSession::preflight_mpv_presentation(

@@ -1,0 +1,112 @@
+//! Color information from the native window system for a Vulkan surface.
+
+use super::gpu_host::GpuHostWindowHandle;
+use ferrex_player_playback::vulkan_compositor::{
+    MpvVulkanSdrFallbackReason as Reason,
+    MpvVulkanSurfaceColorProfile as Profile,
+};
+
+/// The current output preference for a surface. Unknown metadata selects SDR.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct OutputColorTarget {
+    pub(super) hdr: bool,
+    pub(super) known: bool,
+    pub(super) reference_white_nits: f32,
+    pub(super) peak_nits: f32,
+    pub(super) headroom: f32,
+    pub(super) generation: u64,
+    pub(super) identity: Option<u64>,
+    pub(super) transfer_function: Option<u32>,
+}
+
+impl OutputColorTarget {
+    pub(super) const fn unknown() -> Self {
+        Self {
+            hdr: false,
+            known: false,
+            reference_white_nits: 80.0,
+            peak_nits: 80.0,
+            headroom: 1.0,
+            generation: 0,
+            identity: None,
+            transfer_function: None,
+        }
+    }
+
+    // Preserve the existing Gamescope WSI contract. This is capability-only
+    // provenance, not a measured/preferred display peak; leave tone mapping to
+    // Gamescope across the full scRGB signal range.
+    #[cfg(target_os = "linux")]
+    pub(super) const fn gamescope_capability() -> Self {
+        Self {
+            hdr: true,
+            reference_white_nits: 203.0,
+            peak_nits: 10000.0,
+            headroom: 10000.0 / 203.0,
+            ..Self::unknown()
+        }
+    }
+}
+
+impl Default for OutputColorTarget {
+    fn default() -> Self {
+        Self::unknown()
+    }
+}
+
+pub(super) struct ColorSelection {
+    pub(super) decision: Profile,
+    pub(super) target: OutputColorTarget,
+    pub(super) session: Option<ColorSession>,
+}
+
+impl ColorSelection {
+    pub(super) fn discover(
+        window: Option<GpuHostWindowHandle>,
+        rgba16_float: bool,
+    ) -> Self {
+        let reason = match window {
+            #[cfg(target_os = "linux")]
+            Some(GpuHostWindowHandle::Wayland(window)) => {
+                return Self::discover_wayland(window, rgba16_float);
+            }
+            #[cfg(target_os = "linux")]
+            None => Reason::MissingWaylandHandle,
+            #[cfg(target_os = "macos")]
+            Some(GpuHostWindowHandle::AppKit(_)) => {
+                // A floating-point format by itself says nothing about the
+                // active display's headroom. Keep SDR until it is known.
+                if rgba16_float {
+                    Reason::OutputUnknown
+                } else {
+                    Reason::Rgba16FloatUnavailable
+                }
+            }
+            #[cfg(target_os = "macos")]
+            None => Reason::UnsupportedWindowSystem,
+            Some(GpuHostWindowHandle::Unsupported) => {
+                Reason::UnsupportedWindowSystem
+            }
+        };
+        Self {
+            decision: Profile::SdrFallback(reason),
+            target: OutputColorTarget::unknown(),
+            session: None,
+        }
+    }
+}
+
+/// Native feedback must be dropped before the borrowed window.
+pub(super) enum ColorSession {
+    #[cfg(target_os = "linux")]
+    Wayland(super::wayland_color::WaylandColorSession),
+}
+
+impl ColorSession {
+    pub(super) fn poll(&mut self) -> Result<Option<OutputColorTarget>, String> {
+        match *self {
+            #[cfg(target_os = "linux")]
+            Self::Wayland(ref mut feedback) => feedback.pump_guest_queue(),
+        }
+    }
+}

@@ -138,7 +138,10 @@ fn begin(state: &mut State, source: &str) -> Task<DomainMessage> {
         stage: Stage::ReleasingMpv,
         native_error: false,
     });
-    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    #[cfg(all(
+        feature = "mpv-vulkan-composited",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     if let Some(broker) = &state.domains.player.state.mpv_vulkan_compositor {
         broker.begin_app_shutdown();
     }
@@ -177,7 +180,10 @@ fn poll(state: &mut State) -> Task<DomainMessage> {
         None => true,
     };
     let mut owners_released = native_stopped && !quit.native_error;
-    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    #[cfg(all(
+        feature = "mpv-vulkan-composited",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     if let Some(broker) = &state.domains.player.state.mpv_vulkan_compositor {
         owners_released &= broker.shutdown_native_owners_released();
     }
@@ -264,7 +270,10 @@ mod tests {
     use super::*;
     use iced::futures::{Stream, StreamExt};
 
-    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    #[cfg(all(
+        feature = "mpv-vulkan-composited",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     mod native_startup {
         include!("quit/native_startup_tests.rs");
     }

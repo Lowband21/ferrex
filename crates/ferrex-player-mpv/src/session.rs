@@ -417,6 +417,12 @@ impl MpvSessionConfig {
             MpvOption::new("input-vo-keyboard", "no"),
             MpvOption::new("vo", "libmpv"),
             MpvOption::new("gpu-api", "vulkan"),
+            // The VideoToolbox mapper imports Metal planes as Vulkan images
+            // without bound VkDeviceMemory on MoltenVK. Keep hardware decode
+            // and let libplacebo upload the copied planes on the host device.
+            #[cfg(target_os = "macos")]
+            MpvOption::new("hwdec", "videotoolbox-copy"),
+            #[cfg(not(target_os = "macos"))]
             MpvOption::new("hwdec", "auto-safe"),
         ];
 
@@ -2442,6 +2448,10 @@ mod tests {
         assert_eq!(value("input-vo-keyboard"), Some("no"));
         assert_eq!(value("vo"), Some("libmpv"));
         assert_eq!(value("gpu-api"), Some("vulkan"));
+        #[cfg(target_os = "macos")]
+        assert_eq!(value("hwdec"), Some("videotoolbox-copy"));
+        #[cfg(target_os = "linux")]
+        assert_eq!(value("hwdec"), Some("auto-safe"));
         assert_eq!(value("target-trc"), Some("scrgb"));
         assert_eq!(value("target-prim"), Some("bt.709"));
         assert_eq!(value("target-peak"), Some("203"));

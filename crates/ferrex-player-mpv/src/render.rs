@@ -1176,7 +1176,10 @@ mod tests {
 
     #[test]
     fn public_vulkan_abi_layout_matches_render_vk_header() {
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        ))]
         {
             use std::mem::{align_of, offset_of, size_of};
 

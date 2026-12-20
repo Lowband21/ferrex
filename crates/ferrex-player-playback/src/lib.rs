@@ -20,23 +20,13 @@ pub mod controls;
 mod diagnostics;
 /// External MPV process integration for HDR passthrough.
 pub mod external_mpv;
-/// macOS AppKit native-root presenter capability and fallback gate.
-///
-/// Normal builds compile this only on macOS. Unit tests compile its pure
-/// evidence model on every host so conservative fallback remains display-free.
-#[cfg(any(target_os = "macos", test))]
-pub mod macos_presenter;
 /// Playback message and subscription DTOs.
 pub mod messages;
 #[cfg(feature = "mpv")]
 mod mpv_adapter;
 /// Event-loop-local orchestration between native slots and platform
 /// presenters. It is compiled only where an integrated presenter exists.
-#[cfg(all(
-    feature = "mpv",
-    feature = "ui",
-    any(target_os = "windows", target_os = "macos", test)
-))]
+#[cfg(all(feature = "mpv", feature = "ui", any(target_os = "windows", test)))]
 mod native_presentation;
 /// Renderer-neutral Iced slot and raw host capture for native presentation.
 #[cfg(feature = "ui")]

@@ -141,25 +141,11 @@ enum PendingAction {
     CompanionPause,
     CompanionControl,
     CompanionStart,
-    NativeWindowIdRefresh(NativeWindowIdRefreshTicket),
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     NativeControl(NativeControl),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct NativeWindowIdRefreshTicket {
-    output_epoch: u64,
-    observation_revision: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct NativeWindowIdRefreshResult {
-    value_available: bool,
-    stale: bool,
-    applied: Option<i64>,
-}
-
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(target_os = "windows")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NativeControl {
     Osc,
@@ -167,7 +153,7 @@ enum NativeControl {
     VoKeyboard,
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(target_os = "windows")]
 impl NativeControl {
     const fn operation(self) -> &'static str {
         match self {
@@ -371,9 +357,6 @@ pub(crate) struct MpvPlaybackAdapter {
     input_vo_keyboard_enabled: bool,
     event_signal: PlaybackEventSignal,
     startup_diagnostics_active: bool,
-    native_output_epoch: u64,
-    native_window_observation_revision: u64,
-    native_window_id_refresh: Option<MpvRequestId>,
 }
 
 impl std::fmt::Debug for MpvPlaybackAdapter {
@@ -403,10 +386,6 @@ impl std::fmt::Debug for MpvPlaybackAdapter {
             .field(
                 "startup_diagnostics_active",
                 &self.startup_diagnostics_active,
-            )
-            .field(
-                "native_window_id_refresh_pending",
-                &self.native_window_id_refresh.is_some(),
             )
             .field("pending_requests", &self.pending.len())
             .field("absolute_seeks", &self.absolute_seeks)
@@ -516,6 +495,18 @@ impl MpvPlaybackAdapter {
             Arc<MpvVulkanCompositorBroker>,
         >,
     ) -> Result<Self, PlaybackError> {
+        // Also guard callers that bypass the normal playback selection path,
+        // including prepared sessions. Never construct a native VO on macOS.
+        if cfg!(target_os = "macos")
+            && (!cfg!(feature = "mpv-vulkan-composited")
+                || !target.is_mpv_vulkan_composited())
+        {
+            return Err(mpv_error(
+                PlaybackErrorKind::BackendUnavailable,
+                "macOS requires the Ferrex embedded Vulkan renderer",
+                true,
+            ));
+        }
         let functions = MpvFunctionTable::linked();
         let compatibility = functions.compatibility_report();
         if !compatibility.compatible {
@@ -764,9 +755,6 @@ impl MpvPlaybackAdapter {
                 event_notifications,
             ),
             startup_diagnostics_active: logging_policy.startup_verbose_capture,
-            native_output_epoch: 0,
-            native_window_observation_revision: 0,
-            native_window_id_refresh: None,
         };
         adapter.register_observations()?;
         if let Some(source) = source {
@@ -814,10 +802,7 @@ impl MpvPlaybackAdapter {
         }
     }
 
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     pub(crate) fn configure_integrated_presentation(
         &mut self,
         capabilities: &crate::presenter::PresenterCapabilities,
@@ -832,36 +817,24 @@ impl MpvPlaybackAdapter {
             capabilities.fractional_scaling;
     }
 
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     pub(crate) fn vo_configured(&self) -> bool {
         self.mapper.vo_configured
     }
 
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     pub(crate) fn native_window_id(&self) -> Option<i64> {
         self.mapper.native_window_id
     }
 
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     pub(crate) fn native_video_output_started(&self) -> bool {
         self.mapper.vo_configured
             || self.mapper.native_window_id.is_some()
             || self.mapper.current_vo.is_some()
     }
 
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     pub(crate) fn record_event(&mut self, event: PlaybackEvent) {
         self.record(event);
     }
@@ -904,10 +877,7 @@ impl MpvPlaybackAdapter {
 
     /// Transfer input ownership back to mpv before exposing a runtime
     /// presenter failure as ordinary native-window playback.
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     pub(crate) fn enable_native_window_controls(
         &mut self,
     ) -> Result<(), PlaybackError> {
@@ -929,10 +899,7 @@ impl MpvPlaybackAdapter {
         Ok(())
     }
 
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     pub(crate) fn commit_native_window_fallback(
         &mut self,
         reason: crate::contract::FallbackReason,
@@ -1562,7 +1529,7 @@ impl MpvPlaybackAdapter {
                 },
             )?;
         }
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        #[cfg(target_os = "windows")]
         if mpv_property_is_observed(self.snapshot.target, "window-id") {
             self.worker()?
                 .observe_property("window-id", MpvFormat::Int64)
@@ -1622,7 +1589,6 @@ impl MpvPlaybackAdapter {
         self.automatic_file_loaded = None;
         let command =
             build_load_command_with_preferences(source, start, preferences)?;
-        self.invalidate_native_output_refresh();
         self.mapper.reset_for_load();
         // A replacement file must not expose selectable identities from the
         // previous demuxer while mpv is rebuilding its property catalogs.
@@ -1740,10 +1706,7 @@ impl MpvPlaybackAdapter {
         self.track_request(request, PendingAction::Control(operation))
     }
 
-    #[cfg(all(
-        feature = "ui",
-        any(target_os = "windows", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "ui", target_os = "windows"))]
     fn submit_native_control(
         &mut self,
         name: &str,
@@ -1752,67 +1715,6 @@ impl MpvPlaybackAdapter {
         let request =
             self.worker()?.set_property_async(name, MpvNode::Bool(true));
         self.track_request(request, PendingAction::NativeControl(control))
-    }
-
-    fn invalidate_native_output_refresh(&mut self) {
-        self.native_output_epoch = self.native_output_epoch.wrapping_add(1);
-        self.native_window_id_refresh = None;
-    }
-
-    fn submit_native_window_id_refresh(&mut self) -> Result<(), PlaybackError> {
-        if self.native_window_id_refresh.is_some()
-            || self.mapper.native_window_id.is_some()
-            || !self.mapper.vo_configured
-        {
-            return Ok(());
-        }
-        let ticket = NativeWindowIdRefreshTicket {
-            output_epoch: self.native_output_epoch,
-            observation_revision: self.native_window_observation_revision,
-        };
-        let request = self
-            .worker()?
-            .get_property_async("window-id", MpvFormat::Int64);
-        let id = self.track_request(
-            request,
-            PendingAction::NativeWindowIdRefresh(ticket),
-        )?;
-        self.native_window_id_refresh = Some(id);
-        log::debug!("mpv native window-id refresh submitted");
-        Ok(())
-    }
-
-    fn handle_native_window_id_refresh_reply(
-        &mut self,
-        reply: &MpvAsyncReply,
-        ticket: NativeWindowIdRefreshTicket,
-    ) {
-        let request_is_current =
-            self.native_window_id_refresh == Some(reply.id);
-        if request_is_current {
-            self.native_window_id_refresh = None;
-        }
-        let value = reply.result.as_ref().ok().and_then(|value| value.as_ref());
-        let result = evaluate_native_window_id_refresh(
-            ticket,
-            self.native_output_epoch,
-            self.native_window_observation_revision,
-            request_is_current,
-            self.mapper.vo_configured,
-            self.mapper.native_window_id,
-            value,
-            cfg!(target_os = "macos"),
-        );
-        if let Some(native_window_id) = result.applied {
-            self.mapper.native_window_id = Some(native_window_id);
-        }
-        log::debug!(
-            "mpv native window-id refresh completed: request_succeeded={} value_available={} stale={} applied={}",
-            reply.result.is_ok(),
-            result.value_available,
-            result.stale,
-            result.applied.is_some(),
-        );
     }
 
     fn track_request(
@@ -1897,12 +1799,6 @@ impl MpvPlaybackAdapter {
                     self.handle_companion_pause_reply(&reply);
                     return;
                 }
-                if let Some(PendingAction::NativeWindowIdRefresh(ticket)) =
-                    action
-                {
-                    self.handle_native_window_id_refresh_reply(&reply, ticket);
-                    return;
-                }
                 if let Some(PendingAction::SeekPosition(seek)) = action {
                     if let Some(position) =
                         self.absolute_seeks.confirmed_position(seek, &reply)
@@ -1933,7 +1829,7 @@ impl MpvPlaybackAdapter {
                     }
                 }
 
-                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                #[cfg(target_os = "windows")]
                 {
                     if reply.result.is_ok()
                         && let Some(PendingAction::NativeControl(control)) =
@@ -1983,20 +1879,14 @@ impl MpvPlaybackAdapter {
                             Some(PendingAction::CompanionStart) => {
                                 "companion start source query"
                             }
-                            Some(PendingAction::NativeWindowIdRefresh(_)) => {
-                                "refresh native window identity"
-                            }
-                            #[cfg(any(
-                                target_os = "windows",
-                                target_os = "macos"
-                            ))]
+                            #[cfg(target_os = "windows")]
                             Some(PendingAction::NativeControl(control)) => {
                                 control.operation()
                             }
                             Some(PendingAction::Load) => "load",
                             None => "unknown request",
                         };
-                        #[cfg(any(target_os = "windows", target_os = "macos"))]
+                        #[cfg(target_os = "windows")]
                         if matches!(
                             action,
                             Some(PendingAction::NativeControl(_))
@@ -2086,9 +1976,6 @@ impl MpvPlaybackAdapter {
                 }
                 self.absolute_seeks.observe(&other);
                 self.query_completed_seek();
-                if matches!(&other, MpvEvent::StartFile { .. }) {
-                    self.invalidate_native_output_refresh();
-                }
                 if matches!(&other, MpvEvent::FileLoaded) {
                     self.automatic_file_loaded =
                         Some(std::time::Instant::now());
@@ -2271,11 +2158,6 @@ impl MpvPlaybackAdapter {
         }
         let previous_vo_configured = self.mapper.vo_configured;
         let previous_native_window_id = self.mapper.native_window_id;
-        if change.name == "window-id" {
-            self.native_window_observation_revision =
-                self.native_window_observation_revision.wrapping_add(1);
-        }
-
         for event in self.mapper.map_property(&change) {
             self.record(event);
         }
@@ -2294,23 +2176,6 @@ impl MpvPlaybackAdapter {
                 previous_native_window_id.is_some()
                     && self.mapper.native_window_id.is_some()
                     && window_id_changed,
-            );
-        }
-
-        if previous_vo_configured && !self.mapper.vo_configured {
-            self.invalidate_native_output_refresh();
-        }
-        if cfg!(target_os = "macos")
-            && native_window_id_refresh_needed(
-                previous_vo_configured,
-                self.mapper.vo_configured,
-                self.mapper.native_window_id,
-                self.native_window_id_refresh.is_some(),
-            )
-            && let Err(error) = self.submit_native_window_id_refresh()
-        {
-            log::warn!(
-                "could not submit one-shot mpv native window-id refresh: {error}"
             );
         }
     }
@@ -2394,11 +2259,7 @@ impl MpvPlaybackAdapter {
 
         // A receiver Stop/Back must keep Iced serviceable while native teardown
         // joins. The reaper alone publishes the actual worker-join witness.
-        // macOS also needs this for synchronous AppKit VO teardown dispatch.
-        if self.background_teardown
-            || self.companion_worker_join.is_some()
-            || cfg!(target_os = "macos")
-        {
+        if self.background_teardown || self.companion_worker_join.is_some() {
             let result = reap_native_worker(
                 worker,
                 self.companion_worker_join.take(),
@@ -3034,13 +2895,8 @@ impl MpvEventMapper {
                 Vec::new()
             }
             "window-id" => {
-                self.native_window_id = node_i64(change.value.as_ref())
-                    .and_then(|value| {
-                        normalize_native_window_id(
-                            value,
-                            cfg!(target_os = "macos"),
-                        )
-                    });
+                self.native_window_id =
+                    node_i64(change.value.as_ref()).filter(|value| *value > 0);
                 Vec::new()
             }
             "current-vo" => {
@@ -3067,6 +2923,11 @@ impl MpvEventMapper {
             }
             "hwdec-current" => {
                 let decoder = node_string(change.value.as_ref());
+                #[cfg(target_os = "macos")]
+                log::info!(
+                    "FERREX_VIDEO event=decoder hwdec={}",
+                    decoder.as_deref().unwrap_or("none")
+                );
                 self.hardware_decoder = decoder.clone();
                 if decoder.is_some() || self.video.is_some() {
                     let video =
@@ -3900,54 +3761,6 @@ fn node_i64(value: Option<&MpvNode>) -> Option<i64> {
     match value {
         Some(MpvNode::Int(value)) => Some(*value),
         _ => None,
-    }
-}
-
-fn normalize_native_window_id(
-    value: i64,
-    macos_pointer_bits: bool,
-) -> Option<i64> {
-    if value != 0 && (macos_pointer_bits || value > 0) {
-        Some(value)
-    } else {
-        None
-    }
-}
-
-fn native_window_id_refresh_needed(
-    previous_vo_configured: bool,
-    vo_configured: bool,
-    native_window_id: Option<i64>,
-    refresh_pending: bool,
-) -> bool {
-    !previous_vo_configured
-        && vo_configured
-        && native_window_id.is_none()
-        && !refresh_pending
-}
-
-fn evaluate_native_window_id_refresh(
-    ticket: NativeWindowIdRefreshTicket,
-    current_output_epoch: u64,
-    current_observation_revision: u64,
-    request_is_current: bool,
-    vo_configured: bool,
-    current_native_window_id: Option<i64>,
-    value: Option<&MpvNode>,
-    macos_pointer_bits: bool,
-) -> NativeWindowIdRefreshResult {
-    let value = node_i64(value).and_then(|value| {
-        normalize_native_window_id(value, macos_pointer_bits)
-    });
-    let stale = !request_is_current
-        || ticket.output_epoch != current_output_epoch
-        || ticket.observation_revision != current_observation_revision
-        || !vo_configured
-        || current_native_window_id.is_some();
-    NativeWindowIdRefreshResult {
-        value_available: value.is_some(),
-        stale,
-        applied: (!stale).then_some(value).flatten(),
     }
 }
 
@@ -4832,110 +4645,6 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(mapper.native_window_id, Some(pointer_width_value));
-        assert_eq!(normalize_native_window_id(i64::MIN, true), Some(i64::MIN));
-        assert_eq!(normalize_native_window_id(i64::MIN, false), None);
-        assert_eq!(normalize_native_window_id(0, true), None);
-    }
-
-    #[test]
-    fn native_window_id_refresh_is_requested_only_on_a_missing_rising_edge() {
-        assert!(native_window_id_refresh_needed(false, true, None, false));
-        assert!(!native_window_id_refresh_needed(true, true, None, false));
-        assert!(!native_window_id_refresh_needed(
-            false,
-            true,
-            Some(7),
-            false
-        ));
-        assert!(!native_window_id_refresh_needed(false, true, None, true));
-        assert!(!native_window_id_refresh_needed(false, false, None, false));
-    }
-
-    #[test]
-    fn native_window_id_refresh_never_overwrites_newer_observations() {
-        let ticket = NativeWindowIdRefreshTicket {
-            output_epoch: 4,
-            observation_revision: 8,
-        };
-        let value = MpvNode::Int(42);
-        let current = evaluate_native_window_id_refresh(
-            ticket,
-            4,
-            8,
-            true,
-            true,
-            None,
-            Some(&value),
-            false,
-        );
-        assert_eq!(
-            current,
-            NativeWindowIdRefreshResult {
-                value_available: true,
-                stale: false,
-                applied: Some(42),
-            }
-        );
-
-        for stale in [
-            evaluate_native_window_id_refresh(
-                ticket,
-                5,
-                8,
-                true,
-                true,
-                None,
-                Some(&value),
-                false,
-            ),
-            evaluate_native_window_id_refresh(
-                ticket,
-                4,
-                9,
-                true,
-                true,
-                None,
-                Some(&value),
-                false,
-            ),
-            evaluate_native_window_id_refresh(
-                ticket,
-                4,
-                8,
-                true,
-                false,
-                None,
-                Some(&value),
-                false,
-            ),
-            evaluate_native_window_id_refresh(
-                ticket,
-                4,
-                8,
-                true,
-                true,
-                Some(99),
-                Some(&value),
-                false,
-            ),
-        ] {
-            assert!(stale.stale);
-            assert_eq!(stale.applied, None);
-        }
-
-        let invalid = evaluate_native_window_id_refresh(
-            ticket,
-            4,
-            8,
-            true,
-            true,
-            None,
-            Some(&MpvNode::Int(0)),
-            false,
-        );
-        assert!(!invalid.value_available);
-        assert!(!invalid.stale);
-        assert_eq!(invalid.applied, None);
     }
 
     #[test]

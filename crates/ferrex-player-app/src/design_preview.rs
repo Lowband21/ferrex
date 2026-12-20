@@ -663,7 +663,10 @@ fn reset(state: &mut State, name: &str) -> Task<DomainMessage> {
     let main = state.windows.get(WindowKind::Main);
     let search = state.windows.get(WindowKind::Search);
     let overlay = state.windows.get(WindowKind::PlayerOverlay);
-    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    #[cfg(all(
+        feature = "mpv-vulkan-composited",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     let compositor = state.domains.player.state.mpv_vulkan_compositor.clone();
     let config = AppConfig::new("http://127.0.0.1:9")
         .with_test_stubs(true)
@@ -675,7 +678,10 @@ fn reset(state: &mut State, name: &str) -> Task<DomainMessage> {
     if let Some(id) = main {
         next.windows.set(WindowKind::Main, id);
     }
-    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    #[cfg(all(
+        feature = "mpv-vulkan-composited",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     {
         next.domains.player.state.mpv_vulkan_compositor = compositor;
     }

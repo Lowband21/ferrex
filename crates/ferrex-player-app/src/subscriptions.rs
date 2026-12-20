@@ -20,7 +20,10 @@ pub fn subscription_with_controller(
     if state.app_quit.is_some() {
         return quit;
     }
-    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    #[cfg(all(
+        feature = "mpv-vulkan-composited",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     if crate::app::smoke_harness::SmokeHarness::quiet_requested() {
         return quit;
     }
@@ -56,7 +59,10 @@ fn subscription_inner(
     if state.design_preview.is_some() {
         return crate::design_preview::subscription(state);
     }
-    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    #[cfg(all(
+        feature = "mpv-vulkan-composited",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     if crate::app::smoke_harness::SmokeHarness::requested() {
         return Subscription::batch([
             // Keep fixture playback and window events, but never start the

@@ -1,6 +1,4 @@
 use std::sync::Arc;
-#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
-use std::sync::Mutex;
 
 use env_logger::{Builder, Target};
 use iced::{
@@ -20,16 +18,40 @@ use crate::state::State;
 use crate::{subscriptions, update, view};
 
 pub mod bootstrap;
-#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+#[cfg(all(
+    feature = "mpv-vulkan-composited",
+    any(target_os = "linux", target_os = "macos")
+))]
+mod composited;
+#[cfg(all(
+    feature = "mpv-vulkan-composited",
+    any(target_os = "linux", target_os = "macos")
+))]
 mod gpu_host;
-#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+#[cfg(all(
+    feature = "mpv-vulkan-composited",
+    any(target_os = "linux", target_os = "macos")
+))]
 mod hdr_overlay;
-#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+#[cfg(all(
+    feature = "mpv-vulkan-composited",
+    any(target_os = "linux", target_os = "macos")
+))]
 mod hdr_smoke_readback;
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "macos"))]
+mod moltenvk;
 pub(crate) mod native_service_qa;
+#[cfg(all(
+    feature = "mpv-vulkan-composited",
+    any(target_os = "linux", target_os = "macos")
+))]
+mod output_color;
 pub mod presets;
 pub(crate) mod quit;
-#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+#[cfg(all(
+    feature = "mpv-vulkan-composited",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(crate) mod smoke_harness;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 mod steamos_display;
@@ -105,14 +127,20 @@ pub fn run_with_config(config: AppConfig) -> crate::Result {
                 error.to_string(),
             )))
         })?;
-    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    #[cfg(all(
+        feature = "mpv-vulkan-composited",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     {
-        let result = run_composited(config);
+        let result = composited::run(config);
         quit::runtime_finished();
         log::info!("FERREX_QUIT milestone=runtime_released");
         result
     }
-    #[cfg(not(all(feature = "mpv-vulkan-composited", target_os = "linux")))]
+    #[cfg(not(all(
+        feature = "mpv-vulkan-composited",
+        any(target_os = "linux", target_os = "macos")
+    )))]
     {
         if native_service_qa::requested() {
             return Err(iced::Error::WindowCreationFailed(Box::new(
@@ -128,250 +156,10 @@ pub fn run_with_config(config: AppConfig) -> crate::Result {
     }
 }
 
-#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
-fn run_composited(config: AppConfig) -> crate::Result {
-    let host = steamos_host::Host::initialize().map_err(|error| {
-        iced::Error::WindowCreationFailed(Box::new(std::io::Error::other(
-            error,
-        )))
-    })?;
-    let native_qa = native_service_qa::Probe::from_environment(&config)
-        .map_err(|error| {
-            iced::Error::WindowCreationFailed(Box::new(std::io::Error::other(
-                error,
-            )))
-        })?;
-    let smoke_harness = smoke_harness::SmokeHarness::shared_from_environment()
-        .map_err(|error| iced::Error::WindowCreationFailed(Box::new(error)))?;
-    let broker = gpu_host::install();
-    let runtime_broker = Arc::clone(&broker);
-    let program = CompositedProgram {
-        tenfoot_enabled: config.tenfoot_enabled(),
-        config,
-        broker,
-        smoke_harness: smoke_harness.clone(),
-        native_qa: native_qa.clone(),
-        host: Mutex::new(host),
-    };
-
-    iced_winit::run_with_compositor(
-        program,
-        move |settings, _display, window, shell| {
-            gpu_host::Compositor::request(
-                settings,
-                window,
-                shell,
-                Arc::clone(&runtime_broker),
-            )
-        },
-    )?;
-    smoke_harness::SmokeHarness::verify_run(&smoke_harness)
-        .map_err(|error| iced::Error::WindowCreationFailed(Box::new(error)))?;
-    native_service_qa::Probe::verify_run(&native_qa).map_err(|error| {
-        iced::Error::WindowCreationFailed(Box::new(std::io::Error::other(
-            error,
-        )))
-    })
-}
-
-#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
-struct CompositedProgram {
-    config: AppConfig,
-    tenfoot_enabled: bool,
-    broker: Arc<
-        ferrex_player_playback::vulkan_compositor::MpvVulkanCompositorBroker,
-    >,
-    smoke_harness: Option<smoke_harness::SharedSmokeHarness>,
-    native_qa: Option<native_service_qa::SharedProbe>,
-    host: Mutex<steamos_host::Host>,
-}
-
-#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
-impl IcedProgram for CompositedProgram {
-    type State = State;
-    type Message = steamos_host::Message;
-    type Theme = Theme;
-    type Renderer = iced_wgpu::Renderer;
-    type Executor = iced::executor::Default;
-
-    fn name() -> &'static str {
-        "ferrex_player"
-    }
-
-    fn settings(&self) -> Settings {
-        let mut settings = daemon_settings();
-        settings.fonts.push(ICED_AW_FONT_BYTES.into());
-        settings.fonts.push(SEARCH_FONT.into());
-        settings
-            .fonts
-            .push(lucide_icons::lucide_font_bytes().into());
-        settings
-    }
-
-    fn window(&self) -> Option<window::Settings> {
-        None
-    }
-
-    fn boot(&self) -> (Self::State, Task<Self::Message>) {
-        let (mut state, boot) = daemon_boot(&self.config, self.tenfoot_enabled);
-        state.domains.player.state.mpv_vulkan_compositor =
-            Some(Arc::clone(&self.broker));
-        let host = self.host.lock().unwrap().reconcile(&mut state);
-        (
-            state,
-            Task::batch([boot.map(steamos_host::Message::Domain), host]),
-        )
-    }
-
-    fn update(
-        &self,
-        state: &mut Self::State,
-        message: Self::Message,
-    ) -> Task<Self::Message> {
-        if let steamos_host::Message::Domain(message)
-        | steamos_host::Message::ForwardDomain(message) = &message
-        {
-            if quit::handles(state, message) {
-                return update::update(state, message.clone())
-                    .map(steamos_host::Message::Domain);
-            }
-        } else if state.app_quit.is_some() {
-            return Task::none();
-        }
-        let mut message = match message {
-            steamos_host::Message::Domain(message) => {
-                let mut host = self.host.lock().unwrap();
-                if !host.input_admitted(state, &message) {
-                    return Task::none();
-                }
-                if let Some(task) = host.text_shortcut(state, &message) {
-                    return task;
-                }
-                if let Some(task) = host.window_shortcut(state, &message) {
-                    return task;
-                }
-                message
-            }
-            steamos_host::Message::ForwardDomain(message) => {
-                let mut host = self.host.lock().unwrap();
-                if !host.input_admitted(state, &message) {
-                    return Task::none();
-                }
-                if let Some(task) = host.window_shortcut(state, &message) {
-                    return task;
-                }
-                message
-            }
-            host_message => {
-                return self.host.lock().unwrap().update(state, host_message);
-            }
-        };
-        let smoke_tick = matches!(
-            ferrex_player_ui::endpoint::admitted(
-                &message,
-                state.connection.epoch()
-            ),
-            Some(DomainMessage::Tick)
-        );
-        let qa_update = native_service_qa::Probe::before_update(
-            &self.native_qa,
-            state,
-            &mut message,
-        );
-        let app_task = update::update(state, message);
-        let qa_task = native_service_qa::Probe::observe(
-            &self.native_qa,
-            state,
-            qa_update,
-        );
-
-        let domain = if smoke_tick {
-            Task::batch([
-                app_task,
-                qa_task,
-                smoke_harness::SmokeHarness::tick(&self.smoke_harness, state),
-                native_service_qa::Probe::tick(&self.native_qa, state),
-            ])
-        } else {
-            Task::batch([app_task, qa_task])
-        };
-        let host = self.host.lock().unwrap().reconcile(state);
-        Task::batch([domain.map(steamos_host::Message::Domain), host])
-    }
-
-    fn view<'a>(
-        &self,
-        state: &'a Self::State,
-        window: window::Id,
-    ) -> Element<'a, Self::Message, Self::Theme, Self::Renderer> {
-        native_service_qa::Probe::view(
-            &self.native_qa,
-            state,
-            window,
-            view::view(state, window),
-        )
-        .map(steamos_host::Message::Domain)
-    }
-
-    fn title(&self, state: &Self::State, window: window::Id) -> String {
-        daemon_title(state, window)
-    }
-
-    fn subscription(
-        &self,
-        state: &Self::State,
-    ) -> iced::Subscription<Self::Message> {
-        if state.app_quit.is_some() {
-            return subscriptions::subscription(state)
-                .map(steamos_host::Message::Domain);
-        }
-        let host = if self.host.lock().unwrap().needs_tick() {
-            iced::time::every(steamos_host::TICK_INTERVAL)
-                .map(|_| steamos_host::Message::Tick)
-        } else {
-            iced::Subscription::none()
-        };
-        if smoke_harness::SmokeHarness::quiet_requested() {
-            return iced::Subscription::batch([
-                host,
-                quit::subscription(state).map(steamos_host::Message::Domain),
-            ]);
-        }
-        let normal = subscriptions::subscription_with_controller(
-            state,
-            self.host.lock().unwrap().controller_active(),
-        );
-        let domain = if self.native_qa.is_some() {
-            iced::Subscription::batch([
-                normal,
-                iced::time::every(native_service_qa::TICK_INTERVAL)
-                    .map(|_| DomainMessage::Tick),
-            ])
-        } else if self.smoke_harness.is_some() {
-            iced::Subscription::batch([
-                normal,
-                iced::time::every(smoke_harness::TICK_INTERVAL)
-                    .map(|_| DomainMessage::Tick),
-            ])
-        } else {
-            normal
-        };
-        iced::Subscription::batch([
-            domain.map(steamos_host::Message::Domain),
-            host,
-        ])
-    }
-
-    fn theme(
-        &self,
-        state: &Self::State,
-        window: window::Id,
-    ) -> Option<Self::Theme> {
-        Some(MediaServerTheme::theme_for_state(state, Some(window)))
-    }
-}
-
-#[cfg(not(all(feature = "mpv-vulkan-composited", target_os = "linux")))]
+#[cfg(not(all(
+    feature = "mpv-vulkan-composited",
+    any(target_os = "linux", target_os = "macos")
+)))]
 fn run_standard(config: AppConfig) -> crate::Result {
     let tenfoot_enabled = config.tenfoot_enabled();
     if tenfoot_enabled {
@@ -416,7 +204,10 @@ fn daemon_boot(
         if let Some(preview) = config.design_preview.as_ref() {
             crate::design_preview::boot(config, preview)
         } else {
-            #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+            #[cfg(all(
+                feature = "mpv-vulkan-composited",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             {
                 if smoke_harness::SmokeHarness::requested() {
                     let mut state = bootstrap::base_state(config);
@@ -428,7 +219,7 @@ fn daemon_boot(
             }
             #[cfg(not(all(
                 feature = "mpv-vulkan-composited",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             )))]
             {
                 bootstrap::runtime_boot(config)

@@ -467,9 +467,6 @@ pub(crate) mod tests {
             input_vo_keyboard_enabled: false,
             event_signal: PlaybackEventSignal::new(generation, rx),
             startup_diagnostics_active: false,
-            native_output_epoch: 0,
-            native_window_observation_revision: 0,
-            native_window_id_refresh: None,
         }
     }
     #[test]

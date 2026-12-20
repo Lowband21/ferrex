@@ -13,9 +13,11 @@ Common questions about platforms, playback, and workflows.
 
 Ferrex’s native zero‑copy HDR path depends on Wayland subsurfaces and recent HDR metadata handling in GStreamer. This combination enables passing HDR surfaces to the compositor without expensive copies. Other platforms currently lack an equivalent path in this project.
 
-## Will HDR come to Windows/macOS?
+## How does playback work on macOS and Windows?
 
-That’s a goal. A cross‑platform native HDR path will require platform‑specific work and maturing dependencies. Until then, Windows/macOS can use the cross‑platform backend or the “Open with MPV” hand‑off.
+The Apple silicon app includes libmpv and MoltenVK. Video stays under the controls in the Ferrex window. HDR titles are tone mapped for SDR. If the embedded renderer cannot start, Ferrex displays a playback error. Installing a separate copy of mpv will not fix this error.
+
+Windows supports the cross‑platform backend and the “Open with MPV” hand‑off.
 
 ## How does MPV hand‑off preserve position and status?
 

@@ -249,6 +249,12 @@
       icedFerrexCompositorPatch = ./nix/patches/iced-custom-compositor.patch;
       icedFerrexCompositorPatchSha256 =
         "490a0fa208731bb0c05f01ccc13775eafe670460a4fab26e473f7421f550b726";
+      icedMacFullscreenPatch = ./nix/patches/iced-macos-fullscreen.patch;
+      icedMacFullscreenPatchSha256 =
+        "3b64792e6162e30d3c9d135cb958694809397480153a583a675bd3779cb51fb6";
+      icedMacImageQueuePatch = ./nix/patches/iced-macos-image-queue.patch;
+      icedMacImageQueuePatchSha256 =
+        "8e94fa16078f0c4ce1fd1198f96f6469a41ea823897940bdbb7c364b699c5d4f";
       winitWaylandZeroConfigureResizePatch =
         ./nix/patches/winit-wayland-zero-configure-resize.patch;
       winitWaylandZeroConfigureResizePatchSha256 =
@@ -570,7 +576,7 @@
 
               overrideVendorCargoPackage =
                 package: checkout:
-                if package.name == "winit" then
+                if pkgsPlayer.stdenv.hostPlatform.isLinux && package.name == "winit" then
                   assert nixpkgs.lib.assertMsg
                     (package.version == winitWaylandZeroConfigureResizeVersion)
                     "Ferrex's winit Wayland resize patch base version no longer matches Cargo.lock";
@@ -623,7 +629,16 @@
                       packages)
                     "Ferrex's Iced custom-compositor patch base no longer matches Cargo.lock";
                   checkout.overrideAttrs (old: {
-                    patches = (old.patches or [ ]) ++ [ icedFerrexCompositorPatch ];
+                    patches = (old.patches or [ ]) ++ [ icedFerrexCompositorPatch ]
+                      ++ nixpkgs.lib.optionals pkgsPlayer.stdenv.hostPlatform.isDarwin (
+                        assert nixpkgs.lib.assertMsg
+                          (builtins.hashFile "sha256" icedMacFullscreenPatch == icedMacFullscreenPatchSha256)
+                          "Ferrex's Iced macOS fullscreen patch hash drifted";
+                        assert nixpkgs.lib.assertMsg
+                          (builtins.hashFile "sha256" icedMacImageQueuePatch == icedMacImageQueuePatchSha256)
+                          "Ferrex's Iced macOS image queue patch hash drifted";
+                        [ icedMacFullscreenPatch icedMacImageQueuePatch ]
+                      );
                     postPatch = (old.postPatch or "") + ''
                       grep -Fq 'pub fn run_with_compositor<' winit/src/lib.rs
                       grep -Fq 'Compositor constructor must only run once' winit/src/lib.rs
@@ -907,12 +922,8 @@
             cargoExtraArgs = "--locked -p ferrex-connect-directory";
             doCheck = false;
           });
-          # macOS desktop player: in-process libmpv (the plain `mpv` feature) with mpv's own
-          # native window, built against the same LGPL libmpv profile. The Vulkan-composited
-          # host, Wayland patches, VA-API/DRM and PipeWire are Linux-only and are not used here.
-          # GStreamer stays linked (playback always depends on it); its plugins come from the
-          # pinned 1.28.4 set without the Linux-specific plugins-bad build.
-          darwinMpv = pkgsPlayer.ferrexMpv_0_41_0;
+          # The desktop and portable builds share the same render API, Iced
+          # compositor seam and LGPL dependency profile. WSI is MoltenVK.
           darwinVulkanMpv = mpvVulkanRenderPrototype.mpv;
           darwinIcd = "${pkgsPlayer.moltenvk}/share/vulkan/icd.d/MoltenVK_icd.json";
           darwinVulkanProbe = craneLibPlayer.mkCargoDerivation {
@@ -955,17 +966,17 @@
             gst.gstreamer
             gst.gst-plugins-base
             gst.gst-plugins-good
-            (gst.gst-libav.override { ffmpeg-headless = darwinMpv.ferrexFfmpeg; })
+            (gst.gst-libav.override { ffmpeg-headless = darwinVulkanMpv.ferrexFfmpeg; })
           ];
           darwinGstPluginPath = nixpkgs.lib.concatMapStringsSep ":"
             (plugin: "${plugin.out}/lib/gstreamer-1.0") darwinGstPlugins;
           darwinPlayerArgs = {
             inherit src;
             strictDeps = true;
-            pname = "ferrex-player-mpv";
+            pname = "ferrex-player-vulkan-composited";
             version = workspaceVersion;
-            cargoVendorDir = stableCargoVendorDir;
-            cargoExtraArgs = "--locked -p ferrex-player --features mpv";
+            cargoVendorDir = vulkanPlayerCargoVendorDir;
+            cargoExtraArgs = "--locked -p ferrex-player --features mpv-vulkan-composited";
             nativeBuildInputs = [
               pkgsPlayer.pkg-config
               pkgsPlayer.llvmPackages.clang
@@ -973,8 +984,9 @@
             buildInputs = [
               libclangPlayer
               pkgsPlayer.openssl
-              darwinMpv
-              darwinMpv.dev
+              darwinVulkanMpv
+              darwinVulkanMpv.dev
+              pkgsPlayer.vulkan-loader
               gst.gstreamer.dev
               gst.gst-plugins-base.dev
             ] ++ darwinGstPlugins;
@@ -982,12 +994,43 @@
             LIBCLANG_PATH = "${libclangPlayer.lib}/lib";
           };
           darwinPlayerCargoArtifacts = craneLibPlayer.buildDepsOnly (darwinPlayerArgs // {
-            pname = "ferrex-player-mpv-deps";
+            pname = "ferrex-player-vulkan-composited-deps";
             extraDummyScript = restoreSubwaveDependencySource;
           });
           darwinPlayerBin = craneLibPlayer.buildPackage (darwinPlayerArgs // {
             cargoArtifacts = darwinPlayerCargoArtifacts;
             doCheck = false;
+          });
+          # Keep debug assertions for Iced's null test renderer. Share the
+          # native closure and patched Cargo sources with the release build.
+          darwinPlaybackTestArgs = "-p ferrex-player-mpv -p ferrex-player-playback --features ferrex-player-mpv/linked,ferrex-player-mpv/vulkan-render,ferrex-player-playback/mpv-vulkan-composited";
+          darwinAppTestArgs = "-p ferrex-player-app --features ferrex-player-app/mpv-vulkan-composited";
+          darwinTestArgs = darwinPlayerArgs // {
+            CARGO_PROFILE = "dev";
+            CARGO_PROFILE_DEV_DEBUG = "0";
+            cargoExtraArgs = "--locked ${darwinPlaybackTestArgs} ${darwinAppTestArgs}";
+          };
+          darwinTestArtifacts = craneLibPlayer.buildDepsOnly (darwinTestArgs // {
+            pname = "ferrex-player-vulkan-test-deps";
+            extraDummyScript = restoreSubwaveDependencySource;
+          });
+          darwinPlayerTests = suffix: checks: craneLibPlayer.mkCargoDerivation (darwinTestArgs // {
+            RUST_MIN_STACK = "33554432";
+            RUST_TEST_THREADS = "4";
+            # The app test binary includes this reviewed image at compile time.
+            postPatch = ''
+              mkdir -p design/assets/curated-cinema-001/stalker
+              cp ${./design/assets/curated-cinema-001/stalker/poster.jpg} design/assets/curated-cinema-001/stalker/poster.jpg
+            '';
+            pname = "ferrex-player-${suffix}-tests";
+            cargoArtifacts = darwinTestArtifacts;
+            doInstallCargoArtifacts = false;
+            doCheck = true;
+            buildPhaseCargoCommand = "";
+            checkPhaseCargoCommand = ''
+              export HOME="$TMPDIR"
+              ${checks}
+            '';
           });
           # CFBundleShortVersionString must be numeric: the queue's version, else the numeric
           # part of the workspace's.
@@ -1026,7 +1069,7 @@
             nativeBuildInputs = [ pkgsPlayer.makeBinaryWrapper pkgsPlayer.python3 ];
             passthru = {
               bin = darwinPlayerBin;
-              libmpv = darwinMpv;
+              libmpv = darwinVulkanMpv;
             };
             meta = {
               mainProgram = "ferrex-player";
@@ -1039,6 +1082,8 @@
             # icon) from the running executable's path, not from the wrapper's.
             cp "${darwinPlayerBin}/bin/ferrex-player" "$contents/MacOS/ferrex-player-bin"
             makeWrapper "$contents/MacOS/ferrex-player-bin" "$contents/MacOS/ferrex-player" \
+              --set VK_DRIVER_FILES "${darwinIcd}" \
+              --set DYLD_FALLBACK_LIBRARY_PATH "${pkgsPlayer.vulkan-loader}/lib" \
               --set GST_PLUGIN_SYSTEM_PATH_1_0 "${darwinGstPluginPath}" \
               --set GST_PLUGIN_PATH_1_0 "${darwinGstPluginPath}" \
               --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
@@ -1062,6 +1107,7 @@
             export GST_PLUGIN_SCANNER_1_0="$contents/MacOS/gst-plugin-scanner"
             export VK_DRIVER_FILES="$contents/Resources/vulkan/icd.d/MoltenVK_icd.json"
             export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
+            export DYLD_FALLBACK_LIBRARY_PATH="$contents/Frameworks"
             export FERREX_VERSION=${nixpkgs.lib.escapeShellArg releaseVersion}
             export FERREX_BUILD_REVISION=${nixpkgs.lib.escapeShellArg releaseRevision}
             exec "$contents/MacOS/ferrex-player-bin" "$@"
@@ -1084,15 +1130,65 @@
             python3 ${./nix/darwin/bundle-app.py} "$app" \
               --binary ${darwinPlayerBin}/bin/ferrex-player \
               --scanner ${gst.gstreamer.out}/libexec/gstreamer-1.0/gst-plugin-scanner \
-              --icd ${pkgsPlayer.moltenvk}/share/vulkan/icd.d/MoltenVK_icd.json \
+              --icd ${darwinIcd} \
+              --loader ${pkgsPlayer.vulkan-loader}/lib/libvulkan.1.dylib \
+              --mpv ${darwinVulkanMpv}/lib/libmpv.2.dylib \
               --system ${nixpkgs.lib.getLib pkgsPlayer.darwin.libiconv}/lib \
               ${nixpkgs.lib.concatMapStringsSep " " (plugin: "--plugins ${plugin.out}/lib/gstreamer-1.0") darwinGstPlugins}
             mkdir -p "$out"
             (cd "$TMPDIR" && zip -qry -X "$out/ferrex-player-macos-aarch64.zip" "Ferrex Player.app")
           '';
+          # The Linux fixture generator carries its encoder and verifier.
+          # Hand only its three content-addressed media files to the remote
+          # Darwin builder. They have no Linux executable dependencies.
+          darwinSmokeFixtures =
+            let
+              fixtures = self.packages.x86_64-linux.mpv-vulkan-hdr-fixtures;
+              clip = kind:
+                let name = fixtures.sustainedFileNames.${kind};
+                in {
+                  inherit name;
+                  path = nixpkgs.legacyPackages.x86_64-linux.runCommand name {
+                    outputHashMode = "flat";
+                    outputHashAlgo = "sha256";
+                    outputHash = fixtures.sustainedEncodedSha256.${kind};
+                  } ''
+                    cp "${fixtures}/${fixtures.fixtureDirectory}/${name}" "$out"
+                  '';
+                };
+            in pkgsPlayer.linkFarm "ferrex-darwin-smoke-fixtures"
+              (map clip [ "sdr" "pq" "hlg" ]);
+          # Build only. Launch Services and WindowServer are available to the
+          # interactive user's session, outside Nix's build sandbox.
+          darwinSmoke = name: app: pkgsPlayer.writeShellScriptBin name ''
+            exec ${pkgsPlayer.python3}/bin/python3 ${./nix/darwin/smoke.py} \
+              --app "${app}" --fixtures ${darwinSmokeFixtures} \
+              --settings ${./nix/prototypes/mpv-vulkan-render/vk_layer_settings.txt} \
+              --layers ${pkgsPlayer.vulkan-validation-layers}/share/vulkan/explicit_layer.d "$@"
+          '';
           darwinPlayerPackages = {
+            ferrex-player-macos-smoke = darwinSmoke "ferrex-player-macos-smoke"
+              "${darwinPlayer}/Applications/Ferrex Player.app";
+            ferrex-player-macos-zip-smoke = darwinSmoke "ferrex-player-macos-zip-smoke"
+              "${darwinPortableZip}/ferrex-player-macos-aarch64.zip";
             ferrex-player-macos-zip = darwinPortableZip;
-            libmpv = darwinMpv;
+            # Run all linked mpv and playback tests, including integration
+            # tests. In the app exercise the desktop host and its full
+            # lifecycle, independent of the library's artwork preview suite.
+            ferrex-player-vulkan-composited-tests = darwinPlayerTests "vulkan-composited" ''
+              cargoWithProfile test --locked --no-fail-fast ${darwinPlaybackTestArgs}
+              cargoWithProfile test --locked ${darwinAppTestArgs} --lib -- \
+                app::bootstrap:: app::composited:: app::gpu_host:: app::hdr_overlay:: \
+                app::hdr_smoke_readback:: app::output_color:: app::smoke_harness:: \
+                app::quit:: update::quit_tests:: subscriptions::
+            '';
+            ferrex-player-hdr-tests = darwinPlayerTests "hdr" ''
+              cargoWithProfile test ${darwinTestArgs.cargoExtraArgs} --lib -- \
+                gpu_host:: output_color:: hdr_overlay:: hdr_smoke_readback:: smoke_harness:: \
+                vulkan_compositor:: mpv_adapter:: render:: contract::channel:: \
+                messages::subscriptions:: quit:: quit_tests::
+            '';
+            libmpv = darwinVulkanMpv;
             libmpv-vulkan-render = darwinVulkanMpv;
             ferrex-moltenvk-probe = darwinVulkanProbe;
             ferrex-moltenvk-import = darwinVulkanProbeCheck;
