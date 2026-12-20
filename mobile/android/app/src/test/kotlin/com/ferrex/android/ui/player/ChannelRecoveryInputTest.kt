@@ -15,6 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import com.ferrex.android.core.playback.ChannelPlayerStatus
+import com.ferrex.android.core.playback.ChannelRecovery
+import com.ferrex.android.core.playback.ChannelLineupAction
+import androidx.compose.runtime.mutableStateOf
 import com.ferrex.android.ui.theme.FerrexTheme
 import java.io.File
 import java.time.Duration
@@ -37,9 +40,11 @@ class ChannelRecoveryInputTest {
     @Test fun tvRecoveryOwnsInitialFocusAndDpadActionsAndBack() {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         var retries = 0; var skips = 0; var exits = 0; var discards = 0
+        val last = ChannelRecovery(ChannelLineupAction.Kind.SkipLast, 12, 3, 1, 7, 8, "episode", null)
+        val status = mutableStateOf(ChannelPlayerStatus("Weeknight favorites", "This programme couldn’t start.",
+            false, false, position = 2, total = 3, recovery = last.copy(skip = ChannelLineupAction.Kind.NextTurn)))
         activity.get().setContent { FerrexTheme { Surface(Modifier.fillMaxSize()) {
-            ChannelStatusChrome(ChannelPlayerStatus("Weeknight favorites", "The next item could not start. Retry, skip, or exit this channel.", false, true,
-                position = 2, total = 3, upNext = "The next committed episode"), { retries++ }, { skips++ }, { exits++ }, { discards++ }, tv = true)
+            ChannelStatusChrome(status.value, { retries++ }, { skips++ }, { exits++ }, { discards++ }, tv = true)
         } } }
         activity.visible()
         activity.get().window.decorView.dispatchWindowFocusChanged(true)
@@ -60,8 +65,32 @@ class ChannelRecoveryInputTest {
             key(KeyEvent.KEYCODE_DPAD_CENTER); assertEquals(1, retries)
             key(KeyEvent.KEYCODE_DPAD_RIGHT); key(KeyEvent.KEYCODE_DPAD_CENTER); assertEquals(1, skips)
             key(KeyEvent.KEYCODE_DPAD_DOWN); key(KeyEvent.KEYCODE_DPAD_CENTER); assertEquals(1, exits)
-            key(KeyEvent.KEYCODE_DPAD_RIGHT); key(KeyEvent.KEYCODE_DPAD_CENTER); assertEquals(1, discards)
-            key(KeyEvent.KEYCODE_DPAD_RIGHT); key(KeyEvent.KEYCODE_DPAD_CENTER); assertEquals(2, retries)
+            status.value = status.value.copy(position = 3, recovery = last)
+            frame()
+            key(KeyEvent.KEYCODE_DPAD_RIGHT); key(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertEquals(1, skips)
+            capture(activity.get().window.decorView, "channel-recovery-last.png")
+            activity.get().onBackPressedDispatcher.onBackPressed(); frame(); assertEquals(1, exits)
+            key(KeyEvent.KEYCODE_DPAD_RIGHT); key(KeyEvent.KEYCODE_DPAD_CENTER)
+            key(KeyEvent.KEYCODE_DPAD_RIGHT)
+            activity.get().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+            status.value = status.value.copy(recovery = last.copy(generation = 4))
+            frame()
+            activity.get().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
+            frame()
+            assertEquals(1, skips)
+            assertEquals(1, retries)
+            key(KeyEvent.KEYCODE_DPAD_RIGHT); key(KeyEvent.KEYCODE_DPAD_CENTER)
+            key(KeyEvent.KEYCODE_DPAD_RIGHT); key(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertEquals(2, skips)
+            status.value = status.value.copy(pending = true, recovery = last.copy(skip = null, pendingOperation = "pending"),
+                problem = "The server result is unconfirmed.")
+            frame()
+            key(KeyEvent.KEYCODE_DPAD_LEFT); key(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertEquals(0, discards)
+            key(KeyEvent.KEYCODE_DPAD_RIGHT); key(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertEquals(1, discards)
+            key(KeyEvent.KEYCODE_DPAD_CENTER); assertEquals(2, retries)
             activity.get().onBackPressedDispatcher.onBackPressed(); frame(); assertEquals(2, exits)
             capture(activity.get().window.decorView, "channel-recovery-tv.png")
         } finally { activity.pause().stop().destroy() }

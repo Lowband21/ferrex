@@ -172,7 +172,7 @@ internal class ChannelRuntimeControllerBinding(
                 if (result !is ApiResult.Success) {
                     val checkpoint = (command as? ChannelRuntimeCommand.Finite)?.command is FiniteCommand.Checkpoint || (command as? ChannelRuntimeCommand.Personal)?.command is PersonalCommand.Checkpoint
                     if (!checkpoint) host.channelStatus.value = host.channelStatus.value?.copy(problem = when (result) {
-                        is ApiResult.HttpError -> result.message; is ApiResult.NetworkError -> result.message; else -> "Channel action was not sent. Retry, skip, or exit."
+                        is ApiResult.HttpError -> result.message; is ApiResult.NetworkError -> result.message; else -> "The channel action couldn’t be sent."
                     }, sending = false)
                 }
                 return result
@@ -197,10 +197,17 @@ internal class ChannelRuntimeControllerBinding(
                 true
             }
         }
-        host.retryChannel = { scope.launch {
-            if (!controller.retryPending()) (host.context as? ChannelExecutionContext)?.channel?.let { resumeChannelLocal(it) }
-        } }
-        host.skipChannel = { scope.launch { skipCurrent() } }
+        host.retryChannel = retry@{ shown ->
+            val context = currentRecovery(shown) ?: return@retry
+            if (shown.pending) controller.retryPending()
+            else scope.launch(start = CoroutineStart.UNDISPATCHED) { resumeChannelLocal(context) }
+        }
+        host.skipChannel = skip@{ shown ->
+            if (shown.recovery?.skip == null || currentRecovery(shown) == null ||
+                host.partyControl?.invoke(PlaybackControl.Next) != null) return@skip
+            host.beforeLocalMutation()
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { skipCurrent() }
+        }
         host.lineupControl = advance@{ action ->
             val expected = (host.context as? ChannelExecutionContext)?.channel ?: return@advance false
             val state = controller.admittedState()
@@ -214,7 +221,9 @@ internal class ChannelRuntimeControllerBinding(
         }
         host.nextChannelItem = { scope.launch { adapter.navigateItem(previous = false) } }
         host.previousChannelItem = { scope.launch { adapter.navigateItem(previous = true) } }
-        host.discardChannel = { controller.discardAndReload() }
+        host.discardChannel = { shown ->
+            if (shown.pending && currentRecovery(shown) != null) controller.discardAndReload()
+        }
         scope.launch {
             combine(controller.state, host.updates, host.state, host.controlChanges) { state, _, _, _ -> state }.collect { state ->
                 val context = (host.context as? ChannelExecutionContext)?.channel
@@ -234,9 +243,9 @@ internal class ChannelRuntimeControllerBinding(
                 val preview = rotation?.future?.takeUnless { it.stale }?.turns?.firstOrNull()?.items?.firstOrNull()
                 host.channelStatus.value = if (context == null) null else ChannelPlayerStatus(title,
                     state.failure?.displayMessage ?: when (session) {
-                        is ChannelSessionDocument.Finite -> "The next item could not start. Retry, skip, or exit this channel.".takeIf { session.session.status == FiniteSessionStatus.NeedsAttention }
+                        is ChannelSessionDocument.Finite -> "This programme couldn’t start.".takeIf { session.session.status == FiniteSessionStatus.NeedsAttention }
                         is ChannelSessionDocument.Personal -> (session.session.future.notices.firstOrNull()?.message
-                            ?: "The next item could not start. Retry, skip, or exit this channel.").takeIf { session.session.status == PersonalSessionStatus.NeedsAttention }
+                            ?: "This programme couldn’t start.").takeIf { session.session.status == PersonalSessionStatus.NeedsAttention }
                         null -> null
                     },
                     state.sending, state.pending != null, moved,
@@ -251,6 +260,7 @@ internal class ChannelRuntimeControllerBinding(
                     },
                     nextIsPreview = following == null && preview != null,
                     personal = rotation != null, replaying = rotation?.replayingItem == true,
+                    recovery = recovery(state, session),
                     lineupAction = if (moved || host.remoteControlSelected || !adapter.canSteer(context)) null
                         else channelLineupAction(context, session, host.nativeGeneration, state.capabilities?.item_navigation_version == 1))
                 if (moved) {
@@ -305,6 +315,38 @@ internal class ChannelRuntimeControllerBinding(
         if (adapter.launch(context, startPaused, origin, allowed, onNativeAttempt, trackPreferences)) return true
         refusedLaunch = refusal; launchRejected(context); reportLoadFailed(context)
         return false
+    }
+
+    private fun recovery(state: ChannelFeatureState, session: ChannelSessionDocument?): ChannelRecovery {
+        val ticket = when (session) {
+            is ChannelSessionDocument.Finite -> session.session.ticket
+            is ChannelSessionDocument.Personal -> session.session.ticket?.ticket
+            null -> null
+        }
+        val mode = state.mode
+        val skip = when {
+            ticket == null || session == null || mode == null || state.binding == null || state.pending != null ||
+                host.remoteControlSelected || mode.active_channel_id != ticket.channel_id ||
+                mode.device_id != state.binding.deviceId || mode.generation != ticket.server_generation -> null
+            session is ChannelSessionDocument.Finite -> if (session.session.cursor == session.session.lineup.entries.lastIndex)
+                ChannelLineupAction.Kind.SkipLast else ChannelLineupAction.Kind.NextTitle
+            session is ChannelSessionDocument.Personal && session.session.advanceOne(state.capabilities) -> ChannelLineupAction.Kind.NextTitle
+            session is ChannelSessionDocument.Personal && !session.session.replayingItem -> ChannelLineupAction.Kind.NextTurn
+            else -> null
+        }
+        return ChannelRecovery(skip, host.launchId, host.nativeGeneration, state.binding?.route?.epoch, mode?.revision, session?.revision,
+            ticket?.directive_id, state.pending?.mutation?.operationId)
+    }
+
+    private fun currentRecovery(shown: ChannelPlayerStatus): ChannelPlaybackContext? {
+        val context = (host.context as? ChannelExecutionContext)?.channel ?: return null
+        val state = controller.admittedState()
+        val binding = state.binding ?: return null
+        if (shown.problem == null || shown.moved || shown.sending || state.sending || shown != host.channelStatus.value ||
+            host.remoteControlSelected || !authorityCurrent(binding) ||
+            ChannelJournalScope.from(context.binding) != ChannelJournalScope.from(binding) ||
+            recovery(state, channelQueueState()?.second) != shown.recovery) return null
+        return context
     }
 
     suspend fun skipCurrent(): ApiResult<Unit> {

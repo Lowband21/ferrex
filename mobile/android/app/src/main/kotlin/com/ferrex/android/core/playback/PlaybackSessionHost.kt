@@ -57,8 +57,8 @@ internal class PlaybackSessionHost(
     internal var channelRecoveryCurrent: (ChannelExecutionContext) -> Boolean = { false }
     internal val channelStatus = MutableStateFlow<ChannelPlayerStatus?>(null)
     internal var channelDeviceName: (String) -> String? = { null }
-    internal var retryChannel: () -> Unit = {}
-    internal var skipChannel: () -> Unit = {}
+    internal var retryChannel: (ChannelPlayerStatus) -> Unit = {}
+    internal var skipChannel: (ChannelPlayerStatus) -> Unit = {}
     internal var lineupControl: (ChannelLineupAction) -> Boolean = { false }
 
     /** Local lineup actions belong to the source that displayed the sheet. */
@@ -74,7 +74,7 @@ internal class PlaybackSessionHost(
 
     internal var nextChannelItem: () -> Unit = {}
     internal var previousChannelItem: () -> Unit = {}
-    internal var discardChannel: () -> Unit = {}
+    internal var discardChannel: (ChannelPlayerStatus) -> Unit = {}
 
     var definiteAuthorityLoss: (PlaybackRouteContract) -> PlaybackEndReason? = { null }
     var onPlaceChanged: (PlaybackRouteContract?, Long, Boolean, PlaybackEndReason?) -> Unit = { _, _, _, _ -> }

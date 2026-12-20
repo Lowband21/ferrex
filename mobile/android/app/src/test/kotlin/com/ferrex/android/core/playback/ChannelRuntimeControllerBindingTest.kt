@@ -834,6 +834,17 @@ class ChannelRuntimeControllerBindingTest {
                 f.events.ended(); runCurrent()
                 assertNotNull(f.host.activeRoute); assertNotNull(f.host.context); assertEquals(1, f.preparations); assertTrue(f.releases > 0)
                 assertTrue(f.host.state.value is PlaybackPlayerState.Error); assertFalse(f.host.channelStatus.value!!.problem.isNullOrBlank())
+                val shown = requireNotNull(f.host.channelStatus.value)
+                val action = requireNotNull(shown.recovery)
+                assertEquals(if (personal) ChannelLineupAction.Kind.NextTurn else ChannelLineupAction.Kind.SkipLast, action.skip)
+                // Model a delayed UI delivery before the status flow publishes the replacement ticket.
+                val stale = shown.copy(recovery = action.copy(directive = oldTicket.directive_id))
+                val before = f.transport.mutations.size
+                f.host.channelStatus.value = stale
+                f.host.skipChannel(stale)
+                runCurrent()
+                assertEquals(before, f.transport.mutations.size)
+                f.host.channelStatus.value = shown
                 val skipped = backgroundScope.async { f.binding.skipCurrent() }; runCurrent(); advanceTimeBy(7_001); runCurrent()
                 assertTrue(skipped.await() is ApiResult.HttpError)
                 val skip = if (personal) f.transport.mutations.first { it.commandKind == "skip_turn" } else f.transport.mutations.filter { it.commandKind == "advance" }[1]

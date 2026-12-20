@@ -16,4 +16,18 @@ internal interface ChannelRemotePlaybackPort {
 internal data class ChannelPlayerStatus(val title: String, val problem: String?, val sending: Boolean,
     val pending: Boolean, val moved: Boolean = false, val position: Int? = null,
     val total: Int? = null, val upNext: String? = null, val nextIsPreview: Boolean = false,
-    val personal: Boolean = false, val lineupAction: ChannelLineupAction? = null, val replaying: Boolean = false)
+    val personal: Boolean = false, val lineupAction: ChannelLineupAction? = null, val replaying: Boolean = false,
+    val recovery: ChannelRecovery? = null)
+
+/** A failed replacement may have its own server ticket while the old native
+ * launch is still on screen. A recovery action belongs to both identities. */
+internal data class ChannelRecovery(
+    val skip: ChannelLineupAction.Kind?,
+    private val launch: Long,
+    private val generation: Long,
+    private val grantEpoch: Long?,
+    private val modeRevision: Long?,
+    private val sessionRevision: Long?,
+    private val directive: String?,
+    private val pendingOperation: String?,
+)
