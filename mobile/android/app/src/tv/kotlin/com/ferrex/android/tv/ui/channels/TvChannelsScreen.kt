@@ -316,7 +316,7 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                             }
                             Spacer(Modifier.height(12.dp))
                             PlaybackActions(p, focus, nextLabel, preferred)
-                            if (p.detailsBound) DetailsAction(item, p, focus)
+                            if (p.detailsBound && !item.unavailable) DetailsAction(item, p, focus)
                         }
                     }
                 }
@@ -332,7 +332,7 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
             current.drop(1).forEach { item ->
                 TvCompactText("Then, in this turn", TvCompactTextRole.Metadata)
                 MediaRow(item, images, imageLoader, scope)
-                if (p.detailsBound) DetailsAction(item, p, focus)
+                if (p.detailsBound && !item.unavailable) DetailsAction(item, p, focus)
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -358,7 +358,7 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                 items(board.future, key = { it.key }) { turn ->
                     // Opening details is read-only. Forecast rows never issue a playback command.
                     turn.items.forEach { item ->
-                        if (p.detailsBound && !stale) {
+                        if (p.detailsBound && !stale && !item.unavailable) {
                             val requester = remember(item.key) { FocusRequester() }
                             val allowed = LocalTvFocusAllowed.current
                             val target = focus.state.lastTarget(focus.screen)

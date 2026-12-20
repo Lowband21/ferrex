@@ -471,7 +471,7 @@ internal fun TvHomeScreen(
             val turn = live.board?.board?.inspectableTurn(intent.turnKey) ?: return false
             return nav.caller == channelViewCaller && childScreen == TvHomeChild.Channels &&
                 playbackSession?.activeRoute == null && live.fence == intent.fence && turn.key == intent.turnKey &&
-                turn.items.any { it.key == intent.item.key && it.mediaId == intent.item.mediaId } &&
+                turn.items.any { it.canOpen(intent.item) } &&
                 CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) == authority
         }
         if (!itemCurrent()) return

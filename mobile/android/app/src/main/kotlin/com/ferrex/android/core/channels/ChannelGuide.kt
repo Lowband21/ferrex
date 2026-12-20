@@ -32,10 +32,11 @@ internal fun ChannelDocument.guideItem(mode: ChannelMode?, device: String, sessi
             }
         }
         is ChannelDocument.Personal -> (session as? ChannelSessionDocument.Personal)?.session?.let { saved ->
-            val item = saved.current_turn?.items?.getOrNull(saved.item_index)
-            ChannelGuidePlace(item?.title, if (item == null) 0 else saved.position_ms, saved.duration_ms ?: item?.duration_ms,
+            val row = saved.current_turn?.items?.getOrNull(saved.item_index)
+            val item = row?.takeIf { it.notice == null && saved.status in setOf(PersonalSessionStatus.Playing, PersonalSessionStatus.Paused) }
+            ChannelGuidePlace(item?.title, if (item == null) 0 else saved.position_ms, item?.let { saved.duration_ms ?: it.duration_ms },
                 waiting = saved.status == PersonalSessionStatus.Waiting,
-                needsAttention = saved.status == PersonalSessionStatus.NeedsAttention)
+                needsAttention = row?.notice != null || saved.status == PersonalSessionStatus.NeedsAttention)
         }
     }
     return ChannelDirectoryItem(id, revision, title, if (this is ChannelDocument.Personal) ChannelProgramKind.Personal else ChannelProgramKind.Finite,
@@ -61,6 +62,6 @@ internal val ChannelDirectoryItem.statusLabel: String? get() = when {
 }
 
 internal fun ChannelBoardPresentation.containsProgramme(expected: ChannelItemPresentation): Boolean {
-    fun matches(item: ChannelItemPresentation) = item.key == expected.key && item.mediaId == expected.mediaId
+    fun matches(item: ChannelItemPresentation) = item.canOpen(expected)
     return current?.items?.any(::matches) == true || (!forecastStale && future.any { it.items.any(::matches) })
 }

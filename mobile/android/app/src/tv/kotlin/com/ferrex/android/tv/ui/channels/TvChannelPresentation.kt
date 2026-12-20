@@ -122,7 +122,7 @@ internal class TvChannelActions internal constructor(
         val active = model.board ?: return false
         val current = active.board.inspectableTurn(turnKey) ?: return false
         val item = displayed.items.firstOrNull { it.key == itemKey } ?: return false
-        if (current.key != displayed.key || current.items.none { it.key == itemKey && it.mediaId == item.mediaId }) return false
+        if (current.key != displayed.key || current.items.none { it.canOpen(item) }) return false
         val fence = model.fence ?: return false
         val intent = when (active) {
             is ChannelBoardReadModel.Finite -> TvChannelItemIntent.Finite(fence, current.key, item)

@@ -56,8 +56,13 @@ internal fun ChannelFeatureState.board(resolver: ChannelMediaIdentityResolver): 
             val session = (session as? ChannelSessionDocument.Personal)?.session
             val current = session?.current_turn?.let { turn ->
                 ChannelTurnPresentation(turn.turn_id, turn.source_id, turn.progress_policy, turn.items.drop(session.item_index).mapIndexed { index, item ->
-                    channelItemPresentation(binding, item.occurrence_id, item.media_id, item.title, item.canonical_media_key, item.canonical_series_key,
-                        item.duration_ms, if (index == 0) session.position_ms else item.initial_position_ms, item.progress_policy, resolver)
+                    if (item.notice != null) {
+                        // Preserve the slot, but don't rehydrate redacted data from an older library cache.
+                        ChannelItemPresentation(item.occurrence_id, item.media_id, "Unavailable item", null, null, null,
+                            null, 0, item.progress_policy, unavailable = true)
+                    } else channelItemPresentation(binding, item.occurrence_id, item.media_id, item.title,
+                        item.canonical_media_key, item.canonical_series_key, item.duration_ms,
+                        if (index == 0) session.position_ms else item.initial_position_ms, item.progress_policy, resolver)
                 }, false)
             }
             val forecast = (forecast ?: session?.future)?.takeIf { validForecast(binding, it, document.revision) }

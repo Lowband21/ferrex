@@ -218,6 +218,10 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
 @Composable
 internal fun ChannelTurnItem(item: ChannelItemPresentation, artwork: PhoneChannelArtwork, current: Boolean = false,
     prominent: Boolean = false, onDetails: ((ChannelItemPresentation) -> Unit)? = null) {
+    if (item.unavailable) {
+        Text("This title is no longer available.", style = MaterialTheme.typography.titleMedium, color = ChannelPhoneColors.Muted)
+        return
+    }
     val click = if (onDetails != null) Modifier.clickable(onClickLabel = "View details for ${item.title}") { onDetails(item) } else Modifier
     Row(Modifier.fillMaxWidth().then(click).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically) {

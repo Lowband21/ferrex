@@ -150,7 +150,12 @@ internal data class ChannelItemPresentation(
     val key: String, val mediaId: CollectionMediaId, val title: String, val seriesTitle: String?,
     val episodeLabel: String?, val posterId: String?, val durationMs: Long?, val positionMs: Long,
     val progressPolicy: ProgressPolicy,
-)
+    val unavailable: Boolean = false,
+) {
+    /** A server notice withdraws even a previously resolved occurrence. */
+    fun canOpen(displayed: ChannelItemPresentation): Boolean =
+        !unavailable && !displayed.unavailable && key == displayed.key && mediaId == displayed.mediaId
+}
 internal fun channelItemPresentation(binding: ChannelBinding, key: String, media: CollectionMediaId, title: String,
     canonical: CanonicalMediaKey?, series: CanonicalSeriesKey?, duration: Long?, position: Long, policy: ProgressPolicy,
     resolver: ChannelMediaIdentityResolver): ChannelItemPresentation {
