@@ -3,6 +3,7 @@
 use super::*;
 use iced::widget::column;
 pub(super) mod changes;
+pub mod collection;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
@@ -21,6 +22,8 @@ pub enum Action {
 
 #[derive(Default, Debug)]
 pub(crate) struct Workspace {
+    pub(super) collections: Option<collection::Picker>,
+    picked: Option<collection::Picked>,
     pub search: Option<Uuid>,
     pub searched: bool,
     pub pending: Option<(Uuid, Intent)>,
@@ -189,7 +192,10 @@ pub(super) fn update(s: &mut ChannelsState, action: Action) {
         return;
     };
     match action {
-        Action::AskToReplace if draft.protected_source().is_some() => {
+        Action::AskToReplace
+            if draft.protected_source().is_some()
+                && s.lineup.picked.is_none() =>
+        {
             s.lineup.pending =
                 Some((s.draft_generation, Intent::ReplaceSource));
             return;
@@ -212,7 +218,7 @@ pub(super) fn update(s: &mut ChannelsState, action: Action) {
                 Intent::ReplaceSource => return,
             }
         }
-        Action::RestoreSource => {
+        Action::RestoreSource if s.lineup.picked.is_none() => {
             let Some(original) = s.lineup.original.take() else {
                 return;
             };
@@ -223,7 +229,8 @@ pub(super) fn update(s: &mut ChannelsState, action: Action) {
         }
         Action::Limit(limit)
             if (1..=CHANNEL_MAX_ENTRIES as u16).contains(&limit)
-                && draft.protected_source().is_none() =>
+                && (draft.protected_source().is_none()
+                    || s.lineup.picked.is_some()) =>
         {
             draft.policy.max_entries = limit;
         }
@@ -238,6 +245,9 @@ pub(super) fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
     let s = &state.domains.ui.state.channels;
     if let Some(change) = s.lineup.archive {
         return Some(archive_dialog(state, change));
+    }
+    if let Some(picker) = collection::view(state) {
+        return Some(picker);
     }
     let (token, intent) = s.lineup.pending.filter(|(token, _)| {
         *token == s.draft_generation && s.draft.is_some()
@@ -437,6 +447,9 @@ pub(super) fn control<'a>(
         theme::Button::Secondary
     };
     let key = match &intent {
+        ChannelsMessage::Collection(collection::Message::Use(_, id)) => {
+            format!("collection:{}", id.0)
+        }
         ChannelsMessage::Programme(row) => {
             format!("details:{}", row.occurrence)
         }
@@ -531,6 +544,56 @@ pub(super) fn editor<'a>(
         c.muted("Name the channel and choose what plays. Review the order before saving.",15.),
         name
     ].spacing(c.scale(12.)).width(Length::Fill);
+    let limits = row![
+        c.label("Lineup limit", 16.),
+        if enabled && bounds.width > c.scale(500.) {
+            Element::from(
+                iced::widget::slider(
+                    1..=CHANNEL_MAX_ENTRIES as u16,
+                    limit,
+                    |next| {
+                        UiMessage::from(ChannelsMessage::Lineup(Action::Limit(
+                            next,
+                        )))
+                    },
+                )
+                .width(c.scale(160.)),
+            )
+        } else {
+            Element::from(iced::widget::Space::new())
+        },
+        control(
+            c,
+            "−",
+            ChannelsMessage::Lineup(Action::Limit(limit.saturating_sub(1))),
+            enabled && limit > 1,
+            false
+        ),
+        c.label(
+            format!("{limit} {}", if limit == 1 { "title" } else { "titles" }),
+            16.
+        ),
+        control(
+            c,
+            "+",
+            ChannelsMessage::Lineup(Action::Limit(limit.saturating_add(1))),
+            enabled && limit < CHANNEL_MAX_ENTRIES as u16,
+            false
+        ),
+    ]
+    .align_y(Alignment::Center)
+    .spacing(c.scale(10.))
+    .wrap();
+    if let Some(picked) = &s.lineup.picked {
+        let selected=column![
+            c.label("From collection",16.).color(c.palette.accent),
+            c.label(&picked.choice.title,20.),
+            c.muted("Review the current collection as a fixed lineup. Future changes to this collection won’t change the saved order.",15.),
+            limits,
+            control(c,"Undo collection choice",ChannelsMessage::Collection(collection::Message::Undo(s.draft_generation)),enabled,false),
+        ].spacing(c.scale(10.));
+        return body.push(panel(c, selected)).into();
+    }
     if let Some(label) = d.protected_source() {
         let copy=column![
             c.label(label,19.),
@@ -584,7 +647,7 @@ pub(super) fn editor<'a>(
             all,
         ));
     }
-    let options = row![
+    let mut options = row![
         control(
             c,
             "Choose titles",
@@ -600,48 +663,20 @@ pub(super) fn editor<'a>(
             !d.manual
         ),
     ]
-    .spacing(c.scale(8.))
-    .wrap();
-    let limits = row![
-        c.label("Lineup limit", 16.),
-        if enabled && bounds.width > c.scale(500.) {
-            Element::from(
-                iced::widget::slider(
-                    1..=CHANNEL_MAX_ENTRIES as u16,
-                    limit,
-                    |next| {
-                        UiMessage::from(ChannelsMessage::Lineup(Action::Limit(
-                            next,
-                        )))
-                    },
-                )
-                .width(c.scale(160.)),
-            )
-        } else {
-            Element::from(iced::widget::Space::new())
-        },
-        control(
+    .spacing(c.scale(8.));
+    if s.collection_supported {
+        options = options.push(control(
             c,
-            "−",
-            ChannelsMessage::Lineup(Action::Limit(limit.saturating_sub(1))),
-            enabled && limit > 1,
-            false
-        ),
-        c.label(
-            format!("{limit} {}", if limit == 1 { "title" } else { "titles" }),
-            16.
-        ),
-        control(
-            c,
-            "+",
-            ChannelsMessage::Lineup(Action::Limit(limit.saturating_add(1))),
-            enabled && limit < CHANNEL_MAX_ENTRIES as u16,
-            false
-        ),
-    ]
-    .align_y(Alignment::Center)
-    .spacing(c.scale(10.))
-    .wrap();
+            "From collection",
+            ChannelsMessage::Collection(collection::Message::Begin(
+                s.draft_generation,
+            )),
+            enabled,
+            false,
+        ));
+    }
+    let options = options.wrap();
+
     let setup = column![
         row![options, limits]
             .spacing(c.scale(20.))

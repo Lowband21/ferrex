@@ -96,6 +96,7 @@ pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
     s.device_id = id(21);
     s.server_url = Some(state.server_url.clone());
     s.available = true;
+    s.collection_supported = true;
     s.definitions = vec![
         ChannelDefinition {
             collection_source_state: None,

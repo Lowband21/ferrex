@@ -348,6 +348,124 @@ impl Frame {
         status
     }
 }
+
+#[tokio::test]
+async fn private_collection_picker_retries_within_the_editor_and_can_restore_the_manual_order()
+ {
+    use super::super::lineup::collection::Message as Picker;
+    use ferrex_core::api::types::collections::*;
+    use ferrex_player_api::{
+        services::api::ApiService, testing::TestApiService,
+    };
+
+    let mut frame = Frame::new().await;
+    let owner = frame.state.content_access.as_ref().unwrap().account_id;
+    let api = std::sync::Arc::new(TestApiService::new(
+        frame.state.server_url.clone(),
+    ));
+    let source = api
+        .list_collections(ListCollectionsRequest::default())
+        .await
+        .unwrap()
+        .collections
+        .pop()
+        .unwrap();
+    let private = CollectionId::new();
+    for (id, account, visibility) in [
+        (private, owner, CollectionVisibility::Private),
+        (CollectionId::new(), owner, CollectionVisibility::Shared),
+        (
+            CollectionId::new(),
+            uuid::Uuid::new_v4(),
+            CollectionVisibility::Private,
+        ),
+    ] {
+        let mut summary = source.clone();
+        summary.identity = CollectionIdentity::for_id(id);
+        summary.owner = CollectionOwner {
+            user_id: Some(account),
+            owner_type: CollectionOwnerType::User,
+            ..Default::default()
+        };
+        summary.visibility = visibility;
+        api.upsert_collection(
+            CollectionDetail {
+                summary,
+                rule: None,
+                items_preview: vec![],
+                shelf_placements: vec![],
+            },
+            vec![],
+        );
+    }
+    api.fail_next_collection_query("offline");
+    let draft = frame.state.domains.ui.state.channels.draft.take();
+    frame.state.api_service = api;
+    crate::connection::testing::bind(&mut frame.state);
+    crate::domains::library::startup::fixture_rich_ready(&mut frame.state);
+    drop(super::super::personal_root::synchronize(&mut frame.state));
+    let s = &mut frame.state.domains.ui.state.channels;
+    s.available = true;
+    s.draft = draft;
+    s.draft_generation = uuid::Uuid::new_v4();
+    s.personal_finite = true;
+    s.collection_supported = true;
+    s.preview = None;
+    let original = s.draft.as_ref().unwrap().request().unwrap();
+    frame.resize(Size::new(890., 600.), 1.);
+    let actions = |frame: &mut Frame| {
+        frame
+            .targets()
+            .actions
+            .into_iter()
+            .filter_map(|(id, action)| match action {
+                UiMessage::Channels(ChannelsMessage::Collection(m)) => {
+                    Some((id, m))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for step in 0..4 {
+        let available = actions(&mut frame);
+        let (target, _) = available
+            .iter()
+            .find(|(_, action)| match (step, action) {
+                (0, Picker::Begin(_))
+                | (1, Picker::More(_))
+                | (3, Picker::Undo(_)) => true,
+                (2, Picker::Use(_, id)) => *id == private,
+                _ => false,
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing collection action at step {step}: {available:?}"
+                )
+            });
+        if step == 2 {
+            assert_eq!(
+                available
+                    .iter()
+                    .filter(|(_, action)| matches!(action, Picker::Use(..)))
+                    .count(),
+                1
+            );
+        } else if step == 3 {
+            assert!(
+                matches!(frame.state.domains.ui.state.channels.draft.as_ref().unwrap().request().unwrap().source,ferrex_core::api::types::channels::ChannelSource::Collection{collection_id} if collection_id==private)
+            );
+        }
+        frame.drain(input_focus::main(target.clone())).await;
+        let nodes = frame.targets();
+        assert_eq!(nodes.focused().id, *target);
+        nodes.visible(nodes.focused(), frame.size);
+        frame.key(Named::Enter, false).await;
+    }
+    let s = &frame.state.domains.ui.state.channels;
+    assert_eq!(s.draft.as_ref().unwrap().request().unwrap(), original);
+    assert!(s.preview.is_none() && s.save_attempt.is_none());
+}
+
 fn is_save(message: &UiMessage) -> bool {
     matches!(message, UiMessage::Channels(ChannelsMessage::Save))
 }

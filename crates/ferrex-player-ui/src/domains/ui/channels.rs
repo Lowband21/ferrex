@@ -133,6 +133,7 @@ pub struct ChannelsState {
     pub text_probe_fixture: bool,
     pub upcoming_applied: bool,
     pub available: bool,
+    pub collection_supported: bool,
 }
 impl ChannelsState {
     /// Select the fixed-lineup workspace without losing its editor or
@@ -253,7 +254,10 @@ pub enum ChannelsMessage {
     Refresh,
     Loaded(
         Uuid,
-        Result<(Vec<ChannelDefinition>, ChannelModeResponse, Uuid), String>,
+        Result<
+            (Vec<ChannelDefinition>, ChannelModeResponse, Uuid, bool),
+            String,
+        >,
     ),
     ModeLoaded(Result<ChannelModeResponse, String>),
     Select(Uuid),
@@ -272,6 +276,7 @@ pub enum ChannelsMessage {
     Search,
     SearchLoaded(Uuid, Result<Vec<CollectionPickerItem>, String>),
     Lineup(lineup::Action),
+    Collection(lineup::collection::Message),
     Programme(lineup::Programme),
     SavedOrder(lineup::OrderAction),
     MovePlaybackHere(Uuid, Uuid),
@@ -417,7 +422,14 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
             };
             let device_id =
                 auth.current_device_id().await.map_err(|e| e.to_string())?;
-            Ok((definitions, mode, device_id))
+            Ok((
+                definitions,
+                mode,
+                device_id,
+                capabilities
+                    .collection_source
+                    .is_some_and(|v| v.supports_v1()),
+            ))
         },
         move |result| ChannelsMessage::Loaded(request_id, result),
     )
@@ -968,6 +980,7 @@ pub fn update(
         ));
     }
     if matches!(message, ChannelsMessage::PersonalDirectory) {
+        state.domains.ui.state.channels.lineup.collections = None;
         state.domains.ui.state.channels.lineup.pending = None;
         state.domains.ui.state.channels.lineup.archive = None;
         state.domains.ui.state.channels.lineup.review = None;
@@ -1171,6 +1184,23 @@ pub fn update(
     {
         return DomainUpdateResult::task(Task::none());
     }
+    if let ChannelsMessage::Collection(action) = message {
+        return DomainUpdateResult::task(lineup::collection::update(
+            s,
+            scope.user,
+            state.api_service.clone(),
+            action,
+        ));
+    }
+    if s.lineup.collections.is_some()
+        && (authoring::changes_authoring(&message)
+            || matches!(
+                message,
+                ChannelsMessage::Lineup(_) | ChannelsMessage::Save
+            ))
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
     if let ChannelsMessage::Lineup(action) = &message {
         if matches!(action, lineup::Action::Keep)
             || (!s.busy
@@ -1232,6 +1262,7 @@ pub fn update(
         | ChannelsMessage::CommandFailed(..)
         | ChannelsMessage::MetadataReady(..)
         | ChannelsMessage::PersonalDirectory
+        | ChannelsMessage::Collection(_)
         | ChannelsMessage::Lineup(_)
         | ChannelsMessage::Programme(_)
         | ChannelsMessage::Engine(_)
@@ -1263,7 +1294,11 @@ pub fn update(
                 });
             s.upcoming_applied = false;
             match result {
-                Ok((definitions, mode, device_id)) => {
+                Ok((definitions, mode, device_id, collection_supported)) => {
+                    s.collection_supported = collection_supported;
+                    if !collection_supported {
+                        s.lineup.collections = None;
+                    }
                     s.device_id = device_id;
                     s.definitions = definitions;
                     s.available = true;
@@ -1539,11 +1574,19 @@ pub fn update(
             s.busy = false;
             match result {
                 Ok(preview) => {
-                    if s.draft.as_ref().and_then(|d| d.request().ok()).as_ref()
-                        == Some(&preview.request)
-                    {
+                    if s.draft.as_ref().is_some_and(|d| {
+                        lineup::collection::accepts(
+                            d,
+                            &preview,
+                            scope.user,
+                            state.content_access.as_ref(),
+                        )
+                    }) {
                         s.preview = Some(preview);
                         s.error = None;
+                    } else {
+                        s.preview = None;
+                        s.error=Some("The preview didn’t match this draft. Check the source and try again.".into());
                     }
                 }
                 Err(e) => s.error = Some(e),
@@ -1561,6 +1604,20 @@ pub fn update(
             let creating = s.save_attempt.is_none();
             if creating {
                 if let (Some(preview), Some(draft)) = (&s.preview, &s.draft) {
+                    if matches!(
+                        preview.request.source,
+                        ChannelSource::Collection { .. }
+                    ) && (!s.collection_supported
+                        || !lineup::collection::accepts(
+                            draft,
+                            preview,
+                            scope.user,
+                            state.content_access.as_ref(),
+                        ))
+                    {
+                        s.error=Some("Access to this collection changed. Refresh and review the lineup again before saving.".into());
+                        return DomainUpdateResult::task(Task::none());
+                    }
                     if lineup::expired(preview) {
                         s.error=Some("This preview expired. Refresh it and check the lineup again.".into());
                         return DomainUpdateResult::task(Task::none());
@@ -3651,7 +3708,7 @@ mod tests {
                     latest.mode.revision += 1;
                     latest.sessions[0].revision += 1;
                 }
-                Ok((vec![], latest.clone(), s.device_id))
+                Ok((vec![], latest.clone(), s.device_id, false))
             };
             drop(update(&mut state, ChannelsMessage::Loaded(reload, answer)));
             let s = &state.domains.ui.state.channels;

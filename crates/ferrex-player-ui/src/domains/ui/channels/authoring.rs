@@ -11,7 +11,7 @@ use std::sync::Arc;
 pub struct Scope {
     epoch: Uuid,
     server: String,
-    user: Option<Uuid>,
+    pub(super) user: Option<Uuid>,
     authenticated: (bool, bool),
     api: usize,
     auth: usize,
@@ -1066,7 +1066,12 @@ mod tests {
             &mut state,
             ChannelsMessage::Loaded(
                 old_read,
-                Ok((vec![], ChannelModeResponse::default(), Uuid::new_v4())),
+                Ok((
+                    vec![],
+                    ChannelModeResponse::default(),
+                    Uuid::new_v4(),
+                    false,
+                )),
             ),
         );
         assert!(state.domains.ui.state.channels.busy);
@@ -1085,7 +1090,12 @@ mod tests {
             &mut state,
             ChannelsMessage::Loaded(
                 old_read,
-                Ok((vec![], ChannelModeResponse::default(), Uuid::new_v4())),
+                Ok((
+                    vec![],
+                    ChannelModeResponse::default(),
+                    Uuid::new_v4(),
+                    false,
+                )),
             ),
         );
         assert_eq!(
@@ -1103,7 +1113,12 @@ mod tests {
             &mut state,
             ChannelsMessage::Loaded(
                 first,
-                Ok((vec![], ChannelModeResponse::default(), Uuid::new_v4())),
+                Ok((
+                    vec![],
+                    ChannelModeResponse::default(),
+                    Uuid::new_v4(),
+                    false,
+                )),
             ),
         );
         assert!(state.domains.ui.state.channels.busy);
