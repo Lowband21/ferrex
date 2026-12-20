@@ -127,10 +127,7 @@ pub fn player_recovery<'a>(
     let mut native = scope_widget(
         state,
         content,
-        format!(
-            "channel-player-recovery:{}",
-            state.domains.player.state.playback_attempt
-        ),
+        crate::domains::ui::channels::recovery_scene(state),
         Some(preferred),
         false,
     );
@@ -138,6 +135,8 @@ pub fn player_recovery<'a>(
     native.allow_header = false;
     native.modal = true;
     native.recovery = true;
+    // Returning from a confirmation should never re-arm Skip on the next OK.
+    native.saved = None;
     native.back = back;
     Element::new(native)
 }
@@ -699,10 +698,7 @@ fn channel_scene(
 }
 pub fn current_scene(state: &State) -> Option<String> {
     if crate::domains::ui::channels::player_recovery_visible(state) {
-        return Some(format!(
-            "channel-player-recovery:{}",
-            state.domains.player.state.playback_attempt
-        ));
+        return Some(crate::domains::ui::channels::recovery_scene(state));
     }
 
     if crate::domains::ui::collections::authoring::browse_save_visible(state) {

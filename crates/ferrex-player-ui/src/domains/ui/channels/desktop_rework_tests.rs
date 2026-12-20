@@ -506,6 +506,131 @@ async fn definite_finite_resume_rejection_admits_exactly_one_explicit_takeover()
 }
 
 #[tokio::test]
+async fn ending_a_failed_run_takes_a_fresh_confirmation_for_the_same_delivery()
+{
+    use iced::keyboard::key::Named;
+    fn key(state: &State, keys: &[Named]) -> ChannelsMessage {
+        let mut ui = iced_test::Simulator::new(with_player_recovery(
+            state,
+            text("Behind recovery").into(),
+        ));
+        for key in keys {
+            ui.tap_key(*key);
+        }
+        let mut commands = ui.into_messages().filter_map(|m| match m {
+            DomainMessage::Ui(UiMessage::Channels(message)) => Some(message),
+            _ => None,
+        });
+        let first = commands.next().expect("one recovery action");
+        assert!(commands.next().is_none());
+        first
+    }
+    for tenfoot in [false, true] {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.interface_mode = if tenfoot {
+            crate::state::InterfaceMode::TenFoot
+        } else {
+            crate::state::InterfaceMode::Desktop
+        };
+        let current = ticket(Uuid::new_v4(), 2);
+        native(&mut state, &current);
+        let channels = &mut state.domains.ui.state.channels;
+        channels.mode.mode.active_channel_id = Some(current.channel_id);
+        channels.mode.sessions = vec![session(current, 5)];
+        channels.error = Some("Playback failed".into());
+        let saved = "Fixture episode · Saved at 0:42";
+        {
+            let mut recovery = iced_test::Simulator::new(with_player_recovery(
+                &state,
+                text("Background").into(),
+            ));
+            assert!(recovery.find(saved).is_ok());
+        }
+        let skip = key(&state, &[Named::Tab, Named::Enter]);
+        drop(update(&mut state, skip.clone()));
+        assert!(state.domains.ui.state.channels.recovery_end.is_some());
+        drop(update(&mut state, skip.clone()));
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
+        let confirm = key(&state, &[Named::Tab, Named::Enter]);
+        let cancel = key(&state, &[Named::Enter]);
+        assert!(matches!(
+            cancel,
+            ChannelsMessage::PlayerRecovery(PlayerRecovery::Cancel(_))
+        ));
+        drop(update(&mut state, cancel));
+        drop(update(&mut state, skip));
+        drop(update(&mut state, confirm));
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
+        let confirm = key(&state, &[Named::Tab, Named::Enter]);
+        assert!(matches!(
+            confirm,
+            ChannelsMessage::PlayerRecovery(PlayerRecovery::Finish(_))
+        ));
+        // Same programme, newer delivery. A delayed OK cannot end it.
+        state.domains.ui.state.channels.mode.sessions[0]
+            .ticket
+            .as_mut()
+            .unwrap()
+            .directive_id = Uuid::new_v4();
+        assert_eq!(update(&mut state, confirm).task.units(), 0);
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
+        assert!(matches!(
+            key(&state, &[Named::Enter]),
+            ChannelsMessage::PlayerRecovery(PlayerRecovery::Retry(_))
+        ));
+        let mut recovery = iced_test::Simulator::new(with_player_recovery(
+            &state,
+            text("Background").into(),
+        ));
+        assert!(recovery.find(saved).is_err());
+        assert!(recovery.find("Skip last title").is_err());
+    }
+}
+
+#[tokio::test]
+async fn lost_navigation_reply_cannot_queue_a_skip_of_the_next_title() {
+    let mut state = State::new("http://127.0.0.1:9".into());
+    let current = ticket(Uuid::new_v4(), 2);
+    native(&mut state, &current);
+    let request = ChannelCommandRequest {
+        command_id: Uuid::new_v4(),
+        expected_mode_revision: 1,
+        expected_session_revision: Some(5),
+        expected_definition_revision: None,
+        device_id: Uuid::new_v4(),
+        command: ChannelCommand::PreviousItem {
+            ticket: current.clone(),
+            observation: None,
+        },
+    };
+    let channels = &mut state.domains.ui.state.channels;
+    channels.mode.sessions = vec![session(current, 5)];
+    channels.mode.mode.active_channel_id =
+        Some(channels.mode.sessions[0].channel_id);
+    channels.commands.begin(request.clone()).unwrap();
+    channels.error = Some("The reply was lost.".into());
+    let mut ui = iced_test::Simulator::new(with_player_recovery(
+        &state,
+        text("Background").into(),
+    ));
+    assert!(ui.find("Skip last title").is_err());
+    ui.tap_key(iced::keyboard::key::Named::Tab);
+    ui.tap_key(iced::keyboard::key::Named::Enter);
+    assert!(ui.into_messages().any(|m| matches!(
+        m,
+        DomainMessage::Ui(UiMessage::Channels(
+            ChannelsMessage::PlayerRecovery(PlayerRecovery::Exit(_))
+        ))
+    )));
+    let stale =
+        update(&mut state, ChannelsMessage::RecoverControl { skip: true });
+    assert_eq!(stale.task.units(), 0);
+    let channels = &state.domains.ui.state.channels;
+    assert!(channels.recovery_after_settlement.is_none());
+    assert_eq!(channels.commands.pending.as_ref(), Some(&request));
+}
+
+#[tokio::test]
 async fn recovery_native_keys_activate_each_action_and_isolate_the_player() {
     use iced::keyboard::key::Named;
     for tenfoot in [false, true] {
@@ -524,6 +649,8 @@ async fn recovery_native_keys_activate_each_action_and_isolate_the_player() {
             };
             let current = ticket(Uuid::new_v4(), 2);
             native(&mut state, &current);
+            state.domains.ui.state.channels.mode.mode.active_channel_id =
+                Some(current.channel_id);
             state.domains.ui.state.channels.mode.sessions =
                 vec![session(current, 5)];
             state.domains.ui.state.channels.error =
@@ -547,10 +674,24 @@ async fn recovery_native_keys_activate_each_action_and_isolate_the_player() {
             assert_eq!(actions.len(), 1);
             assert!(
                 match (&actions[0], expected) {
-                    (ChannelsMessage::RetryCommand, 0) => true,
-                    (ChannelsMessage::RecoverControl { skip: true }, 1) => true,
-                    (ChannelsMessage::RecoverControl { skip: false }, 2) =>
-                        true,
+                    (
+                        ChannelsMessage::PlayerRecovery(PlayerRecovery::Retry(
+                            _,
+                        )),
+                        0,
+                    )
+                    | (
+                        ChannelsMessage::PlayerRecovery(PlayerRecovery::Skip(
+                            _,
+                        )),
+                        1,
+                    )
+                    | (
+                        ChannelsMessage::PlayerRecovery(PlayerRecovery::Exit(
+                            _,
+                        )),
+                        2,
+                    ) => true,
                     _ => false,
                 },
                 "tenfoot={tenfoot}: {actions:?}"

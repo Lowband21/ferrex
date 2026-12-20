@@ -175,6 +175,8 @@ impl Runtime {
                 request.command,
                 PersonalChannelCommand::CompleteItem { .. }
                     | PersonalChannelCommand::SkipTurn { .. }
+                    | PersonalChannelCommand::PreviousItem { .. }
+                    | PersonalChannelCommand::NextItem { .. }
                     | PersonalChannelCommand::Exit { .. }
             )
         });
@@ -356,7 +358,7 @@ pub fn observed_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn sample() -> PersonalChannelPlaybackObservation {
+    pub(super) fn sample() -> PersonalChannelPlaybackObservation {
         PersonalChannelPlaybackObservation {
             ticket: PersonalChannelPlaybackTicket {
                 ticket: ChannelPlaybackTicket {
@@ -375,7 +377,9 @@ mod tests {
             local_engine_generation: 7, event_sequence: 13, position_ms: 599_000, duration_ms: Some(600_000),
         }
     }
-    fn input(observation: PersonalChannelPlaybackObservation) -> RuntimeInput {
+    pub(super) fn input(
+        observation: PersonalChannelPlaybackObservation,
+    ) -> RuntimeInput {
         RuntimeInput {
             device_id: Uuid::new_v4(),
             mode: ChannelMode {
@@ -554,8 +558,13 @@ mod retry_history_tests {
     /// must carry identical bytes, including the original ID and revisions.
     #[tokio::test]
     async fn automatic_critical_retry_retains_original_delivery_history() {
-        for case in ["uncertain_rejected", "uncertain_accepted", "all_rejected"]
-        {
+        for case in [
+            "uncertain_rejected",
+            "uncertain_accepted",
+            "all_rejected",
+            "next",
+            "previous",
+        ] {
             let listener =
                 tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let client = ApiClient::new(format!(
@@ -576,8 +585,26 @@ mod retry_history_tests {
             let mut runtime =
                 Runtime::new(client.personal_channel_api().unwrap());
             let id = Uuid::new_v4();
-            let prepared = runtime
-                .prepare(
+            let prepared = if matches!(case, "next" | "previous") {
+                let sample = super::tests::sample();
+                let mut input = super::tests::input(sample.clone());
+                input.mode.revision = 13;
+                let ticket = sample.ticket.clone();
+                let observation = Some(sample);
+                let command = if case == "next" {
+                    PersonalChannelCommand::NextItem {
+                        ticket,
+                        observation,
+                    }
+                } else {
+                    PersonalChannelCommand::PreviousItem {
+                        ticket,
+                        observation,
+                    }
+                };
+                runtime.prepare_captured_command(id, command, input)
+            } else {
+                runtime.prepare(
                     id,
                     PlaybackIntent::Exit(Uuid::new_v4()),
                     RuntimeInput {
@@ -592,7 +619,8 @@ mod retry_history_tests {
                         observation: None,
                     },
                 )
-                .unwrap();
+            }
+            .unwrap();
             let original = runtime.commands.pending.clone().unwrap();
             let expected = prepared.body().to_vec();
             let response = NegotiatedChannelCommandResponse {
@@ -616,7 +644,7 @@ mod retry_history_tests {
             .unwrap();
             let server = tokio::spawn(async move {
                 let statuses: &[u16] = match case {
-                    "uncertain_rejected" => &[500, 401],
+                    "uncertain_rejected" | "next" | "previous" => &[500, 401],
                     "uncertain_accepted" => &[500, 200],
                     _ => &[503, 503, 503, 503],
                 };
@@ -687,7 +715,10 @@ mod retry_history_tests {
             )
             .await
             .unwrap();
-            server.await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(3), server)
+                .await
+                .expect("each retry must reach the same endpoint")
+                .unwrap();
             if case == "uncertain_accepted" {
                 assert!(
                     runtime.acknowledge(result.unwrap(), 13).unwrap().is_some()

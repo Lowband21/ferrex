@@ -428,6 +428,18 @@ async fn suspended_personal_request_is_visible_in_flight_and_retries_only_after_
         .commands
         .pending
         .clone();
+    let stale = update(&mut state, Message::RecoverControl { skip: true });
+    assert_eq!(stale.units(), 0);
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_playback
+            .recovery_after_settlement
+            .is_none()
+    );
     for sending in [true, false] {
         let c = &mut state.domains.ui.state.channels.personal_playback;
         c.sending = sending;
@@ -460,9 +472,7 @@ async fn suspended_personal_request_is_visible_in_flight_and_retries_only_after_
                 .iter()
                 .filter(|message| matches!(
                     message,
-                    ChannelsMessage::PersonalPlayback(
-                        Message::RecoverControl { skip: false }
-                    )
+                    ChannelsMessage::PlayerRecovery(PlayerRecovery::Exit(_))
                 ))
                 .count(),
             1,
@@ -473,7 +483,7 @@ async fn suspended_personal_request_is_visible_in_flight_and_retries_only_after_
                 .iter()
                 .filter(|message| matches!(
                     message,
-                    ChannelsMessage::PersonalPlayback(Message::Retry)
+                    ChannelsMessage::PlayerRecovery(PlayerRecovery::Retry(_))
                 ))
                 .count(),
             usize::from(!sending),
@@ -501,9 +511,10 @@ async fn suspended_personal_request_is_visible_in_flight_and_retries_only_after_
 }
 
 #[tokio::test]
-async fn channel_retry_at_the_end_keeps_the_delivery_and_refuses_a_replacement()
-{
-    for replaced in [false, true] {
+async fn channel_retry_and_skip_at_the_end_refuse_a_replacement() {
+    for (replaced, skip) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
         let (mut state, _, channel) = pending(Case::Pause).await;
         let ticket = bridge::retained_ticket(&state).unwrap().clone();
         let channels = &mut state.domains.ui.state.channels;
@@ -516,6 +527,7 @@ async fn channel_retry_at_the_end_keeps_the_delivery_and_refuses_a_replacement()
         playback.pending = None;
         playback.pending_target = None;
         playback.error = Some(invalid());
+        channels.personal.item_navigation = true;
         let session = playback.sessions.get_mut(&channel).unwrap();
         session.position_ms = 178_800;
         session.status = PersonalSessionStatus::NeedsAttention;
@@ -543,7 +555,32 @@ async fn channel_retry_at_the_end_keeps_the_delivery_and_refuses_a_replacement()
             },
             device_id: Uuid::new_v4(),
         };
-        drop(update(&mut state, Message::Retry));
+        if skip {
+            use iced::keyboard::key::Named;
+            let mut ui =
+                iced_test::Simulator::new(super::super::with_player_recovery(
+                    &state,
+                    iced::widget::text("Behind recovery").into(),
+                ));
+            assert!(ui.find("Skip title").is_ok());
+            assert!(ui.find("Next turn").is_ok());
+            ui.tap_key(Named::Tab);
+            ui.tap_key(Named::Enter);
+            let message = ui
+                .into_messages()
+                .find_map(|message| match message {
+                    DomainMessage::Ui(UiMessage::Channels(m)) => Some(m),
+                    _ => None,
+                })
+                .unwrap();
+            drop(super::super::update(&mut state, message.clone()));
+            assert_eq!(
+                super::super::update(&mut state, message).task.units(),
+                0
+            );
+        } else {
+            drop(update(&mut state, Message::Retry));
+        }
         let id = state
             .domains
             .ui
@@ -570,7 +607,15 @@ async fn channel_retry_at_the_end_keeps_the_delivery_and_refuses_a_replacement()
         if replaced {
             assert!(
                 request.is_none(),
-                "Retry must never reopen a different delivery"
+                "Recovery must never act on a different delivery"
+            );
+        } else if skip {
+            assert_eq!(
+                request.unwrap().command,
+                PersonalChannelCommand::NextItem {
+                    ticket,
+                    observation: None
+                }
             );
         } else {
             assert_eq!(
@@ -878,7 +923,7 @@ async fn definitive_personal_refusal_can_return_but_unknown_then_rejected_keeps_
             assert!(matches!(
                 actions[0],
                 DomainMessage::Ui(UiMessage::Channels(
-                    ChannelsMessage::PersonalPlayback(Message::Retry)
+                    ChannelsMessage::PlayerRecovery(PlayerRecovery::Retry(_))
                 ))
             ));
             drop(update(&mut state, Message::ReturnToChannel));
@@ -900,7 +945,7 @@ async fn definitive_personal_refusal_can_return_but_unknown_then_rejected_keeps_
             assert!(matches!(
                 actions[0],
                 DomainMessage::Ui(UiMessage::Channels(
-                    ChannelsMessage::PersonalPlayback(Message::Retry)
+                    ChannelsMessage::PlayerRecovery(PlayerRecovery::Retry(_))
                 ))
             ));
             drop(update(&mut state, Message::ReturnToChannel));

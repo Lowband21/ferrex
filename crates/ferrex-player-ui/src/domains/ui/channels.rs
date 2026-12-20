@@ -7,7 +7,10 @@ pub(crate) mod personal_playback;
 pub(crate) mod personal_root;
 pub(crate) mod playback_bridge;
 mod playback_metadata;
+mod player_recovery;
 mod presentation;
+pub use player_recovery::Choice as PlayerRecovery;
+pub(crate) use player_recovery::with_player_recovery;
 pub(crate) mod remote_playback;
 pub(crate) use presentation::{
     finite_review_tab_active, finite_tenfoot_preferred_focus,
@@ -47,6 +50,7 @@ pub struct ChannelsState {
     pub mode: ChannelModeResponse,
     pub commands: ChannelCommandPort,
     pub(crate) recovery_after_settlement: Option<bool>,
+    pub(crate) recovery_end: Option<(Uuid, player_recovery::Target)>,
     /// Only the channel and exact request whose playback was refused.
     pub(crate) takeover_offer: Option<(Uuid, Uuid)>,
     pub(crate) command_failure:
@@ -136,6 +140,13 @@ pub struct ChannelsState {
     pub collection_supported: bool,
 }
 impl ChannelsState {
+    // A lost reply can hide a successful advance. Only a checkpoint can
+    // safely settle before a new skip of the title still on screen.
+    fn recovery_needs_retry(&self) -> bool {
+        self.commands.pending.as_ref().is_some_and(|request| {
+            !matches!(request.command, ChannelCommand::Checkpoint { .. })
+        })
+    }
     /// Select the fixed-lineup workspace without losing its editor or
     /// claiming playback. The guide owns the return context.
     pub fn open_lineup(&mut self) {
@@ -291,6 +302,7 @@ pub enum ChannelsMessage {
     Programme(lineup::Programme),
     SavedOrder(lineup::OrderAction),
     GuideNext(lineup::GuideAdvance),
+    PlayerRecovery(PlayerRecovery),
     MovePlaybackHere(Uuid, Uuid),
     Add(CollectionPickerItem),
     Remove(usize),
@@ -960,6 +972,9 @@ pub fn update(
             ..Default::default()
         };
     }
+    if let ChannelsMessage::PlayerRecovery(choice) = message {
+        return player_recovery::choose(state, choice);
+    }
     if let ChannelsMessage::GuideNext(choice) = message {
         if matches!(state.domains.ui.state.view, ViewState::Channels)
             && state.domains.ui.state.channels.personal_finite
@@ -1313,6 +1328,7 @@ pub fn update(
         | ChannelsMessage::Collection(_)
         | ChannelsMessage::Lineup(_)
         | ChannelsMessage::GuideNext(_)
+        | ChannelsMessage::PlayerRecovery(_)
         | ChannelsMessage::Programme(_)
         | ChannelsMessage::Engine(_)
         | ChannelsMessage::PlayAcknowledged(_)
@@ -2053,7 +2069,7 @@ pub fn update(
         }
         ChannelsMessage::RetryCommand => work = retry_command(state),
         ChannelsMessage::RecoverControl { skip } => {
-            if s.busy {
+            if s.busy || (skip && s.recovery_needs_retry()) {
                 return DomainUpdateResult::task(Task::none());
             }
             if s.commands.pending.is_some() {
@@ -2530,162 +2546,12 @@ pub(crate) fn player_recovery_visible(state: &State) -> bool {
         || state.domains.ui.state.channels.error.is_some())
 }
 
-pub(crate) fn with_player_recovery<'a>(
-    state: &'a State,
-    content: Element<'a, DomainMessage>,
-) -> Element<'a, DomainMessage> {
-    let Some((_, personal, title)) = remote_playback::descriptor(state) else {
-        return content;
-    };
-    let channels = &state.domains.ui.state.channels;
-    let controller = &channels.personal_playback;
-    let Some(problem) = controller
-        .error
-        .as_ref()
-        .map(ToString::to_string)
-        .or_else(|| channels.error.clone())
-    else {
-        // Healthy channel information belongs to the requested lineup panel.
-        // This wrapper owns blocking recovery only, on every player root.
-        return content;
-    };
-    let sizes = &state.domains.ui.state.size_provider;
-    let scale = sizes.scale;
-    let mut status =
-        column![text(title).size(sizes.scale_font(20.0))].spacing(10.0 * scale);
-    if let Some(session) = remote_playback::queue_session(state) {
-        let (position, next) = match session {
-            ChannelSessionDocument::Finite(session) => (
-                Some(format!(
-                    "Channel · Item {} of {}",
-                    session.cursor + 1,
-                    session.lineup.entries.len()
-                )),
-                session
-                    .lineup
-                    .entries
-                    .get(session.cursor as usize + 1)
-                    .map(|item| format!("Up next · {}", item.title)),
-            ),
-            ChannelSessionDocument::Personal(session) => (
-                session.current_turn.as_ref().map(|turn| {
-                    format!(
-                        "Channel · Item {} of {} in this turn",
-                        session.item_index + 1,
-                        turn.items.len()
-                    )
-                }),
-                session
-                    .current_turn
-                    .as_ref()
-                    .and_then(|turn| {
-                        turn.items.get(session.item_index as usize + 1)
-                    })
-                    .map(|item| {
-                        format!(
-                            "Up next · {}",
-                            if item.notice.is_some() {
-                                "Unavailable item"
-                            } else {
-                                item.title.as_str()
-                            }
-                        )
-                    })
-                    .or_else(|| {
-                        session
-                            .future
-                            .turns
-                            .first()
-                            .and_then(|turn| turn.items.first())
-                            .map(|item| {
-                                format!("Next turn preview · {}", item.title)
-                            })
-                    }),
-            ),
-        };
-        if let Some(position) = position {
-            status = status.push(text(position).size(sizes.scale_font(16.0)));
-        }
-        if let Some(next) = next {
-            status = status.push(text(next).size(sizes.scale_font(16.0)));
-        }
+pub(crate) fn recovery_scene(state: &State) -> String {
+    let attempt = state.domains.player.state.playback_attempt;
+    match state.domains.ui.state.channels.recovery_end {
+        Some((id, _)) => format!("channel-player-recovery:{attempt}:{id}"),
+        None => format!("channel-player-recovery:{attempt}"),
     }
-    let back: DomainMessage = UiMessage::from(if personal {
-        ChannelsMessage::PersonalPlayback(
-            personal_playback::Message::RecoverControl { skip: false },
-        )
-    } else {
-        ChannelsMessage::RecoverControl { skip: false }
-    })
-    .into();
-    {
-        let message = |kind| -> DomainMessage { UiMessage::from(kind).into() };
-        let retry = message(if personal {
-            ChannelsMessage::PersonalPlayback(personal_playback::Message::Retry)
-        } else {
-            ChannelsMessage::RetryCommand
-        });
-        let skip = message(if personal {
-            ChannelsMessage::PersonalPlayback(
-                personal_playback::Message::RecoverControl { skip: true },
-            )
-        } else {
-            ChannelsMessage::RecoverControl { skip: true }
-        });
-        let exit = message(if personal {
-            ChannelsMessage::PersonalPlayback(
-                personal_playback::Message::RecoverControl { skip: false },
-            )
-        } else {
-            ChannelsMessage::RecoverControl { skip: false }
-        });
-        let busy = if personal {
-            controller.is_sending()
-        } else {
-            channels.busy
-        };
-        let action = |label,
-                      event: DomainMessage,
-                      id|
-         -> Element<'a, DomainMessage> {
-            let button = button(text(label).size(sizes.scale_font(16.0)))
-                .padding(12.0 * scale)
-                .on_press_maybe((!busy).then_some(event.clone()));
-            if busy {
-                button.into()
-            } else {
-                crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button, event, scale, id)
-            }
-        };
-        status = status
-            .push(text(problem).size(sizes.scale_font(16.0)))
-            .push(
-                row![
-                    action("Retry", retry, "channel-player-retry"),
-                    action("Skip", skip, "channel-player-skip"),
-                    action("Exit channel", exit, "channel-player-exit"),
-                ]
-                .spacing(10.0 * scale),
-            );
-    }
-    let surface: Element<'a, DomainMessage> = container(status)
-        .padding(16.0 * scale)
-        .max_width(680.0 * scale)
-        .style(super::theme::resolved_modal_style(
-            crate::infra::design_tokens::SurfaceTokens::from_sizes(sizes),
-        ))
-        .into();
-    let surface = super::shell_ui::remote_scope::player_recovery(
-        state,
-        surface,
-        iced::widget::Id::from("channel-player-retry"),
-        back,
-    );
-    crate::domains::ui::widgets::modal_scope::optional_modal_scope(
-        content,
-        Some(surface),
-        |_, _, _, _| None,
-    )
 }
 use ferrex_player_playback::channel_mode as engine;
 
@@ -3447,7 +3313,9 @@ mod tests {
                 matches!(
                     commands[0],
                     DomainMessage::Ui(UiMessage::Channels(
-                        ChannelsMessage::RetryCommand
+                        ChannelsMessage::PlayerRecovery(PlayerRecovery::Retry(
+                            _
+                        ))
                     ))
                 ),
                 "{commands:?}"

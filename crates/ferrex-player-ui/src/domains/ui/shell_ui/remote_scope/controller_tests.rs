@@ -3778,7 +3778,10 @@ async fn remote_controller_native_entries_and_back_work_without_content_authorit
 #[tokio::test]
 async fn channel_player_recovery_controller_reaches_retry_skip_exit_and_back() {
     use crate::domains::ui::{
-        channels::{ChannelsMessage, desktop_rework_tests as channel_fixture},
+        channels::{
+            ChannelsMessage, PlayerRecovery,
+            desktop_rework_tests as channel_fixture,
+        },
         types::ViewState,
     };
     let mut state =
@@ -3787,6 +3790,9 @@ async fn channel_player_recovery_controller_reaches_retry_skip_exit_and_back() {
     state.domains.ui.state.view = ViewState::Player;
     let ticket = channel_fixture::ticket(uuid::Uuid::new_v4(), 2);
     channel_fixture::native(&mut state, &ticket);
+    let channels = &mut state.domains.ui.state.channels;
+    channels.mode.mode.active_channel_id = Some(ticket.channel_id);
+    channels.mode.mode.device_id = Some(channels.device_id);
     state.domains.ui.state.channels.mode.sessions =
         vec![channel_fixture::session(ticket, 5)];
     state.domains.ui.state.channels.error =
@@ -3808,10 +3814,10 @@ async fn channel_player_recovery_controller_reaches_retry_skip_exit_and_back() {
         matches!(
             actions.as_slice(),
             [
-                ChannelsMessage::RetryCommand,
-                ChannelsMessage::RecoverControl { skip: true },
-                ChannelsMessage::RecoverControl { skip: false },
-                ChannelsMessage::RecoverControl { skip: false }
+                ChannelsMessage::PlayerRecovery(PlayerRecovery::Retry(_)),
+                ChannelsMessage::PlayerRecovery(PlayerRecovery::Skip(_)),
+                ChannelsMessage::PlayerRecovery(PlayerRecovery::Exit(_)),
+                ChannelsMessage::PlayerRecovery(PlayerRecovery::Exit(_))
             ]
         ),
         "actual controller actions: {actions:?}"

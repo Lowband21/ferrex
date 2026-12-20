@@ -173,6 +173,11 @@ impl Controller {
             || self.finite_exit_id.is_some()
             || self.failed_control.is_some()
     }
+    pub(super) fn recovery_needs_retry(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.checkpoint_observation().is_none())
+    }
     pub(super) fn is_sending(&self) -> bool {
         self.sending
     }
@@ -884,6 +889,55 @@ fn context_task(state: &State) -> Task<DomainMessage> {
         },
     )
 }
+/// One failed title need not defer every other programme in the turn.
+/// Replay already uses NextItem. An unresolved command must settle first.
+pub(super) fn can_skip_failed_title(
+    state: &State,
+    session: &PersonalChannelSessionV2,
+) -> bool {
+    let channels = &state.domains.ui.state.channels;
+    let c = &channels.personal_playback;
+    channels.personal.item_navigation
+        && c.error.is_some()
+        && !c.sending
+        && c.pending.is_none()
+        && c.preparing.is_none()
+        && c.connected.is_none()
+        && c.transition.is_none()
+        && c.queue.is_empty()
+        && channels
+            .personal_runtime
+            .as_ref()
+            .is_some_and(|rt| rt.commands.pending.is_none())
+        && session.status == PersonalSessionStatus::NeedsAttention
+        && session.ticket.as_ref().is_some_and(|active| {
+            bridge::retained_ticket(state) == Some(active)
+                && active.ticket.lease_epoch.is_none()
+                && state.domains.player.state.current_media_id
+                    == Some(active.ticket.media_id)
+                && active.ticket.server_generation
+                    == authoritative_mode(channels).generation
+        })
+}
+
+/// The recovery view has just matched the request, player attempt and session.
+/// Do not manufacture progress for a file that failed to play.
+pub(super) fn skip_failed_title(state: &mut State) -> Task<DomainMessage> {
+    let Some(ticket) = bridge::retained_ticket(state).cloned() else {
+        return Task::none();
+    };
+    let c = &mut state.domains.ui.state.channels.personal_playback;
+    c.failed_control = None;
+    c.context_valid = false;
+    update(
+        state,
+        Message::Engine(PersonalChannelCommand::NextItem {
+            ticket,
+            observation: None,
+        }),
+    )
+}
+
 pub(crate) fn update(
     state: &mut State,
     message: Message,
@@ -1144,7 +1198,7 @@ pub(crate) fn update(
             };
             let channels = &mut state.domains.ui.state.channels;
             let c = &mut channels.personal_playback;
-            if c.sending {
+            if c.sending || (skip && c.recovery_needs_retry()) {
                 return Task::none();
             }
             if c.pending.is_some() {

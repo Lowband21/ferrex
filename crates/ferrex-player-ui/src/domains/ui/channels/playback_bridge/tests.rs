@@ -316,6 +316,29 @@ async fn a_notice_on_either_copy_hides_the_same_delivery_in_guide_and_player() {
         for i in [0, 2] {
             assert!(player.queue_items[i].media_id.is_none());
         }
+        state.domains.ui.state.channels.error =
+            Some("Playback interrupted".into());
+        let mut recovery = iced_test::Simulator::new(with_player_recovery(
+            &state,
+            text("Background").into(),
+        ));
+        assert!(recovery.find("Up next · Unavailable programme").is_ok());
+        assert!(recovery.find("Up next · Episode 3").is_err());
+        drop(recovery);
+        directory.current_turn.as_mut().unwrap().items[1].title =
+            "Previously visible".into();
+        directory.position_ms = 34_000;
+        let channels = &mut state.domains.ui.state.channels;
+        let definition = channels.personal_playback.definition(id).unwrap();
+        channels
+            .personal_playback
+            .retain_queue(definition, directory);
+        let mut recovery = iced_test::Simulator::new(with_player_recovery(
+            &state,
+            text("Background").into(),
+        ));
+        assert!(recovery.find("Previously visible · Saved at 0:34").is_err());
+        assert!(recovery.find("Previously visible").is_err());
     }
 }
 
@@ -337,6 +360,21 @@ async fn a_last_title_can_be_deferred_until_replaying_the_same_programme() {
         if !next {
             session.next_item = None;
         }
+        let item = &turn.items[0];
+        channels.mode.mode.active_channel_id = Some(channel);
+        session.future.turns = vec![ForecastTurn {
+            preview_turn_key: "expired".into(),
+            source_id: turn.source_id,
+            progress_policy: turn.progress_policy,
+            items: vec![ForecastItem {
+                media_id: item.media_id,
+                canonical_media_key: item.canonical_media_key,
+                title: "Withdrawn prediction".into(),
+                duration_ms: None,
+                resume_position_ms: 0,
+            }],
+            partial: false,
+        }];
         session.future.stale = true;
         let board =
             commands::board(&definition, Some(&session), &Default::default())
@@ -360,6 +398,20 @@ async fn a_last_title_can_be_deferred_until_replaying_the_same_programme() {
             successor.map(|id| id.to_string())
         );
         assert_eq!(player.skip_turn_id().is_some(), !replaying);
+        state.domains.ui.state.channels.error =
+            Some("Playback interrupted".into());
+        let mut recovery = iced_test::Simulator::new(with_player_recovery(
+            &state,
+            text("Background").into(),
+        ));
+        assert_eq!(recovery.find("Up next · Episode 3").is_ok(), next);
+        assert!(
+            recovery
+                .find("Next turn preview · Withdrawn prediction")
+                .is_err()
+        );
+        assert_eq!(recovery.find("Next turn").is_ok(), !replaying);
+        assert_eq!(recovery.find("Next title").is_ok(), replaying);
     }
 }
 

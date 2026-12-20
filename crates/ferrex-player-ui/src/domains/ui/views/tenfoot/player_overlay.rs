@@ -1315,6 +1315,14 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
 }
 
 fn player_status_label(player: &PlayerDomainState) -> &'static str {
+    if player.channel_suspended
+        && matches!(
+            player.playback_context,
+            ferrex_player_playback::channel_mode::PlaybackContext::Channel(_)
+        )
+    {
+        return "CHANNEL PAUSED";
+    }
     if player.dragging {
         return "SCRUBBING";
     }
