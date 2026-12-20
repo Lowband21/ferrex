@@ -290,6 +290,7 @@ pub enum ChannelsMessage {
     Collection(lineup::collection::Message),
     Programme(lineup::Programme),
     SavedOrder(lineup::OrderAction),
+    GuideNext(lineup::GuideAdvance),
     MovePlaybackHere(Uuid, Uuid),
     Add(CollectionPickerItem),
     Remove(usize),
@@ -959,6 +960,15 @@ pub fn update(
             ..Default::default()
         };
     }
+    if let ChannelsMessage::GuideNext(choice) = message {
+        if matches!(state.domains.ui.state.view, ViewState::Channels)
+            && state.domains.ui.state.channels.personal_finite
+            && state.domains.ui.state.channels.choose_advance(choice)
+        {
+            return update(state, ChannelsMessage::Next);
+        }
+        return DomainUpdateResult::task(Task::none());
+    }
     if let ChannelsMessage::UpcomingAction(action, message) = message {
         let channels = &state.domains.ui.state.channels;
         if channels.upcoming.as_ref().is_some_and(|draft| {
@@ -1018,6 +1028,7 @@ pub fn update(
         state.domains.ui.state.channels.lineup.pending = None;
         state.domains.ui.state.channels.lineup.archive = None;
         state.domains.ui.state.channels.lineup.review = None;
+        state.domains.ui.state.channels.lineup.ending = None;
         state.domains.ui.state.channels.finite_review_menu = None;
         if state
             .domains
@@ -1301,6 +1312,7 @@ pub fn update(
         | ChannelsMessage::PersonalDirectory
         | ChannelsMessage::Collection(_)
         | ChannelsMessage::Lineup(_)
+        | ChannelsMessage::GuideNext(_)
         | ChannelsMessage::Programme(_)
         | ChannelsMessage::Engine(_)
         | ChannelsMessage::PlayAcknowledged(_)
@@ -1310,6 +1322,7 @@ pub fn update(
         }
         ChannelsMessage::Refresh => {
             s.lineup.review = None;
+            s.lineup.ending = None;
             work = refresh(state);
         }
         ChannelsMessage::Loaded(id, result) => {

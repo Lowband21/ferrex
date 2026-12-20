@@ -61,6 +61,28 @@ pub fn finite_tenfoot_actions(
     if let Some(draft) = &s.upcoming {
         return upcoming::actions(s, draft);
     }
+    if let Some(token) = s.ending_lineup() {
+        return vec![
+            action(
+                s,
+                "keep-watching",
+                "Cancel",
+                ChannelsMessage::GuideNext(lineup::GuideAdvance::Cancel(token)),
+                true,
+                true,
+            ),
+            action(
+                s,
+                "skip-last",
+                "Skip last title",
+                ChannelsMessage::GuideNext(lineup::GuideAdvance::Finish(token)),
+                !s.busy
+                    && s.commands.pending.is_none()
+                    && s.refresh_request.is_none(),
+                false,
+            ),
+        ];
+    }
     if let Some(order) = s.reviewing_saved_order() {
         return vec![
             action(
@@ -173,12 +195,16 @@ pub fn finite_tenfoot_actions(
         }
     }
     if s.selected.is_some() && s.mode.mode.active_channel_id == s.selected {
-        if let Some(label) = super::skip_label(session) {
+        if let (Some(label), Some(delivery)) =
+            (super::skip_label(session), s.guide_delivery())
+        {
             actions.push(action(
                 s,
                 "next",
                 label,
-                ChannelsMessage::Next,
+                ChannelsMessage::GuideNext(lineup::GuideAdvance::Request(
+                    delivery,
+                )),
                 idle,
                 false,
             ));
@@ -414,12 +440,18 @@ pub fn finite_tenfoot_view<'a>(
     if lineup::takeover(s).is_some() {
         content=content.push(c.muted("Another device is using Channels. Moving playback here will stop it there.",23.));
     }
+    if s.ending_lineup().is_some() {
+        content = content.push(c.label(lineup::ENDING, 24.).color(p.accent));
+    }
     let mut controls = row![].spacing(sizes.scale(16.0));
     for action in finite_tenfoot_actions(s, editor) {
         controls = controls.push(control(root, p, &action));
     }
     content = content.push(controls.wrap());
-    if !reviewing && let Some(reason) = editor_reason {
+    if !reviewing
+        && s.ending_lineup().is_none()
+        && let Some(reason) = editor_reason
+    {
         content = content.push(label(root, reason, 24.0).color(p.muted));
     }
     for notice in [

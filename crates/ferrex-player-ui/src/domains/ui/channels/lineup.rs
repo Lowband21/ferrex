@@ -29,6 +29,7 @@ pub(crate) struct Workspace {
     pub pending: Option<(Uuid, Intent)>,
     original: Option<Box<ChannelDraft>>,
     pub(super) review: Option<SavedOrder>,
+    pub(super) ending: Option<(Uuid, Delivery)>,
     pub(super) archive: Option<ArchiveChoice>,
 }
 
@@ -264,8 +265,132 @@ pub(super) fn update(s: &mut ChannelsState, action: Action) {
     reset_preview(s);
 }
 
+/// Bind the guide action to a delivery. Checkpoints can advance the saved
+/// position while the question is visible, but a new ticket or lineup
+/// requires another choice even if the same movie plays twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Delivery {
+    epoch: Uuid,
+    channel: Uuid,
+    session: Uuid,
+    lineup: Uuid,
+    directive: Uuid,
+    last: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuideAdvance {
+    Request(Delivery),
+    Cancel(Uuid),
+    Finish(Uuid),
+}
+
+impl ChannelsState {
+    pub(super) fn guide_delivery(&self) -> Option<Delivery> {
+        let channel = self.selected?;
+        let run = selected_session(self)?;
+        let ticket = run.ticket.as_ref()?;
+        if self.mode.mode.active_channel_id != Some(channel)
+            || self.device_id.is_nil()
+            || self.mode.mode.device_id != Some(self.device_id)
+            || ticket.channel_id != channel
+            || ticket.session_id != run.id
+            || run.status == ChannelSessionStatus::Exhausted
+            || run.lineup.entries.get(run.cursor)?.occurrence_id
+                != ticket.occurrence_id
+            || self.draft.is_some()
+            || self.upcoming.is_some()
+        {
+            return None;
+        }
+        Some(Delivery {
+            epoch: self.epoch,
+            channel,
+            session: run.id,
+            lineup: run.lineup.id,
+            directive: ticket.directive_id,
+            last: run.cursor + 1 == run.lineup.entries.len(),
+        })
+    }
+
+    pub(crate) fn ending_lineup(&self) -> Option<Uuid> {
+        let (token, delivery) = self.lineup.ending?;
+        (self.guide_delivery() == Some(delivery)).then_some(token)
+    }
+
+    pub(super) fn choose_advance(&mut self, action: GuideAdvance) -> bool {
+        if let GuideAdvance::Cancel(token) = action {
+            if self.lineup.ending.is_some_and(|(id, _)| id == token) {
+                self.lineup.ending = None;
+            }
+            return false;
+        }
+        if !self.available
+            || self.busy
+            || self.reconcile_pending
+            || self.commands.pending.is_some()
+            || self.refresh_request.is_some()
+            || self.lineup.archive.is_some()
+            || self.archive_request.is_some()
+        {
+            return false;
+        }
+        match action {
+            GuideAdvance::Request(delivery)
+                if self.ending_lineup().is_none()
+                    && self.guide_delivery() == Some(delivery) =>
+            {
+                if !delivery.last {
+                    return true;
+                }
+                self.lineup.ending = Some((Uuid::new_v4(), delivery));
+            }
+            GuideAdvance::Finish(token)
+                if self.ending_lineup() == Some(token) =>
+            {
+                self.lineup.ending = None;
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+pub(super) const ENDING: &str =
+    "Skipping ends this lineup without marking the title as watched.";
+
 pub(super) fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
     let s = &state.domains.ui.state.channels;
+    if let Some(token) = s.ending_lineup() {
+        let c = Context::new(state);
+        let actions = row![
+            control(
+                c,
+                "Cancel",
+                ChannelsMessage::GuideNext(GuideAdvance::Cancel(token)),
+                true,
+                true
+            ),
+            control(
+                c,
+                "Skip last title",
+                ChannelsMessage::GuideNext(GuideAdvance::Finish(token)),
+                !s.busy
+                    && s.commands.pending.is_none()
+                    && s.refresh_request.is_none(),
+                false
+            ),
+        ]
+        .spacing(c.scale(12.))
+        .wrap();
+        return Some(dialog(
+            c,
+            "Skip the last title?".into(),
+            ENDING,
+            actions.into(),
+        ));
+    }
     if let Some(change) = s.lineup.archive {
         return Some(archive_dialog(state, change));
     }

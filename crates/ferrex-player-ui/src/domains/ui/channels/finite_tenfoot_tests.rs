@@ -113,6 +113,7 @@ fn finite_tenfoot_native_program_uses_committed_lineup_and_next_is_finite() {
     let original = state.definitions[0].preview.entries[0].clone();
     let session_id = Uuid::new_v4();
     state.mode.mode.active_channel_id = Some(channel);
+    state.mode.mode.device_id = Some(state.device_id);
     state.mode.sessions.push(ChannelSession {
         id: session_id,
         channel_id: channel,
@@ -153,7 +154,7 @@ fn finite_tenfoot_native_program_uses_committed_lineup_and_next_is_finite() {
     )));
     assert!(has(&actions, |message| matches!(
         message,
-        ChannelsMessage::Next
+        ChannelsMessage::GuideNext(lineup::GuideAdvance::Request(_))
     )));
     assert!(!has(&actions, |message| matches!(
         message,
@@ -164,6 +165,29 @@ fn finite_tenfoot_native_program_uses_committed_lineup_and_next_is_finite() {
         finite_tenfoot_focus_ids(&state, None)
             .contains(&id(state.selected, format!("item:{occurrence}")))
     );
+    // Pause checkpoints can arrive behind this question. A replacement
+    // delivery or a second prompt must invalidate a delayed remote press.
+    let choice = lineup::GuideAdvance::Request(state.guide_delivery().unwrap());
+    assert!(!state.choose_advance(choice));
+    let first = state.ending_lineup().unwrap();
+    assert_eq!(
+        finite_tenfoot_preferred_focus(&state, None),
+        id(state.selected, "keep-watching")
+    );
+    assert!(!state.choose_advance(lineup::GuideAdvance::Cancel(first)));
+    assert!(!state.choose_advance(choice));
+    let second = state.ending_lineup().unwrap();
+    assert!(!state.choose_advance(lineup::GuideAdvance::Finish(first)));
+    state.mode.sessions[0].revision += 1;
+    assert!(state.choose_advance(lineup::GuideAdvance::Finish(second)));
+    assert!(!state.choose_advance(lineup::GuideAdvance::Finish(second)));
+    assert!(!state.choose_advance(choice));
+    let stale = state.ending_lineup().unwrap();
+    state.mode.sessions[0].ticket.as_mut().unwrap().directive_id =
+        Uuid::new_v4();
+    assert!(!state.choose_advance(lineup::GuideAdvance::Finish(stale)));
+    assert!(!state.choose_advance(choice));
+    assert_eq!(state.ending_lineup(), None);
     state.mode.mode.active_channel_id = None;
     state.mode.sessions[0].ticket = None;
     let order = state.saved_order().unwrap();

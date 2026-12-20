@@ -223,10 +223,14 @@ fn board_controls(
             controls.push(FiniteControl::new(title, message, idle, true));
         }
         if s.mode.mode.active_channel_id == s.selected {
-            if let Some(label) = skip_label(session) {
+            if let (Some(label), Some(delivery)) =
+                (skip_label(session), s.guide_delivery())
+            {
                 controls.push(FiniteControl::new(
                     label,
-                    ChannelsMessage::Next,
+                    ChannelsMessage::GuideNext(lineup::GuideAdvance::Request(
+                        delivery,
+                    )),
                     idle,
                     false,
                 ));
@@ -350,6 +354,7 @@ fn menu_scene(state: &State) -> Option<String> {
         || s.upcoming.is_some()
         || s.lineup.pending.is_some()
         || s.lineup.archive.is_some()
+        || s.ending_lineup().is_some()
         || s.reviewing_saved_order().is_some()
     {
         return None;
@@ -432,10 +437,10 @@ pub(super) fn update_review_menu(
                                     ChannelsMessage::Refresh,
                                 ) => true,
                                 (
-                                    ChannelsMessage::Next,
-                                    ChannelsMessage::Next,
-                                )
-                                | (
+                                    ChannelsMessage::GuideNext(shown),
+                                    ChannelsMessage::GuideNext(requested),
+                                ) => shown == requested,
+                                (
                                     ChannelsMessage::Exit,
                                     ChannelsMessage::Exit,
                                 )

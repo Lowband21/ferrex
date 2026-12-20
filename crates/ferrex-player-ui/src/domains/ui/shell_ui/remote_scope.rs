@@ -1985,10 +1985,11 @@ fn finite_channel_scene(
         );
     }
     format!(
-        "finite-channel:{:?}:{}:{}",
+        "finite-channel:{:?}:{}:{}:{:?}",
         channels.selected,
         channels.epoch,
-        channels.reviewing_saved_order().is_some()
+        channels.reviewing_saved_order().is_some(),
+        channels.ending_lineup()
     )
 }
 

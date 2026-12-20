@@ -1713,6 +1713,10 @@ pub fn content_input(
                 } else {
                     ChannelsMessage::PersonalDirectory
                 }
+            } else if let Some(token) = channels.ending_lineup() {
+                ChannelsMessage::GuideNext(
+                    channels::lineup::GuideAdvance::Cancel(token),
+                )
             } else if let Some(order) = channels.reviewing_saved_order() {
                 ChannelsMessage::SavedOrder(
                     channels::lineup::OrderAction::Cancel(order),
