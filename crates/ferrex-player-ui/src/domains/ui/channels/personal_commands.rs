@@ -1245,7 +1245,11 @@ pub fn board(
                 .enumerate()
                 .map(|(index, i)| ItemView {
                     media_id: i.media_id,
-                    title: i.title.clone(),
+                    title: if i.notice.is_some() {
+                        "Unavailable programme".into()
+                    } else {
+                        i.title.clone()
+                    },
                     subtitle: i
                         .notice
                         .as_ref()
@@ -1261,7 +1265,10 @@ pub fn board(
                     } else {
                         i.initial_position_ms
                     },
-                    occurrence_id: Some(i.occurrence_id),
+                    occurrence_id: i
+                        .notice
+                        .is_none()
+                        .then_some(i.occurrence_id),
                 })
                 .collect(),
         })

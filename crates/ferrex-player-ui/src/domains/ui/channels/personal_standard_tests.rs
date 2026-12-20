@@ -292,7 +292,9 @@ fn standard_channel_reruns_retain_existing_cursor_and_keep_user_edits_during_cap
         }),
     );
     let source_id = state.draft.as_ref().unwrap().sources[0].id;
-    update(&mut state, Message::NameChanged("My evening reruns".into()));
+    let first =
+        update(&mut state, Message::NameChanged("My evening reruns".into()));
+    let earlier = preview(&state, InitializationHint::RetainExisting);
     update(&mut state, Message::SetOrder(SourceOrder::Ordered));
     update(&mut state, Message::SetCaughtUp(source_id, CaughtUp::Wait));
     let retained = state.draft.clone().unwrap();
@@ -335,7 +337,23 @@ fn standard_channel_reruns_retain_existing_cursor_and_keep_user_edits_during_cap
         .is_empty()
     );
     assert_eq!(state.draft.as_ref().unwrap().id, retained.id);
-    state.preview = Some(preview(&state, InitializationHint::RetainExisting));
+    let target = ReadTarget::Preview(retained.id);
+    let current = update(
+        &mut state,
+        Message::ReadCompleted {
+            key: read_key(&first, target.clone()),
+            result: Ok(ReadResponse::Preview(earlier)),
+        },
+    );
+    assert!(!state.save_enabled());
+    let accepted = preview(&state, InitializationHint::RetainExisting);
+    update(
+        &mut state,
+        Message::ReadCompleted {
+            key: read_key(&current, target),
+            result: Ok(ReadResponse::Preview(accepted)),
+        },
+    );
     assert!(state.save_enabled());
     let effects = update(&mut state, Message::Save);
     let [

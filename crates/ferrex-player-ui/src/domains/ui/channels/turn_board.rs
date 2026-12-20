@@ -1,327 +1,761 @@
+//! A saved occurrence is always presented separately from predicted turns.
 use super::{
-    Message, PersonalState,
+    Message, PersonalState, activity,
     model::*,
+    programme::{Action, Section},
+    selection::PageStatus,
     visual::{self, Context},
 };
-use iced::{
-    Element, Length,
-    widget::{column, container, row, scrollable},
+use crate::domains::ui::channels::{
+    personal_playback, playback_bridge::personal as bridge,
 };
+use iced::{
+    Alignment, Border, Element, Font, Length,
+    widget::{column, container, progress_bar, row, scrollable},
+};
+use uuid::Uuid;
 
 pub(super) fn view<'a>(
     state: &'a PersonalState,
     c: Context<'a>,
 ) -> Element<'a, Message> {
-    if matches!(state.presentation.route, Route::Directory) {
-        return super::directory::view(state, c);
-    }
-    let Route::Board(id) = state.presentation.route else {
-        unreachable!()
+    let id = match state.presentation.route {
+        Route::Directory => return super::directory::view(state, c),
+        Route::Board(id) => id,
+        _ => unreachable!(),
     };
     let p = c.palette;
     let Some(board) = state.boards.get(&id) else {
+        let checking = state.reads.in_flight(&ReadTarget::Session(id));
         return container(
             column![
-                visual::header(c, "Turn board", true),
-                c.muted(
-                    if state.reads.in_flight(&ReadTarget::Session(id)) {
-                        "Loading your channel…"
+                c.action("All channels", Message::Back, true, false),
+                c.label(
+                    if checking {
+                        "Opening channel…"
                     } else {
-                        "Couldn’t load this channel."
+                        "Couldn’t open this channel."
                     },
-                    18.0
+                    22.
                 ),
+                c.action("Refresh channel", Message::Refresh, !checking, true),
                 visual::errors(state, c),
-                c.action("Reload channel", Message::Open(id), true, false)
             ]
-            .spacing(18),
+            .spacing(c.scale(16.)),
         )
-        .padding(c.scale(28.0))
+        .padding(c.inset())
         .into();
     };
-    let idle = state.playback_pending.is_none() && state.limits.is_some();
-    let mut strip = row![].spacing(c.scale(8.0));
-    for source in &board.sources {
-        let active = board
-            .current
+    let narrow = c.bounds.width < c.scale(610.);
+    let mut heading = row![]
+        .spacing(c.scale(16.))
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+    if !narrow {
+        heading = heading.push(super::directory::cover(
+            c,
+            id,
+            &board.title,
+            c.scale(100.),
+            c.scale(68.),
+        ));
+    }
+    heading = heading.push(
+        column![
+            c.label(&board.title, 26.).font(Font {
+                weight: iced::font::Weight::Bold,
+                ..Font::DEFAULT
+            }),
+            c.muted(
+                format!(
+                    "Personal channel  ·  {}  ·  {}",
+                    visual::order_label(board.source_order),
+                    visual::turn_label(board.turn_size)
+                ),
+                15.
+            )
+        ]
+        .width(Length::Fill)
+        .spacing(c.scale(5.)),
+    );
+    let edit = c.action(
+        if state
+            .draft
             .as_ref()
-            .is_some_and(|turn| turn.source_id == source.id);
-        strip = strip.push(c.choice(
-            &source.title,
-            active,
-            Message::EditSource {
-                channel_id: id,
-                source_id: source.id,
-            },
-            true,
-        ));
-    }
-    let mut contents = column![
-        row![
-            crate::domains::ui::artwork::entity_image(
-                c.root,
-                crate::domains::ui::artwork::Entity::Channel(id),
-                crate::domains::ui::artwork::Variant::Poster,
-                None,
-                c.scale(84.0),
-                c.scale(126.0)
-            )
-            .map(|_| Message::Noop),
-            visual::header(c, &board.title, true)
-        ]
-        .spacing(c.scale(20.0))
-        .align_y(iced::Alignment::Center),
-        row![
-            c.muted(visual::order_label(board.source_order), 15.0),
-            c.muted(visual::turn_label(board.turn_size), 15.0),
-            c.action("Sources and settings", Message::Edit(id), true, false)
-        ]
-        .spacing(c.scale(20.0))
-        .align_y(iced::Alignment::Center),
-        strip.wrap(),
-    ]
-    .spacing(c.scale(20.0));
-    if state.limits.is_none() {
-        contents = contents.push(c.muted(
-            if state.reads.in_flight(&ReadTarget::Directory) {
-                "Checking channel playback availability…"
-            } else if state.capability_checked {
-                "Channel playback isn’t available on this server."
-            } else {
-                "Couldn’t check channel playback. Reload to try again."
-            },
-            15.0,
-        ));
-        contents = contents.push(c.action(
-            "Reload channel",
-            Message::Refresh,
-            true,
-            false,
-        ));
-    }
-    if state.playback_pending.is_some() {
-        contents = contents.push(c.muted(if state.playback_error.is_some() { "Playback action isn’t confirmed. Resolve its original request before continuing." }
-            else { "Waiting for playback acknowledgement…" }, 15.0));
-    }
-    if let Some(error) = &state.playback_error {
-        contents = contents.push(c.label(error.to_string(), 15.0));
-        contents = contents.push(if state.playback_pending.is_some() {
-            c.action(
-                "Retry playback action",
-                Message::RetryPlayback,
-                true,
-                true,
-            )
-        } else {
-            c.action("Reload channel", Message::Refresh, true, false)
-        });
-    }
-    if state.playback_error.as_ref().is_some_and(|e| matches!(&e.code, ferrex_player_api::channels::PersonalChannelCode::OtherServer(code) if code == "channel_playback_owned_by_another_device")) {
-        contents = contents.push(c.action("Play this channel here", Message::TakeOver(id), idle, true));
-    }
-    if let Some(current) = &board.current {
-        let mut current_content = column![
-            row![
-                c.label("Current turn", 18.0),
-                c.muted(&current.source_title, 15.0),
-                c.muted(visual::progress_label(current.progress), 12.0)
-            ]
-            .spacing(c.scale(18.0))
-        ]
-        .spacing(c.scale(14.0));
-        for (index, item) in current.items.iter().enumerate() {
-            current_content = current_content.push(item_row(
-                c,
-                item,
-                index == board.item_index,
-                &current.key,
-            ));
-        }
-        let mut controls = row![].spacing(c.scale(10.0));
-        if board.status == PlaybackStatus::NeedsAttention {
-            controls = controls
-                .push(c.label("Couldn’t play this item.", 15.0))
-                .push(c.action("Retry", Message::RetryCurrent(id), idle, true));
-        } else if board.status != PlaybackStatus::Playing
-            || !crate::domains::ui::channels::personal_playback::has_local_playback(c.root, id)
+            .and_then(|d| d.editing)
+            .is_some_and(|(channel, _)| channel == id)
         {
-            controls = controls.push(c.action(
-                if board.has_started { "Resume" } else { "Play" },
-                if board.has_started {
-                    Message::Resume(id)
-                } else {
-                    Message::Play(id)
-                },
-                idle,
+            "Continue draft"
+        } else {
+            "Edit sources & schedule"
+        },
+        Message::Edit(id),
+        true,
+        false,
+    );
+    let mut nav = row![c.action("All channels", Message::Back, true, false)]
+        .align_y(Alignment::Center)
+        .spacing(c.scale(10.));
+    let activity = activity::advertised(state);
+    let section = if state.section == Section::Activity && !activity {
+        Section::Programme
+    } else {
+        state.section
+    };
+    for (value, label) in [
+        (Section::Programme, "Programme"),
+        (Section::Schedule, "Schedule"),
+        (Section::Activity, "Recent activity"),
+    ] {
+        if value != Section::Activity || activity {
+            nav = nav.push(c.action(
+                label,
+                Message::Programme(Action::Switch {
+                    scene: state.scene,
+                    section: value,
+                }),
                 true,
+                value == section,
             ));
         }
-        controls = controls
-            .push(c.action("Next turn", Message::NextTurn(id), idle, false))
-            .push(c.action("Exit channel", Message::Exit(id), idle, false));
-        current_content = current_content.push(controls.wrap());
-        contents = contents.push(
-            container(current_content)
-                .padding(c.scale(20.0))
-                .width(Length::Fill)
-                .style(move |_| container::Style {
-                    border: iced::Border {
-                        color: p.accent,
-                        width: 2.0,
-                        radius: 4.0.into(),
-                    },
-                    ..p.panel(p.panel)
-                }),
-        );
+    }
+    let mut content = column![nav.wrap()]
+        .spacing(c.scale(18.))
+        .width(Length::Fill);
+    if narrow {
+        content = content.push(heading).push(edit);
     } else {
-        let empty = board.sources.is_empty();
-        let explanation = if empty {
-            "This channel has no sources. Its settings and saved progress are kept."
-        } else if board.status == PlaybackStatus::Waiting {
-            "All caught up. Your sources are waiting for new episodes."
-        } else {
-            "Your first turn starts when you press Play."
-        };
-        contents = contents.push(
-            container(
-                column![
-                    c.label("Current turn", 18.0),
-                    c.muted(explanation, 15.0),
-                    if empty {
-                        c.action("Add source", Message::Edit(id), true, true)
-                    } else {
-                        c.action("Play", Message::Play(id), idle, true)
+        content = content.push(heading.push(edit));
+    }
+    content = content.push(visual::errors(state, c));
+    match section {
+        Section::Programme => {
+            content = content.push(spotlight(state, c, board));
+            if let Some(turn) = &board.current {
+                if turn.items.len() > board.item_index + 1 {
+                    content = content.push(c.label("Next in this turn", 19.));
+                    for (index, item) in
+                        turn.items.iter().enumerate().skip(board.item_index + 1)
+                    {
+                        content = content
+                            .push(committed_row(state, c, item, index, turn));
                     }
-                ]
-                .spacing(c.scale(16.0)),
-            )
-            .padding(c.scale(24.0))
-            .width(Length::Fill)
-            .style(move |_| p.panel(p.panel)),
-        );
+                }
+                if board.item_index > 0 {
+                    content =
+                        content.push(c.muted("Earlier in this turn", 16.));
+                    for (index, item) in
+                        turn.items.iter().take(board.item_index).enumerate()
+                    {
+                        content = content
+                            .push(committed_row(state, c, item, index, turn));
+                    }
+                }
+            }
+            content = content.push(forecast(state, c, &board.future));
+        }
+        Section::Activity => content = content.push(history(state, c, id)),
+        Section::Schedule => content = content.push(schedule(state, c, board)),
     }
-    if board.status == PlaybackStatus::Waiting {
-        contents = contents.push(
-            row![
-                c.action("Refresh", Message::Refresh, true, false),
-                c.action("Next turn", Message::NextTurn(id), idle, true),
-                c.action("Exit channel", Message::Exit(id), idle, false),
-            ]
-            .spacing(c.scale(10.0)),
-        );
-    }
-    contents = contents.push(forecast(state, c, &board.future));
-    contents = contents.push(visual::errors(state, c));
+    let id = iced::widget::Id::from(format!("personal-board:{id}"));
     container(
-        scrollable(contents)
-            .id(iced::widget::Id::from(format!("personal-board:{id}")))
-            .on_scroll(|v| Message::BoardScrolled(v.absolute_offset().y)),
+        scrollable(
+            container(content)
+                .padding(iced::Padding::ZERO.right(c.scale(16.)))
+                .width(Length::Fill),
+        )
+        .id(id)
+        .on_scroll(|v| Message::BoardScrolled(v.absolute_offset().y))
+        .height(Length::Fill),
     )
-    .padding(c.scale(28.0))
+    .padding(c.inset())
     .width(Length::Fill)
     .height(Length::Fill)
     .style(move |_| p.panel(p.background))
     .into()
 }
-pub(super) fn item_row<'a>(
+
+fn schedule<'a>(
+    state: &'a PersonalState,
     c: Context<'a>,
-    item: &'a ItemView,
-    current: bool,
-    turn_key: &str,
+    board: &'a Board,
 ) -> Element<'a, Message> {
-    let p = c.palette;
-    let mut labels =
-        column![c.label(&item.title, if current { 22.0 } else { 18.0 })]
-            .spacing(c.scale(6.0))
-            .width(Length::Fill);
-    if let Some(subtitle) = c.item_subtitle(item) {
-        labels = labels.push(c.muted(subtitle, 12.0));
-    }
-    labels = labels.push(c.muted(visual::duration(item.duration_ms), 12.0));
-    if current && item.position_ms > 0 {
-        labels = labels.push(c.muted(
-            format!(
-                "Resume at {}:{:02}",
-                item.position_ms / 60_000,
-                item.position_ms / 1000 % 60
-            ),
-            15.0,
+    let mut content = column![
+        c.label("Sources", 20.),
+        c.muted(
+            "Each source gets a turn. Open one to change how it plays.",
+            15.
+        )
+    ]
+    .spacing(c.scale(10.));
+    if board.sources.is_empty() {
+        content = content.push(c.muted(
+            "Use Edit sources & schedule to add a series or collection.",
+            15.,
         ));
     }
-    if current {
-        labels = labels.push(c.action(
-            "Watch record",
-            Message::Watch(item.media_id),
+    for (index, source) in board.sources.iter().enumerate() {
+        let active = board
+            .current
+            .as_ref()
+            .is_some_and(|turn| turn.source_id == source.id);
+        let label = format!(
+            "{:02}   {}   ·   {}{}{}",
+            index + 1,
+            source.title,
+            visual::progress_label(source.progress),
+            if source.caught_up == CaughtUp::Repeat {
+                "   ·   Repeat when caught up"
+            } else {
+                ""
+            },
+            if active { "   ·   Current turn" } else { "" }
+        );
+        content = content.push(c.choice(
+            label,
+            active,
+            Message::EditSource {
+                channel_id: board.channel_id,
+                source_id: source.id,
+            },
             true,
+        ));
+    }
+    if let Some(saved) = super::episodes::saved(state, c, board) {
+        content = content.push(saved);
+    }
+    content.into()
+}
+
+fn history<'a>(
+    state: &'a PersonalState,
+    c: Context<'a>,
+    id: Uuid,
+) -> Element<'a, Message> {
+    let view = &state.activity;
+    let matching = view.channel_id == Some(id);
+    let loading = matching
+        && view
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.scene == state.scene);
+    let rows = if matching { activity::rows(state) } else { &[] };
+    let mut content = column![
+        row![
+            c.label("Recent activity", 20.),
+            c.action(
+                if loading {
+                    "Checking…"
+                } else {
+                    "Refresh activity"
+                },
+                Message::Activity(activity::Message::Load(id)),
+                !loading,
+                false
+            )
+        ]
+        .spacing(c.scale(12.))
+        .wrap(),
+        c.muted("What played and what you skipped on this channel.", 15.)
+    ]
+    .spacing(c.scale(12.));
+    if !loading && matching && rows.is_empty() {
+        let note = match view.status {
+            PageStatus::Failed => {
+                "Couldn’t load activity. Refresh to try again."
+            }
+            PageStatus::Unsupported => {
+                "Recent activity isn’t available on this server."
+            }
+            PageStatus::Loaded
+                if view
+                    .scope
+                    .as_ref()
+                    .is_some_and(|(_, scene)| *scene == state.scene) =>
+            {
+                "Nothing has played on this channel yet."
+            }
+            _ => "Refresh to see the latest activity.",
+        };
+        content = content.push(c.muted(note, 16.));
+    }
+    for event in rows {
+        let name = event
+            .item
+            .as_ref()
+            .map(|item| item.title.as_str())
+            .unwrap_or("Unavailable programme");
+        let mut lines = column![c.label(name, 17.)]
+            .width(Length::Fill)
+            .spacing(c.scale(4.));
+        if let Some(subtitle) = visual::activity_subtitle(c.root, event) {
+            lines = lines.push(c.muted(subtitle, 14.));
+        }
+        if let Some(at) =
+            chrono::DateTime::from_timestamp_millis(event.recorded_at_ms)
+        {
+            lines = lines.push(
+                c.muted(
+                    at.with_timezone(&chrono::Local)
+                        .format("%e %b %Y  ·  %H:%M")
+                        .to_string(),
+                    13.,
+                ),
+            );
+        }
+        let p = c.palette;
+        content = content.push(
+            container(
+                row![
+                    c.label(visual::activity_label(event), 15.)
+                        .width(c.scale(82.))
+                        .color(p.accent),
+                    lines
+                ]
+                .spacing(c.scale(14.))
+                .align_y(Alignment::Center),
+            )
+            .padding(c.scale(14.))
+            .style(move |_| p.panel(p.panel)),
+        );
+    }
+    if matching && view.next_cursor.is_some() && !rows.is_empty() {
+        content = content.push(c.action(
+            "Earlier activity",
+            Message::Activity(activity::Message::More),
+            !loading,
             false,
         ));
     }
-    container(
-        row![
-            c.artwork(
-                item.media_id,
-                format!("personal-turn:{turn_key}:{:?}", item.media_id),
-                if current { 120.0 } else { 64.0 }
-            ),
-            labels
-        ]
-        .spacing(c.scale(20.0))
-        .align_y(iced::Alignment::Center),
-    )
-    .padding(c.scale(10.0))
-    .width(Length::Fill)
-    .style(move |_| p.panel(if current { p.raised } else { p.panel }))
-    .into()
+    content.into()
 }
+
+fn detail<'a>(
+    state: &PersonalState,
+    c: Context<'a>,
+    turn: &TurnView,
+    index: usize,
+    item: &ItemView,
+) -> Element<'a, Message> {
+    c.action(
+        "Details",
+        Message::Programme(Action::Details {
+            scene: state.scene,
+            turn: turn.key.clone(),
+            position: index,
+            media: item.media_id,
+            occurrence: item.occurrence_id,
+        }),
+        true,
+        false,
+    )
+}
+
+fn labels(c: Context<'_>, item: &ItemView) -> String {
+    let mut parts = Vec::new();
+    if let Some(subtitle) = c.item_subtitle(item) {
+        parts.push(subtitle);
+    }
+    parts.push(visual::duration(item.duration_ms));
+    parts.join("  ·  ")
+}
+
+fn committed_row<'a>(
+    state: &PersonalState,
+    c: Context<'a>,
+    item: &'a ItemView,
+    index: usize,
+    turn: &TurnView,
+) -> Element<'a, Message> {
+    let p = c.palette;
+    let mut line = row![c.muted(format!("{:02}", index + 1), 15.)]
+        .spacing(c.scale(16.))
+        .align_y(Alignment::Center);
+    if c.bounds.width > c.scale(650.) && item.occurrence_id.is_some() {
+        line = line.push(c.artwork(
+            item.media_id,
+            format!("channel-item:{:?}", item.occurrence_id),
+            44.,
+        ));
+    }
+    let mut name = column![c.label(&item.title, 17.)]
+        .spacing(c.scale(4.))
+        .width(Length::Fill);
+    if item.occurrence_id.is_some() {
+        name = name.push(c.muted(labels(c, item), 14.));
+    } else if let Some(message) = &item.subtitle {
+        name = name.push(c.muted(message, 14.));
+    }
+    line = line.push(name);
+    if item.occurrence_id.is_some() {
+        line = line.push(detail(state, c, turn, index, item));
+    }
+    container(line)
+        .width(Length::Fill)
+        .padding(c.scale(14.))
+        .style(move |_| container::Style {
+            border: iced::border::rounded(10.),
+            ..p.panel(p.panel)
+        })
+        .into()
+}
+fn spotlight<'a>(
+    state: &'a PersonalState,
+    c: Context<'a>,
+    board: &'a Board,
+) -> Element<'a, Message> {
+    let id = board.channel_id;
+    let p = c.palette;
+    let local = personal_playback::has_local_playback(c.root, id);
+    let retained = bridge::retained_ticket(c.root)
+        .is_some_and(|ticket| ticket.ticket.channel_id == id);
+    let channel_state = &c.root.domains.ui.state.channels;
+    let selected = personal_playback::authoritative_mode(channel_state)
+        .active_channel_id
+        == Some(id)
+        || state
+            .guide
+            .facts
+            .get(&id)
+            .is_some_and(|entry| entry.selected);
+    let busy = state.playback_pending.is_some();
+    let idle = !busy && state.limits.is_some();
+    let mut body = column![].width(Length::Fill).spacing(c.scale(10.));
+    let mut controls = row![].spacing(c.scale(9.)).align_y(Alignment::Center);
+    let mut poster = None;
+    let takeover = state.takeover_offered(id);
+    if let Some(turn) = &board.current {
+        let top = if local {
+            "Playing here"
+        } else if board.status == PlaybackStatus::NeedsAttention {
+            "Needs attention"
+        } else {
+            "Current programme"
+        };
+        body = body.push(
+            c.label(
+                format!(
+                    "{top}  ·  {} of {} in this turn",
+                    board.item_index + 1,
+                    turn.items.len()
+                ),
+                15.,
+            )
+            .color(p.accent),
+        );
+        if let Some(item) = turn.items.get(board.item_index) {
+            body = body.push(c.label(&item.title, 23.).font(Font {
+                weight: iced::font::Weight::Semibold,
+                ..Font::DEFAULT
+            }));
+            if item.occurrence_id.is_some() {
+                if c.bounds.width >= c.scale(625.) {
+                    poster = Some(c.artwork(
+                        item.media_id,
+                        format!("channel-current:{}", turn.key),
+                        if c.short() { 82. } else { 116. },
+                    ));
+                }
+                let subtitle = c.item_subtitle(item);
+                let series = subtitle
+                    .as_deref()
+                    .and_then(|detail| detail.split('·').next())
+                    .map(str::trim);
+                let progress = visual::progress_label(turn.progress);
+                let source = if series == Some(turn.source_title.trim()) {
+                    progress.to_owned()
+                } else {
+                    format!("{}  ·  {progress}", turn.source_title)
+                };
+                body = body
+                    .push(c.muted(labels(c, item), 15.))
+                    .push(c.muted(source, 14.));
+                if item.position_ms >= 1000 {
+                    let text = super::directory::clock(item.position_ms);
+                    let mut resume = row![
+                        c.label(format!("Resume at {text}"), 14.)
+                            .color(p.accent)
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(c.scale(16.));
+                    if let Some(duration) = item.duration_ms.filter(|d| *d != 0)
+                    {
+                        resume = resume.push(
+                            progress_bar(
+                                0.0..=1.,
+                                (item.position_ms as f32 / duration as f32)
+                                    .min(1.),
+                            )
+                            .girth(c.scale(4.))
+                            .length(Length::Fill),
+                        );
+                    }
+                    body = body.push(resume);
+                }
+            } else if let Some(note) = &item.subtitle {
+                body = body.push(c.muted(note, 15.));
+            }
+        }
+        if !takeover {
+            if board.status == PlaybackStatus::NeedsAttention {
+                controls = controls.push(c.action(
+                    "Retry programme",
+                    if retained {
+                        Message::RetryCurrent(id)
+                    } else {
+                        Message::Resume(id)
+                    },
+                    idle,
+                    true,
+                ));
+            } else if !local {
+                controls = controls.push(c.action(
+                    if board.has_started {
+                        "Resume"
+                    } else {
+                        "Play channel"
+                    },
+                    if board.has_started {
+                        Message::Resume(id)
+                    } else {
+                        Message::Play(id)
+                    },
+                    idle,
+                    true,
+                ));
+            }
+            if retained {
+                controls = controls.push(c.action(
+                    "Next turn",
+                    Message::NextTurn(id),
+                    idle,
+                    false,
+                ));
+            }
+        }
+        if let Some(item) = turn
+            .items
+            .get(board.item_index)
+            .filter(|i| i.occurrence_id.is_some())
+        {
+            controls = controls
+                .push(detail(state, c, turn, board.item_index, item))
+                .push(c.action(
+                    "Watch record",
+                    Message::Watch(item.media_id),
+                    true,
+                    false,
+                ));
+        }
+    } else if board.sources.is_empty() {
+        body = body
+            .push(c.label("Add a source to start watching", 21.))
+            .push(
+                c.muted("Your settings and channel progress are saved.", 15.),
+            );
+        controls = controls.push(c.action(
+            "Choose sources",
+            Message::Edit(id),
+            true,
+            true,
+        ));
+    } else if board.status == PlaybackStatus::Waiting {
+        body = body
+            .push(c.label("All caught up", 22.))
+            .push(c.muted("This channel is waiting for new episodes.", 15.));
+        if !takeover {
+            controls = controls.push(c.action(
+                "Check for episodes",
+                Message::NextTurn(id),
+                idle,
+                true,
+            ));
+        }
+    } else {
+        if let Some(first) = board
+            .future
+            .turns
+            .first()
+            .filter(|_| !board.future.stale && state.forecast_error.is_none())
+            .and_then(|turn| turn.items.first())
+        {
+            body = body
+                .push(c.label("First up  ·  Preview", 15.).color(p.accent))
+                .push(c.label(&first.title, 22.))
+                .push(c.muted(labels(c, first), 15.));
+        } else {
+            body = body.push(c.label("Ready to play", 21.));
+        }
+        body = body.push(
+            c.muted("The first turn is chosen when you press Play.", 15.),
+        );
+        if !takeover {
+            controls = controls.push(c.action(
+                "Play channel",
+                Message::Play(id),
+                idle,
+                true,
+            ));
+        }
+    }
+    if takeover {
+        body=body.push(c.muted("Another device is using Channels. Playing here will stop playback there.",15.));
+        controls = controls.push(c.action(
+            "Move playback here",
+            Message::TakeOver(id),
+            idle,
+            true,
+        ));
+    } else if selected || retained || local {
+        controls = controls.push(c.action(
+            "Exit channel",
+            Message::Exit(id),
+            idle,
+            false,
+        ));
+    }
+    body = body.push(controls.wrap());
+    if state.limits.is_none() {
+        let checking = state.reads.in_flight(&ReadTarget::Directory);
+        body = body.push(c.muted(
+            if checking {
+                "Checking playback…"
+            } else if state.capability_checked {
+                "Channel playback isn’t available on this server."
+            } else {
+                "Refresh the channel to check playback availability."
+            },
+            15.,
+        ));
+    }
+    if busy {
+        body=body.push(c.muted(if state.playback_error.is_some(){
+            "The playback action isn’t confirmed. Retry the original request before continuing."
+        }else{"Waiting for playback confirmation…"},15.));
+    }
+    if let Some(error) = state.playback_error_for(id)
+        && !takeover
+    {
+        body = body.push(c.label(error.to_string(), 15.)).push(if busy {
+            c.action(
+                "Retry original action",
+                Message::RetryPlayback,
+                true,
+                true,
+            )
+        } else {
+            c.action("Refresh channel", Message::Refresh, true, false)
+        });
+    }
+    let mut lead = row![].align_y(Alignment::Center).spacing(c.scale(22.));
+    if let Some(poster) = poster {
+        lead = lead.push(poster);
+    }
+    container(lead.push(body))
+        .padding(c.scale(if c.short() { 14. } else { 20. }))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            border: Border {
+                color: p.accent.scale_alpha(0.60),
+                width: 1.,
+                radius: 14.0.into(),
+            },
+            ..p.panel(p.panel)
+        })
+        .into()
+}
+
 pub(super) fn forecast<'a>(
     state: &'a PersonalState,
     c: Context<'a>,
     forecast: &'a ForecastView,
 ) -> Element<'a, Message> {
-    let mut content = column![
-        row![
-            c.label("Upcoming turns", 18.0),
-            c.action("Refresh", Message::Refresh, true, false)
-        ]
-        .spacing(c.scale(18.0))
-    ]
-    .spacing(c.scale(14.0));
-    if let Some(error) = &state.forecast_error {
-        content = content
-            .push(c.label("Couldn’t update upcoming turns.", 15.0))
-            .push(c.muted(error, 12.0));
-    } else if forecast.stale {
-        content = content.push(c.muted("Upcoming turns need a refresh.", 15.0));
-    }
-    let mut groups = row![].spacing(c.scale(14.0));
-    for turn in forecast.turns.iter().take(state.forecast_groups.max(3)) {
-        let mut group = column![
-            c.label(&turn.source_title, 18.0),
-            c.muted(visual::progress_label(turn.progress), 12.0)
-        ]
-        .spacing(c.scale(8.0));
-        for item in &turn.items {
-            let mut labels = column![c.label(&item.title, 15.0)].spacing(4);
-            if let Some(subtitle) = c.item_subtitle(item) {
-                labels = labels.push(c.muted(subtitle, 12.0));
-            }
-            group = group.push(
-                labels.push(c.muted(visual::duration(item.duration_ms), 12.0)),
-            );
-        }
-        if turn.partial {
-            group = group.push(c.muted("Preview continues", 12.0));
-        }
-        let p = c.palette;
-        groups = groups.push(
-            container(group)
-                .padding(c.scale(16.0))
-                .width(Length::Fill)
-                .style(move |_| p.panel(p.panel)),
+    let p = c.palette;
+    let board = matches!(state.presentation.route, Route::Board(_));
+    let mut content = column![].spacing(c.scale(12.));
+    if board {
+        content = content.push(
+            row![
+                c.label("Upcoming turns", 20.).width(Length::Fill),
+                c.action("Refresh preview", Message::Refresh, true, false)
+            ]
+            .spacing(c.scale(12.))
+            .align_y(Alignment::Center),
         );
     }
-    content = content.push(groups);
-    if forecast.turns.len() > state.forecast_groups.max(3) {
+    if board && let Some(error) = &state.forecast_error {
+        return content
+            .push(c.label("Couldn’t update upcoming turns.", 15.))
+            .push(c.muted(error, 14.))
+            .into();
+    }
+    if forecast.stale {
+        return content
+            .push(c.muted("Refresh to see the latest preview.", 15.))
+            .into();
+    }
+    if !forecast.turns.is_empty() {
+        content = content.push(
+            c.muted("Preview  ·  What you watch can change this order.", 15.),
+        );
+    } else if forecast.notices.is_empty() {
+        content = content.push(c.muted("No upcoming turns to show.", 15.));
+    }
+    let show = state.forecast_groups.max(3);
+    for (n, turn) in forecast.turns.iter().enumerate().take(show) {
+        let mut group = column![
+            c.label(format!("{:02}   {}", n + 1, turn.source_title), 17.)
+                .color(p.accent),
+            c.muted(visual::progress_label(turn.progress), 13.)
+        ]
+        .spacing(c.scale(10.))
+        .width(Length::Fill);
+        for (index, item) in turn.items.iter().enumerate() {
+            let mut line =
+                row![].align_y(Alignment::Center).spacing(c.scale(14.));
+            if board && c.bounds.width > c.scale(650.) {
+                line = line.push(c.artwork(
+                    item.media_id,
+                    format!("channel-forecast:{}:{index}", turn.key),
+                    40.,
+                ));
+            }
+            let mut labels = column![
+                c.label(&item.title, 16.),
+                c.muted(labels(c, item), 14.)
+            ]
+            .spacing(c.scale(4.))
+            .width(Length::Fill);
+            if item.position_ms >= 1000 {
+                labels = labels.push(c.muted(
+                    format!(
+                        "Resume at {}",
+                        super::directory::clock(item.position_ms)
+                    ),
+                    13.,
+                ));
+            }
+            line = line.push(labels);
+            if board {
+                line = line.push(detail(state, c, turn, index, item));
+            }
+            group = group.push(line);
+        }
+        if turn.partial {
+            group = group
+                .push(c.muted("This turn continues beyond the preview.", 14.));
+        }
+        content = content.push(
+            container(group)
+                .padding(c.scale(16.))
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    border: iced::border::rounded(10.),
+                    ..p.panel(p.panel)
+                }),
+        );
+    }
+    if forecast.turns.len() > show {
         content = content.push(c.action(
             "Show more turns",
             Message::ShowMoreForecast,
@@ -329,25 +763,26 @@ pub(super) fn forecast<'a>(
             false,
         ));
     }
-    let mut notices = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
     for notice in &forecast.notices {
-        if !notices.insert(&notice.message) {
-            continue;
+        if seen.insert(&notice.message) {
+            content = content.push(c.muted(&notice.message, 15.));
         }
-        content = content.push(c.muted(&notice.message, 15.0));
     }
     if forecast.has_more {
-        content =
-            content.push(c.muted("More turns follow as you watch.", 12.0));
+        content = content.push(c.muted("More turns follow as you watch.", 14.));
     }
-    if forecast.evaluated_at > 0 {
-        if let Some(at) =
+    if forecast.evaluated_at > 0
+        && let Some(at) =
             chrono::DateTime::from_timestamp_millis(forecast.evaluated_at)
-        {
-            content = content.push(
-                c.muted(format!("Updated {}", at.format("%H:%M UTC")), 12.0),
-            );
-        }
+    {
+        content = content.push(c.muted(
+            format!(
+                "Updated {}",
+                at.with_timezone(&chrono::Local).format("%H:%M")
+            ),
+            13.,
+        ));
     }
     content.into()
 }

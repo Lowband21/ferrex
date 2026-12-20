@@ -1,5 +1,5 @@
 viewport: 1440x900
 mode: Immediate
-preset: DesktopChannelsBrowse
+preset: DesktopChannelsTurn
 -----
-click "Edit"
+click "Edit sources & schedule"

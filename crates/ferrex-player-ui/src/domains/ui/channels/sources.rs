@@ -19,6 +19,25 @@ pub(super) fn view<'a>(
             .label("Open a channel to manage its sources.", 18.0)
             .into();
     };
+    if let Some(editor) = &state.episodes {
+        return super::episodes::view(state, c, editor);
+    }
+    if state.discard == Some((draft.id, draft.generation))
+        && !state.unresolved_save(draft.id)
+    {
+        let p = c.palette;
+        return container(scrollable(column![
+            c.label("Discard this draft?",24.),
+            c.label(if draft.title.trim().is_empty(){"Untitled channel"}else{draft.title.trim()},19.),
+            c.muted("You’ll lose your unsaved changes. Your saved channels and progress will stay as they are.",16.),
+            row![
+                c.action("Keep editing",Message::AskDiscard(false),true,true),
+                c.action("Discard draft",Message::CancelEditing,true,false),
+            ].spacing(c.scale(10.)).wrap()
+        ].spacing(c.scale(16.)).max_width(c.scale(540.))))
+            .padding(c.inset()).center(Length::Fill)
+            .style(move |_|p.panel(p.background)).into();
+    }
     match state.presentation.route {
         Route::SourceSettings(_, id) => source_settings(state, c, draft, id),
         Route::TurnSettings(_) => turn_settings(state, c, draft),
@@ -31,8 +50,16 @@ fn sources<'a>(
     draft: &'a Draft,
 ) -> Element<'a, Message> {
     let p = c.palette;
+    let schedule = state
+        .limits
+        .as_ref()
+        .and_then(|l| draft.turn_size(l).ok())
+        .map(visual::turn_label)
+        .unwrap_or_else(|| "Check turn length".to_owned());
+    let max = state.limits.as_ref().map_or(0, |l| l.max_sources);
     let mut list = column![
-        text_input("Channel name", &draft.title)
+        c.label("Channel name", 16.),
+        text_input("e.g. Sunday mysteries", &draft.title)
             .id(iced::widget::Id::from(format!(
                 "personal-name:{:?}",
                 draft.id
@@ -40,22 +67,62 @@ fn sources<'a>(
             .on_input(Message::NameChanged)
             .padding(c.scale(12.0))
             .size(c.scale(22.0)),
+        container(
+            column![
+                c.label("Schedule", 18.),
+                c.muted(
+                    format!(
+                        "{}   ·   {schedule}",
+                        visual::order_label(draft.source_order)
+                    ),
+                    15.
+                ),
+                c.action(
+                    "Edit schedule",
+                    Message::OpenTurnSettings,
+                    true,
+                    false
+                )
+            ]
+            .spacing(c.scale(8.))
+        )
+        .padding(c.scale(14.))
+        .width(Length::Fill)
+        .style(move |_| p.panel(p.panel)),
         row![
-            c.muted(visual::order_label(draft.source_order), 15.0),
+            c.label(format!("Sources   ·   {}", draft.sources.len()), 19.),
             c.action(
-                "Change turn settings",
-                Message::OpenTurnSettings,
-                true,
-                false
+                "Add source",
+                Message::AddSource,
+                draft.sources.len() < max,
+                draft.sources.is_empty()
             )
         ]
-        .spacing(c.scale(12.0)),
+        .spacing(c.scale(16.))
+        .align_y(iced::Alignment::Center)
+        .wrap(),
     ]
-    .spacing(c.scale(18.0));
+    .spacing(c.scale(12.0));
+    if draft.sources.len() >= max && max > 0 {
+        list = list.push(
+            c.muted(format!("This server allows up to {max} sources."), 14.),
+        );
+    }
     for (index, source) in draft.sources.iter().enumerate() {
         let mut details = column![
-            c.label(&source.title, 18.0),
-            c.muted(visual::progress_label(source.progress), 12.0)
+            c.label(format!("{:02}    {}", index + 1, source.title), 18.0),
+            c.muted(
+                format!(
+                    "{}   ·   {}",
+                    visual::progress_label(source.progress),
+                    if source.caught_up == CaughtUp::Repeat {
+                        "Repeat when caught up"
+                    } else {
+                        "Wait for new releases"
+                    }
+                ),
+                14.0
+            )
         ]
         .spacing(c.scale(6.0))
         .width(Length::Fill);
@@ -72,7 +139,7 @@ fn sources<'a>(
                         "Move to the next series after finishing the series"
                     }
                 },
-                12.0,
+                14.0,
             ));
         }
         let mut source_content = row![details]
@@ -90,7 +157,12 @@ fn sources<'a>(
             .spacing(c.scale(16.0));
         }
         let controls = row![
-            c.action("Settings", Message::OpenSource(source.id), true, false),
+            c.action(
+                "Source settings",
+                Message::OpenSource(source.id),
+                true,
+                false
+            ),
             c.action(
                 "Move earlier",
                 Message::MoveSource(source.id, false),
@@ -122,13 +194,9 @@ fn sources<'a>(
             15.0,
         ));
     }
-    list = list.push(c.action(
-        "Add source",
-        Message::AddSource,
-        draft.sources.len()
-            < state.limits.as_ref().map_or(0, |l| l.max_sources),
-        false,
-    ));
+    if let Some(choices) = super::episodes::choices(state, c, draft) {
+        list = list.push(choices);
+    }
     let preview = preview(state, c);
     let save_blocked_reason = state.save_blocked_reason();
     let mut footer = column![].spacing(c.scale(8.0));
@@ -147,13 +215,28 @@ fn sources<'a>(
                 save_blocked_reason.is_none(),
                 true
             ),
-            c.action("Cancel", Message::CancelEditing, true, false)
+            c.action("Keep draft", Message::Back, true, false),
+            c.action(
+                "Discard…",
+                Message::AskDiscard(true),
+                !state.unresolved_save(draft.id),
+                false
+            )
         ]
-        .spacing(c.scale(12.0)),
+        .spacing(c.scale(10.0))
+        .wrap(),
     );
     container(
         column![
-            visual::header(c, "Sources and forecast", true),
+            visual::header(
+                c,
+                if draft.editing.is_some() {
+                    "Edit personal channel"
+                } else {
+                    "New personal channel"
+                },
+                false
+            ),
             visual::errors(state, c),
             c.split(
                 list.into(),
@@ -165,7 +248,7 @@ fn sources<'a>(
             ),
             footer,
         ]
-        .spacing(c.scale(18.0)),
+        .spacing(c.scale(if c.short() { 10. } else { 18. })),
     )
     .padding(c.inset())
     .width(Length::Fill)
@@ -180,7 +263,8 @@ fn preview<'a>(
     let Some(draft) = &state.draft else {
         return column![].into();
     };
-    let mut content = column![c.label("Forecast", 18.0)].spacing(c.scale(14.0));
+    let mut content =
+        column![c.label("Schedule preview", 20.0)].spacing(c.scale(14.0));
     if let Some(review) = state
         .definition_review
         .as_ref()
@@ -256,16 +340,34 @@ fn preview<'a>(
             true,
             false,
         ));
-        return scrollable(content).height(Length::Fill).into();
+        return content.into();
     }
     if state.reads.in_flight(&ReadTarget::Preview(draft.id)) {
-        content = content.push(c.muted("Updating preview…", 15.0));
-    }
-    if let Some(error) = &state.forecast_error {
+        content = content.push(c.muted(
+            if state.preview.is_some() {
+                "Updating… The last preview is shown below."
+            } else {
+                "Updating preview…"
+            },
+            15.0,
+        ));
+    } else if let Some(error) = &state.forecast_error {
         content = content
             .push(c.label("Couldn’t update upcoming turns.", 15.0))
             .push(c.muted(error, 12.0))
             .push(c.action("Retry preview", Message::Refresh, true, false));
+        return content.into();
+    } else if state
+        .limits
+        .as_ref()
+        .is_some_and(|l| draft.validate(l).is_ok())
+    {
+        content = content.push(c.action(
+            "Refresh preview",
+            Message::Refresh,
+            true,
+            false,
+        ));
     }
     if let Some(preview) = &state.preview {
         if preview.generation != draft.generation {
@@ -292,7 +394,8 @@ fn preview<'a>(
                             false
                         )
                     ]
-                    .spacing(c.scale(10.0)),
+                    .spacing(c.scale(10.0))
+                    .wrap(),
                 );
             }
         }
@@ -438,7 +541,7 @@ fn turn_settings<'a>(
 ) -> Element<'a, Message> {
     let p = c.palette;
     let mut settings =
-        column![c.label("Source order", 18.0)].spacing(c.scale(12.0));
+        column![c.label("Source order", 18.0),c.muted("Each source gets a turn. Play them in the listed order or shuffle once per round.",15.)].spacing(c.scale(12.0));
     for value in [SourceOrder::ShuffledRounds, SourceOrder::Ordered] {
         if state
             .limits
@@ -483,7 +586,13 @@ fn turn_settings<'a>(
                     .on_input(Message::EpisodeInput)
                     .padding(c.scale(12.0)),
             )
-            .push(c.muted("Movies take a whole turn.", 12.0));
+            .push(c.muted(
+                format!(
+                    "Choose 1–{} episodes. A movie takes a whole turn.",
+                    state.limits.as_ref().map_or(1, |l| l.max_turn_items)
+                ),
+                14.0,
+            ));
     }
     if draft.turn_kind == TurnKind::ApproximateTime {
         settings = settings.push(text_input("Minutes per turn", &draft.minute_input)
@@ -492,7 +601,7 @@ fn turn_settings<'a>(
     }
     container(
         column![
-            visual::header(c, "Turn settings", false),
+            visual::header(c, "Schedule", false),
             c.split(settings.into(), preview(state, c), None,),
             row![
                 c.action("Done", Message::SettingsDone, true, true),
@@ -539,7 +648,7 @@ fn watch_record_contents<'a>(
             .as_ref()?
             .items
             .get(board.item_index)
-            .filter(|item| item.media_id == id)
+            .filter(|item| item.media_id == id && item.occurrence_id.is_some())
     });
     let mut record = column![].spacing(c.scale(16.0));
     if let Some(item) = item {
@@ -563,10 +672,10 @@ fn watch_record_contents<'a>(
             .spacing(c.scale(16.0))
             .align_y(iced::Alignment::Center),
         );
+        record = record.push(watch::controls(state, c, id));
     } else {
         record = record.push(c.muted("Title unavailable", 18.0));
     }
-    record = record.push(watch::controls(state, c, id));
     let content = column![
         visual::header(c, "Watch record", false),
         container(record)

@@ -205,7 +205,7 @@ pub(super) fn save_blocked(
     None
 }
 // Compare deterministic unions only; wire locators/canonical identity remain server-owned.
-fn normalized(
+pub(super) fn normalized(
     selection: &IndependentSeriesSelectionV1,
 ) -> IndependentSeriesSelectionV1 {
     let IndependentSeriesSelectionV1::Only { windows } = selection else {
@@ -378,7 +378,8 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             };
             if !state.visible
                 || !matches!(state.presentation.route,Route::Sources(id) if id==draft.id)
-                || !enabled(state)
+                || (!enabled(state)
+                    && !matches!(other, Message::UseSaved | Message::Retain(_)))
                 || state.unresolved_save(draft.id)
             {
                 return vec![];
@@ -756,6 +757,80 @@ mod tests {
             }],
         }
     }
+    #[test]
+    fn episode_form_combines_windows_only_after_an_explicit_preview_and_declines_old_actions()
+     {
+        use super::super::episodes::{Change, Field, update as apply};
+        let (mut state, series, _) = editor(true);
+        let id = state.draft.as_ref().unwrap().id;
+        let open = Change::Open {
+            scene: state.scene,
+            preview: state.preview.as_ref().unwrap().id,
+            key: series.canonical_series_key,
+        };
+        apply(&mut state, open.clone());
+        assert!(state.episodes.is_some());
+        assert!(!state.save_enabled());
+        apply(&mut state, Change::Type(Field::Season, "2".into()));
+        let tick = ParentMessage::ForecastDue {
+            authority: state.authority.clone().unwrap(),
+            scene: state.scene,
+        };
+        assert!(super::super::update(&mut state, tick).is_empty());
+        assert!(!state.reads.in_flight(&ReadTarget::Preview(id)));
+        apply(&mut state, Change::Type(Field::Start, "7".into()));
+        apply(&mut state, Change::Type(Field::End, "5".into()));
+        apply(&mut state, Change::Add);
+        assert!(apply(&mut state, Change::Apply).is_empty());
+        assert!(state.episodes.is_some());
+        apply(&mut state, Change::Type(Field::End, "8".into()));
+        apply(&mut state, Change::Add);
+        apply(&mut state, Change::Type(Field::Season, "2".into()));
+        apply(&mut state, Change::Type(Field::Start, "6".into()));
+        apply(&mut state, Change::Add);
+        assert!(state.selection.edits(id).is_empty());
+        let effects = apply(&mut state, Change::Apply);
+        assert!(
+            matches!(&effects[..],[Effect::Read{request:ReadRequest::SelectionPreview{edits,..},..}] if edits.len()==1 && edits[0].selection==only(6,8))
+        );
+        assert!(state.episodes.is_none());
+        apply(&mut state, open);
+        assert!(state.episodes.is_none());
+        assert!(state.writes.is_empty());
+    }
+
+    #[test]
+    fn selection_can_be_removed_when_the_negotiated_route_disappears() {
+        let (mut state, series, _) = editor(true);
+        let id = state.draft.as_ref().unwrap().id;
+        let selection = update(
+            &mut state,
+            Message::Set {
+                canonical_series_key: series.canonical_series_key,
+                selection: only(1, 3),
+            },
+        );
+        super::super::update(
+            &mut state,
+            ParentMessage::ReadCompleted {
+                key: key(&selection),
+                result: Ok(ReadResponse::SelectionUnavailable(id)),
+            },
+        );
+        assert!(state.selection.missing_route);
+        assert!(!state.save_enabled());
+        assert_eq!(state.selection.edits(id).len(), 1);
+        let effects = update(&mut state, Message::UseSaved);
+        assert!(state.selection.edits(id).is_empty());
+        assert!(matches!(
+            &effects[..],
+            [Effect::Read {
+                request: ReadRequest::Preview(_),
+                ..
+            }]
+        ));
+    }
+
     #[test]
     fn selection_activity_canonical_aliases_share_one_edit_and_normalized_preview_base()
      {

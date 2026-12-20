@@ -102,6 +102,40 @@ fn editing() -> (PersonalState, Uuid) {
     state.boards.insert(channel, current);
     (state, channel)
 }
+#[test]
+fn preview_must_finish_before_an_older_programme_can_be_saved() {
+    let (mut state, _) = editing();
+    assert!(state.save_enabled());
+    let refresh = update(&mut state, Message::Refresh);
+    assert!(!state.save_enabled());
+    assert!(update(&mut state, Message::Save).is_empty());
+    update(
+        &mut state,
+        Message::ReadCompleted {
+            key: read_key(&refresh),
+            result: Err(PersonalChannelError::protocol(
+                PersonalDelivery::ReadOnly,
+            )),
+        },
+    );
+    assert!(!state.save_enabled());
+    assert!(state.writes.is_empty());
+    let retry = update(&mut state, Message::Refresh);
+    let fresh = preview(state.draft.as_ref().unwrap());
+    let next = fresh.id;
+    update(
+        &mut state,
+        Message::ReadCompleted {
+            key: read_key(&retry),
+            result: Ok(ReadResponse::Preview(fresh)),
+        },
+    );
+    let save = update(&mut state, Message::Save);
+    assert!(
+        matches!(&save[..],[Effect::Write{payload:WritePayload::Save{preview,..},..}] if preview.id==next)
+    );
+}
+
 fn stale_preview(state: &mut PersonalState, channel: Uuid, revision: u64) {
     let key = read_key(&update(state, Message::Refresh));
     let effects = update(

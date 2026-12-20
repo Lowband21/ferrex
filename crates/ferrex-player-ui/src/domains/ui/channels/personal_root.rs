@@ -376,6 +376,24 @@ fn apply(
                 state.domains.ui.state.channels.open_lineup();
                 tasks.push(super::refresh(state));
             }
+            personal::Effect::Details(media) => {
+                use crate::domains::ui::shell_ui::{
+                    UiShellMessage, update_shell_ui,
+                };
+                if !visible(state) {
+                    continue;
+                }
+                let message = match media {
+                    ferrex_model::MediaID::Movie(id) => {
+                        UiShellMessage::ViewMovieDetails(id)
+                    }
+                    ferrex_model::MediaID::Episode(id) => {
+                        UiShellMessage::ViewEpisode(id)
+                    }
+                    _ => continue,
+                };
+                tasks.push(update_shell_ui(state, message).task);
+            }
             personal::Effect::OpenFinite(id) => {
                 let channels = &state.domains.ui.state.channels;
                 if channels.draft.is_some() || channels.upcoming.is_some() {

@@ -83,7 +83,12 @@ impl<'a> Context<'a> {
         source_scroll: Option<iced::widget::Id>,
     ) -> Element<'a, Message> {
         let scroll = |content, id: Option<iced::widget::Id>| {
-            let view = scrollable(content).height(Length::Fill);
+            let view = scrollable(
+                container(content)
+                    .padding(iced::Padding::ZERO.right(self.scale(16.)))
+                    .width(Length::Fill),
+            )
+            .height(Length::Fill);
             match id {
                 Some(id) => view.id(id).on_scroll(|v| {
                     Message::SourcesScrolled(v.absolute_offset().y)
@@ -371,8 +376,8 @@ pub fn duration(ms: Option<u64>) -> String {
 }
 pub fn progress_label(progress: Progress) -> &'static str {
     match progress {
-        Progress::Ordinary => "Usual viewing",
-        Progress::Independent => "Channel progress",
+        Progress::Ordinary => "Library progress",
+        Progress::Independent => "Separate channel progress",
     }
 }
 pub fn order_label(order: SourceOrder) -> &'static str {
@@ -384,12 +389,38 @@ pub fn order_label(order: SourceOrder) -> &'static str {
 pub fn turn_label(size: TurnSize) -> String {
     match size {
         TurnSize::OneItem => "One episode or movie".into(),
+        TurnSize::EpisodeCount(1) => "One episode per turn".into(),
         TurnSize::EpisodeCount(n) => format!("{n} episodes per turn"),
-        TurnSize::ApproximateTime(ms) => {
+        TurnSize::ApproximateTime(60_000) => "About one minute per turn".into(),
+        TurnSize::ApproximateTime(ms) if ms.is_multiple_of(60_000) => {
             format!("About {} minutes per turn", ms / 60_000)
+        }
+        TurnSize::ApproximateTime(ms) => {
+            let mut time = super::directory::clock(ms);
+            if !ms.is_multiple_of(1_000) {
+                time.push_str(&format!(".{:03}", ms % 1000));
+            }
+            format!("About {time} per turn")
         }
     }
 }
+#[cfg(test)]
+#[test]
+fn compact_turn_labels_preserve_partial_minutes() {
+    assert_eq!(
+        turn_label(TurnSize::ApproximateTime(45_000)),
+        "About 0:45 per turn"
+    );
+    assert_eq!(
+        turn_label(TurnSize::ApproximateTime(3_601_007)),
+        "About 1:00:01.007 per turn"
+    );
+    assert_eq!(
+        turn_label(TurnSize::ApproximateTime(60_000)),
+        "About one minute per turn"
+    );
+}
+
 pub fn header<'a>(
     c: Context<'a>,
     title: impl text::IntoFragment<'a>,
@@ -401,7 +432,7 @@ pub fn header<'a>(
     if back {
         content = content.push(c.action("Back", Message::Back, true, false));
     }
-    content.into()
+    content.wrap().into()
 }
 pub fn errors<'a>(
     state: &'a PersonalState,
@@ -469,6 +500,9 @@ pub fn selection_label(
         IndependentSeriesSelectionV1::Only { windows } => windows
             .iter()
             .map(|window| match (window.first_episode, window.last_episode) {
+                (Some(first), Some(last)) if first == last => {
+                    format!("S{:02} · E{first:02}", window.season_number)
+                }
                 (Some(first), Some(last)) => format!(
                     "S{:02} · E{first:02}–E{last:02}",
                     window.season_number

@@ -21,6 +21,8 @@ pub use watch::watch_control;
 pub mod activity;
 #[path = "personal/directory.rs"]
 mod directory;
+#[path = "personal/episodes.rs"]
+pub mod episodes;
 #[path = "personal/guide.rs"]
 pub mod guide;
 #[path = "personal_home.rs"]
@@ -28,6 +30,8 @@ pub mod home;
 #[cfg(test)]
 #[path = "personal_m2_tests.rs"]
 mod m2_tests;
+#[path = "personal/programme.rs"]
+pub mod programme;
 #[path = "personal/selection.rs"]
 pub mod selection;
 #[path = "source_picker.rs"]
@@ -209,6 +213,7 @@ pub enum Effect {
     Lineup {
         resume: bool,
     },
+    Details(MediaID),
     OpenFinite(Uuid),
     /// Root opens Channels first, then feeds Open while visible. No playback.
     OpenPersonal(Uuid),
@@ -220,12 +225,15 @@ pub enum Effect {
 pub enum Message {
     Noop,
     Guide(guide::Action),
+    Programme(programme::Action),
     Bind(Authority),
     Visible(bool),
     Load,
     New,
     NewPreset(ferrex_player_api::channels::ChannelPresetV1),
     Selection(selection::Message),
+    Episodes(episodes::Change),
+    AskDiscard(bool),
     Activity(activity::Message),
     Open(Uuid),
     Edit(Uuid),
@@ -323,9 +331,12 @@ pub struct PersonalState {
     pub preset_seed: Option<ferrex_player_api::channels::PresetDescriptorV1>,
     pub preset_follow: Option<(DraftId, Uuid, SeriesID)>,
     pub selection: selection::State,
+    pub episodes: Option<episodes::Editor>,
+    pub discard: Option<(DraftId, Uuid)>,
     pub activity: activity::State,
     pub channels: Vec<ChannelRow>,
     pub guide: guide::Guide,
+    pub section: programme::Section,
     pub boards: HashMap<Uuid, Board>,
     pub draft: Option<Draft>,
     pub preview: Option<Preview>,
@@ -336,6 +347,9 @@ pub struct PersonalState {
     pub writes: HashMap<Uuid, WriteAttempt<WritePayload>>,
     pub playback_pending: Option<(Uuid, PlaybackIntent)>,
     pub playback_error: Option<PersonalChannelError>,
+    /// The target of the request which actually returned the refusal.
+    /// Another board must never inherit its takeover button.
+    playback_error_for: Option<Uuid>,
     pub playback_was_uncertain: bool,
     pub global: GlobalCache,
     pub manual_receipts: HashMap<MediaID, Uuid>,
@@ -458,6 +472,9 @@ impl PersonalState {
         self.save_blocked_reason().is_none()
     }
     pub fn save_blocked_reason(&self) -> Option<&'static str> {
+        if self.episodes.is_some() {
+            return Some("Finish choosing episodes before saving.");
+        }
         let Some(draft) = &self.draft else {
             return Some("Open a channel draft before saving.");
         };
@@ -483,14 +500,14 @@ impl PersonalState {
                 "Review the saved settings before saving your changes.",
             );
         }
+        if self.reads.in_flight(&ReadTarget::Preview(draft.id)) {
+            return Some("Wait for the preview before saving.");
+        }
+        if self.forecast_error.is_some() {
+            return Some("Refresh the preview before saving.");
+        }
         let Some(preview) = &self.preview else {
-            return Some(
-                if self.reads.in_flight(&ReadTarget::Preview(draft.id)) {
-                    "Wait for the forecast before saving."
-                } else {
-                    "Load a valid forecast before saving."
-                },
-            );
+            return Some("Load a preview before saving.");
         };
         if let Some(reason) = selection::save_blocked(self, draft, preview) {
             return Some(reason);
@@ -502,7 +519,7 @@ impl PersonalState {
             if preview.draft_id != draft.id
                 || preview.generation != draft.generation
             {
-                "Update the forecast for these settings before saving."
+                "Update the preview for these settings before saving."
             } else if preview
                 .initialization
                 .values()
@@ -510,7 +527,7 @@ impl PersonalState {
             {
                 "Choose where channel progress begins before saving."
             } else {
-                "Refresh the forecast before saving."
+                "Refresh the preview before saving."
             },
         )
     }
@@ -655,6 +672,8 @@ impl PersonalState {
                 self.parents.push(saved);
             }
         }
+        self.episodes = None;
+        self.discard = None;
         self.presentation.route = route;
         self.presentation.focus = Some(focus.clone());
         self.scene = Uuid::new_v4();
@@ -847,6 +866,23 @@ impl PersonalState {
             payload,
         }]
     }
+    pub fn takeover_offered(&self, channel: Uuid) -> bool {
+        self.playback_pending.is_none() && self.playback_error_for==Some(channel)
+            && self.playback_error.as_ref().is_some_and(|error|matches!(&error.code,
+                ferrex_player_api::channels::PersonalChannelCode::OtherServer(code)
+                if code=="channel_playback_owned_by_another_device"))
+    }
+
+    pub fn playback_error_for(
+        &self,
+        channel: Uuid,
+    ) -> Option<&PersonalChannelError> {
+        self.playback_error.as_ref().filter(|_| {
+            self.playback_pending.is_some()
+                || self.playback_error_for.is_none_or(|id| id == channel)
+        })
+    }
+
     fn playback(&mut self, intent: PlaybackIntent) -> Vec<Effect> {
         if self.limits.is_none() || self.playback_pending.is_some() {
             return Vec::new();
@@ -858,6 +894,7 @@ impl PersonalState {
         self.playback_pending = Some((id, intent));
         self.playback_was_uncertain = false;
         self.playback_error = None;
+        self.playback_error_for = None;
         vec![Effect::Playback {
             authority: auth.clone(),
             intent_id: id,
@@ -869,7 +906,9 @@ impl PersonalState {
 pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
     match message {
         Message::Noop => Vec::new(),
+        Message::Programme(action) => programme::update(state, action),
         Message::Guide(action) => guide::update(state, action),
+        Message::Episodes(change) => episodes::update(state, change),
         Message::Selection(message) => selection::update(state, message),
         Message::Activity(message) => activity::update(state, message),
         Message::Bind(authority) => {
@@ -886,6 +925,8 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             if state.visible == visible {
                 return Vec::new();
             }
+            state.episodes = None;
+            state.discard = None;
             state.visible = visible;
             state.scene = Uuid::new_v4();
             state.reads.leave_scene();
@@ -918,6 +959,7 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
         }
         Message::NewPreset(preset) => standard::begin(state, preset),
         Message::Open(id) => {
+            state.section = programme::Section::Programme;
             state.guide.confirm = None;
             if state
                 .channels
@@ -1020,7 +1062,22 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
         Message::SettingsCancel | Message::PickerDone => {
             update(state, Message::Back)
         }
+        Message::AskDiscard(show) => {
+            state.discard = state
+                .draft
+                .as_ref()
+                .filter(|d| show && !state.unresolved_save(d.id))
+                .map(|d| (d.id, d.generation));
+            vec![]
+        }
         Message::CancelEditing => {
+            if let Some(draft) = &state.draft
+                && state.unresolved_save(draft.id)
+            {
+                return vec![];
+            }
+            state.episodes = None;
+            state.discard = None;
             if let Some(draft) = &state.draft {
                 state.selection.discard(draft.id);
             }
@@ -1032,6 +1089,11 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             state.settings_snapshot = None;
             update(state, Message::Back)
         }
+        Message::Back if state.episodes.is_some() => {
+            state.episodes = None;
+            vec![]
+        }
+        Message::Back if state.discard.take().is_some() => vec![],
         Message::Back => {
             if matches!(
                 state.presentation.route,
@@ -1258,7 +1320,10 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             effects
         }
         Message::ForecastDue { authority, scene } => {
-            if state.authority.as_ref() != Some(&authority)
+            // The in-progress episode form belongs to a qualified preview.
+            // Replacing it underneath the user would throw away typed ranges.
+            if state.episodes.is_some()
+                || state.authority.as_ref() != Some(&authority)
                 || state.scene != scene
                 || !state.visible
             {
@@ -1270,8 +1335,8 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             read_completed(state, key, result)
         }
         Message::Save => {
-            if !state.save_enabled() {
-                state.error = Some("Refresh the preview and resolve required starting points before saving.".into());
+            if let Some(reason) = state.save_blocked_reason() {
+                state.error = Some(reason.into());
                 return Vec::new();
             }
             let payload = WritePayload::Save {
@@ -1413,6 +1478,16 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
                     state.refresh()
                 }
                 Err(error) => {
+                    state.playback_error_for = state.playback_pending.map(
+                        |(_, intent)| match intent {
+                            PlaybackIntent::Play(id)
+                            | PlaybackIntent::Resume(id)
+                            | PlaybackIntent::TakeOver(id)
+                            | PlaybackIntent::NextTurn(id)
+                            | PlaybackIntent::Exit(id)
+                            | PlaybackIntent::Retry(id) => id,
+                        },
+                    );
                     state.playback_was_uncertain |= error.delivery == ferrex_player_api::channels::PersonalDelivery::Uncertain;
                     if !state.playback_was_uncertain && matches!(error.delivery,
                         ferrex_player_api::channels::PersonalDelivery::NotDispatched | ferrex_player_api::channels::PersonalDelivery::Rejected) {
@@ -1970,6 +2045,7 @@ fn write_completed(
                 state.definition_review = None;
                 state.preset_seed = None;
                 state.preset_follow = None;
+                state.section = programme::Section::Programme;
                 // The editor consumed its Board caller by completing Save.
                 // Keep deeper directory/player-origin return context intact.
                 if state.parents.last().is_some_and(|parent| {
@@ -2057,6 +2133,7 @@ pub fn subscription(state: &PersonalState) -> Subscription<Message> {
         return Subscription::none();
     };
     if !state.visible
+        || state.episodes.is_some()
         || !matches!(
             state.presentation.route,
             Route::Board(_)
@@ -2316,9 +2393,20 @@ mod tests {
         current.status = PlaybackStatus::Playing;
         state.boards.insert(channel, current);
         update(&mut state, Message::Open(channel));
-        update(&mut state, Message::Edit(channel));
+        let effects = update(&mut state, Message::Edit(channel));
         let draft = state.draft.clone().unwrap();
-        state.preview = Some(Preview {
+        let key = effects
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Read { key, .. }
+                    if key.target == ReadTarget::Preview(draft.id) =>
+                {
+                    Some(key)
+                }
+                _ => None,
+            })
+            .expect("editor preview");
+        let accepted = Preview {
             id: Uuid::new_v4(),
             expires_at: i64::MAX,
             content_hash: "accepted".into(),
@@ -2326,7 +2414,14 @@ mod tests {
             generation: draft.generation,
             initialization: HashMap::new(),
             forecast: ForecastView::default(),
-        });
+        };
+        update(
+            &mut state,
+            Message::ReadCompleted {
+                key,
+                result: Ok(ReadResponse::Preview(accepted)),
+            },
+        );
         let save = update(&mut state, Message::Save);
         let [
             Effect::Write {
