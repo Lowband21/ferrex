@@ -1,0 +1,217 @@
+import SwiftUI
+import FerrexConnectFfi
+import FerrexFoundation
+import FerrexPresentationCore
+import FerrexPresentationFfi
+
+/// Uses the app's ordinary, grant-checked search. Each page replaces the
+/// results for its exact query. An episode never becomes a rotating source.
+struct ChannelPicker: View {
+    let model: ChannelEditorModel
+    let features: LiveFeatureData
+    let session: FeatureSession
+    @Environment(\.dismiss) private var dismiss
+    @Environment(BrowseStore.self) private var store: BrowseStore?
+    @State private var tab: MediaSearchTab = .movies
+    @State private var text = ""
+    @State private var rows = [MediaSearchResult]()
+    @State private var cursor: String?
+    @State private var loading = false
+    @State private var problem: String?
+    @State private var version = 0
+
+    private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var searchTab: MediaSearchTab { model.kind == .personal ? .series : tab }
+    private var input: MediaSearchRequest { MediaSearchRequest(text: query, tab: searchTab, cursor: cursor) }
+
+    var body: some View {
+        List {
+            if model.kind == .manual {
+                Picker("Search in", selection: $tab) {
+                    Text("Movies").tag(MediaSearchTab.movies)
+                    Text("Series & episodes").tag(MediaSearchTab.series)
+                }.pickerStyle(.segmented)
+            }
+            if query.isEmpty {
+                ContentUnavailableView(model.kind == .manual ? "Find titles" : "Find a series",
+                                       systemImage: "magnifyingglass",
+                                       description: Text(model.kind == .manual
+                                         ? "Search by name. Choose a whole series or open it to pick episodes."
+                                         : "Each series gets a turn in your schedule."))
+            } else {
+                if loading { ProgressView("Searching…") }
+                if let problem {
+                    Text(problem)
+                    Button("Try again") { version &+= 1 }
+                } else if rows.isEmpty && !loading {
+                    Text("No results. Try another title.").foregroundStyle(GuideInk.quiet)
+                }
+                ForEach(rows, id: \.route) { row in searchRow(row) }
+                if cursor != nil && !loading && problem == nil {
+                    Button("More results") { version &+= 1 }
+                }
+            }
+        }
+        .navigationTitle(model.kind == .manual ? "Add titles" : "Add series")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search by title")
+        .toolbar {
+            if model.kind == .manual {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done (\(model.items.count))") { dismiss() }
+                }
+            }
+        }
+        .onChange(of: tab) { _, _ in restart() }
+        .onChange(of: text) { _, _ in restart() }
+        .task(id: version) { await search() }
+    }
+
+    @ViewBuilder private func searchRow(_ row: MediaSearchResult) -> some View {
+        let selected = model.kind == .personal
+            ? model.sources.contains { $0.kind == .series && $0.target == row.media.value }
+            : model.items.contains { $0.route == row.route }
+        HStack(spacing: 14) {
+            if let images = store?.images {
+                BrowseArtwork(key: row.poster, images: images, symbol: row.kind == .movie ? "film" : "tv", width: 46)
+                    .frame(width: 46, height: 66).clipShape(RoundedRectangle(cornerRadius: 5))
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(row.title).font(.headline)
+                if !row.subtitle.isEmpty { Text(row.subtitle).font(.subheadline).foregroundStyle(GuideInk.quiet) }
+                if model.kind == .manual && row.kind == .series {
+                    NavigationLink("Choose episodes") {
+                        EpisodePicker(model: model, row: row, features: features, session: session)
+                    }.font(.subheadline)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                if model.kind == .personal {
+                    model.addSource(series: true, id: row.media.value, title: row.title)
+                    dismiss()
+                } else {
+                    model.toggle(row.route, title: row.title)
+                }
+            } label: {
+                if selected && model.kind == .personal {
+                    Text("Add again").font(.subheadline)
+                } else {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "plus.circle")
+                        .font(.title2).frame(width: 44, height: 44)
+                }
+            }
+            .buttonStyle(.borderless)
+            .disabled(!selected && model.kind == .manual && model.items.count >= 50)
+            .accessibilityLabel("\(selected && model.kind == .manual ? "Remove" : "Add") \(row.title)")
+        }
+    }
+
+    private func restart() {
+        rows = []
+        problem = nil
+        cursor = nil
+        version &+= 1
+    }
+
+    private func search() async {
+        let request = input
+        let token = version
+        guard !request.text.isEmpty, let data = try? features.current(session) else { loading = false; return }
+        loading = true
+        problem = nil
+        defer { if version == token { loading = false } }
+        if cursor == nil {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        }
+        let result = await LiveSearch(data: data).search(request)
+        guard !Task.isCancelled, token == version, input == request, features.session == session else { return }
+        if let failure = result.failure { problem = failure.message; return }
+        guard let page = result.page else { cursor = nil; return }
+        var seen = Set(rows.map(\.route))
+        for case .resolved(let row) in page.rows {
+            guard row.kind == .series || model.kind == .manual && (row.kind == .movie || row.kind == .episode),
+                  seen.insert(row.route).inserted else { continue }
+            rows.append(row)
+        }
+        cursor = page.nextCursor != request.cursor ? page.nextCursor : nil
+    }
+}
+
+private struct EpisodePicker: View {
+    let model: ChannelEditorModel
+    let row: MediaSearchResult
+    let features: LiveFeatureData
+    let session: FeatureSession
+    @State private var episodes = [DetailEpisode]()
+    @State private var loaded = false
+    @State private var attempt = 0
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        List {
+            if !loaded { ProgressView("Checking episodes…") }
+            else if episodes.isEmpty {
+                Text("No available episodes.")
+                Button("Refresh") { attempt &+= 1 }
+            }
+            ForEach(seasons, id: \.self) { season in
+                seasonSection(season)
+            }
+        }
+        .navigationTitle(row.title)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done (\(model.items.count))") { dismiss() }
+            }
+        }
+        .task(id: attempt) { await loadEpisodes() }
+    }
+
+    private var seasons: [UInt32] {
+        Set(episodes.map(\.seasonNumber)).sorted()
+    }
+
+    private func seasonSection(_ number: UInt32) -> some View {
+        let title = number == 0 ? "Specials" : "Season \(number)"
+        let entries = episodes.filter { $0.seasonNumber == number }
+        return Section(title) {
+            ForEach(entries, id: \.id) { episode in
+                if let id = BrowseID(episode.id) {
+                    episodeButton(episode, id: id)
+                }
+            }
+        }
+    }
+
+    private func episodeButton(_ episode: DetailEpisode, id: BrowseID) -> some View {
+        let route = BrowseDetailRoute(kind: .episode, media: id, series: row.media, library: row.route.library)
+        let selected = model.items.contains { $0.route == route }
+        let title = "\(row.title) · S\(episode.seasonNumber) E\(episode.episodeNumber) · \(episode.title)"
+        return Button {
+            model.toggle(route, title: title)
+        } label: {
+            HStack {
+                Text("\(episode.episodeNumber) · \(episode.title)").foregroundStyle(ShellPalette.text)
+                Spacer()
+                Image(systemName: selected ? "checkmark.circle.fill" : "plus.circle")
+            }.frame(minHeight: 44)
+        }
+        .disabled(!selected && model.items.count >= 50)
+        .accessibilityLabel(Text("\(selected ? "Remove" : "Add") \(title)"))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func loadEpisodes() async {
+        loaded = false
+        defer { loaded = true }
+        guard let data = try? features.current(session) else { return }
+        let result = await LiveDetailRecords(data: data).record(for: row.route.item)
+        guard features.session == session, !Task.isCancelled,
+              case .loaded(.series(_, _, .available(let items)), _) = result else { return }
+        let series = row.media.value
+        let library = row.route.library.value
+        episodes = items.filter { item in
+            item.series == series && (item.library == nil || item.library == library)
+        }
+    }
+}

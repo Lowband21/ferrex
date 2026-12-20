@@ -6,6 +6,7 @@ import FerrexPresentationCore
 /// One negotiated directory visit. Visits are invalid across reconnects
 /// even if the server later restores an identical grant.
 struct ChannelDirectory: Sendable {
+    let visit = UUID()
     let session: FeatureSession
     let client: ChannelClientHandle
     let cards: [ChannelCard]
@@ -17,6 +18,8 @@ struct ChannelRow: Sendable, Identifiable {
     let title: String?
     let route: BrowseDetailRoute?
     let resumeMS: UInt64?
+    let durationMS: UInt64?
+    let locked: Bool
 }
 
 struct ChannelSelection: Sendable {
@@ -25,6 +28,23 @@ struct ChannelSelection: Sendable {
     let forecast: ChannelForecast?
     let playback: ChannelSessionView?
     let validUntil: ContinuousClock.Instant?
+    let programme: ChannelSessionProgramme?
+    let committedCount: Int
+
+    var current: ChannelRow? {
+        guard let key = programme?.current?.key, let row = rows.first, row.id == key else { return nil }
+        return row
+    }
+
+    var upcoming: [ChannelRow] {
+        Array(rows.prefix(committedCount).dropFirst(current == nil ? 0 : 1))
+    }
+
+    var editable: [ChannelRow] {
+        guard let programme, programme.session.kind == .finite, programme.session.phase != .exhausted else { return [] }
+        let values = programme.canMoveFirst ? Array(rows.prefix(committedCount)) : upcoming
+        return values.allSatisfy { $0.route != nil } ? values : []
+    }
 
     func isFresh(at now: ContinuousClock.Instant) -> Bool {
         guard let forecast else { return true }
@@ -83,8 +103,29 @@ extension LiveFeatureData {
         return programme.map { item in
             let route = routes[item.item]?.detailRoute
             return ChannelRow(id: item.key, title: route == nil ? nil : item.title, route: route,
-                              resumeMS: route == nil ? nil : item.resumeMs)
+                              resumeMS: route == nil ? nil : item.resumeMs, durationMS: route == nil ? nil : item.durationMs,
+                              locked: route != nil && item.locked)
         }
+    }
+
+    /// Enrich the existing guide with one reference lookup per batch of 50.
+    /// A missing reference must also hide the title from local search.
+    func currentChannelTitles(from directory: ChannelDirectory) async throws -> [String: String] {
+        let session = directory.session
+        let data = try current(session)
+        guard session.fullAccess else { throw FeatureRequestError.Unsupported }
+        let visible = directory.cards.filter { !$0.unavailable && !$0.archived }
+        let rows = (directory.mode?.sessions ?? []).filter { saved in
+            (saved.phase == .paused || saved.phase == .playing) && saved.currentTitle != nil &&
+            visible.contains { $0.id == saved.channelId && $0.kind == saved.kind }
+        }
+        let routes = try await data.resolve(rows.compactMap(\.item), in: session)
+        var titles = [String: String]()
+        for row in rows {
+            guard let key = row.item, routes[key]?.detailRoute != nil else { continue }
+            titles[row.channelId] = row.currentTitle
+        }
+        return titles
     }
 
     /// Read the definition again before using a directory card. No channel
@@ -104,29 +145,48 @@ extension LiveFeatureData {
         }
         guard !detail.card.unavailable, !detail.card.archived else { return nil }
         guard detail.card.base == card.base else { throw ChannelDeliveryError.changed }
-        let forecast: ChannelForecast?
-        let start = ContinuousClock.now
-        if detail.card.kind == .personal {
-            let limit = client.support().maxForecast
-            forecast = try await data.feature(client.forecast(channel: card.id, limit: limit), in: session) { a in
-                try client.decodeForecast(revision: card.revision, limit: limit, status: a.status,
-                                          retryAfter: a.retryAfter, body: a.body)
+        // A definition is the saved recipe. Its original expansion may no
+        // longer match the session being resumed, including after an edit.
+        let saved = directory.mode?.sessions.first { $0.channelId == card.id && $0.kind == card.kind }
+        var programme: ChannelSessionProgramme?
+        if let saved {
+            let current = try await data.feature(client.session(channel: card.id), in: session) { a in
+                try client.decodeSessionProgramme(channel: card.id, status: a.status, retryAfter: a.retryAfter, body: a.body)
             }
-        } else {
-            forecast = nil
+            guard current.session == saved else { throw ChannelDeliveryError.changed }
+            programme = current
         }
-        let rows = try await channelRows(forecast?.programme ?? detail.programme, in: session)
-        let playback = directory.mode?.sessions.first {
-            $0.channelId == card.id && $0.kind == card.kind && $0.definitionRevision == card.revision &&
-                $0.item.map { item in rows.contains { row in
-                    guard let key = row.route?.item else { return false }
-                    return (try? ContentId(key)) == item
-                } } == true
+        let start = ContinuousClock.now
+        var forecast: ChannelForecast?
+        if card.kind == .personal {
+            let limit = client.support().maxForecast
+            do {
+                forecast = try await data.feature(client.forecast(channel: card.id, limit: limit), in: session) { a in
+                    try client.decodeForecast(revision: card.revision, limit: limit, status: a.status,
+                                              retryAfter: a.retryAfter, body: a.body)
+                }
+            } catch {
+                try data.requireCurrent(session)
+                // A forecast is optional while a confirmed turn is available.
+                if programme == nil { throw error }
+            }
+        }
+        let committed: [ChannelProgramme]
+        if let programme {
+            committed = [programme.current].compactMap { $0 } + programme.remaining
+        } else {
+            committed = detail.programme
+        }
+        let rows = try await channelRows(committed + (forecast?.programme ?? []), in: session)
+        let playback: ChannelSessionView? = saved.flatMap { saved in
+            guard let item = saved.item else { return saved }
+            guard let first = rows.first, first.id == programme?.current?.key, let key = first.route?.item,
+                  (try? ContentId(key)) == item else { return nil }
+            return saved
         }
         let deadline = forecast.map { start.advanced(by: .milliseconds(min($0.refreshAfterMs, 86_400_000))) }
-        let result = ChannelSelection(detail: detail, rows: rows, forecast: forecast, playback: playback, validUntil: deadline)
-        if forecast?.stale == false, !result.isFresh(at: .now) { throw ChannelDeliveryError.changed }
-        return result
+        return ChannelSelection(detail: detail, rows: rows, forecast: forecast, playback: playback, validUntil: deadline,
+                                programme: programme, committedCount: committed.count)
     }
 
     func followsSeries(_ tmdb: UInt64, in session: FeatureSession) async throws -> Bool {
@@ -150,16 +210,16 @@ extension LiveFeatureData {
     }
 
     func previewChannel(title: String, collection: CollectionHeader, from directory: ChannelDirectory,
-                        replacing: ChannelCard? = nil) async throws -> ChannelConfirmation {
+                        replacing: ChannelCard? = nil, limit: UInt16? = nil) async throws -> ChannelConfirmation {
         let client = directory.client
         guard collection.owned, replacing.map({ directory.cards.contains($0) }) ?? true else { throw ChannelDeliveryError.refused }
-        let draft = try client.collection(title: title, collection: collection.id, limit: client.support().maxEntries,
+        let draft = try client.collection(title: title, collection: collection.id, limit: limit ?? client.support().maxEntries,
                                           base: replacing?.base)
         return try await channelPreview(draft, in: directory.session)
     }
 
     func previewChannel(title: String, items: [ItemKey], from directory: ChannelDirectory,
-                        replacing: ChannelCard? = nil) async throws -> ChannelConfirmation {
+                        replacing: ChannelCard? = nil, limit: UInt16? = nil) async throws -> ChannelConfirmation {
         let session = directory.session
         guard session.fullAccess, (1...50).contains(items.count), replacing.map({ directory.cards.contains($0) }) ?? true else {
             throw ChannelDeliveryError.refused
@@ -170,7 +230,7 @@ extension LiveFeatureData {
             guard let route = routes[try ContentId(key)], route.matches(key) else { throw ChannelDeliveryError.changed }
             return route
         }
-        return try await channelPreview(client.manual(title: title, items: ordered, limit: client.support().maxEntries,
+        return try await channelPreview(client.manual(title: title, items: ordered, limit: limit ?? client.support().maxEntries,
                                                       base: replacing?.base), in: session)
     }
 
@@ -227,5 +287,40 @@ extension LiveFeatureData {
         let data = try current(preview.session)
         let command = try preview.definition.save(grant: preview.session.grant, operation: data.makeRequestID(), nowMs: nowMS)
         return try await submitChannel(command, in: preview.session)
+    }
+}
+
+/// Only hydrate a visible row from this session's local catalogue. A
+/// missing thumbnail must never start a detail request for every episode.
+struct ChannelArtwork {
+    let route: BrowseDetailRoute
+    let image: BrowseImageKey?
+    let subtitle: String?
+}
+
+extension LiveFeatureData {
+    func channelArtwork(_ route: BrowseDetailRoute) async -> ChannelArtwork? {
+        guard let session, session.fullAccess, let data = try? current(session) else { return nil }
+        let library = route.library.value
+        let id = route.media.value
+        guard session.scope.permitted.contains(library) else { return nil }
+        if route.kind == .movie {
+            guard let index = await data.repository.movies(session.scope, library: library),
+                  let movie = index.movieById(id), movie.libraryId.canonical == library,
+                  (try? current(session)) != nil else { return nil }
+            let poster = movie.details?.primaryPosterIid.map { BrowseImageKey(iid: $0.canonical, category: .poster) }
+            return ChannelArtwork(route: route, image: poster, subtitle: nil)
+        }
+        guard route.kind == .episode, let series = route.series?.value,
+              let index = await data.repository.series(session.scope, library: library),
+              let show = index.seriesById(series), show.libraryId.canonical == library,
+              (try? current(session)) != nil else { return nil }
+        let title = LibraryWire.text(show.titleSegmentArray)
+        let poster = show.details?.primaryPosterIid.map { BrowseImageKey(iid: $0.canonical, category: .poster) }
+        guard let episode = index.episodeById(id), episode.seriesId.canonical == series, episode.libraryId.canonical == library else {
+            return ChannelArtwork(route: route, image: poster, subtitle: title)
+        }
+        let number = String(format: "S%02u E%02u", UInt32(episode.seasonNumber), UInt32(episode.episodeNumber))
+        return ChannelArtwork(route: route, image: poster, subtitle: [title, number].compactMap { $0 }.joined(separator: " · "))
     }
 }

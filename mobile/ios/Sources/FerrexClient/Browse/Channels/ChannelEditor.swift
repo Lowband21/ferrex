@@ -1,0 +1,310 @@
+import SwiftUI
+import FerrexConnectFfi
+
+struct ChannelEditor: View {
+    @Bindable var model: ChannelEditorModel
+    let features: LiveFeatureData
+    let directory: ChannelDirectory
+    @Environment(\.dismiss) private var dismiss
+    @State private var preview: ChannelConfirmation?
+    @State private var reading = false
+    @State private var saving = false
+    @State private var review = false
+    @State private var message: String?
+    @State private var discard = false
+    @State private var refresh = 0
+    @State private var expired = false
+    @State private var changingOrder = EditMode.inactive
+
+    private var busy: Bool { reading || saving }
+    private var nowMS: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Channel name", text: $model.title)
+                        .textInputAutocapitalization(.words).submitLabel(.done)
+                } footer: {
+                    Text(model.kind.explanation)
+                }
+                switch model.kind {
+                case .personal: personal
+                case .manual: manual
+                case .collection: collection
+                }
+                if model.kind != .personal {
+                    Section {
+                        Stepper("Up to \(model.limit) titles", value: $model.limit, in: 1...Int(model.support.maxEntries))
+                    } footer: {
+                        Text("Series can expand to several episodes. Check the final order in the preview.")
+                    }
+                }
+                Section {
+                    Button("Discard draft", role: .destructive) { discard = true }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .scrollContentBackground(.hidden).background(ShellPalette.canvas)
+            .environment(\.editMode, $changingOrder)
+            .disabled(busy)
+            .safeAreaInset(edge: .bottom) {
+                footer(model.issue ?? message, label: "Review lineup", enabled: model.issue == nil) { prepare() }
+            }
+            .navigationTitle(model.replacing == nil ? model.kind.label : "Edit channel")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Keep draft") { dismiss() }.disabled(busy)
+                }
+                if model.sources.count > 1 || model.items.count > 1 {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(changingOrder.isEditing ? "Done" : "Reorder") {
+                            changingOrder = changingOrder.isEditing ? .inactive : .active
+                        }.disabled(busy)
+                    }
+                }
+            }
+            .confirmationDialog("Discard this draft?", isPresented: $discard, titleVisibility: .visible) {
+                Button("Discard changes", role: .destructive) { model.discarded = true; dismiss() }
+            }
+            .navigationDestination(isPresented: $review) {
+                if let preview { reviewPage(preview) }
+            }
+            .task(id: refresh) { await model.load(features, in: directory.session) }
+        }
+        .interactiveDismissDisabled(busy || model.uncertain)
+        .tint(GuideInk.accent)
+        .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder private var personal: some View {
+        Section {
+            ForEach(model.sources, id: \.sourceId) { source in
+                NavigationLink {
+                    SourceSettings(model: model, source: source)
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(model.names[source.sourceId] ?? (source.kind == .collection ? "Collection" : "Series"))
+                            .font(.headline)
+                        Text(source.progress.channelLabel).font(.caption).foregroundStyle(GuideInk.quiet)
+                        if source.repeatWhenCaughtUp { Text("Repeat when caught up").font(.caption) }
+                        if source.kind == .collection { Text(source.rotation.channelLabel).font(.caption) }
+                    }
+                }
+            }
+            .onMove { model.sources.move(fromOffsets: $0, toOffset: $1) }
+            .onDelete { model.sources.remove(atOffsets: $0) }
+            if model.sources.count < Int(model.options.maxSources) {
+                NavigationLink {
+                    ChannelPicker(model: model, features: features, session: directory.session)
+                } label: { Label("Add series", systemImage: "plus.circle") }
+                if model.support.collections {
+                    NavigationLink {
+                        collectionPicker
+                    } label: { Label("Add collection", systemImage: "rectangle.stack.badge.plus") }
+                }
+            }
+        } header: {
+            Text("Sources · \(model.sources.count)")
+        } footer: {
+            Text(model.sources.isEmpty && model.replacing != nil
+                ? "Removing all sources keeps your current turn and saved progress."
+                : "Choose a source to change its progress or repeats. Add a source again for another turn.")
+        }
+        Section {
+            if model.options.ordered && model.options.shuffled {
+                Picker("Source order", selection: $model.shuffle) {
+                    Text("In order").tag(false)
+                    Text("Shuffled rounds").tag(true)
+                }
+            }
+            Picker("Turn length", selection: $model.turn) {
+                ForEach(model.turnOptions, id: \.self) { option in Text(option.rawValue).tag(option) }
+            }
+            switch model.turn {
+            case .item: EmptyView()
+            case .episodes:
+                Stepper("\(model.count) \(model.count == 1 ? "episode" : "episodes")", value: $model.count,
+                        in: 1...max(1, Int(model.options.maxTurnItems)))
+            case .duration:
+                LabeledContent("Minutes") {
+                    TextField("0", text: $model.minutes).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                }
+                LabeledContent("Seconds") {
+                    TextField("0", text: $model.seconds).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                }
+            }
+        } header: { Text("Schedule") } footer: {
+            Text(model.shuffle ? "Play every source once, then shuffle for another round."
+                               : "Play from top to bottom, then start the next round.")
+        }
+    }
+
+    private var manual: some View {
+        Section("Titles · \(model.items.count) of 50") {
+            ForEach(model.items) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.title ?? (item.route == nil ? "Unavailable title" : "Checking title…"))
+                    if item.content.kind == .series { Text("Whole series").font(.caption).foregroundStyle(GuideInk.quiet) }
+                }
+            }
+            .onMove { model.items.move(fromOffsets: $0, toOffset: $1) }
+            .onDelete { model.items.remove(atOffsets: $0) }
+            if model.items.count < 50 {
+                NavigationLink {
+                    ChannelPicker(model: model, features: features, session: directory.session)
+                } label: { Label("Add titles", systemImage: "plus.circle") }
+            }
+            if model.items.contains(where: { $0.route == nil }) {
+                Button("Check unavailable titles") { refresh &+= 1 }
+            }
+        }
+    }
+
+    private var collection: some View {
+        Section("Collection") {
+            NavigationLink {
+                collectionPicker
+            } label: {
+                Text(model.collections.first { $0.id == model.collectionID }?.title ?? "Choose a collection")
+            }
+        }
+    }
+
+    private var collectionPicker: some View {
+        ChannelCollectionPicker(model: model) { refresh &+= 1 }
+    }
+
+    private func footer(_ hint: String?, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let hint { Text(hint).font(.footnote).foregroundStyle(GuideInk.quiet) }
+            if busy { ProgressView(saving ? "Saving channel…" : "Checking lineup…") }
+            Button(action: action) {
+                Text(label).bold().frame(maxWidth: .infinity, minHeight: 32)
+            }
+            .buttonStyle(.borderedProminent).foregroundStyle(ShellPalette.canvas)
+            .disabled(busy || !enabled)
+        }
+        .padding().background(.ultraThinMaterial)
+    }
+
+    private func reviewPage(_ confirmation: ChannelConfirmation) -> some View {
+        let view = confirmation.view
+        return List {
+            Section {
+                Text(view.title).font(.title2.bold())
+                Text(model.kind == .personal
+                    ? (model.replacing == nil ? "Each source gets a turn. What plays next can change as you watch."
+                       : "The current turn stays fixed. Upcoming turns can change with your viewing.")
+                    : "The saved lineup plays in order and stops at the end. A session already in progress keeps its order.")
+                    .foregroundStyle(GuideInk.quiet)
+                if view.warningCount > 0 {
+                    Label("The server reported \(view.warningCount) warnings. Check which titles are included.", systemImage: "exclamationmark.triangle")
+                }
+                if view.needsChoice { Text("Choose a starting point for each new source with separate progress.") }
+            }
+            Section("Preview · \(confirmation.rows.count) \(confirmation.rows.count == 1 ? "title" : "titles")") {
+                if confirmation.rows.isEmpty {
+                    Text(model.kind == .personal ? "No turns yet. This channel can wait for new episodes." : "No playable titles in this preview.")
+                }
+                ForEach(Array(confirmation.rows.enumerated()), id: \.offset) { index, item in
+                    ProgrammeLine(row: item, number: index + 1)
+                }
+            }
+            if !model.uncertain { Button("Refresh preview") { prepare() }.disabled(busy) }
+        }
+        .scrollContentBackground(.hidden).background(ShellPalette.canvas)
+        .navigationTitle("Review lineup").navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(busy || model.uncertain)
+        .safeAreaInset(edge: .bottom) {
+            if model.uncertain {
+                footer(message, label: "Return to guide", enabled: true) { dismiss() }
+            } else {
+                footer(message ?? (expired ? "This preview expired. Refresh it before saving." : nil),
+                       label: model.replacing == nil ? "Create channel" : "Save changes",
+                       enabled: !expired && !view.needsChoice) { submit(confirmation) }
+            }
+        }
+        .task(id: view.expiresMs) {
+            let wait = view.expiresMs > nowMS ? view.expiresMs - nowMS : 0
+            expired = wait == 0
+            do { try await Task.sleep(for: .milliseconds(min(wait, 86_400_000))) } catch { return }
+            if !Task.isCancelled { expired = true }
+        }
+    }
+
+    private func prepare() {
+        guard !busy, !model.uncertain, features.session == directory.session else { return }
+        message = nil
+        changingOrder = .inactive
+        reading = true
+        Task { @MainActor in
+            defer { reading = false }
+            do {
+                let fresh = try await model.preview(features, from: directory)
+                guard features.session == directory.session else { return }
+                preview = fresh
+                expired = fresh.view.expiresMs <= nowMS
+                review = true
+            } catch {
+                expired = true
+                message = "The preview couldn’t be confirmed. Check your selections and try again."
+            }
+        }
+    }
+
+    private func submit(_ confirmation: ChannelConfirmation) {
+        guard !busy, !model.uncertain, model.savedID == nil, features.session == directory.session else { return }
+        guard nowMS < confirmation.view.expiresMs else { expired = true; return }
+        saving = true
+        message = nil
+        Task { @MainActor in
+            defer { saving = false }
+            do {
+                let answer = try await features.saveChannel(confirmation, nowMS: nowMS)
+                guard features.session == directory.session else { return }
+                model.savedID = answer.channel
+                dismiss()
+            } catch ChannelDeliveryError.uncertain {
+                model.uncertain = true
+                message = "The save couldn’t be confirmed. Return to the guide to check before trying again."
+            } catch {
+                expired = true
+                message = "This preview changed. Refresh it before saving."
+            }
+        }
+    }
+}
+
+private struct ChannelCollectionPicker: View {
+    let model: ChannelEditorModel
+    let retry: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    var body: some View {
+        List {
+            if model.collections.isEmpty {
+                Text(model.collectionsFailed ? "Collections couldn’t be loaded." : "No private collections available.")
+                Button("Refresh collections", action: retry)
+            }
+            ForEach(model.collections.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }, id: \.id) { header in
+                Button {
+                    if model.kind == .personal { model.addSource(series: false, id: header.id, title: header.title) }
+                    else { model.collectionID = header.id }
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(header.title).foregroundStyle(ShellPalette.text)
+                        Spacer()
+                        if model.collectionID == header.id { Image(systemName: "checkmark") }
+                        if model.kind == .personal && model.sources.contains(where: { $0.kind == .collection && $0.target == header.id }) {
+                            Text("Add again").font(.caption)
+                        }
+                    }.frame(minHeight: 44)
+                }
+            }
+        }.searchable(text: $search, prompt: "Find a collection").navigationTitle("Choose collection")
+    }
+}

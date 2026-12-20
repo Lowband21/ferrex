@@ -27,6 +27,7 @@ final class LiveFeatureData: ShellRestoreReader {
     @ObservationIgnored weak var data: LiveClientData?
     @ObservationIgnored weak var collectionWriter: (any CollectionWriter)?
     var saveTarget: CollectionSaveTarget?
+    var channelGuide = ChannelGuideMemory()
     private(set) var collectionRevision: UInt64 = 0
     private(set) var session: FeatureSession?
     var canSaveCollections: Bool { session?.fullAccess == true && collectionWriter != nil }
@@ -40,6 +41,7 @@ final class LiveFeatureData: ShellRestoreReader {
         let next = data?.featureSession
         if next != session {
             saveTarget = nil
+            channelGuide = ChannelGuideMemory()
             session = next
         }
     }

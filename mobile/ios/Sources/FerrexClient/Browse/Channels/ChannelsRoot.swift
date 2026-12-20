@@ -1,7 +1,8 @@
 import SwiftUI
 import FerrexConnectFfi
+import FerrexFoundation
 
-/// Inspect private programming without taking over a playing device.
+/// Private programme reads end with the login that authorized them.
 struct ChannelsRoot: View {
     @Environment(BrowseStore.self) private var store: BrowseStore?
     @Environment(PhoneShellModel.self) private var shell: PhoneShellModel?
@@ -9,7 +10,7 @@ struct ChannelsRoot: View {
     var body: some View {
         if let features = store?.features, let session = features.session, let shell {
             if session.fullAccess {
-                ChannelList(features: features, session: session, navigator: PhoneShellBrowseNavigator(shell: shell))
+                ChannelList(features: features, session: session, navigator: PhoneShellBrowseNavigator(shell: shell), guideState: features.channelGuide)
                     .id(session.generation)
             } else {
                 ContentUnavailableView("Password sign-in required", systemImage: "person.badge.key")
@@ -20,265 +21,351 @@ struct ChannelsRoot: View {
     }
 }
 
+enum GuideFilter: String, CaseIterable {
+    case all = "All"
+    case personal = "Personal"
+    case finite = "Lineups"
+    case archive = "Archived"
+
+    func includes(_ card: ChannelCard, search: String, programme: String? = nil) -> Bool {
+        guard card.archived == (self == .archive) else { return false }
+        if self == .personal && card.kind != .personal { return false }
+        if self == .finite && card.kind != .finite { return false }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty || card.title.localizedCaseInsensitiveContains(query) ||
+            (!card.archived && !card.unavailable && programme?.localizedCaseInsensitiveContains(query) == true)
+    }
+}
+
+/// The shell may replace the destination while a detail or player is open.
+/// Keep only local UI choices here. The next appearance re-reads the session.
+@MainActor @Observable
+final class ChannelGuideMemory {
+    var selectedID: String?
+    var filter = GuideFilter.all
+    var search = ""
+    var draft: ChannelEditorModel?
+}
+
 private struct ChannelList: View {
-    @Environment(WatchParty.self) private var party: WatchParty?
     let features: LiveFeatureData
     let session: FeatureSession
     let navigator: PhoneShellBrowseNavigator
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var type
     @State private var directory: ChannelDirectory?
+    @State private var titles: [String: String] = [:]
     @State private var selected: ChannelSelection?
     @State private var archive: ChannelCard?
-    @State private var composing = false
-    @State private var refreshAfterSave = false
+    @Bindable var guideState: ChannelGuideMemory
+    private var filter: GuideFilter {
+        get { guideState.filter }
+        nonmutating set { guideState.filter = newValue }
+    }
+    private var search: String {
+        get { guideState.search }
+        nonmutating set { guideState.search = newValue }
+    }
+    @State private var creator = false
+    private var draft: ChannelEditorModel? {
+        get { guideState.draft }
+        nonmutating set { guideState.draft = newValue }
+    }
+    @State private var editing = false
     @State private var reading = false
+    @State private var writing = false
     @State private var message: String?
-    @State private var revision = 0
     @State private var readID = 0
+    @State private var visit = UUID()
+    @State private var returnID: String?
+
+    private var busy: Bool { reading || writing }
 
     var body: some View {
-        List {
-            if reading { ProgressView("Checking channels…") }
-            if let message {
-                Text(message)
-                Button("Refresh channels") { revision &+= 1 }
-            }
-            if let directory {
-                if directory.client.support().collections {
-                    Button("New channel from a collection") { composing = true }
-                }
-                if directory.cards.isEmpty {
-                    ContentUnavailableView("No channels", systemImage: "tv")
-                }
-                ForEach(directory.cards, id: \.id) { card in
-                    Section {
-                        HStack {
-                            Button {
-                                if selected?.detail.card.id == card.id { selected = nil }
-                                else { open(card, directory) }
-                            } label: {
-                                VStack(alignment: .leading) {
-                                    Text(card.title)
-                                    if card.archived { Text("Archived").font(.caption) }
-                                    if directory.mode?.active == card.id {
-                                        Text(directory.mode?.onThisDevice == true ? "Selected here" : "Selected on another device")
-                                            .font(.caption)
-                                    }
-                                }
-                            }
-                            .disabled(card.archived || card.unavailable)
-                            Spacer()
-                            Button(card.archived ? "Restore" : "Archive") { archive = card }
-                                .font(.caption)
-                                .disabled(card.unavailable)
-                        }
-                        .buttonStyle(.borderless)
-                        if let selected, selected.detail.card.id == card.id {
-                            if let party, party.room?.programme != nil && !card.archived && !card.unavailable {
-                                Button {
-                                    guard session == features.session else { return }
-                                    party.offerChannel(card.id, revision: card.revision, title: card.title)
-                                } label: { Label("Watch party…", systemImage: "person.2") }
-                            }
-                            programme(selected)
-                        }
-                    }
-                    .listRowBackground(ShellPalette.bar)
-                }
+        Group {
+            if let directory, let selected {
+                ChannelBoard(features: features, directory: directory, selection: selected,
+                             navigator: navigator, busy: busy, message: message, back: back,
+                             edit: { begin(.editing(selected)) }, refresh: { reload(selected.detail.card.id) })
+                    .id(selected.detail.card.id)
+            } else {
+                guide
             }
         }
-        .disabled(reading)
-        .scrollContentBackground(.hidden)
         .background(ShellPalette.canvas)
-        .tint(ShellPalette.accent)
-        .task(id: revision) { await load() }
-        .task(id: selected?.validUntil) {
-            guard let deadline = selected?.validUntil, selected?.forecast?.stale == false else { return }
-            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-            guard selected?.validUntil == deadline, session == features.session else { return }
-            selected = nil
-            message = "The programme needs a fresh forecast."
+        .tint(GuideInk.accent)
+        .task {
+            visit = UUID()
+            if !writing { await load(id: guideState.selectedID) }
         }
-        .refreshable { if !reading { revision &+= 1 } }
+        .onDisappear { visit = UUID(); readID &+= 1; reading = false }
+        .onChange(of: phase) { _, next in
+            if next == .active && !busy && !editing { reload(selected?.detail.card.id) }
+        }
         .confirmationDialog(archive?.archived == true ? "Restore channel?" : "Archive channel?",
                             isPresented: Binding(get: { archive != nil }, set: { if !$0 { archive = nil } }),
                             titleVisibility: .visible, presenting: archive) { card in
             Button(card.archived ? "Restore" : "Archive") { setArchive(card) }
         } message: { card in
-            Text(card.title)
+            Text(card.archived ? "\(card.title) will return to your guide." : "You can restore \(card.title) from Archived.")
         }
-        .sheet(isPresented: $composing, onDismiss: {
-            if refreshAfterSave { refreshAfterSave = false; revision &+= 1 }
-        }) {
-            if let directory, features.session == session {
-                NewChannel(features: features, directory: directory) { refreshAfterSave = true }
-            }
-        }
-    }
-
-    @ViewBuilder private func programme(_ selection: ChannelSelection) -> some View {
-        if !selection.isFresh(at: .now) {
-            Button("Forecast changed. Refresh") { revision &+= 1 }
-        } else if selection.rows.isEmpty {
-            Text("No available programmes")
-        } else {
-            ForEach(selection.rows) { row in
-                if let route = row.route, let title = row.title {
-                    Button {
-                        guard session == features.session, selection.isFresh(at: .now) else { return }
-                        navigator.openDetail(route, title: title, caller: navigator.caller, leaving: nil)
-                    } label: {
-                        Label(title, systemImage: "info.circle")
-                    }
-                } else {
-                    Text("Unavailable programme")
+        .confirmationDialog("New channel", isPresented: $creator, titleVisibility: .visible) {
+            if let directory {
+                ForEach(ChannelCreation.options(directory.client.support()), id: \.self) { choice in
+                    Button(choice.label) { begin(.new(choice)) }
                 }
             }
-            if selection.forecast?.more == true { Text("Showing the upcoming programmes").font(.caption) }
+        }
+        .sheet(isPresented: $editing, onDismiss: finishEditing) {
+            if let draft, let directory, features.session == session {
+                ChannelEditor(model: draft, features: features, directory: directory)
+            }
         }
     }
 
-    private func load() async {
+    private var guide: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if reading { ProgressView("Checking channels…") }
+                    if let message {
+                        Text(message).font(.callout).foregroundStyle(GuideInk.quiet)
+                        Button("Refresh channels") { reload(nil) }.disabled(busy)
+                    }
+                    if let directory {
+                        heading(directory)
+                        if let draft {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Draft").font(.caption).foregroundStyle(GuideInk.accent)
+                                    Text(draft.title.isEmpty ? "Untitled channel" : draft.title).font(.headline)
+                                }
+                                Spacer()
+                                Button("Continue editing") { editing = true }
+                            }
+                            .padding(16).background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        if directory.cards.isEmpty {
+                            Text("Choose what plays together. Your place is saved when you leave.")
+                                .foregroundStyle(GuideInk.quiet)
+                            creationChoices(directory)
+                        } else {
+                            rows(directory)
+                        }
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: 800, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable { if !busy { await load(id: nil) } }
+            .task(id: directory?.visit) {
+                guard let snapshot = directory else { return }
+                let values = try? await features.currentChannelTitles(from: snapshot)
+                guard !Task.isCancelled, features.session == session, directory?.visit == snapshot.visit else { return }
+                titles = values ?? [:]
+            }
+            .onAppear {
+                if let returnID { proxy.scrollTo(returnID, anchor: .center) }
+            }
+        }
+    }
+
+    @ViewBuilder private func heading(_ directory: ChannelDirectory) -> some View {
+        let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        layout {
+            Text(directory.cards.isEmpty ? "Make your first channel" : "Your channels")
+                .font(.title2.bold()).accessibilityAddTraits(.isHeader).frame(maxWidth: .infinity, alignment: .leading)
+            if !directory.cards.isEmpty && draft == nil {
+                Button("New channel", systemImage: "plus") { creator = true }
+                    .buttonStyle(.borderedProminent).foregroundStyle(ShellPalette.canvas)
+                    .controlSize(.large).disabled(busy)
+            }
+        }
+        if directory.cards.count > 5 || !search.isEmpty {
+            HStack {
+                Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                TextField("Find a channel or programme", text: $guideState.search).autocorrectionDisabled()
+                if !search.isEmpty {
+                    Button("Clear search", systemImage: "xmark.circle.fill") { search = "" }
+                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                }
+            }.padding(.horizontal, 12).frame(minHeight: 48)
+                .background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 12))
+        }
+        if directory.cards.count > 1 || directory.cards.contains(where: \.archived) || filter != .all {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(GuideFilter.allCases.filter { choice in
+                        choice == .all || choice == filter || directory.cards.contains { choice.includes($0, search: "") }
+                    }, id: \.self) { choice in
+                        Button(choice.rawValue) { filter = choice }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(choice == filter ? ShellPalette.canvas : GuideInk.quiet)
+                            .padding(.horizontal, 15).frame(minHeight: 44)
+                            .background(choice == filter ? GuideInk.accent : GuideInk.raised, in: Capsule())
+                            .accessibilityAddTraits(choice == filter ? .isSelected : [])
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func rows(_ directory: ChannelDirectory) -> some View {
+        let matching = directory.cards.filter { card in
+            filter.includes(card, search: search, programme: titles[card.id])
+        }.sorted { lhs, rhs in
+            lhs.id == directory.mode?.active && rhs.id != directory.mode?.active
+        }
+        if matching.isEmpty {
+            if filter == .all && search.isEmpty && directory.cards.contains(where: \.archived) {
+                Text("Your channels are archived. Restore one or make a new channel.")
+                Button("View archived channels") { filter = .archive }
+            } else {
+                Text(filter == .archive ? "No archived channels match." : "No matching channels.")
+                Button("Show all channels") { filter = .all; search = "" }
+            }
+        }
+        ForEach(matching, id: \.id) { card in
+            GuideRow(card: card, mode: directory.mode, programme: titles[card.id], open: { open(card, from: directory) }, archive: {
+                if draft?.replacing?.id == card.id { message = "Finish editing this channel before archiving it." }
+                else { archive = card }
+            })
+            .disabled(busy)
+            .id(card.id)
+            Divider().overlay(ShellPalette.line)
+        }
+    }
+
+    private func creationChoices(_ directory: ChannelDirectory) -> some View {
+        ForEach(ChannelCreation.options(directory.client.support()), id: \.self) { choice in
+            Button { begin(.new(choice)) } label: {
+                HStack(spacing: 18) {
+                    Image(systemName: choice.symbol).font(.title2).frame(width: 32)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(choice.label).font(.headline)
+                        Text(choice.explanation).font(.subheadline).foregroundStyle(GuideInk.quiet)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right").font(.caption)
+                }
+                .multilineTextAlignment(.leading).padding(16)
+                .background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 12))
+            }.disabled(busy || draft != nil)
+        }
+    }
+
+    private func begin(_ intent: ChannelEditorIntent) {
+        guard let directory, !busy, features.session == session else { return }
+        if let draft {
+            guard case .editing(let item) = intent, draft.replacing?.id == item.detail.card.id else {
+                message = "Continue or discard your draft in Channels before editing another channel."
+                return
+            }
+        } else {
+            draft = ChannelEditorModel(intent: intent, client: directory.client)
+        }
+        editing = true
+    }
+
+    private func finishEditing() {
+        if let id = draft?.savedID {
+            draft = nil
+            filter = .all
+            search = ""
+            reload(id)
+        } else if draft?.discarded == true || draft?.uncertain == true {
+            let check = draft?.uncertain == true
+            draft = nil
+            if check { reload(nil) }
+        }
+    }
+
+    private func back() {
+        readID &+= 1
+        reading = false
+        selected = nil
+        guideState.selectedID = nil
+        message = nil
+    }
+
+    private func reload(_ id: String?) {
+        guard !busy else { return }
+        let token = visit
+        Task { @MainActor in
+            guard token == visit, !busy else { return }
+            await load(id: id)
+        }
+    }
+
+    private func load(id: String?) async {
         readID &+= 1
         let token = readID
         message = nil
-        selected = nil
         archive = nil
-        directory = nil
         reading = true
         defer { if token == readID { reading = false } }
         do {
             let result = try await features.channels(in: session)
             guard token == readID, features.session == session, !Task.isCancelled else { return }
+            var detail: ChannelSelection?
+            if let id, let card = result.cards.first(where: { $0.id == id && !$0.archived && !$0.unavailable }) {
+                detail = try await features.channel(card, from: result)
+            }
+            guard token == readID, features.session == session, !Task.isCancelled else { return }
+            titles = [:]
             directory = result
+            selected = detail
+            guideState.selectedID = detail?.detail.card.id
+            returnID = detail?.detail.card.id
+            if id != nil && detail == nil { message = "The channel changed or is unavailable." }
         } catch {
-            if token == readID, !Task.isCancelled { message = "Channels couldn’t be loaded." }
+            if token == readID, !Task.isCancelled {
+                selected = nil
+                directory = nil
+                titles = [:]
+                if case ChannelDeliveryError.changed = error {
+                    message = "The play order changed. Refresh for the latest programme."
+                } else {
+                    message = "Channels couldn’t be refreshed. Check your connection and try again."
+                }
+            }
         }
     }
 
-    private func open(_ card: ChannelCard, _ directory: ChannelDirectory) {
-        guard features.session == session, !reading else { return }
+    private func open(_ card: ChannelCard, from directory: ChannelDirectory) {
+        guard !busy, features.session == session, !card.archived, !card.unavailable else { return }
+        readID &+= 1
         let token = readID
         reading = true
         message = nil
-        selected = nil
         Task { @MainActor in
             defer { if token == readID { reading = false } }
             let answer = try? await features.channel(card, from: directory)
             guard token == readID, features.session == session else { return }
             selected = answer
-            if answer == nil { message = "The channel changed or is unavailable." }
+            guideState.selectedID = answer?.detail.card.id
+            returnID = card.id
+            if answer == nil { message = "The channel changed or is unavailable. Refresh to check." }
         }
     }
 
     private func setArchive(_ card: ChannelCard) {
-        guard let directory, features.session == session, !reading else { return }
-        reading = true
+        guard let directory, features.session == session, !busy else { return }
+        writing = true
         archive = nil
-        selected = nil
-        self.directory = nil
         Task { @MainActor in
+            defer { writing = false }
             do {
                 _ = try await features.archiveChannel(card, from: directory)
-                revision &+= 1
+                if card.archived { filter = .all; search = "" }
+                await load(id: nil)
             } catch {
-                reading = false
-                message = "The archive change couldn’t be confirmed. Refresh to check its current state."
-            }
-        }
-    }
-}
-
-/// Keep the source and its preview together until the user confirms.
-/// After an ambiguous write the only next step is a fresh directory.
-private struct NewChannel: View {
-    let features: LiveFeatureData
-    let directory: ChannelDirectory
-    let changed: () -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var sources: [CollectionHeader] = []
-    @State private var source = ""
-    @State private var title = ""
-    @State private var preview: ChannelConfirmation?
-    @State private var message: String?
-    @State private var busy = false
-    @State private var sent = false
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if busy { ProgressView() }
-                if let message { Text(message) }
-                if !sent {
-                    if let preview {
-                        Section(preview.view.title) {
-                            ForEach(preview.rows) { row in Text(row.title ?? "Unavailable") }
-                            if preview.view.warningCount > 0 {
-                                Text("The server reported warnings about this lineup. Check the titles before saving.")
-                            }
-                        }
-                        Button("Save channel") { submit(preview) }
-                        Button("Edit selection") { self.preview = nil }
-                    } else if !sources.isEmpty {
-                        TextField("Channel name", text: $title)
-                        Picker("Collection", selection: $source) {
-                            ForEach(sources, id: \.id) { row in Text(row.title).tag(row.id) }
-                        }
-                        Button("Preview") { prepare() }.disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
+                if features.session == session {
+                    self.directory = nil
+                    message = "The archive change couldn’t be confirmed. Refresh to check its current state."
                 }
-            }
-            .disabled(busy)
-            .navigationTitle("New channel")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(sent ? "Done" : "Cancel") { dismiss() }.disabled(busy)
-                }
-            }
-        }
-        .interactiveDismissDisabled(busy)
-        .task {
-            busy = true
-            defer { busy = false }
-            do {
-                let rows = try await features.directory(in: directory.session)
-                sources = rows.filter { $0.owned && $0.personal }
-                source = sources.first?.id ?? ""
-                if sources.isEmpty { message = "Create a private collection first." }
-            } catch { message = "Collections couldn’t be loaded." }
-        }
-    }
-
-    private func prepare() {
-        guard let row = sources.first(where: { $0.id == source }), !busy else { return }
-        message = nil
-        busy = true
-        Task { @MainActor in
-            defer { busy = false }
-            do {
-                let answer = try await features.previewChannel(title: title, collection: row, from: directory)
-                guard features.session == directory.session else { dismiss(); return }
-                if answer.rows.isEmpty { message = "The collection has no available programmes." }
-                else { preview = answer }
-            } catch { message = "The collection couldn’t be previewed. Check the name and source." }
-        }
-    }
-
-    private func submit(_ value: ChannelConfirmation) {
-        guard !sent, !busy else { return }
-        sent = true
-        busy = true
-        preview = nil
-        Task { @MainActor in
-            defer { busy = false }
-            do {
-                _ = try await features.saveChannel(value, nowMS: Int64(Date().timeIntervalSince1970 * 1000))
-                changed()
-                dismiss()
-            } catch ChannelDeliveryError.uncertain {
-                changed()
-                message = "The save couldn’t be confirmed. Check Channels before creating another."
-            } catch {
-                message = "The preview expired or changed. Reopen the collection to preview it again."
             }
         }
     }

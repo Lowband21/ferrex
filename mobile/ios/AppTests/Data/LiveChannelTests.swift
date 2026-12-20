@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import SwiftUI
 import FerrexFoundation
 import FerrexConnectFfi
 import FerrexPresentationCore
@@ -16,6 +17,16 @@ final class LiveChannelTests: XCTestCase {
         let rows = try XCTUnwrap(envelope["data"] as? [[String: Any]])
         envelope["data"] = rows[index]
         return NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: envelope))
+    }
+
+    private func guideCard(_ value: ChannelCard, title: String? = nil, archived: Bool = false) -> ChannelCard {
+        ChannelCard(id: value.id, revision: value.revision, title: title ?? value.title, kind: value.kind,
+                    archived: archived, unavailable: value.unavailable, count: value.count, following: value.following)
+    }
+
+    private func setting(_ progress: ScheduleProgress, on source: ScheduleSource) -> ScheduleSource {
+        ScheduleSource(sourceId: source.sourceId, kind: source.kind, target: source.target, rotation: source.rotation,
+                       progress: progress, repeatWhenCaughtUp: source.repeatWhenCaughtUp)
     }
 
     @MainActor
@@ -36,12 +47,23 @@ final class LiveChannelTests: XCTestCase {
         let card = directory.cards[0]
         let path = root + "/" + card.id
         fixture.json.answer(path, try document(0))
+        var modeEnvelope = try XCTUnwrap(JSONSerialization.jsonObject(with: ClientCoreCorpus.channelMode.body) as? [String: Any])
+        let modeData = try XCTUnwrap(modeEnvelope["data"] as? [String: Any])
+        let sessions = try XCTUnwrap(modeData["sessions"] as? [[String: Any]])
+        modeEnvelope["data"] = try XCTUnwrap(sessions.first)
+        fixture.json.answer(path + "/session", NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: modeEnvelope)))
         fixture.json.answer(resolve, corpus: ClientCoreCorpus.movieReference)
         let first = try await fixture.data.features.channel(card, from: directory)
         XCTAssertEqual(first?.rows.first?.route?.item.media, id(0x110))
         XCTAssertEqual(first?.playback?.positionMs, 92_300)
-        XCTAssertEqual(fixture.json.paths(), [root + "/capabilities", root, mode, path, resolve])
+        XCTAssertEqual(first?.current?.resumeMS, 92_300)
+        XCTAssertEqual(first?.upcoming.count, 0)
+        XCTAssertEqual(fixture.json.paths(), [root + "/capabilities", root, mode, path, path + "/session", resolve])
         XCTAssertFalse(fixture.json.paths().contains(mode + "/commands"))
+        let titles = try await fixture.data.features.currentChannelTitles(from: directory)
+        XCTAssertEqual(titles[card.id], "Harbour")
+        XCTAssertTrue(GuideFilter.all.includes(card, search: "bour", programme: titles[card.id]))
+        XCTAssertFalse(GuideFilter.personal.includes(card, search: "bour", programme: titles[card.id]))
         let answer = ClientCoreCorpus.movieReference.body
         var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: answer) as? [String: Any])
         var data = try XCTUnwrap(envelope["data"] as? [String: Any])
@@ -52,6 +74,9 @@ final class LiveChannelTests: XCTestCase {
         XCTAssertNil(gone?.rows.first?.title)
         XCTAssertNil(gone?.rows.first?.route)
         XCTAssertNil(gone?.playback)
+        let redacted = try await fixture.data.features.currentChannelTitles(from: directory)
+        XCTAssertTrue(redacted.isEmpty)
+        XCTAssertFalse(GuideFilter.all.includes(card, search: "bour", programme: redacted[card.id]))
     }
 
     @MainActor
@@ -155,5 +180,146 @@ final class LiveChannelTests: XCTestCase {
             XCTFail("Expected a full login")
         } catch FeatureRequestError.Unsupported {}
         XCTAssertTrue(fixture.json.paths().isEmpty)
+    }
+    @MainActor
+    func testGuideSearchAndArchiveHaveSeparateScopesAndRespectServerOptions() async throws {
+        let directory = try await load(CorpusDataFixture())
+        let lineup = directory.cards[0]
+        let archived = guideCard(lineup, archived: true)
+        XCTAssertTrue(GuideFilter.all.includes(lineup, search: "  coaST "))
+        XCTAssertTrue(GuideFilter.finite.includes(lineup, search: ""))
+        XCTAssertFalse(GuideFilter.personal.includes(lineup, search: ""))
+        XCTAssertTrue(GuideFilter.personal.includes(directory.cards[1], search: ""))
+        XCTAssertFalse(GuideFilter.all.includes(archived, search: "Coast"))
+        XCTAssertTrue(GuideFilter.archive.includes(archived, search: ""))
+        XCTAssertFalse(GuideFilter.archive.includes(archived, search: "other"))
+        let caps = directory.client.support()
+        XCTAssertEqual(ChannelCreation.options(caps), [.personal, .manual, .collection])
+        let limited = ChannelSupport(maxEntries: 50, collections: false, personal: false, maxForecast: 0,
+                                     follow: false, takeover: false, itemNavigation: false, retainedResume: false)
+        XCTAssertEqual(ChannelCreation.options(limited), [.manual])
+    }
+
+    @MainActor
+    func testSchedulePreservesSlotsPrecisionAndIndependentProgressWhileEditing() async throws {
+        let fixture = CorpusDataFixture()
+        let directory = try await load(fixture)
+        let card = directory.cards[1]
+        let new = ChannelEditorModel(intent: .new(.personal), client: directory.client)
+        XCTAssertNotNil(new.issue)
+        new.title = " Nights "
+        XCTAssertEqual(new.trimmed, "Nights")
+        XCTAssertNotNil(new.issue)
+        new.addSource(series: true, id: id(0x201), title: "Seaside")
+        new.addSource(series: true, id: id(0x201), title: "Seaside")
+        XCTAssertNotEqual(new.sources[0].sourceId, new.sources[1].sourceId)
+        XCTAssertNil(new.issue)
+        new.sources[1] = setting(.retain, on: new.sources[1])
+        let saved = ChannelSchedule(shuffle: false, episodes: nil, timeMs: 1_845_006, sources: new.sources)
+        let detail = ChannelDetail(lineup: nil, schedule: saved, card: card, programme: [])
+        let selection = ChannelSelection(detail: detail, rows: [], forecast: nil, playback: nil, validUntil: nil,
+                                         programme: nil, committedCount: 0)
+        let edit = ChannelEditorModel(intent: .editing(selection), client: directory.client)
+        XCTAssertEqual(edit.kind, .personal)
+        XCTAssertFalse(edit.shuffle)
+        XCTAssertEqual(edit.turn, .duration)
+        XCTAssertEqual(edit.durationMS, saved.timeMs)
+        XCTAssertNil(edit.issue)
+        edit.sources.reverse()
+        XCTAssertEqual(edit.retained, [edit.sources[0].sourceId])
+        edit.seconds = "5,07"
+        XCTAssertEqual(edit.durationMS, 1_805_070)
+        for seconds in ["60", "-1", "1.0001", "1.2.3", " " ] {
+            edit.seconds = seconds
+            XCTAssertNil(edit.durationMS, seconds)
+            XCTAssertNotNil(edit.issue)
+        }
+        edit.minutes = String(UInt64.max)
+        edit.seconds = ""
+        XCTAssertNil(edit.durationMS)
+        edit.minutes = "0"
+        XCTAssertNil(edit.durationMS)
+    }
+
+    @MainActor
+    func testForecastExpiryDoesNotDropOrDuplicateTheCommittedTurn() async throws {
+        let fixture = CorpusDataFixture()
+        let directory = try await load(fixture)
+        let card = directory.cards[1]
+        let item = ContentId(kind: .movie, mediaId: id(0x110))
+        let current = ChannelProgramme(item: item, key: "playing", title: "Bay", durationMs: 90_000, resumeMs: 12_000, locked: false)
+        let next = ChannelProgramme(item: item, key: "repeat", title: "Bay", durationMs: 90_000, resumeMs: 0, locked: false)
+        let possible = ChannelProgramme(item: item, key: "later", title: "Bay", durationMs: 90_000, resumeMs: 0, locked: false)
+        let detail = ChannelDetail(lineup: nil, schedule: nil, card: card, programme: [])
+        let saved = ChannelSessionView(revision: 4, definitionRevision: card.revision, channelId: card.id, kind: .personal,
+                                       phase: .paused, item: item, currentTitle: current.title, positionMs: 12_000, durationMs: 90_000)
+        let programme = ChannelSessionProgramme(session: saved, current: current, remaining: [next], offset: 1,
+                                                canMoveFirst: false, incomplete: false, independent: true)
+        let forecast = ChannelForecast(programme: [possible], refreshAfterMs: 1000, stale: false, more: false)
+        let rows = [current, next, possible].map {
+            ChannelRow(id: $0.key, title: $0.title, route: nil, resumeMS: $0.resumeMs, durationMS: $0.durationMs, locked: false)
+        }
+        let expiry = ContinuousClock.now
+        let selection = ChannelSelection(detail: detail, rows: rows, forecast: forecast, playback: saved, validUntil: expiry,
+                                         programme: programme, committedCount: 2)
+        let fresh = GuideProgramme(selection, at: expiry.advanced(by: .milliseconds(-1)))
+        XCTAssertEqual(fresh.current?.id, "playing")
+        XCTAssertEqual(fresh.next.map(\.id), ["repeat"])
+        XCTAssertEqual(fresh.forecast.map(\.id), ["later"])
+        let stale = GuideProgramme(selection, at: expiry)
+        XCTAssertTrue(stale.needsForecast)
+        XCTAssertEqual(stale.current?.id, "playing")
+        XCTAssertEqual(stale.next.map(\.id), ["repeat"])
+        XCTAssertTrue(stale.forecast.isEmpty)
+        XCTAssertTrue(selection.editable.isEmpty)
+    }
+
+    @MainActor
+    func testSignOutDropsGuideSearchSelectionAndUnfinishedDraft() async throws {
+        let fixture = CorpusDataFixture()
+        let directory = try await load(fixture)
+        let data = fixture.data.features
+        let old = data.channelGuide
+        old.selectedID = directory.cards[0].id
+        old.search = "Coast"
+        old.filter = .archive
+        old.draft = ChannelEditorModel(intent: .new(.manual), client: directory.client)
+        fixture.data.follow(.signedOut(server: LibraryFixtures.server, reason: .signedOut))
+        XCTAssertFalse(old === data.channelGuide)
+        XCTAssertNil(data.channelGuide.selectedID)
+        XCTAssertNil(data.channelGuide.draft)
+        XCTAssertEqual(data.channelGuide.filter, .all)
+        XCTAssertEqual(data.channelGuide.search, "")
+    }
+    @MainActor
+    func testNarrowGuideAndProgrammeRowsGrowWithDynamicType() async throws {
+        let fixture = CorpusDataFixture()
+        let directory = try await load(fixture)
+        let card = guideCard(directory.cards[0], title: "A long evening of adventures under the midnight sun")
+        let row = ChannelRow(id: "watch", title: card.title, route: nil, resumeMS: nil, durationMS: nil, locked: false)
+        var heights = [Int]()
+        for size in [DynamicTypeSize.large, .accessibility5] {
+            let view = VStack(alignment: .leading, spacing: 12) {
+                GuideRow(card: card, mode: directory.mode, open: {}, archive: {})
+                Divider()
+                ProgrammeLine(row: row, number: 1, prominent: true)
+                ChannelProgress(position: 3_623_000, duration: 9_900_000)
+            }
+            .padding(16)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: 320, alignment: .leading)
+            .background(ShellPalette.canvas)
+            .environment(\.colorScheme, .dark)
+            .environment(\.dynamicTypeSize, size)
+            let renderer = ImageRenderer(content: view)
+            renderer.proposedSize = ProposedViewSize(width: 320, height: nil)
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            XCTAssertEqual(image.width, 320)
+            XCTAssertGreaterThan(image.height, 170)
+            heights.append(image.height)
+        }
+        XCTAssertGreaterThan(heights[1], heights[0])
+        XCTAssertEqual(GuideInk.time(3_623_000), "1:00:23")
     }
 }

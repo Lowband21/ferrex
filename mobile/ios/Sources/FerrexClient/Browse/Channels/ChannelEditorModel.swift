@@ -1,0 +1,249 @@
+import Foundation
+import FerrexConnectFfi
+import FerrexFoundation
+import FerrexPresentationCore
+import Observation
+
+enum ChannelCreation: Hashable {
+    case personal, manual, collection
+
+    static func options(_ support: ChannelSupport) -> [Self] {
+        var choices = [Self]()
+        if support.personal { choices.append(.personal) }
+        choices.append(.manual)
+        if support.collections { choices.append(.collection) }
+        return choices
+    }
+
+    var label: String {
+        switch self {
+        case .personal: "Personal channel"
+        case .manual: "Build a lineup"
+        case .collection: "Lineup from a collection"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .personal: "Take turns across series or collections. New episodes can join as you watch."
+        case .manual: "Choose movies, series and episodes. Playback stops at the end."
+        case .collection: "Start with an existing collection and review the play order."
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .personal: "repeat"
+        case .manual: "list.number"
+        case .collection: "rectangle.stack"
+        }
+    }
+}
+
+enum ChannelEditorIntent {
+    case new(ChannelCreation)
+    case editing(ChannelSelection)
+}
+
+enum ChannelTurnLength: String, Hashable {
+    case item = "One title"
+    case episodes = "Episode count"
+    case duration = "Approximate time"
+}
+
+struct ChannelPick: Identifiable {
+    let id = UUID()
+    let content: ContentId
+    var route: BrowseDetailRoute?
+    var title: String?
+}
+
+/// An editable source is identified by its slot, even when two turns draw
+/// from the same series. No server mutation occurs until review is accepted.
+@MainActor
+@Observable
+final class ChannelEditorModel {
+    let kind: ChannelCreation
+    let replacing: ChannelCard?
+    let options: ChannelEditorOptions
+    let support: ChannelSupport
+    let retained: Set<String>
+    var title = ""
+    var items = [ChannelPick]()
+    var collectionID = ""
+    var sources = [ScheduleSource]()
+    var names = [String: String]()
+    var shuffle = true
+    var turn: ChannelTurnLength = .item
+    var count = 2
+    var minutes = "30"
+    var seconds = ""
+    var limit: Int
+    var savedID: String?
+    var discarded = false
+    var uncertain = false
+    var collections = [CollectionHeader]()
+    var collectionsFailed = false
+
+    init(intent: ChannelEditorIntent, client: ChannelClientHandle) {
+        let opts = client.editorOptions()
+        let caps = client.support()
+        options = opts
+        support = caps
+        limit = Int(caps.maxEntries)
+        switch intent {
+        case .new(let kind):
+            self.kind = kind
+            replacing = nil
+            retained = []
+            shuffle = opts.shuffled
+            turn = opts.oneItem ? .item : (opts.episodeCount ? .episodes : .duration)
+            count = max(1, min(2, Int(opts.maxTurnItems)))
+        case .editing(let selected):
+            let detail = selected.detail
+            replacing = detail.card
+            title = detail.card.title
+            if let saved = detail.schedule {
+                kind = .personal
+                retained = Set(saved.sources.filter { $0.progress != .ordinary }.map(\.sourceId))
+                sources = saved.sources
+                shuffle = saved.shuffle
+                if let episodes = saved.episodes {
+                    turn = .episodes
+                    count = Int(episodes)
+                } else if let duration = saved.timeMs {
+                    turn = .duration
+                    minutes = String(duration / 60_000)
+                    let ms = duration % 60_000
+                    seconds = ms == 0 ? "" : (ms % 1_000 == 0 ? String(ms / 1_000) : String(format: "%llu.%03llu", ms / 1_000, ms % 1_000))
+                }
+            } else {
+                retained = []
+                kind = detail.lineup?.collection == nil ? .manual : .collection
+                collectionID = detail.lineup?.collection ?? ""
+                limit = Int(detail.lineup?.limit ?? caps.maxEntries)
+                items = detail.lineup?.items.map { ChannelPick(content: $0) } ?? []
+            }
+        }
+    }
+
+    var turnOptions: [ChannelTurnLength] {
+        var available = [ChannelTurnLength]()
+        if options.oneItem { available.append(.item) }
+        if options.episodeCount { available.append(.episodes) }
+        if options.approximateTime { available.append(.duration) }
+        return available
+    }
+
+    var trimmed: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Preserve millisecond precision across edits, including an untouched
+    /// duration that was created on another device.
+    var durationMS: UInt64? {
+        let parts = seconds.replacingOccurrences(of: ",", with: ".").split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count <= 2, let whole = UInt64(minutes.isEmpty ? "0" : minutes),
+              whole <= (UInt64(Int64.max) - 60_000) / 60_000,
+              let secs = UInt64(parts.first?.isEmpty == false ? String(parts[0]) : "0"), secs < 60 else { return nil }
+        let digits = parts.count == 2 ? String(parts[1]) : ""
+        guard digits.count <= 3, let fraction = UInt64((digits + "000").prefix(3)) else { return nil }
+        let value = whole * 60_000 + secs * 1_000 + fraction
+        return value > 0 ? value : nil
+    }
+
+    var issue: String? {
+        if trimmed.isEmpty { return "Name this channel to continue." }
+        if trimmed.utf8.count > 200 { return "Choose a shorter name." }
+        switch kind {
+        case .personal:
+            if replacing == nil && sources.isEmpty { return "Add a series or collection." }
+            if sources.count > Int(options.maxSources) { return "Remove a source to fit the server’s limit." }
+            if !turnOptions.contains(turn) { return "Choose an available turn length." }
+            if turn == .duration && durationMS == nil { return "Enter a positive time with seconds below 60." }
+            if turn == .episodes && !(1...max(1, Int(options.maxTurnItems))).contains(count) { return "Check the episode count." }
+        case .manual:
+            if items.isEmpty { return "Add at least one title." }
+            if items.contains(where: { $0.route == nil }) { return "Resolve or remove unavailable titles before review." }
+        case .collection:
+            if !collections.contains(where: { $0.id == collectionID }) { return "Choose a collection." }
+        }
+        return nil
+    }
+
+    func addSource(series: Bool, id: String, title: String) {
+        guard kind == .personal, sources.count < Int(options.maxSources) else { return }
+        let slot = UUID().uuidString.lowercased()
+        let rotation: ScheduleRotation = options.rotations.contains(.turn) ? .turn : (options.rotations.first ?? .turn)
+        sources.append(ScheduleSource(sourceId: slot, kind: series ? .series : .collection, target: id,
+                                      rotation: rotation, progress: .ordinary, repeatWhenCaughtUp: false))
+        names[slot] = title
+    }
+
+    func toggle(_ route: BrowseDetailRoute, title: String) {
+        guard let content = try? ContentId(route.item) else { return }
+        if let index = items.firstIndex(where: { $0.content == content }) {
+            items.remove(at: index)
+        } else if items.count < 50 {
+            items.append(ChannelPick(content: content, route: route, title: title))
+        }
+    }
+
+    func load(_ features: LiveFeatureData, in session: FeatureSession) async {
+        guard let data = try? features.current(session) else { return }
+        if support.collections && kind != .manual {
+            do {
+                let headers = try await features.directory(in: session)
+                try data.requireCurrent(session)
+                collections = headers.filter { $0.owned && $0.personal }
+                collectionsFailed = false
+                for source in sources where source.kind == .collection {
+                    names[source.sourceId] = collections.first { $0.id == source.target }?.title
+                }
+            } catch { collectionsFailed = true }
+        }
+        let savedItems = items.map(\.content)
+        let series = sources.filter { $0.kind == .series }.map { ContentId(kind: .series, mediaId: $0.target) }
+        guard !savedItems.isEmpty || !series.isEmpty,
+              let routes = try? await data.resolve(savedItems + series, in: session), features.session == session else { return }
+        for i in items.indices where items[i].route == nil {
+            items[i].route = routes[items[i].content]?.detailRoute
+        }
+        // Name only items still in this draft after each read returns.
+        let records = LiveDetailRecords(data: data)
+        for content in savedItems + series {
+            guard !Task.isCancelled, features.session == session else { return }
+            guard let route = routes[content]?.detailRoute else { continue }
+            let result = await records.record(for: route.item)
+            guard !Task.isCancelled, features.session == session else { return }
+            guard case .loaded(let record, _) = result else { continue }
+            let label: String
+            switch record {
+            case .movie(let movie): label = movie.title
+            case .series(let series, _, _): label = series.title
+            case .episode(let episode, let parent, _):
+                label = [parent?.title, "S\(episode.seasonNumber) E\(episode.episodeNumber)", episode.title].compactMap { $0 }.joined(separator: " · ")
+            default: continue
+            }
+            for i in items.indices where items[i].content == content { items[i].title = label }
+            for source in sources where source.kind == .series && source.target == content.mediaId { names[source.sourceId] = label }
+        }
+    }
+
+    func preview(_ features: LiveFeatureData, from directory: ChannelDirectory) async throws -> ChannelConfirmation {
+        guard issue == nil, !uncertain, savedID == nil else { throw ChannelDeliveryError.refused }
+        switch kind {
+        case .personal:
+            let schedule = ChannelSchedule(shuffle: shuffle, episodes: turn == .episodes ? UInt16(count) : nil,
+                                           timeMs: turn == .duration ? durationMS : nil, sources: sources)
+            return try await features.previewChannel(title: trimmed, schedule: schedule, from: directory, replacing: replacing)
+        case .manual:
+            let keys = items.compactMap { $0.route?.item }
+            guard keys.count == items.count else { throw ChannelDeliveryError.changed }
+            return try await features.previewChannel(title: trimmed, items: keys, from: directory,
+                                                     replacing: replacing, limit: UInt16(limit))
+        case .collection:
+            guard let header = collections.first(where: { $0.id == collectionID }) else { throw ChannelDeliveryError.changed }
+            return try await features.previewChannel(title: trimmed, collection: header, from: directory,
+                                                     replacing: replacing, limit: UInt16(limit))
+        }
+    }
+}
