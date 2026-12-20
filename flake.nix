@@ -32,6 +32,23 @@
       darwinSystems = [ "aarch64-darwin" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f system);
 
+      # Windows cross builds and test loop (nix/windows; docs/windows-validation.md), built from
+      # x86_64 Linux only: its dev shells, and `legacyPackages.x86_64-linux.windows`.
+      windowsFor =
+        system:
+        let
+          pkgs = import nixpkgs {
+            inherit system;
+            overlays = [ rust-overlay.overlays.default ];
+          };
+        in
+        import ./nix/windows {
+          inherit pkgs;
+          rustToolchain = pkgs.callPackage ./nix/dev-toolchain.nix {
+            targets = [ "x86_64-pc-windows-gnullvm" ];
+          };
+        };
+
       # GStreamer pin for Linux player builds.
       #
       # We keep this as an overlay so both devShells and packages can share it.
@@ -1389,6 +1406,9 @@
           swift-host = import ./nix/swift-host.nix { inherit system playerShell; };
           server = serverShell;
         }
+        // pkgs.lib.optionalAttrs (system == "x86_64-linux") (windowsFor system).shells
       );
+
+      legacyPackages.x86_64-linux.windows = windowsFor "x86_64-linux";
     };
 }

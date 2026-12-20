@@ -1,0 +1,561 @@
+{
+ "repo": "https://repo.msys2.org/mingw/clang64",
+ "regenerate": "python3 nix/windows/msys2-lock.py",
+ "roots": {
+  "sysroot": [
+   "crt",
+   "headers",
+   "libwinpthread",
+   "winpthreads",
+   "compiler-rt22",
+   "libunwind22",
+   "libc++22",
+   "gstreamer",
+   "gst-plugins-base",
+   "glib2",
+   "vulkan-headers",
+   "vulkan-loader",
+   "shaderc",
+   "spirv-cross",
+   "lcms2",
+   "libass",
+   "freetype",
+   "harfbuzz",
+   "fribidi",
+   "dav1d",
+   "zlib",
+   "libiconv",
+   "uchardet",
+   "libjpeg-turbo",
+   "zimg",
+   "libdovi",
+   "xxhash",
+   "fast_float"
+  ],
+  "lavapipe": [
+   "mesa"
+  ]
+ },
+ "sets": {
+  "sysroot": [
+   "brotli",
+   "bzip2",
+   "cairo",
+   "compiler-rt22",
+   "crt",
+   "dav1d",
+   "expat",
+   "fast_float",
+   "fontconfig",
+   "freetype",
+   "fribidi",
+   "gettext-runtime",
+   "giflib",
+   "glib2",
+   "glslang",
+   "graphene",
+   "graphite2",
+   "gst-plugins-base",
+   "gstreamer",
+   "harfbuzz",
+   "headers",
+   "iso-codes",
+   "jbigkit",
+   "lcms2",
+   "lerc",
+   "libass",
+   "libc++-runtime",
+   "libc++22",
+   "libdatrie",
+   "libdeflate",
+   "libdovi",
+   "libffi",
+   "libiconv",
+   "libjpeg-turbo",
+   "libogg",
+   "libpng",
+   "libthai",
+   "libtheora",
+   "libtiff",
+   "libunibreak",
+   "libunwind",
+   "libunwind22",
+   "libvorbis",
+   "libwebp",
+   "libwinpthread",
+   "lzo2",
+   "opus",
+   "orc",
+   "pango",
+   "pcre2",
+   "pixman",
+   "shaderc",
+   "spirv-cross",
+   "spirv-tools",
+   "uchardet",
+   "vulkan-headers",
+   "vulkan-loader",
+   "wineditline",
+   "winpthreads",
+   "xxhash",
+   "xz",
+   "zimg",
+   "zlib",
+   "zstd"
+  ],
+  "lavapipe": [
+   "clang-libs",
+   "gettext-runtime",
+   "libc++-runtime",
+   "libffi",
+   "libiconv",
+   "libsystre",
+   "libtre",
+   "libunwind",
+   "libva",
+   "libwinpthread",
+   "libxml2",
+   "llvm-libs",
+   "mesa",
+   "spirv-llvm-translator",
+   "spirv-tools",
+   "vulkan-loader",
+   "zlib",
+   "zstd"
+  ]
+ },
+ "packages": [
+  {
+   "name": "brotli",
+   "version": "1.2.1-2",
+   "file": "mingw-w64-clang-x86_64-brotli-1.2.1-2-any.pkg.tar.zst",
+   "sha256": "82f0f2814b3c3465979d52096cdbd399e9f5def79c1601fd87a4962b7e962a12"
+  },
+  {
+   "name": "bzip2",
+   "version": "1.0.8-4",
+   "file": "mingw-w64-clang-x86_64-bzip2-1.0.8-4-any.pkg.tar.zst",
+   "sha256": "bee14f4d52c1d58b59a17eb8953f1f4361689798d15709966a3d35ef7ce52dcf"
+  },
+  {
+   "name": "cairo",
+   "version": "1.18.6-2",
+   "file": "mingw-w64-clang-x86_64-cairo-1.18.6-2-any.pkg.tar.zst",
+   "sha256": "aaf9db0022f890f9907c7b6de5bcbea8802a195f8c721f033461d037b8e11045"
+  },
+  {
+   "name": "clang-libs",
+   "version": "23.1.8-1",
+   "file": "mingw-w64-clang-x86_64-clang-libs-23.1.8-1-any.pkg.tar.zst",
+   "sha256": "228b22d534c7ad105746acfae03ec92a658e93279a91062f5d4307ea1c121fba"
+  },
+  {
+   "name": "compiler-rt22",
+   "version": "22.1.8-4",
+   "file": "mingw-w64-clang-x86_64-compiler-rt22-22.1.8-4-any.pkg.tar.zst",
+   "sha256": "a0a155d7fe1b2e5ff180a8e69629a17797d107ace7a4d6dfcf83ec20ec2875af"
+  },
+  {
+   "name": "crt",
+   "version": "14.0.0.r777.g38da246f8-2",
+   "file": "mingw-w64-clang-x86_64-crt-14.0.0.r777.g38da246f8-2-any.pkg.tar.zst",
+   "sha256": "01823a5b045e2da8468fd79b0a912d345c63ba7d2b0c3f325df19da3c1194e0f"
+  },
+  {
+   "name": "dav1d",
+   "version": "1.5.5-1",
+   "file": "mingw-w64-clang-x86_64-dav1d-1.5.5-1-any.pkg.tar.zst",
+   "sha256": "f72b54181e73ad3141aeb1d5db2a7ff5be8579127b18b70ff65c9c4bd70bed64"
+  },
+  {
+   "name": "expat",
+   "version": "2.11.0-1",
+   "file": "mingw-w64-clang-x86_64-expat-2.11.0-1-any.pkg.tar.zst",
+   "sha256": "38c999cf1512d5b32cbb95943d2a537e7c180ec2d3a29e8e7f69e868e1fd709c"
+  },
+  {
+   "name": "fast_float",
+   "version": "9.0.1-1",
+   "file": "mingw-w64-clang-x86_64-fast_float-9.0.1-1-any.pkg.tar.zst",
+   "sha256": "61dac863957be98801844258dc8676ed31581884e8ce36c99eac30e82f869e20"
+  },
+  {
+   "name": "fontconfig",
+   "version": "2.18.4-1",
+   "file": "mingw-w64-clang-x86_64-fontconfig-2.18.4-1-any.pkg.tar.zst",
+   "sha256": "77c2e7002f06cd21316cfcfceee6531be7ed53e1941037ffc804b05b217be0de"
+  },
+  {
+   "name": "freetype",
+   "version": "2.15.0-1",
+   "file": "mingw-w64-clang-x86_64-freetype-2.15.0-1-any.pkg.tar.zst",
+   "sha256": "8ed71c4dd4d7b1f99b53ed2c3cf29516a7f0a60006c9d28b0af3e10f8a2c0c3f"
+  },
+  {
+   "name": "fribidi",
+   "version": "1.0.18-1",
+   "file": "mingw-w64-clang-x86_64-fribidi-1.0.18-1-any.pkg.tar.zst",
+   "sha256": "662f476dfb0b41106f038fc0b90608ef4cb274454702c3016266d0b4b67c84ce"
+  },
+  {
+   "name": "gettext-runtime",
+   "version": "1.0-1",
+   "file": "mingw-w64-clang-x86_64-gettext-runtime-1.0-1-any.pkg.tar.zst",
+   "sha256": "6f22a64727816c9d9c8289bac9493a3c50691da678de22489d0545114568bb90"
+  },
+  {
+   "name": "giflib",
+   "version": "6.1.3-2",
+   "file": "mingw-w64-clang-x86_64-giflib-6.1.3-2-any.pkg.tar.zst",
+   "sha256": "ff35b3c47a6225cc24dea35bc33fa312eda1d4ce81c4ccb2c2341632a164557d"
+  },
+  {
+   "name": "glib2",
+   "version": "2.90.3-1",
+   "file": "mingw-w64-clang-x86_64-glib2-2.90.3-1-any.pkg.tar.zst",
+   "sha256": "1219e0ecb6af88c2464d4e69771f762bac9b938f2ae48499b5ec623d4ed496d6"
+  },
+  {
+   "name": "glslang",
+   "version": "16.7.0-1",
+   "file": "mingw-w64-clang-x86_64-glslang-16.7.0-1-any.pkg.tar.zst",
+   "sha256": "b4af5d5708ba219f52a310e58f438861ed2cac0d989a83abc1e81c509e0a32c1"
+  },
+  {
+   "name": "graphene",
+   "version": "1.10.8-3",
+   "file": "mingw-w64-clang-x86_64-graphene-1.10.8-3-any.pkg.tar.zst",
+   "sha256": "58ba9394690425c2bf4978680b6824848705afa554b248734f50eef37640f249"
+  },
+  {
+   "name": "graphite2",
+   "version": "1.3.15-1",
+   "file": "mingw-w64-clang-x86_64-graphite2-1.3.15-1-any.pkg.tar.zst",
+   "sha256": "1933e839670e5c94084c2f7ec7a9c1a6c47c3cac5992a610d2dd2af0a006ad3e"
+  },
+  {
+   "name": "gst-plugins-base",
+   "version": "1.28.10-1",
+   "file": "mingw-w64-clang-x86_64-gst-plugins-base-1.28.10-1-any.pkg.tar.zst",
+   "sha256": "e29fd01e233a9fda17d4afcb7ec3cfd0147197551115cf15c75d2ca056e20a6c"
+  },
+  {
+   "name": "gstreamer",
+   "version": "1.28.10-1",
+   "file": "mingw-w64-clang-x86_64-gstreamer-1.28.10-1-any.pkg.tar.zst",
+   "sha256": "ed2a49b38025ce12b315e45a70072d471404e93f033e5acc185e1660e841a1e4"
+  },
+  {
+   "name": "harfbuzz",
+   "version": "15.2.0-2",
+   "file": "mingw-w64-clang-x86_64-harfbuzz-15.2.0-2-any.pkg.tar.zst",
+   "sha256": "ef8721ec92c68a7e5e6853f99f4254afbb6b2694be30d54c3b3ff5aad5cbc029"
+  },
+  {
+   "name": "headers",
+   "version": "14.0.0.r777.g38da246f8-2",
+   "file": "mingw-w64-clang-x86_64-headers-14.0.0.r777.g38da246f8-2-any.pkg.tar.zst",
+   "sha256": "7eafdb083e78f8d6be90016e0012b6e69cd93705d8e8d99b8e397a2bf3c8cda4"
+  },
+  {
+   "name": "iso-codes",
+   "version": "4.20.1-1",
+   "file": "mingw-w64-clang-x86_64-iso-codes-4.20.1-1-any.pkg.tar.zst",
+   "sha256": "0df677cff7ec2437f051ac74944f7a55f62ef2e60d729f7265e4f17859731636"
+  },
+  {
+   "name": "jbigkit",
+   "version": "2.2-1",
+   "file": "mingw-w64-clang-x86_64-jbigkit-2.2-1-any.pkg.tar.zst",
+   "sha256": "97cf00cc954fe1311977e774829e6e0314040a5abf2d1ab9b28e7ee4691a0570"
+  },
+  {
+   "name": "lcms2",
+   "version": "2.20-1",
+   "file": "mingw-w64-clang-x86_64-lcms2-2.20-1-any.pkg.tar.zst",
+   "sha256": "57a0d8898da033ce2802fb9e2e7ec2cf6a88b04d4d669791e69f1836c11ec093"
+  },
+  {
+   "name": "lerc",
+   "version": "4.3.1-1",
+   "file": "mingw-w64-clang-x86_64-lerc-4.3.1-1-any.pkg.tar.zst",
+   "sha256": "b31a23619570191a7a53b3b2ee2d9377547333c3db6b427011935649cbe1bc1c"
+  },
+  {
+   "name": "libass",
+   "version": "0.17.5-1",
+   "file": "mingw-w64-clang-x86_64-libass-0.17.5-1-any.pkg.tar.zst",
+   "sha256": "1ecb22b1db0e2a58e6ba4f19a846ba812accbabf1493b67deb74c9ac3db18053"
+  },
+  {
+   "name": "libc++-runtime",
+   "version": "23.1.8-1",
+   "file": "mingw-w64-clang-x86_64-libc++-runtime-23.1.8-1-any.pkg.tar.zst",
+   "sha256": "4a5930642e2763b04c2d217d2c65fd07cf803ea5e99c4c190a7f73ecc14bc7c1"
+  },
+  {
+   "name": "libc++22",
+   "version": "22.1.8-3",
+   "file": "mingw-w64-clang-x86_64-libc++22-22.1.8-3-any.pkg.tar.zst",
+   "sha256": "fedf63b19c804e631d8ffea4b64dd09b0c91b0fedf69078730ba567a95b24e85"
+  },
+  {
+   "name": "libdatrie",
+   "version": "0.2.14-1",
+   "file": "mingw-w64-clang-x86_64-libdatrie-0.2.14-1-any.pkg.tar.zst",
+   "sha256": "6795b7c9cb5febebc35108dda37feee15d29767a6b86f24ca6286da5e808dcec"
+  },
+  {
+   "name": "libdeflate",
+   "version": "1.27-1",
+   "file": "mingw-w64-clang-x86_64-libdeflate-1.27-1-any.pkg.tar.zst",
+   "sha256": "63b925b48a80e0f596816bc021729850c4520e6700e8c53e1a7509a27f5a2cd1"
+  },
+  {
+   "name": "libdovi",
+   "version": "3.4.0-1",
+   "file": "mingw-w64-clang-x86_64-libdovi-3.4.0-1-any.pkg.tar.zst",
+   "sha256": "ee12d3507cb418ed4292dcceb12daf69788aea498918f26a0ad72927e4a90962"
+  },
+  {
+   "name": "libffi",
+   "version": "3.8.3-1",
+   "file": "mingw-w64-clang-x86_64-libffi-3.8.3-1-any.pkg.tar.zst",
+   "sha256": "854c20a5567c631a2b8535e4cadef0a34ac2e7cd01e71dcc3101eec7f915f5ad"
+  },
+  {
+   "name": "libiconv",
+   "version": "1.19.1-1",
+   "file": "mingw-w64-clang-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst",
+   "sha256": "8d16ca846553838f36ea4098dc543e0261bc248f77228d6765f3419a2dfd48da"
+  },
+  {
+   "name": "libjpeg-turbo",
+   "version": "3.2.2-1",
+   "file": "mingw-w64-clang-x86_64-libjpeg-turbo-3.2.2-1-any.pkg.tar.zst",
+   "sha256": "b154f4c7a86768888ef3f8e14326a5b3577dd6ca57af3420f27815f6a2028bed"
+  },
+  {
+   "name": "libogg",
+   "version": "1.3.6-1",
+   "file": "mingw-w64-clang-x86_64-libogg-1.3.6-1-any.pkg.tar.zst",
+   "sha256": "cfb8802eeae4211e6e51bbd1297fd43b8019f958a6c738f777a599dc68d50d64"
+  },
+  {
+   "name": "libpng",
+   "version": "1.6.59-2",
+   "file": "mingw-w64-clang-x86_64-libpng-1.6.59-2-any.pkg.tar.zst",
+   "sha256": "eea741fa4751aed64b8b2b45aec8b6107b2ef11c43293c2d326924fee82f07b2"
+  },
+  {
+   "name": "libsystre",
+   "version": "1.0.2-3",
+   "file": "mingw-w64-clang-x86_64-libsystre-1.0.2-3-any.pkg.tar.zst",
+   "sha256": "0158a1f32f17d8b68ad7f813df41dfbd453d7120c078326f5a4a328fb7eb1d4a"
+  },
+  {
+   "name": "libthai",
+   "version": "0.1.30-1",
+   "file": "mingw-w64-clang-x86_64-libthai-0.1.30-1-any.pkg.tar.zst",
+   "sha256": "4dd10fae08a1020e802eab59022fb09d676d2bc4fbac6b71bed31fcbdf38e77d"
+  },
+  {
+   "name": "libtheora",
+   "version": "1.2.0-2",
+   "file": "mingw-w64-clang-x86_64-libtheora-1.2.0-2-any.pkg.tar.zst",
+   "sha256": "18932f188e7d80509dd88bab36761239bb1b67855dca66ab2ebfa873db847639"
+  },
+  {
+   "name": "libtiff",
+   "version": "4.7.2-2",
+   "file": "mingw-w64-clang-x86_64-libtiff-4.7.2-2-any.pkg.tar.zst",
+   "sha256": "1a16a4b3e3518e1d2a4b3903c74d7cc7be8b52366b0fd773724cd8a8ed285767"
+  },
+  {
+   "name": "libtre",
+   "version": "0.9.0-2",
+   "file": "mingw-w64-clang-x86_64-libtre-0.9.0-2-any.pkg.tar.zst",
+   "sha256": "ce8b27b32545029dd072fb481ae0427f3b8ef34128f9a6b9c12fdbd1c85f5c47"
+  },
+  {
+   "name": "libunibreak",
+   "version": "7.0-1",
+   "file": "mingw-w64-clang-x86_64-libunibreak-7.0-1-any.pkg.tar.zst",
+   "sha256": "910376ad7aa4c89a5ec637373394a4ded936b41066890a9708b38f01697cb861"
+  },
+  {
+   "name": "libunwind",
+   "version": "23.1.8-1",
+   "file": "mingw-w64-clang-x86_64-libunwind-23.1.8-1-any.pkg.tar.zst",
+   "sha256": "8d4c687167cb1d9662b8c8e86e927c832204fe634a5af588645a790065c7970b"
+  },
+  {
+   "name": "libunwind22",
+   "version": "22.1.8-3",
+   "file": "mingw-w64-clang-x86_64-libunwind22-22.1.8-3-any.pkg.tar.zst",
+   "sha256": "8db5e66f014caec07edfe6af3e20813c53661c15b5377c7ebb2650201725cff9"
+  },
+  {
+   "name": "libva",
+   "version": "2.24.1-1",
+   "file": "mingw-w64-clang-x86_64-libva-2.24.1-1-any.pkg.tar.zst",
+   "sha256": "1df8d8c3dbe231b882f116720dd60f397407c3e016b8b56b4d7a325c623bac70"
+  },
+  {
+   "name": "libvorbis",
+   "version": "1.3.7-3",
+   "file": "mingw-w64-clang-x86_64-libvorbis-1.3.7-3-any.pkg.tar.zst",
+   "sha256": "3d8731e195d6bfca0404a1f1145646862c1d3c1e2ffd0d9d49df99467f4649b8"
+  },
+  {
+   "name": "libwebp",
+   "version": "1.6.0-1",
+   "file": "mingw-w64-clang-x86_64-libwebp-1.6.0-1-any.pkg.tar.zst",
+   "sha256": "441f8d7a5bcb9a435bf567e8414ac489e4d72e415e6ccab4d048b6e3a986571d"
+  },
+  {
+   "name": "libwinpthread",
+   "version": "14.0.0.r777.g38da246f8-2",
+   "file": "mingw-w64-clang-x86_64-libwinpthread-14.0.0.r777.g38da246f8-2-any.pkg.tar.zst",
+   "sha256": "efa4606076def1de5c1da2da34fe1e7a3bd9b0332d0db9e019ee48efc915c417"
+  },
+  {
+   "name": "libxml2",
+   "version": "2.15.4-3",
+   "file": "mingw-w64-clang-x86_64-libxml2-2.15.4-3-any.pkg.tar.zst",
+   "sha256": "10fecf310113c94e1c318b54a42647b58d6d9df4cfa5673de56a5a7ad1f7af18"
+  },
+  {
+   "name": "llvm-libs",
+   "version": "23.1.8-1",
+   "file": "mingw-w64-clang-x86_64-llvm-libs-23.1.8-1-any.pkg.tar.zst",
+   "sha256": "dc511063c4b2ded07a73a751a9bdb0749705694aff4dbe570edbc178159b65fa"
+  },
+  {
+   "name": "lzo2",
+   "version": "2.10-3",
+   "file": "mingw-w64-clang-x86_64-lzo2-2.10-3-any.pkg.tar.zst",
+   "sha256": "014d7700a4a81b71d73b29e64cbc32c02be1ae7b0c170aa731bf4d0ad700f578"
+  },
+  {
+   "name": "mesa",
+   "version": "26.3.2-1",
+   "file": "mingw-w64-clang-x86_64-mesa-26.3.2-1-any.pkg.tar.zst",
+   "sha256": "d1642ac1910ac56d042dddbeccbb9884b50619cf24e9f80c6ed02a687f5975cd"
+  },
+  {
+   "name": "opus",
+   "version": "1.6.1-2",
+   "file": "mingw-w64-clang-x86_64-opus-1.6.1-2-any.pkg.tar.zst",
+   "sha256": "2f334ee8a4752842231fb1e42335bbb353192f03b41c8a78e5a37c59cded4867"
+  },
+  {
+   "name": "orc",
+   "version": "0.4.44-1",
+   "file": "mingw-w64-clang-x86_64-orc-0.4.44-1-any.pkg.tar.zst",
+   "sha256": "0af5632f5e10ad2da48d884c9a8903fd81c3089e5b84d6836fee765086f9a23f"
+  },
+  {
+   "name": "pango",
+   "version": "1.59.0-1",
+   "file": "mingw-w64-clang-x86_64-pango-1.59.0-1-any.pkg.tar.zst",
+   "sha256": "c4e290ef71ac01bae5eb3106bf4b59c15ae6093cb357129b694092df3236c80c"
+  },
+  {
+   "name": "pcre2",
+   "version": "10.50-2",
+   "file": "mingw-w64-clang-x86_64-pcre2-10.50-2-any.pkg.tar.zst",
+   "sha256": "5a18722c26a3b6ec4a133b9df8501c334acce02817023492ce2f653dc84f1fe7"
+  },
+  {
+   "name": "pixman",
+   "version": "0.46.4-3",
+   "file": "mingw-w64-clang-x86_64-pixman-0.46.4-3-any.pkg.tar.zst",
+   "sha256": "1104bac77fb10bba4ddfd83c6220149e0a7e56127f9f57c7946c2d0299c9b8a3"
+  },
+  {
+   "name": "shaderc",
+   "version": "2026.5-1",
+   "file": "mingw-w64-clang-x86_64-shaderc-2026.5-1-any.pkg.tar.zst",
+   "sha256": "f19ce2c465f8f7df38012d56afc647398ff876038ee14ca124b272c289d263d8"
+  },
+  {
+   "name": "spirv-cross",
+   "version": "1~1.4.370.0-1",
+   "file": "mingw-w64-clang-x86_64-spirv-cross-1~1.4.370.0-1-any.pkg.tar.zst",
+   "sha256": "dc08bcd57c782c5b5b3e80e5aa7b1df7511d921b4b3ed8fe3bfd84e0f86a2ee9"
+  },
+  {
+   "name": "spirv-llvm-translator",
+   "version": "23.1.2-1",
+   "file": "mingw-w64-clang-x86_64-spirv-llvm-translator-23.1.2-1-any.pkg.tar.zst",
+   "sha256": "76fc7c0a10f0a09d8fe8d7a81f8a041423c5264183b303df81513792903b80d5"
+  },
+  {
+   "name": "spirv-tools",
+   "version": "3~1.4.370.0-1",
+   "file": "mingw-w64-clang-x86_64-spirv-tools-3~1.4.370.0-1-any.pkg.tar.zst",
+   "sha256": "0d2001fb1f5563fbd1b1c0282527f6f1c2b6046e379e9df15009914bd28e641b"
+  },
+  {
+   "name": "uchardet",
+   "version": "0.0.8-2",
+   "file": "mingw-w64-clang-x86_64-uchardet-0.0.8-2-any.pkg.tar.zst",
+   "sha256": "52f7e68f31e976e714856c514da6ad778a2961477caa520be31e6288508a6b6b"
+  },
+  {
+   "name": "vulkan-headers",
+   "version": "1~1.4.370.0-1",
+   "file": "mingw-w64-clang-x86_64-vulkan-headers-1~1.4.370.0-1-any.pkg.tar.zst",
+   "sha256": "ed7e0a87a3292d1665a1c41202d1227679e85bf80aca40b9ad653e0de1a95113"
+  },
+  {
+   "name": "vulkan-loader",
+   "version": "1~1.4.370.0-1",
+   "file": "mingw-w64-clang-x86_64-vulkan-loader-1~1.4.370.0-1-any.pkg.tar.zst",
+   "sha256": "3280a9664681d523bc884ed049481c4c4b802cb4740ead41bb70fcbbb555c2f0"
+  },
+  {
+   "name": "wineditline",
+   "version": "2.208-1",
+   "file": "mingw-w64-clang-x86_64-wineditline-2.208-1-any.pkg.tar.zst",
+   "sha256": "853aa831a43b781c157181c6bd35589014721e864d823f0c0a13dc80ba0a2d75"
+  },
+  {
+   "name": "winpthreads",
+   "version": "14.0.0.r777.g38da246f8-2",
+   "file": "mingw-w64-clang-x86_64-winpthreads-14.0.0.r777.g38da246f8-2-any.pkg.tar.zst",
+   "sha256": "261378f3d8b0bd4bb8f9c876db06af3610b3180dd003b95709640a5c2f3d83e3"
+  },
+  {
+   "name": "xxhash",
+   "version": "0.8.4-1",
+   "file": "mingw-w64-clang-x86_64-xxhash-0.8.4-1-any.pkg.tar.zst",
+   "sha256": "f46362401700e4d3bc6a214065614cf3ddfcadf48c7ea5f306c38483807c52a8"
+  },
+  {
+   "name": "xz",
+   "version": "5.8.5-1",
+   "file": "mingw-w64-clang-x86_64-xz-5.8.5-1-any.pkg.tar.zst",
+   "sha256": "0003479a7aae2f2fb96b552eed266a0c68fa535af4594ccc82ea2f7f380b3f83"
+  },
+  {
+   "name": "zimg",
+   "version": "3.0.6-3",
+   "file": "mingw-w64-clang-x86_64-zimg-3.0.6-3-any.pkg.tar.zst",
+   "sha256": "058f8098e3344cd3e46a685fbf313d2dfe9a5fad16f3780c02945ffac818d9b3"
+  },
+  {
+   "name": "zlib",
+   "version": "1.4-3",
+   "file": "mingw-w64-clang-x86_64-zlib-1.4-3-any.pkg.tar.zst",
+   "sha256": "7aa94952f051c8fc18af1d0eb893f29935fba83fc9f1a5dc7714e77ad64dac0d"
+  },
+  {
+   "name": "zstd",
+   "version": "1.6.0-1",
+   "file": "mingw-w64-clang-x86_64-zstd-1.6.0-1-any.pkg.tar.zst",
+   "sha256": "2b277df2602e6e862800c261b0bc7fd479b00cc51e20bb2123191536ab10605e"
+  }
+ ]
+}
