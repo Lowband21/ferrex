@@ -1,0 +1,6 @@
+# This is an additional local output, independent of both signed dev APKs.
+package = "com.ferrex.android.play"
+shell = "default"
+argv = ["bash", "-ec", "NIX_BUILD_SHELL=$BASH exec nix-shell mobile/android/decoder-ffmpeg/shell.nix --arg play true --run 'bash mobile/android/play-bundle.sh'"]
+path = "mobile/android/app/build/outputs/bundle/mobileRelease/app-mobile-release.aab"
+abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]

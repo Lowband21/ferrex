@@ -1,0 +1,30 @@
+// The ordinary APK and offline tests use AGP 8.7.3 (API 35).
+// Override the shared version catalog only for this Play invocation.
+gradle.beforeSettings { settings ->
+    settings.dependencyResolutionManagement.versionCatalogs.maybeCreate('libs').version('agp', '8.13.2')
+}
+
+// Both the app and its libraries run native packaging tasks.
+def pinNdk = { dsl ->
+    def ndk = new File(System.getenv('ANDROID_NDK_HOME'))
+    dsl.ndkPath = ndk.path
+    dsl.ndkVersion = ndk.name
+}
+
+allprojects {
+    plugins.withId('com.android.library') {
+        androidComponents.finalizeDsl { dsl -> pinNdk(dsl) }
+    }
+    plugins.withId('com.android.application') {
+        androidComponents.finalizeDsl { dsl ->
+            pinNdk(dsl)
+            dsl.compileSdk = 36
+            dsl.defaultConfig.targetSdk = 36
+            // Retain the Kotlin namespace and FileProvider placeholders.
+            dsl.productFlavors.getByName('mobile').applicationId = System.getenv('LEGION_PLAY_PACKAGE')
+            if (dsl.buildTypes.getByName('release').signingConfig != null) {
+                throw new GradleException('Play bundles must leave Gradle unsigned')
+            }
+        }
+    }
+}
