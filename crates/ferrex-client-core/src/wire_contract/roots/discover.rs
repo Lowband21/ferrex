@@ -215,3 +215,75 @@ fn a_completed_proposal_must_belong_to_the_run_request_and_authority() {
     pending.error = Some("private diagnostic".into());
     assert_eq!(read(pending).unwrap(), DiscoverPoll::Failed);
 }
+
+#[test]
+fn a_follow_up_requires_the_same_review_and_reads_only_its_revised_intent() {
+    let record = answer();
+    let proposal = record.proposal.as_ref().unwrap();
+    let rule = DiscoveryRule::from_request(&proposal.request);
+    let revision =
+        ferrex_api_types::canonical::canonical_hash(&(proposal, &rule))
+            .unwrap();
+    let mut operation = DiscoveryOperation {
+        request_id: proposal.request.request_id,
+        authority: DiscoveryAuthority {
+            owner_id: proposal.owner_id,
+            server_id: proposal.server_id,
+            policy_revision: proposal.policy_revision,
+            corpus_revision: proposal.corpus_revision,
+        },
+        proposal_revision: Some(revision.clone()),
+        rule,
+        record,
+        refinement: None,
+        comparison: None,
+        plan_edit: None,
+        progress: None,
+    };
+    let refine = |op: &DiscoveryOperation| {
+        request().follow_up(
+            &ticket(),
+            &id(0xdef).to_string(),
+            "Less bleak",
+            200,
+            None,
+            &serde_json::to_vec(&ApiResponse::success(op)).unwrap(),
+        )
+    };
+    let child = refine(&operation).unwrap();
+    let plan = child.start().unwrap();
+    assert_eq!(plan.path, "/api/v1/discovery/refinements");
+    assert!(!plan.read_only);
+    let payload: DiscoveryRefinementRequest =
+        serde_json::from_slice(&plan.body.unwrap()).unwrap();
+    assert_eq!(payload.base_revision, revision);
+    assert_eq!(payload.base_proposal_id, operation.record.proposal_id);
+    assert_eq!(payload.steering.instruction, "Less bleak");
+    operation.authority.corpus_revision += 1;
+    assert!(refine(&operation).is_err());
+    operation.authority.corpus_revision -= 1;
+    operation.proposal_revision = Some("v1:bad".into());
+    assert!(refine(&operation).is_err());
+
+    let mut result = answer();
+    let poll = |record: &DiscoveryRunRecord| {
+        child.poll(
+            &ticket(),
+            200,
+            None,
+            &serde_json::to_vec(&ApiResponse::success(record)).unwrap(),
+        )
+    };
+    result.proposal.as_mut().unwrap().request.request_id = payload.request_id;
+    assert!(
+        poll(&result).is_err(),
+        "an echo of the original text would drop the revision"
+    );
+    result.proposal.as_mut().unwrap().request.prompt=serde_json::json!({
+        "original_intent":operation.rule.prompt,"semantic_steering":[payload.steering]
+    }).to_string();
+    let DiscoverPoll::Ready { page } = poll(&result).unwrap() else {
+        panic!()
+    };
+    assert_eq!(page.query, operation.rule.prompt);
+}

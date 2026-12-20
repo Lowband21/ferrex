@@ -1,6 +1,9 @@
 use super::journal::{Command, Pending, RejectionWitness};
 use crate::infra::services::api::ApiService;
-use ferrex_core::api::types::{live_collections::*, semantic_discovery::*};
+use ferrex_core::api::types::{
+    lab::ProposalStatus, live_collections::*, semantic_discovery::*,
+};
+use ferrex_player_api::discovery_events::DiscoveryEventReplay;
 use ferrex_player_foundation::repository::RepositoryError;
 use std::sync::Arc;
 
@@ -61,6 +64,18 @@ pub async fn read_pending(
     local_rejection: Option<RejectionWitness>,
 ) -> Result<Outcome, Failure> {
     verify(api, authority).await?;
+    let result = read_after_verification(api, pending, local_rejection).await;
+    verify(api, authority).await?;
+    result
+}
+
+/// Caller verifies current authority before this read and again before
+/// publishing its outcome. Replay of activity can run alongside this GET.
+pub(super) async fn read_after_verification(
+    api: &Arc<dyn ApiService>,
+    pending: &Pending,
+    local_rejection: Option<RejectionWitness>,
+) -> Result<Outcome, Failure> {
     let witness = pending
         .rejection
         .clone()
@@ -69,7 +84,6 @@ pub async fn read_pending(
     match read(api, &pending.command).await {
         Ok(outcome) => Ok(outcome),
         Err(mut error) => {
-            verify(api, authority).await?;
             if error.status == Some(404)
                 && !matches!(pending.command, Command::Create(_))
                 && let Some(witness) = witness.as_ref()
@@ -83,6 +97,38 @@ pub async fn read_pending(
             Err(error)
         }
     }
+}
+
+/// Read the authoritative snapshot alongside optional activity. On completion
+/// or failure drop a slow replay immediately. An active run can still collect
+/// events that arrive just after the snapshot.
+pub(super) async fn read_with_activity(
+    api: &Arc<dyn ApiService>,
+    pending: &Pending,
+    rejection: Option<RejectionWitness>,
+    run_id: uuid::Uuid,
+    after: Option<i32>,
+) -> (
+    Result<Outcome, Failure>,
+    Option<Result<DiscoveryEventReplay, ()>>,
+) {
+    let read = read_after_verification(api, pending, rejection);
+    let replay = api.read_discovery_events(run_id, after, 64);
+    tokio::pin!(read, replay);
+    let (snapshot, events) = tokio::select! {
+        events = &mut replay => (read.await, Some(events)),
+        result = &mut read => {
+            let active = matches!(&result, Ok(Outcome::Operation(op))
+                if matches!(op.record.status, ProposalStatus::Queued | ProposalStatus::Running));
+            let events = if active {
+                tokio::time::timeout(std::time::Duration::from_millis(500), replay).await.ok()
+            } else {
+                None
+            };
+            (result, events)
+        }
+    };
+    (snapshot, events.map(|r| r.map_err(|_| ())))
 }
 
 /// Readback never submits inference or retries a mutation. A user-requested
@@ -114,13 +160,37 @@ pub async fn read_creation(
     }
 }
 
+/// A single lost GET must not strand an accepted run. Keep the same
+/// identity and recheck the grant before showing anything. Never repeat
+/// a mutation or retry an explicit authorization or retirement response.
+async fn read_with_reconnect<T, F>(
+    read: impl Fn() -> F,
+) -> Result<T, RepositoryError>
+where
+    F: Future<Output = Result<T, RepositoryError>>,
+{
+    match read().await {
+        Err(
+            RepositoryError::QueryFailed(_)
+            | RepositoryError::HttpStatus {
+                status: 408 | 502..=504,
+                ..
+            },
+        ) => {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            read().await
+        }
+        result => result,
+    }
+}
+
 /// The server fences an authorized stored row before decoding its retired
 /// contract. Only this identity-bound read phase can prove retirement.
 pub async fn read_operation(
     api: &Arc<dyn ApiService>,
     id: uuid::Uuid,
 ) -> Result<Outcome, Failure> {
-    match api.read_discovery_operation(id).await {
+    match read_with_reconnect(|| api.read_discovery_operation(id)).await {
         Ok(operation) => Ok(Outcome::Operation(operation)),
         Err(RepositoryError::HttpStatus { status: 410, .. }) => {
             Ok(Outcome::Retired)
@@ -192,8 +262,7 @@ pub async fn verify(
     api: &Arc<dyn ApiService>,
     authority: &DiscoveryAuthority,
 ) -> Result<(), String> {
-    let snapshot = api
-        .fetch_content_access_snapshot()
+    let snapshot = read_with_reconnect(|| api.fetch_content_access_snapshot())
         .await
         .map_err(|_| "Reconnect to verify library access.".to_owned())?;
     if !snapshot.is_current(crate::host_now())

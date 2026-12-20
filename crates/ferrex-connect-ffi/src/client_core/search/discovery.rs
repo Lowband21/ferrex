@@ -22,6 +22,8 @@ pub struct DiscoverChoice {
 #[uniffi::remote(Record)]
 pub struct DiscoverPage {
     pub query: String,
+    pub interpretation: Option<String>,
+    pub can_refine: bool,
     pub choices: Vec<DiscoverChoice>,
     pub coverage: String,
     pub requirements: Option<String>,
@@ -90,6 +92,27 @@ pub struct DiscoverRunHandle(Arc<Discover>, DiscoverTicket);
 
 #[uniffi::export]
 impl DiscoverRunHandle {
+    pub fn review(&self) -> FeatureRequest {
+        self.0.review()
+    }
+    pub fn follow_up(
+        &self,
+        request_id: String,
+        instruction: String,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<Arc<DiscoverRequestHandle>, ResponseError> {
+        let request = self.0.follow_up(
+            &self.1,
+            &request_id,
+            &instruction,
+            status,
+            retry_after.as_deref(),
+            &body,
+        )?;
+        Ok(Arc::new(DiscoverRequestHandle(Arc::new(request))))
+    }
     pub fn read(&self) -> Result<FeatureRequest, FeatureRequestError> {
         self.1.read()
     }

@@ -2,11 +2,8 @@ import Foundation
 import Observation
 import FerrexPresentationCore
 
-/// The Search destination's owner (Android `PhoneSearchController`, ordinary
-/// Discover only): text search from two characters, result tabs, pages,
-/// Discover runs that never start on their own, and answers fenced by query,
-/// tab, mode and binding. Discover review, refinement and saving a review as a
-/// collection (SRCH-06, SRCH-07) wait on U17's digest export and U18.
+/// Text search, pagination and explicit discovery runs. Edits are scoped to
+/// the displayed revision and never replace a usable page on failure.
 @MainActor
 @Observable
 public final class MediaSearchModel {
@@ -196,6 +193,13 @@ public final class MediaSearchModel {
         await startDiscovery()
     }
 
+    public func followUp(review: UUID, instruction: String) async {
+        let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard state.discoveryStatus == .complete, state.outcome?.page?.discovery?.reviewID == review,
+              !text.isEmpty, text.utf8.count <= 512 else { return }
+        await startDiscovery(change: (review, text))
+    }
+
     /// Cancels a running Discover. The search results it replaced come back
     /// when they answer the same query and tab; otherwise Search starts over.
     public func cancelDiscovery() {
@@ -204,6 +208,14 @@ public final class MediaSearchModel {
         cancelReads()
         generation &+= 1
         let current = state
+        if current.outcome?.page?.discovery != nil {
+            state.generation = generation
+            state.phase = .ready
+            state.discoveryStatus = .complete
+            state.canCancelDiscovery = false
+            state.canRerunDiscovery = true
+            return
+        }
         if let previous = normalBeforeDiscovery, previous.phase == .ready, previous.outcome != nil,
            previous.query.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedQuery, previous.tab == current.tab {
             var restored = previous
@@ -308,7 +320,8 @@ public final class MediaSearchModel {
         }
     }
 
-    private func startDiscovery() async {
+    private func startDiscovery(change: (id: UUID, instruction: String)? = nil) async {
+        let previous = state
         guard let authority else { return }
         let query = trimmedQuery
         guard query.count >= 2 else { return }
@@ -320,8 +333,11 @@ public final class MediaSearchModel {
         next.generation = token
         next.mode = .discovery
         next.phase = .loadingFirst
-        next.outcome = nil
-        next.entries = []
+        next.followUpError = nil
+        if change == nil {
+            next.outcome = nil
+            next.entries = []
+        }
         next.appending = false
         next.appendError = nil
         next.nextCursor = nil
@@ -333,9 +349,17 @@ public final class MediaSearchModel {
         next.canRerunDiscovery = false
         state = next
         let service = self.service
-        let result = await read(Task { await service.discover(query) })
+        let result = await read(Task {
+            if let change { return await service.followUp(query, review: change.id, instruction: change.instruction) }
+            return await service.discover(query)
+        })
         guard accepts(next.identity, token, authority) else { return }
         acceptFirst(result, mode: .discovery)
+        if change != nil, let failure = state.outcome?.failure {
+            state = previous
+            state.generation = token
+            state.followUpError = failure.message
+        }
     }
 
     private func accepts(_ identity: String, _ token: UInt64, _ authority: Authority) -> Bool {

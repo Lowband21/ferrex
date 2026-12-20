@@ -28,7 +28,7 @@ use journal::{
     StoredJournal,
 };
 use network::{Failure, Outcome};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use uuid::Uuid;
 
 fn reviewable_operation(operation: &DiscoveryOperation) -> bool {
@@ -142,7 +142,6 @@ pub struct ExplorationState {
         std::collections::HashMap<MediaID, DiscoveryConsideredCandidate>,
     pub considered_detail: Option<MediaID>,
     preview_considered: Option<PreviewConsidered>,
-    started: Option<Instant>,
     view_generation: Option<u64>,
     cancel_sent: bool,
     start_after_load: Option<u64>,
@@ -180,7 +179,6 @@ impl Default for ExplorationState {
             considered_cards: Default::default(),
             considered_detail: None,
             preview_considered: None,
-            started: None,
             view_generation: None,
             cancel_sent: false,
             start_after_load: None,
@@ -868,6 +866,10 @@ pub enum Message {
     Select(MediaID),
     SelectionScope(bool),
     Target(DiscoveryRefinementTarget),
+    FollowUp {
+        request_id: Uuid,
+        instruction: String,
+    },
     Instruction(String),
     SubmitRefinement,
     CompareLocal,
@@ -1708,9 +1710,6 @@ fn run_pending(
     let api = state.api_service.clone();
     e.busy = true;
     e.error = None;
-    if e.started.is_none() || submit {
-        e.started = Some(Instant::now());
-    }
     Task::run(
         iced::stream::channel(2, async move |mut output| {
             use futures::SinkExt;
@@ -1762,18 +1761,7 @@ fn run_pending(
                     return Message::Outcome { epoch, id, result:Err("Diagnostic capabilities changed or admission expired before dispatch; read status only.".to_owned().into()) };
                 }
             }
-            if !submit && !cancel && let Some((binding, after)) = activity_read {
-                let result = api.read_discovery_events(binding.run_id, after, 64)
-                    .await.map_err(|_| ());
-                if let Err(error) = network::verify(&api, &grant).await {
-                    return Message::Outcome { epoch, id, result: Err(error.into()) };
-                }
-                let _ = output.send(Message::Presentation(presentation::Message::ActivityLoaded {
-                    binding, after, result,
-                })).await;
-                // Replay is advisory. Closure, terminal events and errors all
-                // proceed to the same owner's authoritative operation readback.
-            }
+            let mut activity = None;
             let result = if submit
                 && !cancel
                 && pending.rejection.is_none()
@@ -1788,12 +1776,26 @@ fn run_pending(
                     }
                     result => result,
                 }
+            } else if !submit && !cancel && let Some((binding, after)) = activity_read {
+                let (outcome, events) = network::read_with_activity(
+                    &api, &pending, local_rejection, binding.run_id, after,
+                ).await;
+                activity = events.map(|result| {
+                    Message::Presentation(presentation::Message::ActivityLoaded {
+                        binding, after, result,
+                    })
+                });
+                outcome
             } else {
-                network::read_pending(&api, &pending, &grant, local_rejection)
-                    .await
+                network::read_after_verification(&api, &pending, local_rejection).await
             };
             let result = match network::verify(&api, &grant).await {
-                Ok(()) => result,
+                Ok(()) => {
+                    if let Some(activity) = activity {
+                        let _ = output.send(activity).await;
+                    }
+                    result
+                },
                 Err(error) => Err(error.into()),
             };
             let result = result.and_then(|outcome| {
@@ -2545,37 +2547,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             Task::none()
         }
         Message::EditInterpretation => {
-            let e = &mut state.domains.ui.state.exploration;
-            if !e.can_edit() {
-                return Task::none();
-            }
-            let instruction = e
-                .current
-                .as_ref()
-                .and_then(|op| op.record.proposal.as_ref())
-                .and_then(|p| p.query_plan.as_ref())
-                .map(|plan| {
-                    plan.assumptions
-                        .iter()
-                        .map(|a| a.interpretation.as_str())
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                })
-                .unwrap_or_default();
-            let journal = e.journal.as_mut().unwrap();
-            journal.save = None;
-            journal.draft = Some(RefinementDraft {
-                target: DiscoveryRefinementTarget::Results,
-                scope: DiscoveryRefinementScope::Remaining,
-                instruction,
-            });
-            Task::batch([
-                persist(state),
-                crate::common::input_focus::search(
-                    state,
-                    view::REFINEMENT_INPUT,
-                ),
-            ])
+            update_task(state, Message::Refine(None))
         }
         Message::Loaded { epoch, result } => {
             let e = &mut state.domains.ui.state.exploration;
@@ -3099,13 +3071,21 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             }
             let journal = e.journal.as_mut().unwrap();
             journal.save = None;
-            journal.draft = Some(RefinementDraft {
-                target: target
-                    .map_or(DiscoveryRefinementTarget::Results, |media_id| {
-                        DiscoveryRefinementTarget::Title { media_id }
-                    }),
-                scope: DiscoveryRefinementScope::Remaining,
-                instruction: String::new(),
+            let existing = journal
+                .draft
+                .take()
+                .filter(|d| target.is_none() && d.is_follow_up());
+            journal.draft = existing.or_else(|| {
+                Some(RefinementDraft {
+                    target: target.map_or(
+                        DiscoveryRefinementTarget::Results,
+                        |media_id| DiscoveryRefinementTarget::Title {
+                            media_id,
+                        },
+                    ),
+                    scope: DiscoveryRefinementScope::Remaining,
+                    instruction: String::new(),
+                })
             });
             Task::batch([
                 persist(state),
@@ -3183,6 +3163,35 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             }
             persist(state)
         }
+        Message::FollowUp {
+            request_id,
+            instruction,
+        } => {
+            let e = &mut state.domains.ui.state.exploration;
+            if !e.can_edit()
+                || e.current
+                    .as_ref()
+                    .is_none_or(|op| op.request_id != request_id)
+            {
+                return Task::none();
+            }
+            let journal = e.journal.as_mut().unwrap();
+            if journal.save.is_some()
+                || journal
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| !draft.is_follow_up())
+            {
+                return Task::none();
+            }
+            journal.draft =
+                (!instruction.is_empty()).then_some(RefinementDraft {
+                    target: DiscoveryRefinementTarget::Results,
+                    scope: DiscoveryRefinementScope::Remaining,
+                    instruction,
+                });
+            persist(state)
+        }
         Message::Instruction(instruction) => {
             let e = &mut state.domains.ui.state.exploration;
             if !e.can_edit() {
@@ -3227,6 +3236,15 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 };
                 draft
             };
+            if !continuing
+                && e.current
+                    .as_ref()
+                    .is_some_and(|op| op.rule.steering.len() >= 8)
+            {
+                state.domains.ui.state.exploration.error =
+                    Some("Start a new discovery to make more changes.".into());
+                return Task::none();
+            }
             if draft.instruction.len() > 512 {
                 state.domains.ui.state.exploration.error =
                     Some("Keep the direction within 512 bytes.".into());
@@ -3680,13 +3698,8 @@ fn finish(
                 op.record.status,
                 ProposalStatus::Queued | ProposalStatus::Running
             ) {
-                if e.started.is_some_and(|start| {
-                    start.elapsed() > Duration::from_secs(240)
-                }) {
-                    e.error = Some("The server is still working. Check status to continue waiting.".into());
-                    state.domains.search.state.is_discovering = false;
-                    return Task::none();
-                }
+                // The server owns the run deadline. A healthy, authenticated
+                // read of an active operation always schedules another GET.
                 return run_pending(state, false, true);
             }
             state.domains.search.state.is_discovering = false;

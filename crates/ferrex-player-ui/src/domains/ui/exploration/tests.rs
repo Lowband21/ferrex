@@ -176,7 +176,9 @@ async fn completion_native_child_keyboard_edits_canonical_fields_closes_before_c
     );
     ui.tap_key(iced::keyboard::key::Named::Enter);
     for message in ui.into_messages().collect::<Vec<_>>() {
-        drop(crate::update::update(&mut state, message));
+        // Forward returns the session-bound keyboard action as a task.
+        let task = crate::update::update(&mut state, message);
+        drain(&mut state, task).await;
     }
     let binding = keyboard::token(&state)
         .expect("the actual child input opens its keyboard");

@@ -190,8 +190,35 @@ async fn completed_refine_preview_loads_its_own_alternatives_before_apply() {
         "Why must not add a viewed alternative or alter reviewed decisions"
     );
     let mut child = parent.clone();
-    act(&mut state, Message::Refine(None)).await;
-    act(&mut state, Message::Instruction("More mysterious".into())).await;
+    // A delayed edit from another result must not create a draft here.
+    act(
+        &mut state,
+        Message::FollowUp {
+            request_id: Uuid::new_v4(),
+            instruction: "Discard this edit".into(),
+        },
+    )
+    .await;
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .draft
+            .is_none()
+    );
+    act(
+        &mut state,
+        Message::FollowUp {
+            request_id: parent.request_id,
+            instruction: "More mysterious".into(),
+        },
+    )
+    .await;
     let task = update_task(&mut state, Message::SubmitRefinement);
     let Command::Refine(request) = state
         .domains
@@ -205,6 +232,9 @@ async fn completed_refine_preview_loads_its_own_alternatives_before_apply() {
     else {
         panic!()
     };
+    assert_eq!(request.base_proposal_id, parent.record.proposal_id);
+    assert_eq!(request.steering.instruction, "More mysterious");
+    assert!(!request.continue_evaluation);
     child.request_id = request.request_id;
     child.record.proposal.as_mut().unwrap().request.request_id =
         request.request_id;

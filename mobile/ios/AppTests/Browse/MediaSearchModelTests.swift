@@ -228,6 +228,52 @@ final class MediaSearchModelTests: XCTestCase {
     }
 
     @MainActor
+    func testFollowUpKeepsTheReviewThroughCancellationAndRejectsOldParents() async {
+        let service = BrowseFixtureSearch()
+        let model = boundModel(service)
+        let first = UUID()
+        let second = UUID()
+        service.discoverAnswer = { text in
+            .results(MediaSearchPage(query: text, rows: [BrowseFixture.result(1, "Heat")],
+                                     discovery: MediaDiscoveryNotes(coverage: "One match", reviewID: first)))
+        }
+        service.changeAnswer = { text, review, instruction in
+            XCTAssertEqual(review, first)
+            return .results(MediaSearchPage(query: text, rows: [BrowseFixture.result(5, "Thief")],
+                discovery: MediaDiscoveryNotes(coverage: "One match", reviewID: second, lastChange: instruction)))
+        }
+        model.editQuery("crime")
+        await model.discover()
+        let previous = model.state.entries
+        XCTAssertEqual(previous.count, 1)
+        service.holdNext = true
+        let pending = Task { await model.followUp(review: first, instruction: "Something older") }
+        let held = await BrowseFixture.settle { service.heldCount == 1 }
+        XCTAssertTrue(held)
+        model.cancelDiscovery()
+        service.releaseHeld()
+        await pending.value
+        XCTAssertEqual(model.state.entries, previous)
+        XCTAssertEqual(model.state.outcome?.page?.discovery?.reviewID, first)
+        service.changeAnswer = { _, _, _ in .noResults(query: "unrelated request") }
+        await model.followUp(review: first, instruction: "Less violence")
+        XCTAssertNotNil(model.state.followUpError)
+        XCTAssertEqual(model.state.entries, previous)
+        service.changeAnswer = { text, _, instruction in
+            .results(MediaSearchPage(query: text, rows: [],
+                discovery: MediaDiscoveryNotes(coverage: "No matches", reviewID: second, lastChange: instruction)))
+        }
+        await model.followUp(review: first, instruction: "  Before 1920  ")
+        XCTAssertEqual(model.state.outcome?.page?.discovery?.reviewID, second)
+        XCTAssertEqual(model.state.outcome?.page?.discovery?.lastChange, "Before 1920")
+        XCTAssertNil(model.state.followUpError)
+        await model.followUp(review: first, instruction: "Outdated")
+        await model.followUp(review: second, instruction: String(repeating: "é", count: 257))
+        XCTAssertEqual(service.changes, ["Something older", "Less violence", "Before 1920"])
+        XCTAssertEqual(service.discoveries, ["crime"])
+    }
+
+    @MainActor
     func testBindingKeepsTheQueryForTheSameAccountOnly() async {
         let service = BrowseFixtureSearch()
         let model = boundModel(service)

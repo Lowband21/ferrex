@@ -140,7 +140,15 @@ public struct MediaDiscoveryNotes: Hashable, Sendable {
     public let requirements: String?
     public let notices: [String]
 
-    public init(coverage: String, requirements: String? = nil, notices: [String] = []) {
+    public let interpretation: String?
+    public let reviewID: UUID?
+    public let lastChange: String?
+
+    public init(coverage: String, requirements: String? = nil, notices: [String] = [],
+                interpretation: String? = nil, reviewID: UUID? = nil, lastChange: String? = nil) {
+        self.interpretation = interpretation
+        self.reviewID = reviewID
+        self.lastChange = lastChange
         self.coverage = coverage
         self.requirements = requirements
         self.notices = notices
@@ -258,6 +266,7 @@ public struct MediaSearchState: Hashable, Sendable {
     public var canRetry = false
     public var canLoadMore = false
     public var canDiscover = false
+    public var followUpError: String?
     public var canCancelDiscovery = false
     public var canRerunDiscovery = false
 

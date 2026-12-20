@@ -43,14 +43,43 @@ final class LiveSearch: SearchService {
 
     var waitForPoll: @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(500)) }
 
+    private struct Review {
+        let id: UUID
+        let session: FeatureSession
+        let query: String
+        let run: DiscoverRunHandle
+    }
+    @ObservationIgnored private var review: Review?
+
     func discover(_ text: String) async -> MediaSearchOutcome {
+        await execute(text, change: nil)
+    }
+
+    func followUp(_ text: String, review: UUID, instruction: String) async -> MediaSearchOutcome {
+        await execute(text, change: (review, instruction))
+    }
+
+    private func execute(_ text: String, change: (id: UUID, instruction: String)?) async -> MediaSearchOutcome {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let data, let session = data.featureSession, supportsDiscovery else {
             return Self.failure(query, NativeRequestError.notReady)
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(190))
         do {
-            let request = try DiscoverRequestHandle(grant: session.grant, requestId: data.makeRequestID(), text: query)
+            let requestID = data.makeRequestID()
+            let request: DiscoverRequestHandle
+            if let change {
+                guard let parent = review, parent.id == change.id, parent.session == session, parent.query == query else {
+                    throw FeatureRequestError.Stale
+                }
+                request = try await data.feature(parent.run.review(), in: session, content: false) { answer in
+                    try parent.run.followUp(requestId: requestID, instruction: change.instruction,
+                                            status: answer.status, retryAfter: answer.retryAfter, body: answer.body)
+                }
+                guard review?.id == change.id else { throw FeatureRequestError.Stale }
+            } else {
+                request = try DiscoverRequestHandle(grant: session.grant, requestId: requestID, text: query)
+            }
+            try Task.checkCancellation()
             let run = try await data.feature(request.start(), in: session, content: false) { answer in
                 try request.started(status: answer.status, retryAfter: answer.retryAfter, body: answer.body)
             }
@@ -67,10 +96,28 @@ final class LiveSearch: SearchService {
                     }
                 }
             }
-            while ContinuousClock.now < deadline {
+            // A missed status response should not cancel a confirmed run.
+            // Retry only the authorized GET, never the submission.
+            var missedRead = false
+            while true {
+                try Task.checkCancellation()
                 try await waitForPoll()
-                let value = try await data.feature(run.read(), in: session, content: false) { answer in
-                    try run.decode(status: answer.status, retryAfter: answer.retryAfter, body: answer.body)
+                let value: DiscoverPoll
+                do {
+                    value = try await data.feature(run.read(), in: session, content: false) { answer in
+                        try run.decode(status: answer.status, retryAfter: answer.retryAfter, body: answer.body)
+                    }
+                    missedRead = false
+                } catch {
+                    guard !missedRead, !Task.isCancelled, data.featureSession == session else { throw error }
+                    switch error {
+                    case NativeRequestError.unreachable, NativeRequestError.closed,
+                         ResponseError.ServerFailure, ResponseError.Preparing, ResponseError.Busy(nil):
+                        missedRead = true
+                        continue
+                    default:
+                        throw error
+                    }
                 }
                 switch value {
                 case .pending: continue
@@ -80,11 +127,13 @@ final class LiveSearch: SearchService {
                                                        message: "Discover did not finish. Run it again to retry.", retryable: true))
                 case .ready(let page):
                     terminal = true
-                    return try page.outcome()
+                    try Task.checkCancellation()
+                    let next = page.canRefine ? Review(id: UUID(), session: session, query: query, run: run) : nil
+                    let result = try page.outcome(reviewID: next?.id, lastChange: change?.instruction)
+                    review = next
+                    return result
                 }
             }
-            return .failure(MediaSearchFailure(query: query, kind: .server,
-                                               message: "Discover timed out. Run it again to retry.", retryable: true))
         } catch {
             return Self.failure(query, error)
         }
@@ -154,7 +203,7 @@ private extension SearchCard {
 }
 
 private extension DiscoverPage {
-    func outcome() throws -> MediaSearchOutcome {
+    func outcome(reviewID: UUID?, lastChange: String?) throws -> MediaSearchOutcome {
         let rows: [MediaSearchRow] = try choices.map { choice in
             let card = choice.card
             guard let route = card.route.detailRoute else { throw ResponseError.Malformed }
@@ -163,7 +212,8 @@ private extension DiscoverPage {
                                                    BrowseImageKey(iid: $0, category: .poster)
                                                }, route: route, facts: choice.facts, interpretation: choice.interpretation))
         }
-        let notes = MediaDiscoveryNotes(coverage: coverage, requirements: requirements, notices: notices)
+        let notes = MediaDiscoveryNotes(coverage: coverage, requirements: requirements, notices: notices,
+                                        interpretation: interpretation, reviewID: reviewID, lastChange: lastChange)
         return .results(MediaSearchPage(query: query, rows: rows, discovery: notes))
     }
 }

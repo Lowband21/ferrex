@@ -18,10 +18,11 @@ use ferrex_api_types::api::{
         },
         lab::{HardFilters, ProposalStatus},
         semantic_discovery::{
-            DISCOVERY_SELECTION_CONTRACT_VERSION,
+            DISCOVERY_SELECTION_CONTRACT_VERSION, DiscoveryOperation,
             DiscoveryPipelineCapabilities, DiscoveryPipelineOptions,
-            DiscoveryPipelineProfile, DiscoveryRequest, DiscoveryRunRecord,
-            DiscoveryStartResponse,
+            DiscoveryPipelineProfile, DiscoveryRefinementRequest,
+            DiscoveryRequest, DiscoveryRunRecord, DiscoveryStartResponse,
+            DiscoverySteering,
         },
     },
 };
@@ -62,6 +63,8 @@ pub fn decode_discovery_support(
 pub struct Discover {
     grant: FeatureGrant,
     wire: DiscoveryRequest,
+    steering: Vec<DiscoverySteering>,
+    refinement: Option<DiscoveryRefinementRequest>,
 }
 
 impl std::fmt::Debug for Discover {
@@ -95,7 +98,11 @@ pub struct DiscoverChoice {
 pub struct DiscoverPage {
     /// The original caller's text.
     pub query: String,
-    /// Up to eight choices.
+    /// Current interpretation for review, when supplied.
+    pub interpretation: Option<String>,
+    /// Available while this exact result can accept another adjustment.
+    pub can_refine: bool,
+    /// Eight by default, or the verified plan count within the processing bound.
     pub choices: Vec<DiscoverChoice>,
     /// Scanned, eligible and candidate counts.
     pub coverage: String,
@@ -154,13 +161,117 @@ impl Discover {
             target_count: COUNT,
             use_watch_history: false,
         };
-        Ok(Self { grant, wire })
+        Ok(Self {
+            grant,
+            wire,
+            steering: Vec::new(),
+            refinement: None,
+        })
     }
 
     /// One start request.
     pub fn start(&self) -> Result<FeatureRequest, FeatureRequestError> {
-        FeatureRequest::new(FeatureMethod::Post, routes::RUNS, SMALL)
-            .with_body(&self.wire)
+        if let Some(request) = &self.refinement {
+            FeatureRequest::new(FeatureMethod::Post, routes::REFINEMENTS, SMALL)
+                .with_body(request)
+        } else {
+            FeatureRequest::new(FeatureMethod::Post, routes::RUNS, SMALL)
+                .with_body(&self.wire)
+        }
+    }
+
+    /// Read the immutable parent only when the viewer requests a change.
+    pub fn review(&self) -> FeatureRequest {
+        FeatureRequest::new(
+            FeatureMethod::Get,
+            routes::REQUEST
+                .replace("{request_id}", &self.wire.request_id.to_string()),
+            MAX_BYTES,
+        )
+    }
+
+    fn matches_prompt(&self, prompt: &str) -> bool {
+        if self.steering.is_empty() {
+            return prompt == self.wire.prompt;
+        }
+        serde_json::from_str::<serde_json::Value>(prompt).is_ok_and(|intent|
+            intent==serde_json::json!({"original_intent":self.wire.prompt,"semantic_steering":self.steering}))
+    }
+
+    /// Only the signed-in viewer's exact, successful parent can issue a
+    /// refinement. Neither the revision nor the prior intent comes from text.
+    pub fn follow_up(
+        &self,
+        ticket: &DiscoverTicket,
+        request_id: &str,
+        instruction: &str,
+        status: u16,
+        retry_after: Option<&str>,
+        body: &[u8],
+    ) -> Result<Self, ResponseError> {
+        let operation: DiscoveryOperation =
+            response::decode(status, retry_after, body, MAX_BYTES)?;
+        let authority = &operation.authority;
+        let parent = &operation.record;
+        let proposal =
+            parent.proposal.as_ref().ok_or(ResponseError::Malformed)?;
+        let revision = operation
+            .proposal_revision
+            .ok_or(ResponseError::Malformed)?;
+        let instruction = instruction.trim();
+        let request_id =
+            id(request_id).map_err(|_| ResponseError::Malformed)?;
+        if request_id == self.wire.request_id
+            || !present(instruction, 512)
+            || self.steering.len() >= 8
+            || operation.request_id != self.wire.request_id
+            || authority.owner_id.to_string() != self.grant.account_id
+            || authority.server_id.to_string() != self.grant.server_id
+            || authority.policy_revision != self.grant.policy_revision
+            || authority.corpus_revision != self.grant.corpus_revision
+            || parent.status != ProposalStatus::Succeeded
+            || parent.proposal_id.to_string() != ticket.proposal_id
+            || parent.run_id.to_string() != ticket.run_id
+            || proposal.id != parent.proposal_id
+            || proposal.run_id != parent.run_id
+            || proposal.request.request_id != operation.request_id
+            || !self.matches_prompt(&proposal.request.prompt)
+            || proposal.owner_id != authority.owner_id
+            || proposal.server_id != authority.server_id
+            || proposal.policy_revision != authority.policy_revision
+            || proposal.corpus_revision != authority.corpus_revision
+            || proposal.request.use_watch_history
+            || operation.rule.use_watch_history
+            || operation.rule.prompt != self.wire.prompt
+            || serde_json::json!(operation.rule.steering)
+                != serde_json::json!(self.steering)
+            || serde_json::json!(operation.refinement)
+                != serde_json::json!(self.refinement)
+            || !ferrex_api_types::canonical::canonical_hash(&(
+                proposal,
+                &operation.rule,
+            ))
+            .is_ok_and(|actual| actual == revision)
+        {
+            return Err(ResponseError::Malformed);
+        }
+        let refinement = DiscoveryRefinementRequest::follow_up(
+            request_id,
+            proposal.id,
+            revision,
+            instruction.to_owned(),
+        );
+        let mut steering = self.steering.clone();
+        steering.push(refinement.steering.clone());
+        Ok(Self {
+            grant: self.grant.clone(),
+            wire: DiscoveryRequest {
+                request_id,
+                ..self.wire.clone()
+            },
+            steering,
+            refinement: Some(refinement),
+        })
     }
 
     /// Both IDs must be present before a poll or a cancellation.
@@ -215,9 +326,16 @@ impl Discover {
             || proposal.policy_revision != self.grant.policy_revision
             || proposal.corpus_revision != self.grant.corpus_revision
             || proposal.request.request_id != self.wire.request_id
-            || proposal.request.prompt != self.wire.prompt
+            || !self.matches_prompt(&proposal.request.prompt)
             || proposal.request.use_watch_history
-            || proposal.choices.len() > COUNT
+            || proposal.choices.len()
+                > proposal
+                    .query_plan
+                    .as_ref()
+                    .and_then(|p| p.logic.as_ref())
+                    .and_then(|logic| logic.result_limit)
+                    .unwrap_or(COUNT)
+                    .min(MAX_EVALUATED)
             || proposal.notices.len() > crate::WINDOW_MAX
         {
             return Err(ResponseError::Malformed);
@@ -279,6 +397,14 @@ impl Discover {
         Ok(DiscoverPoll::Ready {
             page: DiscoverPage {
                 query: self.wire.prompt.clone(),
+                interpretation: proposal
+                    .query_plan
+                    .as_ref()
+                    .and_then(|p| {
+                        p.assumptions.iter().find(|a| a.id == "summary")
+                    })
+                    .map(|a| a.interpretation.clone()),
+                can_refine: self.steering.len() < 8,
                 choices,
                 coverage: summary,
                 requirements,

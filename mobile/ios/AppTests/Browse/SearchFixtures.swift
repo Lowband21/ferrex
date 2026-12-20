@@ -21,6 +21,8 @@ final class BrowseFixtureSearch: SearchService {
     var supportsDiscovery = true
     var answer: (@MainActor (MediaSearchRequest) -> MediaSearchOutcome)?
     var discoverAnswer: (@MainActor (String) -> MediaSearchOutcome)?
+    var changeAnswer: (@MainActor (String, UUID, String) -> MediaSearchOutcome)?
+    private(set) var changes: [String] = []
     var holdNext = false
     private(set) var requests: [MediaSearchRequest] = []
     private(set) var discoveries: [String] = []
@@ -40,6 +42,13 @@ final class BrowseFixtureSearch: SearchService {
         await holdIfAsked()
         if let discoverAnswer { return discoverAnswer(text) }
         return .noResults(query: text)
+    }
+
+    func followUp(_ text: String, review: UUID, instruction: String) async -> MediaSearchOutcome {
+        changes.append(instruction)
+        await holdIfAsked()
+        guard let changeAnswer else { return .noResults(query: text) }
+        return changeAnswer(text, review, instruction)
     }
 
     func releaseHeld() {

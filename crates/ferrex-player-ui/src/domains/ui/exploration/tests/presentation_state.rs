@@ -820,7 +820,8 @@ async fn discovery_presentation_native_replay_closure_and_error_use_the_existing
     use std::net::TcpListener;
     for (unavailable, returned_status) in [
         (false, ProposalStatus::Running),
-        (true, ProposalStatus::Succeeded),
+        (true, ProposalStatus::Running),
+        (false, ProposalStatus::Succeeded),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (mut state, _) =
@@ -848,11 +849,15 @@ async fn discovery_presentation_native_replay_closure_and_error_use_the_existing
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let wire = op.clone();
+        let terminal = returned_status == ProposalStatus::Succeeded;
+        let (published, publication) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             let mut paths = Vec::new();
-            // The lifecycle verifies access (D6): the replay and the readback
-            // are this owner's only reads, with no content-access read.
+            // Receive both independent GETs. For the terminal case, leave
+            // the event stream open until the UI publishes the picks.
+            let mut operation = None;
+            let mut deferred = None;
             for _ in 0..2 {
                 let (mut socket, _) = loop {
                     match listener.accept() {
@@ -935,9 +940,27 @@ async fn discovery_presentation_native_replay_closure_and_error_use_the_existing
                         .unwrap(),
                     )
                 };
+                let events = path.contains("/events");
                 paths.push(path);
-                write!(socket, "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
-                socket.write_all(&body).unwrap();
+                if events && terminal {
+                    deferred = Some(socket);
+                    continue;
+                }
+                let mut response = format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+                response.extend(body);
+                if events {
+                    socket.write_all(&response).unwrap();
+                } else {
+                    operation = Some((socket, response));
+                }
+            }
+            let (mut socket, response) = operation.expect("operation read");
+            socket.write_all(&response).unwrap();
+            if terminal {
+                assert!(deferred.is_some());
+                publication
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("a stalled event stream blocked completion");
             }
             paths
         });
@@ -990,15 +1013,17 @@ async fn discovery_presentation_native_replay_closure_and_error_use_the_existing
             .activity
             .last_sequence = Some(7);
         let messages = outputs(run_pending(&mut state, false, false)).await;
-        assert_eq!(messages.len(), 2);
+        assert_eq!(messages.len(), if terminal { 1 } else { 2 });
         let mut messages = messages.into_iter();
-        drop(crate::update::update(&mut state, messages.next().unwrap()));
-        let a = &state.domains.ui.state.exploration.presentation.activity;
-        assert!(a.readback_required);
-        assert_eq!(a.confirmed_status, Some(ProposalStatus::Running));
-        assert_eq!(a.replay_unavailable, unavailable);
-        assert!(state.domains.ui.state.exploration.pending().is_some());
-        assert!(state.domains.ui.state.exploration.current.is_none());
+        if !terminal {
+            drop(crate::update::update(&mut state, messages.next().unwrap()));
+            let a = &state.domains.ui.state.exploration.presentation.activity;
+            assert!(a.readback_required);
+            assert_eq!(a.confirmed_status, Some(ProposalStatus::Running));
+            assert_eq!(a.replay_unavailable, unavailable);
+            assert!(state.domains.ui.state.exploration.pending().is_some());
+            assert!(state.domains.ui.state.exploration.current.is_none());
+        }
         drop(crate::update::update(&mut state, messages.next().unwrap()));
         let a = &state.domains.ui.state.exploration.presentation.activity;
         assert!(!a.readback_required);
@@ -1007,13 +1032,15 @@ async fn discovery_presentation_native_replay_closure_and_error_use_the_existing
             state.domains.ui.state.exploration.current.is_some(),
             returned_status == ProposalStatus::Succeeded
         );
+        if terminal {
+            published.send(()).unwrap();
+        }
         let paths = server.join().unwrap();
-        let replay_at =
-            paths.iter().position(|p| p.contains("/events")).unwrap();
-        let readback_at = paths
-            .iter()
-            .position(|p| p.contains("/discovery/requests/"))
-            .unwrap();
-        assert!(replay_at < readback_at);
+        assert!(paths.iter().any(|path| path.contains("/events")));
+        assert!(
+            paths
+                .iter()
+                .any(|path| path.contains("/discovery/requests/"))
+        );
     }
 }

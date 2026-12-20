@@ -76,6 +76,7 @@ final class LiveSearchTests: XCTestCase {
         fixture.json.answer(capabilities, try answer(caps))
         fixture.json.answer(runs, try answer(started))
         fixture.json.answer(proposal, try answer(started.merging(["status": "running"]) { _, v in v }),
+                            NativeResponse(status: 503, body: Data()),
                             FakeJSONServer.response(ClientCoreCorpus.discoverSuggestions))
         return search
     }
@@ -93,8 +94,8 @@ final class LiveSearchTests: XCTestCase {
         XCTAssertTrue(model.state.canDiscover)
         XCTAssertEqual(fixture.json.paths(), [capabilities])
         await model.discover()
-        XCTAssertEqual(fixture.json.paths(), [capabilities, runs, proposal, proposal])
-        XCTAssertEqual(fixture.json.requests.map(\.replayAfterRefresh), [true, false, true, true])
+        XCTAssertEqual(fixture.json.paths(), [capabilities, runs, proposal, proposal, proposal])
+        XCTAssertEqual(fixture.json.requests.map(\.replayAfterRefresh), [true, false, true, true, true])
         XCTAssertEqual(model.state.discoveryStatus, .complete)
         let page = try XCTUnwrap(model.state.outcome?.page)
         XCTAssertEqual(page.discovery?.notices, ["Some titles had no description."])

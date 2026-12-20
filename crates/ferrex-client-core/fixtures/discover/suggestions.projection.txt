@@ -1,6 +1,8 @@
 Ready {
     page: DiscoverPage {
         query: "Winter series",
+        interpretation: None,
+        can_refine: true,
         choices: [
             DiscoverChoice {
                 card: SearchCard {

@@ -203,6 +203,15 @@ struct MediaSearchResults: View {
     private func notices(_ state: MediaSearchState) -> some View {
         if let page = state.outcome?.page {
             if let discovery = page.discovery {
+                if let interpretation = discovery.interpretation {
+                    Text(interpretation).font(.body)
+                }
+                if let last = discovery.lastChange {
+                    Text("Last change · \(last)").font(.caption).foregroundStyle(BrowsePalette.muted)
+                }
+                if let review = discovery.reviewID {
+                    DiscoveryFollowUp(model: model, review: review).id(review)
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(discovery.coverage)
                     if let requirements = discovery.requirements { Text(requirements) }
@@ -389,5 +398,40 @@ struct MediaSearchRecoveryRow: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// SwiftUI discards the draft when a different proposal replaces its parent.
+private struct DiscoveryFollowUp: View {
+    let model: MediaSearchModel
+    let review: UUID
+    @State private var text = ""
+    @FocusState private var editing: Bool
+    private var change: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var ready: Bool { !change.isEmpty && change.utf8.count <= 512 && model.state.discoveryStatus == .complete }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                TextField("What should change?", text: $text, axis: .vertical)
+                    .lineLimit(1...4)
+                    .focused($editing)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("discovery-follow-up")
+                    .disabled(model.state.discoveryStatus == .running)
+                Button("Update picks") {
+                    let instruction = change
+                    editing = false
+                    Task { await model.followUp(review: review, instruction: instruction) }
+                }
+                .buttonStyle(.bordered)
+                .disabled(!ready)
+            }
+            if change.utf8.count > 512 {
+                Text("Shorten your follow-up to continue.").font(.caption)
+            } else if let error = model.state.followUpError {
+                Text(error).font(.caption)
+            }
+        }
     }
 }

@@ -353,7 +353,7 @@ pub fn controls(
         let options = &journal.pipeline;
         controls = controls.push(native_choice(
             check(options.classifier_enabled)
-                .label("Jev")
+                .label("Check each title")
                 .text_size(13.0 * scale)
                 .on_toggle_maybe(enabled.then_some(|enabled| {
                     message(Message::Classifier(enabled))
@@ -371,11 +371,13 @@ pub fn controls(
         content = content.push(text("Discovery is unavailable on this server. Refresh models to check again.")
             .size(13.0 * scale).color(MUTED));
     }
-    content = content.push(
-        text("Discovery uses the model shown above for the next run.")
-            .size(13.0 * scale)
-            .color(MUTED),
-    );
+    if primary == Some(DiscoveryPipelineProfile::Hosted)
+        && let Some(profile) =
+            e.profiles.iter().find(|profile| profile.id == "luna")
+    {
+        content =
+            content.push(text(&profile.model).size(13.0 * scale).color(MUTED));
+    }
     Some(container(content).id("discovery-pipeline-controls").into())
 }
 
@@ -435,7 +437,7 @@ fn interpretation_content(
         .query_plan
         .as_ref()
         .filter(|p| matches!(p.version, 1 | 2 | 3 | 4))?;
-    let binding = editable.then(|| disclosure::binding(state)).flatten();
+    let binding = disclosure::binding(state);
     let details = &e.presentation.interpretation;
     // A historical/unbound result retains its complete read-only information.
     let criteria_open = binding
@@ -487,7 +489,23 @@ fn interpretation_content(
     } else {
         heading.into()
     };
-    let mut content = column![heading].spacing(6.0 * scale);
+    let mut content = column![].spacing(6.0 * scale);
+    let summary = plan.assumptions.iter().find(|a| a.id == "summary");
+    if let Some(summary) = summary {
+        content = content.push(
+            text(&summary.interpretation)
+                .size(17.0 * scale)
+                .color(WHITE),
+        );
+    }
+    if let Some(last) = e.displayed()?.rule.steering.last() {
+        content = content.push(
+            text(format!("Last change · {}", last.instruction))
+                .size(14.0 * scale)
+                .color(MUTED),
+        );
+    }
+    content = content.push(heading);
     let constraints = ferrex_player_search::types::describe_discovery_filters(
         &plan.hard_filters,
     );
@@ -514,7 +532,8 @@ fn interpretation_content(
                 text(&criterion.question).size(14.0 * scale).color(MUTED),
             );
         }
-        for assumption in &plan.assumptions {
+        for assumption in plan.assumptions.iter().filter(|a| a.id != "summary")
+        {
             content = content.push(
                 text(&assumption.interpretation)
                     .size(14.0 * scale)
@@ -1753,15 +1772,24 @@ fn inspector_content(
             .spacing(8.0 * scale)
             .wrap(),
         );
+        // A remote user pressing Return in the empty editor needs the
+        // keyboard. Keep Return as submit once there is a direction to send.
+        use crate::domains::ui::shell_ui::search_keyboard as keyboard;
+        let submit = if draft.instruction.trim().is_empty() {
+            keyboard::capture(state, keyboard::Field::Instruction)
+                .map(|token| keyboard::message(keyboard::Message::Open(token)))
+        } else {
+            Some(message(Message::SubmitRefinement))
+        };
         content = content.push(crate::common::editable_input::editable(
-            text_input("Add a direction…", &draft.instruction)
+            text_input("What should change?", &draft.instruction)
                 .id(REFINEMENT_INPUT)
                 .style(input_style)
                 .size(15.0 * scale)
                 .padding(9.0 * scale)
                 .font(iced::Font::with_name("Inter"))
                 .on_input(|v| message(Message::Instruction(v)))
-                .on_submit(message(Message::SubmitRefinement)),
+                .on_submit_maybe(submit),
             &draft.instruction,
             iced::widget::Id::from(REFINEMENT_INPUT),
         ));

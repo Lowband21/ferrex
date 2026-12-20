@@ -54,6 +54,36 @@ fn observe(state: &mut State, op: DiscoveryOperation) {
 }
 
 #[tokio::test]
+async fn active_run_recovers_a_missed_read_and_publishes_without_resubmission()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, api) = fixture(&dir.path().join("missed-read.json")).await;
+    let (active, _) = begin_observed(&mut state);
+    let id = active.request_id;
+    let mut completed = active.clone();
+    completed.record.status = ProposalStatus::Succeeded;
+    completed.progress = None;
+    api.set_reviewed_operation(completed);
+    api.set_discovery_read_error(Some(503));
+    let epoch = state.domains.ui.state.exploration.epoch;
+    let poll = finish(&mut state, epoch, id, Ok(Outcome::Operation(active)));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(drain(&mut state, poll), async {
+            while api.reviewed_reads().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            api.set_discovery_read_error(None);
+        });
+    })
+    .await
+    .expect("poll should finish automatically");
+    let review = &state.domains.ui.state.exploration;
+    assert_eq!(review.current.as_ref().unwrap().request_id, id);
+    assert!(review.pending().is_none());
+    assert!(api.discovery_requests().is_empty());
+}
+
+#[tokio::test]
 async fn completion_native_progress_accepts_current_overlay_and_refuses_hidden_history_modal_or_stale_session()
  {
     use crate::domains::search::types::SearchPresentation;

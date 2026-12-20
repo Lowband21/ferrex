@@ -31,6 +31,13 @@ pub struct RefinementDraft {
     pub instruction: String,
 }
 
+impl RefinementDraft {
+    pub fn is_follow_up(&self) -> bool {
+        matches!(self.target, DiscoveryRefinementTarget::Results)
+            && matches!(self.scope, DiscoveryRefinementScope::Remaining)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SaveDraft {
     pub title: String,

@@ -1,4 +1,4 @@
-//! Local couch disclosure state; it owns no plan, journal or request.
+//! Local disclosure state; it owns no plan, journal or request.
 use super::why::{self, DisplayBinding};
 use crate::state::State;
 
@@ -45,9 +45,5 @@ impl InterpretationState {
 
 /// Reuse the current displayed proposal/evidence fence used by its Why controls.
 pub fn binding(state: &State) -> Option<DisplayBinding> {
-    state
-        .interface_mode
-        .is_tenfoot()
-        .then(|| why::displayed_binding(state))
-        .flatten()
+    why::displayed_binding(state)
 }

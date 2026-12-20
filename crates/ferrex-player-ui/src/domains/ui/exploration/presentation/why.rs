@@ -6,6 +6,7 @@ use ferrex_model::MediaID;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplayBinding {
+    interface: crate::state::InterfaceMode,
     pub run: RunBinding,
     pub proposal_revision: String,
     pub evidence_revision: Option<String>,
@@ -157,6 +158,7 @@ pub(super) fn displayed_binding(state: &State) -> Option<DisplayBinding> {
         return None;
     }
     Some(DisplayBinding {
+        interface: state.interface_mode,
         run: RunBinding::new(session, operation)?,
         proposal_revision: operation.proposal_revision.clone()?,
         evidence_revision: proposal

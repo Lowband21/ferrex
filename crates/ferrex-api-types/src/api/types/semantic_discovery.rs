@@ -270,6 +270,32 @@ pub struct DiscoveryRefinementRequest {
     pub exclude_media_ids: Vec<MediaID>,
 }
 
+impl DiscoveryRefinementRequest {
+    /// A plain adjustment to the remaining suggestions. Every caller sends
+    /// the identity and revision of the exact proposal it reviewed.
+    pub fn follow_up(
+        request_id: Uuid,
+        base_proposal_id: Uuid,
+        base_revision: String,
+        instruction: String,
+    ) -> Self {
+        Self {
+            request_id,
+            base_proposal_id,
+            base_revision,
+            scope: DiscoveryRefinementScope::Remaining,
+            steering: DiscoverySteering {
+                target: DiscoveryRefinementTarget::Results,
+                instruction,
+            },
+            reviewed_media_ids: None,
+            continue_evaluation: false,
+            keep_media_ids: Vec::new(),
+            exclude_media_ids: Vec::new(),
+        }
+    }
+}
+
 /// Inspectable accepted intent. Per-run Keeps and collection Pins are not rules.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
