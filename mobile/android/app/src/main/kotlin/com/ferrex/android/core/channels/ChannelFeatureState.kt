@@ -11,11 +11,15 @@ internal sealed interface ChannelAuthoringDraft {
     data class Collection(val request: CollectionPreviewRequest) : ChannelAuthoringDraft
     data class Personal(val request: PersonalPreviewRequest, val episodeEdits: EpisodeEdits = emptyMap()) : ChannelAuthoringDraft
 }
+/** Fixed and collection previews use Unix seconds. Personal previews and
+ * the host clock use milliseconds. Convert once at each display/admission boundary. */
+internal val FiniteChannelPreview.expiresAtMillis get() = java.util.concurrent.TimeUnit.SECONDS.toMillis(expires_at)
+
 internal sealed interface ChannelAuthoringPreview {
     data class Finite(val value: FiniteChannelPreview) : ChannelAuthoringPreview
     data class Personal(val value: PersonalChannelPreview, val episodes: List<QualifiedEpisodes> = emptyList()) : ChannelAuthoringPreview
     val id get() = when (this) { is Finite -> value.preview_id; is Personal -> value.preview_id }
-    val expiresAt get() = when (this) { is Finite -> value.expires_at; is Personal -> value.expires_at }
+    val expiresAtMillis get() = when (this) { is Finite -> value.expiresAtMillis; is Personal -> value.expires_at }
 }
 /** No bearer or authority token is persisted. Account, login and registered device isolate recovery. */
 @Serializable internal data class ChannelJournalScope(val origin: String, val server: String, val account: String, val login: String, val device: String) {

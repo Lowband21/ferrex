@@ -179,7 +179,7 @@ internal fun validDraft(draft: ChannelAuthoringDraft, capabilities: ChannelCapab
     }
 }.isSuccess
 internal fun validPreview(binding: ChannelBinding, draft: ChannelAuthoringDraft, preview: ChannelAuthoringPreview): Boolean = runCatching {
-    channelUuid(preview.id); require(preview.expiresAt > 0)
+    channelUuid(preview.id); require(preview.expiresAtMillis > 0)
     when (preview) {
         is ChannelAuthoringPreview.Finite -> {
             val value = preview.value; require(value.schema_version == 1 && value.entries.size <= 50); value.entries.forEach(::validEntry)

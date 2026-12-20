@@ -772,7 +772,7 @@ internal class ChannelController(
     fun save(): Boolean = synchronized(lock) {
         val s = admittedState(); val binding = s.binding ?: return false; val preview = s.preview ?: return false
         val capabilities = s.capabilities ?: return false
-        if (s.scene.surface != ChannelSurface.Authoring || preview.expiresAt <= now() || s.pending != null || s.sending) return false
+        if (s.scene.surface != ChannelSurface.Authoring || preview.expiresAtMillis <= now() || s.pending != null || s.sending) return false
         if (preview is ChannelAuthoringPreview.Personal && preview.value.initialization.any { it.disposition == InitializationDisposition.RequiresChoice }) return false
         val id = s.scene.channelId
         val expectedRevision = if (id == null) null else s.selected?.takeIf { it.id == id }?.revision ?: return false

@@ -156,7 +156,7 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
         val canPreview = issues.isEmpty() && state.recoveryRestored && state.pending == null && !state.sending && it.saveOperationId == null &&
             (it.editingChannelId == null || state.selected?.id == it.editingChannelId)
         val previewMatches = it.stagedFormRevision == it.key.revision && it.stagedScene == state.scene && it.stagedDraftRevision == state.draftRevision && state.draft == it.draft
-        val fresh = previewMatches && (state.preview?.expiresAt ?: 0) > now
+        val fresh = previewMatches && (state.preview?.expiresAtMillis ?: 0) > now
         when (val draft = it.draft) {
             is ChannelAuthoringDraft.Personal -> {
                 val preview = (state.preview as? ChannelAuthoringPreview.Personal)?.value?.takeIf { previewMatches }

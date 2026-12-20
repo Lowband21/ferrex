@@ -124,7 +124,10 @@ internal fun AndroidChannelEditor(
         val active = current
         if (active.canPreview && !active.canSave && !configuring && !previewing) { delay(350); feature.previewCurrent(active.form.key) }
     }
-    val expiry = when (val authoring = current) { is ChannelAuthoringReadModel.Personal -> authoring.preview?.expires_at; is ChannelAuthoringReadModel.Finite -> authoring.preview?.expires_at }
+    val expiry = when (current) {
+        is ChannelAuthoringReadModel.Personal -> current.preview?.expires_at
+        is ChannelAuthoringReadModel.Finite -> current.preview?.expiresAtMillis
+    }
     var expired by remember(expiry) { mutableStateOf(false) }
     LaunchedEffect(expiry) {
         if (expiry != null) {
