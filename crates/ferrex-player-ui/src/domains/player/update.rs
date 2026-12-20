@@ -246,21 +246,16 @@ pub fn update_player(
     }
     super::queue::refresh(state);
     if matches!(&message, PlayerMessage::NextEpisode)
-        && state
-            .domains
-            .player
-            .state
-            .queue
-            .as_ref()
-            .is_some_and(|queue| {
-                queue.facts.source
-                    == ferrex_presentation::queue::QueueSource::Channel
-            })
+        && state.domains.player.state.queue.as_ref().is_some_and(|queue| {
+            queue.facts.source == ferrex_presentation::queue::QueueSource::Channel
+                && (!queue.can_next || !crate::domains::ui::channels::remote_playback::queue_can_next(state))
+        })
     {
-        return DomainUpdateResult::task(
-            crate::domains::ui::channels::remote_playback::queue_next(state),
-        );
+        return DomainUpdateResult::task(iced::Task::none());
     }
+    // An enabled Next goes through the player's typed channel command below.
+    // It samples the installed occurrence before suspension, including the
+    // viewing binding on a personal turn. Recovery controls have no sample.
     if let PlayerMessage::StreamSourceResolved {
         result: Ok(source), ..
     } = &mut message

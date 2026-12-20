@@ -162,6 +162,88 @@ async fn captured_control(
 }
 
 #[tokio::test]
+async fn player_next_preserves_personal_viewing_identity_and_sample_in_one_skip_turn()
+ {
+    let (mut state, _) = playing();
+    let wire:serde_json::Value=serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ferrex-server/tests/fixtures/channels/personal-needs-attention.json"
+    ))).unwrap();
+    let mut session: PersonalChannelSessionV2 =
+        serde_json::from_value(wire["data"]["session"]["session"].clone())
+            .unwrap();
+    session.status = PersonalSessionStatus::Playing;
+    let current = session.ticket.clone().unwrap();
+    let definition = PersonalChannelDefinitionV2 {
+        id: session.channel_id,
+        schema_version: 2,
+        revision: session.definition_revision,
+        title: "Evenings".into(),
+        archived: false,
+        source_order: SourceOrder::Ordered,
+        turn_length: TurnLength::OneItem,
+        sources: vec![],
+        follow_role: None,
+    };
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .retain_queue(definition, session);
+    let player = &mut state.domains.player.state;
+    player.playback_context =
+        PlaybackContext::Channel(current.ticket.clone().into());
+    player.current_media_id = Some(current.ticket.media_id);
+    player.identified_playback = Some(
+        engine::IdentifiedPlaybackBinding::PersonalChannel(current.clone()),
+    );
+    let events = captured_control(&mut state, DurableControl::Next).await;
+    let [
+        ChannelsMessage::PersonalPlayback(personal_playback::Message::Engine(
+            PersonalChannelCommand::SkipTurn {
+                ticket,
+                observation: Some(sample),
+            },
+        )),
+    ] = events.as_slice()
+    else {
+        panic!("expected one skip with the viewing binding")
+    };
+    assert_eq!(ticket, &current);
+    assert_eq!(sample.ticket, current);
+    assert_eq!(sample.position_ms, 42_000);
+}
+
+#[tokio::test]
+async fn player_next_rejects_a_replaced_occurrence_and_repeat_presses_before_delivery()
+ {
+    for replaced in [true, false] {
+        let (mut state, _) = playing();
+        if replaced {
+            state.domains.ui.state.channels.mode.sessions[0]
+                .ticket
+                .as_mut()
+                .unwrap()
+                .directive_id = Uuid::new_v4();
+        } else {
+            let first =
+                captured_control(&mut state, DurableControl::Next).await;
+            assert_eq!(first.len(), 1);
+        }
+        let task = crate::domains::player::update::update_player(
+            &mut state,
+            PlayerMessage::NextEpisode,
+        )
+        .task;
+        assert!(iced_runtime::task::into_stream(task).is_none());
+        assert_eq!(state.domains.player.state.channel_suspended, !replaced);
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
+    }
+}
+
+#[tokio::test]
 async fn controls_carry_observed_position_through_suspension_into_authoritative_transition()
  {
     for (message, expected) in [

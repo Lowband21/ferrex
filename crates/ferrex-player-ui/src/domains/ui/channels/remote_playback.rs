@@ -800,22 +800,38 @@ use ferrex_player_playback::channel_mode as engine;
 /// Playback actions depend on the retained channel, never on a mounted board/read error.
 pub(crate) fn queue_can_next(state: &State) -> bool {
     let channels = &state.domains.ui.state.channels;
-    if playback_bridge::personal::retained_ticket(state).is_some() {
-        return !channels.personal_playback.is_sending() && queue_session(state).is_some_and(|session| matches!(session, ChannelSessionDocument::Personal(s) if s.current_turn.is_some()));
+    let player = &state.domains.player.state;
+    let engine::PlaybackContext::Channel(ticket) = &player.playback_context
+    else {
+        return false;
+    };
+    if player.channel_suspended
+        || player.current_media_id != Some(ticket.media_id)
+    {
+        return false;
     }
-    !channels.busy && queue_session(state).is_some_and(|session| matches!(session, ChannelSessionDocument::Finite(s) if s.ticket.is_some() && s.status != ChannelSessionStatus::Exhausted))
-}
-pub(crate) fn queue_next(state: &mut State) -> Task<DomainMessage> {
-    if !queue_can_next(state) {
-        return Task::none();
+    if let Some(active) = playback_bridge::personal::retained_ticket(state) {
+        return !channels.personal_playback.is_sending()
+            && matches!(&player.identified_playback,
+                Some(engine::IdentifiedPlaybackBinding::PersonalChannel(bound)) if bound == active)
+            && playback_bridge::eof_ticket_matches(ticket, &active.ticket)
+            && channels
+                .personal_playback
+                .session(active.ticket.channel_id)
+                .is_some_and(|session| {
+                    session.current_turn.is_some()
+                        && session.ticket.as_ref() == Some(active)
+                });
     }
-    if playback_bridge::personal::retained_ticket(state).is_some() {
-        return personal_playback::update(
-            state,
-            personal_playback::Message::RecoverControl { skip: true },
-        );
-    }
-    super::update(state, ChannelsMessage::RecoverControl { skip: true }).task
+    !channels.busy
+        && channels.mode.mode.active_channel_id == Some(ticket.channel_id)
+        && channels.mode.sessions.iter().any(|s| {
+            s.id == ticket.session_id
+                && s.status != ChannelSessionStatus::Exhausted
+                && s.ticket.as_ref().is_some_and(|current| {
+                    playback_bridge::eof_ticket_matches(ticket, current)
+                })
+        })
 }
 
 /// Cancellation revokes the exact remote continuation before any delayed metadata/native effect.
