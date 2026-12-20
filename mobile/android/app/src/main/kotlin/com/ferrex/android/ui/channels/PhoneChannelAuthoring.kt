@@ -85,8 +85,8 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                         is ChannelAuthoringDraft.Finite -> "Build a lineup"
                     }
                     ChannelHeading(if (form.editingChannelId == null) kind else "Edit channel", "Keep draft & go back", onBack)
-                    OutlinedTextField(form.draft.title(), { onEdit(ChannelFormEdit.Title(it)) }, Modifier.fillMaxWidth(), enabled = editable,
-                        label = { Text("Channel name") }, placeholder = { Text(if (personal == null) "Friday movie night" else "Weeknight mix") },
+                    ChannelInput(form.draft.title(), { onEdit(ChannelFormEdit.Title(it)) }, Modifier.fillMaxWidth(), enabled = editable,
+                        label = "Channel name", placeholder = if (personal == null) "Friday movie night" else "Weeknight mix",
                         maxLines = 3, isError = model.issues.any { it.code == "channel_title_too_long" })
                     if (model.issues.any { it.code == "channel_title_too_long" }) Text("Choose a shorter name.", color = MaterialTheme.colorScheme.error)
                     recovery()
@@ -289,16 +289,16 @@ private fun LineupLimit(value: Int, maximum: Int, picks: Int, enabled: Boolean, 
 private fun LineupFilters(inputs: ChannelLineupInputs, editable: Boolean, onEdit: (ChannelFormEdit) -> Unit) {
     Text("Match all filters", style = MaterialTheme.typography.titleMedium)
     Text("Leave any field blank to include all matches. The lineup is fixed when you save it.", color = ChannelPhoneColors.Muted)
-    OutlinedTextField(inputs.genre, { onEdit(ChannelFormEdit.Match(ChannelFilterField.Genre, it)) },
-        Modifier.fillMaxWidth(), enabled = editable, label = { Text("Genre contains") },
-        placeholder = { Text("Comedy") }, singleLine = true)
-    OutlinedTextField(inputs.title, { onEdit(ChannelFormEdit.Match(ChannelFilterField.Title, it)) },
-        Modifier.fillMaxWidth(), enabled = editable, label = { Text("Title contains") },
-        placeholder = { Text("Night") }, singleLine = true)
-    OutlinedTextField(inputs.minutes, { onEdit(ChannelFormEdit.Match(ChannelFilterField.Minutes, it)) },
-        Modifier.fillMaxWidth(), enabled = editable, label = { Text("Maximum minutes") },
+    ChannelInput(inputs.genre, { onEdit(ChannelFormEdit.Match(ChannelFilterField.Genre, it)) },
+        Modifier.fillMaxWidth(), enabled = editable, label = "Genre contains",
+        placeholder = "Comedy", singleLine = true)
+    ChannelInput(inputs.title, { onEdit(ChannelFormEdit.Match(ChannelFilterField.Title, it)) },
+        Modifier.fillMaxWidth(), enabled = editable, label = "Title contains",
+        placeholder = "Night", singleLine = true)
+    ChannelInput(inputs.minutes, { onEdit(ChannelFormEdit.Match(ChannelFilterField.Minutes, it)) },
+        Modifier.fillMaxWidth(), enabled = editable, label = "Maximum minutes",
         isError = !inputs.validMinutes, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        placeholder = { Text("90") }, singleLine = true)
+        placeholder = "90", singleLine = true)
 }
 
 @Composable
@@ -348,18 +348,18 @@ internal fun PhoneChannelTurnLengthControls(model: ChannelAuthoringReadModel.Per
         if (available) when (input.kind) {
             ChannelTurnLengthKind.OneItem -> Unit
             ChannelTurnLengthKind.EpisodeCount -> {
-                OutlinedTextField(input.episodes, { onEdit(ChannelFormEdit.TurnEpisodeCountInput(it)) }, Modifier.fillMaxWidth(),
-                    enabled = editable, label = { Text("Episodes per turn") }, singleLine = true,
+                ChannelInput(input.episodes, { onEdit(ChannelFormEdit.TurnEpisodeCountInput(it)) }, Modifier.fillMaxWidth(),
+                    enabled = editable, label = "Episodes per turn", singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), isError = issues.any { it.field == "episodes" })
                 Text("Up to ${model.choices.maxTurnItems} episodes. A movie fills a turn.", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
             }
             ChannelTurnLengthKind.ApproximateTime -> {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(input.minutes, { onEdit(ChannelFormEdit.TurnMinutesInput(it)) }, Modifier.weight(1f),
-                        enabled = editable, label = { Text("Minutes") }, singleLine = true,
+                    ChannelInput(input.minutes, { onEdit(ChannelFormEdit.TurnMinutesInput(it)) }, Modifier.weight(1f),
+                        enabled = editable, label = "Minutes", singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), isError = issues.any { it.field == "duration" })
-                    OutlinedTextField(input.seconds, { onEdit(ChannelFormEdit.TurnSecondsInput(it)) }, Modifier.weight(1f),
-                        enabled = editable, label = { Text("Seconds") }, singleLine = true,
+                    ChannelInput(input.seconds, { onEdit(ChannelFormEdit.TurnSecondsInput(it)) }, Modifier.weight(1f),
+                        enabled = editable, label = "Seconds", singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), isError = issues.any { it.field == "duration" })
                 }
                 Text("Uses whole episodes or movies.", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)

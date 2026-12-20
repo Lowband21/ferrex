@@ -89,6 +89,6 @@ internal fun PhoneEpisodeEditor(editor: EditingEpisodes, series: QualifiedEpisod
 
 @Composable
 private fun NumberField(label: String, input: String, change: (String) -> Unit) {
-    OutlinedTextField(input, change, Modifier.width(110.dp), label = { Text(label) }, singleLine = true,
+    ChannelInput(input, change, Modifier.width(110.dp), label = label, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
 }

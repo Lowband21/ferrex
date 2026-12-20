@@ -9,7 +9,7 @@ import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.detail.DetailLoadResult
 
-internal data class PhoneDetailFollow(val label: String, val canFollow: Boolean, val onFollow: () -> Unit,
+internal data class PhoneDetailFollow(val label: String, val enabled: Boolean, val onClick: () -> Unit,
     val recovery: PhoneDetailRecovery?)
 
 /** Follow is an authorized loaded Series/canonical identity, never an episode parent or display title. */
@@ -27,9 +27,16 @@ internal fun phoneLoadedSeriesFollowTarget(detail: DetailLoadResult?, binding: C
 internal fun phoneDetailFollowBinding(rendered: ChannelFollowReadModel, current: () -> Boolean,
     currentModel: () -> ChannelFollowReadModel?, sending: Boolean, refresh: () -> Unit,
     follow: (ChannelFollowingReadKey, ChannelFollowTarget) -> Unit,
-    retry: (ChannelFollowOperationKey) -> Unit): PhoneDetailFollow? {
+    retry: (ChannelFollowOperationKey) -> Unit, open: ((String) -> Unit)? = null): PhoneDetailFollow? {
     if (!rendered.available && rendered.recovery == null) return null
     fun sameSubject() = current() && currentModel()?.target == rendered.target
+    val existing = rendered.followingChannel
+    if (existing != null && open != null && rendered.available && rendered.readKey != null && rendered.recovery == null &&
+        rendered.membership == ChannelFollowMembership.Following) {
+        return PhoneDetailFollow("Open Following", !sending && current(), {
+            if (!sending && current() && currentModel() == rendered) open(existing)
+        }, null)
+    }
     val label = if (rendered.membership == ChannelFollowMembership.Following) "Following" else "Follow"
     val recovery = when {
         rendered.recovery != null -> PhoneDetailRecovery(if (sending) "Following…" else "Follow result unknown", "Retry Follow",
@@ -55,7 +62,7 @@ private class LoadedSeriesIdentity(val detail: DetailLoadResult?) {
 /** Presentation only. The existing Channel controller owns Following reads, journal and ACK currentness. */
 @Composable
 internal fun rememberPhoneDetailFollow(feature: ChannelFeatureAdapter?, detail: DetailLoadResult?, detailVisit: Any,
-    visible: Boolean, online: Boolean, visitCurrent: () -> Boolean): PhoneDetailFollow? {
+    visible: Boolean, online: Boolean, showChannels: () -> Unit, visitCurrent: () -> Boolean): PhoneDetailFollow? {
     var revision by remember(feature) { mutableIntStateOf(0) }
     LaunchedEffect(feature) { feature?.changes?.collect { revision++ } }
     val state = remember(feature, revision) { feature?.controller?.admittedState() }
@@ -85,5 +92,9 @@ internal fun rememberPhoneDetailFollow(feature: ChannelFeatureAdapter?, detail: 
     return phoneDetailFollowBinding(rendered, ::current, { target?.takeIf { current() }?.let { feature?.followControl(it) } },
         state?.sending == true, refresh = { if (current()) feature?.loadFollowing(binding!!, refresh = true) },
         follow = { key, subject -> if (current()) feature?.follow(key, subject) },
-        retry = { key -> if (current()) feature?.retryFollow(key) })
+        retry = { key -> if (current()) feature?.retryFollow(key) },
+        open = { id ->
+            val fence = feature?.currentFence()
+            if (feature != null && fence != null && fence.binding == binding && current() && feature.open(fence, id)) showChannels()
+        })
 }

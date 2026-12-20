@@ -32,7 +32,11 @@ import com.ferrex.android.core.collections.CollectionAuthority
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.ui.artwork.ArtworkHost
 import org.robolectric.shadows.ShadowDialog
-import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+import com.ferrex.android.core.contentaccess.verifiedTestScope
+import com.ferrex.android.core.contentaccess.lapse
+import com.ferrex.android.core.library.*
 import com.ferrex.android.tv.ui.channels.*
 import com.ferrex.android.tv.ui.foundation.rememberTvFocusRestorer
 import com.ferrex.android.ui.theme.FerrexTheme
@@ -56,7 +60,7 @@ import org.robolectric.annotation.LooperMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class TvChannelManagementTest {
-    private val binding = channelBinding()
+    private var binding = channelBinding()
     private val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
     private val transport = FakeChannelTransport()
     private val controller = ChannelController(transport, MemoryChannelStore(), scope, { it == binding }, object : ChannelEffects {
@@ -64,9 +68,13 @@ class TvChannelManagementTest {
         override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) =
             error("No automatic writes")
     })
+    private val show = ChannelSourceOption("coast", PersonalSource.Series(CollectionMediaId("series", CH_MEDIA)),
+        "Coast Road", CH_CHANNEL, canonicalSeries = CanonicalSeriesKey("tmdb", 999))
     private val feature = ChannelFeatureAdapter(controller, object : ChannelSourceReader {
-        override suspend fun read(binding: ChannelBinding, query: ChannelSourceQuery, refresh: Boolean) =
-            ChannelResult.Success(ChannelSourcePage(binding, query, emptyList(), 0, null, ChannelSourceCoverage.CompleteDirectory))
+        override suspend fun read(binding: ChannelBinding, query: ChannelSourceQuery, refresh: Boolean): ChannelResult<ChannelSourcePage> {
+            val rows = listOfNotNull(show.takeIf { query.kind == ChannelSourceCatalogKind.Series && query.libraryId == it.libraryId })
+            return ChannelResult.Success(ChannelSourcePage(binding, query, rows, rows.size, null, ChannelSourceCoverage.CachedOnly))
+        }
     }, object : ChannelRuntimeFeaturePort {
         override val changes = emptyFlow<Unit>()
         override fun readState() = ChannelRuntimeReadState(true)
@@ -118,8 +126,24 @@ class TvChannelManagementTest {
     @Test(timeout = 60_000)
     fun aLongOrderCanBeReviewedThroughTheLastRemovalWithoutFocusingApply() = renderVisit(review = true)
 
+    @Test(timeout = 60_000)
+    fun followPickerCanOpenAnExistingChannelByRemoteWithoutPlayingOrSendingAWrite() {
+        val cache = verifiedTestScope(binding.origin, binding.route.identity.accountId, listOf(CH_CHANNEL))
+        try {
+            binding = binding.copy(route = binding.route.copy(grantKey = requireNotNull(cache.authorizationKey), epoch = cache.authorizationEpoch))
+            transport.binding = binding
+            transport.capability = channelCapabilities().let { it.copy(personal_channels = it.personal_channels!!.copy(follow = true)) }
+            transport.followingAnswer = {
+                ChannelResult.Success(FollowingResponse(listOf(FollowingMember(requireNotNull(show.canonicalSeries), CH_CHANNEL, CH_SOURCE))))
+            }
+            renderVisit(review = false, library = LibraryRepositoryState(cache, listOf(LibraryInfo(CH_CHANNEL, "Shows", LibraryKind.Series))))
+        } finally {
+            ContentAccessAuthority.lapse()
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun renderVisit(review: Boolean) {
+    private fun renderVisit(review: Boolean, library: LibraryRepositoryState? = null) {
         // As in TvRowViewportTest, disable host tracing during Compose measure.
         android.os.Trace::class.java.getDeclaredMethod("setAppTracingAllowed", Boolean::class.javaPrimitiveType)
             .apply { isAccessible = true }.invoke(null, false)
@@ -249,7 +273,7 @@ class TvChannelManagementTest {
                                     }
                                     TvUpcomingReview(edit, back = { kept = true }, apply = { error("Unrequested apply") })
                                 } else TvChannelsScreen(channels, rememberTvFocusRestorer("guide"), emptyMap(), null, cache,
-                                    onBack = {}, directoryAutoFocus = true)
+                                    onBack = {}, directoryAutoFocus = true, repository = library)
                             }
                         }
                     }
@@ -277,6 +301,49 @@ class TvChannelManagementTest {
                 assertTrue(kept)
                 return
             }
+            if (library != null) {
+                select("New channel")
+                assertFocused("Personal channel")
+                repeat(3) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+                picture("follow-choice")
+                assertFocused("Follow a series")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                dispatcher.scheduler.advanceTimeBy(250)
+                settle()
+                picture("follow-picker")
+                assertFocused("Back to guide")
+                fun focused(label: String) = controls().any {
+                    it.config.getOrNull(SemanticsProperties.Focused) == true && label in it.labels()
+                }
+                repeat(4) { if (!focused("Find a series")) press(KeyEvent.KEYCODE_DPAD_DOWN) }
+                assertFocused("Find a series")
+                assertNull(dialog())
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                picture("follow-search")
+                assertNotNull(dialog())
+                assertTrue(controls().any { "Search" in it.labels() })
+                val query = controls().single { it.config.getOrNull(SemanticsActions.SetText) != null }
+                assertTrue(query.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Another show")))
+                settle()
+                press(KeyEvent.KEYCODE_BACK)
+                assertNull(dialog())
+                assertFocused("Find a series")
+                assertFalse(controls().any { "Another show" in it.labels() })
+                repeat(4) { if (!focused("Coast Road")) press(KeyEvent.KEYCODE_DPAD_DOWN) }
+                picture("follow-result")
+                assertFocused("Coast Road")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                picture("follow-existing")
+                assertTrue(controls().any { "Open channel" in it.labels() })
+                assertFocused("Cancel")
+                press(KeyEvent.KEYCODE_DPAD_RIGHT)
+                assertFocused("Open channel")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertEquals(CH_CHANNEL, feature.snapshot().board?.board?.channelId)
+                assertTrue(transport.mutations.isEmpty())
+                assertEquals(0, playRequests)
+                return
+            }
             picture("guide")
             select("New channel")
             picture("create")
@@ -296,6 +363,24 @@ class TvChannelManagementTest {
             assertEquals(form.key, feature.retainedForm()!!.key)
             select("Continue draft")
             assertEquals(form.key, feature.snapshot().authoring!!.form.key)
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            picture("editor-name")
+            assertFocused("Channel name")
+            assertNull(dialog())
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            val name = controls().single { it.config.getOrNull(SemanticsActions.SetText) != null }
+            assertTrue(name.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Quiet evenings")))
+            settle()
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            picture("editor-apply")
+            if (controls().none { it.config.getOrNull(SemanticsProperties.Focused) == true && "Apply" in it.labels() }) {
+                press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            }
+            assertFocused("Apply")
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertNull(dialog())
+            assertEquals("Quiet evenings", feature.snapshot().authoring!!.form.draft.title())
+            assertTrue(transport.mutations.isEmpty())
             select("Keep draft")
             select("Discard draft…")
             select("Discard draft")

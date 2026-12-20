@@ -915,7 +915,8 @@ internal fun PhoneHomeScreen(
     }
     val followDetailVisit = routes.caller
     val loadedSeriesFollow = com.ferrex.android.ui.detail.rememberPhoneDetailFollow(channelFeature, detailResult, followDetailVisit,
-        selectedDetailRoute != null && activePlaybackContract == null, detailConnectionUi.networkActionsEnabled) {
+        selectedDetailRoute != null && activePlaybackContract == null, detailConnectionUi.networkActionsEnabled,
+        showChannels = { routes.selectDestination(PhoneShellDestination.Channels) }) {
             routes.isCurrent(followDetailVisit) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false &&
                 detailResult?.route?.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true
         }

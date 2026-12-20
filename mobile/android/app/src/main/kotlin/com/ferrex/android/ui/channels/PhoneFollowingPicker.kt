@@ -5,7 +5,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import com.ferrex.android.core.channels.*
+import com.ferrex.android.ui.components.RemoteDialogFocus
+import com.ferrex.android.ui.components.remoteFocusRing
 
 /** Following uses the existing series membership command. It cannot be
  * created by saving a new personal channel with the same name. */
@@ -42,6 +46,8 @@ internal fun FollowSeriesPicker(
     val key = read?.key
     val ready = read != null && key != null && read.fresh && !read.loading && read.failure == null
     val existing = read?.members?.firstOrNull { it.canonical_series_key == target?.canonicalSeriesKey }?.channel_id
+    val remote = LocalChannelBackInShell.current
+    val cancel = remember(selection) { FocusRequester() }
     AlertDialog(
         onDismissRequest = { picked = null },
         title = { Text(selection.option.title) },
@@ -50,22 +56,25 @@ internal fun FollowSeriesPicker(
             target == null -> "This series is missing an identifier. You can still add it to a personal channel."
             read == null || read.loading -> "Checking Following…"
             !ready -> "Couldn't check whether you already follow this series."
-            existing != null -> "You follow this series. Open its channel to see the programme."
+            existing != null -> "You follow this series. Open the channel to see what’s next or edit its sources to stop following."
             else -> "Add this series to Following? New episodes will join automatically."
         }) },
         confirmButton = {
             when {
-                changed -> TextButton(onBack) { Text("Back to Channels") }
+                changed -> TextButton(onBack, Modifier.remoteFocusRing(remote)) { Text("Back to Channels") }
                 target != null && ready && key != null -> TextButton({
                     if (!current()) return@TextButton
                     if (feature.chooseFollowing(fence, selection, key, existing)) onBack() else changed = true
-                }) { Text(if (existing != null) "Open channel" else "Follow series") }
+                }, Modifier.remoteFocusRing(remote)) { Text(if (existing != null) "Open channel" else "Follow series") }
                 target != null && read != null && !read.loading -> TextButton({
                     if (current()) feature.loadFollowing(fence.binding, refresh = true)
-                }) { Text("Try again") }
+                }, Modifier.remoteFocusRing(remote)) { Text("Try again") }
                 else -> Unit
             }
         },
-        dismissButton = { TextButton({ picked = null }) { Text("Cancel") } },
+        dismissButton = {
+            RemoteDialogFocus(remote, cancel)
+            TextButton({ picked = null }, Modifier.focusRequester(cancel).remoteFocusRing(remote)) { Text("Cancel") }
+        },
     )
 }

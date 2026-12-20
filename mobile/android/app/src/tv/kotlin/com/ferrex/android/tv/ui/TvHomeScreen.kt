@@ -665,7 +665,8 @@ internal fun TvHomeScreen(
     }
     var channelEditorKeys by remember(scope, admittedChannels.binding) { mutableStateOf(emptySet<com.ferrex.android.core.image.ImageRequestKey>()) }
     val channelImageKeys = remember(channelPresentation?.board, channelPresentation?.model?.authoring != null, channelEditorKeys, channelForecastVisibleTurns, channelVisible) {
-        if (!channelVisible) emptySet<com.ferrex.android.core.image.ImageRequestKey>() else if (channelPresentation?.model?.authoring != null) channelEditorKeys else {
+        if (!channelVisible) emptySet<com.ferrex.android.core.image.ImageRequestKey>()
+        else if (channelPresentation?.model?.authoring != null || channelPresentation?.board == null) channelEditorKeys else {
             val board = channelPresentation?.board?.board
             val visibleTurns = channelForecastVisibleTurns
             (board?.current?.items.orEmpty() + board?.future.orEmpty().filter { it.key in visibleTurns }.flatMap { it.items })

@@ -1,6 +1,9 @@
 package com.ferrex.android.ui.channels
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -9,9 +12,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.library.*
+import com.ferrex.android.ui.components.remoteFocusRing
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -96,13 +103,24 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
                             if (chosen == null) Text("No compatible library is available.", color = ChannelPhoneColors.Muted)
                             if (seriesId != null) TextButton({ change { it.copy(seriesId = null, seriesName = null, text = "", offset = 0) } }) { Text("All series") }
                         }
-                        OutlinedTextField(text, { value -> refresh = 0; onPickerState { it.copy(text = value, offset = 0) } }, Modifier.fillMaxWidth(),
-                            label = { Text(if (useCollections) "Search collections" else "Search titles") }, singleLine = true,
-                            trailingIcon = if (text.isEmpty()) null else ({ TextButton({ change { it.copy(text = "", offset = 0) } }) { Text("Clear") } }))
+                        ChannelInput(text, { value -> refresh = 0; onPickerState { it.copy(text = value, offset = 0) } },
+                            Modifier.fillMaxWidth(), search = true,
+                            label = when {
+                                useCollections -> "Search collections"
+                                mode == "following" -> "Find a series"
+                                else -> "Search titles"
+                            }, singleLine = true,
+                            trailingIcon = if (text.isEmpty()) null else ({ TextButton({ change { it.copy(text = "", offset = 0) } }, Modifier.remoteFocusRing(LocalChannelBackInShell.current)) { Text("Clear") } }))
                         val count = sourcePage?.matchingCount ?: manualPage?.matchingCount
                         if (!loading && count != null && count > 0) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(if (useCollections) "$count collections" else "$count titles in the local catalogue",
+                                val noun = when {
+                                    useCollections -> if (count == 1) "collection" else "collections"
+                                    mode == "following" -> "series"
+                                    count == 1 -> "title"
+                                    else -> "titles"
+                                }
+                                Text(if (useCollections) "$count $noun" else "$count $noun in the local catalogue",
                                     style = MaterialTheme.typography.bodySmall, color = ChannelPhoneColors.Muted, modifier = Modifier.weight(1f))
                                 TextButton({ refresh++ }) { Text("Refresh") }
                             }
@@ -114,16 +132,21 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
                     Row(verticalAlignment = Alignment.CenterVertically) { Text("Sources unavailable.", Modifier.weight(1f)); TextButton({ refresh++ }) { Text("Refresh") } }
                 }
                 items(sourcePage?.items.orEmpty(), key = { it.key }) { option ->
-                    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable {
+                    var focused by remember { mutableStateOf(false) }
+                    val shape = RoundedCornerShape(8.dp)
+                    val emphasis = if (focused) Modifier.background(ChannelPhoneColors.Raised, shape)
+                        .border(2.dp, ChannelPhoneColors.Accent, shape) else Modifier
+                    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).then(emphasis)
+                        .onFocusChanged { focused = it.isFocused }.clickable(role = Role.Button) {
                         val key = regular.key ?: return@clickable
                         if (mode == "collection" && editor != null) { if (feature.addPickedSource(editor.key, key, option.key, ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Ordinary, null, CaughtUp.Wait))) onBack() }
                         else onSource(ChannelAuthoringSourceSelection(key, option))
-                    }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    }.padding(6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         PhoneChannelSourceArtwork(option.reference, option.collectionArtwork, option.posterId, option.title, Modifier.width(48.dp).aspectRatio(2f / 3f), artwork)
                         Text(option.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                         if ((model as? ChannelAuthoringReadModel.Personal)?.sources?.any { it.source.source == option.reference } == true)
                             Text("Add again", color = ChannelPhoneColors.Accent)
-                        else Text("›", color = ChannelPhoneColors.Accent)
+                        else Text("›", Modifier.clearAndSetSemantics {}, color = ChannelPhoneColors.Accent)
                     }
                     HorizontalDivider(color = ChannelPhoneColors.Raised)
                 }

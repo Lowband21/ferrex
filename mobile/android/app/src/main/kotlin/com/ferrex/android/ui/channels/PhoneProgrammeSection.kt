@@ -107,6 +107,9 @@ internal fun PhoneProgrammeSection(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("${schedule.source_order.phoneLabel()}   ·   ${schedule.turn_length.description()}")
                         Text("Each source gets a turn. Changes apply after the current turn.", color = ChannelPhoneColors.Muted)
+                        if (schedule.follow_role == "normal_personal" && schedule.sources.any {
+                            it.progress_policy == ProgressPolicy.Ordinary && it.source is PersonalSource.Series
+                        }) Text("To stop following a series, edit the sources. Remove each copy that uses normal viewing progress and save.", color = ChannelPhoneColors.Muted)
                         if (edit != null) ChannelButton("Edit sources & schedule", model.board.canEdit, onClick = edit)
                     }
                 }

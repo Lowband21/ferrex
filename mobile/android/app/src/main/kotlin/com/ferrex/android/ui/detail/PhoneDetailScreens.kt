@@ -152,7 +152,7 @@ internal fun PhoneDetailScreen(
         }
     }
     val followActions = remember(seriesFollow) { seriesFollow?.let {
-        listOf(PhoneDetailSecondaryAction(it.label, it.canFollow, it.onFollow, "phone-detail-follow"))
+        listOf(PhoneDetailSecondaryAction(it.label, it.enabled, it.onClick, "phone-detail-follow"))
     }.orEmpty() }
     val playOn = page.actions.firstOrNull { it.enabled && it.playbackContract != null }?.playbackContract
     val secondaryActions = followActions + if (onPlayOn != null && playOn != null)

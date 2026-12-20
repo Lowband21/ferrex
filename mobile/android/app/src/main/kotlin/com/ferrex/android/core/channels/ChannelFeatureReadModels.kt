@@ -35,20 +35,26 @@ internal enum class ChannelFollowMembership { Unknown, Following, NotFollowing }
 internal data class ChannelFollowOperationKey(val binding: ChannelBinding, val operationId: String)
 internal data class ChannelFollowReadModel(val target: ChannelFollowTarget, val readKey: ChannelFollowingReadKey?,
     val membership: ChannelFollowMembership, val available: Boolean, val canFollow: Boolean,
-    val recovery: ChannelFollowOperationKey? = null, val canRetryRecovery: Boolean = false, val failure: ChannelFailure? = null)
+    val recovery: ChannelFollowOperationKey? = null, val canRetryRecovery: Boolean = false, val failure: ChannelFailure? = null,
+    val followingChannel: String? = null)
 internal fun channelFollowReadModel(state: ChannelFeatureState, following: ChannelFollowingReadState, target: ChannelFollowTarget,
     canRetryRecovery: Boolean = false): ChannelFollowReadModel {
     val binding = state.binding
     val validTarget = runCatching { target.validate() }.isSuccess
     val current = validTarget && binding != null && following.key?.binding == binding && following.fresh && !following.loading && following.failure == null
-    val membership = if (!current) ChannelFollowMembership.Unknown
-        else if (following.members.any { it.canonical_series_key == target.canonicalSeriesKey }) ChannelFollowMembership.Following else ChannelFollowMembership.NotFollowing
+    val member = if (current) following.members.firstOrNull { it.canonical_series_key == target.canonicalSeriesKey } else null
+    val membership = when {
+        !current -> ChannelFollowMembership.Unknown
+        member != null -> ChannelFollowMembership.Following
+        else -> ChannelFollowMembership.NotFollowing
+    }
     val available = validTarget && state.capabilities?.personalSupported == true && state.capabilities.personal_channels?.follow == true
     val pending = state.pending?.mutation?.takeIf { it.kind == ChannelMutationKind.Follow && it.followTarget?.canonicalSeriesKey == target.canonicalSeriesKey }
     return ChannelFollowReadModel(target, following.key?.takeIf { it.binding == binding }, membership, available,
         available && current && membership == ChannelFollowMembership.NotFollowing && state.recoveryRestored && state.pending == null && !state.sending,
         binding?.let { scope -> pending?.let { ChannelFollowOperationKey(scope, it.operationId) } }, canRetryRecovery,
-        following.failure ?: state.failure?.takeIf { pending?.operationId == it.operationId })
+        following.failure ?: state.failure?.takeIf { pending?.operationId == it.operationId },
+        followingChannel = member?.channel_id?.takeIf { available && state.recoveryRestored && state.pending == null && !state.sending })
 }
 internal data class ChannelDirectoryItem(val id: String, val revision: Long, val title: String, val kind: ChannelProgramKind,
     val savedItemCount: Int?, val sourceCount: Int?, val activeMode: Boolean, val archived: Boolean = false,

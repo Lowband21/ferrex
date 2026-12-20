@@ -12,7 +12,9 @@ import com.ferrex.android.core.channels.*
 import com.ferrex.android.tv.ui.*
 import com.ferrex.android.tv.ui.foundation.*
 import com.ferrex.android.ui.channels.*
-import com.ferrex.android.ui.artwork.ChannelCover
+import coil.ImageLoader
+import com.ferrex.android.core.image.ImageRequestKey
+import com.ferrex.android.core.image.ImageResolution
 
 internal sealed interface ChannelPanel {
     data object Create : ChannelPanel
@@ -43,6 +45,7 @@ internal class TvChannelPanels {
 internal fun TvChannelPanel(
     p: TvChannelPresentation, manager: TvChannelManagement, panel: ChannelPanel, panels: TvChannelPanels,
     focus: TvFocusRestorer, library: ChannelLibrary, options: StandardDesktopChannelsCapabilityV1?,
+    images: Map<ImageRequestKey, ImageResolution>, loader: ImageLoader?, demand: (Set<ImageRequestKey>) -> Unit,
 ) {
     BackHandler(enabled = manager.active(), onBack = panels::back)
     val enabled = p.state.pending == null && !p.state.sending && p.state.recoveryRestored && manager.active()
@@ -53,7 +56,7 @@ internal fun TvChannelPanel(
                     focusRestorer = focus, surfaceKey = "channel-follow", autoFocus = true, compact = true)
                 val fence = p.model.fence
                 if (fence != null) PhoneChannelTheme {
-                    FollowSeriesPicker(manager.feature, fence, library, { _, label, frame -> ChannelCover(label.orEmpty(), frame) },
+                    FollowSeriesPicker(manager.feature, fence, library, tvChannelArtwork(fence.binding, images, loader, demand),
                         manager::active, panels::back, Modifier.weight(1f))
                 }
             }

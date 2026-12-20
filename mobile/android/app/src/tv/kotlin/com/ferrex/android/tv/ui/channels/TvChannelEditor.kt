@@ -18,6 +18,33 @@ import com.ferrex.android.ui.channels.*
 import com.ferrex.android.ui.artwork.ChannelCover
 import com.ferrex.android.ui.components.FerrexAsyncImage
 
+/** The editor and Following picker request only the visible series artwork. */
+@Composable
+internal fun tvChannelArtwork(
+    binding: ChannelBinding, images: Map<ImageRequestKey, ImageResolution>, loader: ImageLoader?,
+    demand: (Set<ImageRequestKey>) -> Unit,
+): PhoneChannelArtwork {
+    val visible = remember(binding) { mutableStateMapOf<ImageRequestKey, Int>() }
+    val needed = visible.keys.toSet()
+    val report by rememberUpdatedState(demand)
+    LaunchedEffect(binding, needed) { report(needed) }
+    DisposableEffect(binding) { onDispose { report(emptySet()) } }
+    return { key, title, frame ->
+        DisposableEffect(binding, key) {
+            if (key != null) visible[key] = (visible[key] ?: 0) + 1
+            onDispose {
+                if (key != null) {
+                    val remaining = (visible[key] ?: 1) - 1
+                    if (remaining > 0) visible[key] = remaining else visible.remove(key)
+                }
+            }
+        }
+        if (loader != null && key != null && images[key] is ImageResolution.Ready)
+            FerrexAsyncImage(images[key], loader, title, frame, category = key.category)
+        else ChannelCover(title.orEmpty(), frame)
+    }
+}
+
 /** Remote entry starts on the side rail so opening a form never summons
  * the keyboard. Right moves into the shared picker or review. */
 @Composable
@@ -37,24 +64,7 @@ internal fun TvChannelEditor(
         form.editingChannelId != null -> "Edit channel"
         else -> "New channel"
     }
-    val visible = remember(form.key.binding) { mutableStateMapOf<ImageRequestKey, Int>() }
-    val needed = visible.keys.toSet()
-    val report by rememberUpdatedState(demand)
-    LaunchedEffect(needed) { report(needed) }
-    DisposableEffect(form.key.binding) { onDispose { report(emptySet()) } }
-    val artwork: PhoneChannelArtwork = { key, title, frame ->
-        DisposableEffect(key) {
-            if (key != null) visible[key] = (visible[key] ?: 0) + 1
-            onDispose {
-                if (key != null) {
-                    val remaining = (visible[key] ?: 1) - 1
-                    if (remaining > 0) visible[key] = remaining else visible.remove(key)
-                }
-            }
-        }
-        if (loader != null && key != null) FerrexAsyncImage(images[key], loader, title, frame, category = key.category)
-        else ChannelCover(title.orEmpty(), frame)
-    }
+    val artwork = tvChannelArtwork(form.key.binding, images, loader, demand)
     val feature = manager.feature
     fun back() {
         if (!manager.active()) return

@@ -16,6 +16,7 @@ import com.ferrex.android.core.channels.ChannelDirectoryReadModel
 import com.ferrex.android.tv.ui.*
 import com.ferrex.android.tv.ui.foundation.*
 import com.ferrex.android.ui.channels.GuideFilters
+import com.ferrex.android.ui.channels.channelFieldNavigation
 
 /** Open the TV keyboard only on request. Back preserves the previous search. */
 @Composable
@@ -31,7 +32,7 @@ internal fun TvGuideSearch(filters: GuideFilters, directory: ChannelDirectoryRea
         OutlinedTextField(
             value = query, onValueChange = { query = it }, singleLine = true,
             label = { Text("Find a channel or programme") },
-            modifier = Modifier.fillMaxWidth().focusRequester(input),
+            modifier = Modifier.fillMaxWidth().focusRequester(input).channelFieldNavigation(),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { submit() }),
         )

@@ -8,6 +8,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +46,22 @@ internal fun PhoneChannelTheme(content: @Composable () -> Unit) {
 }
 /** A TV rail can already provide the current step’s Back control. */
 internal val LocalChannelBackInShell = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/** Single-field editing on TV keeps Left and Right for the cursor.
+ * Intercept vertical D-pad moves before the editor consumes them.
+ */
+@Composable
+internal fun Modifier.channelFieldNavigation(): Modifier {
+    if (!LocalChannelBackInShell.current) return this
+    val focus = LocalFocusManager.current
+    return onPreviewKeyEvent { event ->
+        event.type == KeyEventType.KeyDown && when (event.key) {
+            Key.DirectionUp -> focus.moveFocus(FocusDirection.Up)
+            Key.DirectionDown -> focus.moveFocus(FocusDirection.Down)
+            else -> false
+        }
+    }
+}
 
 @Composable
 internal fun ChannelHeading(title: String, backLabel: String? = null, onBack: () -> Unit = {}, action: (@Composable () -> Unit)? = null) {

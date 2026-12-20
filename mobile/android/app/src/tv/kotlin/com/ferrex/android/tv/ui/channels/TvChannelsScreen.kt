@@ -36,6 +36,18 @@ import com.ferrex.android.ui.artwork.LocalArtworkUi
 import com.ferrex.android.ui.artwork.ChannelCover
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 
+/** Shared Material fields and list choices must participate in D-pad focus
+ * even if the preceding screen was left in touch mode. */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+private fun ChannelRemoteInput() {
+    val input = androidx.compose.ui.platform.LocalInputModeManager.current
+    val allowed = LocalTvFocusAllowed.current
+    LaunchedEffect(input, allowed) {
+        if (allowed) input.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+    }
+}
+
 /** TV viewing over the retained shared feature. */
 @Composable
 internal fun TvChannelsScreen(
@@ -69,6 +81,7 @@ internal fun TvChannelsScreen(
             if (binding != null) options = manager.feature.controller.programmeOptions(binding)
         }
     }
+    ChannelRemoteInput()
     CompositionLocalProvider(LocalChannelBackInShell provides true) {
     ModernBrowseTypography {
     MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(background = ModernBrowseTheme.Canvas)) {
@@ -85,7 +98,7 @@ internal fun TvChannelsScreen(
                 return@Column
             }
             if (manager != null && library != null && panel != null) {
-                key(panel) { TvChannelPanel(p, manager, panel, panels, focus, library, options) }
+                key(panel) { TvChannelPanel(p, manager, panel, panels, focus, library, options, images, imageLoader, editorDemand) }
                 return@Column
             }
             panels.message?.let { TvCompactText(it, TvCompactTextRole.Metadata) }
