@@ -30,6 +30,28 @@ class TvChannelPresentationTest {
         null -> error("fixture needs session")
     }
 
+    @Test fun homePlayRequiresTheSameDeliveryAndCannotMovePlaybackOrResurrectAWithdrawnItem() {
+        val shown = model(personal())
+        val active = shown.board as ChannelBoardReadModel.Personal
+        val run = active.session!!
+        val current = run.current_turn!!.items.first()
+        val read = ChannelHomeReadState(ChannelHomeReadKey(channelBinding(), 1, listOf(CH_CHANNEL)),
+            supported = true, fresh = true, summaries = homeSummaryFixture(listOf(CH_CHANNEL)))
+        val card = channelHomePresentation(read, resolver).cards.single().copy(
+            definitionRevision = active.definition.revision, sessionRevision = run.revision)
+        assertTrue(shown.canPlayFromHome(card))
+        assertFalse(shown.copy(playbackMode = shown.playbackMode!!.copy(device_id = CH_SOURCE)).canPlayFromHome(card))
+        assertFalse(shown.canPlayFromHome(card.copy(sessionRevision = card.sessionRevision + 1)))
+        assertFalse(shown.canPlayFromHome(card.copy(current = card.current!!.copy(occurrenceId = CH_SOURCE))))
+        val hidden = current.copy(notice = ChannelItemNotice("missing", "Unavailable"))
+        assertFalse(shown.copy(board = active.copy(session = run.copy(next_item = hidden))).canPlayFromHome(card))
+        val fixed = model(finite())
+        val fixedCard = card.copy(kind = HomeChannelKindV1.Finite, definitionRevision = 1,
+            current = card.current!!.copy(turnId = null, sourceId = null))
+        assertTrue(fixed.canPlayFromHome(fixedCard))
+        assertFalse(fixed.canPlayFromHome(fixedCard.copy(sessionId = CH_SOURCE)))
+    }
+
     @Test fun onlyTheLastFiniteDeliveryExplainsThatSkippingEndsTheRun() {
         val active = model(finite()).board as ChannelBoardReadModel.Finite
         assertEquals("Skip last title", active.advanceLabel)

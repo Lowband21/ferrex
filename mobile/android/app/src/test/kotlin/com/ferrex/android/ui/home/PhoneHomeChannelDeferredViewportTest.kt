@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
 import androidx.compose.ui.semantics.*
@@ -55,7 +56,13 @@ class PhoneHomeChannelDeferredViewportTest {
         var deferFirstDelivery = true
         var retiredDelivery: (() -> Unit)? = null
         var row: PhoneHomeChannelsRowBinding? = null
-        activity.get().setContent { FerrexTheme {
+        // Drive frames independently of the activity's window clock. This
+        // visit must really render before RESUMED, including across SDK resets.
+        val frames = BroadcastFrameClock()
+        val recomposer = Recomposer(scope.coroutineContext)
+        var frameTime = 0L
+        scope.launch(frames) { recomposer.runRecomposeAndApplyChanges() }
+        activity.get().setContent(parent = recomposer) { FerrexTheme {
             row = rememberPhoneHomeChannelRows(home, { home }, feature, true, 0, { true }, { _, _ -> },
                 { _, _, _, _ -> null }, {}, {})["channels"]
             val displayedRow = row
@@ -75,7 +82,9 @@ class PhoneHomeChannelDeferredViewportTest {
         } }
         activity.visible()
         fun frame() = repeat(8) {
+            Snapshot.sendApplyNotifications()
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
+            frames.sendFrame(++frameTime * 64_000_000L)
             val view = activity.get().window.decorView
             view.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY))
             view.layout(0, 0, 1080, 2400)
@@ -95,7 +104,8 @@ class PhoneHomeChannelDeferredViewportTest {
             frame()
             assertNull(row)
             home = readyHome; frame()
-            assertTrue(visibleText().contains("Loading channel"))
+            assertNotNull("Cold Channels row", row)
+            assertTrue(visibleText(), visibleText().contains("Loading channel"))
             assertNotNull("Actual LazyRow emitted its initial viewport", retiredDelivery)
             assertEquals(listOf(CH_CHANNEL), row!!.listState.layoutInfo.visibleItemsInfo.map { it.key })
             assertTrue(transport.homeRequests.isEmpty())
@@ -119,6 +129,7 @@ class PhoneHomeChannelDeferredViewportTest {
             assertTrue(transport.mutations.isEmpty())
         } finally {
             activity.pause().stop().destroy()
+            recomposer.cancel()
             scope.cancel()
         }
     }

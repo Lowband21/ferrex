@@ -12,6 +12,37 @@ internal fun ChannelHomeReadState.matchesHomePlayback(expected: ChannelHomeReadK
         row.current?.turn_id == card.current?.turnId && row.current?.source_id == card.current?.sourceId
 }
 
+/** A card is an invitation to read the channel. Starting a different
+ * delivery or moving playback here requires a new choice on its board. */
+internal fun ChannelFeatureReadModel.canPlayFromHome(card: ChannelHomeCardPresentation): Boolean {
+    val model = board ?: return false
+    val mode = playbackMode ?: return false
+    val device = fence?.binding?.deviceId ?: return false
+    if (model.board.channelId != card.channelId || model.localPlay.action == null ||
+        mode.active_channel_id != null && mode.device_id != device) return false
+    return when (model) {
+        is ChannelBoardReadModel.Finite -> {
+            val run = model.session ?: return false
+            val current = run.lineup.entries.getOrNull(run.cursor)?.takeIf {
+                run.has_started && run.status != FiniteSessionStatus.Exhausted
+            }
+            card.kind == HomeChannelKindV1.Finite && card.definitionRevision == model.definition.revision &&
+                run.id == card.sessionId && run.revision == card.sessionRevision && model.updated == null &&
+                current?.occurrence_id == card.current?.occurrenceId && current?.media_id == card.current?.mediaId
+        }
+        is ChannelBoardReadModel.Personal -> {
+            val run = model.session ?: return false
+            val turn = run.current_turn
+            val current = turn?.items?.getOrNull(run.item_index)
+            card.kind == HomeChannelKindV1.Personal && card.definitionRevision == model.definition.revision &&
+                run.id == card.sessionId && run.revision == card.sessionRevision &&
+                current?.occurrence_id == card.current?.occurrenceId && current?.media_id == card.current?.mediaId &&
+                (current == null || (turn?.turn_id == card.current?.turnId && turn?.source_id == card.current?.sourceId &&
+                    run.displayItem(current).notice == null))
+        }
+    }
+}
+
 internal fun channelHomePresentation(state: ChannelHomeReadState, resolver: ChannelMediaIdentityResolver): ChannelHomePresentation {
     val key = state.key
     fun item(value: ChannelSummaryItemV1): ChannelHomeItemPresentation {

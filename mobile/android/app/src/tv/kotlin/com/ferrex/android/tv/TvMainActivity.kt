@@ -40,7 +40,7 @@ class TvMainActivity : ComponentActivity() {
             connectedPlayback.channelFeature, connectedPlayback::playChannelLocal, connectedPlayback::nextChannelTurn,
             retryRecovery = connectedPlayback::retryChannelRecovery,
             startUpdated = connectedPlayback::playUpdatedLineup,
-            captureHomePlay = { key, card, callerCurrent, refused ->
+            captureHomePlay = { key, card, callerCurrent, review, refused ->
                 val destination = com.ferrex.android.ui.home.PhonePlaybackDestination.capture(
                     connectedPlayback.companion.state.value, connectedPlayback.localPlaybackSelected)
                 val sdk = connectedPlayback.channelFeature.controller.admittedState()
@@ -64,7 +64,7 @@ class TvMainActivity : ComponentActivity() {
                     com.ferrex.android.ui.home.HomeChannelLocalPlayAction(if (resume) "Resume" else "Play") {
                         fun current() = callerCurrent() && destination.isCurrent(
                             connectedPlayback.companion.state.value, connectedPlayback.localPlaybackSelected)
-                        current() && connectedPlayback.playHomeChannel(key, card, ::current, onAdmitted = {}, onRefused = refused)
+                        current() && connectedPlayback.playHomeChannel(key, card, ::current, onAdmitted = {}, onReview = review, onRefused = refused)
                     }
                 }
             })

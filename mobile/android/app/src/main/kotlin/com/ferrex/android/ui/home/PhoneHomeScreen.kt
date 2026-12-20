@@ -1503,8 +1503,14 @@ internal fun PhoneHomeScreen(
                         onAdmitted = { fence -> homeChannelPlayerRequest = PhoneHomeChannelPlayerRequest(fence) {
                             viewCurrent() && companionRoot.playbackDestinationCurrent()
                         } },
+                        onReview = {
+                            homeChannelPlayerRequest = null
+                            homePlayRequest = null
+                            homeChannelReturnId = card.channelId
+                            routes.selectDestination(PhoneShellDestination.Channels)
+                        },
                         onRefused = { homeChannelPlayerRequest = null; playbackNoticeVisit = null
-                            playbackNotice = "Channel action unavailable" })
+                            playbackNotice = "Channel changed. Open it to review playback." })
                 } }
             } else {
                 val target = when (card.kind) {

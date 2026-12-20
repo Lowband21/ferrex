@@ -1227,7 +1227,11 @@ internal fun TvHomeScreen(
             val card = cards[id]?.takeIf(read.identityCurrent)
             fun currentSource() = homeActionAllowed() && read.current() && id in read.channelIds
             fun currentPlay() = currentSource() && card != null && read.cardCurrent(card)
-            val play = card?.takeIf { it.hasProgrammeOrSources }?.let { channelFeature?.captureHomePlay?.invoke(requireNotNull(read.presentation?.key), it, ::currentPlay) {
+            val play = card?.takeIf { it.hasProgrammeOrSources }?.let { channelFeature?.captureHomePlay?.invoke(requireNotNull(read.presentation?.key), it, ::currentPlay, {
+                homePlayRequest = null
+                homeChannelReturnId = id
+                nav.selectDestination(NavDestination.CHANNELS)
+            }) {
                 if (read.current()) playbackNotice = "Channel action unavailable. Open the channel to review."
             } }
             // Off-screen shelf cards need a focus target so the D-pad can reveal them.

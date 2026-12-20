@@ -23,7 +23,7 @@ internal data class HomeChannelRowReadBinding(val row: HomeRow, val channelIds: 
     val viewportReceiver: Any, val placements: Map<String, HomeChannelPlacement>)
 internal data class HomeChannelLocalPlayAction(val label: String, val onPlay: () -> Boolean)
 internal typealias HomeChannelLocalPlayFactory =
-    (ChannelHomeReadKey, ChannelHomeCardPresentation, () -> Boolean, () -> Unit) -> HomeChannelLocalPlayAction?
+    (ChannelHomeReadKey, ChannelHomeCardPresentation, () -> Boolean, () -> Unit, () -> Unit) -> HomeChannelLocalPlayAction?
 
 private data class HomeChannelSourceFrame(val server: String, val authority: HomeAuthority, val layout: Long,
     val catalog: String, val row: HomeRow, val configuredRowKey: String?, val configuredIds: List<String>,
