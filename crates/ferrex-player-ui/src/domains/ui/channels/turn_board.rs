@@ -581,7 +581,9 @@ fn spotlight<'a>(
             .future
             .turns
             .first()
-            .filter(|_| !board.future.stale && state.forecast_error.is_none())
+            .filter(|_| {
+                !board.future.is_stale() && state.forecast_error.is_none()
+            })
             .and_then(|turn| turn.items.first())
         {
             body = body
@@ -694,7 +696,8 @@ pub(super) fn forecast<'a>(
             .push(c.muted(error, 14.))
             .into();
     }
-    if forecast.stale {
+    // A draft preview has its own save deadline.
+    if forecast.stale || (board && forecast.is_stale()) {
         return content
             .push(c.muted("Refresh to see the latest preview.", 15.))
             .into();

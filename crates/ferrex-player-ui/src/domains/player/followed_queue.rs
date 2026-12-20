@@ -1,16 +1,17 @@
 //! Queue projection and reusable panel for D's followed-session Now Playing.
 
-use crate::{common::messages::DomainMessage, state::State};
+use crate::{
+    common::messages::DomainMessage,
+    domains::ui::channels::remote_playback::{self, QueueTarget},
+    state::State,
+};
 use ferrex_core::player_prelude::{EpisodeID, MediaID, MediaIDLike, MovieID};
 use ferrex_model::Media;
 use ferrex_presentation::{
     play_intent::MediaKey,
-    queue::{
-        Queue, QueueFacts, QueueItem, QueueSource, queue_window,
-        queue_window_offset,
-    },
+    queue::{Queue, QueueFacts, QueueItem, QueueSource, queue_window},
 };
-use ferrex_remote_core::wire::{Item, Session};
+use ferrex_remote_core::wire::{ChannelKind, Item, Session};
 use iced::{
     Element, Length,
     widget::{
@@ -18,7 +19,14 @@ use iced::{
     },
 };
 
-/// Ordering comes only from the pushed session. Metadata lookup never gates a control.
+// A remote can page through read-only rows without focusing a disabled
+// button or relying on a mouse wheel. Leave room for the header and controls.
+fn lineup_page_size(state: &State) -> u32 {
+    (((state.window_size.height - 144.0) / 94.0) as u32).clamp(2, 12)
+}
+
+/// Ordinary order comes from the push. Only a matching owner read can
+/// identify the active occurrence in a channel.
 pub(crate) fn projection(
     state: &State,
     session: &Session,
@@ -26,26 +34,62 @@ pub(crate) fn projection(
     offset: Option<u32>,
 ) -> Queue {
     if let Some(channel) = &session.channel
-        && let Some(document) = crate::domains::ui::channels::remote_playback::retained_queue_session(state, channel.channel_id)
+        && let Some(target) = QueueTarget::for_session(session)
+        && let Some(document) =
+            remote_playback::retained_queue_session(state, target)
     {
         use ferrex_core::api::types::channels::ChannelSessionDocument;
-        let current = match &document {
-            ChannelSessionDocument::Finite(value) => value.lineup.entries.get(value.cursor)
-                .filter(|entry| entry.media_id.to_uuid() == session.item.id).map(|entry| entry.occurrence_id.to_string()),
-            ChannelSessionDocument::Personal(value) => value.current_turn.as_ref()
-                .and_then(|turn| turn.items.get(usize::from(value.item_index)))
-                .filter(|entry| entry.media_id.to_uuid() == session.item.id).map(|entry| entry.occurrence_id.to_string()),
-        };
-        if let Some((facts, mut items)) = super::queue::channel_document_queue(state, document,
-            channel.title.as_str().into(), current.clone(), true)
-        {
-            if let Some(item) = items.iter_mut().find(|item| item.media_id.is_some() && Some(&item.key) == current.as_ref()) {
-                item.position_ms = position_us / 1000;
-                item.duration_ms = session.duration_us.map(|value| value / 1000).or(item.duration_ms);
+        let current = match (channel.kind, &document) {
+            (ChannelKind::Finite, ChannelSessionDocument::Finite(value)) => {
+                value
+                    .lineup
+                    .entries
+                    .get(value.cursor)
+                    .filter(|entry| entry.media_id.to_uuid() == session.item.id)
+                    .map(|entry| entry.occurrence_id.to_string())
             }
-            let cursor = items.iter().position(|item|Some(&item.key)==facts.current_key.as_ref()).unwrap_or(0);
-            let offset=offset.unwrap_or_else(||queue_window_offset(cursor as u32));
-            return queue_window(facts, offset, items.get(offset as usize..).unwrap_or_default());
+            (
+                ChannelKind::Personal,
+                ChannelSessionDocument::Personal(value),
+            ) => value
+                .current_turn
+                .as_ref()
+                .and_then(|turn| turn.items.get(usize::from(value.item_index)))
+                .filter(|entry| entry.media_id.to_uuid() == session.item.id)
+                .map(|entry| entry.occurrence_id.to_string()),
+            _ => None,
+        };
+        if let Some(current) = current
+            && let Some((facts, mut items)) =
+                super::queue::channel_document_queue(
+                    state,
+                    document,
+                    channel.title.as_str().into(),
+                    Some(current.clone()),
+                    true,
+                )
+            && let Some(cursor) =
+                items.iter().position(|item| item.key == current)
+        {
+            let item = &mut items[cursor];
+            if item.media_id.is_some() {
+                item.position_ms = position_us / 1000;
+                item.duration_ms = session
+                    .duration_us
+                    .map(|value| value / 1000)
+                    .or(item.duration_ms);
+            }
+            let page = lineup_page_size(state);
+            let position = offset
+                .filter(|value| *value < facts.total_entries)
+                .unwrap_or(cursor as u32);
+            let start = position / page * page;
+            let end = start.saturating_add(page).min(facts.total_entries);
+            return queue_window(
+                facts,
+                start,
+                &items[start as usize..end as usize],
+            );
         }
     }
     if let Some(channel) = &session.channel {
@@ -88,23 +132,18 @@ pub(crate) fn projection(
             available: true,
         });
     }
-    let channel = session.channel.as_ref();
     let facts = QueueFacts {
-        source: if channel.is_some() {
-            QueueSource::Channel
-        } else if session.queue.is_empty() {
+        source: if session.queue.is_empty() {
             QueueSource::OneOff
         } else {
             QueueSource::Series
         },
-        title: channel
-            .map(|channel| channel.title.as_str().to_owned())
-            .unwrap_or_else(|| "Now Playing".into()),
+        title: "Now Playing".into(),
         current_key: items.first().map(|item| item.key.clone()),
         total_entries: items.len() as u32,
         previous: None,
         next: items.get(1).cloned(),
-        channel_can_next: channel.is_some(),
+        channel_can_next: false,
         up_next: None,
         channel_next_turn: false,
     };
@@ -141,13 +180,51 @@ fn metadata(state: &State, item: &Item) -> (String, String, Option<String>) {
 
 /// D owns open/page/jump messages and the explicit followed leader target.
 pub(crate) fn panel(
+    state: &State,
     queue: &Queue,
     close: DomainMessage,
+    refresh: DomainMessage,
     page: impl Fn(u32) -> DomainMessage,
     jump: impl Fn(String) -> DomainMessage,
 ) -> Element<'static, DomainMessage> {
+    let channel = queue.facts.source == QueueSource::Channel;
+    let page_size = if channel {
+        lineup_page_size(state)
+    } else {
+        256
+    };
     let mut entries = column![].spacing(6);
-    for entry in &queue.entries {
+    if channel && queue.entries.is_empty() {
+        let loading = crate::remote::controller::followed_session(state)
+            .and_then(|session| session.channel.as_ref())
+            .is_some_and(|descriptor| {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .queue_reads
+                    .contains(&descriptor.channel_id)
+            });
+        if loading {
+            entries = entries.push(text("Checking the lineup…").size(18));
+        } else {
+            entries = entries.push(text("The current lineup is unavailable.").size(18))
+                .push(crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+                    button("Refresh").on_press(refresh.clone()),refresh,1.0,"remote-queue-refresh"));
+        }
+    }
+    for (index, entry) in queue.entries.iter().enumerate() {
+        if channel {
+            entries =
+                entries.push(ferrex_player_playback::controls::lineup_entry(
+                    entry,
+                    queue.offset + index as u32 + 1,
+                    queue.facts.channel_next_turn,
+                    1.0,
+                ));
+            continue;
+        }
         let mut content = column![
             text(entry.item.subtitle.clone()).size(14),
             text(entry.item.title.clone()).size(20),
@@ -176,9 +253,8 @@ pub(crate) fn panel(
     }
     let mut content = column![
         row![
-            text(queue.facts.title.clone()).size(24),
-            Space::new().width(Length::Fill),
-            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button("Close queue").on_press(close.clone()),close,1.0,"remote-queue-close")
+            text(queue.facts.title.clone()).size(24).width(Length::Fill),
+            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(button(if channel { "Close lineup" } else { "Close queue" }).on_press(close.clone()),close,1.0,"remote-queue-close")
         ]
         .spacing(12),
         scrollable(entries).height(Length::Fill)
@@ -202,15 +278,23 @@ pub(crate) fn panel(
             page_action(
                 "Earlier",
                 (queue.offset > 0)
-                    .then(|| page(queue.offset.saturating_sub(256))),
+                    .then(|| page(queue.offset.saturating_sub(page_size))),
                 "remote-queue-earlier"
             ),
+            Space::new().width(Length::Fill),
+            channel.then(|| text(format!(
+                "{}–{} of {}",
+                queue.offset + 1,
+                queue.offset + queue.entries.len() as u32,
+                queue.facts.total_entries
+            ))
+            .size(16)),
             Space::new().width(Length::Fill),
             page_action(
                 "Later",
                 (queue.offset + (queue.entries.len() as u32)
                     < queue.facts.total_entries)
-                    .then(|| page(queue.offset + 256)),
+                    .then(|| page(queue.offset + page_size)),
                 "remote-queue-later"
             )
         ]);
@@ -235,6 +319,99 @@ mod tests {
             "queue":queue.iter().map(|id|serde_json::json!({"id":id,"kind":"Video"})).collect::<Vec<_>>()
         })).unwrap()
     }
+    #[tokio::test]
+    async fn a_followed_lineup_reveals_only_the_owner_cursor_and_hides_a_failed_refresh()
+     {
+        use crate::domains::ui::channels::desktop_rework_tests as fixtures;
+        use ferrex_player_api::channels::{
+            PersonalChannelError, PersonalDelivery,
+        };
+        use ferrex_remote_core::wire::{ChannelSession, Text};
+
+        let mut state = State::default();
+        state.window_size = iced::Size::new(640.0, 360.0);
+        let channel = Uuid::new_v4();
+        let mut ticket = fixtures::ticket(channel, 1);
+        let media = Uuid::new_v4();
+        ticket.media_id = MediaID::Episode(EpisodeID(media));
+        let mut run = fixtures::session(ticket, 1);
+        let current = run.lineup.entries[0].clone();
+        run.lineup.entries = (0..300)
+            .map(|index| {
+                let mut item = current.clone();
+                item.occurrence_id = Uuid::from_u128(index + 1);
+                item.title = format!("Visit {}", index + 1);
+                item
+            })
+            .collect();
+        run.cursor = 255;
+        run.ticket.as_mut().unwrap().occurrence_id =
+            run.lineup.entries[255].occurrence_id;
+        state.domains.ui.state.channels.mode.sessions.push(run);
+        let mut leader = session(media, &[]);
+        leader.channel = Some(ChannelSession {
+            channel_id: channel,
+            kind: ChannelKind::Finite,
+            title: Text::new("Reruns").unwrap(),
+        });
+        let target = QueueTarget::for_session(&leader).unwrap();
+        assert!(projection(&state, &leader, 0, None).entries.is_empty());
+        state.domains.ui.state.channels.queue_ready = Some(target);
+        let open = projection(&state, &leader, 12_345_678, Some(1024));
+        assert!(open.can_next && !open.can_jump && !open.can_previous);
+        assert_eq!(open.offset, 254);
+        assert_eq!(open.entries[1].item.title, "Visit 256");
+        assert_eq!(open.entries[1].item.position_ms, 12_345);
+        assert!(
+            open.entries[1].is_current && open.entries.iter().all(|e| e.locked)
+        );
+        let mut sim = iced_test::Simulator::new(panel(
+            &state,
+            &open,
+            DomainMessage::Remote(crate::remote::Message::CloseQueue),
+            DomainMessage::Remote(crate::remote::Message::OpenQueue),
+            |n| DomainMessage::Remote(crate::remote::Message::QueuePage(n)),
+            |_| unreachable!(),
+        ));
+        assert!(sim.find("Visit 256").is_ok());
+        assert!(sim.find("255–256 of 300").is_ok());
+        assert!(sim.find("Close lineup").is_ok());
+        assert_eq!(
+            projection(&state, &leader, 0, Some(256)).entries[0]
+                .item
+                .title,
+            "Visit 257"
+        );
+
+        let mut crossed = leader.clone();
+        crossed.item.id = Uuid::new_v4();
+        for wrong_kind in [false, true] {
+            if wrong_kind {
+                crossed.item.id = media;
+                crossed.channel.as_mut().unwrap().kind = ChannelKind::Personal;
+            }
+            state.domains.ui.state.channels.queue_ready =
+                QueueTarget::for_session(&crossed);
+            let hidden = projection(&state, &crossed, 0, None);
+            assert!(hidden.entries.is_empty() && !hidden.can_next);
+        }
+        state.domains.ui.state.channels.queue_ready = Some(target);
+        drop(remote_playback::update(
+            &mut state,
+            remote_playback::Message::QueueContext {
+                target,
+                response: Err(PersonalChannelError::protocol(
+                    PersonalDelivery::NotDispatched,
+                )),
+            },
+        ));
+        assert!(projection(&state, &leader, 0, None).entries.is_empty());
+        assert_eq!(
+            state.domains.ui.state.channels.mode.sessions[0].cursor,
+            255
+        );
+    }
+
     #[tokio::test]
     async fn known_movie_and_missing_metadata_are_locked_one_offs_but_real_order_stays_playable()
      {

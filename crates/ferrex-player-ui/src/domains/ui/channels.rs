@@ -113,6 +113,7 @@ pub struct ChannelsState {
     pub(crate) queued_remote_commands:
         std::collections::VecDeque<(Uuid, ChannelCommand)>,
     pub(crate) queue_reads: std::collections::HashSet<Uuid>,
+    pub(crate) queue_ready: Option<remote_playback::QueueTarget>,
     pub(crate) device_names: std::collections::HashMap<Uuid, String>,
     pub preview_request: Option<Uuid>,
     pub refresh_request: Option<Uuid>,

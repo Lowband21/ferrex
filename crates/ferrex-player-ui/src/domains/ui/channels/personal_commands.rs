@@ -1121,6 +1121,7 @@ fn forecast(
         policy_revision: value.policy_revision,
         corpus_revision: value.corpus_revision,
         evaluated_at: value.evaluated_at,
+        valid_until: Some(super::forecast_deadline(value.refresh_after_ms)),
         stale: value.stale,
         turns: value
             .turns

@@ -325,6 +325,36 @@ async fn pending(case: Case) -> (State, bridge::Completion, Uuid) {
 }
 
 #[tokio::test]
+async fn an_expired_forecast_cannot_be_revived_by_a_replayed_receipt() {
+    let (mut state, _, channel) = pending(Case::Exit).await;
+    let controller = &mut state.domains.ui.state.channels.personal_playback;
+    let mut active = controller.session(channel).unwrap();
+    active.future.refresh_after_ms = 30_000;
+    active.future.has_more = true;
+    controller.retain_session(active.clone());
+    assert!(!controller.queue_session(channel).unwrap().future.stale);
+    controller
+        .forecast_deadlines
+        .insert(channel, std::time::Instant::now());
+    controller.replace_sessions(vec![ChannelSessionDocument::Personal(
+        active.clone(),
+    )]);
+    let view = controller.queue_session(channel).unwrap();
+    assert!(view.future.stale && !view.future.has_more);
+    assert_eq!(view.ticket, active.ticket);
+    assert_eq!(controller.session(channel).unwrap(), active);
+    active.future.evaluated_at += 1;
+    controller.retain_session(active.clone());
+    assert!(!controller.queue_session(channel).unwrap().future.stale);
+    active.future.definition_revision += 1;
+    controller.retain_session(active);
+    assert!(controller.queue_session(channel).unwrap().future.stale);
+    controller.replace_sessions(vec![]);
+    assert!(controller.queue_session(channel).is_none());
+    assert!(controller.forecast_deadlines.is_empty());
+}
+
+#[tokio::test]
 async fn accepted_personal_exit_restores_retained_origin_without_stealing_continuations()
  {
     for case in [

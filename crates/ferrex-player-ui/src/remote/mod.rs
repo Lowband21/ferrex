@@ -1788,6 +1788,9 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
     let now = Instant::now();
     controller::tick(state);
     let mut tasks = Vec::new();
+    if controller::queue_is_open(state) {
+        tasks.push(controller::refresh_lineup(state, false));
+    }
     party::tick(state, &mut tasks);
     if state
         .remote

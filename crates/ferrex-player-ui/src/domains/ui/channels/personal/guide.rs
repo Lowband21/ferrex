@@ -5,6 +5,7 @@ use crate::domains::search::keyboard::{
     QueryEdit, TenFootKeyboardAction, TenFootKeyboardKey, TenFootKeyboardState,
 };
 use ferrex_core::api::types::channels as wire;
+use ferrex_model::MediaID;
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -47,6 +48,7 @@ pub struct Facts {
     pub collection_unavailable: bool,
     pub selected: bool,
     pub title: Option<String>,
+    pub episode: Option<MediaID>,
     pub position: u64,
     pub duration: Option<u64>,
     pub note: Option<&'static str>,
@@ -74,6 +76,10 @@ impl Facts {
     pub fn finite(&mut self, session: &wire::ChannelSession, selected: bool) {
         use wire::ChannelSessionStatus::*;
         self.selected = selected;
+        self.title = None;
+        self.episode = None;
+        self.position = 0;
+        self.duration = None;
         if self.collection_unavailable {
             return;
         }
@@ -87,6 +93,8 @@ impl Facts {
             && let Some(item) = session.lineup.entries.get(session.cursor)
         {
             self.title = Some(item.title.clone());
+            self.episode = matches!(item.media_id, MediaID::Episode(_))
+                .then_some(item.media_id);
             self.position = session.position_ms;
             self.duration = session.duration_ms.or(item.duration_ms);
         }
@@ -100,6 +108,7 @@ impl Facts {
         use wire::PersonalSessionStatus::*;
         self.selected = selected;
         self.title = None;
+        self.episode = None;
         self.position = 0;
         self.duration = None;
         self.note = match session.status {
@@ -122,8 +131,33 @@ impl Facts {
                 return;
             }
             self.title = Some(item.title.clone());
+            self.episode = matches!(item.media_id, MediaID::Episode(_))
+                .then_some(item.media_id);
             self.position = session.position_ms;
             self.duration = session.duration_ms.or(item.duration_ms);
+        }
+    }
+}
+
+/// Share one qualified lookup between the guide and its search index.
+/// Only the current, admitted episode can contribute its parent name.
+pub(crate) fn add_series_titles(
+    rows: &[ChannelRow],
+    facts: &mut GuideFacts,
+    mut lookup: impl FnMut(MediaID) -> Option<String>,
+) {
+    for row in rows.iter().filter(|row| !row.archived) {
+        if let Some(fact) = facts.get_mut(&row.id)
+            && let Some(episode) = fact.episode.take()
+            && let Some(title) = fact.title.as_mut()
+            && let Some(show) = lookup(episode)
+            && !show.is_empty()
+            && !title.eq_ignore_ascii_case(&show)
+            && !title
+                .to_lowercase()
+                .starts_with(&format!("{} · ", show.to_lowercase()))
+        {
+            *title = format!("{show} · {title}");
         }
     }
 }
@@ -446,6 +480,29 @@ mod tests {
         assert!(s.guide.rows(&s.channels).is_empty());
         update(&mut s, Action::Search("morning".into()));
         assert_eq!(s.guide.rows(&s.channels)[0].id, one);
+    }
+
+    #[test]
+    fn episode_search_only_uses_the_parent_of_a_visible_delivery() {
+        use crate::domains::ui::channels::desktop_rework_tests as fixtures;
+        use ferrex_core::player_prelude::EpisodeID;
+        let (mut s, _, two) = populated();
+        let mut ticket = fixtures::ticket(two, 1);
+        ticket.media_id = MediaID::Episode(EpisodeID(Uuid::new_v4()));
+        let mut run = fixtures::session(ticket, 2);
+        s.guide.facts.get_mut(&two).unwrap().finite(&run, true);
+        add_series_titles(&s.channels, &mut s.guide.facts, |_| {
+            Some("Coast Road".to_owned())
+        });
+        update(&mut s, Action::Search("Coast".into()));
+        assert_eq!(s.guide.rows(&s.channels)[0].id, two);
+        run.status = wire::ChannelSessionStatus::NeedsAttention;
+        s.guide.facts.get_mut(&two).unwrap().finite(&run, true);
+        add_series_titles(&s.channels, &mut s.guide.facts, |_| {
+            panic!("unavailable episode")
+        });
+        assert!(s.guide.rows(&s.channels).is_empty());
+        assert!(s.guide.facts[&two].duration.is_none());
     }
 
     #[test]

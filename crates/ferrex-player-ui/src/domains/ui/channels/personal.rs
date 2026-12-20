@@ -1910,6 +1910,13 @@ fn read_completed(
     }
     effects
 }
+/// Preview freshness uses elapsed time on this device, independent of server clock skew.
+pub(crate) fn forecast_deadline(milliseconds: u64) -> std::time::Instant {
+    let now = std::time::Instant::now();
+    now.checked_add(std::time::Duration::from_millis(milliseconds))
+        .unwrap_or(now)
+}
+
 fn install_board(state: &mut PersonalState, mut board: Board) {
     if state.boards.get(&board.channel_id).is_none_or(|old| {
         board.definition_revision >= old.definition_revision

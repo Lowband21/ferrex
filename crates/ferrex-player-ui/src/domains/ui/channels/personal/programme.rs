@@ -59,7 +59,8 @@ pub(super) fn update(state: &mut PersonalState, action: Action) -> Vec<Effect> {
             };
             let source = if occurrence.is_some() {
                 board.current.as_ref().filter(|t| t.key == turn)
-            } else if !board.future.stale && state.forecast_error.is_none() {
+            } else if !board.future.is_stale() && state.forecast_error.is_none()
+            {
                 board.future.turns.iter().find(|t| t.key == turn)
             } else {
                 None
@@ -118,6 +119,10 @@ mod tests {
         assert!(
             matches!(&update(&mut s,open.clone())[..],[Effect::Details(id)] if *id==media)
         );
+        s.boards.get_mut(&channel).unwrap().future.valid_until =
+            Some(std::time::Instant::now());
+        assert!(update(&mut s, open.clone()).is_empty());
+        s.boards.get_mut(&channel).unwrap().future.valid_until = None;
         s.boards.get_mut(&channel).unwrap().future.stale = true;
         assert!(update(&mut s, open.clone()).is_empty());
         let future = &mut s.boards.get_mut(&channel).unwrap().future;

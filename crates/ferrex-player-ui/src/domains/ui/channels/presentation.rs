@@ -126,7 +126,7 @@ fn status(
         return "Empty";
     }
     match session.map(|v| v.status) {
-        Some(ChannelSessionStatus::Playing) => "Playing",
+        Some(ChannelSessionStatus::Playing) => "In progress",
         Some(ChannelSessionStatus::Paused)
             if session.is_some_and(|v| v.has_started) =>
         {

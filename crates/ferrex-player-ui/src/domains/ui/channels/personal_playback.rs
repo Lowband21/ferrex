@@ -90,6 +90,7 @@ pub(crate) struct Controller {
     device_id: Uuid,
     context_valid: bool,
     sessions: HashMap<Uuid, PersonalChannelSessionV2>,
+    forecast_deadlines: HashMap<Uuid, std::time::Instant>,
     definitions: HashMap<Uuid, PersonalChannelDefinitionV2>,
     sending: bool,
     transition: Option<Transition>,
@@ -137,7 +138,7 @@ impl Controller {
             .get(&session.channel_id)
             .is_none_or(|old| old.revision <= session.revision)
         {
-            self.sessions.insert(session.channel_id, session);
+            self.retain_session(session);
         }
         if self
             .definitions
@@ -146,6 +147,60 @@ impl Controller {
         {
             self.definitions.insert(definition.id, definition);
         }
+    }
+    fn retain_session(&mut self, session: PersonalChannelSessionV2) {
+        let id = session.channel_id;
+        let future = &session.future;
+        let previous = self.sessions.get(&id);
+        // Replaying a receipt is not a new evaluation of the upcoming order.
+        if !self.forecast_deadlines.contains_key(&id)
+            || previous.is_none_or(|old| {
+                old.future.evaluated_at != future.evaluated_at
+                    || old.future.forecast_revision != future.forecast_revision
+            })
+        {
+            self.forecast_deadlines.insert(
+                id,
+                personal::forecast_deadline(future.refresh_after_ms),
+            );
+        }
+        self.sessions.insert(id, session);
+    }
+    fn replace_sessions(&mut self, documents: Vec<ChannelSessionDocument>) {
+        let mut returned = std::collections::HashSet::new();
+        for document in documents {
+            if let ChannelSessionDocument::Personal(session) = document {
+                returned.insert(session.channel_id);
+                self.retain_session(session);
+            }
+        }
+        self.sessions.retain(|id, _| returned.contains(id));
+        self.forecast_deadlines
+            .retain(|id, _| returned.contains(id));
+    }
+    /// Drop expired suggestions from presentation only. Keep the committed
+    /// turn, replay successor, and exact session used by commands intact.
+    pub(super) fn queue_session(
+        &self,
+        id: Uuid,
+    ) -> Option<PersonalChannelSessionV2> {
+        let mut session = self.session(id)?;
+        if session.future.stale
+            || self
+                .forecast_deadlines
+                .get(&id)
+                .is_none_or(|until| std::time::Instant::now() >= *until)
+            || session.future.definition_revision != session.definition_revision
+            || self
+                .definitions
+                .get(&id)
+                .is_some_and(|d| d.revision != session.definition_revision)
+        {
+            session.future.stale = true;
+            session.future.turns.clear();
+            session.future.has_more = false;
+        }
+        Some(session)
     }
     pub(super) fn session(&self, id: Uuid) -> Option<PersonalChannelSessionV2> {
         self.sessions.get(&id).cloned()
@@ -178,6 +233,34 @@ impl Controller {
             .as_ref()
             .is_some_and(|pending| pending.checkpoint_observation().is_none())
     }
+    /// The player queues an explicit control behind a matching progress
+    /// sample. Keep the control visible during that round trip, without
+    /// letting it pass another action or a receipt that needs recovery.
+    pub(super) fn lineup_available(
+        &self,
+        active: &PersonalChannelPlaybackTicket,
+    ) -> bool {
+        if !self.sending {
+            return self.pending.is_none() && self.preparing.is_none();
+        }
+        let progress = |entry: &Queued| {
+            entry.checkpoint
+                && !entry.receiver
+                && entry.ticket.as_ref() == Some(active)
+        };
+        self.connected.is_none()
+            && self.transition.is_none()
+            && self.error.is_none()
+            && self.queue.iter().all(progress)
+            && match (&self.preparing, &self.pending) {
+                (Some(entry), None) => progress(entry),
+                (None, Some(pending)) => pending
+                    .checkpoint_observation()
+                    .is_some_and(|sample| &sample.ticket == active),
+                _ => false,
+            }
+    }
+
     pub(super) fn is_sending(&self) -> bool {
         self.sending
     }
@@ -1122,17 +1205,7 @@ pub(crate) fn update(
             c.mode = context.mode.mode;
             c.device_id = context.device_id;
             c.context_valid = true;
-            c.sessions = context
-                .mode
-                .sessions
-                .into_iter()
-                .filter_map(|s| match s {
-                    ChannelSessionDocument::Personal(s) => {
-                        Some((s.channel_id, s))
-                    }
-                    _ => None,
-                })
-                .collect();
+            c.replace_sessions(context.mode.sessions);
             let session_revision = if matches!(
                 queued.intent,
                 Some(personal::PlaybackIntent::TakeOver(_))
@@ -1608,7 +1681,7 @@ fn complete(
             if ack.response.mode.revision >= c.mode.revision {
                 c.mode = ack.response.mode.clone();
                 if let Some(session) = &ack.response.session {
-                    c.sessions.insert(session.channel_id, session.clone());
+                    c.retain_session(session.clone());
                 }
                 c.context_valid = true;
             }
@@ -1703,7 +1776,7 @@ fn complete(
             let c = &mut state.domains.ui.state.channels.personal_playback;
             c.mode = ack.response.mode.clone();
             if let Some(session) = &ack.response.session {
-                c.sessions.insert(session.channel_id, session.clone());
+                c.retain_session(session.clone());
             }
             let session = target.and_then(|id| c.sessions.get(&id)).cloned();
             let definition =
@@ -2340,16 +2413,16 @@ pub(crate) fn complete_connected(
             return Task::none();
         }
     };
-    let b = c.connected.as_mut().unwrap();
     if native_current
-        && b.delegate.is_some()
+        && c.connected.as_ref().is_some_and(|b| b.delegate.is_some())
         && response.mode.revision >= c.mode.revision
     {
         c.mode = response.mode.clone();
         if let Some(session) = response.session.clone() {
-            c.sessions.insert(session.channel_id, session);
+            c.retain_session(session);
         }
     }
+    let b = c.connected.as_mut().unwrap();
     if b.delegate.is_some() {
         c.connected_response = Some(response.clone());
     }
@@ -2555,14 +2628,7 @@ pub(crate) fn adopt_connected_start(
     c.mode = mode.mode;
     c.device_id = device;
     c.context_valid = true;
-    c.sessions = mode
-        .sessions
-        .into_iter()
-        .filter_map(|s| match s {
-            ChannelSessionDocument::Personal(s) => Some((s.channel_id, s)),
-            _ => None,
-        })
-        .collect();
+    c.replace_sessions(mode.sessions);
     c.definitions.insert(definition.id, definition);
     true
 }

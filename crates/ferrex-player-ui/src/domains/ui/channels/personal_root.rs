@@ -160,7 +160,7 @@ fn bind_io(state: &mut State, authority: personal::model::Authority) {
 
 pub(super) fn update(
     state: &mut State,
-    message: personal::Message,
+    mut message: personal::Message,
 ) -> Task<DomainMessage> {
     let bound = synchronize(state);
     if authority(state).as_ref()
@@ -274,6 +274,23 @@ pub(super) fn update(
     {
         state.domains.ui.state.channels.personal.guide.confirm = None;
         return bound;
+    }
+    let current = &state.domains.ui.state.channels.personal;
+    if let personal::Message::ReadCompleted {
+        key,
+        result:
+            Ok(personal::ReadResponse::DirectoryStandard {
+                facts, channels, ..
+            }),
+    } = &mut message
+        && current.visible
+        && Some(&key.authority) == current.authority.as_ref()
+        && key.scene == current.scene
+    {
+        let context = personal::PresentationContext::new(state);
+        personal::guide::add_series_titles(channels, facts, |episode| {
+            context.media_subtitle(episode, None)
+        });
     }
     let effects = personal::update(
         &mut state.domains.ui.state.channels.personal,

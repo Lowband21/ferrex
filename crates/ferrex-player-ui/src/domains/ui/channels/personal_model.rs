@@ -743,12 +743,20 @@ pub struct ForecastView {
     pub policy_revision: i64,
     pub corpus_revision: i64,
     pub evaluated_at: i64,
+    pub valid_until: Option<std::time::Instant>,
     pub stale: bool,
     pub turns: Vec<TurnView>,
     pub notices: Vec<SourceNoticeView>,
     pub has_more: bool,
 }
 impl ForecastView {
+    pub fn is_stale(&self) -> bool {
+        self.stale
+            || self
+                .valid_until
+                .is_some_and(|until| std::time::Instant::now() >= until)
+    }
+
     /// Forecast hashes are opaque. Retain every comparable server revision;
     /// equal session revisions do not order ordinary-watch/catalog changes.
     pub fn can_replace(&self, old: &Self) -> bool {

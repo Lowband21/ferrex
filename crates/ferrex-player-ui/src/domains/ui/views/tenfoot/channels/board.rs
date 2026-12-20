@@ -702,10 +702,10 @@ fn forecast<'a>(
         if let Some(error) = &state.forecast_error {
             content = content.push(c.muted(error, 22.0));
         }
-    } else if future.stale {
+    } else if future.is_stale() {
         content = content.push(c.muted("Upcoming out of date", 24.0));
     }
-    if future.stale || state.forecast_error.is_some() {
+    if future.is_stale() || state.forecast_error.is_some() {
         return content.into();
     }
     let columns = ((viewport_width - c.scale(64.0)) / c.scale(520.0))

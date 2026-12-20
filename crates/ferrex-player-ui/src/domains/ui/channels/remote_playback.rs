@@ -116,7 +116,7 @@ pub(crate) enum Message {
         >,
     },
     QueueContext {
-        channel: Uuid,
+        target: QueueTarget,
         response: ferrex_player_api::channels::PersonalResult<(
             ChannelDocument,
             ChannelSessionDocument,
@@ -136,7 +136,7 @@ pub(crate) fn queue_session(state: &State) -> Option<ChannelSessionDocument> {
             .state
             .channels
             .personal_playback
-            .session(ticket.ticket.channel_id)
+            .queue_session(ticket.ticket.channel_id)
             .map(ChannelSessionDocument::Personal);
     }
     let engine::PlaybackContext::Channel(ticket) =
@@ -563,9 +563,13 @@ pub(crate) fn update(
                 Task::none()
             };
         }
-        Message::QueueContext { channel, response } => {
+        Message::QueueContext { target, response } => {
             let channels = &mut state.domains.ui.state.channels;
+            let channel = target.channel;
             channels.queue_reads.remove(&channel);
+            if channels.queue_ready == Some(target) {
+                channels.queue_ready = None;
+            }
             match response {
                 Ok((
                     ChannelDocument::Personal(definition),
@@ -573,7 +577,10 @@ pub(crate) fn update(
                 )) if definition.id == channel
                     && session.channel_id == channel =>
                 {
-                    channels.personal_playback.retain_queue(definition, session)
+                    channels
+                        .personal_playback
+                        .retain_queue(definition, session);
+                    channels.queue_ready = Some(target);
                 }
                 Ok((
                     ChannelDocument::Finite(definition),
@@ -581,6 +588,7 @@ pub(crate) fn update(
                 )) if definition.id == channel
                     && session.channel_id == channel =>
                 {
+                    channels.queue_ready = Some(target);
                     channels.definitions.retain(|old| {
                         old.id != channel || old.revision > definition.revision
                     });
@@ -811,7 +819,7 @@ pub(crate) fn queue_can_next(state: &State) -> bool {
         return false;
     }
     if let Some(active) = playback_bridge::personal::retained_ticket(state) {
-        return !channels.personal_playback.is_sending()
+        return channels.personal_playback.lineup_available(active)
             && matches!(&player.identified_playback,
                 Some(engine::IdentifiedPlaybackBinding::PersonalChannel(bound)) if bound == active)
             && playback_bridge::eof_ticket_matches(ticket, &active.ticket)
@@ -823,7 +831,27 @@ pub(crate) fn queue_can_next(state: &State) -> bool {
                         && session.ticket.as_ref() == Some(active)
                 });
     }
-    !channels.busy
+    // Periodic progress writes shouldn't remove Next or close a confirmation.
+    // The existing channel command queue serializes the next observation and
+    // user action behind this checkpoint. Other operations still block input.
+    let progress = |command: &ChannelCommand| {
+        matches!(command,
+        ChannelCommand::Checkpoint {observation} if
+            playback_bridge::eof_ticket_matches(ticket, &observation.ticket)
+            && observation.local_engine_generation == player.playback_generation.get())
+    };
+    let available = if let Some(request) = &channels.commands.pending {
+        channels.busy
+            && channels.error.is_none()
+            && channels.connected_finite.is_none()
+            && channels.refresh_request.is_none()
+            && channels.queued_remote_commands.is_empty()
+            && progress(&request.command)
+            && channels.queued_commands.iter().all(progress)
+    } else {
+        !channels.busy
+    };
+    available
         && channels.mode.mode.active_channel_id == Some(ticket.channel_id)
         && channels.mode.sessions.iter().any(|s| {
             s.id == ticket.session_id
@@ -1205,15 +1233,46 @@ pub(super) fn cancelled_ticket(
         .any(|op| op.cancelled && op.directive_id == Some(ticket.directive_id))
 }
 
-/// Read-only queue context for a followed channel; no board or local ticket required.
+/// Queue metadata follows a particular leader session. The item by itself
+/// cannot distinguish an owner change or an occurrence in another channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct QueueTarget {
+    pub channel: Uuid,
+    session: ferrex_remote_core::wire::SessionId,
+    owner: ferrex_remote_core::wire::OwnerRev,
+    item: Uuid,
+    kind: ferrex_remote_core::wire::ChannelKind,
+}
+impl QueueTarget {
+    pub(crate) fn for_session(
+        session: &ferrex_remote_core::wire::Session,
+    ) -> Option<Self> {
+        let channel = session.channel.as_ref()?;
+        (session.item.kind == ferrex_remote_core::wire::Kind::Video).then_some(
+            Self {
+                channel: channel.channel_id,
+                session: session.id,
+                owner: session.owner_rev,
+                item: session.item.id,
+                kind: channel.kind,
+            },
+        )
+    }
+}
+
+/// The player keeps its own committed document even if a companion read fails.
 pub(crate) fn retained_queue_session(
     state: &State,
-    channel_id: Uuid,
+    target: QueueTarget,
 ) -> Option<ChannelSessionDocument> {
     let channels = &state.domains.ui.state.channels;
+    if channels.queue_ready != Some(target) {
+        return None;
+    }
+    let channel_id = target.channel;
     channels
         .personal_playback
-        .session(channel_id)
+        .queue_session(channel_id)
         .map(ChannelSessionDocument::Personal)
         .or_else(|| {
             channels
@@ -1227,9 +1286,14 @@ pub(crate) fn retained_queue_session(
 }
 pub(crate) fn refresh_queue(
     state: &mut State,
-    channel_id: Uuid,
+    target: QueueTarget,
+    opening: bool,
 ) -> Task<DomainMessage> {
+    let channel_id = target.channel;
     let channels = &mut state.domains.ui.state.channels;
+    if opening || channels.queue_ready != Some(target) {
+        channels.queue_ready = None;
+    }
     if channel_id.is_nil()
         || channels.queue_reads.contains(&channel_id)
         || channels.queue_reads.len() >= 64
@@ -1252,7 +1316,7 @@ pub(crate) fn refresh_queue(
         },
         move |response| {
             ChannelsMessage::RemotePlayback(Message::QueueContext {
-                channel: channel_id,
+                target,
                 response,
             })
         },

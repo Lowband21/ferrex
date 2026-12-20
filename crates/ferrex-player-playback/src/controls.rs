@@ -38,12 +38,13 @@ pub fn lineup_status(entry: &QueueEntry, rotation: bool) -> &str {
     }
 }
 
-fn lineup_entry(
+/// Shared read-only row for the local player and a followed device.
+pub fn lineup_entry<'a, Message: 'a>(
     entry: &QueueEntry,
     ordinal: u32,
     rotation: bool,
     scale: f32,
-) -> Element<'_, PlayerMessage, Theme> {
+) -> Element<'a, Message, Theme> {
     use iced::{Border, Color};
     let muted = Color::from_rgb8(184, 201, 206);
     let current = entry.is_current;
@@ -61,7 +62,7 @@ fn lineup_entry(
         caption.push(super::view::format_time(ms as f64 / 1000.));
     }
     let mut details = column![
-        text(&entry.item.title)
+        text(entry.item.title.clone())
             .size(18. * scale)
             .color(Color::WHITE),
         text(caption.join("  ·  "))

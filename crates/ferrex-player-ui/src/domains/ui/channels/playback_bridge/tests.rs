@@ -375,11 +375,14 @@ async fn a_last_title_can_be_deferred_until_replaying_the_same_programme() {
             }],
             partial: false,
         }];
-        session.future.stale = true;
+        session.future.stale = !replaying;
+        session.future.refresh_after_ms = 0;
+        session.future.evaluated_at += 1;
         let board =
             commands::board(&definition, Some(&session), &Default::default())
                 .unwrap();
         assert_eq!(board.replaying, replaying);
+        assert!(board.future.is_stale());
         let actual = board.current.unwrap().items;
         assert_eq!(actual.len(), if next { 2 } else { 1 });
         let successor =
@@ -855,6 +858,135 @@ async fn captured_controls_cannot_escape_ticket_or_observation_fences() {
             .unwrap()
             .contains("confirmed player position")
     );
+}
+
+#[tokio::test]
+async fn progress_writes_keep_the_current_prompt_and_serialize_a_confirmed_skip()
+ {
+    use crate::domains::player::{queue, update::update_player};
+    let (mut state, ticket) = playing();
+    state.domains.ui.state.channels.mode.sessions[0]
+        .lineup
+        .entries
+        .truncate(1);
+    let mut authority = state.domains.ui.state.channels.mode.clone();
+    drop(update_player(&mut state, PlayerMessage::ToggleQueue));
+    drop(update_player(
+        &mut state,
+        PlayerMessage::ReviewLineupEnd(ticket.directive_id),
+    ));
+    let prompt = state.domains.player.state.reviewing_lineup_end().unwrap();
+    let mut prior =
+        confirmed_channel_observation(&state.domains.player.state).unwrap();
+    prior.event_sequence = 8;
+    prior.position_ms = 41_000;
+    drop(command(
+        &mut state,
+        engine::ChannelCommand::Observation(prior),
+    ));
+    let original = state
+        .domains
+        .ui
+        .state
+        .channels
+        .commands
+        .pending
+        .clone()
+        .unwrap();
+    queue::refresh(&mut state);
+    assert_eq!(
+        state.domains.player.state.reviewing_lineup_end(),
+        Some(prompt)
+    );
+    let deliveries =
+        captured_control(&mut state, DurableControl::Finish(prompt)).await;
+    assert_eq!(deliveries.len(), 1);
+    for message in deliveries {
+        drop(super::super::update(&mut state, message));
+    }
+    assert_eq!(
+        state.domains.ui.state.channels.commands.pending.as_ref(),
+        Some(&original)
+    );
+    assert!(!super::super::remote_playback::queue_can_next(&state));
+    for position in [Some(41_000), Some(42_000), None] {
+        let request = state
+            .domains
+            .ui
+            .state
+            .channels
+            .commands
+            .pending
+            .clone()
+            .unwrap();
+        let accepted = apply_channel_command(
+            &mut authority.mode,
+            &mut authority.sessions,
+            &request,
+        )
+        .unwrap();
+        assert_eq!(
+            accepted.watch_observation.map(|sample| sample.position_ms),
+            position
+        );
+        if position.is_none() {
+            assert!(matches!(
+                request.command,
+                ChannelCommand::Advance {
+                    reason: ChannelAdvanceReason::UserSkip,
+                    ..
+                }
+            ));
+        }
+        drop(super::super::update(
+            &mut state,
+            ChannelsMessage::CommandCompleted(
+                request.command_id,
+                Ok(accepted.response),
+            ),
+        ));
+    }
+    assert_eq!(
+        authority.sessions[0].status,
+        ChannelSessionStatus::Exhausted
+    );
+    assert!(state.domains.ui.state.channels.queued_commands.is_empty());
+}
+
+#[tokio::test]
+async fn personal_progress_does_not_hide_turn_controls_or_admit_a_second_command()
+ {
+    let (mut state, ticket) = personal_turn();
+    state.domains.ui.state.channels.personal.item_navigation = true;
+    let observation =
+        ferrex_player_playback::update::confirmed_personal_channel_observation(
+            &state.domains.player.state,
+        )
+        .unwrap();
+    drop(personal_playback::update(
+        &mut state,
+        personal_playback::Message::Engine(
+            PersonalChannelCommand::Checkpoint { observation },
+        ),
+    ));
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_playback
+            .is_sending()
+    );
+    crate::domains::player::queue::refresh(&mut state);
+    let id = state.domains.player.state.skip_turn_id().unwrap();
+    let events = captured_control(&mut state, DurableControl::Turn(id)).await;
+    assert!(
+        matches!(events.as_slice(),[ChannelsMessage::PersonalPlayback(
+        personal_playback::Message::Engine(PersonalChannelCommand::SkipTurn{ticket:active,..})
+    )] if active==&ticket)
+    );
+    assert!(!super::super::remote_playback::queue_can_next(&state));
 }
 
 #[tokio::test]

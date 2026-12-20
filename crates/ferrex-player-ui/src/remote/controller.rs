@@ -18,6 +18,7 @@ pub(super) struct Controller {
     pub offline: bool,
     pub queue_open: bool,
     pub queue_offset: Option<u32>,
+    last_lineup_read: Option<(channel_playback::QueueTarget, Instant)>,
     pub names: BTreeMap<String, String>,
     pub notice: Option<String>,
     header_return: Option<&'static str>,
@@ -223,6 +224,42 @@ pub(super) fn status(state: &mut State, id: Uuid, status: Status) {
         state.remote.controller.operation = Some((id, intent, status));
     }
 }
+/// Only an open lineup needs the owner's cursor. Repeated deliveries can
+/// have identical media IDs, so the push alone cannot move the highlight.
+pub(super) fn refresh_lineup(
+    state: &mut State,
+    opening: bool,
+) -> Task<DomainMessage> {
+    if !queue_is_open(state)
+        || (!opening
+            && (!is_open(state)
+                || !state.remote.linked
+                || party::is_open(state)))
+    {
+        return Task::none();
+    }
+    let Some(target) = followed_session(state)
+        .and_then(channel_playback::QueueTarget::for_session)
+    else {
+        state.remote.controller.last_lineup_read = None;
+        return Task::none();
+    };
+    let now = Instant::now();
+    let last = state.remote.controller.last_lineup_read;
+    if !opening
+        && last.is_some_and(|(old, at)| {
+            old == target
+                && now.saturating_duration_since(at) < Duration::from_secs(5)
+        })
+    {
+        return Task::none();
+    }
+    if last.is_none_or(|(old, _)| old != target) {
+        state.remote.controller.queue_offset = None;
+    }
+    state.remote.controller.last_lineup_read = Some((target, now));
+    channel_playback::refresh_queue(state, target, opening)
+}
 pub(super) fn tick(state: &mut State) {
     let now = Instant::now();
     let us = state.remote.us(now);
@@ -318,12 +355,7 @@ pub(super) fn update(
         Message::OpenQueue => {
             state.remote.controller.queue_open = true;
             state.remote.controller.queue_offset = None;
-            if let Some(channel) = current(state)
-                .and_then(|(_, s)| s.channel.as_ref())
-                .map(|c| c.channel_id)
-            {
-                return channel_playback::refresh_queue(state, channel);
-            }
+            return refresh_lineup(state, true);
         }
         Message::CloseQueue => state.remote.controller.queue_open = false,
         Message::QueuePage(offset) => {
@@ -567,7 +599,7 @@ pub fn wrap<'a>(
                 state.remote.controller.queue_offset,
             );
             return crate::domains::ui::shell_ui::remote_scope::controller_scope(state,
-                crate::domains::player::followed_queue::panel(&queue,msg(Message::CloseQueue),|offset|msg(Message::QueuePage(offset)),|key|msg(Message::QueueJump(key))));
+                crate::domains::player::followed_queue::panel(state,&queue,msg(Message::CloseQueue),msg(Message::OpenQueue),|offset|msg(Message::QueuePage(offset)),|key|msg(Message::QueueJump(key))));
         }
     }
     let mut panel = column![
@@ -614,8 +646,15 @@ pub fn wrap<'a>(
             / 1_000_000;
         panel =
             panel.push(text(format!("{}:{:02}", position / 60, position % 60)));
-        panel =
-            panel.push(action("Up next", Message::OpenQueue, "remote-up-next"));
+        panel = panel.push(action(
+            if session.channel.is_some() {
+                "Channel lineup"
+            } else {
+                "Up next"
+            },
+            Message::OpenQueue,
+            "remote-up-next",
+        ));
         panel = panel.push(
             row![
                 action(
