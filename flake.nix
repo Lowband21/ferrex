@@ -1028,6 +1028,7 @@
               --binary ${darwinPlayerBin}/bin/ferrex-player \
               --scanner ${gst.gstreamer.out}/libexec/gstreamer-1.0/gst-plugin-scanner \
               --icd ${pkgsPlayer.moltenvk}/share/vulkan/icd.d/MoltenVK_icd.json \
+              --system ${nixpkgs.lib.getLib pkgsPlayer.darwin.libiconv}/lib \
               ${nixpkgs.lib.concatMapStringsSep " " (plugin: "--plugins ${plugin.out}/lib/gstreamer-1.0") darwinGstPlugins}
             mkdir -p "$out"
             (cd "$TMPDIR" && zip -qry -X "$out/ferrex-player-macos-aarch64.zip" "Ferrex Player.app")

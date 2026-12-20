@@ -2,7 +2,7 @@
 """Make a self-contained macOS app bundle from Nix-built Mach-O files.
 
 bundle-app.py APP --binary BIN --scanner GST_PLUGIN_SCANNER --icd VULKAN_ICD_JSON
-              [--plugins DIR]...
+              [--plugins DIR]... [--system DIR]...
 
 APP must already hold Contents/Info.plist, Contents/MacOS/ferrex-player (the launcher
 script) and Contents/Resources. This copies the player to Contents/MacOS/ferrex-player-bin,
@@ -13,6 +13,10 @@ relative manifest in Contents/Resources/vulkan/icd.d. Every library they load fr
 the bundle runs on a Mac without Nix. All Mach-O files are then re-signed ad hoc (rewriting
 load commands invalidates the linker's signature). It refuses if any load command still
 names /nix/store afterwards.
+
+--system names a store directory whose libraries are the ones macOS itself ships in /usr/lib
+(nixpkgs' Apple libiconv): references into it are pointed at /usr/lib instead of being
+bundled, which also keeps it apart from a same-named GNU library that is bundled.
 
 Needs otool, install_name_tool and codesign on PATH (cctools and sigtool in nixpkgs), with
 CODESIGN_ALLOCATE set for sigtool.
@@ -90,7 +94,9 @@ def main():
     parser.add_argument("--scanner", type=Path, required=True)
     parser.add_argument("--icd", type=Path, required=True)
     parser.add_argument("--plugins", type=Path, action="append", default=[])
+    parser.add_argument("--system", type=Path, action="append", default=[])
     args = parser.parse_args()
+    system = [str(directory.resolve()) + "/" for directory in args.system]
 
     contents = args.app / "Contents"
     macos, frameworks = contents / "MacOS", contents / "Frameworks"
@@ -125,6 +131,7 @@ def main():
     (icd_dir / args.icd.name).write_text(json.dumps(icd, indent=2) + "\n")
 
     copied = {driver.name: driver}
+    collisions = set()
     queue = list(work)
     while queue:
         target, origin, rpath = queue.pop()
@@ -137,8 +144,12 @@ def main():
                 continue
             real = source.resolve()
             base = Path(name).name
+            if any(str(real).startswith(prefix) for prefix in system):
+                run("install_name_tool", "-change", name, f"/usr/lib/{base}", str(target))
+                continue
             if base in copied and copied[base] != real:
-                sys.exit(f"two different libraries named {base}: {copied[base]} and {real}")
+                collisions.add(f"{base}: {copied[base]} and {real}")
+                continue
             if base not in copied:
                 copied[base] = real
                 writable_copy(real, frameworks / base)
@@ -154,6 +165,8 @@ def main():
         if target.parent == frameworks:
             run("install_name_tool", "-id", f"@rpath/{target.name}", str(target))
 
+    if collisions:
+        sys.exit("different libraries share a name:\n  " + "\n  ".join(sorted(collisions)))
     leaks = []
     for target, _origin, _rpath in work:
         # The first line is the file's own path; only load commands matter.
