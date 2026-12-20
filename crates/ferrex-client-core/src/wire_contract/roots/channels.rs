@@ -1,4 +1,8 @@
 //! Android, Swift and Rust replay the same server-produced channel documents.
+#[cfg(test)]
+mod extras;
+#[cfg(test)]
+mod playback;
 use super::{STATUS, id, references::grant, unit_enum};
 use crate::{
     channels::ChannelClient,
@@ -445,6 +449,79 @@ fn a_saved_ticket_must_match_its_occurrence() {
     let mut row = session();
     row.cursor = 2;
     assert!(read(row).is_err());
+}
+
+#[test]
+fn session_programme_keeps_retained_order_without_repeating_the_current_title()
+{
+    let client = client();
+    let read = |v| {
+        client.decode_session_programme(
+            &base().id,
+            200,
+            None,
+            &bytes(&ChannelSessionDocument::Finite(v)),
+        )
+    };
+    let mut s = session();
+    let mut also = s.lineup.entries[0].clone();
+    also.occurrence_id = id(0x199);
+    also.locked = true;
+    s.lineup.entries.push(also);
+    let view = read(s.clone()).unwrap();
+    assert_eq!(view.current.unwrap().resume_ms, 92_300);
+    assert!(!view.can_move_first);
+    assert_eq!(view.remaining.len(), 1);
+    assert!(view.remaining[0].locked);
+    assert_eq!(view.remaining[0].key, id(0x199).to_string());
+    s.has_started = false;
+    s.status = ChannelSessionStatus::Paused;
+    s.ticket = None;
+    s.position_ms = 0;
+    assert!(read(s.clone()).unwrap().can_move_first);
+    s.cursor = 1;
+    s.has_started = true;
+    let after = read(s.clone()).unwrap();
+    assert_eq!(after.current.unwrap().key, id(0x199).to_string());
+    assert!(after.remaining.is_empty());
+    s.channel_id = id(0x543);
+    assert!(read(s).is_err());
+}
+
+#[test]
+fn a_programming_source_is_never_flattened_into_the_visible_forecast() {
+    let client = client();
+    let read = |row| {
+        client
+            .decode_definition(
+                &base().id,
+                200,
+                None,
+                &bytes(&ChannelDocument::Finite(row)),
+            )
+            .unwrap()
+    };
+    let mut row = finite();
+    let series = MediaID::Series(SeriesID(id(0x212)));
+    row.preview.request.source = ChannelSource::Manual {
+        media_ids: vec![series],
+    };
+    row.preview.request.policy.max_entries = 9;
+    row.preview.entries[0].source_media_id = series;
+    row.preview.entries[0].media_id = MediaID::Episode(EpisodeID(id(0x213)));
+    let origin = read(row.clone()).lineup.unwrap();
+    assert_eq!(
+        origin.items,
+        vec![crate::references::ContentId::from(series)]
+    );
+    assert_eq!(origin.limit, 9);
+    row.preview.entries[0].locked = true;
+    assert!(read(row.clone()).lineup.is_none());
+    row.preview.entries[0].locked = false;
+    row.preview.request.source = ChannelSource::Proposal {
+        proposal_id: id(0x123),
+    };
+    assert!(read(row).lineup.is_none());
 }
 
 fn base() -> crate::channels::ChannelBase {

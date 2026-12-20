@@ -7,6 +7,68 @@ use ferrex_api_types::{
     types::{LibraryId, SeriesID},
 };
 
+/// Personal settings advertised by this server only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChannelEditorOptions {
+    /// A single movie or episode.
+    pub one_item: bool,
+    /// A fixed number of episodes.
+    pub episode_count: bool,
+    /// A target duration.
+    pub approximate_time: bool,
+    /// Play sources in the listed order.
+    pub ordered: bool,
+    /// Shuffle sources at the beginning of every round.
+    pub shuffled: bool,
+    /// Number of outer sources available.
+    pub max_sources: u16,
+    /// Maximum titles in one turn.
+    pub max_turn_items: u16,
+    /// Collection traversal options.
+    pub rotations: Vec<ScheduleRotation>,
+    /// Reruns are available for independent sources.
+    pub repeat: bool,
+}
+
+impl ChannelClient {
+    /// Keep optional controls in sync with the preview contract.
+    pub fn editor_options(&self) -> ChannelEditorOptions {
+        let Some(caps) = self
+            .caps
+            .personal_channels
+            .as_ref()
+            .filter(|_| self.support().personal)
+        else {
+            return ChannelEditorOptions::default();
+        };
+        let supports =
+            |key: &str| caps.turn_lengths.iter().any(|kind| kind == key);
+        ChannelEditorOptions {
+            one_item: supports("one_item"),
+            episode_count: supports("episode_count"),
+            approximate_time: supports("approximate_time"),
+            ordered: caps.source_orders.contains(&SourceOrder::Ordered),
+            shuffled: caps.source_orders.contains(&SourceOrder::ShuffledRounds),
+            max_sources: caps.max_sources,
+            max_turn_items: caps.max_turn_items,
+            rotations: caps
+                .collection_processing
+                .iter()
+                .map(|c| match c {
+                    CollectionProcessing::AfterEpisode => {
+                        ScheduleRotation::Episode
+                    }
+                    CollectionProcessing::AfterTurn => ScheduleRotation::Turn,
+                    CollectionProcessing::AfterSeries => {
+                        ScheduleRotation::Series
+                    }
+                })
+                .collect(),
+            repeat: caps.caught_up.contains(&CaughtUpBehavior::Repeat),
+        }
+    }
+}
+
 /// An editable source in a personal schedule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduleSourceKind {
@@ -206,9 +268,12 @@ impl ScheduleSource {
 
 #[derive(Debug)]
 enum Input {
-    Manual(ChannelPreviewRequest),
+    Lineup(ChannelPreviewRequest),
     Collection(CollectionChannelPreviewRequest),
-    Personal(PersonalChannelPreviewRequest),
+    Personal(
+        PersonalChannelPreviewRequest,
+        Option<Vec<ChannelEpisodeEdit>>,
+    ),
 }
 
 /// Bound preview input and capabilities. The exact request is compared to
@@ -229,6 +294,7 @@ pub struct ConfirmedChannel {
     kind: ChannelKind,
     preview: Uuid,
     view: ChannelPreviewView,
+    episodes: Vec<ChannelSeriesChoice>,
 }
 
 impl ChannelClient {
@@ -301,7 +367,25 @@ impl ChannelClient {
         Ok(ChannelDraft {
             client: self.clone(),
             base,
-            input: Input::Manual(request),
+            input: Input::Lineup(request),
+        })
+    }
+
+    /// Preview one fixed lineup selected by the advertised libraries.
+    pub fn filtered(
+        &self,
+        title: &str,
+        filter: &ChannelLineupFilter,
+        limit: u16,
+        base: Option<ChannelBase>,
+    ) -> Result<ChannelDraft, Error> {
+        self.prepare(title, ChannelKind::Finite, base.as_ref())?;
+        let request =
+            filter.request(&self.grant, title, self.policy(limit)?)?;
+        Ok(ChannelDraft {
+            client: self.clone(),
+            base,
+            input: Input::Lineup(request),
         })
     }
 
@@ -397,24 +481,70 @@ impl ChannelClient {
         Ok(ChannelDraft {
             client: self.clone(),
             base,
-            input: Input::Personal(request),
+            input: Input::Personal(request, None),
         })
+    }
+
+    /// Preview sources and independent episode limits together. A future
+    /// server can support ordinary previews without supporting episode edits.
+    pub fn choose_episodes(
+        &self,
+        title: &str,
+        schedule: &ChannelSchedule,
+        base: Option<ChannelBase>,
+        edits: Vec<ChannelEpisodeEdit>,
+    ) -> Result<ChannelDraft, Error> {
+        if !self.extras.episodes {
+            return Err(Error::Unsupported);
+        }
+        let mut draft = self.personal(title, schedule, base)?;
+        let mut keys = HashSet::new();
+        let mut ids = HashSet::new();
+        if edits.len() > SELECTION_MAX_EDITS
+            || edits.iter().any(|e| {
+                !present(&e.key, 128)
+                    || !keys.insert(&e.key)
+                    || !ids.insert(&e.series)
+                    || e.wire().is_err()
+            })
+        {
+            return Err(Error::Invalid);
+        }
+        let Input::Personal(_, requested) = &mut draft.input else {
+            return Err(Error::Invalid);
+        };
+        *requested = Some(edits);
+        Ok(draft)
     }
 }
 
 impl ChannelDraft {
-    /// Relative transport. Manual programming is unnegotiated.
+    /// Relative transport. Manual and filtered lineups use the base endpoint.
     pub fn request(&self) -> Result<FeatureRequest, Error> {
         let post = |path: &str| FeatureRequest::post_read(path, MAX_BYTES);
         match &self.input {
-            Input::Manual(v) => post(&format!("{ROOT}/preview")).with_body(v),
+            Input::Lineup(v) => post(&format!("{ROOT}/preview")).with_body(v),
             Input::Collection(v) => post(routes::COLLECTION_PREVIEW)
                 .parameter(
                     "collection_source_version",
                     COLLECTION_SOURCE_VERSION,
                 )
                 .with_body(v),
-            Input::Personal(v) => self
+            Input::Personal(preview, Some(edits)) => self
+                .client
+                .negotiate(
+                    post(routes::SELECTION_PREVIEW)
+                        .parameter("version", INDEPENDENT_SELECTION_VERSION),
+                )
+                .with_body(&SelectionAwarePersonalPreviewRequestV1 {
+                    version: INDEPENDENT_SELECTION_VERSION,
+                    preview: preview.clone(),
+                    edits: edits
+                        .iter()
+                        .map(ChannelEpisodeEdit::wire)
+                        .collect::<Result<Vec<_>, _>>()?,
+                }),
+            Input::Personal(v, None) => self
                 .client
                 .negotiate(post(routes::PERSONAL_PREVIEW))
                 .with_body(v),
@@ -429,10 +559,27 @@ impl ChannelDraft {
         retry_after: Option<&str>,
         body: &[u8],
     ) -> Result<ConfirmedChannel, Refusal> {
-        let (kind, preview, view) = if let Input::Personal(input) = &self.input
+        let mut episodes = Vec::new();
+        let (kind, preview, view) = if let Input::Personal(input, edits) =
+            &self.input
         {
-            let answer: PersonalChannelPreviewV2 =
-                response::decode(status, retry_after, body, MAX_BYTES)?;
+            let answer: PersonalChannelPreviewV2 = if let Some(edits) = edits {
+                let response: SelectionAwarePersonalPreviewV1 =
+                    response::decode(status, retry_after, body, MAX_BYTES)?;
+                if response.version != INDEPENDENT_SELECTION_VERSION
+                    || response.channel_id != input.channel_id
+                    || response.expected_definition_revision
+                        != input.expected_definition_revision
+                    || response.preview.content_hash.is_empty()
+                {
+                    return Err(Refusal::Malformed);
+                }
+                episodes =
+                    self.client.series_choices(response.selections, edits)?;
+                response.preview
+            } else {
+                response::decode(status, retry_after, body, MAX_BYTES)?
+            };
             if answer.schema_version != PERSONAL_CHANNEL_SCHEMA_VERSION
                 || answer.draft != input.draft
                 || answer.channel_id != input.channel_id
@@ -525,10 +672,19 @@ impl ChannelDraft {
             let answer: ChannelPreview =
                 response::decode(status, retry_after, body, MAX_BYTES)?;
             let matches = match &self.input {
-                Input::Manual(expected) => {
+                Input::Lineup(expected) => {
                     expected == &answer.request
                         && answer.collection_source.is_none()
-                        && matches!(&expected.source,ChannelSource::Manual{media_ids} if answer.entries.iter().all(|r|media_ids.contains(&r.source_media_id)))
+                        && answer.authoring_provenance.is_none()
+                        && match &expected.source {
+                            ChannelSource::Manual { media_ids } => {
+                                answer.entries.iter().all(|r| {
+                                    media_ids.contains(&r.source_media_id)
+                                })
+                            }
+                            ChannelSource::Filter { .. } => true,
+                            _ => false,
+                        }
                 }
                 Input::Collection(expected) => {
                     answer.request.title == expected.title
@@ -539,7 +695,7 @@ impl ChannelDraft {
                                 && self.client.valid_collection(e)
                         })
                 }
-                Input::Personal(_) => false,
+                Input::Personal(..) => false,
             };
             if !matches
                 || answer.schema_version != CHANNEL_SCHEMA_VERSION
@@ -580,11 +736,16 @@ impl ChannelDraft {
             kind,
             preview,
             view,
+            episodes,
         })
     }
 }
 
 impl ConfirmedChannel {
+    /// Episode choices are display-only until Save binds this exact preview.
+    pub fn episodes(&self) -> Vec<ChannelSeriesChoice> {
+        self.episodes.clone()
+    }
     /// The point-in-time display for confirmation.
     pub fn view(&self) -> ChannelPreviewView {
         self.view.clone()

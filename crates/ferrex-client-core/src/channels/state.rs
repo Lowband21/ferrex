@@ -32,6 +32,8 @@ pub struct ChannelSessionView {
     pub phase: ChannelPhase,
     /// Current item, if available. No ticket or media file crosses.
     pub item: Option<ContentId>,
+    /// Current title only. Check the media reference before display or local search.
+    pub current_title: Option<String>,
     /// Observed by the server.
     pub position_ms: u64,
     /// Known duration.
@@ -127,20 +129,8 @@ impl ChannelClient {
         retry_after: Option<&str>,
         body: &[u8],
     ) -> Result<ChannelSessionView, Refusal> {
-        let view = project_session(if self.support().personal {
-            response::decode(status, retry_after, body, MAX_BYTES)?
-        } else {
-            ChannelSessionDocument::Finite(response::decode(
-                status,
-                retry_after,
-                body,
-                MAX_BYTES,
-            )?)
-        })?;
-        if view.channel_id != channel {
-            return Err(Refusal::Malformed);
-        }
-        Ok(view)
+        self.session_document(channel, status, retry_after, body)
+            .map(|(_, view)| view)
     }
 }
 
@@ -209,6 +199,9 @@ fn finite(s: ChannelSession) -> Result<ChannelSessionView, Refusal> {
         definition_revision: s.lineup.definition_revision,
         kind: ChannelKind::Finite,
         phase,
+        current_title: current
+            .filter(|_| item.is_some())
+            .map(|r| r.title.clone()),
         item,
         position_ms: s.position_ms,
         duration_ms: s.duration_ms,
@@ -240,6 +233,7 @@ fn personal(
         PersonalSessionStatus::Waiting => ChannelPhase::Waiting,
         PersonalSessionStatus::NeedsAttention => ChannelPhase::NeedsAttention,
     };
+    let mut current_title = None;
     let item = if let Some(turn) = s.current_turn {
         let index = usize::from(s.item_index);
         let mut occurrences = HashSet::new();
@@ -288,7 +282,12 @@ fn personal(
                         ChannelPhase::Playing | ChannelPhase::Paused
                     )
             })
-            .map(|r| r.media_id.into())
+            .map(|r| {
+                if present(&r.title, 4096) {
+                    current_title = Some(r.title.clone());
+                }
+                r.media_id.into()
+            })
     } else {
         if s.ticket.is_some() {
             return Err(Refusal::Malformed);
@@ -301,6 +300,7 @@ fn personal(
         definition_revision: s.definition_revision,
         kind: ChannelKind::Personal,
         phase,
+        current_title,
         item,
         position_ms: s.position_ms,
         duration_ms: s.duration_ms,

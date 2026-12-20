@@ -16,13 +16,30 @@ use ferrex_api_types::{
 };
 use std::collections::HashSet;
 use uuid::Uuid;
+mod extras;
+mod filter;
+mod home;
+pub use extras::{
+    ChannelEpisodeEdit, ChannelEpisodePage, ChannelEpisodeRange, ChannelEvent,
+    ChannelExtras, ChannelHistory, ChannelSeriesChoice, normalized_ranges,
+};
+pub use filter::ChannelLineupFilter;
+pub use home::ChannelHomeFact;
+mod playback;
 mod preview;
+mod programme;
 mod state;
 mod write;
-pub use preview::{
-    ChannelDraft, ChannelPreviewView, ChannelSchedule, ConfirmedChannel,
-    ScheduleProgress, ScheduleRotation, ScheduleSource, ScheduleSourceKind,
+pub use playback::{
+    ChannelControl, ChannelPlayback, ChannelPlaybackCommand,
+    ChannelPlaybackView, ChannelSample, ChannelTune,
 };
+pub use preview::{
+    ChannelDraft, ChannelEditorOptions, ChannelPreviewView, ChannelSchedule,
+    ConfirmedChannel, ScheduleProgress, ScheduleRotation, ScheduleSource,
+    ScheduleSourceKind,
+};
+pub use programme::ChannelSessionProgramme;
 pub use state::{ChannelModeView, ChannelPhase, ChannelSessionView};
 pub use write::{ChannelBase, ChannelChange, ChannelMutation};
 
@@ -110,10 +127,26 @@ pub struct ChannelProgramme {
     pub locked: bool,
 }
 
+/// A saved lineup's *source* constraints, independent of its expansion.
+/// Opaque proposals and rules never become a replacement list of items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelLineupInput {
+    /// Original manual order. A whole series remains one source.
+    pub items: Vec<ContentId>,
+    /// Complete collection source when negotiated.
+    pub collection: Option<String>,
+    /// Losslessly editable library filters.
+    pub filter: Option<ChannelLineupFilter>,
+    /// User-selected maximum, before expansion.
+    pub limit: u16,
+}
+
 /// Immutable channel projection held in Rust. No tickets, credentials or
 /// authoring provenance are projected into an ordinary directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelDetail {
+    /// Only inputs that can be preserved by the native editor are projected.
+    pub lineup: Option<ChannelLineupInput>,
     /// Authoring data for a personal channel only.
     pub schedule: Option<ChannelSchedule>,
     /// Current definition.
@@ -140,6 +173,7 @@ pub struct ChannelForecast {
 pub struct ChannelClient {
     grant: FeatureGrant,
     caps: ChannelCapabilities,
+    extras: ChannelExtras,
 }
 
 fn playable(media: MediaID) -> bool {
@@ -238,7 +272,11 @@ impl ChannelClient {
         {
             return Err(Refusal::Malformed);
         }
-        Ok(Self { grant, caps })
+        Ok(Self {
+            grant,
+            caps,
+            extras: ChannelExtras::default(),
+        })
     }
 
     /// Independently select each supported protocol.
@@ -426,6 +464,54 @@ impl ChannelClient {
                 } else {
                     project(&preview.entries)?
                 };
+                let limit = input.policy.max_entries;
+                let lineup = if unavailable
+                    || preview.authoring_provenance.is_some()
+                    || programme.iter().any(|row| row.locked)
+                    || !(1..=self.support().max_entries).contains(&limit)
+                {
+                    None
+                } else {
+                    match input.source {
+                        ChannelSource::Manual { media_ids }
+                            if (1..=CHANNEL_MAX_ENTRIES)
+                                .contains(&media_ids.len())
+                                && media_ids.iter().all(|m| {
+                                    !m.as_uuid().is_nil()
+                                        && !matches!(m, MediaID::Season(_))
+                                }) =>
+                        {
+                            Some(ChannelLineupInput {
+                                items: media_ids
+                                    .into_iter()
+                                    .map(ContentId::from)
+                                    .collect(),
+                                collection: None,
+                                filter: None,
+                                limit,
+                            })
+                        }
+                        ChannelSource::Collection { collection_id } => {
+                            Some(ChannelLineupInput {
+                                items: vec![],
+                                collection: Some(collection_id.0.to_string()),
+                                filter: None,
+                                limit,
+                            })
+                        }
+                        ChannelSource::Filter { .. } => {
+                            ChannelLineupFilter::editable(&input).map(
+                                |filter| ChannelLineupInput {
+                                    items: Vec::new(),
+                                    collection: None,
+                                    filter: Some(filter),
+                                    limit,
+                                },
+                            )
+                        }
+                        _ => None,
+                    }
+                };
                 let card = ChannelCard {
                     id: channel.id.to_string(),
                     revision: channel.revision,
@@ -441,6 +527,7 @@ impl ChannelClient {
                     following: false,
                 };
                 ChannelDetail {
+                    lineup,
                     card,
                     programme,
                     schedule: None,
@@ -468,6 +555,7 @@ impl ChannelClient {
                         == Some(ChannelFollowRole::NormalPersonal),
                 };
                 ChannelDetail {
+                    lineup: None,
                     schedule,
                     card,
                     programme: Vec::new(),

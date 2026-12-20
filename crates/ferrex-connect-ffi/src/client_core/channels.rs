@@ -3,14 +3,17 @@ use ferrex_client_core::{
     ResponseError,
     channels::{
         self, ChannelCard, ChannelClient, ChannelDetail, ChannelForecast,
-        ChannelKind, ChannelMembership, ChannelModeView, ChannelPhase,
-        ChannelProgramme, ChannelSessionView, ChannelSupport,
+        ChannelKind, ChannelLineupFilter, ChannelLineupInput,
+        ChannelMembership, ChannelModeView, ChannelPhase, ChannelProgramme,
+        ChannelSessionProgramme, ChannelSessionView, ChannelSupport,
     },
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
     references::ContentId,
 };
 use std::sync::Arc;
 mod authoring;
+mod extras;
+mod playback;
 use ferrex_client_core::channels::ChannelSchedule;
 
 #[uniffi::remote(Record)]
@@ -54,7 +57,24 @@ pub struct ChannelProgramme {
 }
 
 #[uniffi::remote(Record)]
+pub struct ChannelLineupFilter {
+    pub libraries: Vec<String>,
+    pub genre: String,
+    pub title: String,
+    pub minutes: Option<i64>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChannelLineupInput {
+    pub items: Vec<ContentId>,
+    pub collection: Option<String>,
+    pub filter: Option<ChannelLineupFilter>,
+    pub limit: u16,
+}
+
+#[uniffi::remote(Record)]
 pub struct ChannelDetail {
+    pub lineup: Option<ChannelLineupInput>,
     pub schedule: Option<ChannelSchedule>,
     pub card: ChannelCard,
     pub programme: Vec<ChannelProgramme>,
@@ -92,8 +112,20 @@ pub struct ChannelSessionView {
     pub kind: ChannelKind,
     pub phase: ChannelPhase,
     pub item: Option<ContentId>,
+    pub current_title: Option<String>,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChannelSessionProgramme {
+    pub session: ChannelSessionView,
+    pub current: Option<ChannelProgramme>,
+    pub remaining: Vec<ChannelProgramme>,
+    pub offset: u16,
+    pub can_move_first: bool,
+    pub incomplete: bool,
+    pub independent: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -202,6 +234,21 @@ impl ChannelClientHandle {
     ) -> Result<ChannelSessionView, ResponseError> {
         self.0
             .decode_session(&channel, status, retry_after.as_deref(), &body)
+    }
+
+    pub fn decode_session_programme(
+        &self,
+        channel: String,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<ChannelSessionProgramme, ResponseError> {
+        self.0.decode_session_programme(
+            &channel,
+            status,
+            retry_after.as_deref(),
+            &body,
+        )
     }
 
     pub fn forecast(

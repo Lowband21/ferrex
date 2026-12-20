@@ -3,10 +3,11 @@ use super::ChannelClientHandle;
 use ferrex_client_core::{
     ResponseError,
     channels::{
-        ChannelBase, ChannelChange, ChannelDraft, ChannelKind, ChannelMutation,
+        ChannelBase, ChannelChange, ChannelDraft, ChannelEditorOptions,
+        ChannelEpisodeEdit, ChannelKind, ChannelLineupFilter, ChannelMutation,
         ChannelPreviewView, ChannelProgramme, ChannelSchedule,
-        ConfirmedChannel, ScheduleProgress, ScheduleRotation, ScheduleSource,
-        ScheduleSourceKind,
+        ChannelSeriesChoice, ConfirmedChannel, ScheduleProgress,
+        ScheduleRotation, ScheduleSource, ScheduleSourceKind,
     },
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
     references::{ContentId, ContentRoute},
@@ -25,6 +26,19 @@ pub struct ChannelChange {
     pub revision: u64,
     pub archived: bool,
     pub already_following: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChannelEditorOptions {
+    pub one_item: bool,
+    pub episode_count: bool,
+    pub approximate_time: bool,
+    pub ordered: bool,
+    pub shuffled: bool,
+    pub max_sources: u16,
+    pub max_turn_items: u16,
+    pub rotations: Vec<ScheduleRotation>,
+    pub repeat: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -86,6 +100,10 @@ pub struct ChannelMutationHandle(ChannelMutation);
 
 #[uniffi::export]
 impl ChannelClientHandle {
+    pub fn editor_options(&self) -> ChannelEditorOptions {
+        self.0.editor_options()
+    }
+
     pub fn archive(
         &self,
         base: ChannelBase,
@@ -119,6 +137,18 @@ impl ChannelClientHandle {
             .map(|d| Arc::new(ChannelDraftHandle(d)))
     }
 
+    pub fn filtered(
+        &self,
+        title: String,
+        filter: ChannelLineupFilter,
+        limit: u16,
+        base: Option<ChannelBase>,
+    ) -> Result<Arc<ChannelDraftHandle>, FeatureRequestError> {
+        self.0
+            .filtered(&title, &filter, limit, base)
+            .map(|d| Arc::new(ChannelDraftHandle(d)))
+    }
+
     pub fn collection(
         &self,
         title: String,
@@ -128,6 +158,18 @@ impl ChannelClientHandle {
     ) -> Result<Arc<ChannelDraftHandle>, FeatureRequestError> {
         self.0
             .collection(&title, &collection, limit, base)
+            .map(|d| Arc::new(ChannelDraftHandle(d)))
+    }
+
+    pub fn choose_episodes(
+        &self,
+        title: String,
+        schedule: ChannelSchedule,
+        base: Option<ChannelBase>,
+        edits: Vec<ChannelEpisodeEdit>,
+    ) -> Result<Arc<ChannelDraftHandle>, FeatureRequestError> {
+        self.0
+            .choose_episodes(&title, &schedule, base, edits)
             .map(|d| Arc::new(ChannelDraftHandle(d)))
     }
 
@@ -163,6 +205,10 @@ impl ChannelDraftHandle {
 
 #[uniffi::export]
 impl ConfirmedChannelHandle {
+    pub fn episodes(&self) -> Vec<ChannelSeriesChoice> {
+        self.0.episodes()
+    }
+
     pub fn view(&self) -> ChannelPreviewView {
         self.0.view()
     }

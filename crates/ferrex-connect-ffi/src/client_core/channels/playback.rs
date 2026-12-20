@@ -1,0 +1,132 @@
+//! Correlated channel operations. Only an acknowledged Rust handle can
+//! produce an engine launch or retain a private execution ticket.
+use super::ChannelClientHandle;
+use ferrex_client_core::{
+    ResponseError,
+    channels::{
+        ChannelCard, ChannelControl, ChannelModeView, ChannelPlayback,
+        ChannelPlaybackCommand, ChannelPlaybackView, ChannelSample,
+        ChannelSessionProgramme, ChannelSessionView, ChannelTune,
+    },
+    feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
+    references::ContentId,
+};
+use std::sync::Arc;
+
+#[uniffi::remote(Enum)]
+pub enum ChannelTune {
+    Start,
+    Resume,
+    Switch,
+    TakeOver,
+    Exit,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ChannelControl {
+    Checkpoint,
+    Pause,
+    Resume,
+    Ended,
+    Next,
+    Previous,
+    SkipTurn,
+    LoadFailed,
+    Exit,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChannelSample {
+    pub engine: u64,
+    pub sequence: u64,
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChannelPlaybackView {
+    pub session: ChannelSessionView,
+    pub load: Option<ContentId>,
+    pub start_ms: u64,
+    pub can_next: bool,
+    pub can_previous: bool,
+    pub can_skip_turn: bool,
+    pub can_exit: bool,
+}
+
+#[derive(Debug, uniffi::Object)]
+pub struct ChannelPlaybackCommandHandle(ChannelPlaybackCommand);
+
+#[derive(Debug, uniffi::Object)]
+pub struct ChannelPlaybackHandle(ChannelPlayback);
+
+#[uniffi::export]
+impl ChannelClientHandle {
+    pub fn tune(
+        &self,
+        operation: String,
+        device: String,
+        card: ChannelCard,
+        mode: ChannelModeView,
+        action: ChannelTune,
+    ) -> Result<Arc<ChannelPlaybackCommandHandle>, FeatureRequestError> {
+        self.0
+            .tune(&operation, &device, &card, &mode, action)
+            .map(|v| Arc::new(ChannelPlaybackCommandHandle(v)))
+    }
+
+    pub fn edit_upcoming(
+        &self,
+        operation: String,
+        device: String,
+        card: ChannelCard,
+        mode: ChannelModeView,
+        programme: ChannelSessionProgramme,
+        order: Vec<String>,
+    ) -> Result<Arc<ChannelPlaybackCommandHandle>, FeatureRequestError> {
+        self.0
+            .edit_upcoming(
+                &operation, &device, &card, &mode, &programme, &order,
+            )
+            .map(|v| Arc::new(ChannelPlaybackCommandHandle(v)))
+    }
+}
+
+#[uniffi::export]
+impl ChannelPlaybackCommandHandle {
+    pub fn request(
+        &self,
+        grant: FeatureGrant,
+    ) -> Result<FeatureRequest, FeatureRequestError> {
+        self.0.request(&grant)
+    }
+
+    pub fn decode(
+        &self,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<Arc<ChannelPlaybackHandle>, ResponseError> {
+        self.0
+            .decode(status, retry_after.as_deref(), &body)
+            .map(|v| Arc::new(ChannelPlaybackHandle(v)))
+    }
+}
+
+#[uniffi::export]
+impl ChannelPlaybackHandle {
+    pub fn view(&self) -> ChannelPlaybackView {
+        self.0.view()
+    }
+
+    pub fn control(
+        &self,
+        operation: String,
+        action: ChannelControl,
+        sample: Option<ChannelSample>,
+    ) -> Result<Arc<ChannelPlaybackCommandHandle>, FeatureRequestError> {
+        self.0
+            .control(&operation, action, sample)
+            .map(|v| Arc::new(ChannelPlaybackCommandHandle(v)))
+    }
+}
