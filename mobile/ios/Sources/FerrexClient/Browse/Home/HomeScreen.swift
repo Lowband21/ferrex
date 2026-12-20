@@ -96,7 +96,7 @@ struct HomeRowView: View {
         let actions = HomeCardActions(row: row.key, store: store, model: model, navigator: navigator)
         VStack(alignment: .leading, spacing: 8) {
             HomeRowHeading(row: row, seeAll: seeAll)
-            if row.cards.isEmpty {
+            if row.rail.isEmpty {
                 // The server's reason (`unavailable_reason`, its subtitle) for every
                 // row kind, as Android's HomeStageStatusBand shows it.
                 BrowseStatusBand(
@@ -105,19 +105,38 @@ struct HomeRowView: View {
                     action: retryAction)
                     .padding(.horizontal, 16)
             } else {
-                HomeRail(row: row, viewports: store.viewports) { (card: HomeCard) in
-                    Group {
-                        if row.kind == .continueWatching {
-                            HomeContinueCard(card: card, images: store.images, open: actions.open(card),
-                                             hasPlayer: store.playback != nil, play: actions.play(card))
-                        } else {
-                            HomePosterCard(card: card, images: store.images, open: actions.open(card))
+                HomeRail(row: row, viewports: store.viewports) { entry in
+                    switch entry {
+                    case .channel(let channel):
+                        HomeChannelCard(card: channel, images: store.images, reads: model.channelCards,
+                                        features: store.features, open: openChannel(channel))
+                    case .media(let card):
+                        Group {
+                            if row.kind == .continueWatching {
+                                HomeContinueCard(card: card, images: store.images, open: actions.open(card),
+                                                 hasPlayer: store.playback != nil, play: actions.play(card))
+                            } else {
+                                HomePosterCard(card: card, images: store.images, open: actions.open(card))
+                            }
                         }
+                        .onAppear { model.setVisible(true, row: row.key, card: card.key) }
+                        .onDisappear { model.setVisible(false, row: row.key, card: card.key) }
                     }
-                    .onAppear { model.setVisible(true, row: row.key, card: card.key) }
-                    .onDisappear { model.setVisible(false, row: row.key, card: card.key) }
                 }
             }
+        }
+    }
+
+    private func openChannel(_ channel: HomeGuideCard) -> (@MainActor () -> Void)? {
+        guard model.canOpenChannel(channel, in: row.key),
+              let phone = navigator as? PhoneShellBrowseNavigator, let features = store.features,
+              let session = features.session, session.fullAccess else { return nil }
+        let caller = phone.caller
+        let revision = model.readRevision
+        return {
+            guard phone.caller == caller, model.readRevision == revision, model.canOpenChannel(channel, in: row.key),
+                  features.session == session else { return }
+            phone.openChannel(channel.id, guide: features.channelGuide, caller: caller, leaving: store.anchor(for: .home))
         }
     }
 
@@ -166,7 +185,7 @@ struct HomeRowHeading: View {
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(BrowsePalette.text)
                     .accessibilityAddTraits(.isHeader)
-                if !row.subtitle.isEmpty && !row.cards.isEmpty {
+                if !row.subtitle.isEmpty && !row.rail.isEmpty {
                     Text(row.subtitle)
                         .font(.caption)
                         .foregroundStyle(BrowsePalette.muted)
@@ -195,15 +214,17 @@ struct HomeRowHeading: View {
 struct HomeRail<Cell: View>: View {
     let row: HomeRowPresentation
     let viewports: BrowseViewportRetention
-    @ViewBuilder let cell: (HomeCard) -> Cell
+    let items: [HomeRailItem]
+    @ViewBuilder let cell: (HomeRailItem) -> Cell
     private let restoreTarget: String?
     @State private var scrolledCard: String?
 
-    init(row: HomeRowPresentation, viewports: BrowseViewportRetention, @ViewBuilder cell: @escaping (HomeCard) -> Cell) {
+    init(row: HomeRowPresentation, viewports: BrowseViewportRetention, @ViewBuilder cell: @escaping (HomeRailItem) -> Cell) {
         self.row = row
+        self.items = row.rail
         self.viewports = viewports
         self.cell = cell
-        let target = viewports.viewport(for: row.viewportKey)?.target(in: row.cards.map(\.key))
+        let target = viewports.viewport(for: row.viewportKey)?.target(in: row.rail.map(\.id))
         restoreTarget = target
         _scrolledCard = State(initialValue: target)
     }
@@ -212,8 +233,8 @@ struct HomeRail<Cell: View>: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 12) {
-                    ForEach(row.cards) { card in
-                        cell(card).id(card.key)
+                    ForEach(items) { entry in
+                        cell(entry).id(entry.id)
                     }
                 }
                 .scrollTargetLayout()
@@ -221,7 +242,7 @@ struct HomeRail<Cell: View>: View {
             }
             .scrollPosition(id: $scrolledCard, anchor: .leading)
             .onChange(of: scrolledCard) { _, key in
-                guard let key, let index = row.cards.firstIndex(where: { $0.key == key }) else { return }
+                guard let key, let index = items.firstIndex(where: { $0.id == key }) else { return }
                 viewports.record(BrowseViewport(item: key, index: index), for: row.viewportKey)
             }
             .onAppear {

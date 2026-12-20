@@ -24,6 +24,14 @@ struct PhoneShellBrowseNavigator: BrowseNavigator {
 
     var caller: CallerToken { shell.view.caller }
 
+    func openChannel(_ id: String, guide: ChannelGuideMemory, caller: CallerToken, leaving anchor: ViewportAnchor?) {
+        guard shell.isCurrent(caller) else { return }
+        guide.selectedID = id
+        guide.revision &+= 1
+        shell.noteAnchor(anchor, for: caller)
+        shell.select(.channels)
+    }
+
     func openDetail(_ route: BrowseDetailRoute, title: String?, caller: CallerToken, leaving anchor: ViewportAnchor?) {
         shell.noteAnchor(anchor, for: caller)
         shell.open(.detail(item: route.item), caller: caller, title: title)

@@ -27,6 +27,7 @@ final class LiveFeatureData: ShellRestoreReader {
     @ObservationIgnored weak var data: LiveClientData?
     @ObservationIgnored weak var collectionWriter: (any CollectionWriter)?
     var saveTarget: CollectionSaveTarget?
+    @ObservationIgnored weak var channelHome: HomeFeedModel?
     var channelGuide = ChannelGuideMemory()
     private(set) var collectionRevision: UInt64 = 0
     private(set) var session: FeatureSession?

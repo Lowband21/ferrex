@@ -48,6 +48,7 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
         let (data, device, mode) = try destination()
         let command = try directory.client.editUpcoming(operation: data.makeRequestID(), device: device, card: card,
                                                         mode: mode, programme: programme, order: order)
+        defer { if features.session == directory.session { features.channelHome?.invalidate() } }
         _ = try await post(command)
     }
 
@@ -108,6 +109,7 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
     func finished(uncertain: Bool) {
         handle = nil
         guard features.session == directory.session else { return }
+        features.channelHome?.invalidate()
         features.channelGuide.uncertainPlayback = uncertain
         features.channelGuide.revision &+= 1
     }

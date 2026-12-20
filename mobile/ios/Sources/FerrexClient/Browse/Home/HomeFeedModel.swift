@@ -8,6 +8,7 @@ import FerrexPresentationCore
 @Observable
 public final class HomeFeedModel {
     public private(set) var presentation = HomePresentation.unbound
+    let channelCards = HomeGuideRows()
     /// A policy or library grant can change without changing Browse's authority.
     private(set) var readRevision: UInt64 = 0
 
@@ -104,6 +105,7 @@ public final class HomeFeedModel {
         case .ready(let next):
             placements.answers.removeAll()
             for target in next.unavailableTargets { placements.answers[target] = .unavailable }
+            channelCards.reset()
             snapshot = next
             status = .ready
             error = nil
@@ -128,6 +130,12 @@ public final class HomeFeedModel {
         pendingCatalog = nil
         stale = true
         cancelBatch()
+    }
+
+    func canOpenChannel(_ card: HomeGuideCard, in row: String) -> Bool {
+        guard hasAccess, status == .ready, !stale, !channelCards.unavailable.contains(card.id),
+              let shown = presentation.rows.first(where: { $0.key == row }) else { return false }
+        return shown.rail.contains(.channel(card))
     }
 
     /// The tapped card's detail route, resolved against the rows on screen.
@@ -177,6 +185,7 @@ public final class HomeFeedModel {
     }
 
     private func discardRows() {
+        channelCards.reset()
         snapshot = nil
         pendingCatalog = nil
         placements.answers.removeAll()

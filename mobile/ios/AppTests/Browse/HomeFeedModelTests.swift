@@ -23,7 +23,7 @@ final class HomeFeedModelTests: XCTestCase {
         XCTAssertEqual(presentation.title, "Home")
         XCTAssertEqual(presentation.message, "")
         XCTAssertEqual(presentation.rows.map(\.key), ["collection_abc", "continue_watching", "collection_down", "collection_empty"],
-                       "Pinned first, then position; hidden, folded and channels rows are left out")
+                       "Pinned first, then position; hidden, folded and unplaced rows are left out")
         let rows = Dictionary(uniqueKeysWithValues: presentation.rows.map { ($0.key, $0) })
         XCTAssertEqual(rows["collection_abc"]?.subtitle, "Picked for you · Preview · 2 items")
         XCTAssertEqual(rows["collection_down"]?.subtitle, "Collection rules changed")
@@ -31,6 +31,33 @@ final class HomeFeedModelTests: XCTestCase {
         XCTAssertEqual(rows["continue_watching"]?.subtitle, "")
         XCTAssertEqual(rows["collection_down"]?.cards, [])
         XCTAssertEqual(rows["collection_abc"]?.cards.map(\.title), ["Alien", "Zodiac"], "Membership is the server's order")
+    }
+
+    @MainActor
+    func testChannelPlacementsStayInServerOrderAndNeverBecomeMediaRequests() async throws {
+        let feed = BrowseFixtureHome()
+        var recent = BrowseFixture.continueRow
+        var shelf = HomeFeedRow(key: "channels", kind: .channels, title: "Channels", position: 1, state: .ready)
+        let series = HomeGuideCard(id: "one", title: "Lunch", personal: true, poster: nil, backdrop: nil, resumeIndex: 1)
+        let movies = HomeGuideCard(id: "two", title: "Noir", personal: false, poster: nil, backdrop: nil, resumeIndex: 2)
+        shelf.channels = [movies, series]
+        recent.channels = [movies, series]
+        feed.outcome = .ready(HomeSnapshot(rows: [shelf, recent]))
+        let store = await loadedStore(feed)
+        let home = try XCTUnwrap(store.home)
+        let rows = home.presentation.rows
+        XCTAssertEqual(rows.map(\.key), [recent.key, shelf.key])
+        XCTAssertEqual(rows[1].rail.map(\.id), [movies.key, series.key])
+        XCTAssertEqual(rows[0].rail.map(\.id), ["cw-1", series.key, movies.key, "cw-2"])
+        XCTAssertTrue(home.canOpenChannel(series, in: shelf.key))
+        XCTAssertTrue(home.canOpenChannel(movies, in: recent.key))
+        XCTAssertNil(home.playRequest(row: recent.key, card: series.key))
+        XCTAssertNil(home.route(row: shelf.key, card: movies.key))
+        home.invalidate()
+        XCTAssertFalse(home.canOpenChannel(series, in: shelf.key))
+        feed.outcome = .ready(BrowseFixture.homeSnapshot)
+        await home.refresh()
+        XCTAssertFalse(home.canOpenChannel(movies, in: recent.key))
     }
 
     @MainActor

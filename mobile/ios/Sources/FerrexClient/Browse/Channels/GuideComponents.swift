@@ -18,6 +18,7 @@ enum GuideInk {
 /// an occurrence ID, which isn't a library identity.
 struct ChannelMark: View {
     let title: String
+    var ratio: CGFloat = 1.5
 
     private var ink: Color {
         switch title.utf16.reduce(0, { $0 &* 31 &+ Int($1) }) & 3 {
@@ -45,7 +46,7 @@ struct ChannelMark: View {
                 .font(.system(size: 22, weight: .bold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.7)
                 .foregroundStyle(.white).padding(.leading, 10)
         }
-        .aspectRatio(1.5, contentMode: .fit)
+        .aspectRatio(ratio, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .accessibilityHidden(true)
     }

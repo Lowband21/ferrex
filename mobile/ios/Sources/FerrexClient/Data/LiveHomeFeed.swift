@@ -191,18 +191,25 @@ final class LiveHomeFeed: HomeUpdateSource, HomeTargetSource {
             HomeDecoding.rows(read: homeRead, answer: answer, grant: grant)
         }.value
         guard data.permitsHome(access) else { return stale }
-        let rows: [HomeRow]
+        let page: HomeDecoding.Page
         switch decoded {
         case .failure(let failure): return failure.homeOutcome
-        case .success(let decodedRows): rows = decodedRows
+        case .success(let decodedRows): page = decodedRows
         }
         phase?.finish()
         phase = PlaybackDiagnostics.shared.begin(.homePlacement)
         var placement = await HomePlacement.load(data, access)
         guard data.permitsHome(access) else { return stale }
         var shown: [HomeFeedRow] = []
-        for row in rows {
-            guard let mapped = placement.row(row) else { return .failure(ClientCoreReadFailure.response(.Malformed).message) }
+        for row in page.rows {
+            guard var mapped = placement.row(row) else { return .failure(ClientCoreReadFailure.response(.Malformed).message) }
+            if access.session.fullAccess {
+                switch mapped.kind {
+                case .channels: mapped.channels = page.shelf
+                case .continueWatching: mapped.channels = page.recent
+                case .collection: break
+                }
+            }
             shown.append(mapped)
         }
         var snapshot = HomeSnapshot(rows: shown)
@@ -254,8 +261,14 @@ private extension ClientCoreReadFailure {
 /// Home's decode, off the main actor: the handle stays here and only its
 /// windows' rows leave.
 enum HomeDecoding {
+    struct Page: Sendable {
+        let rows: [HomeRow]
+        var shelf = [HomeGuideCard]()
+        var recent = [HomeGuideCard]()
+    }
+
     static func rows(read: HomeRead, answer: ClientCoreAnswer, grant: ContentGrant)
-        -> Result<[HomeRow], ClientCoreReadFailure> {
+        -> Result<Page, ClientCoreReadFailure> {
         let handle: HomeHandle
         switch ClientCoreReads.decoding({
             try HomeHandle.decode(read: read, status: answer.status, retryAfter: answer.retryAfter, body: answer.body)
@@ -275,7 +288,53 @@ enum HomeDecoding {
             rows += window.rows
         }
         guard rows.count == Int(summary.rowCount) else { return .failure(.response(.Malformed)) }
-        return .success(rows)
+        var page = Page(rows: rows)
+        // Channel metadata belongs to this accepted snapshot only. A saved
+        // configuration can include hidden or unavailable channels and must
+        // never be used as the visible membership.
+        var slots = [String: HomeChannelPlacement]()
+        var offset: UInt32 = 0
+        while true {
+            let batch = handle.channelPlacements(offset: offset, limit: 256)
+            for slot in batch { slots[slot.channelId] = slot }
+            if batch.count < 256 { break }
+            offset += 256
+        }
+        let mediaCount = rows.first(where: { $0.rowType == .continueWatching })?.items.count ?? 0
+        func cards(_ list: HomeChannelList, recent: Bool) -> [HomeGuideCard] {
+            var values = [HomeGuideCard]()
+            var offset: UInt32 = 0
+            while true {
+                let window = handle.channelIds(list: list, offset: offset, limit: 256)
+                for id in window.channelIds {
+                    guard let slot = slots[id] else {
+                        // Older Home replies carry ordered membership alone.
+                        // Keep every authorized ID and resolve the title only
+                        // once the card enters the viewport.
+                        if slots.isEmpty {
+                            values.append(HomeGuideCard(id: id, title: "Channel", personal: false, poster: nil, backdrop: nil,
+                                                        resumeIndex: recent ? mediaCount + values.count : nil))
+                        }
+                        continue
+                    }
+                    // Retain normalized crop coordinates and use the authorized image category.
+                    let poster = slot.poster.flatMap { image -> BrowseImageKey? in
+                        HomeGuideSlot.image(image, uploaded: .poster)
+                    }
+                    let backdrop = slot.backdrop.flatMap { image -> BrowseImageKey? in
+                        HomeGuideSlot.image(image, uploaded: .backdrop)
+                    }
+                    values.append(HomeGuideCard(id: id, title: slot.title, personal: slot.personal, poster: poster,
+                                                backdrop: backdrop, resumeIndex: recent ? slot.continueIndex.map(Int.init) : nil,
+                                                slot: HomeGuideSlot(slot)))
+                }
+                guard window.hasMore && !window.channelIds.isEmpty else { return values }
+                offset += UInt32(window.channelIds.count)
+            }
+        }
+        page.shelf = cards(.row, recent: false)
+        page.recent = cards(.resume, recent: true)
+        return .success(page)
     }
 }
 

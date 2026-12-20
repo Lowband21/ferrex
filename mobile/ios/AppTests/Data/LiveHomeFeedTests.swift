@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import FerrexConnectFfi
 import FerrexFoundation
 import FerrexPresentationCore
 @testable import FerrexClient
@@ -195,13 +196,85 @@ final class LiveHomeFeedTests: XCTestCase {
         XCTAssertEqual(severance.playback?.target, BrowseMediaRef(kind: .episode, media: BrowseID(id(0x401))!, library: nil))
 
         let presented = HomePresentation.project(status: .ready, snapshot: snapshot, error: nil)
-        XCTAssertEqual(presented.rows.map(\.key), ["continue_watching", "recently_added",
+        XCTAssertEqual(presented.rows.map(\.key), ["continue_watching", "channels", "recently_added",
                                                    "collection_000000000000400080000000000000c0", "top_rated"],
-                       "Channels and hidden rows are not shown")
+                       "Include the authorized shelf and omit hidden rows")
+        XCTAssertEqual(presented.rows[1].channels.map(\.id), [id(0xc1), id(0xc2)])
+        XCTAssertEqual(presented.rows[1].channels.map(\.title), ["Following", "Shorts"])
+        XCTAssertEqual(presented.rows[1].channels.first?.poster, BrowseImageKey(iid: id(0xa1), category: .poster))
+        XCTAssertEqual(presented.rows[0].rail.map(\.id), [arrival.id, "channel:" + id(0xc3), severance.id])
+        let weekend = try XCTUnwrap(presented.rows[0].channels.first)
+        XCTAssertEqual(weekend.backdrop, BrowseImageKey(iid: id(0xb3), category: .backdrop))
+        let slot = try XCTUnwrap(weekend.slot)
+        let artwork = try XCTUnwrap(slot.backdrop)
+        let area = HomeChannelArt.placement(CGSize(width: 2000, height: 1000), crop: artwork,
+                                            in: CGSize(width: 180, height: 100))
+        XCTAssertEqual(area, CGRect(x: -10, y: 0, width: 200, height: 100))
+        let item = ContentId(kind: .movie, mediaId: id(0x101))
+        func fact(session: Int = 0xd3, revision: UInt64 = 7, phase: ChannelPhase = .paused,
+                  present: Bool = true) -> ChannelHomeFact {
+            ChannelHomeFact(channel: id(0xc3), title: "Weekend films", kind: .finite, session: id(session),
+                            revision: revision, phase: phase, programme: present ? item : nil,
+                            programmeTitle: present ? "Arrival" : nil)
+        }
+        XCTAssertEqual(slot.progress(for: fact()), 0.25)
+        XCTAssertNil(slot.progress(for: fact(revision: 8)))
+        XCTAssertNil(slot.progress(for: fact(session: 0xd4)))
+        XCTAssertNil(slot.progress(for: fact(phase: .exhausted)))
+        XCTAssertNil(slot.progress(for: fact(phase: .playing, present: false)))
         let cards = presented.rows[0].cards
         XCTAssertEqual(cards[0].open, BrowseDetailRoute(kind: .movie, media: BrowseID(id(0x101))!,
                                                          library: BrowseID(CorpusSession.movies)!))
         XCTAssertNil(cards[1].open, "An episode the cache cannot place opens nothing")
+    }
+
+    @MainActor
+    func testVisibleChannelSummariesShareOneReadAndNeverRequestSavedOrDepartedCards() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let root = "api/v1/channels"
+        let path = root + "/home-summaries"
+        let id = self.id(0xc3)
+        let user = fixture.data.features
+        fixture.json.answer(root + "/capabilities", corpus: ClientCoreCorpus.channelCapabilities)
+        func answer(_ payload: [String: Any]) throws -> NativeResponse {
+            let envelope: [String: Any] = ["status": "success", "data": payload]
+            return NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: envelope))
+        }
+        let caps: [String: Any] = ["version": 1, "presets": [], "home_summaries_version": 1]
+        fixture.json.answer(root + "/standard-desktop/capabilities", try answer(caps))
+        let message: [String: Any] = ["version": 1, "mode": ["revision": 0, "generation": 0],
+                                      "unavailable_channel_ids": [id], "cards": []]
+        fixture.json.answer(path, try answer(message))
+        let rows = HomeGuideRows()
+        let first = UUID()
+        let second = UUID()
+        let departed = UUID()
+        rows.show(first, channel: id, features: user)
+        rows.show(second, channel: id, features: user)
+        rows.show(departed, channel: self.id(0xc1), features: user)
+        rows.hide(first)
+        rows.hide(departed)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while rows.unavailable.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(rows.unavailable, Set([id]))
+        XCTAssertTrue(rows.details.isEmpty)
+        XCTAssertEqual(fixture.json.paths(), [root + "/capabilities", root + "/standard-desktop/capabilities", path])
+        guard case .json(let bytes) = fixture.json.requests.last?.body else { return XCTFail("Missing visible channel list") }
+        let query = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertEqual(query["channel_ids"] as? [String], [id])
+        rows.reset()
+        XCTAssertTrue(rows.unavailable.isEmpty)
+        fixture.json.held = [path]
+        rows.show(second, channel: id, features: user)
+        await fixture.json.waitForHeldRequest()
+        XCTAssertEqual(fixture.json.waitingCount, 1)
+        rows.reset()
+        fixture.data.follow(.signedOut(server: LibraryFixtures.server, reason: .signedOut))
+        fixture.json.release()
+        await fixture.ready()
+        XCTAssertTrue(rows.details.isEmpty)
+        XCTAssertTrue(rows.unavailable.isEmpty)
     }
 
     /// Once the series archive is cached, series, seasons and episodes are

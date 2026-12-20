@@ -99,6 +99,7 @@ public final class ClientAppModel {
                                  images: data.browseImages ?? UnavailableBrowseImages(), playback: nil,
                                  recovery: ClientBrowseRecovery(session: session, openDiagnostics: openDiagnostics))
             browse?.features = data.features
+            data.features?.channelHome = browse?.home
         } else {
             browse = nil
         }

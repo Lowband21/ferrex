@@ -103,6 +103,31 @@ public struct HomeFeedItem: Hashable, Sendable {
     }
 }
 
+/// A Home channel opens the guide for a new read. This projection contains
+/// no media route, player request or playback lease.
+struct HomeGuideCard: Hashable, Sendable {
+    let id: String
+    let title: String
+    let personal: Bool
+    let poster: BrowseImageKey?
+    let backdrop: BrowseImageKey?
+    let resumeIndex: Int?
+    var slot: HomeGuideSlot?
+
+    var key: String { "channel:\(id)" }
+}
+
+enum HomeRailItem: Hashable, Identifiable {
+    case media(HomeCard)
+    case channel(HomeGuideCard)
+    var id: String {
+        switch self {
+        case .media(let card): card.key
+        case .channel(let card): card.key
+        }
+    }
+}
+
 /// One server Home row. Membership comes only from the server.
 public struct HomeFeedRow: Hashable, Sendable {
     public let key: String
@@ -113,6 +138,7 @@ public struct HomeFeedRow: Hashable, Sendable {
     public let hidden: Bool
     public let state: HomeRowState
     public let items: [HomeFeedItem]
+    var channels = [HomeGuideCard]()
     public let reason: String?
     public let unavailableReason: String?
     /// The collection See all opens, for rows that have one.
@@ -200,6 +226,20 @@ public struct HomeRowPresentation: Hashable, Sendable, Identifiable {
     public let kind: HomeRowKind
     public let state: HomeRowState
     public fileprivate(set) var cards: [HomeCard]
+    var channels = [HomeGuideCard]()
+
+    var rail: [HomeRailItem] {
+        if kind == .channels { return channels.map(HomeRailItem.channel) }
+        var items = cards.map(HomeRailItem.media)
+        guard kind == .continueWatching else { return items }
+        // The server supplies absolute mixed ordinals. Insert from left to
+        // right so two adjacent channel slots do not displace each other.
+        for channel in channels.sorted(by: { ($0.resumeIndex ?? .max) < ($1.resumeIndex ?? .max) }) {
+            guard let index = channel.resumeIndex, index >= 0, index <= items.count else { continue }
+            items.insert(.channel(channel), at: index)
+        }
+        return items
+    }
     public let collection: BrowseID?
 
     public var id: String { key }
@@ -223,8 +263,7 @@ public struct HomePresentation: Hashable, Sendable {
         // Refreshing a retained Home never inserts a loading band that shifts its rows.
         let status: HomeStatus = raw == .loading && snapshot != nil ? .ready : raw
         let visible = (snapshot?.rows ?? []).filter { row in
-            // Channels rows wait on the Channels slice (U11).
-            !(row.hidden || row.state == .hidden || row.kind == .channels)
+            !(row.hidden || row.state == .hidden || (row.kind == .channels && row.channels.isEmpty))
         }
         let rows = visible.sorted { left, right in
             if left.pinned != right.pinned { return left.pinned }
@@ -260,13 +299,17 @@ public struct HomePresentation: Hashable, Sendable {
         let cards = row.state == .ready ? row.items.map { projectItem($0, in: row.kind, placements) } : []
         let subtitle: String = switch row.state {
         case .unavailable: row.unavailableReason ?? "This Home row is unavailable"
-        case .empty: "No items in this row"
+        case .empty: row.kind == .continueWatching && !row.channels.isEmpty ? "" : "No items in this row"
         case .ready, .hidden:
             [row.reason, row.kind == .collection ? "Preview · \(cards.count) items" : nil]
                 .compactMap { $0 }.joined(separator: " · ")
         }
-        return HomeRowPresentation(key: row.key, title: row.title, subtitle: subtitle, kind: row.kind,
-                                   state: row.state, cards: cards, collection: row.collection)
+        var result = HomeRowPresentation(key: row.key, title: row.title, subtitle: subtitle, kind: row.kind,
+                                         state: row.state, cards: cards, collection: row.collection)
+        if row.state == .ready || (row.state == .empty && row.kind == .continueWatching) {
+            result.channels = row.channels
+        }
+        return result
     }
 
     /// Keep the row order and occurrence keys that both scroll views use.

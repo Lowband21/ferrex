@@ -78,7 +78,7 @@ extension LiveFeatureData {
         }
     }
 
-    func channels(in session: FeatureSession) async throws -> ChannelDirectory {
+    func guideClient(in session: FeatureSession) async throws -> ChannelClientHandle {
         let data = try current(session)
         let base = try await channelClient(in: session)
         let client: ChannelClientHandle
@@ -91,9 +91,21 @@ extension LiveFeatureData {
             try Task.checkCancellation()
             client = base
         }
-        let cards = try await data.feature(client.directory(), in: session) { a in
+        return client
+    }
+
+    func channelCards(_ client: ChannelClientHandle, in session: FeatureSession) async throws -> [ChannelCard] {
+        let data = try current(session)
+        guard session.fullAccess else { throw FeatureRequestError.Unsupported }
+        return try await data.feature(client.directory(), in: session) { a in
             try client.cards(status: a.status, retryAfter: a.retryAfter, body: a.body)
         }
+    }
+
+    func channels(in session: FeatureSession) async throws -> ChannelDirectory {
+        let data = try current(session)
+        let client = try await guideClient(in: session)
+        let cards = try await channelCards(client, in: session)
         guard let device = data.verifiedIdentity?.deviceID.uuidString.lowercased() else { throw NativeRequestError.stale }
         let mode: ChannelModeView?
         do {
@@ -318,6 +330,8 @@ extension LiveFeatureData {
         let data = try current(session)
         guard session.fullAccess else { throw FeatureRequestError.Unsupported }
         let request = try change.request(grant: session.grant)
+        // An interrupted delivery can still change the shelf on the server.
+        defer { if self.session == session { channelHome?.invalidate() } }
         do {
             return try await data.feature(request, in: session, content: false) { a in
                 try change.decode(status: a.status, retryAfter: a.retryAfter, body: a.body)
