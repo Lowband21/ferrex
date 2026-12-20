@@ -1986,6 +1986,9 @@ fn search_parameters(state: &State) -> (String, Option<Id>) {
 fn finite_channel_scene(
     channels: &crate::domains::ui::channels::ChannelsState,
 ) -> String {
+    if let Some((scene, _)) = channels.editor_scene() {
+        return scene;
+    }
     if let Some(draft) = &channels.upcoming {
         return format!(
             "finite-order:{}:{}:{}:{}",
@@ -2011,6 +2014,20 @@ pub fn channels<'a>(
     use crate::domains::ui::channels::authoring::personal;
     let channels = &state.domains.ui.state.channels;
     if channels.personal_finite {
+        if let Some((scene, preferred)) = channels.editor_scene() {
+            let mut native =
+                scope_widget(state, content, scene, Some(preferred), false);
+            if channels.lineup.pending.is_some() {
+                native.saved = None;
+            }
+            native.reveal_on_layout = true;
+            native.reveal_on_reflow = true;
+            native.back = DomainMessage::Ui(channels.editor_back().into());
+            native.modal = true;
+            native.header = false;
+            native.allow_header = false;
+            return Element::new(native);
+        }
         let editor = channels.selected.and_then(|id| {
             let target = super::tenfoot::EditorTarget::FiniteChannel(id);
             super::tenfoot::editor_available(state, target).then(|| {

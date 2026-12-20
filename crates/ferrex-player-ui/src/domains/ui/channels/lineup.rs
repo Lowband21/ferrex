@@ -4,6 +4,7 @@ use super::*;
 use iced::widget::column;
 pub(super) mod changes;
 pub mod collection;
+pub mod tv;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
@@ -22,6 +23,8 @@ pub enum Action {
 
 #[derive(Default, Debug)]
 pub(crate) struct Workspace {
+    visit: Uuid,
+    entry: Option<tv::Entry>,
     pub(super) collections: Option<collection::Picker>,
     picked: Option<collection::Picked>,
     pub search: Option<Uuid>,
@@ -68,7 +71,10 @@ impl ChannelsState {
     }
     pub(super) fn begin_editor(&mut self) {
         self.reset_picker();
-        self.lineup = Workspace::default();
+        self.lineup = Workspace {
+            visit: Uuid::new_v4(),
+            ..Default::default()
+        };
     }
 
     pub(super) fn finish_search(
@@ -567,13 +573,14 @@ fn dialog<'a>(
     .max_width(c.scale(560.))
     .style(move |_| c.palette.panel(c.palette.panel));
     scrollable(container(card).padding(c.scale(20.)).center_x(Length::Fill))
+        .id("lineup-question")
         .height(Length::Fill)
         .into()
 }
 
 pub(super) fn control<'a>(
     c: authoring::personal::PresentationContext<'a>,
-    title: &'a str,
+    title: impl Into<String>,
     intent: ChannelsMessage,
     enabled: bool,
     primary: bool,
@@ -594,7 +601,12 @@ pub(super) fn control<'a>(
     } else {
         theme::Button::Secondary
     };
+    let title = title.into();
     let key = match &intent {
+        ChannelsMessage::LineupEditor(tv::Message::Open(field)) => {
+            format!("field:{field:?}")
+        }
+        ChannelsMessage::RetryRetainedSave(id) => format!("retry:{id}"),
         ChannelsMessage::Collection(collection::Message::Use(_, id)) => {
             format!("collection:{}", id.0)
         }
@@ -639,14 +651,32 @@ pub(super) fn control<'a>(
         }
         _ => intent,
     };
-    let event: UiMessage = intent.into();
+    let s = &c.root.domains.ui.state.channels;
+    let event: UiMessage = if c.root.interface_mode.is_tenfoot()
+        && s.personal_finite
+        && s.draft.is_some()
+    {
+        tv::bind(s, intent).into()
+    } else {
+        intent.into()
+    };
     let b = button(
-        text(title).size(c.root.domains.ui.state.size_provider.scale_font(15.)),
+        text(title).size(
+            c.root
+                .domains
+                .ui
+                .state
+                .size_provider
+                .scale_font(if c.tv_editor() { 21. } else { 15. }),
+        ),
     )
     .padding([c.scale(9.), c.scale(14.)])
     .on_press_maybe(enabled.then(|| event.clone()))
     .style(style.style());
-    if enabled {
+    if primary && enabled && c.tv_editor() {
+        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring(
+            b,event,c.scale(1.),iced::widget::Id::from(format!("lineup:{key}")),c.palette.background)
+    } else if enabled {
         keyboard_action_with_id(
             b,
             event,
@@ -697,11 +727,16 @@ pub(super) fn editor<'a>(
     let c = Context::new(state).measured(bounds);
     let s = &state.domains.ui.state.channels;
     let limit = d.policy.max_entries;
-    let name = text_input("Channel name", &d.title)
-        .padding(c.scale(10.))
-        .on_input_maybe(
-            enabled.then_some(|v| ChannelsMessage::Title(v).into()),
-        );
+    let name = tv::input(
+        c,
+        tv::Field::Name,
+        enabled,
+        text_input("Channel name", &d.title)
+            .padding(c.scale(10.))
+            .on_input_maybe(
+                enabled.then_some(|v| ChannelsMessage::Title(v).into()),
+            ),
+    );
     let mut body=column![
         row![
             c.label(if d.editing.is_some(){"Edit saved lineup"}else{"Build a lineup"},25.).width(Length::Fill),
@@ -712,7 +747,7 @@ pub(super) fn editor<'a>(
     ].spacing(c.scale(12.)).width(Length::Fill);
     let limits = row![
         c.label("Lineup limit", 16.),
-        if enabled && bounds.width > c.scale(500.) {
+        if enabled && !c.tv_editor() && bounds.width > c.scale(500.) {
             Element::from(
                 iced::widget::slider(
                     1..=CHANNEL_MAX_ENTRIES as u16,
@@ -880,11 +915,11 @@ pub(super) fn editor<'a>(
             c.label("Match all filters",18.),
             c.muted("Leave a field blank to include anything. The server orders the results and expands available unwatched episodes, excluding specials.",15.),
             c.label("Title contains",14.),
-            text_input("Any title",&d.filter_title).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::FilterTitle(v).into())),
+            tv::input(c,tv::Field::Title,enabled,text_input("Any title",&d.filter_title).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::FilterTitle(v).into()))),
             c.label("Genre",14.),
-            text_input("Any genre",&d.genre).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::Genre(v).into())),
+            tv::input(c,tv::Field::Genre,enabled,text_input("Any genre",&d.genre).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::Genre(v).into()))),
             c.label("Maximum runtime in minutes",14.),
-            text_input("Any duration",&d.max_runtime).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::Runtime(v).into())),
+            tv::input(c,tv::Field::Runtime,enabled,text_input("Any duration",&d.max_runtime).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::Runtime(v).into()))),
         ].spacing(c.scale(9.));
         body = body.push(panel(c, filters));
     }
@@ -899,20 +934,30 @@ fn results<'a>(
     let s = &c.root.domains.ui.state.channels;
     let searching = s.lineup.search.is_some();
     let allowed = enabled && !searching && !s.picker_query.trim().is_empty();
-    let search = text_input("Movie, series or episode", &s.picker_query)
-        .padding(c.scale(10.))
-        .on_input_maybe(
-            enabled.then_some(|v| ChannelsMessage::SearchText(v).into()),
-        )
-        .on_submit_maybe(allowed.then(|| ChannelsMessage::Search.into()));
+    let search = tv::input(
+        c,
+        tv::Field::Search,
+        enabled,
+        text_input("Movie, series or episode", &s.picker_query)
+            .padding(c.scale(10.))
+            .on_input_maybe(
+                enabled.then_some(|v| ChannelsMessage::SearchText(v).into()),
+            )
+            .on_submit_maybe(allowed.then(|| ChannelsMessage::Search.into())),
+    );
     let mut content = column![
         c.label("Find titles", 18.),
-        row![
-            search,
-            control(c, "Search", ChannelsMessage::Search, allowed, false)
-        ]
-        .spacing(c.scale(10.))
-        .align_y(Alignment::Center),
+        if c.tv_editor() {
+            search
+        } else {
+            row![
+                search,
+                control(c, "Search", ChannelsMessage::Search, allowed, false)
+            ]
+            .spacing(c.scale(10.))
+            .align_y(Alignment::Center)
+            .into()
+        },
     ]
     .spacing(c.scale(10.))
     .width(Length::Fill);

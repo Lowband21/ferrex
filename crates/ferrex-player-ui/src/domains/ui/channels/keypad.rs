@@ -12,6 +12,7 @@ pub enum Key {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
     Name,
+    Text,
     Search,
     Number,
     Minutes,

@@ -586,7 +586,10 @@ fn finite_actions_menu<'a>(state: &'a State) -> Element<'a, UiMessage> {
 /// prefers the immutable in-flight snapshot over a mutable draft or preview.
 pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
     let s = &state.domains.ui.state.channels;
-    if !s.available || s.upcoming.is_some() {
+    if (!s.available
+        && !(state.interface_mode.is_tenfoot() && s.draft.is_some()))
+        || s.upcoming.is_some()
+    {
         return None;
     }
     let preview = s
@@ -992,12 +995,15 @@ fn surface<'a>(
     let inventory;
     if reviewing {
         let preview = preview.unwrap();
-        for warning in &preview.warnings {
-            content = content.push(label(state, warning, 13.0).color(p.muted));
-        }
-        for (index, entry) in preview.entries.iter().enumerate() {
-            content =
-                content.push(entry_row(state, p, entry, index, false, None));
+        if !state.interface_mode.is_tenfoot() {
+            for warning in &preview.warnings {
+                content =
+                    content.push(label(state, warning, 13.0).color(p.muted));
+            }
+            for (index, entry) in preview.entries.iter().enumerate() {
+                content = content
+                    .push(entry_row(state, p, entry, index, false, None));
+            }
         }
         let phase = s.save_attempt.as_ref().map(|a| a.phase);
         let expired = phase.is_none() && super::lineup::expired(preview);
@@ -1106,6 +1112,16 @@ fn surface<'a>(
                     ),
                 false,
             ));
+        }
+        if state.interface_mode.is_tenfoot() {
+            return tv_review(
+                state,
+                bounds,
+                preview,
+                heading,
+                explanation,
+                &controls,
+            );
         }
         let copy = column![
             label(state, heading, 16.0),
@@ -1339,6 +1355,104 @@ fn surface<'a>(
     }
 }
 
+/// Keep the whole order reachable with a remote before offering Save.
+/// The desktop and couch buttons come from the same checked action list.
+fn tv_review<'a>(
+    state: &'a State,
+    bounds: Size,
+    preview: &'a ChannelPreview,
+    heading: &str,
+    explanation: &str,
+    controls: &[FiniteControl],
+) -> Element<'a, UiMessage> {
+    use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
+    let p = Palette::new(state);
+    let c =
+        authoring::personal::PresentationContext::new(state).measured(bounds);
+    let s = &state.domains.ui.state.channels;
+    let mut rows = column![
+        c.label(&preview.request.title, 23.),
+        c.muted(
+            format!(
+                "{} {}  ·  Stops at the end",
+                preview.entries.len(),
+                if preview.entries.len() == 1 {
+                    "title"
+                } else {
+                    "titles"
+                }
+            ),
+            17.
+        )
+    ]
+    .spacing(c.scale(12.))
+    .width(Length::Fill);
+    if s.draft.as_ref().is_some_and(|d| d.editing.is_some()) {
+        rows=rows.push(c.muted("Resume keeps your current order. Exit playback to start the updated lineup.",17.));
+    }
+    for message in [
+        s.preview_notice.as_ref(),
+        s.runtime_notice.as_ref(),
+        s.error.as_ref().filter(|_| s.save_attempt.is_none()),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(preview.warnings.iter())
+    {
+        rows = rows.push(c.muted(message, 17.));
+    }
+    for (index, item) in preview.entries.iter().enumerate() {
+        let id = if index == 0 {
+            iced::widget::Id::from("lineup:first")
+        } else {
+            iced::widget::Id::from(format!(
+                "lineup:preview:{}",
+                item.occurrence_id
+            ))
+        };
+        rows = rows.push(keyboard_action_with_id(
+            entry_row_with_mode(state, p, item, index, false, None, true),
+            UiMessage::NoOp,
+            c.scale(1.),
+            id,
+        ));
+    }
+    let mut actions = row![].spacing(c.scale(10.));
+    for control in controls {
+        actions = actions.push(lineup::control(
+            c,
+            control.title,
+            control.message.clone(),
+            control.enabled,
+            control.primary,
+        ));
+    }
+    let footer = column![
+        c.label(heading.to_string(), 18.).color(p.accent),
+        c.muted(explanation.to_string(), 16.),
+        actions.wrap(),
+    ]
+    .spacing(c.scale(8.));
+    container(
+        column![
+            scrollable(
+                container(rows)
+                    .padding(iced::Padding::ZERO.right(c.scale(18.)))
+                    .width(Length::Fill)
+            )
+            .id("lineup-review-rows")
+            .height(Length::Fill),
+            container(scrollable(footer).id("lineup-review-actions"))
+                .max_height(bounds.height * 0.38),
+        ]
+        .spacing(c.scale(16.)),
+    )
+    .padding(c.scale(20.))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(move |_| p.panel(p.background))
+    .into()
+}
 fn entry_row<'a>(
     state: &'a State,
     p: Palette,

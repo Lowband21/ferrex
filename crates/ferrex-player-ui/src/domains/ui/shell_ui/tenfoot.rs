@@ -42,6 +42,7 @@ pub enum EditorTarget {
     ChannelSettings(Uuid),
     ChannelSource { channel_id: Uuid, source_id: Uuid },
     RetainedChannelDraft,
+    RetainedLineupDraft(Uuid),
     FiniteChannel(Uuid),
     Settings(SettingsSection),
     Libraries,
@@ -513,6 +514,15 @@ pub fn editor_available(state: &State, target: EditorTarget) -> bool {
                             .any(|l| l.enabled)
                 }
         }
+        EditorTarget::RetainedLineupDraft(generation) => {
+            matches!(state.domains.ui.state.view, ViewState::Channels)
+                && state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .can_open_lineup_draft(generation)
+        }
         EditorTarget::FiniteChannel(id) => finite_available(state, id),
         EditorTarget::Settings(section) => match section {
             SettingsSection::Libraries => {
@@ -625,17 +635,18 @@ pub fn enter_editor(
         viewport,
         library,
         header_focus: state.domains.ui.state.tenfoot_shell.header_focus,
-        personal: matches!(state.domains.ui.state.view, ViewState::Channels)
-            .then(|| {
-                state
-                    .domains
-                    .ui
-                    .state
-                    .channels
-                    .personal
-                    .editor_presentation_return()
-            })
-            .flatten(),
+        personal: (matches!(state.domains.ui.state.view, ViewState::Channels)
+            && !matches!(target, EditorTarget::RetainedLineupDraft(_)))
+        .then(|| {
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal
+                .editor_presentation_return()
+        })
+        .flatten(),
         search,
     });
     let suspend = if search.is_some() {
@@ -676,6 +687,10 @@ pub fn enter_editor(
                 state,
                 ChannelsMessage::Personal(personal::Message::Guide(action)),
             )
+        }
+        // The current form already owns the draft, preview and return path.
+        EditorTarget::RetainedLineupDraft(_) => {
+            DomainUpdateResult::task(Task::none())
         }
         EditorTarget::FiniteChannel(id) => enter_finite(state, id),
         EditorTarget::Channel(id) => {
@@ -1699,33 +1714,36 @@ pub fn content_input(
         }
         Some(Route::Channels) if action == SpatialAction::Back => {
             let channels = &state.domains.ui.state.channels;
-            let back = if let Some(draft) = &channels.upcoming {
-                if draft.discarding() {
-                    ChannelsMessage::TailDiscardPrompt(false)
-                } else if draft.is_reviewed()
-                    && channels.commands.pending.is_none()
-                    && !channels.busy
-                {
-                    ChannelsMessage::EditTail
-                } else if !draft.is_dirty()
-                    && channels.commands.pending.is_none()
-                    && !channels.busy
-                {
-                    ChannelsMessage::DiscardTail
+            let back =
+                if channels.draft.is_some() && channels.upcoming.is_none() {
+                    channels.editor_back()
+                } else if let Some(draft) = &channels.upcoming {
+                    if draft.discarding() {
+                        ChannelsMessage::TailDiscardPrompt(false)
+                    } else if draft.is_reviewed()
+                        && channels.commands.pending.is_none()
+                        && !channels.busy
+                    {
+                        ChannelsMessage::EditTail
+                    } else if !draft.is_dirty()
+                        && channels.commands.pending.is_none()
+                        && !channels.busy
+                    {
+                        ChannelsMessage::DiscardTail
+                    } else {
+                        ChannelsMessage::PersonalDirectory
+                    }
+                } else if let Some(token) = channels.ending_lineup() {
+                    ChannelsMessage::GuideNext(
+                        channels::lineup::GuideAdvance::Cancel(token),
+                    )
+                } else if let Some(order) = channels.reviewing_saved_order() {
+                    ChannelsMessage::SavedOrder(
+                        channels::lineup::OrderAction::Cancel(order),
+                    )
                 } else {
                     ChannelsMessage::PersonalDirectory
-                }
-            } else if let Some(token) = channels.ending_lineup() {
-                ChannelsMessage::GuideNext(
-                    channels::lineup::GuideAdvance::Cancel(token),
-                )
-            } else if let Some(order) = channels.reviewing_saved_order() {
-                ChannelsMessage::SavedOrder(
-                    channels::lineup::OrderAction::Cancel(order),
-                )
-            } else {
-                ChannelsMessage::PersonalDirectory
-            };
+                };
             channels::update(state, back)
         }
         _ => match action {

@@ -121,6 +121,13 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
         bind_io(state, authority);
     }
     let visible = visible(state);
+    if !state.interface_mode.is_tenfoot()
+        || !state.domains.ui.state.channels.personal_finite
+        || !matches!(state.domains.ui.state.view, ViewState::Channels)
+        || state.domains.search.state.presentation.is_open()
+    {
+        state.domains.ui.state.channels.close_lineup_input();
+    }
     if !state.interface_mode.is_tenfoot() {
         state.domains.ui.state.channels.personal.close_keypad();
     }

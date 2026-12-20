@@ -25,6 +25,7 @@ pub(super) fn view<'a>(
     let accept = match input.kind {
         Kind::Search => "Search",
         Kind::Name => "Use name",
+        Kind::Text => "Use text",
         _ => "Use value",
     };
     let button = |id: String, label: String, key: Key, selected: bool| {

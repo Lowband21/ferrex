@@ -273,7 +273,13 @@ fn creation<'a>(
         if order {
             Some(controls::message(Message::Guide(Action::ContinueLineup)))
         } else {
-            editor(lineup)
+            editor(lineup).map(|_| {
+                controls::message(Message::Guide(if resume {
+                    Action::ContinueLineup
+                } else {
+                    Action::NewLineup
+                }))
+            })
         },
     ));
     if state.draft.is_none() {
@@ -326,9 +332,22 @@ fn creation<'a>(
             false,
         ));
     }
+    if !order && let Some(open) = editor(lineup) {
+        choices = choices.push(controls::domain_action(
+            c,
+            iced::widget::Id::from("tenfoot-lineup-desktop"),
+            if resume {
+                "Continue lineup in Desktop mode"
+            } else {
+                "Build in Desktop mode"
+            },
+            Some(open),
+            false,
+        ));
+    }
     column![
         c.muted(
-            "Use the remote to set up a personal channel. Fixed lineups open in Desktop mode.",
+            "Choose a starting point. Review what plays before you save.",
             23.
         ),
         choices.wrap()

@@ -105,3 +105,111 @@ fn native_channel_review_edit_and_unknown_save_at_large_scale() {
     assert_eq!(requests[0], requests[1]);
     assert!(api.channel_acceptance_effects().is_empty());
 }
+
+#[test]
+#[ignore = "native WGPU, isolated XDG directories and cold fixture artwork required"]
+fn native_tenfoot_lineup_form_review_and_same_save_retry() {
+    use super::collection_save_tests::stage_live;
+    use crate::state::InterfaceMode;
+    use Step::Input as I;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let output =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&output).unwrap();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let size = Size::new(1280., 720.);
+    let (mut state, api) = presets::channels::acceptance_fixture(&config);
+    state.interface_mode = InterfaceMode::TenFoot;
+    state.domains.ui.state.tenfoot_shell.header_focus = None;
+    let accepted = state.domains.ui.state.channels.preview.clone().unwrap();
+    state = stage_live(
+        state,
+        &[I("click \"Edit lineup\"")],
+        &output.join("couch-lineup.png"),
+        size,
+    );
+    assert!(state.domains.ui.state.channels.preview.is_none());
+    state = stage_live(
+        state,
+        &[I("type enter"), I("click \"Clear\""), I("type escape")],
+        &output.join("couch-name-cancelled.png"),
+        size,
+    );
+    let s = &state.domains.ui.state.channels;
+    assert_eq!(s.draft.as_ref().unwrap().title, accepted.request.title);
+    let generation = s.draft_generation;
+    state = stage_live(
+        state,
+        &[I("click \"Desktop editor\"")],
+        &output.join("couch-desktop.png"),
+        size,
+    );
+    assert_eq!(state.interface_mode, InterfaceMode::Desktop);
+    assert_eq!(state.domains.ui.state.channels.draft_generation, generation);
+    state = stage_live(
+        state,
+        &[I("click \"Return to couch view\"")],
+        &output.join("couch-return.png"),
+        size,
+    );
+    assert!(state.interface_mode.is_tenfoot());
+    let s = &state.domains.ui.state.channels;
+    assert!(s.draft.is_some());
+    assert_eq!(s.draft_generation, generation);
+    assert_eq!(s.draft.as_ref().unwrap().title, accepted.request.title);
+    state = stage_live(
+        state,
+        &[I("click \"Discard draft\""), I("type enter")],
+        &output.join("couch-lineup-kept.png"),
+        size,
+    );
+    assert!(state.domains.ui.state.channels.draft.is_some());
+    state = stage_live(
+        state,
+        &[I("click \"Review lineup\"")],
+        &output.join("couch-review.png"),
+        size,
+    );
+    let reviewed = state.domains.ui.state.channels.preview.clone().unwrap();
+    assert_ne!(reviewed.preview_id, accepted.preview_id);
+    assert!(
+        reviewed
+            .entries
+            .iter()
+            .map(|e| e.media_id)
+            .eq(accepted.entries.iter().map(|e| e.media_id))
+    );
+    assert!(api.channel_acceptance_save_requests().is_empty());
+    api.lose_next_channel_acceptance_save_response().unwrap();
+    state = stage_live(
+        state,
+        &[I("click \"Save channel\"")],
+        &output.join("couch-unknown.png"),
+        size,
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .save_attempt
+            .as_ref()
+            .unwrap()
+            .phase,
+        Phase::Unknown
+    );
+    state = stage_live(
+        state,
+        &[I("click \"Retry save\"")],
+        &output.join("couch-saved.png"),
+        size,
+    );
+    assert!(state.domains.ui.state.channels.draft.is_none());
+    assert!(state.interface_mode.is_tenfoot());
+    let writes = api.channel_acceptance_save_requests();
+    assert_eq!(writes.len(), 2);
+    assert_eq!(writes[0], writes[1]);
+    assert!(api.channel_acceptance_effects().is_empty());
+}

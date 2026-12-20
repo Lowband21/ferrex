@@ -80,20 +80,24 @@ impl<'a> Context<'a> {
     /// region on TV needs a stable target so moving focus reveals the field.
     pub fn tv_editor(self) -> bool {
         self.root.interface_mode.is_tenfoot()
-            && matches!(
-                self.root
-                    .domains
-                    .ui
-                    .state
-                    .channels
-                    .personal
-                    .presentation
-                    .route,
-                Route::Sources(_)
-                    | Route::Picker(_)
-                    | Route::SourceSettings(..)
-                    | Route::TurnSettings(_)
-            )
+            && if self.root.domains.ui.state.channels.personal_finite {
+                self.root.domains.ui.state.channels.draft.is_some()
+            } else {
+                matches!(
+                    self.root
+                        .domains
+                        .ui
+                        .state
+                        .channels
+                        .personal
+                        .presentation
+                        .route,
+                    Route::Sources(_)
+                        | Route::Picker(_)
+                        | Route::SourceSettings(..)
+                        | Route::TurnSettings(_)
+                )
+            }
     }
     pub fn split(
         self,

@@ -15,8 +15,8 @@ pub struct Choice {
 
 #[derive(Debug, Default)]
 pub(in crate::domains::ui::channels) struct Picker {
-    visit: Uuid,
-    query: String,
+    pub(super) visit: Uuid,
+    pub(super) query: String,
     labels: Vec<Choice>,
     loading: Option<Uuid>,
     next: Option<String>,
@@ -313,8 +313,8 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
     let mut body=column![
         header,
         c.muted("Use one of your private collections. The lineup is fixed when saved. Review the order again to include later changes.",15.),
-        text_input("Find a collection",&p.query).on_input(move|value|ChannelsMessage::Collection(Message::Query(visit,value)).into())
-            .padding(c.scale(10.)).size(c.scale(16.))
+        tv::input(c,tv::Field::Collection(visit),!s.busy,text_input("Find a collection",&p.query).on_input(move|value|ChannelsMessage::Collection(Message::Query(visit,value)).into())
+            .padding(c.scale(10.)).size(c.scale(16.)))
     ].spacing(c.scale(14.)).width(Length::Fill);
     let mut matches = 0;
     for row in p
@@ -373,6 +373,7 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
         .padding(c.scale(22.));
     Some(
         scrollable(container(inner).center_x(Length::Fill))
+            .id("lineup-collection-picker")
             .height(Length::Fill)
             .into(),
     )

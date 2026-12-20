@@ -300,6 +300,7 @@ pub enum ChannelsMessage {
     Search,
     SearchLoaded(Uuid, Result<Vec<CollectionPickerItem>, String>),
     Lineup(lineup::Action),
+    LineupEditor(lineup::tv::Message),
     Collection(lineup::collection::Message),
     Programme(lineup::Programme),
     SavedOrder(lineup::OrderAction),
@@ -977,6 +978,9 @@ pub fn update(
     if let ChannelsMessage::PlayerRecovery(choice) = message {
         return player_recovery::choose(state, choice);
     }
+    if let ChannelsMessage::LineupEditor(action) = message {
+        return lineup::tv::update(state, action);
+    }
     if let ChannelsMessage::GuideNext(choice) = message {
         if matches!(state.domains.ui.state.view, ViewState::Channels)
             && state.domains.ui.state.channels.personal_finite
@@ -1041,6 +1045,7 @@ pub fn update(
         ));
     }
     if matches!(message, ChannelsMessage::PersonalDirectory) {
+        state.domains.ui.state.channels.close_lineup_input();
         state.domains.ui.state.channels.lineup.collections = None;
         state.domains.ui.state.channels.lineup.pending = None;
         state.domains.ui.state.channels.lineup.archive = None;
@@ -1329,6 +1334,7 @@ pub fn update(
         | ChannelsMessage::PersonalDirectory
         | ChannelsMessage::Collection(_)
         | ChannelsMessage::Lineup(_)
+        | ChannelsMessage::LineupEditor(_)
         | ChannelsMessage::GuideNext(_)
         | ChannelsMessage::PlayerRecovery(_)
         | ChannelsMessage::Programme(_)

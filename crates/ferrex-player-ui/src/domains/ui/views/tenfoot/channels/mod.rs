@@ -38,6 +38,24 @@ pub fn view_with_editor<'a>(
 ) -> Element<'a, DomainMessage> {
     let channels = &root.domains.ui.state.channels;
     if channels.personal_finite {
+        if channels.draft.is_some() && channels.upcoming.is_none() {
+            use crate::domains::ui::channels::{ChannelsMessage, lineup::tv};
+            if let Some(entry) = channels.lineup_input() {
+                return input::view(
+                    PresentationContext::new(root),
+                    entry,
+                    |id, key| {
+                        DomainMessage::Ui(
+                            ChannelsMessage::LineupEditor(tv::Message::Enter(
+                                id, key,
+                            ))
+                            .into(),
+                        )
+                    },
+                );
+            }
+            return tv::view(root).map(DomainMessage::Ui);
+        }
         let target = channels.selected.map(EditorTarget::FiniteChannel);
         return crate::domains::ui::channels::finite_tenfoot_view(
             root,

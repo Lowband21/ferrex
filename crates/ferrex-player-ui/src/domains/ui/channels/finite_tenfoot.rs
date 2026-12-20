@@ -1,5 +1,5 @@
-//! Couch projection of the existing finite controller. Editor actions are
-//! supplied by Foundation's typed FiniteChannel editor/return admission.
+//! The TV editor uses the same draft and admission checks as the explicit
+//! Desktop handoff. Neither an edit nor a preview starts playback.
 #[path = "finite_tenfoot_upcoming.rs"]
 mod upcoming;
 use super::{Palette, entry_row_with_mode, label, status};
@@ -275,6 +275,23 @@ pub fn finite_tenfoot_actions(
             false,
         ));
     }
+    if idle
+        && s.available
+        && editor.is_some()
+        && s.draft.is_none()
+        && s.definitions
+            .iter()
+            .any(|d| Some(d.id) == s.selected && !d.archived)
+    {
+        actions.push(action(
+            s,
+            "edit-here",
+            "Edit saved lineup",
+            lineup::tv::bind(s, ChannelsMessage::Edit),
+            true,
+            false,
+        ));
+    }
     actions.push(FiniteAction {
         id: id(s.selected, "editor"),
         title: if s.draft.is_some() {
@@ -390,8 +407,7 @@ fn control<'a>(
     }
 }
 
-/// Session edits use the remote. Changes to the saved source keep the typed
-/// desktop editor handoff and its return location.
+/// The saved source and the current session have separate editing actions.
 pub fn finite_tenfoot_view<'a>(
     root: &'a State,
     editor: Option<DomainMessage>,
