@@ -92,6 +92,30 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
 }
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelFeatureAdapterTest {
+    @Test fun reviewKeepsThePreviewUntilAnEditAndNeverCommitsSourceSettings() = runTest {
+        val rig = FeatureRig(backgroundScope)
+        rig.bind(); runCurrent()
+        assertTrue(rig.new(ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft()))))
+        val form = rig.key()
+        assertTrue(rig.adapter.editNavigation(form) { it.copy(sourceEditor = CH_SOURCE) })
+        val settings = ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Independent, IndependentStart.Beginning, CaughtUp.Wait)
+        assertTrue(rig.adapter.edit(form, ChannelFormEdit.SourceSettings(CH_SOURCE, settings)))
+        assertFalse(rig.adapter.editNavigation(form) { it.copy(reviewing = true) })
+        assertTrue(rig.adapter.editNavigation(form) { it.copy(sourceEditor = null) })
+        val ready = rig.key()
+        assertTrue(rig.adapter.previewCurrent(ready))
+        assertTrue(rig.adapter.editNavigation(ready) { it.copy(reviewing = true) }); runCurrent()
+        val reviewed = rig.adapter.snapshot().authoring!!
+        assertTrue(reviewed.form.navigation.reviewing)
+        assertEquals(ready, reviewed.form.key)
+        assertTrue(reviewed.canSave)
+        assertTrue(rig.adapter.editNavigation(ready) { it.copy(reviewing = false) })
+        assertTrue(rig.adapter.edit(ready, ChannelFormEdit.Title("A different name")))
+        assertFalse(rig.adapter.saveCurrent(ready))
+        assertFalse(rig.adapter.snapshot().authoring!!.canSave)
+        assertTrue(rig.transport.mutations.isEmpty())
+    }
+
     @Test fun onlyTheSameLocalSelectionWithoutAnEngineCanExitFromTheGuide() = runTest {
         val rig = FeatureRig(backgroundScope)
         rig.bind(); runCurrent()

@@ -179,6 +179,7 @@ internal class ChannelFeatureAdapter(
         var next = change(active.navigation)
         if (next.sourceEditor != active.navigation.sourceEditor || next.pickedSource != active.navigation.pickedSource)
             next = next.copy(settingsViewport = ChannelAuthoringViewport())
+        if (next.reviewing && (next.picker != null || next.sourceEditor != null || next.pickedSource != null)) return false
         if (next.picker != null && next.picker !in setOf("personal", "collection", "manual")) return false
         if (next.sourceEditor != null && (active.draft as? ChannelAuthoringDraft.Personal)?.request?.draft?.sources
                 ?.none { it.source_id == next.sourceEditor } != false) return false

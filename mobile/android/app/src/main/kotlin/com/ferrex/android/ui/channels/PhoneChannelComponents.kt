@@ -56,9 +56,10 @@ internal fun ChannelButton(label: String, enabled: Boolean = true, primary: Bool
 }
 /** Reserve each button's full label and padding before sharing the remaining width. */
 @Composable
-internal fun ChannelAuthoringActions(saveLabel: String, canSave: Boolean, onCancel: () -> Unit, onSave: () -> Unit) {
+internal fun ChannelAuthoringActions(saveLabel: String, canSave: Boolean, onCancel: () -> Unit, onSave: () -> Unit,
+    cancelLabel: String = "Cancel", cancelEnabled: Boolean = true) {
     Layout(modifier = Modifier.fillMaxWidth(), content = {
-        ChannelButton("Cancel", onClick = onCancel)
+        ChannelButton(cancelLabel, cancelEnabled, onClick = onCancel)
         ChannelButton(saveLabel, canSave, true, onClick = onSave)
     }) { buttons, constraints ->
         val gap = 12.dp.roundToPx()

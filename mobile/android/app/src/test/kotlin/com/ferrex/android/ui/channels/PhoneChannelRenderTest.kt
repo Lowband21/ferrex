@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
+import androidx.compose.ui.semantics.*
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -69,6 +71,22 @@ class PhoneChannelRenderTest {
                     View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
                 root.layout(0, 0, 1080, 900)
             }
+        }
+        fun tap(label: String) {
+            settle()
+            fun views(root: View): List<View> = listOf(root) + if (root is ViewGroup)
+                (0 until root.childCount).flatMap { views(root.getChildAt(it)) } else emptyList()
+            fun tree(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::tree)
+            val owner = views(activity.get().window.decorView).firstNotNullOf { view ->
+                view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
+                    ?.invoke(view) as? SemanticsOwner
+            }
+            val node = tree(owner.rootSemanticsNode).single { node ->
+                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
+            }
+            assertNull(node.config.getOrNull(SemanticsProperties.Disabled))
+            assertTrue(node.config[SemanticsActions.OnClick].action!!.invoke())
+            settle()
         }
         override fun close() {
             activity.pause().stop().destroy()
@@ -162,10 +180,41 @@ class PhoneChannelRenderTest {
             assertNotSame(next, visible)
         } finally { screen.close(); scope.cancel() }
     }
-    @Test fun captureApprovedProductionLeavesAtBothDeclaredPhoneProfiles() {
-        captureScenes(listOf("guide", "empty", "board", "sources", "source-editor"))
+    @Test fun onlyExplicitConfirmationAfterReviewSavesTheDraft() {
+        val binding = channelBinding()
+        val draft = ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft()))
+        val form = ChannelAuthoringForm(ChannelFormKey(binding, 1, 1), null, draft)
+        val choices = ChannelAuthoringChoices(listOf(SourceOrder.ShuffledRounds), listOf("one_item"), listOf(CollectionProcessing.AfterTurn),
+            listOf(ProgressPolicy.Independent), listOf(IndependentStart.Beginning), listOf(CaughtUp.Wait))
+        val sources = listOf(ChannelAuthoringSourceRow(personalDraft().sources.single(), "The Good Place", null,
+            ChannelStartingPointState.Selected, emptyList()))
+        var saves = 0
+        val reviewing = mutableStateOf(false)
+        PhoneScreen {
+            FerrexTheme {
+                PhoneChannelTheme {
+                    val active = form.copy(navigation = ChannelAuthoringNavigation(reviewing = reviewing.value))
+                    val preview = previewResult(binding, draft.request)
+                    PhoneChannelAuthoring(ChannelAuthoringReadModel.Personal(active, emptyList(), sources, choices, preview, true, true),
+                        true, rememberLazyListState(), emptyList(), { null }, { null }, { null }, {}, {}, {}, {}, {},
+                        { saves++ }, { error("A current preview must be reused") }, { _, _, _ -> }, {}, onReview = { reviewing.value = it })
+                }
+            }
+        }.use { screen ->
+            screen.tap("Review lineup")
+            assertTrue(reviewing.value)
+            screen.tap("Back to edit")
+            assertFalse(reviewing.value)
+            screen.tap("Review lineup")
+            assertEquals(0, saves)
+            screen.tap("Create channel")
+            assertEquals(1, saves)
+        }
     }
-    @Test fun captureProposedTurnLengthControlsAtBothDeclaredProfiles() {
+    @Test fun captureApprovedProductionLeavesAtBothDeclaredPhoneProfiles() {
+        captureScenes(listOf("guide", "empty", "board", "sources", "review", "source-editor"))
+    }
+    @Test fun turnLengthAndValidationAtBothDeclaredProfiles() {
         captureScenes(listOf("turn-count", "turn-duration", "turn-count-error"))
     }
     private fun captureScenes(scenes: List<String>) {
@@ -240,17 +289,17 @@ private fun CaptureScene(scene: String, longTitles: Boolean) {
             ChannelAuthoringSourceRow(second, "The Good Place", null, ChannelStartingPointState.NotApplicable, emptyList())), choices, null, true, false),
             true, rememberLazyListState(), emptyList(), { null }, { null }, { null },
             onEdit = {}, onPick = {}, onSource = {}, onBack = {}, onCancel = {}, onSave = {}, onPreview = {}, artwork = artwork, recovery = {})
-        "turn-count", "turn-duration", "turn-count-error" -> {
+        "review", "turn-count", "turn-duration", "turn-count-error" -> {
             val proposed = ChannelAuthoringReadModel.Personal(form, if (invalidTurn) listOf(ChannelFormIssue("episodes", "channel_turn_count_required")) else emptyList(), listOf(
                 ChannelAuthoringSourceRow(source, "Favorite sitcoms", null, ChannelStartingPointState.Retained, emptyList()),
                 ChannelAuthoringSourceRow(second, "The Good Place", null, ChannelStartingPointState.NotApplicable, emptyList())),
                 choices.copy(turnLengthKinds = listOf("one_item", "episode_count", "approximate_time"), maxTurnItems = 50),
                 if (invalidTurn) null else previewResult(binding, (form.draft as ChannelAuthoringDraft.Personal).request), !invalidTurn, !invalidTurn)
-            PhoneChannelAuthoring(proposed, true, rememberLazyListState(), emptyList(), { null }, { null }, { null },
-                onEdit = {}, onPick = {}, onSource = {}, onBack = {}, onCancel = {}, onSave = {}, onPreview = {}, artwork = artwork, recovery = {})
+            if (scene == "review") ChannelPreviewReview(proposed, { "The Good Place" }, { null }, artwork, {}, {}, {}, {}, false)
+            else PhoneChannelTurnLengthControls(proposed, true) {}
         }
         else -> PhoneChannelSourceEditor(if (longTitles) "Favorite sitcoms for long evenings and weekend mornings" else "Favorite sitcoms", "Collection source", choices,
             ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Independent, null, CaughtUp.Wait), false, true, false,
-            rememberLazyListState(), {}, {}, {}, {}, "Save changes", {})
+            rememberLazyListState(), {}, {}, {}, {}, "Done", {})
     }
 }

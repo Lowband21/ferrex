@@ -13,14 +13,16 @@ import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.library.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAuthoringReadModel, fence: ChannelFeatureFence,
     libraries: List<LibraryInfo>, mode: String, pickerState: ChannelAuthoringPickerState,
     onPickerState: ((ChannelAuthoringPickerState) -> ChannelAuthoringPickerState) -> Unit,
     list: LazyListState, onBack: () -> Unit,
     onSource: (ChannelAuthoringSourceSelection) -> Unit, onLibrary: (String) -> Unit, artwork: PhoneChannelArtwork,
-    modifier: Modifier = Modifier) {
+    cache: LibraryRepositoryState?, modifier: Modifier = Modifier) {
     val regular by feature.sourcePicker.collectAsState(); val manual by feature.manualMediaPicker.collectAsState()
     val latestSourceKey by rememberUpdatedState(regular.key)
     DisposableEffect(feature, fence.binding, model.form.key.generation) {
@@ -35,7 +37,14 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
     var refresh by remember { mutableIntStateOf(0) }
     val manualDraft = (model.form.draft as? ChannelAuthoringDraft.Finite)?.request
     val candidates = libraries.filter { info -> if (mode == "manual") info.id == manualDraft?.library_id || info.id in manualDraft?.additional_library_ids.orEmpty() else info.kind == LibraryKind.Series }
-    val chosen = candidates.find { it.id == library }
+    val chosen = candidates.find { it.id == library } ?: candidates.firstOrNull()
+    val selected = (manualDraft?.source as? FiniteSource.Manual)?.media_ids.orEmpty()
+    val scope = rememberCoroutineScope()
+    fun change(update: (ChannelAuthoringPickerState) -> ChannelAuthoringPickerState) {
+        refresh = 0
+        onPickerState(update)
+        scope.launch { list.scrollToItem(0) }
+    }
     val collectionSupported = feature.controller.admittedState().capabilities?.collectionSupported == true
     val useCollections = mode == "collection" || (mode == "personal" && catalog == "collections" && collectionSupported)
     val sourceQuery = if (mode != "manual" && (useCollections || chosen != null))
@@ -44,74 +53,119 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
     val manualQuery = if (mode == "manual" && chosen != null) ChannelManualMediaQuery(
         if (chosen.kind == LibraryKind.Movies) ChannelManualMediaKind.Movies else if (seriesId == null) ChannelManualMediaKind.Series else ChannelManualMediaKind.Episodes,
         chosen.id, seriesId, text, offset) else null
-    LaunchedEffect(sourceQuery, manualQuery, refresh, model.form.key.generation) {
+    val syncing = manualQuery != null && cache != null && cache.selectedLibraryId == manualQuery.libraryId && cache.freshness == LibraryFreshness.Syncing
+    val cached = manualQuery?.let { query ->
+        cache?.movieLibraries?.find { it.library.id == query.libraryId }?.accessor
+            ?: cache?.seriesLibraries?.find { it.library.id == query.libraryId }?.accessor
+            ?: cache?.takeIf { it.selectedLibraryId == query.libraryId }?.let { it.movieAccessor ?: it.seriesAccessor }
+    }
+    LaunchedEffect(manualQuery?.libraryId, refresh) {
+        if (manualQuery != null && !syncing && (cached == null || refresh > 0)) onLibrary(manualQuery.libraryId)
+    }
+    LaunchedEffect(sourceQuery, manualQuery, refresh, cached, syncing, model.form.key.generation) {
         delay(200)
         sourceQuery?.let { feature.loadSources(fence, it, refresh != 0) }
         manualQuery?.let { feature.loadManualMedia(fence, it, refresh != 0) }
     }
     val sourcePage = regular.page?.takeIf { it.binding == fence.binding && it.query == sourceQuery }
     val manualPage = manual.page?.takeIf { it.binding == fence.binding && it.query == manualQuery && manual.key?.formGeneration == model.form.key.generation }
-    val loading = if (mode == "manual") manual.loading else regular.loading
+    val loading = if (mode == "manual") manual.loading || syncing else regular.loading
     val failed = if (mode == "manual") manual.failure != null else regular.failure != null
     Box(modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
-    LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item("heading") {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                ChannelHeading(if (mode == "manual") seriesName ?: "Add titles" else "Add source", "Sources and forecast", onBack)
-                if (mode == "personal" && collectionSupported) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(catalog == "collections", { onPickerState { it.copy(catalog = "collections", offset = 0, text = "") } }, label = { Text("Collections") })
-                    FilterChip(catalog == "series", { onPickerState { it.copy(catalog = "series", offset = 0, text = "") } }, label = { Text("Series") })
-                }
-                if (!useCollections) {
-                    candidates.forEach { info ->
-                        FilterChip(info.id == library, { onPickerState { it.copy(library = info.id, seriesId = null, seriesName = null, offset = 0, text = "") }; if (mode == "manual") onLibrary(info.id) }, label = { Text(info.name) })
+        Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                item("heading") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ChannelHeading(when (mode) { "manual" -> seriesName ?: "Add titles"; "collection" -> "Choose a collection"; else -> "Add source" }, "Channel settings", onBack)
+                        if (mode == "personal" && collectionSupported) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(catalog == "collections", { change { it.copy(catalog = "collections", offset = 0, text = "") } }, label = { Text("Collections") })
+                            FilterChip(catalog == "series", { change { it.copy(catalog = "series", offset = 0, text = "") } }, label = { Text("Series") })
+                        }
+                        if (!useCollections) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                candidates.forEach { info ->
+                                    FilterChip(info.id == chosen?.id, {
+                                        change { it.copy(library = info.id, seriesId = null, seriesName = null, offset = 0, text = "") }
+                                    }, label = { Text(info.name) })
+                                }
+                            }
+                            if (chosen == null) Text("No compatible library is available.", color = ChannelPhoneColors.Muted)
+                            if (seriesId != null) TextButton({ change { it.copy(seriesId = null, seriesName = null, text = "", offset = 0) } }) { Text("All series") }
+                        }
+                        OutlinedTextField(text, { value -> refresh = 0; onPickerState { it.copy(text = value, offset = 0) } }, Modifier.fillMaxWidth(),
+                            label = { Text(if (useCollections) "Search collections" else "Search titles") }, singleLine = true,
+                            trailingIcon = if (text.isEmpty()) null else ({ TextButton({ change { it.copy(text = "", offset = 0) } }) { Text("Clear") } }))
+                        val count = sourcePage?.matchingCount ?: manualPage?.matchingCount
+                        if (!loading && count != null && count > 0) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (useCollections) "$count collections" else "$count titles in the local catalogue",
+                                    style = MaterialTheme.typography.bodySmall, color = ChannelPhoneColors.Muted, modifier = Modifier.weight(1f))
+                                TextButton({ refresh++ }) { Text("Refresh") }
+                            }
+                        }
                     }
-                    if (chosen == null) Text("Choose a library.", color = ChannelPhoneColors.Muted)
-                    if (seriesId != null) TextButton({ onPickerState { it.copy(seriesId = null, seriesName = null, text = "", offset = 0) } }) { Text("All series") }
                 }
-                OutlinedTextField(text, { value -> onPickerState { it.copy(text = value, offset = 0) } }, Modifier.fillMaxWidth(), label = { Text("Search") }, singleLine = true)
-                if (!useCollections) Text("Cached titles", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        if (loading) item("loading") { CircularProgressIndicator(Modifier.size(24.dp)) }
-        if (failed) item("failure") {
-            Row(verticalAlignment = Alignment.CenterVertically) { Text("Sources unavailable.", Modifier.weight(1f)); TextButton({ refresh++ }) { Text("Refresh") } }
-        }
-        items(sourcePage?.items.orEmpty(), key = { it.key }) { option ->
-            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable {
-                val key = regular.key ?: return@clickable
-                if (mode == "collection") { if (feature.addPickedSource(model.form.key, key, option.key, ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Ordinary, null, CaughtUp.Wait))) onBack() }
-                else onSource(ChannelAuthoringSourceSelection(key, option))
-            }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                PhoneChannelSourceArtwork(option.reference, option.collectionArtwork, option.posterId, option.title, Modifier.width(48.dp).aspectRatio(2f / 3f), artwork)
-                Text(option.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                Text("›", color = ChannelPhoneColors.Accent)
-            }
-            HorizontalDivider(color = ChannelPhoneColors.Raised)
-        }
-        items(manualPage?.items.orEmpty(), key = { it.key }) { option ->
-            Column {
-                Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    artwork(option.imageKey, option.title, Modifier.width(48.dp).aspectRatio(if (option.mediaId.kind == "episode") 16f / 9f else 2f / 3f))
-                    Column(Modifier.weight(1f)) {
-                        option.seriesTitle?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
-                        Text(listOfNotNull(option.seasonNumber?.let { s -> "S${s.toString().padStart(2, '0')} E${option.episodeNumber.toString().padStart(2, '0')}" }, option.title).joinToString(" · "))
+                if (loading) item("loading") { CircularProgressIndicator(Modifier.size(24.dp)) }
+                if (failed && !loading) item("failure") {
+                    Row(verticalAlignment = Alignment.CenterVertically) { Text("Sources unavailable.", Modifier.weight(1f)); TextButton({ refresh++ }) { Text("Refresh") } }
+                }
+                items(sourcePage?.items.orEmpty(), key = { it.key }) { option ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable {
+                        val key = regular.key ?: return@clickable
+                        if (mode == "collection") { if (feature.addPickedSource(model.form.key, key, option.key, ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Ordinary, null, CaughtUp.Wait))) onBack() }
+                        else onSource(ChannelAuthoringSourceSelection(key, option))
+                    }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        PhoneChannelSourceArtwork(option.reference, option.collectionArtwork, option.posterId, option.title, Modifier.width(48.dp).aspectRatio(2f / 3f), artwork)
+                        Text(option.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        if ((model as? ChannelAuthoringReadModel.Personal)?.sources?.any { it.source.source == option.reference } == true)
+                            Text("Add again", color = ChannelPhoneColors.Accent)
+                        else Text("›", color = ChannelPhoneColors.Accent)
                     }
-                    TextButton({ manual.key?.let { feature.addPickedManualMedia(model.form.key, it, option.key) } }) { Text("Add") }
+                    HorizontalDivider(color = ChannelPhoneColors.Raised)
                 }
-                if (option.mediaId.kind == "series") TextButton({ onPickerState { it.copy(seriesId = option.mediaId.id, seriesName = option.title, text = "", offset = 0) } }) { Text("Episodes") }
+                items(manualPage?.items.orEmpty(), key = { it.key }) { option ->
+                    Column {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            artwork(option.imageKey, option.title, Modifier.width(48.dp).aspectRatio(if (option.mediaId.kind == "episode") 16f / 9f else 2f / 3f))
+                            Column(Modifier.weight(1f)) {
+                                option.seriesTitle?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
+                                Text(listOfNotNull(option.seasonNumber?.let { s -> "S${s.toString().padStart(2, '0')} E${option.episodeNumber.toString().padStart(2, '0')}" }, option.title).joinToString(" · "))
+                            }
+                            val added = option.mediaId in selected
+                            FilterChip(selected = added, enabled = added || selected.size < 50, onClick = {
+                                if (added) feature.edit(model.form.key, ChannelFormEdit.ManualMedia(selected - option.mediaId))
+                                else manual.key?.let { feature.addPickedManualMedia(model.form.key, it, option.key) }
+                            }, label = { Text(if (added) "Remove" else "Add") })
+                        }
+                        if (option.mediaId.kind == "series") TextButton({ change { it.copy(seriesId = option.mediaId.id, seriesName = option.title, text = "", offset = 0) } }) { Text("Episodes") }
+                        HorizontalDivider(color = ChannelPhoneColors.Raised)
+                    }
+                }
+                if (!loading && !failed && (sourcePage?.items?.isEmpty() == true || manualPage?.items?.isEmpty() == true)) item("empty") {
+                    Column {
+                        Text(when {
+                            text.isNotEmpty() -> "No results. Try another search."
+                            useCollections -> "No collections found."
+                            else -> "No titles are loaded here yet. Refresh the library to check again."
+                        }, color = ChannelPhoneColors.Muted)
+                        TextButton({ refresh++ }) { Text("Refresh") }
+                    }
+                }
+                val next = sourcePage?.nextOffset ?: manualPage?.nextOffset
+                if (next != null || offset > 0) item("page") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (offset > 0) TextButton({ change { it.copy(offset = (it.offset - 100).coerceAtLeast(0)) } }) { Text("Previous") }
+                        if (next != null) TextButton({ change { it.copy(offset = next) } }) { Text("More") }
+                    }
+                }
+            }
+            if (mode == "manual") {
                 HorizontalDivider(color = ChannelPhoneColors.Raised)
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${selected.size} of 50 selected", Modifier.weight(1f))
+                    ChannelButton("Done", primary = true, onClick = onBack)
+                }
             }
         }
-        if (!loading && !failed && (sourcePage?.items?.isEmpty() == true || manualPage?.items?.isEmpty() == true)) item("empty") { Text(if (useCollections) "No collections found." else "No cached titles found.", color = ChannelPhoneColors.Muted) }
-        val next = sourcePage?.nextOffset ?: manualPage?.nextOffset
-        if (next != null || offset > 0) item("page") {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (offset > 0) TextButton({ onPickerState { it.copy(offset = (it.offset - 100).coerceAtLeast(0)) } }) { Text("Previous") }
-                if (next != null) TextButton({ onPickerState { it.copy(offset = next) } }) { Text("More") }
-            }
-        }
-        item("done") { ChannelButton("Done", modifier = Modifier.fillMaxWidth(), onClick = onBack) }
-    }
     }
 }

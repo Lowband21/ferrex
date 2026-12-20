@@ -4,7 +4,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import kotlin.math.roundToInt
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,171 +22,231 @@ import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.ui.artwork.EntityArtwork
+import com.ferrex.android.ui.artwork.ChannelCover
 
 @Composable
 internal fun PhoneChannelSourceArtwork(source: PersonalSource, collectionArtwork: CollectionArtwork?, posterId: String?,
     title: String?, modifier: Modifier, mediaArtwork: PhoneChannelArtwork) {
     if (source is PersonalSource.Collection) EntityArtwork(ArtworkEntity("collection", source.collection_id), title ?: "Collection",
-        modifier, fallback = collectionArtwork?.presentationOrLegacy())
-    else mediaArtwork(posterId?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }, title, modifier)
+        modifier, fallback = collectionArtwork?.presentationOrLegacy()) { ChannelCover(title ?: "Collection", modifier) }
+    else if (posterId == null) ChannelCover(title ?: "Series", modifier)
+    else mediaArtwork(ImageRequestKey(posterId, BrowseImageCategory.Poster), title, modifier)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: Boolean, list: LazyListState,
     libraries: List<LibraryInfo>, labels: (CollectionMediaId) -> String?, seriesTitle: (CollectionMediaId) -> String?, sourceLabel: (PersonalSource) -> String?,
     onEdit: (ChannelFormEdit) -> Unit, onPick: () -> Unit, onSource: (String) -> Unit,
     onBack: () -> Unit, onCancel: () -> Unit, onSave: () -> Unit, onPreview: () -> Unit, artwork: PhoneChannelArtwork,
-    recovery: @Composable () -> Unit, modifier: Modifier = Modifier) {
+    recovery: @Composable () -> Unit, modifier: Modifier = Modifier, maxEntries: Int = 50, maxSources: Int = 50,
+    onReview: (Boolean) -> Unit = {}, previewing: Boolean = false) {
     val form = model.form
-    val turnLengthControls = model is ChannelAuthoringReadModel.Personal &&
-        (model.choices.turnLengths.any { it != ChannelTurnLengthKind.OneItem } || form.turnLengthInput?.kind?.let { it != ChannelTurnLengthKind.OneItem } == true)
+    val personal = model as? ChannelAuthoringReadModel.Personal
+    val turnLengthControls = personal != null && (personal.choices.turnLengths.any { it != ChannelTurnLengthKind.OneItem } ||
+        form.turnLengthInput?.kind?.let { it != ChannelTurnLengthKind.OneItem } == true)
+    var confirmDiscard by remember(form.key.generation) { mutableStateOf(false) }
     Box(modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
-    LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        item("heading") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChannelHeading("Sources and forecast", form.draft.title().ifBlank { "Channels" }, onBack)
-                OutlinedTextField(form.draft.title(), { onEdit(ChannelFormEdit.Title(it)) }, Modifier.fillMaxWidth(), enabled = editable,
-                    label = { Text("Channel name") }, singleLine = false, maxLines = 3,
-                    isError = model.issues.any { it.field == "title" })
-                model.issues.firstOrNull { it.field == "title" }?.let { Text(if (it.code == "channel_title_required") "Name this channel." else "Title is too long.", color = MaterialTheme.colorScheme.error) }
-                recovery()
-                if (model.issues.any { it.code == "channel_definition_changed" }) Text("Saved channel changed. Your draft is kept.", color = MaterialTheme.colorScheme.error)
-            }
+        if (form.navigation.reviewing) {
+            ChannelPreviewReview(model, seriesTitle, labels, artwork, { onReview(false) }, onPreview, onSave, recovery, previewing)
+            return@Box
         }
-        when (model) {
-            is ChannelAuthoringReadModel.Personal -> {
-                val draft = (form.draft as ChannelAuthoringDraft.Personal).request.draft
-                item("order") {
-                    var expanded by remember { mutableStateOf(false) }
-                    Text("Source order", style = MaterialTheme.typography.titleMedium)
-                    Box {
-                        ChannelButton(draft.source_order.phoneLabel() + "  ⌄", editable, modifier = Modifier.fillMaxWidth()) { expanded = true }
-                        DropdownMenu(expanded, { expanded = false }) {
-                            model.choices.sourceOrders.forEach { order -> DropdownMenuItem(text = { Text(order.phoneLabel()) }, onClick = { expanded = false; onEdit(ChannelFormEdit.SourceOrderEdit(order)) }) }
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    if (turnLengthControls) PhoneChannelTurnLengthControls(model, editable, onEdit)
-                    else Text(when (val turn = draft.turn_length) { TurnLength.OneItem -> "One item per turn"; is TurnLength.EpisodeCount -> "${turn.episodes} episodes per turn"; is TurnLength.ApproximateTime -> "About ${turn.target_ms / 60_000} minutes per turn" }, color = ChannelPhoneColors.Muted)
+        ChannelActionList(list, actions = {
+            HorizontalDivider(color = ChannelPhoneColors.Raised)
+            Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val issue = model.issues.firstOrNull()
+                val preview = when (model) {
+                    is ChannelAuthoringReadModel.Personal -> model.preview?.forecast?.turns?.sumOf { it.items.size }
+                    is ChannelAuthoringReadModel.Finite -> model.preview?.entries?.size
                 }
-                item("sources-heading") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Sources", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        TextButton(onPick, enabled = editable) { Text("+ Add") }
+                Text(when {
+                    issue != null -> issue.hint()
+                    previewing -> "Checking the play order…"
+                    personal?.sources?.any { it.startingPointState == ChannelStartingPointState.RequiresChoice } == true -> "Open the marked source to choose where to start."
+                    preview != null -> "${if (preview == 1) "1 title" else "$preview titles"} in this preview"
+                    else -> "Check the play order before saving."
+                }, color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+                ChannelAuthoringActions("Review lineup", model.canPreview, { confirmDiscard = true }, {
+                    if (!previewing && (preview == null || !model.canSave)) onPreview()
+                    onReview(true)
+                }, cancelLabel = "Discard", cancelEnabled = editable)
+            }
+        }) {
+            item("heading") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val kind = when (form.draft) {
+                        is ChannelAuthoringDraft.Personal -> "Personal channel"
+                        is ChannelAuthoringDraft.Collection -> "Collection lineup"
+                        is ChannelAuthoringDraft.Finite -> "Build a lineup"
                     }
-                }
-                items(model.sources, key = { it.source.source_id }) { row ->
-                    val source = row.source
-                    val title = row.title ?: sourceLabel(source.source) ?: if (source.source is PersonalSource.Collection) "Collection" else "Series"
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth().clickable(enabled = editable) { onSource(source.source_id) }, verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            PhoneChannelSourceArtwork(source.source, row.collectionArtwork, row.posterId, title, Modifier.width(56.dp).aspectRatio(2f / 3f), artwork)
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(title, style = MaterialTheme.typography.titleMedium)
-                                Text((if (source.source is PersonalSource.Collection) "Collection" else "Series") + " · " + source.progress_policy.phoneLabel(), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
-                                if (source.source is PersonalSource.Collection) Text(source.collection_processing.phoneLabel(), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
-                                if (row.startingPointState in setOf(ChannelStartingPointState.RequiresChoice, ChannelStartingPointState.Unresolved)) Text("Choose a starting point.", color = MaterialTheme.colorScheme.error)
-                            }
-                            Text("›", color = ChannelPhoneColors.Accent)
-                        }
-                        Row {
-                            val index = draft.sources.indexOfFirst { it.source_id == source.source_id }
-                            TextButton(onClick = {
-                                val ids = draft.sources.map { it.source_id }.toMutableList()
-                                val id = ids.removeAt(index); ids.add(index - 1, id); onEdit(ChannelFormEdit.SourceOrderIds(ids))
-                            }, enabled = editable && index > 0) { Text("Move up") }
-                            TextButton(onClick = {
-                                val ids = draft.sources.map { it.source_id }.toMutableList()
-                                val id = ids.removeAt(index); ids.add(index + 1, id); onEdit(ChannelFormEdit.SourceOrderIds(ids))
-                            }, enabled = editable && index >= 0 && index < draft.sources.lastIndex) { Text("Move down") }
-                        }
-                        HorizontalDivider(color = ChannelPhoneColors.Raised)
-                    }
-                }
-                if (model.sources.isEmpty()) item("sources-empty") { Text("Add a collection or series.", color = ChannelPhoneColors.Muted) }
-                item("forecast") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Forecast", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                            TextButton(onPreview, enabled = model.canPreview) { Text("Refresh") }
-                        }
-                        model.preview?.forecast?.turns.orEmpty().forEach { turn ->
-                            turn.items.forEach { item ->
-                                val ep = item.canonical_media_key as? CanonicalMediaKey.Episode
-                                Text(listOfNotNull(seriesTitle(item.media_id), ep?.let { "S${it.season_number.toString().padStart(2, '0')} E${it.episode_number.toString().padStart(2, '0')}" }, item.title).joinToString(" · "))
-                            }
-                        }
-                        if (model.preview == null) Text("Forecast unavailable.", color = ChannelPhoneColors.Muted)
-                        else if (model.preview.forecast.turns.isEmpty()) Text("No upcoming turns.", color = ChannelPhoneColors.Muted)
-                        if (form.editingChannelId != null) Text("The current turn stays fixed.", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
-                    }
+                    ChannelHeading(if (form.editingChannelId == null) kind else "Edit channel", "Keep draft & go back", onBack)
+                    OutlinedTextField(form.draft.title(), { onEdit(ChannelFormEdit.Title(it)) }, Modifier.fillMaxWidth(), enabled = editable,
+                        label = { Text("Channel name") }, placeholder = { Text(if (personal == null) "Friday movie night" else "Weeknight mix") },
+                        maxLines = 3, isError = model.issues.any { it.code == "channel_title_too_long" })
+                    if (model.issues.any { it.code == "channel_title_too_long" }) Text("Choose a shorter name.", color = MaterialTheme.colorScheme.error)
+                    recovery()
+                    if (model.issues.any { it.code == "channel_definition_changed" })
+                        Text("The saved channel changed. Your draft is here for comparison. Discard it to edit the latest version.", color = MaterialTheme.colorScheme.error)
                 }
             }
-            is ChannelAuthoringReadModel.Finite -> {
-                val draft = form.draft
-                if (draft is ChannelAuthoringDraft.Finite && draft.request.source is FiniteSource.Manual) {
-                    item("libraries") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Libraries", style = MaterialTheme.typography.titleMedium)
-                            libraries.forEach { library ->
-                                val selected = library.id == draft.request.library_id || library.id in draft.request.additional_library_ids
-                                Row(Modifier.fillMaxWidth().clickable(enabled = editable) {
-                                    val ids = (listOf(draft.request.library_id).filter { it.isNotBlank() } + draft.request.additional_library_ids).toMutableList()
-                                    if (selected) ids.remove(library.id) else ids.add(library.id)
-                                    onEdit(ChannelFormEdit.Libraries(ids.firstOrNull().orEmpty(), ids.drop(1)))
-                                }, verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(selected, null, enabled = editable); Text(library.name, Modifier.weight(1f))
+            when (model) {
+                is ChannelAuthoringReadModel.Personal -> {
+                    val draft = (form.draft as ChannelAuthoringDraft.Personal).request.draft
+                    item("sources-heading") {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Sources · ${draft.sources.size}", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                                ChannelButton("Add source", enabled = editable && draft.sources.size < maxSources, primary = draft.sources.isEmpty(), onClick = onPick)
+                            }
+                            Text(when {
+                                draft.sources.size >= maxSources -> "This channel has reached its limit of $maxSources sources."
+                                draft.sources.isEmpty() && form.editingChannelId != null -> "Saving without sources keeps your progress and current turn."
+                                else -> "Each series or collection takes a turn. Choose a source to change its progress or repeats."
+                            }, color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    itemsIndexed(model.sources, key = { _, row -> row.source.source_id }) { index, row ->
+                        val source = row.source
+                        val title = row.title ?: sourceLabel(source.source) ?: if (source.source is PersonalSource.Collection) "Collection" else "Series"
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(Modifier.fillMaxWidth().clickable(enabled = editable, onClickLabel = "Edit $title") { onSource(source.source_id) },
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                PhoneChannelSourceArtwork(source.source, row.collectionArtwork, row.posterId, title, Modifier.width(52.dp).aspectRatio(2f / 3f), artwork)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("${index + 1} · $title", style = MaterialTheme.typography.titleMedium)
+                                    val kind = if (source.source is PersonalSource.Collection) "Collection" else "Series"
+                                    Text("$kind · ${source.progress_policy.phoneLabel()}", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+                                    if (source.caught_up == CaughtUp.Repeat) Text("Repeat when caught up", color = ChannelPhoneColors.Muted)
+                                    if (source.source is PersonalSource.Collection) Text(source.collection_processing.phoneLabel(), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+                                    if (row.startingPointState == ChannelStartingPointState.RequiresChoice)
+                                        Text("Choose a starting point.", color = MaterialTheme.colorScheme.error)
+                                }
+                                Text("›", style = MaterialTheme.typography.titleLarge, color = ChannelPhoneColors.Accent)
+                            }
+                            if (draft.sources.size > 1) ReorderTitle(index, draft.sources.size, editable) { to ->
+                                val ids = draft.sources.map { it.source_id }.toMutableList()
+                                ids.add(to, ids.removeAt(index))
+                                onEdit(ChannelFormEdit.SourceOrderIds(ids))
+                            }
+                            HorizontalDivider(color = ChannelPhoneColors.Raised)
+                        }
+                    }
+                    item("order") {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Schedule", style = MaterialTheme.typography.titleLarge)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                model.choices.sourceOrders.forEach { order ->
+                                    FilterChip(order == draft.source_order, { onEdit(ChannelFormEdit.SourceOrderEdit(order)) },
+                                        enabled = editable, label = { Text(order.phoneLabel()) })
+                                }
+                            }
+                            Text(if (draft.source_order == SourceOrder.ShuffledRounds) "Play every source once, then shuffle for another round."
+                                else "Play from top to bottom, then start the next round.", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodyMedium)
+                            if (turnLengthControls) PhoneChannelTurnLengthControls(model, editable, onEdit)
+                            else Text("One episode or movie per turn.", color = ChannelPhoneColors.Muted)
+                        }
+                    }
+                }
+                is ChannelAuthoringReadModel.Finite -> {
+                    val draft = form.draft
+                    val manual = (draft as? ChannelAuthoringDraft.Finite)?.request?.source as? FiniteSource.Manual
+                    if (draft is ChannelAuthoringDraft.Finite && manual != null) {
+                        item("libraries") {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Libraries", style = MaterialTheme.typography.titleMedium)
+                                Text(if (libraries.isEmpty()) "No movie or TV libraries are available." else "Pick one or more libraries to browse.", color = ChannelPhoneColors.Muted)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    libraries.forEach { library ->
+                                        val selected = library.id == draft.request.library_id || library.id in draft.request.additional_library_ids
+                                        FilterChip(selected, onClick = {
+                                            val ids = (listOf(draft.request.library_id).filter { it.isNotBlank() } + draft.request.additional_library_ids).toMutableList()
+                                            if (selected) ids.remove(library.id) else ids.add(library.id)
+                                            onEdit(ChannelFormEdit.Libraries(ids.firstOrNull().orEmpty(), ids.drop(1)))
+                                        }, enabled = editable, label = { Text(library.name) })
+                                    }
                                 }
                             }
                         }
-                    }
-                    item("media-title") {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Titles", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                            TextButton(onPick, enabled = editable && draft.request.library_id.isNotBlank()) { Text("+ Add") }
+                        item("media-title") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Titles · ${manual.media_ids.size}", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                                ChannelButton("Add titles", enabled = editable && draft.request.library_id.isNotBlank() && manual.media_ids.size < 50,
+                                    primary = manual.media_ids.isEmpty(), onClick = onPick)
+                            }
+                            Text("Add a series to include episodes, or choose specific episodes. Review the play order before saving.", color = ChannelPhoneColors.Muted)
+                        }
+                        itemsIndexed(manual.media_ids, key = { index, media -> "$index:${media.kind}:${media.id}" }) { index, media ->
+                            Column {
+                                Text("${index + 1} · ${labels(media) ?: media.kind.replaceFirstChar { it.uppercase() }}", style = MaterialTheme.typography.titleMedium)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (manual.media_ids.size > 1) ReorderTitle(index, manual.media_ids.size, editable) { to ->
+                                        val ids = manual.media_ids.toMutableList()
+                                        ids.add(to, ids.removeAt(index))
+                                        onEdit(ChannelFormEdit.ManualMedia(ids))
+                                    }
+                                    TextButton({ onEdit(ChannelFormEdit.ManualMedia(manual.media_ids.filterIndexed { i, _ -> i != index })) }, enabled = editable) { Text("Remove") }
+                                }
+                                HorizontalDivider(color = ChannelPhoneColors.Raised)
+                            }
+                        }
+                    } else item("source") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            when (val source = model.source) {
+                                is FiniteSource.Collection -> {
+                                    val name = sourceLabel(PersonalSource.Collection(source.collection_id))
+                                    Text(name ?: if (source.collection_id.isBlank()) "Select a collection" else "Selected collection", style = MaterialTheme.typography.titleMedium)
+                                    ChannelButton(if (source.collection_id.isBlank()) "Choose collection" else "Change collection", editable, onClick = onPick)
+                                }
+                                is FiniteSource.Filter -> Text("This lineup uses saved filters. The preview checks them against your library.")
+                                is FiniteSource.Proposal -> Text("Saved programming · review required titles in the preview.")
+                                else -> Text("Choose the source for your lineup.")
+                            }
                         }
                     }
-                    items(draft.request.source.media_ids, key = { "${it.kind}:${it.id}" }) { media ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(labels(media) ?: media.kind.replaceFirstChar { it.uppercase() }, Modifier.weight(1f))
-                            TextButton({ onEdit(ChannelFormEdit.ManualMedia(draft.request.source.media_ids.filterNot { it == media })) }, enabled = editable) { Text("Remove") }
-                        }
+                    val policy = when (draft) {
+                        is ChannelAuthoringDraft.Finite -> draft.request.policy
+                        is ChannelAuthoringDraft.Collection -> draft.request.policy
+                        else -> null
                     }
-                } else item("source") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(when (model.source) { is FiniteSource.Collection -> "Collection source"; is FiniteSource.Filter -> "Saved filters"; is FiniteSource.Proposal -> "Saved programming"; else -> "Source" }, style = MaterialTheme.typography.titleMedium)
-                        if (draft is ChannelAuthoringDraft.Collection) TextButton(onPick, enabled = editable) { Text("Choose collection") }
-                    }
-                }
-                item("lineup") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Lineup", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                            TextButton(onPreview, enabled = model.canPreview) { Text("Refresh") }
-                        }
-                        model.preview?.entries.orEmpty().forEach { Text(it.title) }
-                        if (model.preview == null) Text("Preview unavailable.", color = ChannelPhoneColors.Muted)
+                    if (policy != null && maxEntries > 1) item("limit") {
+                        Text("Up to ${policy.max_entries} titles", style = MaterialTheme.typography.titleMedium)
+                        Slider(value = policy.max_entries.toFloat(), onValueChange = {
+                            val next = it.roundToInt().coerceIn(1, maxEntries)
+                            if (next != policy.max_entries) onEdit(ChannelFormEdit.FinitePolicy(policy.copy(max_entries = next)))
+                        }, valueRange = 1f..maxEntries.toFloat(), steps = maxEntries - 2, enabled = editable)
+                        Text("The lineup stops after the last available title.", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-            }
-        }
-        item("save") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                model.issues.filter { it.field != "title" && it.code != "channel_definition_changed" &&
-                    (!turnLengthControls || it.field !in setOf("turn_length", "episodes", "duration")) &&
-                    !(turnLengthControls && it.code == "channel_policy_unavailable" && model.issues.any { issue -> issue.field in setOf("turn_length", "episodes", "duration") })
-                }.take(1).forEach {
-                    Text(when (it.code) { "channel_source_required" -> "Add a source."; "channel_library_unavailable" -> "Choose a library."; "channel_media_required" -> "Add a title."; else -> "Choose supported settings." }, color = MaterialTheme.colorScheme.error)
-                }
-                ChannelAuthoringActions(if (form.editingChannelId == null) "Save channel" else "Save changes", model.canSave, onCancel, onSave)
             }
         }
     }
-}
+    if (confirmDiscard) AlertDialog(onDismissRequest = { confirmDiscard = false }, title = { Text("Discard these changes?") },
+        confirmButton = { TextButton({ confirmDiscard = false; onCancel() }) { Text("Discard") } },
+        dismissButton = { TextButton({ confirmDiscard = false }) { Text("Keep editing") } })
 }
 
-/** Held candidate for the pending Sources proposal; advertised inputs use the existing form callback. */
+@Composable
+private fun ReorderTitle(index: Int, size: Int, enabled: Boolean, move: (Int) -> Unit) {
+    Row {
+        TextButton({ move(index - 1) }, enabled = enabled && index > 0) { Text("Move up") }
+        TextButton({ move(index + 1) }, enabled = enabled && index < size - 1) { Text("Move down") }
+    }
+}
+
+private fun ChannelFormIssue.hint() = when (code) {
+    "channel_title_required" -> "Name this channel to continue."
+    "channel_title_too_long" -> "Choose a shorter name."
+    "channel_source_required" -> "Add a source to see the next turns."
+    "channel_library_unavailable" -> "Choose a library for your lineup."
+    "channel_media_required" -> "Pick at least one title."
+    "channel_collection_required" -> "Choose a collection to continue."
+    "channel_definition_changed" -> "The saved channel has changed."
+    "channel_turn_count_required", "channel_turn_count_limit", "channel_turn_count_invalid" -> "Check the number of episodes per turn."
+    "channel_turn_duration_invalid", "channel_turn_duration_required" -> "Check the minutes and seconds per turn."
+    "channel_capability_unavailable" -> "Refresh Channels to check available settings."
+    else -> "Check your schedule and source settings."
+}
+
 @Composable
 internal fun PhoneChannelTurnLengthControls(model: ChannelAuthoringReadModel.Personal, editable: Boolean, onEdit: (ChannelFormEdit) -> Unit) {
     val draft = (model.form.draft as ChannelAuthoringDraft.Personal).request.draft
@@ -246,46 +307,61 @@ internal fun PhoneChannelSourceEditor(title: String, kind: String, choices: Chan
     retained: Boolean, editable: Boolean, canSave: Boolean, list: LazyListState,
     onChange: (ChannelSourceSettings) -> Unit, onBack: () -> Unit, onCancel: () -> Unit,
     onRemove: (() -> Unit)?, saveLabel: String, onSave: () -> Unit, recovery: @Composable () -> Unit = {}, modifier: Modifier = Modifier) {
+    var removing by remember { mutableStateOf(false) }
+    if (removing && onRemove != null) AlertDialog(onDismissRequest = { removing = false },
+        title = { Text("Remove $title?") },
+        text = { Text("This source will leave the rotation when you save the channel.") },
+        dismissButton = { TextButton({ removing = false }) { Text("Keep source") } },
+        confirmButton = { TextButton({ removing = false; onRemove() }, enabled = editable) { Text("Remove") } })
     Box(modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
-    LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-        item("heading") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChannelHeading(title, "Sources and forecast", onBack)
-                Text(kind, color = ChannelPhoneColors.Muted)
+        ChannelActionList(list, actions = {
+            HorizontalDivider(color = ChannelPhoneColors.Raised)
+            Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!canSave && editable && settings.progress == ProgressPolicy.Independent && settings.startingPoint == null)
+                    Text("Choose where to start.", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+                ChannelAuthoringActions(saveLabel, canSave, onCancel, onSave, cancelEnabled = editable)
             }
-        }
-        item("progress") {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                ChannelChoices("Progress", choices.progress, settings.progress, editable, { it.phoneLabel() }) { progress ->
-                    onChange(settings.copy(progress = progress, startingPoint = if (progress == ProgressPolicy.Ordinary) null else settings.startingPoint,
-                        caughtUp = if (progress == ProgressPolicy.Ordinary) CaughtUp.Wait else settings.caughtUp))
+        }) {
+            item("heading") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChannelHeading(title, if (onRemove == null) "Choose source" else "Channel settings", onBack)
+                    Text(kind, color = ChannelPhoneColors.Muted)
                 }
-                if (settings.progress == ProgressPolicy.Independent) Text("Resume elsewhere stays unchanged.", color = ChannelPhoneColors.Muted)
             }
-        }
-        if (settings.progress == ProgressPolicy.Independent) item("starting") {
-            if (retained) {
-                Text("Existing channel progress", style = MaterialTheme.typography.titleMedium)
-            } else ChannelChoices("Where should it begin?", choices.startingPoints, settings.startingPoint, editable, { it.phoneLabel() }) { onChange(settings.copy(startingPoint = it)) }
-        }
-        if (kind == "Collection source") item("processing") {
-            if (choices.processing.size == 1) {
-                Text("Move to the next series", style = MaterialTheme.typography.titleMedium)
-                Text(choices.processing.single().phoneLabel(), color = ChannelPhoneColors.Muted)
-            } else ChannelChoices("Move to the next series", choices.processing, settings.processing, editable, { it.phoneLabel() }) { onChange(settings.copy(processing = it)) }
-        }
-        item("caught-up") {
-            if (choices.caughtUp.size == 1) Text(choices.caughtUp.single().phoneLabel(), color = ChannelPhoneColors.Muted)
-            else ChannelChoices("When caught up", choices.caughtUp, settings.caughtUp, editable && settings.progress == ProgressPolicy.Independent, { it.phoneLabel() }) { onChange(settings.copy(caughtUp = it)) }
-        }
-        item("save") {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                recovery()
-                Text("Changes affect upcoming turns.", color = ChannelPhoneColors.Muted)
-                ChannelAuthoringActions(saveLabel, canSave, onCancel, onSave)
-                if (onRemove != null) TextButton(onRemove, enabled = editable) { Text("Remove source", color = MaterialTheme.colorScheme.error) }
+            item("progress") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ChannelChoices("Progress", choices.progress, settings.progress, editable, { it.phoneLabel() }) { progress ->
+                        onChange(settings.copy(progress = progress, startingPoint = if (progress == ProgressPolicy.Ordinary) null else settings.startingPoint,
+                            caughtUp = if (progress == ProgressPolicy.Ordinary) CaughtUp.Wait else settings.caughtUp))
+                    }
+                    Text(if (settings.progress == ProgressPolicy.Independent) "Only this channel remembers where you stop. Continue Watching stays unchanged."
+                        else "Use Continue Watching and update your usual watched episodes as you go.", color = ChannelPhoneColors.Muted)
+                }
+            }
+            if (settings.progress == ProgressPolicy.Independent) item("starting") {
+                if (retained) {
+                    Text("Existing channel progress", style = MaterialTheme.typography.titleMedium)
+                } else ChannelChoices("Where should it begin?", choices.startingPoints, settings.startingPoint, editable, { it.phoneLabel() }) { onChange(settings.copy(startingPoint = it)) }
+            }
+            if (kind == "Collection source") item("processing") {
+                if (choices.processing.size == 1) {
+                    Text("Move to the next series", style = MaterialTheme.typography.titleMedium)
+                    Text(choices.processing.single().phoneLabel(), color = ChannelPhoneColors.Muted)
+                } else ChannelChoices("Move to the next series", choices.processing, settings.processing, editable, { it.phoneLabel() }) { onChange(settings.copy(processing = it)) }
+            }
+            item("caught-up") {
+                if (settings.progress == ProgressPolicy.Ordinary) Text(if (CaughtUp.Repeat in choices.caughtUp && ProgressPolicy.Independent in choices.progress)
+                    "Wait for new episodes when caught up. Choose separate channel progress for reruns." else "Wait for new episodes when caught up.", color = ChannelPhoneColors.Muted)
+                else if (choices.caughtUp.size == 1) Text(choices.caughtUp.single().phoneLabel(), color = ChannelPhoneColors.Muted)
+                else ChannelChoices("When caught up", choices.caughtUp, settings.caughtUp, editable && settings.progress == ProgressPolicy.Independent, { it.phoneLabel() }) { onChange(settings.copy(caughtUp = it)) }
+            }
+            item("save") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    recovery()
+                    Text("Review and save the channel to apply these settings to upcoming turns.", color = ChannelPhoneColors.Muted)
+                    if (onRemove != null) TextButton({ removing = true }, enabled = editable) { Text("Remove source", color = MaterialTheme.colorScheme.error) }
+                }
             }
         }
     }
-}
 }

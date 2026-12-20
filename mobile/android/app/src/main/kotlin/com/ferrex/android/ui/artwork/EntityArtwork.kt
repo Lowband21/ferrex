@@ -29,7 +29,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 @Composable internal fun EntityArtwork(entity: ArtworkEntity, title: String, modifier: Modifier = Modifier,
-    slot: ArtworkSlot = ArtworkSlot.Backdrop, fallback: ArtworkPresentation? = null) {
+    slot: ArtworkSlot = ArtworkSlot.Backdrop, fallback: ArtworkPresentation? = null,
+    missing: (@Composable () -> Unit)? = null) {
     val ui = LocalArtworkUi.current
     val state = ui?.controller?.state?.collectAsState()?.value
     LaunchedEffect(ui?.controller, entity, state?.supported) { ui?.controller?.refresh(entity) }
@@ -43,7 +44,9 @@ import kotlin.math.roundToInt
     }
     val presentation = state?.presentations?.get(entity) ?: fallback
     val source = presentation?.imageSource(slot)
-    if (source == null && entity.kind == "channel") {
+    if (source == null && missing != null) {
+        missing()
+    } else if (source == null && entity.kind == "channel") {
         ChannelCover(title, modifier)
     } else ArtworkImage(source?.variant, source?.sourceSlot ?: slot, title, modifier, compactStatus = true)
 }

@@ -148,9 +148,12 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
         is PersonalSource.Collection -> feature.sourcePicker.value.page?.takeIf { it.binding == binding }?.items?.find { it.reference == source }?.title
     }
     fun episodeSeriesTitle(media: CollectionMediaId): String? = (reference(media) as? CachedMediaReference.Episode)?.let { reference(CollectionMediaId("series", it.seriesId))?.title }
-    LaunchedEffect(form?.key, model.authoring?.canPreview) {
+    val previewing = state.status == ChannelFeatureStatus.Loading && state.scene.surface == ChannelSurface.Authoring &&
+        form != null && form.stagedFormRevision == form.key.revision && form.stagedScene == state.scene
+    val configuring = picker != null || picked != null || sourceEditor != null || navigation.reviewing
+    LaunchedEffect(form?.key, model.authoring?.canPreview, configuring) {
         val active = model.authoring ?: return@LaunchedEffect
-        if (active.canPreview) { delay(300); feature.previewCurrent(active.form.key) }
+        if (active.canPreview && !active.canSave && !configuring && !previewing) { delay(350); feature.previewCurrent(active.form.key) }
     }
     val expiry = when (val authoring = model.authoring) { is ChannelAuthoringReadModel.Personal -> authoring.preview?.expires_at; is ChannelAuthoringReadModel.Finite -> authoring.preview?.expires_at; null -> null }
     LaunchedEffect(expiry) { if (expiry != null) { delay((expiry - System.currentTimeMillis()).coerceAtLeast(1)); observedModel = feature.snapshot() } }
@@ -175,6 +178,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
             picked != null -> navigate { it.copy(pickedSource = null, newSettings = null, picker = "personal") }
             sourceEditor != null -> navigate { it.copy(sourceEditor = null, originalSettings = null) }
             picker != null -> navigate { it.copy(picker = null) }
+            navigation.reviewing -> navigate { it.copy(reviewing = false) }
             form != null -> feature.hideEditor(form.key)
             model.board != null -> if (fence == null || onBackFromBoard?.invoke(fence) != true) feature.controller.showDirectory()
         }
@@ -214,14 +218,15 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                     PhoneChannelSourceEditor(row?.title ?: pending?.option?.title ?: sourceLabel(source) ?: "Source",
                         if (source is PersonalSource.Collection) "Collection source" else "Series source", personal.choices, settings,
                         row?.startingPointState == ChannelStartingPointState.Retained, editable,
-                        if (row != null) personal.canSave else editable && pickedCurrent && (settings.progress == ProgressPolicy.Ordinary || settings.startingPoint != null), settingsList,
+                        editable && (row != null || pickedCurrent) && (settings.progress == ProgressPolicy.Ordinary || settings.startingPoint != null ||
+                            row?.startingPointState in setOf(ChannelStartingPointState.Retained, ChannelStartingPointState.Unresolved)), settingsList,
                         onChange = { changed -> if (row == null) navigate { it.copy(newSettings = changed) } else feature.edit(personal.form.key, ChannelFormEdit.SourceSettings(row.source.source_id, changed)) },
                         onBack = ::back, onCancel = {
                             if (row != null) originalSettings?.let { feature.edit(personal.form.key, ChannelFormEdit.SourceSettings(row.source.source_id, it)) }
                             back()
                         }, onRemove = row?.let { removed -> { feature.edit(personal.form.key, ChannelFormEdit.RemoveSource(removed.source.source_id)); navigate { it.copy(sourceEditor = null, originalSettings = null) } } },
-                        saveLabel = if (row == null) "Add source" else "Save changes", onSave = {
-                            if (row != null) feature.saveCurrent(personal.form.key)
+                        saveLabel = if (row == null) "Add source" else "Done", onSave = {
+                            if (row != null) back()
                             else if (pending != null && feature.addPickedSource(personal.form.key, pending.key, pending.option.key, settings)) {
                                 navigate { it.copy(pickedSource = null, newSettings = null, picker = null) }
                             } else notice = "Source changed."
@@ -233,11 +238,12 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                     onSource = { selected ->
                         val choices = personal?.choices
                         val progress = choices?.progress?.firstOrNull { it == ProgressPolicy.Ordinary } ?: choices?.progress?.firstOrNull()
-                        val processing = choices?.processing?.firstOrNull(); val caughtUp = choices?.caughtUp?.firstOrNull()
+                        val processing = choices?.processing?.firstOrNull { it == CollectionProcessing.AfterTurn } ?: choices?.processing?.firstOrNull()
+                        val caughtUp = choices?.caughtUp?.firstOrNull { it == CaughtUp.Wait } ?: choices?.caughtUp?.firstOrNull()
                         if (progress != null && processing != null && caughtUp != null) {
-                            navigate { it.copy(pickedSource = selected, newSettings = ChannelSourceSettings(processing, progress, null, caughtUp), picker = null) }
+                            navigate { it.copy(pickedSource = selected, newSettings = ChannelSourceSettings(processing, progress, if (progress == ProgressPolicy.Independent) choices?.startingPoints?.firstOrNull() else null, caughtUp), picker = null) }
                         }
-                    }, onLibrary = onLibraryRequested, artwork = artwork)
+                    }, onLibrary = onLibraryRequested, artwork = artwork, cache = scopedLibrary)
                 authoring != null -> PhoneChannelAuthoring(authoring, editable, authorList, libraries, ::mediaLabel, ::episodeSeriesTitle, ::sourceLabel,
                     onEdit = { feature.edit(authoring.form.key, it) }, onPick = { navigate { it.copy(picker = when (authoring.form.draft) { is ChannelAuthoringDraft.Personal -> "personal"; is ChannelAuthoringDraft.Collection -> "collection"; else -> "manual" }) } },
                     onSource = { id ->
@@ -245,7 +251,11 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                             navigate { it.copy(sourceEditor = id, originalSettings = ChannelSourceSettings(selected.collection_processing, selected.progress_policy, selected.independent_start, selected.caught_up)) }
                         }
                     }, onBack = ::back, onCancel = { feature.hideEditor(authoring.form.key, discard = true) },
-                    onSave = { feature.saveCurrent(authoring.form.key) }, onPreview = { feature.previewCurrent(authoring.form.key) }, artwork = artwork, recovery = recovery)
+                    onSave = {
+                        notice = if (feature.saveCurrent(authoring.form.key)) null else "Refresh the preview before saving."
+                    }, onPreview = { notice = null; feature.previewCurrent(authoring.form.key) }, artwork = artwork, recovery = recovery,
+                    maxEntries = state.capabilities?.max_entries ?: 50, maxSources = state.capabilities?.personal_channels?.max_sources ?: 50,
+                    onReview = { reviewing -> navigate { it.copy(reviewing = reviewing) } }, previewing = previewing)
                 model.board != null -> boardStates.SaveableStateProvider("${binding.hashCode()}:${model.board!!.board.channelId}") {
                     PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), ::back, {
                         val retained = feature.retainedForm()
@@ -286,8 +296,8 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                                 val c = feature.controller.admittedState().capabilities?.personal_channels
                                 val order = c?.source_orders?.firstOrNull { it == SourceOrder.ShuffledRounds } ?: c?.source_orders?.firstOrNull()
                                 if (fence != null && order != null && "one_item" in c?.turn_lengths.orEmpty()) feature.beginNew(fence, emptyPersonalDraft(order, TurnLength.OneItem))
-                            }, onNewFinite = { fence?.let { feature.beginNew(it, emptyFiniteManualDraft("", FiniteChannelPolicy())) } },
-                            onNewCollection = { fence?.let { feature.beginNew(it, emptyFiniteCollectionDraft("", FiniteChannelPolicy())) } },
+                            }, onNewFinite = { fence?.let { feature.beginNew(it, emptyFiniteManualDraft(libraries.singleOrNull()?.id.orEmpty(), FiniteChannelPolicy(state.capabilities?.max_entries ?: 50))) } },
+                            onNewCollection = { fence?.let { feature.beginNew(it, emptyFiniteCollectionDraft("", FiniteChannelPolicy(state.capabilities?.max_entries ?: 50))) } },
                             onContinue = { if (retained != null) fence?.let { feature.resumeAuthoring(it, retained.key) } },
                             onDiscard = { retained?.let { feature.hideEditor(it.key, discard = true) } },
                             filters = filters,

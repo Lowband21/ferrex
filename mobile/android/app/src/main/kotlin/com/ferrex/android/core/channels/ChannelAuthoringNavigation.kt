@@ -12,6 +12,7 @@ internal data class ChannelAuthoringNavigation(
     val pickerState: ChannelAuthoringPickerState = ChannelAuthoringPickerState(),
     val pickerViewport: ChannelAuthoringViewport = ChannelAuthoringViewport(),
     val settingsViewport: ChannelAuthoringViewport = ChannelAuthoringViewport(),
+    val reviewing: Boolean = false,
 )
 
 internal data class ChannelAuthoringViewport(val index: Int = 0, val offset: Int = 0)
