@@ -202,7 +202,8 @@ before the read). Android keeps its Kotlin decoders until it switches
 | --- | --- | --- |
 | Libraries, batches, bundles, detail records, images, auth token | FlatBuffers from `mobile/shared/schemas` | Each client natively, from the shared schema; the server computes library diffs |
 | Home and the capabilities that choose its read; the library catalog index, its capabilities and its request; a detail page's watch reads (item progress, series watch status, next episode) | JSON | `ferrex-client-core`, exported through `ferrex-connect-ffi` |
-| Search, collections, channels, account, administration | JSON | `ferrex-client-core` as each family moves; still decoded per client today |
+| Search, collections, account, administration | JSON | Each client decodes these responses while the families move to `ferrex-client-core`. |
+| Channel guide, authoring, sessions, artwork and playback receipts | JSON | iPhone uses `ferrex-client-core` through `ferrex-connect-ffi`. Android uses typed Kotlin documents and the shared reference resolver. |
 | Channel programme artwork and parent series labels on Android Home | JSON | `ferrex-client-core` validates each reference batch against the captured grant and projects only display fields and typed identities |
 | Foundation JSON (the table above: sign-in, refresh, content access, stream ticket, plan and transcode) and `users/me`, media query and other reference resolution | JSON | FerrexFoundation's Swift decoders and Android's own, for now |
 | Remote WebSocket | JSON | `ferrex-remote-core` |

@@ -39,6 +39,7 @@ Self‑hosters and performance‑minded enthusiasts who value a fluid desktop ex
 
 ## Highlights
 
+- [Personal channels and lineups](https://ferrexmedia.org/start/channels/) for following shows, mixing series and planning movie nights.
 - Responsive UI across sorting, filtering, and searching large libraries.
 - Animated poster grids that stream in as fast as your GPU can swallow textures.
 - Keyboard driven and animated UI navigation/scrolling.
