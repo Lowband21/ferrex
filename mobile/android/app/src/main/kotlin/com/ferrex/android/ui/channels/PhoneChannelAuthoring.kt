@@ -151,11 +151,20 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                 is ChannelAuthoringReadModel.Finite -> {
                     val draft = form.draft
                     val manual = (draft as? ChannelAuthoringDraft.Finite)?.request?.source as? FiniteSource.Manual
-                    if (draft is ChannelAuthoringDraft.Finite && manual != null) {
+                    val inputs = form.lineup
+                    if (draft is ChannelAuthoringDraft.Finite && inputs != null) {
+                        item("method") {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(manual != null, { onEdit(ChannelFormEdit.LineupMethod(false)) },
+                                    label = { Text("Pick titles") }, enabled = editable)
+                                FilterChip(manual == null, { onEdit(ChannelFormEdit.LineupMethod(true)) },
+                                    label = { Text("Use filters") }, enabled = editable)
+                            }
+                        }
                         item("libraries") {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("Libraries", style = MaterialTheme.typography.titleMedium)
-                                Text(if (libraries.isEmpty()) "No movie or TV libraries are available." else "Pick one or more libraries to browse.", color = ChannelPhoneColors.Muted)
+                                Text(if (libraries.isEmpty()) "No movie or TV libraries are available." else if (manual == null) "Choose where to look for matches." else "Pick one or more libraries to browse.", color = ChannelPhoneColors.Muted)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     libraries.forEach { library ->
                                         val selected = library.id == draft.request.library_id || library.id in draft.request.additional_library_ids
@@ -168,6 +177,8 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                                 }
                             }
                         }
+                    }
+                    if (manual != null) {
                         item("media-title") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Titles · ${manual.media_ids.size}", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -198,7 +209,13 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                                     Text(name ?: if (source.collection_id.isBlank()) "Select a collection" else "Selected collection", style = MaterialTheme.typography.titleMedium)
                                     ChannelButton(if (source.collection_id.isBlank()) "Choose collection" else "Change collection", editable, onClick = onPick)
                                 }
-                                is FiniteSource.Filter -> Text("This lineup uses saved filters. The preview checks them against your library.")
+                                is FiniteSource.Filter -> if (inputs != null) {
+                                    LineupFilters(inputs, editable, onEdit)
+                                } else {
+                                    Text("Advanced filters", style = MaterialTheme.typography.titleMedium)
+                                    Text("This lineup uses saved rules. Review runs them again and keeps the original filters and order.",
+                                        color = ChannelPhoneColors.Muted)
+                                }
                                 is FiniteSource.Proposal -> Text("Saved programming · review required titles in the preview.")
                                 else -> Text("Choose the source for your lineup.")
                             }
@@ -227,6 +244,22 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
 }
 
 @Composable
+private fun LineupFilters(inputs: ChannelLineupInputs, editable: Boolean, onEdit: (ChannelFormEdit) -> Unit) {
+    Text("Match all filters", style = MaterialTheme.typography.titleMedium)
+    Text("Leave any field blank to include all matches. The lineup is fixed when you save it.", color = ChannelPhoneColors.Muted)
+    OutlinedTextField(inputs.genre, { onEdit(ChannelFormEdit.Match(ChannelFilterField.Genre, it)) },
+        Modifier.fillMaxWidth(), enabled = editable, label = { Text("Genre contains") },
+        placeholder = { Text("Comedy") }, singleLine = true)
+    OutlinedTextField(inputs.title, { onEdit(ChannelFormEdit.Match(ChannelFilterField.Title, it)) },
+        Modifier.fillMaxWidth(), enabled = editable, label = { Text("Title contains") },
+        placeholder = { Text("Night") }, singleLine = true)
+    OutlinedTextField(inputs.minutes, { onEdit(ChannelFormEdit.Match(ChannelFilterField.Minutes, it)) },
+        Modifier.fillMaxWidth(), enabled = editable, label = { Text("Maximum minutes") },
+        isError = !inputs.validMinutes, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        placeholder = { Text("90") }, singleLine = true)
+}
+
+@Composable
 private fun ReorderTitle(index: Int, size: Int, enabled: Boolean, move: (Int) -> Unit) {
     Row {
         TextButton({ move(index - 1) }, enabled = enabled && index > 0) { Text("Move up") }
@@ -239,6 +272,7 @@ private fun ChannelFormIssue.hint() = when (code) {
     "channel_title_too_long" -> "Choose a shorter name."
     "channel_source_required" -> "Add a source to see the next turns."
     "channel_library_unavailable" -> "Choose a library for your lineup."
+    "channel_filter_runtime_invalid" -> "Enter whole minutes greater than zero."
     "channel_media_required" -> "Pick at least one title."
     "channel_collection_required" -> "Choose a collection to continue."
     "channel_definition_changed" -> "The saved channel has changed."

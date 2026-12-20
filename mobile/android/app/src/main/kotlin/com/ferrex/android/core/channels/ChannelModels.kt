@@ -182,7 +182,7 @@ internal fun validFollowingResponse(response: FollowingResponse): Boolean = runC
 }.isSuccess
 @Serializable internal sealed class FiniteSource {
     @Serializable @SerialName("manual") data class Manual(val media_ids: List<CollectionMediaId>) : FiniteSource()
-    // Rules remain the collection owner's validated wire object; this client does not reinterpret them.
+    // Keep the entire rule, including any fields the channel editor cannot change.
     @Serializable @SerialName("filter") data class Filter(val rule: JsonObject) : FiniteSource()
     @Serializable @SerialName("proposal") data class Proposal(val proposal_id: String) : FiniteSource()
     @Serializable @SerialName("collection") data class Collection(val collection_id: String) : FiniteSource()

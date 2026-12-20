@@ -1,0 +1,88 @@
+package com.ferrex.android.core.channels
+
+import com.ferrex.android.core.collections.CollectionMediaId
+import kotlinx.serialization.json.*
+
+/** Both ways to build a lineup keep their input while the editor is open.
+ * Only the active source enters a preview, and incomplete minutes stay local. */
+internal data class ChannelLineupInputs(
+    val titles: List<CollectionMediaId> = emptyList(),
+    val genre: String = "",
+    val title: String = "",
+    val minutes: String = "",
+) {
+    val validMinutes: Boolean
+        get() = minutes.isBlank() || (minutes.trim().toLongOrNull() ?: 0) > 0
+
+    fun filter(): FiniteSource.Filter {
+        fun clause(name: String, op: String, type: String, value: JsonPrimitive) = buildJsonObject {
+            put("type", "field")
+            put("field", name)
+            put("operator", op)
+            putJsonObject("value") { put("type", type); put("value", value) }
+        }
+        val clauses = buildJsonArray {
+            if (genre.isNotBlank()) add(clause("genre", "contains", "string", JsonPrimitive(genre.trim())))
+            if (title.isNotBlank()) add(clause("title", "contains", "string", JsonPrimitive(title.trim())))
+            minutes.trim().toLongOrNull()?.takeIf { it > 0 }?.let {
+                add(clause("runtime_minutes", "less_than_or_equal", "integer", JsonPrimitive(it)))
+            }
+        }
+        return FiniteSource.Filter(buildJsonObject {
+            put("schema_version", 1)
+            putJsonObject("predicate") { put("type", "all"); put("clauses", clauses) }
+            putJsonObject("sort") { put("schema_version", 1); put("tie_breaker", "stable_media_key") }
+            putJsonObject("limit") { put("schema_version", 1); put("window", "all") }
+        })
+    }
+
+    companion object {
+        /** Only offer field edits when every predicate, sort, limit and
+         * extension can be reproduced exactly. Preserve all other sources. */
+        fun forDraft(draft: ChannelAuthoringDraft): ChannelLineupInputs? {
+            val source = (draft as? ChannelAuthoringDraft.Finite)?.request?.source
+            if (source is FiniteSource.Manual) return ChannelLineupInputs(titles = source.media_ids)
+            if (source !is FiniteSource.Filter) return null
+            val predicate = source.rule["predicate"] as? JsonObject ?: return null
+            val fields = predicate["clauses"] as? JsonArray ?: return null
+            if (fields.size > 3) return null
+            var inputs = ChannelLineupInputs()
+            for (entry in fields) {
+                val field = entry as? JsonObject ?: return null
+                val payload = field["value"] as? JsonObject ?: return null
+                val value = (payload["value"] as? JsonPrimitive)?.contentOrNull ?: return null
+                inputs = when ((field["field"] as? JsonPrimitive)?.content) {
+                    "genre" -> inputs.copy(genre = value)
+                    "title" -> inputs.copy(title = value)
+                    "runtime_minutes" -> inputs.copy(minutes = value)
+                    else -> return null
+                }
+            }
+            return inputs.takeIf { it.validMinutes && it.filter() == source }
+        }
+    }
+}
+
+internal enum class ChannelFilterField { Genre, Title, Minutes }
+
+internal fun ChannelAuthoringForm.changeLineup(edit: ChannelFormEdit): ChannelAuthoringForm? {
+    val finite = draft as? ChannelAuthoringDraft.Finite ?: return null
+    val inputs = lineup ?: return null
+    val active = finite.request.source
+    val next = when (edit) {
+        is ChannelFormEdit.ManualMedia -> if (active is FiniteSource.Manual) inputs.copy(titles = edit.mediaIds.toList()) else return null
+        is ChannelFormEdit.LineupMethod -> inputs
+        is ChannelFormEdit.Match -> {
+            if (active !is FiniteSource.Filter) return null
+            when (edit.field) {
+                ChannelFilterField.Genre -> inputs.copy(genre = edit.value)
+                ChannelFilterField.Title -> inputs.copy(title = edit.value)
+                ChannelFilterField.Minutes -> inputs.copy(minutes = edit.value)
+            }
+        }
+        else -> return null
+    }
+    val filtered = (edit as? ChannelFormEdit.LineupMethod)?.filter ?: (active is FiniteSource.Filter)
+    val source = if (filtered) next.filter() else FiniteSource.Manual(next.titles)
+    return copy(draft = finite.copy(request = finite.request.copy(source = source)), lineup = next)
+}

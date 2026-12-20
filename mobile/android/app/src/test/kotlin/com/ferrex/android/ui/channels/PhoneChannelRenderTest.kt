@@ -236,7 +236,7 @@ class PhoneChannelRenderTest {
         }
     }
     @Test fun captureApprovedProductionLeavesAtBothDeclaredPhoneProfiles() {
-        captureScenes(listOf("guide", "empty", "board", "sources", "review", "source-editor", "episodes"))
+        captureScenes(listOf("guide", "empty", "board", "sources", "review", "source-editor", "episodes", "filters"))
     }
     @Test fun turnLengthAndValidationAtBothDeclaredProfiles() {
         captureScenes(listOf("turn-count", "turn-duration", "turn-count-error"))
@@ -308,6 +308,15 @@ private fun CaptureScene(scene: String, longTitles: Boolean) {
         }
         "board" -> PhoneChannelTurnBoard(ChannelBoardReadModel.Personal(personalDefinition(), personalSession(), board, ChannelLocalPlayPlan(ChannelLocalPlayAction.Resume), true),
             rememberLazyListState(), {}, {}, {}, {}, {}, artwork, {})
+        "filters" -> {
+            val rule = ChannelLineupInputs(genre = "Comedy", minutes = "90").filter()
+            val lineup = ChannelAuthoringDraft.Finite(FinitePreviewRequest("Short films", CH_CHANNEL, source = rule))
+            val editing = ChannelAuthoringForm(ChannelFormKey(binding, 1, 1), null, lineup)
+            val library = com.ferrex.android.core.library.LibraryInfo(CH_CHANNEL, "Movies", com.ferrex.android.core.library.LibraryKind.Movies)
+            PhoneChannelAuthoring(ChannelAuthoringReadModel.Finite(editing, emptyList(), rule, null, true, false),
+                true, rememberLazyListState(), listOf(library), { null }, { null }, { null },
+                onEdit = {}, onPick = {}, onSource = {}, onBack = {}, onCancel = {}, onSave = {}, onPreview = {}, artwork = artwork, recovery = {})
+        }
         "episodes" -> {
             val series = QualifiedEpisodes(CanonicalSeriesKey("tmdb", 42), IncludedEpisodes.All, 1, 2, 1,
                 CollectionMediaId("series", CH_MEDIA), if (longTitles) "The Good Place and the adventures of Team Cockroach" else "The Good Place", true)

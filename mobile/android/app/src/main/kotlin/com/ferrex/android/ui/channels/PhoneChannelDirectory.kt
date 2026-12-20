@@ -196,7 +196,7 @@ private fun ChannelCreationOptions(directory: ChannelDirectoryReadModel, collect
         if (directory.canCreatePersonal && reruns != null) CreationOption("Favorite reruns",
             "Shuffle your favorites one title at a time and repeat. Keep progress just for this channel.", reruns)
         if (directory.canCreateFinite) {
-            CreationOption("Build a lineup", "Pick movies, series or episodes. Playback stops at the end.", finite)
+            CreationOption("Build a lineup", "Pick titles or filter by genre, name and runtime. The lineup stops at the end.", finite)
             if (collections) CreationOption("Lineup from a collection", "Start with an existing collection and review the play order.", collection)
         }
         if (directory.canCreatePersonal && following) Text("To build your Following channel, open a series and choose Follow.",
