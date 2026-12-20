@@ -3222,6 +3222,18 @@ fn confirmed_channel_snapshot(
         return None;
     }
     let position_sequence = snapshot.last_position_sequence?;
+    // The native decoder can publish zero while prerolling a nonzero
+    // resume. That transient sample must not reset the saved place or
+    // consume the first checkpoint. A completed user seek to zero is real.
+    if ticket.resume_position_ms > 0
+        && snapshot.position.as_millis() == 0
+        && state.channel_seek_after.is_none()
+        && state
+            .last_channel_observation
+            .is_none_or(|(generation, _)| generation != snapshot.generation)
+    {
+        return None;
+    }
     if let Some(after) = state.channel_seek_after {
         if !snapshot.capabilities.correlated_seek {
             return None;
@@ -5697,6 +5709,62 @@ mod tests {
                 assert_eq!(state.playback_context, PlaybackContext::Ordinary);
             }
         }
+    }
+
+    #[test]
+    fn channel_resume_waits_past_preroll_zero_but_accepts_a_seek_to_the_start()
+    {
+        use crate::contract::{
+            EventSequence, PlaybackCapabilities, SessionGeneration,
+        };
+        let _serial = RECORDING_TEST.lock().unwrap();
+        RECORDS.lock().unwrap().clear();
+        let mut state = PlayerDomainState::default();
+        state.playback_generation = SessionGeneration::new(9);
+        state.playback_context = PlaybackContext::Channel(channel_ticket(
+            MediaID::Movie(MovieID::new_uuid()),
+        ));
+        let mut snapshot = PlaybackSnapshot::new(
+            state.playback_generation,
+            PlaybackTarget::GSTREAMER_EMBEDDED,
+            PlaybackCapabilities::default(),
+        );
+        snapshot.state = PlaybackState::Paused;
+        snapshot.last_position_sequence = Some(EventSequence::new(1));
+        assert!(confirmed_channel_snapshot(&state, &snapshot).is_none());
+        drop(channel_snapshot_task::<RecordingPort>(
+            &mut state,
+            &snapshot,
+            ChannelObservationKind::ConfirmedPosition,
+        ));
+        assert!(state.last_channel_checkpoint.is_none());
+        assert!(RECORDS.lock().unwrap().is_empty());
+
+        // Only native samples may be sent, even when they differ from the target.
+        snapshot.position = Duration::from_millis(123_014);
+        snapshot.last_position_sequence = Some(EventSequence::new(2));
+        drop(channel_snapshot_task::<RecordingPort>(
+            &mut state,
+            &snapshot,
+            ChannelObservationKind::ConfirmedPosition,
+        ));
+        assert!(matches!(RECORDS.lock().unwrap().as_slice(),
+            [RecordedMessage::Channel(ChannelCommand::Observation(sample))] if sample.position_ms==123_014));
+
+        // A replacement can also be explicitly rewound before its first heartbeat.
+        state.begin_playback_attempt();
+        snapshot.position = Duration::ZERO;
+        snapshot.capabilities.correlated_seek = true;
+        state.channel_seek_after = Some(EventSequence::new(2));
+        snapshot.last_position_sequence = Some(EventSequence::new(3));
+        assert!(confirmed_channel_snapshot(&state, &snapshot).is_none());
+        snapshot.last_seek_completion_sequence = Some(EventSequence::new(3));
+        assert_eq!(
+            confirmed_channel_snapshot(&state, &snapshot)
+                .unwrap()
+                .position_ms,
+            0
+        );
     }
 
     #[test]

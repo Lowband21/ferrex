@@ -27,7 +27,11 @@ fn native_channel_paused_next_natural_eof_restart_stop_returns_to_guide() {
             .expect("explicit evidence directory"),
     );
     fs::create_dir_all(&evidence).unwrap();
-    let initial = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    // Use one endpoint throughout this visit. Changing the URL after
+    // sign-in correctly revokes all channel drafts and receipts.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let initial = AppConfig::new(&base).with_test_stubs(true);
     let (mut state, api) = presets::channels::acceptance_fixture(&initial);
     let mut accepted = state.domains.ui.state.channels.preview.clone().unwrap();
     accepted.preview_id = uuid::Uuid::new_v4();
@@ -88,6 +92,7 @@ fn native_channel_paused_next_natural_eof_restart_stop_returns_to_guide() {
         json!({"media_id": entry.media_id,"media_file_id": file.id,"occurrence_id":entry.occurrence_id,"stream_path":format!("/api/v1/stream/{}",file.id),"clip":clip})
     }).collect::<Vec<_>>();
     let server = ClipServer::start_sources(
+        listener,
         mapping
             .iter()
             .zip(&clips)
@@ -105,8 +110,7 @@ fn native_channel_paused_next_natural_eof_restart_stop_returns_to_guide() {
     fs::write(evidence.join("fixture.json"), serde_json::to_vec_pretty(&json!({
         "accepted":accepted,"mapping":mapping,"boundary":"Two synthetic eight-second clips; movie and authored episode identities only, not supplied library footage or the unchanged five-item program. No injected seek, EOF, duration or position events."
     })).unwrap()).unwrap();
-    state.server_url = server.url.clone();
-    state.domains.ui.state.channels.server_url = Some(server.url.clone());
+    assert_eq!(state.server_url, server.url);
     state.domains.player.state.volume = 0.0;
     state.domains.player.state.is_muted = true;
     api.set_playback_ticket(SYNTHETIC_TICKET);
@@ -240,11 +244,13 @@ fn native_channel_paused_next_natural_eof_restart_stop_returns_to_guide() {
         &program,
         &mut receiver,
         &probe,
-        "Pause acknowledgment",
+        "paused movie checkpoint",
         Duration::from_secs(5),
         |v| {
             v["busy"] == false
-                && session().status == ChannelSessionStatus::Paused
+                && v["snapshot"]["state"] == "Paused"
+                && session().ticket.as_ref() == Some(&movie_ticket)
+                && session().position_ms >= 900
         },
     );
     let paused = session();
@@ -252,27 +258,21 @@ fn native_channel_paused_next_natural_eof_restart_stop_returns_to_guide() {
     let pause_effects = api.channel_acceptance_effects().len();
     settle(&mut emulator, &program, &mut receiver, 400).unwrap();
     assert_eq!(api.channel_acceptance_effects().len(), pause_effects);
-    emulator.update(&program, DomainMessage::Ui(ChannelsMessage::Open.into()));
-    pump_until(
-        &mut emulator,
-        &program,
-        &mut receiver,
-        &probe,
-        "paused guide",
-        Duration::from_secs(5),
-        |v| v["channel_view"] == true && v["busy"] == false,
-    );
+    emulator
+        .update(&program, DomainMessage::Player(PlayerMessage::ShowControls));
     capture(
         &mut emulator,
         &program,
         &probe,
-        &evidence.join("03-paused-guide.png"),
+        &evidence.join("03-paused-movie.png"),
     );
+    // Exercise the same channel Next as the player controls while the
+    // native decoder still owns the paused movie and its current sample.
     click(
         &mut emulator,
         &program,
         &mut receiver,
-        "click \"Next item\"",
+        &format!(r#"click "{}""#, lucide_icons::Icon::SkipForward.unicode()),
     );
     pump_until(
         &mut emulator,
@@ -326,13 +326,25 @@ fn native_channel_paused_next_natural_eof_restart_stop_returns_to_guide() {
             )
         })
         .unwrap();
-    assert!(matches!(
-        skip.command,
-        ChannelCommand::Advance {
-            observation: None,
-            ..
-        }
-    ));
+    let ChannelCommand::Advance {
+        observation: Some(outgoing),
+        ..
+    } = &skip.command
+    else {
+        panic!("Next needs the observed position of the paused movie")
+    };
+    assert_eq!(outgoing.ticket, movie_ticket);
+    assert_eq!(outgoing.local_engine_generation, movie_generation);
+    assert!(outgoing.position_ms >= paused.position_ms);
+    let requests = api.channel_acceptance_command_requests();
+    let index = requests
+        .iter()
+        .position(|r| r.command_id == skip.command_id)
+        .unwrap();
+    assert!(
+        index > 0
+            && matches!(&requests[index-1].command,ChannelCommand::Checkpoint{observation} if observation==outgoing)
+    );
     assert!(
         api.channel_acceptance_effects()
             .iter()
@@ -501,5 +513,5 @@ fn native_channel_paused_next_natural_eof_restart_stop_returns_to_guide() {
         &probe,
         &evidence.join("08-stopped-guide.png"),
     );
-    fs::write(evidence.join("run.json"),serde_json::to_vec_pretty(&json!({"status":"passed","movie_ticket":movie_ticket,"paused_position_ms":paused.position_ms,"episode_ticket":episode_ticket,"final_eof_observation":final_observation,"restarted_ticket":restarted_ticket,"stopped":stopped,"elapsed_ms":started.elapsed().as_millis(),"scope":"One persistent production native decoder. Pointer Save/Start/Next/restart; production Pause/Stop/Open actions. No simulated backend observations, no Switch/live server/durable watch claims."})).unwrap()).unwrap();
+    fs::write(evidence.join("run.json"),serde_json::to_vec_pretty(&json!({"status":"passed","movie_ticket":movie_ticket,"paused_position_ms":paused.position_ms,"episode_ticket":episode_ticket,"final_eof_observation":final_observation,"restarted_ticket":restarted_ticket,"stopped":stopped,"elapsed_ms":started.elapsed().as_millis(),"scope":"One persistent production native decoder. Pointer Save/Start/Next/restart and production Pause and Stop actions. No simulated backend observations, no Switch/live server/durable watch claims."})).unwrap()).unwrap();
 }

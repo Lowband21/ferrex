@@ -3,10 +3,7 @@
 use super::*;
 use crate::domains::{
     player::messages::PlayerMessage,
-    ui::{
-        channels::ChannelsMessage, messages::UiMessage, types::ViewState,
-        windows::WindowKind,
-    },
+    ui::{messages::UiMessage, types::ViewState, windows::WindowKind},
 };
 use ferrex_core::api::types::channels::*;
 use iced_test::{
@@ -36,10 +33,17 @@ struct ClipServer {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl ClipServer {
-    fn start(clip: &Path, paths: HashSet<String>) -> Self {
-        Self::start_sources(vec![(clip.to_path_buf(), paths)])
+    fn start(
+        listener: TcpListener,
+        clip: &Path,
+        paths: HashSet<String>,
+    ) -> Self {
+        Self::start_sources(listener, vec![(clip.to_path_buf(), paths)])
     }
-    fn start_sources(sources: Vec<(PathBuf, HashSet<String>)>) -> Self {
+    fn start_sources(
+        listener: TcpListener,
+        sources: Vec<(PathBuf, HashSet<String>)>,
+    ) -> Self {
         let mut clips = HashMap::new();
         for (clip, paths) in sources {
             let bytes =
@@ -53,7 +57,6 @@ impl ClipServer {
             }
         }
         let clips = Arc::new(clips);
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let stop = Arc::new(AtomicBool::new(false));
@@ -468,11 +471,13 @@ fn pump_until<P, F>(
         if condition(&probe.lock().unwrap().latest) {
             return;
         }
-        assert!(
-            Instant::now() < deadline,
-            "{label}: {}",
-            probe.lock().unwrap().latest
-        );
+        if Instant::now() >= deadline {
+            let data = probe.lock().unwrap().latest.clone();
+            panic!(
+                "{label}: view {}, snapshot {}, details {}",
+                data["view"], data["snapshot"], data
+            );
+        }
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -520,7 +525,11 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
             .expect("explicit evidence directory required"),
     );
     fs::create_dir_all(&evidence).unwrap();
-    let initial = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    // Use one endpoint throughout this visit. Changing the URL after
+    // sign-in correctly revokes all channel drafts and receipts.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let initial = AppConfig::new(&base).with_test_stubs(true);
     let (mut state, api) = presets::channels::acceptance_fixture(&initial);
     let accepted = state.domains.ui.state.channels.preview.clone().unwrap();
     let mapping=accepted.entries.iter().map(|entry| {
@@ -529,14 +538,14 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
         json!({"media_id":entry.media_id,"media_file_id":file.id,"stream_path":format!("/api/v1/stream/{}",file.id),"clip":clip})
     }).collect::<Vec<_>>();
     let server = ClipServer::start(
+        listener,
         &clip,
         mapping
             .iter()
             .map(|m| m["stream_path"].as_str().unwrap().to_string())
             .collect(),
     );
-    state.server_url = server.url.clone();
-    state.domains.ui.state.channels.server_url = Some(server.url.clone());
+    assert_eq!(state.server_url, server.url);
     state.domains.player.state.volume = 0.0;
     state.domains.player.state.is_muted = true;
     api.set_playback_ticket(SYNTHETIC_TICKET);
@@ -674,14 +683,24 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
                 && v["snapshot"]["last_position_sequence"].as_u64().is_some()
         },
     );
-    let first = api
-        .channel_acceptance_snapshot()
-        .unwrap()
-        .mode
-        .sessions
-        .into_iter()
-        .find(|s| s.channel_id == saved_id)
-        .unwrap();
+    let session = || {
+        api.channel_acceptance_snapshot()
+            .unwrap()
+            .mode
+            .sessions
+            .into_iter()
+            .find(|s| s.channel_id == saved_id)
+            .unwrap()
+    };
+    let paused_guide = |v: &Value| {
+        let session = session();
+        v["channel_view"] == true
+            && v["busy"] == false
+            && v["media_id"].is_null()
+            && session.status == ChannelSessionStatus::Paused
+            && session.ticket.is_none()
+    };
+    let first = session();
     let first_ticket = first.ticket.clone().unwrap();
     let first_generation =
         probe.lock().unwrap().latest["generation"].as_u64().unwrap();
@@ -729,40 +748,42 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
         &program,
         &mut receiver,
         &probe,
-        "acknowledged Pause",
+        "local Pause and confirmed checkpoint",
         Duration::from_secs(8),
-        |_| {
-            api.channel_acceptance_snapshot()
-                .unwrap()
-                .mode
-                .sessions
-                .iter()
-                .any(|s| {
-                    s.channel_id == saved_id
-                        && s.status == ChannelSessionStatus::Paused
-                })
+        |v| {
+            v["snapshot"]["state"] == "Paused"
+                && v["busy"] == false
+                && api
+                    .channel_acceptance_snapshot()
+                    .unwrap()
+                    .mode
+                    .sessions
+                    .iter()
+                    .any(|s| {
+                        s.channel_id == saved_id
+                            && s.ticket.as_ref() == Some(&first_ticket)
+                            && s.position_ms > 1500
+                            && s.status == ChannelSessionStatus::Playing
+                    })
         },
     );
-    let paused = api
-        .channel_acceptance_snapshot()
-        .unwrap()
-        .mode
-        .sessions
-        .into_iter()
-        .find(|s| s.channel_id == saved_id)
-        .unwrap();
-    assert!(paused.position_ms > 1500 && paused.position_ms < 45_000);
-    assert_eq!(paused.duration_ms, Some(45_000));
+    let checkpoint = session();
+    assert!(checkpoint.position_ms > 1500 && checkpoint.position_ms < 45_000);
+    assert_eq!(checkpoint.duration_ms, Some(45_000));
+    // An in-player pause keeps the engine and ticket. Only leaving
+    // playback releases the ticket and marks the session paused.
     let pause_request = api
         .channel_acceptance_command_requests()
         .into_iter()
-        .find(|r| matches!(r.command, ChannelCommand::Pause { .. }))
+        .rev()
+        .find(|r| matches!(r.command, ChannelCommand::Checkpoint { .. }))
         .unwrap();
-    let ChannelCommand::Pause { observation } = pause_request.command else {
+    let ChannelCommand::Checkpoint { observation } = pause_request.command
+    else {
         unreachable!()
     };
     assert_eq!(observation.ticket, first_ticket);
-    assert_eq!(observation.position_ms, paused.position_ms);
+    assert_eq!(observation.position_ms, checkpoint.position_ms);
     assert_eq!(observation.local_engine_generation, first_generation);
     capture(
         &mut emulator,
@@ -777,7 +798,8 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
         effects_before_hold,
         "paused wall time cannot create watch effects"
     );
-    emulator.update(&program, DomainMessage::Ui(ChannelsMessage::Open.into()));
+    emulator
+        .update(&program, DomainMessage::Player(PlayerMessage::NavigateBack));
     pump_until(
         &mut emulator,
         &program,
@@ -785,7 +807,7 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
         &probe,
         "paused guide",
         Duration::from_secs(5),
-        |v| v["channel_view"] == true && v["busy"] == false,
+        paused_guide,
     );
     capture(
         &mut emulator,
@@ -793,6 +815,25 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
         &probe,
         &evidence.join("06-guide-paused.png"),
     );
+    // The decoder can settle on a later frame after the pause request.
+    // Resume must use the final Exit observation, down to the millisecond.
+    let paused = session();
+    let last_exit = api
+        .channel_acceptance_command_requests()
+        .into_iter()
+        .rev()
+        .find_map(|r| {
+            if let ChannelCommand::Exit { observation } = r.command {
+                observation
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(last_exit.ticket, first_ticket);
+    assert_eq!(last_exit.local_engine_generation, first_generation);
+    assert_eq!(last_exit.position_ms, paused.position_ms);
+    assert!(paused.position_ms.abs_diff(checkpoint.position_ms) < 250);
     probe.lock().unwrap().hold_presentations = true;
     click(
         &mut emulator,
@@ -812,16 +853,7 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
                 && v["generation"].as_u64().unwrap_or(0) > first_generation
         },
     );
-    let interrupted_ticket = api
-        .channel_acceptance_snapshot()
-        .unwrap()
-        .mode
-        .sessions
-        .into_iter()
-        .find(|s| s.channel_id == saved_id)
-        .unwrap()
-        .ticket
-        .unwrap();
+    let interrupted_ticket = session().ticket.unwrap();
     assert_eq!(interrupted_ticket.resume_position_ms, paused.position_ms);
     assert_eq!(interrupted_ticket.occurrence_id, first_ticket.occurrence_id);
     assert_ne!(interrupted_ticket.directive_id, first_ticket.directive_id);
@@ -852,16 +884,20 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
         &probe,
         "explicit pause during seek completion",
         Duration::from_secs(8),
-        |_| {
-            api.channel_acceptance_snapshot()
-                .unwrap()
-                .mode
-                .sessions
-                .iter()
-                .any(|s| {
-                    s.channel_id == saved_id
-                        && s.status == ChannelSessionStatus::Paused
-                })
+        |v| {
+            v["snapshot"]["state"] == "Paused"
+                && v["busy"] == false
+                && api
+                    .channel_acceptance_snapshot()
+                    .unwrap()
+                    .mode
+                    .sessions
+                    .iter()
+                    .any(|s| {
+                        s.channel_id == saved_id
+                            && s.ticket.as_ref() == Some(&interrupted_ticket)
+                            && s.status == ChannelSessionStatus::Playing
+                    })
         },
     );
     capture(
@@ -878,18 +914,18 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
         "async completion must not override explicit pause"
     );
     assert_eq!(api.channel_acceptance_effects().len(), before_pause_hold);
-    let second_paused = api
-        .channel_acceptance_snapshot()
-        .unwrap()
-        .mode
-        .sessions
-        .into_iter()
-        .find(|s| s.channel_id == saved_id)
-        .unwrap();
-    assert!(second_paused.position_ms.abs_diff(paused.position_ms) <= 2);
+    let prerolled = session().position_ms;
+    let decoded = probe.lock().unwrap().latest["snapshot"].clone();
+    assert!(
+        prerolled.abs_diff(paused.position_ms) <= 2,
+        "After pause during preroll, expected {}, received {prerolled}. Decoder {decoded}. Last command {:?}",
+        paused.position_ms,
+        api.channel_acceptance_command_requests().last()
+    );
     let interrupted_generation =
         probe.lock().unwrap().latest["generation"].as_u64().unwrap();
-    emulator.update(&program, DomainMessage::Ui(ChannelsMessage::Open.into()));
+    emulator
+        .update(&program, DomainMessage::Player(PlayerMessage::NavigateBack));
     pump_until(
         &mut emulator,
         &program,
@@ -897,7 +933,14 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
         &probe,
         "explicitly paused guide",
         Duration::from_secs(5),
-        |v| v["channel_view"] == true && v["busy"] == false,
+        paused_guide,
+    );
+    let second_paused = session();
+    assert!(
+        second_paused.position_ms.abs_diff(paused.position_ms) <= 2,
+        "Exit persisted {} instead of {}",
+        second_paused.position_ms,
+        paused.position_ms
     );
     click(
         &mut emulator,
@@ -934,14 +977,7 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
                     >= paused.position_ms + 750
         },
     );
-    let resumed = api
-        .channel_acceptance_snapshot()
-        .unwrap()
-        .mode
-        .sessions
-        .into_iter()
-        .find(|s| s.channel_id == saved_id)
-        .unwrap();
+    let resumed = session();
     let resumed_ticket = resumed.ticket.clone().unwrap();
     assert_ne!(resumed_ticket.directive_id, first_ticket.directive_id);
     assert_eq!(resumed_ticket.occurrence_id, first_ticket.occurrence_id);
@@ -994,21 +1030,13 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
                 .is_none()
         },
     );
-    let stopped = api
-        .channel_acceptance_snapshot()
-        .unwrap()
-        .mode
-        .sessions
-        .into_iter()
-        .find(|s| s.channel_id == saved_id)
-        .unwrap();
+    let stopped = session();
     assert_eq!(stopped.status, ChannelSessionStatus::Paused);
     assert!(stopped.ticket.is_none());
     assert!(stopped.position_ms >= paused.position_ms + 750);
     let effects_after_exit = api.channel_acceptance_effects().len();
     settle(&mut emulator, &program, &mut receiver, 600).unwrap();
     assert_eq!(api.channel_acceptance_effects().len(), effects_after_exit);
-    emulator.update(&program, DomainMessage::Ui(ChannelsMessage::Open.into()));
     pump_until(
         &mut emulator,
         &program,
@@ -1016,7 +1044,7 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
         &probe,
         "stopped guide",
         Duration::from_secs(5),
-        |v| v["channel_view"] == true && v["busy"] == false,
+        paused_guide,
     );
     capture(
         &mut emulator,
@@ -1066,7 +1094,7 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
             "paced native position: generation{generation}, wall{wall}, media{media}"
         );
     }
-    let report = json!({"status":"real decoder/controller gate passed; pixels require separate review","elapsed_seconds":started.elapsed().as_secs_f64(),"clip":clip,"clip_provenance":"target/design-study/channel-native-decoder-002/clip-provenance.json","mapping":mapping,"requests":requests,"first_ticket":first_ticket,"resume_ticket":resumed_ticket,"interrupted_resume_ticket":interrupted_ticket,"second_paused":second_paused,"paused":paused,"stopped":stopped,"commands":api.channel_acceptance_command_requests(),"effects":effects,"observations":probe.observations,"captures":probe.captures,"presentations":probe.presentations,"limits":["Isolated in-memory channel authority; no live account/database or provider.","Generated diagnostic clip substitutes for named library media; it proves decoding/presentation, not real-title availability.","One continuous Emulator lifetime with production playback/UI subscriptions; unrelated account/catalog background subscriptions excluded. Normal production video-widget redraws drain the actual GStreamer bus in a retained renderer; captures borrow current State. No injected position/duration/EOF or resolver bypass.","Save/Start/Resume use pointer instructions. Pause/Stop/ShowControls/guide navigation are production messages, not claimed keyboard/pointer coverage.","No EOF/Next/Switch/broadcast/MPV/HDR/platform acceptance.","Applied watch_observation effects are recorded; durable watch-state persistence is untested."]});
+    let report = json!({"status":"real decoder/controller gate passed; pixels require separate review","elapsed_seconds":started.elapsed().as_secs_f64(),"clip":clip,"clip_provenance":"target/design-study/channel-native-decoder-002/clip-provenance.json","mapping":mapping,"requests":requests,"first_ticket":first_ticket,"resume_ticket":resumed_ticket,"interrupted_resume_ticket":interrupted_ticket,"second_paused":second_paused,"paused":paused,"stopped":stopped,"commands":api.channel_acceptance_command_requests(),"effects":effects,"observations":probe.observations,"captures":probe.captures,"presentations":probe.presentations,"limits":["Isolated in-memory channel authority; no live account/database or provider.","Generated diagnostic clip substitutes for named library media; it proves decoding/presentation, not real-title availability.","One continuous Emulator lifetime with production playback/UI subscriptions; unrelated account/catalog background subscriptions excluded. Normal production video-widget redraws drain the actual GStreamer bus in a retained renderer; captures borrow current State. No injected position/duration/EOF or resolver bypass.","Save/Start/Resume use pointer instructions. Pause/Back/Stop/ShowControls are production messages, not claimed keyboard/pointer coverage.","No EOF/Next/Switch/broadcast/MPV/HDR/platform acceptance.","Applied watch_observation effects are recorded; durable watch-state persistence is untested."]});
     fs::write(
         evidence.join("run.json"),
         serde_json::to_vec_pretty(&report).unwrap(),
