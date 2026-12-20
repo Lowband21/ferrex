@@ -50,6 +50,8 @@ struct SourceSettings: View {
                     Text("Normal viewing progress").tag(ScheduleProgress.ordinary)
                     if model.retained.contains(source.sourceId) {
                         Text("Keep channel progress").tag(ScheduleProgress.retain)
+                    } else if progress == .retain {
+                        Text("Choose a starting point").tag(ScheduleProgress.retain)
                     }
                     Text("Separate from the beginning").tag(ScheduleProgress.beginning)
                     Text("Separate from normal progress").tag(ScheduleProgress.fromOrdinary)
@@ -96,7 +98,7 @@ struct SourceSettings: View {
                                                           target: source.target, rotation: rotation,
                                                           progress: progress, repeatWhenCaughtUp: progress != .ordinary && rerun)
                     dismiss()
-                }
+                }.disabled(progress == .retain && !model.retained.contains(source.sourceId))
             }
         }
     }

@@ -5,11 +5,12 @@ import FerrexPresentationCore
 import Observation
 
 enum ChannelCreation: Hashable {
-    case personal, manual, collection
+    case personal, reruns, manual, collection
 
-    static func options(_ support: ChannelSupport) -> [Self] {
+    static func options(_ support: ChannelSupport, reruns: Bool = false) -> [Self] {
         var choices = [Self]()
         if support.personal { choices.append(.personal) }
+        if support.personal && reruns { choices.append(.reruns) }
         choices.append(.manual)
         if support.collections { choices.append(.collection) }
         return choices
@@ -18,6 +19,7 @@ enum ChannelCreation: Hashable {
     var label: String {
         switch self {
         case .personal: "Personal channel"
+        case .reruns: "Favorite reruns"
         case .manual: "Build a lineup"
         case .collection: "Lineup from a collection"
         }
@@ -26,7 +28,8 @@ enum ChannelCreation: Hashable {
     var explanation: String {
         switch self {
         case .personal: "Take turns across series or collections. New episodes can join as you watch."
-        case .manual: "Choose movies, series and episodes. Playback stops at the end."
+        case .reruns: "Shuffle favorites one title at a time and repeat. Only this channel remembers your place."
+        case .manual: "Pick titles or filter by genre, name and runtime. The lineup stops at the end."
         case .collection: "Start with an existing collection and review the play order."
         }
     }
@@ -34,6 +37,7 @@ enum ChannelCreation: Hashable {
     var symbol: String {
         switch self {
         case .personal: "repeat"
+        case .reruns: "arrow.triangle.2.circlepath"
         case .manual: "list.number"
         case .collection: "rectangle.stack"
         }
@@ -70,8 +74,17 @@ final class ChannelEditorModel {
     let retained: Set<String>
     var title = ""
     var items = [ChannelPick]()
+    var useFilters = false
+    var filterLibraries = [String]()
+    var genre = ""
+    var matchingTitle = ""
+    var maximumMinutes = ""
+    var libraries = [LibraryInfo]()
+    private var loadedLibraries = false
     var collectionID = ""
     var sources = [ScheduleSource]()
+    var episodeEdits = [String: ChannelEpisodeEdit]()
+    var personal: Bool { kind == .personal || kind == .reruns }
     var names = [String: String]()
     var shuffle = true
     var turn: ChannelTurnLength = .item
@@ -96,6 +109,7 @@ final class ChannelEditorModel {
             self.kind = kind
             replacing = nil
             retained = []
+            if kind == .reruns { title = kind.label }
             shuffle = opts.shuffled
             turn = opts.oneItem ? .item : (opts.episodeCount ? .episodes : .duration)
             count = max(1, min(2, Int(opts.maxTurnItems)))
@@ -120,6 +134,13 @@ final class ChannelEditorModel {
             } else {
                 retained = []
                 kind = detail.lineup?.collection == nil ? .manual : .collection
+                if let filter = detail.lineup?.filter {
+                    useFilters = true
+                    filterLibraries = filter.libraries
+                    genre = filter.genre
+                    matchingTitle = filter.title
+                    maximumMinutes = filter.minutes.map { String($0) } ?? ""
+                }
                 collectionID = detail.lineup?.collection ?? ""
                 limit = Int(detail.lineup?.limit ?? caps.maxEntries)
                 items = detail.lineup?.items.map { ChannelPick(content: $0) } ?? []
@@ -150,17 +171,44 @@ final class ChannelEditorModel {
         return value > 0 ? value : nil
     }
 
+    private var runtime: String { maximumMinutes.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var filter: ChannelLineupFilter? {
+        guard useFilters, (1...50).contains(filterLibraries.count),
+              filterLibraries.allSatisfy({ id in libraries.contains(where: { $0.id == id }) }),
+              runtime.isEmpty || (Int64(runtime) ?? 0) > 0 else { return nil }
+        return ChannelLineupFilter(libraries: filterLibraries, genre: genre, title: matchingTitle, minutes: Int64(runtime))
+    }
+
+    func selectLibrary(_ id: String, include: Bool) {
+        if include {
+            if !filterLibraries.contains(id), filterLibraries.count < 50,
+               libraries.contains(where: { $0.id == id }) { filterLibraries.append(id) }
+        } else {
+            filterLibraries.removeAll { $0 == id }
+        }
+    }
+
     var issue: String? {
         if trimmed.isEmpty { return "Name this channel to continue." }
         if trimmed.utf8.count > 200 { return "Choose a shorter name." }
         switch kind {
-        case .personal:
+        case .personal, .reruns:
             if replacing == nil && sources.isEmpty { return "Add a series or collection." }
             if sources.count > Int(options.maxSources) { return "Remove a source to fit the server’s limit." }
+            if sources.contains(where: { $0.progress == .retain && !retained.contains($0.sourceId) }) {
+                return "Choose where to start each new source with separate progress."
+            }
             if !turnOptions.contains(turn) { return "Choose an available turn length." }
             if turn == .duration && durationMS == nil { return "Enter a positive time with seconds below 60." }
             if turn == .episodes && !(1...max(1, Int(options.maxTurnItems))).contains(count) { return "Check the episode count." }
         case .manual:
+            if useFilters {
+                if filterLibraries.isEmpty { return "Choose a library for your lineup." }
+                if !runtime.isEmpty && (Int64(runtime) ?? 0) < 1 { return "Enter whole minutes greater than zero." }
+                if filter == nil { return "Check the selected libraries." }
+                return nil
+            }
             if items.isEmpty { return "Add at least one title." }
             if items.contains(where: { $0.route == nil }) { return "Resolve or remove unavailable titles before review." }
         case .collection:
@@ -170,11 +218,12 @@ final class ChannelEditorModel {
     }
 
     func addSource(series: Bool, id: String, title: String) {
-        guard kind == .personal, sources.count < Int(options.maxSources) else { return }
+        guard personal, sources.count < Int(options.maxSources) else { return }
         let slot = UUID().uuidString.lowercased()
         let rotation: ScheduleRotation = options.rotations.contains(.turn) ? .turn : (options.rotations.first ?? .turn)
         sources.append(ScheduleSource(sourceId: slot, kind: series ? .series : .collection, target: id,
-                                      rotation: rotation, progress: .ordinary, repeatWhenCaughtUp: false))
+                                      rotation: rotation, progress: kind == .reruns ? .retain : .ordinary,
+                                      repeatWhenCaughtUp: kind == .reruns))
         names[slot] = title
     }
 
@@ -189,6 +238,20 @@ final class ChannelEditorModel {
 
     func load(_ features: LiveFeatureData, in session: FeatureSession) async {
         guard let data = try? features.current(session) else { return }
+        if kind == .manual {
+            await data.librariesListed()
+            guard features.session == session, !Task.isCancelled else { return }
+            let state = data.repository.state
+            if state.scope == session.scope && !state.libraryAccessRefused {
+                libraries = state.libraries.filter { $0.kind != .unknown && session.scope.permits($0.id) }
+                if !loadedLibraries, libraries.count == 1, let only = libraries.first, filterLibraries.isEmpty {
+                    filterLibraries = [only.id]
+                }
+                loadedLibraries = !libraries.isEmpty
+            } else {
+                libraries = []
+            }
+        }
         if support.collections && kind != .manual {
             do {
                 let headers = try await features.directory(in: session)
@@ -231,11 +294,17 @@ final class ChannelEditorModel {
     func preview(_ features: LiveFeatureData, from directory: ChannelDirectory) async throws -> ChannelConfirmation {
         guard issue == nil, !uncertain, savedID == nil else { throw ChannelDeliveryError.refused }
         switch kind {
-        case .personal:
+        case .personal, .reruns:
             let schedule = ChannelSchedule(shuffle: shuffle, episodes: turn == .episodes ? UInt16(count) : nil,
                                            timeMs: turn == .duration ? durationMS : nil, sources: sources)
-            return try await features.previewChannel(title: trimmed, schedule: schedule, from: directory, replacing: replacing)
+            return try await features.previewChannel(title: trimmed, schedule: schedule, from: directory, replacing: replacing,
+                                                     edits: episodeEdits.values.sorted { $0.key < $1.key })
         case .manual:
+            if useFilters {
+                guard let filter else { throw ChannelDeliveryError.refused }
+                return try await features.previewChannel(title: trimmed, filter: filter, from: directory,
+                                                         replacing: replacing, limit: UInt16(limit))
+            }
             let keys = items.compactMap { $0.route?.item }
             guard keys.count == items.count else { throw ChannelDeliveryError.changed }
             return try await features.previewChannel(title: trimmed, items: keys, from: directory,

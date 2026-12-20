@@ -69,6 +69,9 @@ private struct ChannelList: View {
         nonmutating set { guideState.search = newValue }
     }
     @State private var creator = false
+    @State private var nextStarter: (UUID, Starter)?
+    @State private var choosingFollow = false
+    @State private var followedID: String?
     private var draft: ChannelEditorModel? {
         get { guideState.draft }
         nonmutating set { guideState.draft = newValue }
@@ -114,12 +117,21 @@ private struct ChannelList: View {
         } message: { card in
             Text(card.archived ? "\(card.title) will return to your guide." : "You can restore \(card.title) from Archived.")
         }
-        .confirmationDialog("New channel", isPresented: $creator, titleVisibility: .visible) {
-            if let directory {
-                ForEach(ChannelCreation.options(directory.client.support()), id: \.self) { choice in
-                    Button(choice.label) { begin(.new(choice)) }
+        .sheet(isPresented: $creator, onDismiss: finishChoosing) { creationPanel }
+        .sheet(isPresented: $choosingFollow, onDismiss: finishFollowing) {
+            NavigationStack {
+                ChannelPicker(model: nil, features: features, session: session, openFollowing: { id in
+                    guard choosingFollow, features.session == session else { return }
+                    followedID = id
+                    choosingFollow = false
+                })
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { choosingFollow = false }
+                    }
                 }
             }
+            .tint(GuideInk.accent)
         }
         .sheet(isPresented: $editing, onDismiss: finishEditing) {
             if let draft, let directory, features.session == session {
@@ -150,11 +162,11 @@ private struct ChannelList: View {
                             }
                             .padding(16).background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 12))
                         }
-                        if directory.cards.isEmpty {
+                        if directory.cards.isEmpty && draft == nil {
                             Text("Choose what plays together. Your place is saved when you leave.")
                                 .foregroundStyle(GuideInk.quiet)
                             creationChoices(directory)
-                        } else {
+                        } else if !directory.cards.isEmpty {
                             rows(directory)
                         }
                     }
@@ -188,7 +200,7 @@ private struct ChannelList: View {
                     .controlSize(.large).disabled(busy)
             }
         }
-        if directory.cards.count > 5 || !search.isEmpty {
+        if directory.cards.count >= 4 || !search.isEmpty {
             HStack {
                 Image(systemName: "magnifyingglass").accessibilityHidden(true)
                 TextField("Find a channel or programme", text: $guideState.search).autocorrectionDisabled()
@@ -243,22 +255,94 @@ private struct ChannelList: View {
         }
     }
 
-    private func creationChoices(_ directory: ChannelDirectory) -> some View {
-        ForEach(ChannelCreation.options(directory.client.support()), id: \.self) { choice in
-            Button { begin(.new(choice)) } label: {
-                HStack(spacing: 18) {
-                    Image(systemName: choice.symbol).font(.title2).frame(width: 32)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(choice.label).font(.headline)
-                        Text(choice.explanation).font(.subheadline).foregroundStyle(GuideInk.quiet)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.right").font(.caption)
+    private enum Starter {
+        case channel(ChannelCreation)
+        case follow
+    }
+
+    private var creationPanel: some View {
+        NavigationStack {
+            ScrollView {
+                if let directory {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("How would you like to watch?").font(.headline)
+                        creationChoices(directory)
+                    }.padding(20)
                 }
-                .multilineTextAlignment(.leading).padding(16)
-                .background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 12))
-            }.disabled(busy || draft != nil)
+            }
+            .background(ShellPalette.canvas)
+            .navigationTitle("New channel")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { creator = false } }
+            }
         }
+        .tint(GuideInk.accent)
+    }
+
+    @ViewBuilder private func creationChoices(_ directory: ChannelDirectory) -> some View {
+        ForEach(ChannelCreation.options(directory.client.support(), reruns: directory.client.extras().reruns), id: \.self) { choice in
+            starterButton(title: choice.label, explanation: choice.explanation, symbol: choice.symbol) {
+                selectStarter(.channel(choice), in: directory)
+            }
+        }
+        if directory.client.support().follow {
+            starterButton(title: "Follow a series",
+                          explanation: "Keep new episodes together in Following, using your regular watch progress.",
+                          symbol: "plus.rectangle.on.rectangle") { selectStarter(.follow, in: directory) }
+        }
+    }
+
+    private func starterButton(title: String, explanation: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                if !type.isAccessibilitySize {
+                    Image(systemName: symbol).font(.title2).frame(width: 44, height: 44)
+                        .background(GuideInk.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title).font(.headline)
+                    Text(explanation).font(.subheadline).foregroundStyle(GuideInk.quiet)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+            }
+            .multilineTextAlignment(.leading).padding(16)
+            .background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 12))
+        }.disabled(busy || draft != nil)
+    }
+
+    private func selectStarter(_ pick: Starter, in snapshot: ChannelDirectory) {
+        guard !busy, draft == nil, directory?.visit == snapshot.visit, features.session == session else { return }
+        if creator {
+            nextStarter = (snapshot.visit, pick)
+            creator = false
+        } else { openStarter(pick) }
+    }
+
+    private func finishChoosing() {
+        guard let nextStarter else { return }
+        self.nextStarter = nil
+        guard nextStarter.0 == directory?.visit, features.session == session, !busy, draft == nil else { return }
+        openStarter(nextStarter.1)
+    }
+
+    private func openStarter(_ pick: Starter) {
+        switch pick {
+        case .channel(let choice): begin(.new(choice))
+        case .follow: choosingFollow = true
+        }
+    }
+
+    private func finishFollowing() {
+        let id = followedID
+        followedID = nil
+        if id != nil {
+            filter = .all
+            search = ""
+        }
+        reload(id)
     }
 
     private func begin(_ intent: ChannelEditorIntent) {

@@ -80,7 +80,17 @@ extension LiveFeatureData {
 
     func channels(in session: FeatureSession) async throws -> ChannelDirectory {
         let data = try current(session)
-        let client = try await channelClient(in: session)
+        let base = try await channelClient(in: session)
+        let client: ChannelClientHandle
+        do {
+            client = try await data.feature(base.extraCapabilities(), in: session, content: false) { a in
+                try base.withExtras(status: a.status, retryAfter: a.retryAfter, body: a.body)
+            }
+        } catch {
+            try data.requireCurrent(session)
+            try Task.checkCancellation()
+            client = base
+        }
         let cards = try await data.feature(client.directory(), in: session) { a in
             try client.cards(status: a.status, retryAfter: a.retryAfter, body: a.body)
         }
@@ -95,6 +105,38 @@ extension LiveFeatureData {
         }
         try data.requireCurrent(session)
         return ChannelDirectory(session: session, client: client, cards: cards, mode: mode)
+    }
+
+    func channelHistory(_ card: ChannelCard, from directory: ChannelDirectory, cursor: String?) async throws -> ChannelHistory {
+        let session = directory.session
+        let data = try current(session)
+        guard session.fullAccess, directory.cards.contains(card), !card.unavailable, !card.archived else {
+            throw ChannelDeliveryError.changed
+        }
+        let client = directory.client
+        let page = try await data.feature(client.activity(channel: card.id, cursor: cursor), in: session) { a in
+            try client.decodeActivity(channel: card.id, status: a.status, retryAfter: a.retryAfter, body: a.body)
+        }
+        let routes = try await data.resolve(page.events.compactMap(\.item), in: session)
+        let rows = page.events.map { event -> ChannelEvent in
+            guard let key = event.item, routes[key]?.detailRoute != nil else {
+                return ChannelEvent(id: event.id, recordedMs: event.recordedMs, skipped: event.skipped, item: nil, title: nil)
+            }
+            return event
+        }
+        return ChannelHistory(events: rows, cursor: page.cursor)
+    }
+
+    func channelChoices(_ card: ChannelCard, from directory: ChannelDirectory, cursor: String?) async throws -> ChannelEpisodePage {
+        let session = directory.session
+        let data = try current(session)
+        guard session.fullAccess, directory.cards.contains(card), !card.unavailable, !card.archived, card.kind == .personal else {
+            throw ChannelDeliveryError.changed
+        }
+        let client = directory.client
+        return try await data.feature(client.savedEpisodes(channel: card.id, cursor: cursor), in: session) { a in
+            try client.decodeSavedEpisodes(base: card.base, status: a.status, retryAfter: a.retryAfter, body: a.body)
+        }
     }
 
     private func channelRows(_ programme: [ChannelProgramme], in session: FeatureSession) async throws -> [ChannelRow] {
@@ -201,11 +243,15 @@ extension LiveFeatureData {
     }
 
     func followsSeries(_ tmdb: UInt64, in session: FeatureSession) async throws -> Bool {
+        try await followingChannel(for: tmdb, in: session) != nil
+    }
+
+    func followingChannel(for tmdb: UInt64, in session: FeatureSession) async throws -> String? {
         let client = try await channelClient(in: session)
         let members = try await current(session).feature(client.following(), in: session, content: false) { a in
             try client.decodeFollowing(status: a.status, retryAfter: a.retryAfter, body: a.body)
         }
-        return members.contains(where: { $0.series == tmdb })
+        return members.first(where: { $0.series == tmdb })?.channelId
     }
 
     private func channelPreview(_ draft: ChannelDraftHandle, in session: FeatureSession) async throws -> ChannelConfirmation {
@@ -229,6 +275,15 @@ extension LiveFeatureData {
         return try await channelPreview(draft, in: directory.session)
     }
 
+    func previewChannel(title: String, filter: ChannelLineupFilter, from directory: ChannelDirectory,
+                        replacing: ChannelCard?, limit: UInt16) async throws -> ChannelConfirmation {
+        let data = try current(directory.session)
+        guard !data.repository.state.libraryAccessRefused,
+              replacing.map({ directory.cards.contains($0) }) ?? true else { throw ChannelDeliveryError.refused }
+        let draft = try directory.client.filtered(title: title, filter: filter, limit: limit, base: replacing?.base)
+        return try await channelPreview(draft, in: directory.session)
+    }
+
     func previewChannel(title: String, items: [ItemKey], from directory: ChannelDirectory,
                         replacing: ChannelCard? = nil, limit: UInt16? = nil) async throws -> ChannelConfirmation {
         let session = directory.session
@@ -246,9 +301,14 @@ extension LiveFeatureData {
     }
 
     func previewChannel(title: String, schedule: ChannelSchedule, from directory: ChannelDirectory,
-                        replacing: ChannelCard? = nil) async throws -> ChannelConfirmation {
+                        replacing: ChannelCard? = nil, edits: [ChannelEpisodeEdit] = []) async throws -> ChannelConfirmation {
         guard replacing.map({ directory.cards.contains($0) }) ?? true else { throw ChannelDeliveryError.refused }
-        let draft = try directory.client.personal(title: title, schedule: schedule, base: replacing?.base)
+        let draft: ChannelDraftHandle
+        if !edits.isEmpty || (directory.client.extras().episodes && schedule.sources.contains { $0.progress != .ordinary }) {
+            draft = try directory.client.chooseEpisodes(title: title, schedule: schedule, base: replacing?.base, edits: edits)
+        } else {
+            draft = try directory.client.personal(title: title, schedule: schedule, base: replacing?.base)
+        }
         return try await channelPreview(draft, in: directory.session)
     }
 

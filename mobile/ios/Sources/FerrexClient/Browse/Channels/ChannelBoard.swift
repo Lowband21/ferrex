@@ -51,6 +51,7 @@ struct ChannelBoard: View {
     @Environment(\.dynamicTypeSize) private var type
     @State private var now = ContinuousClock.now
     @State private var changingOrder = false
+    @State private var supplement: GuideSupplement?
 
     private var card: ChannelCard { selection.detail.card }
     private var display: GuideProgramme { GuideProgramme(selection, at: now) }
@@ -70,12 +71,21 @@ struct ChannelBoard: View {
                     Button("Edit upcoming", systemImage: "list.number") { changingOrder = true }
                         .frame(minHeight: 44).disabled(busy)
                 }
+                if directory.client.extras().activity || card.kind == .personal && directory.client.extras().episodes {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { links }
+                        VStack(alignment: .leading) { links }
+                    }.buttonStyle(.bordered).controlSize(.large).disabled(busy)
+                }
                 programme
                 settings
             }
             .frame(maxWidth: 740, alignment: .leading)
             .padding(20)
             .frame(maxWidth: .infinity)
+        }
+        .sheet(item: $supplement) { kind in
+            ChannelSupplement(kind: kind, features: features, directory: directory, card: card)
         }
         .sheet(isPresented: $changingOrder) {
             EditUpcoming(features: features, directory: directory, selection: selection, refresh: refresh)
@@ -87,6 +97,15 @@ struct ChannelBoard: View {
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             guard !Task.isCancelled else { return }
             now = .now
+        }
+    }
+
+    @ViewBuilder private var links: some View {
+        if directory.client.extras().activity {
+            Button("Recent activity", systemImage: "clock.arrow.circlepath") { supplement = .activity }
+        }
+        if directory.client.extras().episodes && card.kind == .personal {
+            Button("Included episodes", systemImage: "list.bullet.rectangle") { supplement = .episodes }
         }
     }
 

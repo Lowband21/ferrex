@@ -58,7 +58,7 @@ final class LiveChannelTests: XCTestCase {
         XCTAssertEqual(first?.playback?.positionMs, 92_300)
         XCTAssertEqual(first?.current?.resumeMS, 92_300)
         XCTAssertEqual(first?.upcoming.count, 0)
-        XCTAssertEqual(fixture.json.paths(), [root + "/capabilities", root, mode, path, path + "/session", resolve])
+        XCTAssertEqual(fixture.json.paths(), [root + "/capabilities", root + "/standard-desktop/capabilities", root, mode, path, path + "/session", resolve])
         XCTAssertFalse(fixture.json.paths().contains(mode + "/commands"))
         let titles = try await fixture.data.features.currentChannelTitles(from: directory)
         XCTAssertEqual(titles[card.id], "Harbour")
@@ -145,6 +145,22 @@ final class LiveChannelTests: XCTestCase {
     }
 
     @MainActor
+    func testFollowingOpensOneAuthoritativeChannelForRepeatedSourcesWithoutWriting() async throws {
+        let fixture = CorpusDataFixture()
+        let visit = try await load(fixture)
+        let members = [0x201, 0x202].map { source in
+            ["channel_id": id(0xca1), "source_id": id(source),
+             "canonical_series_key": ["provider": "tmdb", "series_id": 400]] as [String: Any]
+        }
+        let response = try JSONSerialization.data(withJSONObject: ["status": "success", "data": ["members": members]])
+        fixture.json.answer(root + "/following", NativeResponse(status: 200, body: response))
+        let channel = try await fixture.data.features.followingChannel(for: 400, in: visit.session)
+        XCTAssertEqual(channel, id(0xca1))
+        XCTAssertEqual(fixture.json.count(root + "/follow"), 0)
+        XCTAssertEqual(fixture.json.count(mode + "/commands"), 0)
+    }
+
+    @MainActor
     func testFollowVerifiesTheSeriesAndProviderAgainWithoutReplayingAnAmbiguousWrite() async throws {
         let fixture = CorpusDataFixture()
         let visit = try await load(fixture)
@@ -181,6 +197,86 @@ final class LiveChannelTests: XCTestCase {
         } catch FeatureRequestError.Unsupported {}
         XCTAssertTrue(fixture.json.paths().isEmpty)
     }
+
+    @MainActor
+    func testRerunsAreAnEditableStartAndRequireAnExplicitProgressChoice() async throws {
+        let fixture = CorpusDataFixture()
+        let directory = try await load(fixture)
+        let client = directory.client
+        XCTAssertFalse(client.extras().reruns, "An older server keeps the ordinary guide")
+        XCTAssertEqual(ChannelCreation.options(client.support(), reruns: true), [.personal, .reruns, .manual, .collection])
+        let model = ChannelEditorModel(intent: .new(.reruns), client: client)
+        XCTAssertTrue(model.personal)
+        XCTAssertEqual(model.title, "Favorite reruns")
+        XCTAssertTrue(model.shuffle)
+        XCTAssertEqual(model.turn, .item)
+        model.addSource(series: true, id: id(0x201), title: "Seaside")
+        XCTAssertEqual(model.sources.first?.progress, .retain)
+        XCTAssertTrue(model.sources[0].repeatWhenCaughtUp)
+        XCTAssertNotNil(model.issue)
+        model.sources[0] = setting(.fromOrdinary, on: model.sources[0])
+        XCTAssertNil(model.issue)
+        model.addSource(series: false, id: id(0x202), title: "Shows")
+        XCTAssertNotNil(model.issue)
+        model.sources[1] = setting(.beginning, on: model.sources[1])
+        XCTAssertNil(model.issue)
+        XCTAssertFalse(fixture.json.paths().contains(mode + "/commands"))
+    }
+
+    @MainActor
+    func testHistoryOnlyRequestsTheAdvertisedPageAndKeepsRedactions() async throws {
+        let fixture = CorpusDataFixture()
+        var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: ClientCoreCorpus.channelCapabilities.body) as? [String: Any])
+        envelope["data"] = ["version": 1, "recent_activity_version": 1, "presets": [["preset": "future"]]] as [String: Any]
+        fixture.json.answer(root + "/standard-desktop/capabilities",
+                            NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: envelope)))
+        let directory = try await load(fixture)
+        XCTAssertTrue(directory.client.extras().activity)
+        XCTAssertFalse(directory.client.extras().episodes)
+        let card = directory.cards[0]
+        let row: [String: Any] = ["event_id": id(777), "recorded_at_ms": 11400, "kind": "skipped", "occurrence_id": id(779)]
+        envelope["data"] = ["version": 1, "channel_id": card.id, "items": [row], "next_cursor": "second+a"] as [String: Any]
+        let path = root + "/" + card.id + "/activity"
+        fixture.json.answer(path, NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: envelope)))
+        let page = try await fixture.data.features.channelHistory(card, from: directory, cursor: nil)
+        XCTAssertEqual(page.events.count, 1)
+        XCTAssertEqual(page.events.first?.skipped, true)
+        XCTAssertNil(page.events.first?.title)
+        XCTAssertNil(page.events.first?.item)
+        XCTAssertEqual(page.cursor, "second+a")
+        XCTAssertEqual(fixture.json.count(path), 1)
+        XCTAssertEqual(fixture.json.count(resolve), 0)
+        XCTAssertEqual(fixture.json.count(mode + "/commands"), 0)
+    }
+
+    func testRepeatedCursorsAndOverlappingHistoryPagesKeepOnlyVerifiedRows() throws {
+        var results = GuidePages<String>()
+        try results.append(["one", "two"], id: \.self, next: "a")
+        XCTAssertThrowsError(try results.append(["three"], id: \.self, next: "a"))
+        XCTAssertThrowsError(try results.append(["one"], id: \.self, next: nil))
+        XCTAssertEqual(results.rows, ["one", "two"])
+        XCTAssertEqual(results.cursor, "a")
+        try results.append(["three"], id: \.self, next: nil)
+        XCTAssertEqual(results.rows, ["one", "two", "three"])
+        XCTAssertThrowsError(try results.append(["four"], id: \.self, next: nil))
+    }
+
+    func testWholeSeasonsSpecialsSinglesAndIntervalsShareTheServerUnion() throws {
+        let make = ChannelEpisodeRange.window(season:first:last:)
+        let specials = try XCTUnwrap(make("0", "", ""))
+        let single = try XCTUnwrap(make("1", "2", ""))
+        let range = try XCTUnwrap(make("1", "3", "6"))
+        XCTAssertEqual(specials.descriptionForGuide, "Season 0")
+        XCTAssertEqual(single.descriptionForGuide, "S1 · E2")
+        XCTAssertEqual(range.descriptionForGuide, "S1 · E3–E6")
+        XCTAssertEqual(normalizedEpisodeRanges(ranges: [range, specials, single]),
+                       [specials, ChannelEpisodeRange(season: 1, first: 2, last: 6)])
+        XCTAssertNil(make("1", "", "4"))
+        XCTAssertNil(make("1", "9", "2"))
+        XCTAssertNil(make("-1", "", ""))
+        XCTAssertNil(make("2", "65536", ""))
+    }
+
     @MainActor
     func testGuideSearchAndArchiveHaveSeparateScopesAndRespectServerOptions() async throws {
         let directory = try await load(CorpusDataFixture())
@@ -198,6 +294,40 @@ final class LiveChannelTests: XCTestCase {
         let limited = ChannelSupport(maxEntries: 50, collections: false, personal: false, maxForecast: 0,
                                      follow: false, takeover: false, itemNavigation: false, retainedResume: false)
         XCTAssertEqual(ChannelCreation.options(limited), [.manual])
+    }
+
+    @MainActor
+    func testFilterEditorRetainsTheOrderedLibraryScopeAndKeepsInvalidFieldsOutOfReview() async throws {
+        let fixture = CorpusDataFixture()
+        let directory = try await load(fixture)
+        let fields = ChannelLineupFilter(libraries: [CorpusSession.shows, CorpusSession.movies], genre: "Comedy",
+                                         title: "Night", minutes: 90)
+        let input = ChannelLineupInput(items: [], collection: nil, filter: fields, limit: 12)
+        let detail = ChannelDetail(lineup: input, schedule: nil, card: directory.cards[0], programme: [])
+        let selection = ChannelSelection(detail: detail, rows: [], forecast: nil, playback: nil, validUntil: nil,
+                                         programme: nil, committedCount: 0)
+        let draft = ChannelEditorModel(intent: .editing(selection), client: directory.client)
+        await draft.load(fixture.data.features, in: directory.session)
+        XCTAssertEqual(draft.limit, 12)
+        XCTAssertEqual(draft.filter, fields)
+        XCTAssertNil(draft.issue)
+        draft.useFilters = false
+        XCTAssertNotNil(draft.issue)
+        draft.useFilters = true
+        XCTAssertEqual(draft.filter, fields)
+        draft.selectLibrary(id(0xffff), include: true)
+        XCTAssertEqual(draft.filter, fields)
+        for invalid in ["0", "-2", "90.5", String(UInt64.max)] {
+            draft.maximumMinutes = invalid
+            XCTAssertNil(draft.filter)
+            XCTAssertNotNil(draft.issue)
+        }
+        draft.maximumMinutes = ""
+        draft.selectLibrary(CorpusSession.shows, include: false)
+        XCTAssertEqual(draft.filter?.libraries, [CorpusSession.movies])
+        draft.selectLibrary(CorpusSession.movies, include: false)
+        XCTAssertNotNil(draft.issue)
+        XCTAssertEqual(fixture.json.count(root + "/preview"), 0)
     }
 
     @MainActor

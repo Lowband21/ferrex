@@ -65,7 +65,7 @@ struct ChannelProgress: View {
     let duration: UInt64?
 
     var body: some View {
-        if position > 0 {
+        if position >= 1_000 {
             VStack(alignment: .leading, spacing: 5) {
                 if let duration, duration > 0 {
                     ProgressView(value: Double(min(position, duration)), total: Double(duration))

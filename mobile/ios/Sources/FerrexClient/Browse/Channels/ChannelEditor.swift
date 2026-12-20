@@ -14,6 +14,8 @@ struct ChannelEditor: View {
     @State private var discard = false
     @State private var refresh = 0
     @State private var expired = false
+    @State private var episodes: EpisodeTarget?
+    @State private var previewChanged = false
     @State private var changingOrder = EditMode.inactive
 
     private var busy: Bool { reading || saving }
@@ -29,11 +31,20 @@ struct ChannelEditor: View {
                     Text(model.kind.explanation)
                 }
                 switch model.kind {
-                case .personal: personal
-                case .manual: manual
+                case .personal, .reruns: personal
+                case .manual:
+                    Section {
+                        Picker("Choose titles", selection: $model.useFilters) {
+                            Text("Pick titles").tag(false)
+                            Text("Use filters").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: model.useFilters) { _, _ in changingOrder = .inactive }
+                    }
+                    if model.useFilters { filterSettings } else { manual }
                 case .collection: collection
                 }
-                if model.kind != .personal {
+                if !model.personal {
                     Section {
                         Stepper("Up to \(model.limit) titles", value: $model.limit, in: 1...Int(model.support.maxEntries))
                     } footer: {
@@ -57,7 +68,7 @@ struct ChannelEditor: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Keep draft") { dismiss() }.disabled(busy)
                 }
-                if model.sources.count > 1 || model.items.count > 1 {
+                if model.sources.count > 1 || (!model.useFilters && model.items.count > 1) {
                     ToolbarItem(placement: .confirmationAction) {
                         Button(changingOrder.isEditing ? "Done" : "Reorder") {
                             changingOrder = changingOrder.isEditing ? .inactive : .active
@@ -87,7 +98,12 @@ struct ChannelEditor: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(model.names[source.sourceId] ?? (source.kind == .collection ? "Collection" : "Series"))
                             .font(.headline)
-                        Text(source.progress.channelLabel).font(.caption).foregroundStyle(GuideInk.quiet)
+                        if source.progress == .retain && !model.retained.contains(source.sourceId) {
+                            Label("Choose where to start", systemImage: "exclamationmark.circle")
+                                .font(.callout).foregroundStyle(GuideInk.accent)
+                        } else {
+                            Text(source.progress.channelLabel).font(.caption).foregroundStyle(GuideInk.quiet)
+                        }
                         if source.repeatWhenCaughtUp { Text("Repeat when caught up").font(.caption) }
                         if source.kind == .collection { Text(source.rotation.channelLabel).font(.caption) }
                     }
@@ -108,6 +124,9 @@ struct ChannelEditor: View {
         } header: {
             Text("Sources · \(model.sources.count)")
         } footer: {
+            if directory.client.extras().episodes {
+                Text("To choose episodes for a series, use separate progress and review your lineup.")
+            }
             Text(model.sources.isEmpty && model.replacing != nil
                 ? "Removing all sources keeps your current turn and saved progress."
                 : "Choose a source to change its progress or repeats. Add a source again for another turn.")
@@ -138,6 +157,48 @@ struct ChannelEditor: View {
         } header: { Text("Schedule") } footer: {
             Text(model.shuffle ? "Play every source once, then shuffle for another round."
                                : "Play from top to bottom, then start the next round.")
+        }
+        resetChoices
+    }
+
+    @ViewBuilder private var resetChoices: some View {
+        if !model.episodeEdits.isEmpty {
+            Section {
+                Button("Discard episode changes", role: .destructive) {
+                    model.episodeEdits.removeAll()
+                    previewChanged = true
+                    message = nil
+                    if review { prepare() }
+                }.disabled(busy)
+            } footer: {
+                Text("The rest of this draft stays in place.")
+            }
+        }
+    }
+
+    @ViewBuilder private var filterSettings: some View {
+        Section {
+            ForEach(model.libraries, id: \.id) { library in
+                let selected = model.filterLibraries.contains(library.id)
+                Toggle(library.name, isOn: Binding(get: { model.filterLibraries.contains(library.id) },
+                                                   set: { model.selectLibrary(library.id, include: $0) }))
+                    .disabled(!selected && model.filterLibraries.count == 50)
+            }
+            if model.libraries.isEmpty {
+                Text("No movie or TV libraries are available.")
+                Button("Check libraries") { refresh &+= 1 }
+            } else if model.filterLibraries.contains(where: { id in !model.libraries.contains(where: { $0.id == id }) }) {
+                Button("Remove unavailable libraries") {
+                    model.filterLibraries.removeAll { id in !model.libraries.contains(where: { $0.id == id }) }
+                }
+            }
+        } header: { Text("Libraries") }
+        Section {
+            TextField("Genre contains", text: $model.genre)
+            TextField("Title contains", text: $model.matchingTitle)
+            TextField("Maximum minutes", text: $model.maximumMinutes).keyboardType(.numberPad)
+        } header: { Text("Match all filters") } footer: {
+            Text("Leave any field blank to include all matches. The lineup is fixed when you save it.")
         }
     }
 
@@ -194,7 +255,7 @@ struct ChannelEditor: View {
         return List {
             Section {
                 Text(view.title).font(.title2.bold())
-                Text(model.kind == .personal
+                Text(model.personal
                     ? (model.replacing == nil ? "Each source gets a turn. What plays next can change as you watch."
                        : "The current turn stays fixed. Upcoming turns can change with your viewing.")
                     : "The saved lineup plays in order and stops at the end. A session already in progress keeps its order.")
@@ -204,9 +265,38 @@ struct ChannelEditor: View {
                 }
                 if view.needsChoice { Text("Choose a starting point for each new source with separate progress.") }
             }
+            if !model.uncertain {
+                let choices = confirmation.definition.episodes()
+                if !choices.isEmpty {
+                    Section {
+                        ForEach(choices, id: \.key) { choice in
+                            if choice.editable && choice.series != nil {
+                                Button {
+                                    episodes = EpisodeTarget(choice: choice)
+                                } label: {
+                                    HStack {
+                                        EpisodeSummary(choice: choice).foregroundStyle(ShellPalette.text)
+                                        Spacer()
+                                        Image(systemName: "slider.horizontal.3")
+                                    }
+                                }
+                                .accessibilityHint("Choose seasons or episodes for this series.")
+                                .disabled(busy || expired || previewChanged)
+                            } else {
+                                EpisodeSummary(choice: choice)
+                            }
+                        }
+                    } header: {
+                        Text("Choose episodes")
+                    } footer: {
+                        Text("Tap a series to choose whole seasons, episode ranges or individual episodes.")
+                    }
+                }
+                resetChoices
+            }
             Section("Preview · \(confirmation.rows.count) \(confirmation.rows.count == 1 ? "title" : "titles")") {
                 if confirmation.rows.isEmpty {
-                    Text(model.kind == .personal ? "No turns yet. This channel can wait for new episodes." : "No playable titles in this preview.")
+                    Text(model.personal ? "No turns yet. This channel can wait for new episodes." : "No playable titles in this preview.")
                 }
                 ForEach(Array(confirmation.rows.enumerated()), id: \.offset) { index, item in
                     ProgrammeLine(row: item, number: index + 1)
@@ -217,13 +307,20 @@ struct ChannelEditor: View {
         .scrollContentBackground(.hidden).background(ShellPalette.canvas)
         .navigationTitle("Review lineup").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(busy || model.uncertain)
+        .sheet(item: $episodes) { target in
+            ChannelEpisodeEditor(choice: target.choice, wasEdited: model.episodeEdits[target.id] != nil) { edit in
+                model.episodeEdits[target.id] = edit
+                previewChanged = true
+                prepare()
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             if model.uncertain {
                 footer(message, label: "Return to guide", enabled: true) { dismiss() }
             } else {
                 footer(message ?? (expired ? "This preview expired. Refresh it before saving." : nil),
                        label: model.replacing == nil ? "Create channel" : "Save changes",
-                       enabled: !expired && !view.needsChoice) { submit(confirmation) }
+                       enabled: !expired && !previewChanged && !view.needsChoice) { submit(confirmation) }
             }
         }
         .task(id: view.expiresMs) {
@@ -245,17 +342,20 @@ struct ChannelEditor: View {
                 let fresh = try await model.preview(features, from: directory)
                 guard features.session == directory.session else { return }
                 preview = fresh
+                previewChanged = false
                 expired = fresh.view.expiresMs <= nowMS
                 review = true
             } catch {
                 expired = true
-                message = "The preview couldn’t be confirmed. Check your selections and try again."
+                message = model.episodeEdits.isEmpty
+                    ? "The preview couldn’t be confirmed. Check your selections and try again."
+                    : "The episode choices couldn’t be checked against these sources. Refresh the preview or discard episode changes."
             }
         }
     }
 
     private func submit(_ confirmation: ChannelConfirmation) {
-        guard !busy, !model.uncertain, model.savedID == nil, features.session == directory.session else { return }
+        guard !busy, !expired, !previewChanged, !model.uncertain, model.savedID == nil, features.session == directory.session else { return }
         guard nowMS < confirmation.view.expiresMs else { expired = true; return }
         saving = true
         message = nil
@@ -291,7 +391,7 @@ private struct ChannelCollectionPicker: View {
             }
             ForEach(model.collections.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }, id: \.id) { header in
                 Button {
-                    if model.kind == .personal { model.addSource(series: false, id: header.id, title: header.title) }
+                    if model.personal { model.addSource(series: false, id: header.id, title: header.title) }
                     else { model.collectionID = header.id }
                     dismiss()
                 } label: {
@@ -299,7 +399,7 @@ private struct ChannelCollectionPicker: View {
                         Text(header.title).foregroundStyle(ShellPalette.text)
                         Spacer()
                         if model.collectionID == header.id { Image(systemName: "checkmark") }
-                        if model.kind == .personal && model.sources.contains(where: { $0.kind == .collection && $0.target == header.id }) {
+                        if model.personal && model.sources.contains(where: { $0.kind == .collection && $0.target == header.id }) {
                             Text("Add again").font(.caption)
                         }
                     }.frame(minHeight: 44)

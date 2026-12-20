@@ -7,9 +7,10 @@ import FerrexPresentationFfi
 /// Uses the app's ordinary, grant-checked search. Each page replaces the
 /// results for its exact query. An episode never becomes a rotating source.
 struct ChannelPicker: View {
-    let model: ChannelEditorModel
+    let model: ChannelEditorModel?
     let features: LiveFeatureData
     let session: FeatureSession
+    var openFollowing: ((String) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(BrowseStore.self) private var store: BrowseStore?
     @State private var tab: MediaSearchTab = .movies
@@ -21,23 +22,23 @@ struct ChannelPicker: View {
     @State private var version = 0
 
     private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var searchTab: MediaSearchTab { model.kind == .personal ? .series : tab }
+    private var searchTab: MediaSearchTab { model?.kind == .manual ? tab : .series }
     private var input: MediaSearchRequest { MediaSearchRequest(text: query, tab: searchTab, cursor: cursor) }
 
     var body: some View {
         List {
-            if model.kind == .manual {
+            if model?.kind == .manual {
                 Picker("Search in", selection: $tab) {
                     Text("Movies").tag(MediaSearchTab.movies)
                     Text("Series & episodes").tag(MediaSearchTab.series)
                 }.pickerStyle(.segmented)
             }
             if query.isEmpty {
-                ContentUnavailableView(model.kind == .manual ? "Find titles" : "Find a series",
+                ContentUnavailableView(model?.kind == .manual ? "Find titles" : "Find a series",
                                        systemImage: "magnifyingglass",
-                                       description: Text(model.kind == .manual
+                                       description: Text(model?.kind == .manual
                                          ? "Search by name. Choose a whole series or open it to pick episodes."
-                                         : "Each series gets a turn in your schedule."))
+                                         : openFollowing == nil ? "Each series gets a turn in your schedule." : "Search for a series to add to Following."))
             } else {
                 if loading { ProgressView("Searching…") }
                 if let problem {
@@ -46,17 +47,17 @@ struct ChannelPicker: View {
                 } else if rows.isEmpty && !loading {
                     Text("No results. Try another title.").foregroundStyle(GuideInk.quiet)
                 }
-                ForEach(rows, id: \.route) { row in searchRow(row) }
+                ForEach(rows, id: \.route) { row in resultRow(row) }
                 if cursor != nil && !loading && problem == nil {
                     Button("More results") { version &+= 1 }
                 }
             }
         }
-        .navigationTitle(model.kind == .manual ? "Add titles" : "Add series")
+        .navigationTitle(openFollowing != nil ? "Follow a series" : model?.kind == .manual ? "Add titles" : "Add series")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search by title")
         .toolbar {
-            if model.kind == .manual {
+            if let model, model.kind == .manual {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done (\(model.items.count))") { dismiss() }
                 }
@@ -67,8 +68,29 @@ struct ChannelPicker: View {
         .task(id: version) { await search() }
     }
 
-    @ViewBuilder private func searchRow(_ row: MediaSearchResult) -> some View {
-        let selected = model.kind == .personal
+    @ViewBuilder private func resultRow(_ row: MediaSearchResult) -> some View {
+        if let model {
+            searchRow(row, model: model)
+        } else if let openFollowing {
+            NavigationLink {
+                FollowSeriesChoice(features: features, session: session, row: row, open: openFollowing)
+            } label: {
+                HStack(spacing: 14) {
+                    if let images = store?.images {
+                        BrowseArtwork(key: row.poster, images: images, symbol: "tv", width: 46)
+                            .frame(width: 46, height: 66).clipShape(RoundedRectangle(cornerRadius: 5))
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(row.title).font(.headline)
+                        if !row.subtitle.isEmpty { Text(row.subtitle).font(.subheadline).foregroundStyle(GuideInk.quiet) }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func searchRow(_ row: MediaSearchResult, model: ChannelEditorModel) -> some View {
+        let selected = model.personal
             ? model.sources.contains { $0.kind == .series && $0.target == row.media.value }
             : model.items.contains { $0.route == row.route }
         HStack(spacing: 14) {
@@ -86,14 +108,14 @@ struct ChannelPicker: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             Button {
-                if model.kind == .personal {
+                if model.personal {
                     model.addSource(series: true, id: row.media.value, title: row.title)
                     dismiss()
                 } else {
                     model.toggle(row.route, title: row.title)
                 }
             } label: {
-                if selected && model.kind == .personal {
+                if selected && model.personal {
                     Text("Add again").font(.subheadline)
                 } else {
                     Image(systemName: selected ? "checkmark.circle.fill" : "plus.circle")
@@ -129,7 +151,7 @@ struct ChannelPicker: View {
         guard let page = result.page else { cursor = nil; return }
         var seen = Set(rows.map(\.route))
         for case .resolved(let row) in page.rows {
-            guard row.kind == .series || model.kind == .manual && (row.kind == .movie || row.kind == .episode),
+            guard row.kind == .series || model?.kind == .manual && (row.kind == .movie || row.kind == .episode),
                   seen.insert(row.route).inserted else { continue }
             rows.append(row)
         }
