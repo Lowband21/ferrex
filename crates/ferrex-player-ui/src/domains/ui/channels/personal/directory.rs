@@ -248,9 +248,12 @@ fn entry<'a>(
         panel = panel
             .push(c.label(
                 if change.archived {
-                    "Move this channel to Archived? You can restore it later."
+                    format!(
+                        "Archive “{}”? You can restore it later.",
+                        channel.title
+                    )
                 } else {
-                    "Return this channel to your guide?"
+                    format!("Return “{}” to your guide?", channel.title)
                 },
                 15.,
             ))

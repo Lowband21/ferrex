@@ -179,6 +179,51 @@ impl UpcomingApply {
     }
 }
 
+/// A reload reads authority without submitting another command. Only a
+/// superseding revision can settle an unconfirmed ApplyUpcoming this way.
+/// Playback and terminal commands retain their own receipt requirements.
+impl super::ChannelsState {
+    pub(super) fn upcoming_reload_allowed(&self, draft_id: Uuid) -> bool {
+        if self.busy || self.refresh_request.is_some() {
+            return false;
+        }
+        let Some(draft) = self.upcoming.as_ref().filter(|draft| {
+            draft.id == draft_id && self.selected == Some(draft.base.channel_id)
+        }) else {
+            return false;
+        };
+        self.commands.pending.as_ref().is_none_or(|request| {
+            self.upcoming_apply.as_ref().is_some_and(|sent| {
+                sent.command_id == request.command_id && sent.matches(draft)
+                    && matches!(&request.command,super::ChannelCommand::ApplyUpcoming{channel_id, occurrence_ids}
+                        if *channel_id==sent.channel_id && occurrence_ids==&sent.order)
+            })
+        })
+    }
+
+    pub(super) fn finish_upcoming_reload(&mut self, draft_id: Uuid) {
+        if !self.upcoming_reload_allowed(draft_id) {
+            return;
+        }
+        if let Some(request) = &self.commands.pending {
+            let changed = self.mode.mode.revision
+                > request.expected_mode_revision
+                || super::selected_session(self).is_some_and(|saved| {
+                    Some(saved.revision) > request.expected_session_revision
+                });
+            if !changed {
+                self.error=Some("The server still shows the previous order. Your changes haven’t been confirmed. Retry the original request or check again.".into());
+                return;
+            }
+            self.commands.pending = None;
+            self.command_failure = None;
+        }
+        self.upcoming = None;
+        self.upcoming_apply = None;
+        self.error = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -452,7 +452,21 @@ async fn definite_finite_resume_rejection_admits_exactly_one_explicit_takeover()
     let message = first_output(task).await;
     // The failure schedules an ownership read only for a matching native old
     // observation, so this no-player refusal has no unrelated GET.
+    let refused = state
+        .domains
+        .ui
+        .state
+        .channels
+        .commands
+        .pending
+        .as_ref()
+        .unwrap()
+        .command_id;
     drop(reduce(&mut state, message));
+    assert_eq!(
+        state.domains.ui.state.channels.takeover_offer,
+        Some((channel, refused))
+    );
     assert!(state.domains.ui.state.channels.commands.pending.is_none());
     assert!(
         state

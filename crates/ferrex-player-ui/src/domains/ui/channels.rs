@@ -1,5 +1,6 @@
 //! Ordinary desktop channel authoring. Opening, previewing and saving stay silent.
 pub mod authoring;
+pub mod lineup;
 pub(crate) mod mark;
 pub(crate) mod ordinary_transition;
 pub(crate) mod personal_playback;
@@ -46,6 +47,8 @@ pub struct ChannelsState {
     pub mode: ChannelModeResponse,
     pub commands: ChannelCommandPort,
     pub(crate) recovery_after_settlement: Option<bool>,
+    /// Only the channel and exact request whose playback was refused.
+    pub(crate) takeover_offer: Option<(Uuid, Uuid)>,
     pub(crate) command_failure:
         Option<ferrex_player_api::channels::PersonalChannelError>,
     /// Initial qualified Home caller, associated with this operation's request.
@@ -113,10 +116,13 @@ pub struct ChannelsState {
     pub draft_generation: Uuid,
     pub unresolved_saves: Vec<authoring::SaveAttempt>,
     pub last_saved_definition: Option<ChannelDefinition>,
+    pub(crate) lineup: lineup::Workspace,
     pub picker_query: String,
     pub picker_results: Vec<CollectionPickerItem>,
     pub upcoming: Option<UpcomingDraft>,
     pub upcoming_apply: Option<UpcomingApply>,
+    /// Exact reload request and upcoming draft which the user opted to discard.
+    pub(crate) upcoming_reload: Option<(Uuid, Uuid)>,
     pub busy: bool,
     pub error: Option<String>,
     pub runtime_notice: Option<String>,
@@ -264,7 +270,11 @@ pub enum ChannelsMessage {
     AllLibraries(Vec<LibraryId>),
     SearchText(String),
     Search,
-    SearchLoaded(Result<Vec<CollectionPickerItem>, String>),
+    SearchLoaded(Uuid, Result<Vec<CollectionPickerItem>, String>),
+    Lineup(lineup::Action),
+    Programme(lineup::Programme),
+    SavedOrder(lineup::OrderAction),
+    MovePlaybackHere(Uuid, Uuid),
     Add(CollectionPickerItem),
     Remove(usize),
     Move(usize, bool),
@@ -284,6 +294,7 @@ pub enum ChannelsMessage {
     ),
     Archived(Uuid, Result<ChannelDefinition, String>),
     Archive,
+    ConfirmArchive(Uuid),
     Start,
     Resume,
     Switch,
@@ -296,6 +307,7 @@ pub enum ChannelsMessage {
         skip: bool,
     },
     Recover,
+    ReloadUpcoming(Uuid),
     CommandCompleted(Uuid, Result<ChannelCommandResponse, String>),
     CommandFailed(Uuid, ferrex_player_api::channels::PersonalChannelError),
     TailRemove(usize),
@@ -740,6 +752,7 @@ fn send_command_with_id(
         s.error = Some(error.into());
         return Task::none();
     }
+    s.takeover_offer = None;
     let mut admitted_home = None;
     if let Some((operation, caller, origin)) = s.home_playback.as_mut() {
         if operation.is_none()&&s.commands.pending.as_ref().is_some_and(|request|matches!(&request.command,ChannelCommand::Start{channel_id}|ChannelCommand::Resume{channel_id}|ChannelCommand::Switch{channel_id,..} if *channel_id==caller.key().channel_id)){
@@ -930,6 +943,9 @@ pub fn update(
     if let ChannelsMessage::Personal(message) = message {
         return DomainUpdateResult::task(personal_root::update(state, message));
     }
+    if let ChannelsMessage::Programme(target) = message {
+        return target.open(state);
+    }
     if let ChannelsMessage::FiniteReviewMenu(message) = message {
         return presentation::update_review_menu(state, message);
     }
@@ -952,6 +968,9 @@ pub fn update(
         ));
     }
     if matches!(message, ChannelsMessage::PersonalDirectory) {
+        state.domains.ui.state.channels.lineup.pending = None;
+        state.domains.ui.state.channels.lineup.archive = None;
+        state.domains.ui.state.channels.lineup.review = None;
         state.domains.ui.state.channels.finite_review_menu = None;
         if state
             .domains
@@ -1009,8 +1028,31 @@ pub fn update(
             } else {
                 Task::none()
             };
-            state.domains.ui.state.channels.command_failure =
-                Some(error.clone());
+            let s = &mut state.domains.ui.state.channels;
+            if let Some(request) = s
+                .commands
+                .pending
+                .as_ref()
+                .filter(|request| request.command_id == *id)
+            {
+                s.takeover_offer = match &request.command {
+                    ChannelCommand::Start { channel_id }
+                    | ChannelCommand::Resume { channel_id }
+                    | ChannelCommand::Switch { channel_id, .. }
+                        if matches!(&error.code,ferrex_player_api::channels::PersonalChannelCode::OtherServer(code)
+                            if code=="channel_playback_owned_by_another_device") =>
+                    {
+                        Some((*channel_id, *id))
+                    }
+                    _ => None,
+                };
+                s.command_failure = Some(error.clone());
+            } else {
+                remote_playback::failed(s, *id, error, true);
+                return DomainUpdateResult::task(remote_playback::cleanup(
+                    state,
+                ));
+            }
             let mut result = update(
                 state,
                 ChannelsMessage::CommandCompleted(*id, Err(error.to_string())),
@@ -1129,6 +1171,53 @@ pub fn update(
     {
         return DomainUpdateResult::task(Task::none());
     }
+    if let ChannelsMessage::Lineup(action) = &message {
+        if matches!(action, lineup::Action::Keep)
+            || (!s.busy
+                && s.commands.pending.is_none()
+                && s.save_attempt.is_none()
+                && s.preview_request.is_none()
+                && s.archive_request.is_none())
+        {
+            lineup::update(s, *action);
+        }
+        return DomainUpdateResult::task(Task::none());
+    }
+    if s.lineup.pending.is_some()
+        && (authoring::changes_authoring(&message)
+            || matches!(message, ChannelsMessage::Save))
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    if (s.upcoming.is_some() || s.draft.is_some())
+        && (matches!(
+            message,
+            ChannelsMessage::Select(_) | ChannelsMessage::Edit
+        ) || matches!(message, ChannelsMessage::New(_))
+            && s.unresolved_saves.is_empty())
+    {
+        s.error =
+            Some("Finish or discard the open lineup changes first.".into());
+        return DomainUpdateResult::task(Task::none());
+    }
+    if s.draft
+        .as_ref()
+        .is_some_and(|d| d.protected_source().is_some())
+        && matches!(
+            message,
+            ChannelsMessage::Genre(_)
+                | ChannelsMessage::Runtime(_)
+                | ChannelsMessage::FilterTitle(_)
+                | ChannelsMessage::Library(_)
+                | ChannelsMessage::AllLibraries(_)
+                | ChannelsMessage::Manual(_)
+                | ChannelsMessage::Add(_)
+                | ChannelsMessage::Move(..)
+                | ChannelsMessage::Remove(_)
+        )
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
     if authoring::changes_authoring(&message) {
         s.draft_generation = Uuid::new_v4();
     }
@@ -1143,17 +1232,26 @@ pub fn update(
         | ChannelsMessage::CommandFailed(..)
         | ChannelsMessage::MetadataReady(..)
         | ChannelsMessage::PersonalDirectory
+        | ChannelsMessage::Lineup(_)
+        | ChannelsMessage::Programme(_)
         | ChannelsMessage::Engine(_)
         | ChannelsMessage::PlayAcknowledged(_)
         | ChannelsMessage::OrdinaryReconciled(_) => unreachable!(),
         ChannelsMessage::Open => {
             unreachable!("Open is routed through the shell")
         }
-        ChannelsMessage::Refresh => work = refresh(state),
+        ChannelsMessage::Refresh => {
+            s.lineup.review = None;
+            work = refresh(state);
+        }
         ChannelsMessage::Loaded(id, result) => {
             if s.refresh_request != Some(id) {
                 return DomainUpdateResult::task(Task::none());
             }
+            let discard = s
+                .upcoming_reload
+                .take()
+                .filter(|(request, _)| *request == id);
             s.refresh_request = None;
             s.busy = s.preview_request.is_some()
                 || s.archive_request.is_some()
@@ -1168,11 +1266,16 @@ pub fn update(
                 Ok((definitions, mode, device_id)) => {
                     s.device_id = device_id;
                     s.definitions = definitions;
-                    if mode.mode.revision >= s.mode.mode.revision {
-                        s.mode = mode;
-                    }
                     s.available = true;
                     s.error = None;
+                    if mode.mode.revision >= s.mode.mode.revision {
+                        s.mode = mode;
+                        if let Some((_, draft)) = discard {
+                            s.finish_upcoming_reload(draft);
+                        }
+                    } else if discard.is_some() {
+                        s.error=Some("The session changed during reload. Check it again.".into());
+                    }
                 }
                 Err(e) => {
                     s.error = Some(e);
@@ -1188,6 +1291,11 @@ pub fn update(
             Err(error) => s.error = Some(error),
         },
         ChannelsMessage::Select(id) => {
+            s.begin_editor();
+            if s.selected != Some(id) {
+                s.command_failure = None;
+                s.takeover_offer = None;
+            }
             s.selected = Some(id);
             s.draft = None;
             s.preview = None;
@@ -1195,6 +1303,7 @@ pub fn update(
             s.upcoming_applied = false;
         }
         ChannelsMessage::New(library_id) => {
+            s.begin_editor();
             s.upcoming_applied = false;
             s.draft = Some(ChannelDraft {
                 editing: None,
@@ -1212,6 +1321,7 @@ pub fn update(
             reset_preview(s);
         }
         ChannelsMessage::Edit => {
+            s.begin_editor();
             s.upcoming_applied = false;
             if let Some(d) =
                 s.definitions.iter().find(|d| Some(d.id) == s.selected)
@@ -1232,7 +1342,10 @@ pub fn update(
                                     d.preview
                                         .entries
                                         .iter()
-                                        .find(|e| e.source_media_id == *id)
+                                        .find(|e| {
+                                            e.source_media_id == *id
+                                                && e.media_id == *id
+                                        })
                                         .map(|e| e.title.clone())
                                         .unwrap_or_else(|| {
                                             "Unavailable title".into()
@@ -1248,13 +1361,18 @@ pub fn update(
                     policy: r.policy.clone(),
                     original_source: Some(r.source.clone()),
                 });
+                if let Some(d) = &mut s.draft {
+                    d.hydrate_filter();
+                }
                 reset_preview(s);
             }
         }
         ChannelsMessage::EditDraft => reset_preview(s),
         ChannelsMessage::Cancel => {
-            s.draft = None;
-            reset_preview(s);
+            if s.draft.is_some() {
+                s.lineup.pending =
+                    Some((s.draft_generation, lineup::Intent::Discard));
+            }
         }
         ChannelsMessage::Title(value) => {
             if let Some(d) = &mut s.draft {
@@ -1263,18 +1381,23 @@ pub fn update(
             reset_preview(s);
         }
         ChannelsMessage::Library(value) => {
-            if let Some(d) = &mut s.draft {
-                d.library_id = value;
-                d.additional_library_ids.clear();
+            if let Some(d) = &mut s.draft
+                && d.toggle_library(value)
+            {
+                s.invalidate_results();
+                reset_preview(s);
             }
-            reset_preview(s);
         }
         ChannelsMessage::AllLibraries(ids) => {
-            if let Some(d) = &mut s.draft {
-                d.additional_library_ids =
-                    ids.into_iter().filter(|id| *id != d.library_id).collect();
+            if let Some(d) = &mut s.draft
+                && !ids.is_empty()
+                && ids.len() <= lineup::LIBRARY_LIMIT
+            {
+                d.library_id = ids[0];
+                d.additional_library_ids = ids[1..].to_vec();
+                s.invalidate_results();
+                reset_preview(s);
             }
-            reset_preview(s);
         }
         ChannelsMessage::Genre(value) => {
             if let Some(d) = &mut s.draft {
@@ -1298,29 +1421,53 @@ pub fn update(
             reset_preview(s);
         }
         ChannelsMessage::Manual(value) => {
+            s.reset_picker();
             if let Some(d) = &mut s.draft {
                 d.manual = value;
                 d.original_source = None;
             }
             reset_preview(s);
         }
-        ChannelsMessage::SearchText(value) => s.picker_query = value,
-        ChannelsMessage::Search => {
-            let service = state.domains.search.service.clone();
-            let query = s.picker_query.clone();
-            work = task(
-                s.epoch,
-                super::collections::search_collection_picker(service, query),
-                ChannelsMessage::SearchLoaded,
-            );
+        ChannelsMessage::SearchText(value) => {
+            s.reset_picker();
+            s.picker_query = value;
         }
-        ChannelsMessage::SearchLoaded(result) => match result {
-            Ok(rows) => s.picker_results = rows,
-            Err(e) => s.error = Some(e),
-        },
+        ChannelsMessage::Search => {
+            if let Some(draft) = s.draft.as_ref().filter(|draft| {
+                draft.manual && draft.protected_source().is_none()
+            }) && !s.picker_query.trim().is_empty()
+            {
+                let filters = ferrex_core::query::types::MediaFilters {
+                    library_ids: draft.libraries().map(|id| id.0).collect(),
+                    ..Default::default()
+                };
+                let service = state.domains.search.service.clone();
+                let query = s.picker_query.trim().to_owned();
+                let id = Uuid::new_v4();
+                s.lineup.search = Some(id);
+                s.lineup.searched = false;
+                s.picker_results.clear();
+                s.error = None;
+                work = task(
+                    s.epoch,
+                    async move {
+                        super::collections::search_picker_with_filters(
+                            service, &query, filters,
+                        )
+                        .await
+                    },
+                    move |answer| ChannelsMessage::SearchLoaded(id, answer),
+                );
+            }
+        }
+        ChannelsMessage::SearchLoaded(id, result) => {
+            s.finish_search(id, result)
+        }
         ChannelsMessage::Add(item) => {
             if let Some(d) = &mut s.draft {
-                if d.items.len() < CHANNEL_MAX_ENTRIES
+                if d.accepts(&item)
+                    && s.picker_results.contains(&item)
+                    && d.items.len() < CHANNEL_MAX_ENTRIES
                     && !d.items.iter().any(|v| v.0 == item.media_id)
                     && !matches!(item.media_id, MediaID::Season(_))
                 {
@@ -1414,6 +1561,10 @@ pub fn update(
             let creating = s.save_attempt.is_none();
             if creating {
                 if let (Some(preview), Some(draft)) = (&s.preview, &s.draft) {
+                    if lineup::expired(preview) {
+                        s.error=Some("This preview expired. Refresh it and check the lineup again.".into());
+                        return DomainUpdateResult::task(Task::none());
+                    }
                     let command =
                         *s.save_command_id.get_or_insert_with(Uuid::new_v4);
                     s.authoring_scope = Some(scope.clone());
@@ -1686,21 +1837,11 @@ pub fn update(
                 Err(error) => s.error = Some(error),
             }
         }
-        ChannelsMessage::Archive => {
-            if s.busy || s.save_attempt.is_some() || s.archive_request.is_some()
-            {
-                return DomainUpdateResult::task(Task::none());
-            }
-            s.authoring_scope = Some(scope.clone());
-            if let Some(d) =
-                s.definitions.iter().find(|d| Some(d.id) == s.selected)
-            {
-                let id = d.id;
+        ChannelsMessage::Archive => s.offer_archive(),
+        ChannelsMessage::ConfirmArchive(token) => {
+            if let Some((id, request)) = s.take_archive(token) {
+                s.authoring_scope = Some(scope.clone());
                 s.archive_request = Some(id);
-                let request = ArchiveChannelRequest {
-                    expected_revision: d.revision,
-                    archived: !d.archived,
-                };
                 let api = state.api_service.clone();
                 s.busy = true;
                 let epoch = s.epoch;
@@ -1727,16 +1868,18 @@ pub fn update(
         | ChannelsMessage::Switch => {
             if let Some(channel_id) = s.selected {
                 if matches!(message, ChannelsMessage::Start)
-                    && s.definitions
-                        .iter()
-                        .find(|d| d.id == channel_id)
-                        .is_some_and(|d| {
-                            selected_session(s).is_some_and(|session| {
-                                session.lineup.definition_revision != d.revision
-                            }) && !authoring::can_install_definition(s, d)
+                    && selected_session(s).is_some_and(|run| {
+                        s.definitions.iter().any(|d| {
+                            d.id == channel_id
+                                && run.lineup.definition_revision != d.revision
                         })
+                    })
                 {
-                    s.error = Some("The current lineup remains pinned. Exit playback and resolve any unavailable item before starting the saved revision.".into());
+                    s.error=Some(if s.saved_order().is_some(){
+                        "Review the updated lineup before starting it."
+                    }else{
+                        "Exit playback and resolve any unavailable title before starting the saved lineup."
+                    }.into());
                     return DomainUpdateResult::task(Task::none());
                 }
                 let command = match message {
@@ -1774,6 +1917,23 @@ pub fn update(
         }
         ChannelsMessage::CommandWithId(id, command) => {
             work = send_command_with_id(state, command, Some(id))
+        }
+        ChannelsMessage::SavedOrder(action) => {
+            if matches!(state.domains.ui.state.view, ViewState::Channels)
+                && let Some(command) = s.choose_order(action)
+            {
+                work = send_command(state, command);
+            }
+        }
+        ChannelsMessage::MovePlaybackHere(channel_id, refused) => {
+            if matches!(lineup::takeover(s),Some(ChannelsMessage::MovePlaybackHere(id,token)) if channel_id==id && refused==token)
+                && matches!(state.domains.ui.state.view, ViewState::Channels)
+            {
+                work = send_command(
+                    state,
+                    ChannelCommand::TakeOver { channel_id },
+                );
+            }
         }
         ChannelsMessage::Command(command) => {
             work = send_command(state, command)
@@ -1830,29 +1990,19 @@ pub fn update(
                 );
             }
         }
+        ChannelsMessage::ReloadUpcoming(draft_id) => {
+            if s.upcoming_reload_allowed(draft_id) {
+                work = refresh(state);
+                let channels = &mut state.domains.ui.state.channels;
+                channels.upcoming_reload =
+                    channels.refresh_request.map(|id| (id, draft_id));
+            }
+        }
         ChannelsMessage::Recover => {
-            if s.personal_playback.waiting_finite_exit() {
-                return DomainUpdateResult::task(retry_command(state));
+            // A read must never replay or drop a pending playback command.
+            if !s.busy {
+                work = refresh(state);
             }
-            if s.busy {
-                return DomainUpdateResult::task(Task::none());
-            }
-            if s.commands.pending.is_some() {
-                return DomainUpdateResult::task(retry_command(state));
-            }
-            let abandoned: Option<Uuid> = None;
-            if abandoned.is_some()
-                && s.home_playback
-                    .as_ref()
-                    .is_some_and(|(operation, _, _)| *operation == abandoned)
-            {
-                s.home_playback = None;
-            }
-            s.terminal_binding = None;
-            s.queued_commands.clear();
-            s.upcoming = None;
-            s.upcoming_apply = None;
-            work = refresh(state);
         }
         ChannelsMessage::CommandCompleted(id, result) => {
             if s.commands.pending.as_ref().map(|r| r.command_id) != Some(id) {
@@ -1897,6 +2047,7 @@ pub fn update(
                     if cancelled {
                         response.directive = None;
                     }
+                    s.takeover_offer = None;
                     s.command_failure = None;
                     if response.mode.revision < s.mode.mode.revision {
                         response.directive = None;
@@ -1974,15 +2125,15 @@ pub fn update(
                         s.personal_playback.error = Some(ferrex_player_api::channels::PersonalChannelError::protocol(ferrex_player_api::channels::PersonalDelivery::Uncertain));
                     }
                     s.error = Some(
-                        if s.commands.pending.as_ref().is_some_and(|request| {
-                            matches!(
-                                request.command,
-                                ChannelCommand::ApplyUpcoming { .. }
-                            )
-                        }) {
-                            format!(
-                                "{e}. Changes are not confirmed; your draft is retained. Retry checks the same request. Reload keeps the accepted session and discards this draft."
-                            )
+                        if s.upcoming_apply
+                            .as_ref()
+                            .is_some_and(|sent| sent.command_id == id)
+                        {
+                            if s.commands.pending.is_some() {
+                                "The server hasn’t confirmed the new order. Your changes are still here.".into()
+                            } else {
+                                "Couldn’t apply these changes. Check the saved order before trying again.".into()
+                            }
                         } else {
                             format!("{e}. You can retry or reload channels.")
                         },
@@ -2021,6 +2172,7 @@ pub fn update(
         }
         ChannelsMessage::DiscardTail => {
             if !s.busy && s.commands.pending.is_none() {
+                s.upcoming_apply = None;
                 s.upcoming = None;
             }
         }
@@ -2416,6 +2568,24 @@ pub(super) fn viewport_modes(
     (viewport.design_width < 720.0 || short, short)
 }
 
+/// Channel orders, titles and search come from scoped API responses. A
+/// verified channel visit may render while the optional poster catalogue
+/// loads. Without current access retain the library's retry surface.
+fn lineup_ready(state: &State) -> bool {
+    if crate::domains::ui::views::library_surface::catalogue_bootstrap::poster_ready(state){return true;}
+    let channels = &state.domains.ui.state.channels;
+    let Some(grant) = state.content_access.as_ref() else {
+        return false;
+    };
+    channels.personal_finite
+        && grant.is_current(crate::host_now())
+        && channels.personal_content.as_ref().is_some_and(|scope| {
+            scope.account_id == grant.account_id
+                && scope.server_url == state.server_url
+                && scope.is_current(state)
+        })
+}
+
 pub fn view(state: &State) -> Element<'_, UiMessage> {
     if let Some(editor) = super::artwork::editor_view(state) {
         return editor;
@@ -2466,25 +2636,13 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         }
         return view;
     }
-    // Personal channels read their directory, board and pickers through the
-    // authorized server API; missing catalogue art already has a placeholder.
-    // Only the finite editor requires the full local catalogue to operate.
-    if !crate::domains::ui::views::library_surface::catalogue_bootstrap::poster_ready(state) {
+    if !lineup_ready(state) {
         return crate::domains::ui::views::library_surface::catalogue_bootstrap::loading(state);
     }
+    if let Some(dialog) = lineup::confirmation(state) {
+        return dialog;
+    }
     if let Some(view) = presentation::view(state) {
-        if !state.interface_mode.is_tenfoot()
-            && state.domains.ui.state.channels.personal_finite
-        {
-            return column![
-                button("All channels")
-                    .on_press(ChannelsMessage::PersonalDirectory.into()),
-                view,
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-        }
         return view;
     }
     iced::widget::responsive(move |bounds| authoring_view(state, bounds)).into()
@@ -2497,6 +2655,14 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
     let (compact, short) = viewport_modes(state, bounds);
     let sizes = &state.domains.ui.state.size_provider;
     let probe_sidebar_text = text_probe::enabled(s.text_probe_fixture);
+    let c =
+        authoring::personal::PresentationContext::new(state).measured(bounds);
+    if s.available
+        && let Some(draft) = &s.upcoming
+    {
+        return lineup::changes::view(c, draft, compact);
+    }
+    let drafting = s.draft.is_some();
     let authoring_editable = !s.busy
         && s.commands.pending.is_none()
         && s.save_attempt.is_none()
@@ -2556,7 +2722,7 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
             .on_press_maybe(enabled.then(|| message.into()))
     };
     let mut heading = row![
-        text("Your channels").size(30).width(Length::Fill),
+        c.label("Lineups", 26.).width(Length::Fill),
         action("Refresh", ChannelsMessage::Refresh)
     ]
     .align_y(iced::Alignment::Center)
@@ -2566,7 +2732,7 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
             .push(action("All channels", ChannelsMessage::PersonalDirectory));
     }
     let mut body = column![].spacing(14).width(Length::Fill);
-    let mut sidebar = column![text("Choose a channel").size(18)].spacing(10);
+    let mut sidebar = column![c.label("Saved lineups", 18.)].spacing(10);
     for attempt in &s.unresolved_saves {
         body = body.push(
             row![
@@ -2602,8 +2768,8 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
     if let Some(error) = &s.error {
         body = body.push(text(error));
     }
-    if s.command_failure.as_ref().is_some_and(|error| matches!(&error.code, ferrex_player_api::channels::PersonalChannelCode::OtherServer(code) if code == "channel_playback_owned_by_another_device")) {
-        if let Some(channel_id) = s.selected { body = body.push(action("Play this channel here", ChannelsMessage::Command(ChannelCommand::TakeOver { channel_id }))); }
+    if let Some(command) = lineup::takeover(s) {
+        body = body.push(action("Move playback here", command));
     }
     if s.commands.pending.is_some() && !s.busy {
         body = body.push(
@@ -2639,7 +2805,11 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
         .find(|l| l.enabled)
     {
         sidebar = sidebar.push(
-            action("New channel", ChannelsMessage::New(library.id))
+            action("Build a lineup", ChannelsMessage::New(library.id))
+                .on_press_maybe(
+                    (!drafting && authoring_editable)
+                        .then(|| ChannelsMessage::New(library.id).into()),
+                )
                 .width(Length::Fill),
         );
     }
@@ -2690,491 +2860,13 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
                 theme::Button::Secondary.style()
             })
             .on_press_maybe(
-                authoring_editable
+                (authoring_editable && !drafting)
                     .then(|| ChannelsMessage::Select(d.id).into()),
             ),
         );
     }
     if let Some(d) = &s.draft {
-        body = body
-            .push(
-                text(if d.editing.is_some() {
-                    "Edit channel"
-                } else {
-                    "Create a channel"
-                })
-                .size(24),
-            )
-            .push(
-                text_input("Channel name", &d.title).on_input_maybe(
-                    authoring_editable
-                        .then_some(|v| ChannelsMessage::Title(v).into()),
-                ),
-            )
-            .push(
-                row![
-                    action("Choose titles", ChannelsMessage::Manual(true))
-                        .style(if d.manual {
-                            theme::Button::Primary.style()
-                        } else {
-                            theme::Button::Secondary.style()
-                        }),
-                    action("Filters", ChannelsMessage::Manual(false)).style(
-                        if !d.manual {
-                            theme::Button::Primary.style()
-                        } else {
-                            theme::Button::Secondary.style()
-                        }
-                    )
-                ]
-                .spacing(10)
-                .align_y(iced::Alignment::Center),
-            );
-        let mut libraries = row![].spacing(8);
-        for library in state
-            .domains
-            .library
-            .state
-            .libraries
-            .iter()
-            .filter(|l| l.enabled)
-        {
-            libraries = libraries.push(
-                button(text(format!(
-                    "{}{}",
-                    if d.library_id == library.id
-                        && d.additional_library_ids.is_empty()
-                    {
-                        "✓ "
-                    } else {
-                        ""
-                    },
-                    library.name
-                )))
-                .padding([8, 12])
-                .style(
-                    if d.library_id == library.id
-                        && d.additional_library_ids.is_empty()
-                    {
-                        theme::Button::Primary.style()
-                    } else {
-                        theme::Button::Secondary.style()
-                    },
-                )
-                .on_press_maybe(
-                    authoring_editable
-                        .then(|| ChannelsMessage::Library(library.id).into()),
-                ),
-            );
-        }
-        libraries = libraries.push(
-            action(
-                "All accessible libraries",
-                ChannelsMessage::AllLibraries(
-                    state
-                        .domains
-                        .library
-                        .state
-                        .libraries
-                        .iter()
-                        .filter(|l| l.enabled)
-                        .map(|l| l.id)
-                        .collect(),
-                ),
-            )
-            .style(if !d.additional_library_ids.is_empty() {
-                theme::Button::Primary.style()
-            } else {
-                theme::Button::Secondary.style()
-            }),
-        );
-        body = body.push(text("Library")).push(libraries.wrap());
-        if d.manual {
-            body = body.push(
-                row![
-                    text_input("Search for movies or shows", &s.picker_query)
-                        .on_input_maybe(authoring_editable.then_some(|v| {
-                            ChannelsMessage::SearchText(v).into()
-                        }))
-                        .on_submit_maybe(
-                            authoring_editable
-                                .then(|| ChannelsMessage::Search.into())
-                        ),
-                    action("Search", ChannelsMessage::Search)
-                ]
-                .spacing(8)
-                .align_y(iced::Alignment::Center),
-            );
-            for item in s
-                .picker_results
-                .iter()
-                .filter(|item| {
-                    item.library_id.is_some_and(|id| {
-                        id == d.library_id
-                            || d.additional_library_ids.contains(&id)
-                    }) && !matches!(item.media_id, MediaID::Season(_))
-                })
-                .take(20)
-            {
-                body = body.push(
-                    row![
-                        text(item.title.clone()).width(Length::Fill),
-                        action("Add", ChannelsMessage::Add(item.clone()))
-                    ]
-                    .spacing(10)
-                    .align_y(iced::Alignment::Center),
-                );
-            }
-            for (index, (_, title)) in d.items.iter().enumerate() {
-                body = body.push(
-                    row![
-                        text(format!("{}. {title}", index + 1))
-                            .width(Length::Fill),
-                        action("Up", ChannelsMessage::Move(index, true))
-                            .style(if index == 0 {
-                                theme::Button::Disabled.style()
-                            } else {
-                                theme::Button::Secondary.style()
-                            })
-                            .on_press_maybe(
-                                (authoring_editable && index > 0).then(|| {
-                                    ChannelsMessage::Move(index, true).into()
-                                })
-                            ),
-                        action("Down", ChannelsMessage::Move(index, false))
-                            .style(if index + 1 == d.items.len() {
-                                theme::Button::Disabled.style()
-                            } else {
-                                theme::Button::Secondary.style()
-                            })
-                            .on_press_maybe(
-                                (authoring_editable
-                                    && index + 1 < d.items.len())
-                                .then(|| ChannelsMessage::Move(index, false)
-                                    .into())
-                            ),
-                        action("Remove", ChannelsMessage::Remove(index))
-                    ]
-                    .spacing(8)
-                    .align_y(iced::Alignment::Center),
-                );
-            }
-        } else {
-            body = body.push(text("Filter results use server collection ordering. Episodes expand in available unwatched order; specials are excluded."))
-                .push(text_input("Title contains", &d.filter_title).on_input_maybe(authoring_editable.then_some(|v| ChannelsMessage::FilterTitle(v).into())))
-                .push(text_input("Genre", &d.genre).on_input_maybe(authoring_editable.then_some(|v| ChannelsMessage::Genre(v).into())))
-                .push(text_input("Maximum runtime in minutes", &d.max_runtime).on_input_maybe(authoring_editable.then_some(|v| ChannelsMessage::Runtime(v).into())));
-            if d.original_source.is_some() {
-                body = body.push(text("Saved filters are preserved until a filter field is changed."));
-            }
-        }
-        if let Some(preview) = &s.preview {
-            body = body.push(
-                text(format!("Preview · {} titles", preview.entries.len()))
-                    .size(22),
-            );
-            for warning in &preview.warnings {
-                body = body.push(text(warning));
-            }
-            for (index, entry) in preview.entries.iter().enumerate() {
-                body = body.push(text(format!(
-                    "{}. {} · {}",
-                    index + 1,
-                    entry.title,
-                    duration(entry.duration_ms)
-                )));
-            }
-        }
-    } else if let Some(d) =
-        s.definitions.iter().find(|d| Some(d.id) == s.selected)
-    {
-        body = body.push(text(&d.preview.request.title).size(26)).push(
-            row![
-                action("Edit", ChannelsMessage::Edit),
-                action(
-                    if d.archived { "Unarchive" } else { "Archive" },
-                    ChannelsMessage::Archive
-                )
-            ]
-            .spacing(10)
-            .align_y(iced::Alignment::Center),
-        );
-        if !d.archived && !d.preview.entries.is_empty() {
-            let mut controls = row![].spacing(10);
-            if s.mode.mode.active_channel_id.is_some()
-                && s.mode.mode.active_channel_id != s.selected
-            {
-                controls = controls
-                    .push(action("Switch channel", ChannelsMessage::Switch));
-            } else if selected_session(s).is_some_and(|session| {
-                session.status != ChannelSessionStatus::Exhausted
-                    && session.has_started
-            }) {
-                controls = controls
-                    .push(action("Resume channel", ChannelsMessage::Resume));
-            } else {
-                controls = controls
-                    .push(action("Start channel", ChannelsMessage::Start));
-            }
-            if s.mode.mode.active_channel_id == s.selected {
-                controls = controls
-                    .push(action("Next item", ChannelsMessage::Next))
-                    .push(action("Exit channels", ChannelsMessage::Exit));
-            }
-            if selected_session(s).is_some_and(|session| {
-                session.lineup.definition_revision != d.revision
-            }) && authoring::can_install_definition(s, d)
-            {
-                controls = controls.push(action(
-                    "Start updated lineup",
-                    ChannelsMessage::Start,
-                ));
-            }
-            body = body.push(controls);
-            if let Some(session) = selected_session(s) {
-                body = body.push(
-                    text(format!(
-                        "Saved revision {} · Viewing lineup revision {}",
-                        d.revision, session.lineup.definition_revision
-                    ))
-                    .size(14),
-                );
-                if session.lineup.definition_revision != d.revision
-                    && !authoring::can_install_definition(s, d)
-                {
-                    body = body.push(text("Resume keeps the current lineup. Exit playback and resolve any unavailable item before starting the saved revision.").size(14));
-                }
-            }
-        }
-        if let Some(session) = selected_session(s).or_else(|| {
-            s.upcoming
-                .as_ref()
-                .filter(|draft| Some(draft.base.channel_id) == s.selected)
-                .map(|draft| &draft.base)
-        }) {
-            if let Some(current) = session.lineup.entries.get(session.cursor) {
-                body = body.push(text(format!(
-                    "Saved position {}:{:02} · {}",
-                    session.position_ms / 60_000,
-                    (session.position_ms / 1000) % 60,
-                    current.title
-                )));
-            }
-            let draft = s
-                .upcoming
-                .as_ref()
-                .filter(|draft| Some(draft.base.channel_id) == s.selected);
-            let stale =
-                draft.is_some_and(|draft| draft.is_stale(selected_session(s)));
-            let editable = upcoming_editable(s);
-            body = body.push(text(if draft.is_some() {
-                "Upcoming draft · not applied"
-            } else {
-                "Up next"
-            }));
-            if stale {
-                body = body.push(text("This session changed. Your draft is still shown. Discard it and reload to review the latest session.").size(14))
-                    .push(action("Discard changes and reload", ChannelsMessage::Recover));
-            }
-            let source = draft.map(|draft| &draft.base).unwrap_or(session);
-            let ids: Vec<_> =
-                draft.map(|draft| draft.order.clone()).unwrap_or_else(|| {
-                    source
-                        .lineup
-                        .entries
-                        .iter()
-                        .skip(upcoming_start(source))
-                        .map(|entry| entry.occurrence_id)
-                        .collect()
-                });
-            if !draft.is_some_and(|draft| draft.is_reviewed()) || stale {
-                for (index, id) in ids.iter().enumerate() {
-                    if let Some(entry) = source
-                        .lineup
-                        .entries
-                        .iter()
-                        .find(|entry| entry.occurrence_id == *id)
-                    {
-                        body = body.push(
-                            row![
-                                text(format!(
-                                    "{}. {} · {}",
-                                    index + 1,
-                                    entry.title,
-                                    duration(entry.duration_ms)
-                                ))
-                                .width(Length::Fill),
-                                action(
-                                    "Up",
-                                    ChannelsMessage::TailMove(index, true)
-                                )
-                                .style(if editable && index > 0 {
-                                    theme::Button::Secondary.style()
-                                } else {
-                                    theme::Button::Disabled.style()
-                                })
-                                .on_press_maybe((editable && index > 0).then(
-                                    || {
-                                        ChannelsMessage::TailMove(index, true)
-                                            .into()
-                                    }
-                                )),
-                                action(
-                                    "Down",
-                                    ChannelsMessage::TailMove(index, false)
-                                )
-                                .style(if editable && index + 1 < ids.len() {
-                                    theme::Button::Secondary.style()
-                                } else {
-                                    theme::Button::Disabled.style()
-                                })
-                                .on_press_maybe(
-                                    (editable && index + 1 < ids.len()).then(
-                                        || ChannelsMessage::TailMove(
-                                            index, false
-                                        )
-                                        .into()
-                                    )
-                                ),
-                                action(
-                                    if entry.locked {
-                                        "Locked"
-                                    } else {
-                                        "Remove"
-                                    },
-                                    ChannelsMessage::TailRemove(index)
-                                )
-                                .style(if editable && !entry.locked {
-                                    theme::Button::Destructive.style()
-                                } else {
-                                    theme::Button::Disabled.style()
-                                })
-                                .on_press_maybe(
-                                    (editable && !entry.locked).then(|| {
-                                        ChannelsMessage::TailRemove(index)
-                                            .into()
-                                    })
-                                ),
-                            ]
-                            .spacing(8)
-                            .align_y(iced::Alignment::Center),
-                        );
-                    }
-                }
-            }
-            if let Some(draft) = draft {
-                body = body.push(text(if draft.base.has_started {
-                    "Only this session’s future changes. Current item and saved position stay unchanged; the saved channel program stays the same."
-                } else {
-                    "Only this session’s lineup changes. Its starting position follows the first title; the saved channel program stays the same."
-                }).size(14));
-                let mut controls = row![
-                    action("Undo last change", ChannelsMessage::UndoTail)
-                        .on_press_maybe(
-                            (editable && draft.can_undo())
-                                .then(|| ChannelsMessage::UndoTail.into())
-                        ),
-                    action("Discard changes", ChannelsMessage::DiscardTail)
-                        .on_press_maybe(
-                            (!s.busy && s.commands.pending.is_none())
-                                .then(|| ChannelsMessage::DiscardTail.into())
-                        ),
-                ]
-                .spacing(10);
-                if draft.is_reviewed() {
-                    controls = controls.push(
-                        action("Back to editing", ChannelsMessage::EditTail)
-                            .on_press_maybe(
-                                editable
-                                    .then(|| ChannelsMessage::EditTail.into()),
-                            ),
-                    );
-                } else {
-                    controls = controls.push(
-                        action("Review changes", ChannelsMessage::ReviewTail)
-                            .on_press_maybe(
-                                (editable && draft.is_dirty()).then(|| {
-                                    ChannelsMessage::ReviewTail.into()
-                                }),
-                            ),
-                    );
-                }
-                body = body.push(controls.wrap());
-                if draft.is_reviewed() && !stale {
-                    let mut review = column![
-                        text("Review changes").size(18),
-                        row![
-                            text("Before").width(Length::Fill),
-                            text("After").width(Length::Fill)
-                        ]
-                        .spacing(16),
-                    ]
-                    .spacing(5);
-                    let before = draft.before();
-                    for index in 0..before.len().max(draft.order.len()) {
-                        let before = before
-                            .get(index)
-                            .map(|entry| {
-                                format!("{}. {}", index + 1, entry.title)
-                            })
-                            .unwrap_or_else(|| "—".into());
-                        let after = draft
-                            .order
-                            .get(index)
-                            .and_then(|id| draft.entry(*id))
-                            .map(|entry| {
-                                format!("{}. {}", index + 1, entry.title)
-                            })
-                            .unwrap_or_else(|| "—".into());
-                        review = review.push(
-                            row![
-                                text(before).size(14).width(Length::Fill),
-                                text(after).size(14).width(Length::Fill)
-                            ]
-                            .spacing(16),
-                        );
-                    }
-                    let removed = draft.removed();
-                    review = review.push(
-                        text(if removed.is_empty() {
-                            "Removed: none".into()
-                        } else {
-                            format!(
-                                "Removed: {}",
-                                removed
-                                    .iter()
-                                    .map(|entry| entry.title.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            )
-                        })
-                        .size(14),
-                    );
-                    body = body.push(review).push(
-                        action(
-                            "Apply upcoming changes",
-                            ChannelsMessage::ApplyTail,
-                        )
-                        .on_press_maybe(
-                            (editable
-                                && draft
-                                    .validate_apply(selected_session(s))
-                                    .is_ok())
-                            .then(|| ChannelsMessage::ApplyTail.into()),
-                        ),
-                    );
-                }
-            }
-        } else {
-            for (index, entry) in d.preview.entries.iter().enumerate() {
-                body = body.push(text(format!(
-                    "{}. {} · {}",
-                    index + 1,
-                    entry.title,
-                    duration(entry.duration_ms)
-                )));
-            }
-        }
+        body = body.push(lineup::editor(state, bounds, d, authoring_editable));
     }
     if s.draft.is_none() && s.selected.is_none() {
         body = body.push(text(
@@ -3182,9 +2874,15 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
         ));
     }
     if let Some(draft) = s.draft.as_ref().filter(|_| short) {
-        body = body.push(text("Up to 50 titles · Stops at end"));
+        body = body.push(c.muted(
+            format!(
+                "Up to {} titles · Stops at the end",
+                draft.policy.max_entries
+            ),
+            14.,
+        ));
         if draft.editing.is_some() {
-            body = body.push(text("Your current lineup stays pinned. Resume keeps it; starting the saved revision requires exiting playback first.").size(14));
+            body = body.push(text("Your current session keeps its original order. Exit playback to start the saved lineup.").size(14));
         }
     }
     // Keep the work/input subtree first at every size. Compact navigation lives
@@ -3198,28 +2896,42 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
                 ChannelsMessage::PersonalDirectory,
             ));
         }
-        body = body.push(navigation.wrap()).push(sidebar);
+        if !drafting {
+            body = body.push(navigation.wrap());
+            body = body.push(sidebar);
+        }
+        container(iced::widget::Space::new())
+            .width(0)
+            .height(Length::Fill)
+            .into()
+    } else if drafting {
         container(iced::widget::Space::new())
             .width(0)
             .height(Length::Fill)
             .into()
     } else {
         container(scrollable(sidebar).height(Length::Fill))
-            .width(240)
+            .width(sizes.scale(240.))
             .height(Length::Fill)
             .into()
     };
     let mut details = column![
-        scrollable(container(body).padding(4).width(Length::Fill))
-            .id("finite-channel-authoring-body")
-            .height(Length::Fill)
+        scrollable(
+            container(body)
+                .padding(iced::Padding::from(4.).right(c.scale(18.)))
+                .width(Length::Fill)
+        )
+        .id("finite-channel-authoring-body")
+        .height(Length::Fill)
     ]
     .spacing(16)
     .width(Length::Fill)
     .height(Length::Fill);
     if let Some(draft) = &s.draft {
         let mut actions = row![].spacing(10).align_y(iced::Alignment::Center);
-        if s.preview.is_some() || s.save_attempt.is_some() {
+        if s.preview.as_ref().is_some_and(|p| !lineup::expired(p))
+            || s.save_attempt.is_some()
+        {
             let label = match s.save_attempt.as_ref().map(|a| a.phase) {
                 Some(authoring::Phase::Unknown) => "Retry save",
                 Some(authoring::Phase::ReadbackRequired) => {
@@ -3250,19 +2962,44 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
                 ));
             }
         }
+        let hint = draft.hint();
         actions = actions
-            .push(action(
+            .push(lineup::control(
+                c,
                 if s.preview.is_some() {
                     "Refresh preview"
                 } else {
-                    "Preview"
+                    "Review lineup"
                 },
                 ChannelsMessage::Preview,
+                authoring_editable && hint.is_none(),
+                true,
             ))
-            .push(action("Cancel", ChannelsMessage::Cancel));
-        let mut footer = column![].spacing(if short { 0 } else { 10 });
-        if !short {
-            footer = footer.push(text("Up to 50 titles · Stops at end"));
+            .push(lineup::control(
+                c,
+                "Keep draft & return",
+                ChannelsMessage::PersonalDirectory,
+                !s.busy,
+                false,
+            ))
+            .push(lineup::control(
+                c,
+                "Discard draft",
+                ChannelsMessage::Cancel,
+                authoring_editable,
+                false,
+            ));
+        let mut footer = column![].spacing(c.scale(8.));
+        if let Some(hint) = hint {
+            footer = footer.push(c.muted(hint, 14.));
+        } else if !short {
+            footer = footer.push(c.muted(
+                format!(
+                    "Up to {} titles · Stops at the end",
+                    draft.policy.max_entries
+                ),
+                14.,
+            ));
         }
         footer = footer.push(actions.wrap());
         if let Some(attempt) = &s.save_attempt {
@@ -3282,7 +3019,7 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
             }).size(14));
         }
         if draft.editing.is_some() && !short {
-            footer = footer.push(text("Your current lineup stays pinned. Resume keeps it; starting the saved revision requires exiting playback first.").size(14));
+            footer = footer.push(text("Your current session keeps its original order. Exit playback to start the saved lineup.").size(14));
         }
         details = details.push(
             container(
@@ -3294,16 +3031,19 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
             .style(theme::Container::Card.style()),
         );
     }
-    let intro: Element<'_, UiMessage> = if compact {
+    let intro: Element<'_, UiMessage> = if compact || drafting {
         container(iced::widget::Space::new())
             .height(0)
             .width(Length::Fill)
             .into()
     } else {
-        container(column![
-            heading,
-            text("Start when you are ready. Other channels wait where you left them.")
-        ].spacing(16))
+        container(
+            column![
+                heading,
+                c.muted("Select a lineup to see what plays next.", 15.)
+            ]
+            .spacing(16),
+        )
         .width(Length::Fill)
         .into()
     };
@@ -3311,19 +3051,20 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
         column![
             intro,
             row![rail, details]
-                .spacing(if compact { 0 } else { 24 })
+                .spacing(if compact || drafting { 0 } else { 24 })
                 .height(Length::Fill)
         ]
-        .spacing(if compact { 0 } else { 16 })
+        .spacing(if compact || drafting { 0 } else { 16 })
         .height(Length::Fill),
     )
     .padding(sizes.scale(if compact { 12.0 } else { 24.0 }))
     .width(Length::Fill)
     .height(Length::Fill)
+    .style(move |_| c.palette.panel(c.palette.background))
     .into()
 }
 fn duration(ms: Option<u64>) -> String {
-    ms.map(|ms| format!("{} min", ms / 60_000))
+    ms.map(|ms| format!("{} min", ms.div_ceil(60_000)))
         .unwrap_or_else(|| "Duration unknown".into())
 }
 
@@ -3744,10 +3485,12 @@ mod tests {
         let _ = update(&mut state, ChannelsMessage::TailMove(1, false));
         let _ = update(&mut state, ChannelsMessage::ReviewTail);
         let _ = update(&mut state, ChannelsMessage::Select(second));
-        assert!(
-            state.domains.ui.state.channels.upcoming.is_none(),
-            "ordinary selection discards the old local draft"
-        );
+        let channels = &state.domains.ui.state.channels;
+        assert_eq!(channels.selected, Some(first));
+        assert!(channels.upcoming.as_ref().unwrap().is_reviewed());
+        let _ = update(&mut state, ChannelsMessage::DiscardTail);
+        let _ = update(&mut state, ChannelsMessage::Select(second));
+        assert_eq!(state.domains.ui.state.channels.selected, Some(second));
         let _ = update(&mut state, ChannelsMessage::Select(first));
         let _ = update(&mut state, ChannelsMessage::TailMove(1, false));
         let _ = update(&mut state, ChannelsMessage::ReviewTail);
@@ -3846,6 +3589,69 @@ mod tests {
             replacement_order
         );
         assert!(channels.commands.pending.is_none());
+    }
+
+    #[tokio::test]
+    async fn reloading_upcoming_preserves_an_uncertain_edit_until_the_server_moves_on()
+     {
+        let id = Uuid::new_v4();
+        let mut state = State::new("http://127.0.0.1:9".into());
+        let s = &mut state.domains.ui.state.channels;
+        s.epoch = Uuid::new_v4();
+        s.device_id = Uuid::new_v4();
+        s.server_url = Some(state.server_url.clone());
+        s.selected = Some(id);
+        s.mode.sessions.push(upcoming_session(id));
+        drop(update(&mut state, ChannelsMessage::TailMove(1, false)));
+        drop(update(&mut state, ChannelsMessage::ReviewTail));
+        drop(update(&mut state, ChannelsMessage::ApplyTail));
+        let s = &state.domains.ui.state.channels;
+        let request = s.commands.pending.clone().unwrap();
+        let draft_id = s.upcoming.as_ref().unwrap().id;
+        drop(update(
+            &mut state,
+            ChannelsMessage::CommandCompleted(
+                request.command_id,
+                Err("offline".into()),
+            ),
+        ));
+        drop(update(
+            &mut state,
+            ChannelsMessage::ReloadUpcoming(Uuid::new_v4()),
+        ));
+        assert!(state.domains.ui.state.channels.refresh_request.is_none());
+
+        let mut latest = state.domains.ui.state.channels.mode.clone();
+        for check in 0..=2 {
+            drop(update(
+                &mut state,
+                ChannelsMessage::ReloadUpcoming(draft_id),
+            ));
+            let s = &state.domains.ui.state.channels;
+            let reload = s.refresh_request.expect("reload reads the mode");
+            let answer = if check == 0 {
+                Err("offline".into())
+            } else {
+                if check == 2 {
+                    latest.mode.revision += 1;
+                    latest.sessions[0].revision += 1;
+                }
+                Ok((vec![], latest.clone(), s.device_id))
+            };
+            drop(update(&mut state, ChannelsMessage::Loaded(reload, answer)));
+            let s = &state.domains.ui.state.channels;
+            if check < 2 {
+                assert_eq!(s.upcoming.as_ref().unwrap().id, draft_id);
+                assert_eq!(s.commands.pending.as_ref(), Some(&request));
+                assert!(s.error.is_some());
+            } else {
+                assert!(s.commands.pending.is_none());
+                assert!(s.upcoming.is_none());
+                assert!(s.upcoming_apply.is_none());
+                assert!(s.error.is_none());
+                assert_eq!(s.mode, latest);
+            }
+        }
     }
 
     #[tokio::test]

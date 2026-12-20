@@ -724,7 +724,7 @@ pub fn current_scene(state: &State) -> Option<String> {
     }
     let channels = &state.domains.ui.state.channels;
     Some(if channels.personal_finite {
-        format!("finite-channel:{:?}:{}", channels.selected, channels.epoch)
+        finite_channel_scene(channels)
     } else {
         channel_scene(&channels.personal)
     })
@@ -1972,6 +1972,17 @@ fn search_parameters(state: &State) -> (String, Option<Id>) {
     (scene, preferred)
 }
 
+fn finite_channel_scene(
+    channels: &crate::domains::ui::channels::ChannelsState,
+) -> String {
+    format!(
+        "finite-channel:{:?}:{}:{}",
+        channels.selected,
+        channels.epoch,
+        channels.reviewing_saved_order().is_some()
+    )
+}
+
 pub fn channels<'a>(
     state: &'a State,
     content: Element<'a, DomainMessage>,
@@ -1987,10 +1998,7 @@ pub fn channels<'a>(
                 )
             })
         });
-        let scene = format!(
-            "finite-channel:{:?}:{}",
-            channels.selected, channels.epoch
-        );
+        let scene = finite_channel_scene(channels);
         let preferred = Some(
             crate::domains::ui::channels::finite_tenfoot_preferred_focus(
                 channels, editor,
@@ -2036,9 +2044,21 @@ pub fn channels<'a>(
                 },
             )))
         } else if let Some(board) = current.current_board() {
-            Some(personal::action_id(&personal::Message::Play(
-                board.channel_id,
-            )))
+            if board.sources.is_empty()
+                && board.current.is_none()
+                && !board.has_started
+                && board.status
+                    != personal::model::PlaybackStatus::NeedsAttention
+                && !current.takeover_offered(board.channel_id)
+            {
+                Some(personal::action_id(&personal::Message::Edit(
+                    board.channel_id,
+                )))
+            } else {
+                Some(personal::action_id(&personal::Message::Play(
+                    board.channel_id,
+                )))
+            }
         } else if matches!(
             current.presentation.route,
             personal::model::Route::Directory

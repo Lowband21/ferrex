@@ -201,7 +201,7 @@ mod tests {
             collection_source: None,
             preview_id: Uuid::new_v4(),
             schema_version: CHANNEL_SCHEMA_VERSION,
-            expires_at: 1,
+            expires_at: i64::MAX,
             content_hash: "accepted-content".into(),
             request: draft.request().unwrap(),
             entries: vec![ChannelEntry {
@@ -237,6 +237,239 @@ mod tests {
         };
         (state, definition, mode)
     }
+    #[tokio::test]
+    async fn changing_one_simple_rule_keeps_its_siblings_and_opaque_sources_need_explicit_replacement()
+     {
+        let (mut state, mut definition, _) = fixture();
+        let mut filter = state
+            .domains
+            .ui
+            .state
+            .channels
+            .draft
+            .as_ref()
+            .unwrap()
+            .clone();
+        filter.manual = false;
+        filter.genre = "Comedy".into();
+        filter.max_runtime = "90".into();
+        filter.filter_title = "Coast".into();
+        definition.preview.request = filter.request().unwrap();
+        let s = &mut state.domains.ui.state.channels;
+        s.selected = Some(definition.id);
+        s.definitions = vec![definition.clone()];
+        s.draft = None;
+        update(&mut state, ChannelsMessage::Edit);
+        update(&mut state, ChannelsMessage::Runtime("80".into()));
+        filter.max_runtime = "80".into();
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .draft
+                .as_ref()
+                .unwrap()
+                .request(),
+            filter.request()
+        );
+        let proposal = ChannelSource::Proposal {
+            proposal_id: Uuid::new_v4(),
+        };
+        definition.preview.request.source = proposal.clone();
+        let s = &mut state.domains.ui.state.channels;
+        s.definitions = vec![definition];
+        s.draft = None;
+        update(&mut state, ChannelsMessage::Edit);
+        update(&mut state, ChannelsMessage::Manual(true));
+        update(&mut state, ChannelsMessage::Genre("Ignored".into()));
+        update(&mut state, ChannelsMessage::Title("Renamed".into()));
+        let s = &state.domains.ui.state.channels;
+        let kept = s.draft.as_ref().unwrap().request().unwrap();
+        assert_eq!(kept.title, "Renamed");
+        assert_eq!(kept.source, proposal);
+        update(
+            &mut state,
+            ChannelsMessage::Lineup(lineup::Action::AskToReplace),
+        );
+        let token = state.domains.ui.state.channels.draft_generation;
+        update(
+            &mut state,
+            ChannelsMessage::Lineup(lineup::Action::Confirm(
+                token,
+                lineup::Intent::ReplaceSource,
+            )),
+        );
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .draft
+                .as_ref()
+                .unwrap()
+                .manual
+        );
+        update(
+            &mut state,
+            ChannelsMessage::Lineup(lineup::Action::RestoreSource),
+        );
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .draft
+                .as_ref()
+                .unwrap()
+                .request()
+                .unwrap(),
+            kept
+        );
+    }
+
+    #[tokio::test]
+    async fn changing_library_scope_keeps_picks_and_query_but_invalidates_inflight_search()
+     {
+        let (mut state, definition, _) = fixture();
+        let original = definition.preview.request.library_id;
+        let library = LibraryId(Uuid::new_v4());
+        let row = state
+            .domains
+            .ui
+            .state
+            .channels
+            .draft
+            .as_ref()
+            .unwrap()
+            .items
+            .clone();
+        let old = Uuid::new_v4();
+        update(&mut state, ChannelsMessage::SearchText("River".into()));
+        state.domains.ui.state.channels.lineup.search = Some(old);
+        update(&mut state, ChannelsMessage::Library(library));
+        let s = &state.domains.ui.state.channels;
+        assert_eq!(
+            s.draft.as_ref().unwrap().libraries().collect::<Vec<_>>(),
+            vec![original, library]
+        );
+        assert!(s.preview.is_none());
+        update(
+            &mut state,
+            ChannelsMessage::SearchLoaded(old, Err("No matches".into())),
+        );
+        update(&mut state, ChannelsMessage::Library(original));
+        update(&mut state, ChannelsMessage::Library(library));
+        let s = &state.domains.ui.state.channels;
+        assert_eq!(s.picker_query, "River");
+        assert!(s.error.is_none() && s.lineup.search.is_none());
+        let draft = s.draft.as_ref().unwrap();
+        assert_eq!(draft.items, row);
+        assert_eq!(draft.libraries().collect::<Vec<_>>(), vec![library]);
+    }
+
+    #[tokio::test]
+    async fn an_old_move_request_cannot_take_over_another_selection() {
+        let (mut state, mut definition, _) = fixture();
+        let channel = definition.id;
+        let refused = Uuid::new_v4();
+        let s = &mut state.domains.ui.state.channels;
+        s.takeover_offer = Some((channel, refused));
+        s.personal_finite = true;
+        s.draft = None;
+        s.available = true;
+        s.device_id = Uuid::new_v4();
+        s.selected = Some(channel);
+        s.definitions.push(definition.clone());
+        let command = lineup::takeover(s).unwrap();
+        definition.id = Uuid::new_v4();
+        s.selected = Some(definition.id);
+        s.definitions.push(definition);
+        assert!(lineup::takeover(s).is_none());
+        state.domains.ui.state.view = ViewState::Channels;
+        update(&mut state, command);
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
+    }
+
+    #[tokio::test]
+    async fn late_picker_answers_and_stale_discard_do_not_change_another_draft()
+    {
+        let (mut state, _, _) = fixture();
+        let old = Uuid::new_v4();
+        state.domains.ui.state.channels.lineup.search = Some(old);
+        update(&mut state, ChannelsMessage::SearchText("River".into()));
+        update(
+            &mut state,
+            ChannelsMessage::SearchLoaded(old, Err("Late failure".into())),
+        );
+        assert!(state.domains.ui.state.channels.error.is_none());
+        update(&mut state, ChannelsMessage::Cancel);
+        let original = state.domains.ui.state.channels.draft_generation;
+        update(&mut state, ChannelsMessage::Lineup(lineup::Action::Keep));
+        update(&mut state, ChannelsMessage::Title("Kept".into()));
+        update(&mut state, ChannelsMessage::Select(Uuid::new_v4()));
+        update(&mut state, ChannelsMessage::Cancel);
+        update(
+            &mut state,
+            ChannelsMessage::Lineup(lineup::Action::Confirm(
+                original,
+                lineup::Intent::Discard,
+            )),
+        );
+        let s = &state.domains.ui.state.channels;
+        assert_eq!(s.draft.as_ref().unwrap().title, "Kept");
+        let latest = s.draft_generation;
+        update(
+            &mut state,
+            ChannelsMessage::Lineup(lineup::Action::Confirm(
+                latest,
+                lineup::Intent::Discard,
+            )),
+        );
+        assert!(state.domains.ui.state.channels.draft.is_none());
+        assert!(state.domains.ui.state.channels.save_attempt.is_none());
+    }
+
+    #[tokio::test]
+    async fn expired_review_blocks_a_new_save_but_keeps_its_draft_and_allows_receipt_recovery()
+     {
+        let (mut state, _, _) = fixture();
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .preview
+            .as_mut()
+            .unwrap()
+            .expires_at = 1;
+        update(&mut state, ChannelsMessage::Save);
+        let s = &mut state.domains.ui.state.channels;
+        assert!(s.save_attempt.is_none() && s.save_command_id.is_none());
+        assert!(s.draft.is_some());
+        s.preview.as_mut().unwrap().expires_at = i64::MAX;
+        let sent = pending(&mut state);
+        let s = &mut state.domains.ui.state.channels;
+        s.preview.as_mut().unwrap().expires_at = 1;
+        let attempt = s.save_attempt.as_mut().unwrap();
+        attempt.phase = Phase::Unknown;
+        s.busy = false;
+        update(&mut state, ChannelsMessage::Save);
+        let retry = state
+            .domains
+            .ui
+            .state
+            .channels
+            .save_attempt
+            .as_ref()
+            .unwrap();
+        assert_eq!(retry.id, sent.id);
+        assert_eq!(retry.phase, Phase::Pending);
+    }
+
     fn pending(state: &mut State) -> SaveAttempt {
         update(state, ChannelsMessage::Save);
         state
@@ -478,6 +711,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn archiving_a_lineup_is_bound_to_the_selection_revision_and_prompt()
+    {
+        let (mut state, definition, mode) = fixture();
+        let id = definition.id;
+        let s = &mut state.domains.ui.state.channels;
+        s.personal_finite = true;
+        s.draft = None;
+        s.preview = None;
+        s.selected = Some(id);
+        s.definitions = vec![definition];
+        s.available = true;
+        s.mode = mode;
+        s.offer_archive();
+        let old = s.lineup.archive.unwrap().token;
+        assert!(s.archive_request.is_none());
+        lineup::update(s, lineup::Action::Keep);
+        assert!(s.lineup.archive.is_none());
+        s.offer_archive();
+        let current = s.lineup.archive.unwrap().token;
+        assert!(s.take_archive(old).is_none());
+        s.definitions[0].revision += 1;
+        assert!(s.take_archive(current).is_none());
+        s.offer_archive();
+        let current = s.lineup.archive.unwrap().token;
+        s.mode.mode.active_channel_id = Some(id);
+        assert!(s.take_archive(current).is_none());
+        assert!(!s.can_archive());
+        s.mode.mode.active_channel_id = None;
+        s.offer_archive();
+        let current = s.lineup.archive.unwrap().token;
+        s.selected = None;
+        assert!(s.take_archive(current).is_none());
+        s.selected = Some(id);
+        s.offer_archive();
+        let current = s.lineup.archive.unwrap().token;
+        let (channel, request) = s.take_archive(current).unwrap();
+        assert_eq!(channel, id);
+        assert_eq!(request.expected_revision, s.definitions[0].revision);
+        assert!(request.archived);
+        assert!(s.take_archive(current).is_none());
+    }
+
+    #[tokio::test]
+    async fn saved_order_review_never_replaces_the_current_run_or_approves_a_later_revision()
+     {
+        use lineup::OrderAction;
+        let (mut state, mut definition, mut mode) = fixture();
+        let id = definition.id;
+        mode.sessions[0].has_started = true;
+        let run = mode.sessions[0].clone();
+        definition.revision += 1;
+        definition.preview.entries[0].title = "New first title".into();
+        definition.preview.entries[0].occurrence_id = Uuid::new_v4();
+        let s = &mut state.domains.ui.state.channels;
+        s.personal_finite = true;
+        s.draft = None;
+        s.preview = None;
+        s.selected = Some(id);
+        s.definitions = vec![definition];
+        s.available = true;
+        s.device_id = Uuid::new_v4();
+        s.mode = mode;
+        let first = s.saved_order().unwrap();
+        assert!(s.choose_order(OrderAction::Start(first)).is_none());
+        assert!(s.choose_order(OrderAction::Review(first)).is_none());
+        assert!(s.displayed_session().is_none());
+        assert_eq!(s.mode.sessions[0], run);
+        assert!(s.commands.pending.is_none());
+        assert!(s.choose_order(OrderAction::Cancel(first)).is_none());
+        assert_eq!(s.displayed_session(), Some(&run));
+        assert!(s.choose_order(OrderAction::Start(first)).is_none());
+        s.choose_order(OrderAction::Review(first));
+        s.mode.sessions[0].revision += 1;
+        assert!(s.choose_order(OrderAction::Start(first)).is_none());
+        let second = s.saved_order().unwrap();
+        s.choose_order(OrderAction::Review(second));
+        s.definitions[0].revision += 1;
+        assert!(s.choose_order(OrderAction::Start(second)).is_none());
+        let current = s.saved_order().unwrap();
+        s.choose_order(OrderAction::Review(current));
+        assert_eq!(
+            s.choose_order(OrderAction::Start(current)),
+            Some(ChannelCommand::Start { channel_id: id })
+        );
+        assert!(s.choose_order(OrderAction::Start(current)).is_none());
+        s.mode.mode.active_channel_id = Some(id);
+        assert!(s.saved_order().is_none());
+    }
+
+    #[tokio::test]
     async fn update_readback_keeps_old_pinned_session_and_start_requires_inactive_paused_or_exhausted()
      {
         let (mut state, mut definition, mode) = fixture();
@@ -508,6 +831,8 @@ mod tests {
         assert!(s.save_attempt.is_none());
         assert_eq!(s.mode.sessions[0], old_session);
         assert!(can_install_definition(s, &definition));
+        update(&mut state, ChannelsMessage::Start);
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
         state.domains.ui.state.channels.mode.mode.active_channel_id =
             Some(definition.id);
         update(&mut state, ChannelsMessage::Start);

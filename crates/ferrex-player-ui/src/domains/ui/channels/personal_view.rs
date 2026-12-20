@@ -281,6 +281,115 @@ impl<'a> Context<'a> {
             (None, subtitle) => subtitle.map(str::to_owned),
         }
     }
+    /// The channel API supplies the order and titles. Only enrich a row
+    /// with an unambiguous local record under the current library grant.
+    fn qualified(
+        self,
+        media: MediaID,
+        library: Option<ferrex_model::LibraryId>,
+    ) -> Option<ferrex_player_repository::QualifiedMediaRecord> {
+        let grant = self.root.content_access.as_ref()?;
+        let channels = &self.root.domains.ui.state.channels;
+        if !channels.personal_content.as_ref().is_some_and(|scope| {
+            scope.account_id == grant.account_id
+                && scope.server_url == self.root.server_url
+                && scope.is_current(self.root)
+        }) {
+            return None;
+        }
+        self.root
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .qualified_media(
+                grant,
+                None,
+                &[QualifiedMediaQuery {
+                    media_id: media,
+                    expected_library: library,
+                }],
+            )
+            .ok()?
+            .records
+            .pop()?
+    }
+
+    pub fn selected_series_title(self, media: MediaID) -> Option<String> {
+        let QualifiedMedia::Series(series) = self.qualified(media, None)?.media
+        else {
+            return None;
+        };
+        let title = series.get().title.to_string();
+        (!title.trim().is_empty()).then_some(title)
+    }
+
+    pub(crate) fn programme_poster(
+        self,
+        media: MediaID,
+        identity: String,
+        width: f32,
+    ) -> (Element<'a, crate::domains::ui::messages::UiMessage>, String) {
+        use crate::common::ui_utils::Icon;
+        let mut label = match media {
+            MediaID::Movie(_) => "Movie",
+            MediaID::Episode(_) => "Episode",
+            MediaID::Series(_) => "Series",
+            _ => "Media",
+        }
+        .to_owned();
+        let record = self.qualified(media, None).and_then(|row| {
+            if let QualifiedMedia::Episode(episode) = &row.media {
+                let e = episode.get();
+                label = format!(
+                    "S{:02} E{:02}",
+                    e.details.season_number, e.details.episode_number
+                );
+                self.qualified(
+                    MediaID::Series(SeriesID(e.series_id.0)),
+                    Some(row.key.library_id),
+                )
+            } else {
+                Some(row)
+            }
+        });
+        let art_media = record.as_ref().map_or(media, |row| row.key.media_id);
+        let iid = record.and_then(|row| match row.media {
+            QualifiedMedia::Movie(movie) => {
+                match movie.get().details.primary_poster_iid {
+                    ArchivedOption::Some(id) => Some(id),
+                    _ => None,
+                }
+            }
+            QualifiedMedia::Series(series) => {
+                match series.get().details.primary_poster_iid {
+                    ArchivedOption::Some(id) => Some(id),
+                    _ => None,
+                }
+            }
+            _ => None,
+        });
+        let art = image_for(*art_media.as_uuid())
+            .iid(iid)
+            .skip_request(iid.is_none())
+            .placeholder(if matches!(media, MediaID::Movie(_)) {
+                Icon::Film
+            } else {
+                Icon::Tv
+            })
+            .context_menu(false)
+            .hover_scale_enabled(false)
+            .request_size(ImageSize::Poster(
+                self.root.domains.settings.display.library_poster_quality,
+            ))
+            .display_size(self.scale(width), self.scale(width * 1.5))
+            .radius(self.scale(4.))
+            .tight_bounds()
+            .item_identity(identity)
+            .priority(ferrex_core::player_prelude::Priority::Visible);
+        (art.into(), label)
+    }
+
     fn episode_series_title(self, media: MediaID) -> Option<String> {
         if !matches!(media, MediaID::Episode(_)) {
             return None;
@@ -342,48 +451,9 @@ impl<'a> Context<'a> {
         identity: String,
         width: f32,
     ) -> Element<'a, Message> {
-        let accessor = &self.root.domains.ui.state.repo_accessor;
-        let art_media = match media {
-            MediaID::Episode(_) => accessor
-                .get_episode_yoke(&media)
-                .ok()
-                .map(|y| MediaID::Series(SeriesID(y.get().series_id.0)))
-                .unwrap_or(media),
-            _ => media,
-        };
-        let iid = match art_media {
-            MediaID::Movie(_) => accessor
-                .get_movie_yoke(&art_media)
-                .ok()
-                .and_then(|y| match y.get().details.primary_poster_iid {
-                    ArchivedOption::Some(id) => Some(id),
-                    _ => None,
-                }),
-            MediaID::Series(_) => accessor
-                .get_series_yoke(&art_media)
-                .ok()
-                .and_then(|y| match y.get().details.primary_poster_iid {
-                    ArchivedOption::Some(id) => Some(id),
-                    _ => None,
-                }),
-            _ => None,
-        };
-        // Existing authenticated artwork component, with all media actions off.
-        // Selection/play/watch actions belong to the adjacent typed controls.
-        let art: Element<'a, crate::domains::ui::messages::UiMessage> =
-            image_for(*art_media.as_uuid())
-                .iid(iid)
-                .skip_request(iid.is_none())
-                .context_menu(false)
-                .hover_scale_enabled(false)
-                .request_size(ImageSize::Poster(
-                    self.root.domains.settings.display.library_poster_quality,
-                ))
-                .display_size(self.scale(width), self.scale(width * 1.5))
-                .tight_bounds()
-                .item_identity(identity)
-                .into();
-        art.map(|_| Message::Noop)
+        self.programme_poster(media, identity, width)
+            .0
+            .map(|_| Message::Noop)
     }
 }
 

@@ -24,7 +24,7 @@ fn native_channel_review_edit_and_unknown_save_at_large_scale() {
     );
     state = stage(
         state,
-        &[Step::Input("click \"Edit program\"")],
+        &[Step::Input("click \"Edit lineup\"")],
         &evidence.join("02-editor-return.png"),
         Size::new(1440.0, 900.0),
     );

@@ -164,6 +164,40 @@ fn finite_tenfoot_native_program_uses_committed_lineup_and_next_is_finite() {
         finite_tenfoot_focus_ids(&state, None)
             .contains(&id(state.selected, format!("item:{occurrence}")))
     );
+    state.mode.mode.active_channel_id = None;
+    state.mode.sessions[0].ticket = None;
+    let order = state.saved_order().unwrap();
+    let choices = finite_tenfoot_actions(&state, None);
+    assert!(has(&choices, |message| matches!(
+        message,
+        ChannelsMessage::Resume
+    )));
+    assert!(has(&choices, |message| matches!(
+        message,
+        ChannelsMessage::SavedOrder(lineup::OrderAction::Review(_))
+    )));
+    assert!(!has(&choices, |message| matches!(
+        message,
+        ChannelsMessage::Start
+    )));
+    state.choose_order(lineup::OrderAction::Review(order));
+    assert_eq!(
+        program(&state),
+        state.definitions[0].preview.entries.as_slice()
+    );
+    assert_eq!(
+        finite_tenfoot_preferred_focus(&state, None),
+        id(state.selected, "cancel-update")
+    );
+    assert!(has(
+        &finite_tenfoot_actions(&state, None),
+        |message| matches!(
+            message,
+            ChannelsMessage::SavedOrder(lineup::OrderAction::Start(_))
+        )
+    ));
+    state.choose_order(lineup::OrderAction::Cancel(order));
+    assert_eq!(program(&state)[0].occurrence_id, occurrence);
     state.definitions[0].preview.entries.clear();
     assert!(has(
         &finite_tenfoot_actions(&state, None),
@@ -234,4 +268,35 @@ async fn finite_tenfoot_native_retained_save_recovery_preserves_payload_and_iden
         |message| matches!(message, ChannelsMessage::RetryRetainedSave(id) if *id == save_id)
     ));
     assert_eq!(state.unresolved_saves[0].payload, payload);
+}
+
+#[test]
+fn two_showings_of_one_movie_have_distinct_targets_and_current_appears_first() {
+    let mut state = ready();
+    state.personal_finite = true;
+    let mut session = ferrex_core::application::channels::new_channel_session(
+        &state.definitions[0],
+    );
+    let mut repeat = session.lineup.entries[0].clone();
+    repeat.occurrence_id = Uuid::new_v4();
+    session.lineup.entries.push(repeat);
+    session.cursor = 1;
+    session.has_started = true;
+    state.mode.sessions.push(session);
+    let entries = program(&state);
+    let a = lineup::Programme::target(&state, &entries[0]).unwrap();
+    let b = lineup::Programme::target(&state, &entries[1]).unwrap();
+    assert_ne!(a, b);
+    assert_eq!(
+        lineup::display_order(selected_session(&state), entries.len()),
+        vec![
+            (1, Some("Current programme")),
+            (0, Some("Earlier in this lineup"))
+        ]
+    );
+    state.mode.sessions[0].lineup.entries.remove(1);
+    let originals = program(&state);
+    assert_eq!(lineup::Programme::target(&state, &originals[0]), Some(a));
+    state.definitions[0].archived = true;
+    assert!(lineup::Programme::target(&state, &program(&state)[0]).is_none());
 }

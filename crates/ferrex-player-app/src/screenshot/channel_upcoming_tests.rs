@@ -28,6 +28,7 @@ fn native_upcoming_review_applies_only_reviewed_future_and_recovers_conflict() {
     let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
     let channels = &state.domains.ui.state.channels;
     let definitions = channels.definitions.clone();
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     api.set_channel_fixture(definitions.clone(), channels.mode.clone())
         .unwrap();
     let channel = channels.selected.unwrap();
@@ -134,6 +135,7 @@ fn native_upcoming_review_applies_only_reviewed_future_and_recovers_conflict() {
     assert!(state.domains.ui.state.channels.error.is_some());
     assert!(state.domains.ui.state.channels.upcoming.is_some());
     assert!(state.domains.ui.state.channels.commands.pending.is_some());
+    let sent = api.channel_fixture_requests();
     let latest = executor::block_on(api.channel_mode()).unwrap();
     let session = latest
         .sessions
@@ -151,6 +153,11 @@ fn native_upcoming_review_applies_only_reviewed_future_and_recovers_conflict() {
     assert!(state.domains.ui.state.channels.upcoming.is_none());
     assert!(state.domains.ui.state.channels.commands.pending.is_none());
     assert_eq!(state.domains.ui.state.channels.mode, latest);
+    assert_eq!(
+        api.channel_fixture_requests(),
+        sent,
+        "Reload must never resend the edit"
+    );
     let effects = api.channel_fixture_effects();
     assert_eq!(effects.len(), 2);
     assert!(

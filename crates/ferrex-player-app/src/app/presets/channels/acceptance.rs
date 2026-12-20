@@ -47,13 +47,26 @@ fn hash(preview: &mut ChannelPreview) {
 pub(crate) fn acceptance_fixture(
     config: &AppConfig,
 ) -> (State, Arc<TestApiService>) {
-    let (mut state, api) = collection_continuation::fixture(config);
+    // Isolated renderer tests can also cover cold artwork caches. Production
+    // presets and explicit studies still require their real poster files.
+    let cached_posters = !cfg!(test)
+        || std::env::var_os("FERREX_CHANNEL_TEST_COLD_POSTERS").is_none();
+    let (mut state, api) =
+        collection_continuation::fixture_with_posters(config, cached_posters);
     // The TestApiService user is the authority for this isolated API. Use that
     // exact identity in the already-authenticated preset, rather than a second
     // random synthetic owner that only happens to have the same display name.
     let user =
         iced::futures::executor::block_on(api.fetch_current_user()).unwrap();
     let owner = user.id;
+    state
+        .domains
+        .auth
+        .state
+        .user_permissions
+        .as_mut()
+        .expect("fixture permissions")
+        .user_id = owner;
     let mut grant = state
         .content_access
         .as_deref()
@@ -66,6 +79,8 @@ pub(crate) fn acceptance_fixture(
         user,
         mode: AuthenticationMode::Online,
     };
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
+    crate::connection::testing::bind(&mut state);
     let device_id = iced::futures::executor::block_on(
         state.domains.auth.state.auth_service.current_device_id(),
     )
@@ -274,6 +289,23 @@ pub(crate) fn acceptance_fixture(
         authoring_provenance: None,
     };
     hash(&mut preview);
+    // Real playback can request a reference after startup prunes the initial
+    // cache. Give that read the same authorized files as the review.
+    api.set_media_reference_fixture(
+        preview
+            .entries
+            .iter()
+            .map(|entry| {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .repo_accessor
+                    .get(&entry.media_id)
+                    .expect("accepted programme is in the fixture library")
+            })
+            .collect(),
+    );
     let mut guide_preview = preview.clone();
     guide_preview.preview_id = identity(2);
     guide_preview.request.title = "Everyday detours".into();
@@ -317,6 +349,7 @@ pub(crate) fn acceptance_fixture(
     .unwrap();
     state.domains.ui.state.view = ViewState::Channels;
     let s = &mut state.domains.ui.state.channels;
+    s.open_lineup();
     s.epoch = identity(10);
     s.device_id = device_id;
     s.server_url = Some(state.server_url.clone());

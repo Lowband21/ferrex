@@ -259,6 +259,44 @@ fn board_contents<'a>(
             content.push(controls::errors(state, c)).into(),
         );
     }
+    if board.sources.is_empty()
+        && board.current.is_none()
+        && board.status != PlaybackStatus::NeedsAttention
+        && !board.has_started
+        && !state.takeover_offered(id)
+    {
+        let hint = crate::domains::ui::shell_ui::tenfoot::editor_blocked_reason(
+            c.root,
+            EditorTarget::Channel(id),
+        );
+        let mut empty=column![
+            c.label("Choose what plays here",30.).color(c.palette.accent),
+            c.muted("Add a series or a collection to see the first turn. You can review the schedule before saving.",23.),
+            controls::domain_action(c,personal::focus_id(&FocusKey::Sources(id)),
+                "Add sources in Desktop mode",editor(EditorTarget::Channel(id)),true)
+        ].spacing(c.scale(16.));
+        if let Some(hint) = hint {
+            empty =
+                empty.push(c.muted(hint, 22.)).push(controls::domain_action(
+                    c,
+                    iced::widget::Id::from(format!(
+                        "tenfoot-channel-retained-draft:{id}"
+                    )),
+                    "Continue channel draft in Desktop mode",
+                    editor(EditorTarget::RetainedChannelDraft),
+                    false,
+                ));
+        }
+        let panel = container(empty)
+            .padding(c.scale(24.))
+            .width(Length::Fill)
+            .style(move |_| c.palette.panel(c.palette.panel));
+        return board_page(
+            c,
+            id,
+            content.push(panel).push(controls::errors(state, c)).into(),
+        );
+    }
     let (label, play) = primary(state, board);
     let takeover = state.takeover_offered(id);
     let retained=crate::domains::ui::channels::playback_bridge::personal::retained_ticket(c.root)

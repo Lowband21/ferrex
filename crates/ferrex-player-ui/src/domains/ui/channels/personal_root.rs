@@ -414,6 +414,10 @@ fn apply(
                     continue;
                 }
                 state.domains.ui.state.channels.open_lineup();
+                if state.domains.ui.state.channels.selected != Some(id) {
+                    state.domains.ui.state.channels.command_failure = None;
+                    state.domains.ui.state.channels.takeover_offer = None;
+                }
                 state.domains.ui.state.channels.selected = Some(id);
                 tasks.push(super::refresh(state));
             }

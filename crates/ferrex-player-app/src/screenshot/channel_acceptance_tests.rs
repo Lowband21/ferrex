@@ -69,6 +69,9 @@ fn native_channel_accepted_checkpoint_save_loss_retry_preserves_collection_and_p
         state.domains.ui.state.channels.mode.sessions[0].position_ms,
         190_000
     );
+    // The desktop header presents four 64-point icon cells at this size.
+    const COLLECTIONS: &str = "click (160,32)";
+    const CHANNELS: &str = "click (224,32)";
     let size = Size::new(1440.0, 1000.0);
     let started = Instant::now();
     state = stage(
@@ -108,7 +111,7 @@ fn native_channel_accepted_checkpoint_save_loss_retry_preserves_collection_and_p
     assert!(api.channel_acceptance_effects().is_empty());
     state = stage(
         state,
-        &[Step::Input("click \"Collections\"")],
+        &[Step::Input(COLLECTIONS)],
         &evidence.join("03-collections-caller-before-detail.png"),
         size,
     );
@@ -147,7 +150,7 @@ fn native_channel_accepted_checkpoint_save_loss_retry_preserves_collection_and_p
     );
     state = stage(
         state,
-        &[Step::Input("click (75,25)")],
+        &[Step::Input("click (32,32)")],
         &evidence.join("05-back-to-collections-caller.png"),
         size,
     );
@@ -165,7 +168,10 @@ fn native_channel_accepted_checkpoint_save_loss_retry_preserves_collection_and_p
     );
     state = stage(
         state,
-        &[Step::Input("click \"Channels\"")],
+        &[
+            Step::Input(CHANNELS),
+            Step::Input("click \"Continue lineup changes\""),
+        ],
         &evidence.join("06-reopened-exact-retry.png"),
         size,
     );
@@ -230,7 +236,7 @@ fn native_channel_accepted_checkpoint_save_loss_retry_preserves_collection_and_p
     state = stage(
         state,
         &[
-            Step::Input("click \"Collections\""),
+            Step::Input(COLLECTIONS),
             Step::Input("click \"Strange company\""),
             Step::Frames(16),
         ],
@@ -271,6 +277,6 @@ fn native_channel_accepted_checkpoint_save_loss_retry_preserves_collection_and_p
         "collection_add_attempts": 0,
         "collection_create_attempts": 0,
         "runtime_command_attempts": 0,
-        "limitations": ["Memory-only TestApiService receipts/session authority; no PostgreSQL/auth server", "No Start, decoder, observed position, watch persistence or playback pixels", "Real work artwork and metadata; authored synthetic episode/file/occurrence identities, episode runtimes unknown", "Manual source does not confer proposal locks or episode policy"]
+        "limitations": ["Memory-only TestApiService receipts/session authority; no PostgreSQL/auth server", "No Start, decoder, observed position, watch persistence or playback pixels", "Authored episode, file and occurrence identities with unknown runtimes. Posters require the local study cache.", if std::env::var_os("FERREX_CHANNEL_TEST_COLD_POSTERS").is_some(){"Cold poster cache"}else{"Cached study artwork"}, "Manual source does not confer proposal locks or episode policy"]
     })).unwrap()).unwrap();
 }

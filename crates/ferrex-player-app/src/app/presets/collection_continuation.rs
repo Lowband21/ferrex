@@ -93,8 +93,23 @@ pub(crate) fn state(config: &AppConfig) -> State {
     fixture(config).0
 }
 pub(crate) fn fixture(config: &AppConfig) -> (State, Arc<TestApiService>) {
+    fixture_with_posters(config, true)
+}
+pub(crate) fn fixture_with_posters(
+    config: &AppConfig,
+    cached_posters: bool,
+) -> (State, Arc<TestApiService>) {
     let mut isolated = config.clone().with_test_stubs(true);
-    isolated.server_url = Arc::from("http://127.0.0.1:9");
+    // Decoder tests reserve an ephemeral loopback port before authentication.
+    // Keep normal presets isolated from any configured library server.
+    if !cfg!(test)
+        || !config
+            .server_url
+            .strip_prefix("http://127.0.0.1:")
+            .is_some_and(|port| port.parse::<u16>().is_ok())
+    {
+        isolated.server_url = Arc::from("http://127.0.0.1:9");
+    }
     let mut state = authenticated_base_state(&isolated, false);
     let catalog = session();
     let movies_library = seeded_library(
@@ -282,13 +297,15 @@ pub(crate) fn fixture(config: &AppConfig) -> (State, Arc<TestApiService>) {
         },
     );
     // Never substitute unrelated synthetic artwork for this explicitly requested visual fixture.
-    load_artwork(&state, &catalog).expect(
-        "collection continuation requires its existing cached poster files",
-    );
+    if cached_posters {
+        load_artwork(&state, &catalog).expect(
+            "collection continuation requires its existing cached poster files",
+        );
+    }
     state.domains.ui.state.view = ViewState::Library;
     state.domains.ui.state.scope = Scope::Home;
     state.tab_manager.set_active_tab(TabId::Home);
-    let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    let api = Arc::new(TestApiService::new(state.server_url.clone()));
     let id = collection_id();
     let now = fixed_time(0);
     let members = ["movie-11", "movie-09"]

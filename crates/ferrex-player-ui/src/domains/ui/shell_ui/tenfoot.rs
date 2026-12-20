@@ -1696,7 +1696,16 @@ pub fn content_input(
             )
         }
         Some(Route::Channels) if action == SpatialAction::Back => {
-            channels::update(state, ChannelsMessage::PersonalDirectory)
+            let back = if let Some(order) =
+                state.domains.ui.state.channels.reviewing_saved_order()
+            {
+                ChannelsMessage::SavedOrder(
+                    channels::lineup::OrderAction::Cancel(order),
+                )
+            } else {
+                ChannelsMessage::PersonalDirectory
+            };
+            channels::update(state, back)
         }
         _ => match action {
             SpatialAction::Back => {

@@ -1,0 +1,1076 @@
+//! Local editor state lives beside the finite draft. Confirmation never
+//! changes a channel, starts playback, or submits a save.
+use super::*;
+use iced::widget::column;
+pub(super) mod changes;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Intent {
+    Discard,
+    ReplaceSource,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Action {
+    AskToReplace,
+    Confirm(Uuid, Intent),
+    Keep,
+    RestoreSource,
+    Limit(u16),
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct Workspace {
+    pub search: Option<Uuid>,
+    pub searched: bool,
+    pub pending: Option<(Uuid, Intent)>,
+    original: Option<Box<ChannelDraft>>,
+    pub(super) review: Option<SavedOrder>,
+    pub(super) archive: Option<ArchiveChoice>,
+}
+
+impl ChannelsState {
+    pub(super) fn reset_picker(&mut self) {
+        self.picker_query.clear();
+        self.invalidate_results();
+    }
+    pub(super) fn invalidate_results(&mut self) {
+        self.picker_results.clear();
+        self.lineup.search = None;
+        self.lineup.searched = false;
+    }
+    pub(super) fn begin_editor(&mut self) {
+        self.reset_picker();
+        self.lineup = Workspace::default();
+    }
+
+    pub(super) fn finish_search(
+        &mut self,
+        id: Uuid,
+        result: Result<Vec<CollectionPickerItem>, String>,
+    ) {
+        if self.lineup.search != Some(id)
+            || !self.draft.as_ref().is_some_and(|d| d.manual)
+        {
+            return;
+        }
+        self.lineup.search = None;
+        match result {
+            Ok(rows) => {
+                self.picker_results = rows;
+                self.lineup.searched = true;
+            }
+            Err(error) => {
+                self.error = Some(error);
+            }
+        }
+    }
+}
+
+/// Finite previews expire in Unix seconds. A save already sent to the
+/// server must still use the same receipt, even past the preview deadline.
+pub(super) fn expired(preview: &ChannelPreview) -> bool {
+    preview.expires_at <= authoring::personal::now_ms() / 1000
+}
+
+pub(super) const LIBRARY_LIMIT: usize = 50;
+impl ChannelDraft {
+    pub(super) fn libraries(&self) -> impl Iterator<Item = LibraryId> + '_ {
+        std::iter::once(self.library_id)
+            .chain(self.additional_library_ids.iter().copied())
+    }
+    pub(super) fn toggle_library(&mut self, id: LibraryId) -> bool {
+        if self.library_id == id {
+            if self.additional_library_ids.is_empty() {
+                return false;
+            }
+            self.library_id = self.additional_library_ids.remove(0);
+        } else if let Some(index) = self
+            .additional_library_ids
+            .iter()
+            .position(|row| *row == id)
+        {
+            self.additional_library_ids.remove(index);
+        } else if self.additional_library_ids.len() + 1 < LIBRARY_LIMIT {
+            self.additional_library_ids.push(id);
+        } else {
+            return false;
+        }
+        true
+    }
+    /// Only editable predicates which round trip through the complete request
+    /// builder can seed these fields. Retain advanced rules and authored
+    /// sources verbatim, including their ordering and expansion policy.
+    pub(super) fn hydrate_filter(&mut self) {
+        let Some(ChannelSource::Filter { rule }) = &self.original_source else {
+            return;
+        };
+        let CollectionRulePredicate::All { clauses } = &rule.predicate else {
+            return;
+        };
+        let mut draft = self.clone();
+        draft.original_source = None;
+        for clause in clauses {
+            match clause {
+                CollectionRulePredicate::Field {
+                    field: CollectionRuleField::Genre,
+                    operator: CollectionRuleOperator::Contains,
+                    value: CollectionRuleValue::String(value),
+                } => draft.genre = value.clone(),
+                CollectionRulePredicate::Field {
+                    field: CollectionRuleField::Title,
+                    operator: CollectionRuleOperator::Contains,
+                    value: CollectionRuleValue::String(value),
+                } => draft.filter_title = value.clone(),
+                CollectionRulePredicate::Field {
+                    field: CollectionRuleField::RuntimeMinutes,
+                    operator: CollectionRuleOperator::LessThanOrEqual,
+                    value: CollectionRuleValue::Integer(minutes),
+                } => draft.max_runtime = minutes.to_string(),
+                _ => return,
+            }
+        }
+        if draft
+            .request()
+            .is_ok_and(|request| Some(request.source) == self.original_source)
+        {
+            *self = draft;
+        }
+    }
+    pub(super) fn protected_source(&self) -> Option<&'static str> {
+        match &self.original_source {
+            Some(ChannelSource::Proposal { .. }) => Some("Saved programme"),
+            Some(ChannelSource::Collection { .. }) => Some("Saved collection"),
+            Some(ChannelSource::Filter { .. }) => Some("Advanced filters"),
+            _ => None,
+        }
+    }
+    pub(super) fn accepts(&self, item: &CollectionPickerItem) -> bool {
+        self.manual
+            && self.protected_source().is_none()
+            && matches!(
+                item.media_id,
+                MediaID::Movie(_) | MediaID::Series(_) | MediaID::Episode(_)
+            )
+            && item.library_id.is_some_and(|id| {
+                id == self.library_id
+                    || self.additional_library_ids.contains(&id)
+            })
+    }
+    pub(super) fn hint(&self) -> Option<String> {
+        if self.title.trim().is_empty() {
+            return Some("Name this channel to continue.".into());
+        }
+        if self.manual && self.items.is_empty() {
+            return Some(
+                "Search for a movie, series or episode to add.".into(),
+            );
+        }
+        if self.manual && self.items.len() > CHANNEL_MAX_ENTRIES {
+            return Some(format!(
+                "Choose at most {CHANNEL_MAX_ENTRIES} titles."
+            ));
+        }
+        if !(1..=CHANNEL_MAX_ENTRIES as u16).contains(&self.policy.max_entries)
+        {
+            return Some("Choose a valid lineup length.".into());
+        }
+        self.request().err()
+    }
+}
+
+pub(super) fn update(s: &mut ChannelsState, action: Action) {
+    if matches!(action, Action::Keep) {
+        s.lineup.pending = None;
+        s.lineup.archive = None;
+        return;
+    }
+    let Some(draft) = &mut s.draft else {
+        return;
+    };
+    match action {
+        Action::AskToReplace if draft.protected_source().is_some() => {
+            s.lineup.pending =
+                Some((s.draft_generation, Intent::ReplaceSource));
+            return;
+        }
+        Action::Confirm(token, intent)
+            if s.draft_generation == token
+                && s.lineup.pending == Some((token, intent)) =>
+        {
+            match intent {
+                Intent::Discard => {
+                    s.draft = None;
+                    s.begin_editor();
+                }
+                Intent::ReplaceSource if draft.protected_source().is_some() => {
+                    s.lineup.original = Some(Box::new(draft.clone()));
+                    draft.original_source = None;
+                    draft.manual = true;
+                    draft.items.clear();
+                }
+                Intent::ReplaceSource => return,
+            }
+        }
+        Action::RestoreSource => {
+            let Some(original) = s.lineup.original.take() else {
+                return;
+            };
+            let title = std::mem::take(&mut draft.title);
+            *draft = *original;
+            draft.title = title;
+            s.reset_picker();
+        }
+        Action::Limit(limit)
+            if (1..=CHANNEL_MAX_ENTRIES as u16).contains(&limit)
+                && draft.protected_source().is_none() =>
+        {
+            draft.policy.max_entries = limit;
+        }
+        _ => return,
+    }
+    s.lineup.pending = None;
+    s.draft_generation = Uuid::new_v4();
+    reset_preview(s);
+}
+
+pub(super) fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
+    let s = &state.domains.ui.state.channels;
+    if let Some(change) = s.lineup.archive {
+        return Some(archive_dialog(state, change));
+    }
+    let (token, intent) = s.lineup.pending.filter(|(token, _)| {
+        *token == s.draft_generation && s.draft.is_some()
+    })?;
+    let c = authoring::personal::PresentationContext::new(state);
+    let (title, copy, ok) = match intent {
+        Intent::Discard => (
+            "Discard this draft?",
+            "Your saved channels and current viewing position will stay as they are.",
+            "Discard draft",
+        ),
+        Intent::ReplaceSource => (
+            "Replace the saved source?",
+            "Choose individual titles or create new filters. You can restore the original source in this draft until you save.",
+            "Replace source",
+        ),
+    };
+    let keep = ChannelsMessage::Lineup(Action::Keep);
+    let apply = ChannelsMessage::Lineup(Action::Confirm(token, intent));
+    let busy = s.busy
+        || s.commands.pending.is_some()
+        || s.archive_request.is_some()
+        || s.save_attempt.is_some()
+        || s.preview_request.is_some();
+    let actions = row![
+        control(c, "Keep editing", keep, true, true),
+        control(c, ok, apply, !busy, false)
+    ]
+    .spacing(c.scale(12.))
+    .wrap();
+    Some(dialog(c, title.into(), copy, actions.into()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ArchiveChoice {
+    pub token: Uuid,
+    id: Uuid,
+    revision: u64,
+    archive: bool,
+}
+
+impl ChannelsState {
+    pub(super) fn can_archive(&self) -> bool {
+        let Some(id) = self.selected else {
+            return false;
+        };
+        self.personal_finite
+            && self.available
+            && !self.busy
+            && self.commands.pending.is_none()
+            && self.preview_request.is_none()
+            && self.save_attempt.is_none()
+            && self.refresh_request.is_none()
+            && self.archive_request.is_none()
+            && self.draft.is_none()
+            && self.upcoming.is_none()
+            && self.reviewing_saved_order().is_none()
+            && self.mode.mode.active_channel_id != Some(id)
+            && self.definitions.iter().any(|d| d.id == id)
+    }
+
+    pub(super) fn offer_archive(&mut self) {
+        if !self.can_archive() {
+            return;
+        }
+        if let Some(d) = self
+            .definitions
+            .iter()
+            .find(|d| Some(d.id) == self.selected)
+        {
+            self.lineup.archive = Some(ArchiveChoice {
+                token: Uuid::new_v4(),
+                id: d.id,
+                revision: d.revision,
+                archive: !d.archived,
+            });
+        }
+    }
+
+    fn archive_subject(
+        &self,
+        choice: ArchiveChoice,
+    ) -> Option<&ChannelDefinition> {
+        self.definitions.iter().find(|d| {
+            Some(d.id) == self.selected
+                && d.id == choice.id
+                && d.revision == choice.revision
+                && d.archived != choice.archive
+        })
+    }
+
+    pub(super) fn take_archive(
+        &mut self,
+        token: Uuid,
+    ) -> Option<(Uuid, ArchiveChannelRequest)> {
+        let choice = self.lineup.archive.filter(|a| a.token == token)?;
+        self.lineup.archive = None;
+        if !self.can_archive() || self.archive_subject(choice).is_none() {
+            self.error = Some(
+                "The channel changed. Check it again before continuing.".into(),
+            );
+            return None;
+        }
+        Some((
+            choice.id,
+            ArchiveChannelRequest {
+                expected_revision: choice.revision,
+                archived: choice.archive,
+            },
+        ))
+    }
+}
+
+fn archive_dialog<'a>(
+    state: &'a State,
+    choice: ArchiveChoice,
+) -> Element<'a, UiMessage> {
+    let s = &state.domains.ui.state.channels;
+    let c = Context::new(state);
+    let subject = s.archive_subject(choice);
+    let (title, copy, ok) = match subject {
+        Some(d) if choice.archive => (
+            format!("Archive “{}”?", d.preview.request.title),
+            "This channel will leave the guide. You can restore it later from Archived.",
+            "Archive channel",
+        ),
+        Some(d) => (
+            format!("Restore “{}”?", d.preview.request.title),
+            "This channel will return to the guide. You can choose when to play it.",
+            "Restore channel",
+        ),
+        None => (
+            "Channel changed".into(),
+            "Close this message and check the channel again.",
+            "",
+        ),
+    };
+    let mut actions = row![control(
+        c,
+        "Cancel",
+        ChannelsMessage::Lineup(Action::Keep),
+        true,
+        true
+    )]
+    .spacing(c.scale(12.));
+    if subject.is_some() {
+        actions = actions.push(control(
+            c,
+            ok,
+            ChannelsMessage::ConfirmArchive(choice.token),
+            s.can_archive(),
+            false,
+        ));
+    }
+    dialog(c, title, copy, actions.wrap().into())
+}
+
+fn dialog<'a>(
+    c: Context<'a>,
+    title: String,
+    copy: &'static str,
+    actions: Element<'a, UiMessage>,
+) -> Element<'a, UiMessage> {
+    let card = container(
+        column![c.label(title, 24.), c.muted(copy, 16.), actions]
+            .spacing(c.scale(18.)),
+    )
+    .padding(c.scale(24.))
+    .max_width(c.scale(560.))
+    .style(move |_| c.palette.panel(c.palette.panel));
+    scrollable(container(card).padding(c.scale(20.)).center_x(Length::Fill))
+        .height(Length::Fill)
+        .into()
+}
+
+pub(super) fn control<'a>(
+    c: authoring::personal::PresentationContext<'a>,
+    title: &'a str,
+    intent: ChannelsMessage,
+    enabled: bool,
+    primary: bool,
+) -> Element<'a, UiMessage> {
+    use crate::domains::ui::{
+        theme, widgets::keyboard_action::keyboard_action_with_id,
+    };
+    let style = if primary
+        && matches!(
+            intent,
+            ChannelsMessage::Library(_) | ChannelsMessage::AllLibraries(_)
+        ) {
+        theme::Button::Primary
+    } else if !enabled {
+        theme::Button::Disabled
+    } else if primary {
+        theme::Button::Primary
+    } else {
+        theme::Button::Secondary
+    };
+    let key = match &intent {
+        ChannelsMessage::Programme(row) => {
+            format!("details:{}", row.occurrence)
+        }
+        ChannelsMessage::Add(item) => format!("add:{:?}", item.media_id),
+        ChannelsMessage::Move(index, _) | ChannelsMessage::Remove(index) => {
+            format!("{title}:{index}")
+        }
+        ChannelsMessage::TailMove(index, _)
+        | ChannelsMessage::TailRemove(index) => {
+            let occurrence = c
+                .root
+                .domains
+                .ui
+                .state
+                .channels
+                .upcoming
+                .as_ref()
+                .and_then(|draft| draft.order.get(*index));
+            format!("{title}:{occurrence:?}")
+        }
+        ChannelsMessage::Library(id) => format!("library:{id:?}"),
+        _ => title.to_owned(),
+    };
+    let event: UiMessage = intent.into();
+    let b = button(
+        text(title).size(c.root.domains.ui.state.size_provider.scale_font(15.)),
+    )
+    .padding([c.scale(9.), c.scale(14.)])
+    .on_press_maybe(enabled.then(|| event.clone()))
+    .style(style.style());
+    if enabled {
+        keyboard_action_with_id(
+            b,
+            event,
+            c.scale(1.),
+            iced::widget::Id::from(format!("lineup:{key}")),
+        )
+    } else {
+        b.into()
+    }
+}
+
+use authoring::personal::PresentationContext as Context;
+use iced::Alignment;
+
+fn panel<'a>(
+    c: Context<'a>,
+    body: impl Into<Element<'a, UiMessage>>,
+) -> Element<'a, UiMessage> {
+    container(body)
+        .padding(c.scale(if c.short() { 12. } else { 16. }))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            border: iced::Border {
+                color: c.palette.line,
+                width: 1.,
+                radius: 12.0.into(),
+            },
+            ..c.palette.panel(c.palette.panel)
+        })
+        .into()
+}
+
+fn kind(id: MediaID) -> &'static str {
+    match id {
+        MediaID::Movie(_) => "Movie",
+        MediaID::Series(_) => "Whole series",
+        MediaID::Episode(_) => "Episode",
+        _ => "Title",
+    }
+}
+
+pub(super) fn editor<'a>(
+    state: &'a State,
+    bounds: iced::Size,
+    d: &'a ChannelDraft,
+    enabled: bool,
+) -> Element<'a, UiMessage> {
+    let c = Context::new(state).measured(bounds);
+    let s = &state.domains.ui.state.channels;
+    let limit = d.policy.max_entries;
+    let name = text_input("Channel name", &d.title)
+        .padding(c.scale(10.))
+        .on_input_maybe(
+            enabled.then_some(|v| ChannelsMessage::Title(v).into()),
+        );
+    let mut body=column![
+        row![
+            c.label(if d.editing.is_some(){"Edit saved lineup"}else{"Build a lineup"},25.).width(Length::Fill),
+            control(c,"Reload channels",ChannelsMessage::Refresh,!s.busy,false)
+        ].spacing(c.scale(10.)).align_y(Alignment::Center),
+        c.muted("Name the channel and choose what plays. Review the order before saving.",15.),
+        name
+    ].spacing(c.scale(12.)).width(Length::Fill);
+    if let Some(label) = d.protected_source() {
+        let copy=column![
+            c.label(label,19.),
+            c.muted("You can review the existing programme and change its name without rewriting its source. To select different titles or rules, replace the source.",15.),
+            control(c,"Replace source",ChannelsMessage::Lineup(Action::AskToReplace),enabled,false)
+        ].spacing(c.scale(12.));
+        return body.push(panel(c, copy)).into();
+    }
+    if s.lineup.original.is_some() {
+        body = body.push(control(
+            c,
+            "Restore original source",
+            ChannelsMessage::Lineup(Action::RestoreSource),
+            enabled,
+            false,
+        ));
+    }
+    let mut libraries = row![].spacing(c.scale(8.));
+    let mut ids = Vec::new();
+    for library in state
+        .domains
+        .library
+        .state
+        .libraries
+        .iter()
+        .filter(|l| l.enabled)
+    {
+        let selected = d.libraries().any(|id| id == library.id);
+        let available = if selected {
+            !d.additional_library_ids.is_empty()
+        } else {
+            d.additional_library_ids.len() + 1 < LIBRARY_LIMIT
+        };
+        ids.push(library.id);
+        libraries = libraries.push(control(
+            c,
+            &library.name,
+            ChannelsMessage::Library(library.id),
+            enabled && available,
+            selected,
+        ));
+    }
+    if (2..=LIBRARY_LIMIT).contains(&ids.len()) {
+        let all = d.additional_library_ids.len() + 1 == ids.len()
+            && d.libraries().all(|id| ids.contains(&id));
+        libraries = libraries.push(control(
+            c,
+            "All libraries",
+            ChannelsMessage::AllLibraries(ids),
+            enabled && !all,
+            all,
+        ));
+    }
+    let options = row![
+        control(
+            c,
+            "Choose titles",
+            ChannelsMessage::Manual(true),
+            enabled,
+            d.manual
+        ),
+        control(
+            c,
+            "Use filters",
+            ChannelsMessage::Manual(false),
+            enabled,
+            !d.manual
+        ),
+    ]
+    .spacing(c.scale(8.))
+    .wrap();
+    let limits = row![
+        c.label("Lineup limit", 16.),
+        if enabled && bounds.width > c.scale(500.) {
+            Element::from(
+                iced::widget::slider(
+                    1..=CHANNEL_MAX_ENTRIES as u16,
+                    limit,
+                    |next| {
+                        UiMessage::from(ChannelsMessage::Lineup(Action::Limit(
+                            next,
+                        )))
+                    },
+                )
+                .width(c.scale(160.)),
+            )
+        } else {
+            Element::from(iced::widget::Space::new())
+        },
+        control(
+            c,
+            "−",
+            ChannelsMessage::Lineup(Action::Limit(limit.saturating_sub(1))),
+            enabled && limit > 1,
+            false
+        ),
+        c.label(
+            format!("{limit} {}", if limit == 1 { "title" } else { "titles" }),
+            16.
+        ),
+        control(
+            c,
+            "+",
+            ChannelsMessage::Lineup(Action::Limit(limit.saturating_add(1))),
+            enabled && limit < CHANNEL_MAX_ENTRIES as u16,
+            false
+        ),
+    ]
+    .align_y(Alignment::Center)
+    .spacing(c.scale(10.))
+    .wrap();
+    let setup = column![
+        row![options, limits]
+            .spacing(c.scale(20.))
+            .align_y(Alignment::Center)
+            .wrap(),
+        c.muted(
+            format!(
+                "Include titles from  ·  {} selected",
+                d.additional_library_ids.len() + 1
+            ),
+            14.
+        ),
+        libraries.wrap()
+    ]
+    .spacing(c.scale(10.));
+    body = body.push(panel(c, setup));
+    if d.manual {
+        let search = results(c, d, enabled);
+        let picks = selected(c, d, enabled);
+        if bounds.width >= c.scale(1090.) {
+            body = body.push(
+                row![search, picks]
+                    .spacing(c.scale(14.))
+                    .width(Length::Fill),
+            );
+        } else {
+            body = body.push(search).push(picks);
+        }
+    } else {
+        let filters=column![
+            c.label("Match all filters",18.),
+            c.muted("Leave a field blank to include anything. The server orders the results and expands available unwatched episodes, excluding specials.",15.),
+            c.label("Title contains",14.),
+            text_input("Any title",&d.filter_title).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::FilterTitle(v).into())),
+            c.label("Genre",14.),
+            text_input("Any genre",&d.genre).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::Genre(v).into())),
+            c.label("Maximum runtime in minutes",14.),
+            text_input("Any duration",&d.max_runtime).padding(c.scale(9.)).on_input_maybe(enabled.then_some(|v|ChannelsMessage::Runtime(v).into())),
+        ].spacing(c.scale(9.));
+        body = body.push(panel(c, filters));
+    }
+    body.into()
+}
+
+fn results<'a>(
+    c: Context<'a>,
+    draft: &'a ChannelDraft,
+    enabled: bool,
+) -> Element<'a, UiMessage> {
+    let s = &c.root.domains.ui.state.channels;
+    let searching = s.lineup.search.is_some();
+    let allowed = enabled && !searching && !s.picker_query.trim().is_empty();
+    let search = text_input("Movie, series or episode", &s.picker_query)
+        .padding(c.scale(10.))
+        .on_input_maybe(
+            enabled.then_some(|v| ChannelsMessage::SearchText(v).into()),
+        )
+        .on_submit_maybe(allowed.then(|| ChannelsMessage::Search.into()));
+    let mut content = column![
+        c.label("Find titles", 18.),
+        row![
+            search,
+            control(c, "Search", ChannelsMessage::Search, allowed, false)
+        ]
+        .spacing(c.scale(10.))
+        .align_y(Alignment::Center),
+    ]
+    .spacing(c.scale(10.))
+    .width(Length::Fill);
+    let mut matches = 0;
+    for item in s.picker_results.iter().filter(|i| draft.accepts(i)) {
+        matches += 1;
+        let added = draft.items.iter().any(|pair| pair.0 == item.media_id);
+        let mut label = column![c.label(&item.title, 16.)]
+            .spacing(c.scale(4.))
+            .width(Length::Fill);
+        label = label.push(c.muted(
+            item.subtitle.as_deref().unwrap_or(kind(item.media_id)),
+            14.,
+        ));
+        let add = control(
+            c,
+            if added { "Added" } else { "Add" },
+            ChannelsMessage::Add(item.clone()),
+            enabled && !added && draft.items.len() < CHANNEL_MAX_ENTRIES,
+            false,
+        );
+        let mut result =
+            row![].align_y(Alignment::Center).spacing(c.scale(10.));
+        if c.bounds.width >= c.scale(620.) {
+            result = result.push(
+                c.artwork(
+                    item.media_id,
+                    format!("lineup-picker:{:?}", item.media_id),
+                    40.,
+                )
+                .map(|_| {
+                    ChannelsMessage::Personal(
+                        authoring::personal::Message::Noop,
+                    )
+                    .into()
+                }),
+            );
+        }
+        content = content.push(result.push(label).push(add));
+    }
+    if searching {
+        content = content.push(c.muted("Searching…", 15.));
+    } else if matches == 0 && s.lineup.searched {
+        content=content.push(c.muted("No matches in the selected libraries. Try another title or change the library.",15.));
+    } else if draft.items.len() >= CHANNEL_MAX_ENTRIES {
+        content = content
+            .push(c.muted("Remove a title to make room for another.", 15.));
+    }
+    panel(c, content)
+}
+
+fn selected<'a>(
+    c: Context<'a>,
+    draft: &'a ChannelDraft,
+    enabled: bool,
+) -> Element<'a, UiMessage> {
+    let mut content=column![
+        c.label(format!("Play order  ·  {} of {CHANNEL_MAX_ENTRIES}",draft.items.len()),18.),
+        c.muted("A series can add several episodes. The preview shows exactly which titles fit.",14.)
+    ].spacing(c.scale(12.)).width(Length::Fill);
+    for (index, (id, title)) in draft.items.iter().enumerate() {
+        let tools = row![
+            control(
+                c,
+                "Up",
+                ChannelsMessage::Move(index, true),
+                enabled && index > 0,
+                false
+            ),
+            control(
+                c,
+                "Down",
+                ChannelsMessage::Move(index, false),
+                enabled && index + 1 < draft.items.len(),
+                false
+            ),
+            control(
+                c,
+                "Remove",
+                ChannelsMessage::Remove(index),
+                enabled,
+                false
+            )
+        ]
+        .spacing(c.scale(8.))
+        .wrap();
+        let group = column![
+            c.muted(format!("{:02}   ·   {}", index + 1, kind(*id)), 14.),
+            c.label(
+                if matches!(id, MediaID::Series(_)) {
+                    c.selected_series_title(*id)
+                        .unwrap_or_else(|| title.clone())
+                } else {
+                    title.clone()
+                },
+                17.
+            ),
+            tools
+        ]
+        .spacing(c.scale(6.))
+        .width(Length::Fill);
+        content = content.push(group);
+    }
+    if draft.items.is_empty() {
+        content = content.push(c.muted(
+            "Use Add in the search results to put the first title here.",
+            15.,
+        ));
+    }
+    panel(c, content)
+}
+
+/// Keep the current programme above the fold even near the end of a long
+/// session. Positions in the editor and in this list are the original
+/// ordinals. Viewing earlier titles does not rotate the committed lineup.
+pub(super) fn display_order(
+    session: Option<&ChannelSession>,
+    len: usize,
+) -> Vec<(usize, Option<&'static str>)> {
+    let finished =
+        session.is_some_and(|s| s.status == ChannelSessionStatus::Exhausted);
+    let cursor = if finished {
+        0
+    } else {
+        session.map_or(0, |s| s.cursor.min(len.saturating_sub(1)))
+    };
+    (cursor..len)
+        .chain(0..cursor)
+        .map(|index| {
+            let heading = if index == cursor {
+                Some(if finished {
+                    "Finished lineup"
+                } else if session.is_some_and(|s| s.has_started) {
+                    "Current programme"
+                } else {
+                    "First up"
+                })
+            } else if index == 0 {
+                Some("Earlier in this lineup")
+            } else if index == cursor + 1 && !finished {
+                Some("Up next")
+            } else {
+                None
+            };
+            (index, heading)
+        })
+        .collect()
+}
+
+/// Starting a new revision replaces the retained cursor. Keep the exact
+/// channel, session and selection which were shown at confirmation time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedOrder {
+    epoch: Uuid,
+    device: Uuid,
+    channel: Uuid,
+    preview: Uuid,
+    definition: u64,
+    session: Uuid,
+    lineup: Uuid,
+    revision: u64,
+    mode: u64,
+    generation: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum OrderAction {
+    Review(SavedOrder),
+    Cancel(SavedOrder),
+    Start(SavedOrder),
+}
+
+impl ChannelsState {
+    pub(crate) fn reviewing_saved_order(&self) -> Option<SavedOrder> {
+        self.lineup
+            .review
+            .filter(|order| self.saved_order() == Some(*order))
+    }
+
+    pub(crate) fn saved_order(&self) -> Option<SavedOrder> {
+        let channel = self.selected?;
+        let session = selected_session(self)?;
+        let d = self.definitions.iter().find(|d| d.id == channel)?;
+        if !self.available
+            || self.device_id.is_nil()
+            || self.draft.is_some()
+            || self.upcoming.is_some()
+            || self.busy
+            || self.reconcile_pending
+            || self.commands.pending.is_some()
+            || self.refresh_request.is_some()
+            || self.archive_request.is_some()
+            || self.preview_request.is_some()
+            || self.save_attempt.is_some()
+            || d.archived
+            || d.preview.entries.is_empty()
+            || session.lineup.definition_revision >= d.revision
+            || d.collection_source_state
+                == Some(CollectionSourceState::Unavailable)
+            || session.ticket.is_some()
+            || !authoring::can_install_definition(self, d)
+        {
+            return None;
+        }
+        Some(SavedOrder {
+            epoch: self.epoch,
+            device: self.device_id,
+            channel,
+            preview: d.preview.preview_id,
+            definition: d.revision,
+            session: session.id,
+            lineup: session.lineup.id,
+            revision: session.revision,
+            mode: self.mode.mode.revision,
+            generation: self.mode.mode.generation,
+        })
+    }
+
+    pub(crate) fn displayed_session(&self) -> Option<&ChannelSession> {
+        if self.reviewing_saved_order().is_some() {
+            None
+        } else {
+            selected_session(self)
+        }
+    }
+
+    pub(crate) fn review_explanation(&self) -> &'static str {
+        if selected_session(self).is_some_and(|run| {
+            run.has_started && run.status == ChannelSessionStatus::Paused
+        }) {
+            "Starting this order replaces your current lineup and saved place. Cancel to keep watching the current one."
+        } else {
+            "Start with the first title in this saved order."
+        }
+    }
+
+    pub(super) fn choose_order(
+        &mut self,
+        action: OrderAction,
+    ) -> Option<ChannelCommand> {
+        match action {
+            OrderAction::Review(order) if self.saved_order() == Some(order) => {
+                self.lineup.review = Some(order);
+                self.error = None;
+            }
+            OrderAction::Cancel(order) if self.lineup.review == Some(order) => {
+                self.lineup.review = None
+            }
+            OrderAction::Start(order)
+                if self.reviewing_saved_order() == Some(order) =>
+            {
+                self.lineup.review = None;
+                return Some(ChannelCommand::Start {
+                    channel_id: order.channel,
+                });
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Programme {
+    epoch: Uuid,
+    channel: Uuid,
+    revision: u64,
+    session: Option<Uuid>,
+    occurrence: Uuid,
+    item: MediaID,
+}
+
+impl Programme {
+    pub(super) fn target(
+        s: &ChannelsState,
+        entry: &ChannelEntry,
+    ) -> Option<Self> {
+        let channel = s.selected?;
+        if !s.available
+            || !s.personal_finite
+            || s.draft.is_some()
+            || s.upcoming.is_some()
+            || s.save_attempt.is_some()
+        {
+            return None;
+        }
+        let definition = s
+            .definitions
+            .iter()
+            .find(|d| d.id == channel && !d.archived)?;
+        let session = s.displayed_session();
+        let entries = session
+            .map(|session| &session.lineup.entries)
+            .unwrap_or(&definition.preview.entries);
+        if !entries.iter().any(|row| {
+            row.occurrence_id == entry.occurrence_id
+                && row.media_id == entry.media_id
+        }) {
+            return None;
+        }
+        Some(Self {
+            epoch: s.epoch,
+            channel,
+            revision: definition.revision,
+            session: session.map(|s| s.id),
+            occurrence: entry.occurrence_id,
+            item: entry.media_id,
+        })
+    }
+    pub(super) fn open(self, state: &mut State) -> DomainUpdateResult {
+        use crate::domains::ui::shell_ui::{UiShellMessage, update_shell_ui};
+        let s = &state.domains.ui.state.channels;
+        let closed = || DomainUpdateResult::task(Task::none());
+        if !matches!(state.domains.ui.state.view, ViewState::Channels)
+            || s.busy
+            || s.commands.pending.is_some()
+            || state.domains.ui.state.artwork.editor.is_some()
+            || state.domains.search.state.presentation.is_open()
+            || !s
+                .personal_content
+                .as_ref()
+                .is_some_and(|a| a.is_current(state))
+        {
+            return closed();
+        }
+        let entries = s
+            .displayed_session()
+            .map(|session| &session.lineup.entries)
+            .or_else(|| {
+                s.definitions
+                    .iter()
+                    .find(|d| d.id == self.channel)
+                    .map(|d| &d.preview.entries)
+            });
+        if entries
+            .and_then(|rows| {
+                rows.iter().find(|e| e.occurrence_id == self.occurrence)
+            })
+            .and_then(|e| Self::target(s, e))
+            != Some(self)
+        {
+            return closed();
+        }
+        let open = match self.item {
+            MediaID::Movie(id) => UiShellMessage::ViewMovieDetails(id),
+            MediaID::Episode(id) => UiShellMessage::ViewEpisode(id),
+            _ => return closed(),
+        };
+        update_shell_ui(state, open)
+    }
+}
+
+pub(super) fn takeover(s: &ChannelsState) -> Option<ChannelsMessage> {
+    let (channel_id, refused) = s.takeover_offer?;
+    (s.selected == Some(channel_id)
+        && s.personal_finite
+        && s.draft.is_none()
+        && s.upcoming.is_none()
+        && s.commands.pending.is_none()
+        && !s.busy
+        && s.available
+        && s.definitions
+            .iter()
+            .any(|d| d.id == channel_id && !d.archived))
+    .then_some(ChannelsMessage::MovePlaybackHere(channel_id, refused))
+}

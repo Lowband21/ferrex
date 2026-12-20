@@ -6,7 +6,7 @@ use crate::{
     domains::ui::{
         channels::{
             ChannelEntry, ChannelSessionStatus, ChannelsMessage, ChannelsState,
-            authoring, selected_session,
+            authoring, lineup, selected_session,
         },
         messages::UiMessage,
         widgets::keyboard_action::keyboard_action_with_id,
@@ -56,6 +56,26 @@ pub fn finite_tenfoot_actions(
     s: &ChannelsState,
     editor: Option<DomainMessage>,
 ) -> Vec<FiniteAction> {
+    if let Some(order) = s.reviewing_saved_order() {
+        return vec![
+            action(
+                s,
+                "cancel-update",
+                "Cancel",
+                ChannelsMessage::SavedOrder(lineup::OrderAction::Cancel(order)),
+                true,
+                true,
+            ),
+            action(
+                s,
+                "start-updated",
+                "Start updated lineup",
+                ChannelsMessage::SavedOrder(lineup::OrderAction::Start(order)),
+                true,
+                false,
+            ),
+        ];
+    }
     let mut actions = vec![action(
         s,
         "back",
@@ -77,13 +97,25 @@ pub fn finite_tenfoot_actions(
         .iter()
         .find(|definition| Some(definition.id) == s.selected)
     {
+        if let Some(command) = lineup::takeover(s) {
+            actions.push(action(
+                s,
+                "takeover",
+                "Move playback here",
+                command,
+                idle,
+                true,
+            ));
+        }
         let resumable = session.is_some_and(|session| {
             session.has_started
                 && session.status != ChannelSessionStatus::Exhausted
                 && !session.lineup.entries.is_empty()
         });
+        let order = s.saved_order();
         if s.available
             && !definition.archived
+            && (resumable || order.is_none())
             && (resumable || !definition.preview.entries.is_empty())
         {
             let (name, title, message) =
@@ -105,17 +137,14 @@ pub fn finite_tenfoot_actions(
                 true,
             ));
         }
-        if session.is_some_and(|session| {
-            session.lineup.definition_revision != definition.revision
-        }) && authoring::can_install_definition(s, definition)
-        {
+        if let Some(order) = order {
             actions.push(action(
                 s,
-                "start-updated",
-                "Start updated lineup",
-                ChannelsMessage::Start,
-                idle && !s.device_id.is_nil(),
-                false,
+                "review-updated",
+                "Review updated lineup",
+                ChannelsMessage::SavedOrder(lineup::OrderAction::Review(order)),
+                idle,
+                !resumable,
             ));
         }
     }
@@ -202,7 +231,7 @@ pub fn finite_tenfoot_actions(
         title: if s.draft.is_some() || s.upcoming.is_some() {
             "Continue edit in Desktop mode".into()
         } else {
-            "Edit program / upcoming in Desktop mode".into()
+            "Edit lineup in Desktop mode".into()
         },
         message: if idle { editor } else { None },
         primary: false,
@@ -212,7 +241,7 @@ pub fn finite_tenfoot_actions(
 }
 
 fn program(s: &ChannelsState) -> &[ChannelEntry] {
-    selected_session(s)
+    s.displayed_session()
         .map(|session| session.lineup.entries.as_slice())
         .or_else(|| {
             s.definitions
@@ -223,6 +252,7 @@ fn program(s: &ChannelsState) -> &[ChannelEntry] {
         .unwrap_or(&[])
 }
 /// Register these IDs in Foundation's selected finite-channel native scope.
+#[cfg(test)]
 pub fn finite_tenfoot_focus_ids(
     s: &ChannelsState,
     editor: Option<DomainMessage>,
@@ -266,6 +296,7 @@ fn control<'a>(
 ) -> Element<'a, DomainMessage> {
     let sizes = &root.domains.ui.state.size_provider;
     let message = action.message.clone();
+    let highlight = action.primary && message.is_some();
     let control = button(label(root, action.title.clone(), 24.0))
         .on_press_maybe(message.clone())
         .padding([sizes.scale(12.0), sizes.scale(18.0)])
@@ -277,13 +308,13 @@ fn control<'a>(
                 p.text
             },
             border: Border {
-                color: if status == button::Status::Hovered {
+                color: if highlight || status == button::Status::Hovered {
                     p.accent
                 } else {
                     p.line
                 },
-                width: 1.0,
-                radius: 6.0.into(),
+                width: if highlight { 2.0 } else { 1.0 },
+                radius: 10.0.into(),
             },
             ..Default::default()
         });
@@ -321,21 +352,45 @@ pub fn finite_tenfoot_view<'a>(
         .definitions
         .iter()
         .find(|definition| Some(definition.id) == s.selected);
-    let session = selected_session(s);
-    let mut content = column![label(
-        root,
-        definition
-            .map(|definition| definition.preview.request.title.as_str())
-            .unwrap_or("Finite channel"),
-        40.0
-    )]
-    .spacing(sizes.scale(22.0));
+    let reviewing = s.reviewing_saved_order().is_some();
+    let session = s.displayed_session();
+    let c = authoring::personal::PresentationContext::new(root);
+    let mut heading = row![]
+        .align_y(iced::Alignment::Center)
+        .spacing(c.scale(22.));
+    if let Some(d) = definition
+        && c.bounds.width > c.scale(740.)
+    {
+        heading = heading.push(
+            authoring::personal::guide_cover(
+                c,
+                d.id,
+                &d.preview.request.title,
+                c.scale(126.),
+                c.scale(84.),
+            )
+            .map(|_| DomainMessage::NoOp),
+        );
+    }
+    heading = heading.push(
+        c.label(
+            definition
+                .map(|d| d.preview.request.title.as_str())
+                .unwrap_or("Lineup"),
+            36.,
+        )
+        .width(Length::Fill),
+    );
+    let mut content = column![heading].spacing(c.scale(18.));
+    if lineup::takeover(s).is_some() {
+        content=content.push(c.muted("Another device is using Channels. Moving playback here will stop it there.",23.));
+    }
     let mut controls = row![].spacing(sizes.scale(16.0));
     for action in finite_tenfoot_actions(s, editor) {
         controls = controls.push(control(root, p, &action));
     }
     content = content.push(controls.wrap());
-    if let Some(reason) = editor_reason {
+    if !reviewing && let Some(reason) = editor_reason {
         content = content.push(label(root, reason, 24.0).color(p.muted));
     }
     for notice in [
@@ -356,23 +411,23 @@ pub fn finite_tenfoot_view<'a>(
         content = content.push(label(
             root,
             format!(
-                "Retained program: {} · {} items",
+                "Saved draft  ·  {}  ·  {} titles",
                 attempt.preview.request.title,
                 attempt.preview.entries.len()
             ),
             26.0,
         ));
         content = content.push(label(root, match attempt.phase {
-            authoring::Phase::Pending => "Saving the retained program…",
+            authoring::Phase::Pending => "Saving your lineup…",
             authoring::Phase::Unknown => "Save is not confirmed. Retry uses the original save request.",
-            authoring::Phase::Verifying => "Checking the saved program…",
+            authoring::Phase::Verifying => "Checking the saved lineup…",
             authoring::Phase::ReadbackRequired => "The saved result needs verification.",
         }, 24.0));
     }
     for attempt in &s.unresolved_saves {
         content = content.push(label(
             root,
-            format!("Retained save: {}", attempt.preview.request.title),
+            format!("Unconfirmed save  ·  {}", attempt.preview.request.title),
             24.0,
         ));
     }
@@ -387,14 +442,23 @@ pub fn finite_tenfoot_view<'a>(
     } else if !s.available {
         content = content.push(label(
             root,
-            "Finite channels aren’t available on this server.",
+            "Lineups aren’t available on this server.",
             26.0,
         ));
     } else if definition.is_none() {
         content =
             content.push(label(root, "This channel is unavailable.", 26.0));
     }
-    if let Some(definition) = definition {
+    if reviewing {
+        content = content
+            .push(c.label("Updated lineup", 28.).color(p.accent))
+            .push(c.label(s.review_explanation(), 24.));
+        if let Some(d) = definition {
+            for warning in &d.preview.warnings {
+                content = content.push(c.muted(warning, 22.));
+            }
+        }
+    } else if let Some(definition) = definition {
         let viewing_status = match session
             .filter(|session| session.has_started && !definition.archived)
         {
@@ -407,17 +471,22 @@ pub fn finite_tenfoot_view<'a>(
             None => status(definition, session),
         };
         content = content.push(
-            label(
-                root,
-                format!("{viewing_status} · Resumable · Stops at end"),
-                26.0,
-            )
-            .color(p.muted),
+            label(root, format!("{viewing_status} · Stops at the end"), 26.0)
+                .color(p.muted),
         );
         if let Some(session) = session.filter(|session| {
             session.lineup.definition_revision != definition.revision
         }) {
-            content = content.push(label(root, format!("Viewing revision {} · Saved revision {}. Resume keeps the viewing lineup.", session.lineup.definition_revision, definition.revision), 24.0));
+            let hint = if s.mode.mode.active_channel_id.is_some() {
+                "Exit the selected channel to start the updated lineup."
+            } else if session.has_started
+                && session.status != ChannelSessionStatus::Exhausted
+            {
+                "The saved lineup has changed. Resume keeps this order and your place."
+            } else {
+                "Review the updated lineup before you start."
+            };
+            content = content.push(label(root, hint, 24.));
         }
     }
     let current = session
@@ -426,7 +495,12 @@ pub fn finite_tenfoot_view<'a>(
                 && session.status != ChannelSessionStatus::Exhausted
         })
         .map(|session| session.cursor);
-    for (index, entry) in program(s).iter().enumerate() {
+    let entries = program(s);
+    for (index, heading) in lineup::display_order(session, entries.len()) {
+        let entry = &entries[index];
+        if let Some(heading) = heading {
+            content = content.push(c.label(heading, 28.).color(p.accent));
+        }
         let position = session
             .filter(|session| session.cursor == index)
             .map(|session| session.position_ms);
@@ -436,13 +510,21 @@ pub fn finite_tenfoot_view<'a>(
             entry,
             index,
             current == Some(index),
-            position,
+            if reviewing {
+                Some(entry.resume_position_ms)
+            } else {
+                position
+            },
             true,
         )
         .map(DomainMessage::Ui);
         content = content.push(keyboard_action_with_id(
             row,
-            DomainMessage::NoOp,
+            lineup::Programme::target(s, entry)
+                .map(|t| {
+                    DomainMessage::Ui(ChannelsMessage::Programme(t).into())
+                })
+                .unwrap_or(DomainMessage::NoOp),
             sizes.scale(1.0),
             id(s.selected, format!("item:{}", entry.occurrence_id)),
         ));
@@ -450,16 +532,23 @@ pub fn finite_tenfoot_view<'a>(
     if program(s).is_empty() {
         content = content.push(label(
             root,
-            "No playable items in this finite lineup.",
+            "No playable titles in this lineup.",
             26.0,
         ));
     }
-    container(scrollable(content).id(id(s.selected, "scroll")))
-        .padding(sizes.scale(32.0))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| p.panel(p.background))
-        .into()
+    container(scrollable(content).id(id(
+        s.selected,
+        if reviewing {
+            "updated-scroll"
+        } else {
+            "scroll"
+        },
+    )))
+    .padding(sizes.scale(32.0))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(move |_| p.panel(p.background))
+    .into()
 }
 
 #[cfg(test)]

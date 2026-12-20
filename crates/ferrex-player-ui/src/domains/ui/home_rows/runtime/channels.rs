@@ -2358,6 +2358,12 @@ impl HomeReturn {
 fn open(state: &mut State, action: Action) -> Task<DomainMessage> {
     if action.key.kind == ChannelKind::Finite {
         let c = &state.domains.ui.state.channels;
+        if c.draft.is_some() || c.upcoming.is_some() {
+            data_mut(state).error = Some(
+                "Finish or discard the open lineup changes in Channels first.",
+            );
+            return Task::none();
+        }
         if c.busy
             || c.commands.pending.is_some()
             || c.save_attempt.is_some()

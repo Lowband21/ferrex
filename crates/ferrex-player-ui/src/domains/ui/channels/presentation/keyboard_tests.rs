@@ -353,6 +353,70 @@ fn is_save(message: &UiMessage) -> bool {
 }
 
 #[tokio::test]
+async fn a_verified_lineup_can_be_reviewed_during_catalogue_startup_but_not_after_access_is_lost()
+ {
+    use crate::domains::library::startup;
+    let mut frame = Frame::new().await;
+    startup::invalidate(&mut frame.state);
+    assert!(!startup::poster_ready(&frame.state));
+    assert!(finite_review_tab_active(&frame.state));
+    frame.key(Named::Tab, false).await;
+    let targets = frame.targets();
+    let save = targets.focused();
+    assert!(is_save(&targets.actions[&save.id]));
+    targets.visible(save, frame.size);
+    frame.state.content_access = None;
+    assert!(!finite_review_tab_active(&frame.state));
+    assert!(!frame.targets().actions.values().any(is_save));
+}
+
+#[tokio::test]
+async fn short_saved_lineup_returns_focus_and_ignores_a_pick_from_an_older_revision()
+ {
+    use super::super::FiniteReviewMenuMessage as M;
+    let mut frame = Frame::new().await;
+    let s = &mut frame.state.domains.ui.state.channels;
+    let id = uuid::Uuid::new_v4();
+    s.draft = None;
+    s.selected = Some(id);
+    s.definitions.push(ChannelDefinition {
+        id,
+        revision: 1,
+        schema_version: 1,
+        archived: false,
+        collection_source_state: None,
+        preview: s.preview.take().unwrap(),
+    });
+    frame.drain(input_focus::main(REVIEW_ACTIONS)).await;
+    assert_eq!(frame.targets().focused().id, Id::new(REVIEW_ACTIONS));
+    frame.key(Named::Enter, false).await;
+    let choices = frame.targets();
+    choices.visible(choices.focused(), frame.size);
+    assert!(matches!(&choices.actions[&choices.focused().id],
+        UiMessage::Channels(ChannelsMessage::FiniteReviewMenu(M::Pick(_,pick)))
+            if matches!(**pick,ChannelsMessage::Edit)
+    ));
+    frame.key(Named::Escape, false).await;
+    assert_eq!(frame.targets().focused().id, Id::new(REVIEW_ACTIONS));
+    frame.key(Named::Enter, false).await;
+    let old = menu_scene(&frame.state).unwrap();
+    frame.state.domains.ui.state.channels.definitions[0].revision += 1;
+    let task = frame.output(DomainMessage::Ui(
+        ChannelsMessage::FiniteReviewMenu(M::Pick(
+            old,
+            Box::new(ChannelsMessage::Edit),
+        ))
+        .into(),
+    ));
+    frame.drain(task).await;
+    assert!(frame.state.domains.ui.state.channels.draft.is_none());
+    frame.drain(input_focus::main(REVIEW_ACTIONS)).await;
+    frame.key(Named::Enter, false).await;
+    frame.key(Named::Enter, false).await;
+    assert!(frame.state.domains.ui.state.channels.draft.is_some());
+}
+
+#[tokio::test]
 async fn finite_review_native_tab_menu_and_disabled_actions_use_current_visible_targets()
  {
     let mut frame = Frame::new().await;

@@ -3138,6 +3138,23 @@ async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_
     ));
     frame
         .click_input_control(personal::action_id(
+            &personal::Message::AskDiscard(true),
+        ))
+        .await;
+    frame.layout_tick().await;
+    assert!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .draft
+            .is_some()
+    );
+    frame
+        .click_input_control(personal::action_id(
             &personal::Message::CancelEditing,
         ))
         .await;

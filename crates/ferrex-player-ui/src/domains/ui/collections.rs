@@ -631,18 +631,6 @@ pub async fn reorder_manual_collection_items(
         .map_err(|error| error.to_string())
 }
 
-pub async fn search_collection_picker(
-    search_service: Arc<SearchService>,
-    query: String,
-) -> Result<Vec<CollectionPickerItem>, String> {
-    search_collection_picker_scoped(
-        search_service,
-        query,
-        CollectionMediaScope::All,
-    )
-    .await
-}
-
 async fn search_collection_picker_scoped(
     search_service: Arc<SearchService>,
     query: String,
@@ -702,16 +690,31 @@ async fn search_collection_picker_filtered(
         }
         _ => None,
     };
+    search_picker_with_filters(
+        search_service,
+        query,
+        ferrex_core::query::types::MediaFilters {
+            media_type,
+            library_ids,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Scope the query before the shared result limit, so matches outside
+/// the selected libraries cannot crowd out eligible titles.
+pub(super) async fn search_picker_with_filters(
+    search_service: Arc<SearchService>,
+    query: &str,
+    filters: ferrex_core::query::types::MediaFilters,
+) -> Result<Vec<CollectionPickerItem>, String> {
     search_service
         .search_page_with_filters(
             query,
             &[SearchField::Title],
             None,
-            ferrex_core::query::types::MediaFilters {
-                media_type,
-                library_ids,
-                ..Default::default()
-            },
+            filters,
             true,
             50,
             None,

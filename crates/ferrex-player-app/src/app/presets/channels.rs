@@ -150,13 +150,16 @@ pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
         let api = crate::infra::preset_stubs::TestApiService::new(
             "http://127.0.0.1:9",
         );
+        api.set_content_access_snapshot(
+            state.content_access.as_deref().cloned(),
+        );
+        api.set_all_library_indices_fixture(catalog_indices::response(
+            state.content_access.as_ref().unwrap(),
+        ));
         api.set_channel_fixture(s.definitions.clone(), s.mode.clone())
             .expect("valid isolated channel fixture");
         state.api_service = Arc::new(api);
-        s.preview_notice = Some(
-            "Local study · Upcoming changes use an isolated session. Playback and channel authoring are unavailable."
-                .into(),
-        );
+        s.preview_notice = None;
     }
     if matches!(
         scenario,
