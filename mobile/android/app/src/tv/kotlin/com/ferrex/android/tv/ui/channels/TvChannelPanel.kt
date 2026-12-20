@@ -123,7 +123,7 @@ internal fun TvChannelPanel(
                 }
                 else -> emptyList()
             }
-            if (panel == ChannelPanel.Create) TvChannelChoices(actions, cancel)
+            if (panel == ChannelPanel.Create) TvChannelChoices(actions, cancel, p.state.capabilities?.collectionSupported == true)
             else TvButtonRow(actions, focusRestorer = null, surfaceKey = "channel-confirm", autoFocus = true, compact = true)
         }
     }

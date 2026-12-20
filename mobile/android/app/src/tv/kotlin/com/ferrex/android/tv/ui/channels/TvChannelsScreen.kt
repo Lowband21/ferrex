@@ -162,7 +162,7 @@ private fun Directory(
                 add(TvButtonAction("draft", "Continue draft", TvActionRole.Primary, ready) { panels.act(manager.resume(retained.key)) })
                 add(TvButtonAction("discard", "Discard draft…", TvActionRole.Cache, ready) { panels.open(ChannelPanel.Discard(retained.key)) })
             }
-            if (all.size + archived.size > 5 || filters.search.isNotEmpty()) {
+            if (all.size + archived.size >= 4 || filters.search.isNotEmpty()) {
                 add(TvButtonAction("search", "Find", TvActionRole.Cache) { finding = true })
                 if (filters.search.isNotEmpty()) {
                     add(TvButtonAction("clear", "Clear search", TvActionRole.Cache) {

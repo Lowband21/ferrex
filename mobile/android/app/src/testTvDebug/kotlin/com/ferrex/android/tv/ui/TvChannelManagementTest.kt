@@ -79,7 +79,7 @@ class TvChannelManagementTest {
             assertFalse(directory.begin(draft))
             val board = presented().management!!
             assertTrue(board.edit())
-            val form = feature.snapshot().authoring!!.form
+            val form = requireNotNull(feature.snapshot().authoring) { "Select did not open the focused channel editor" }.form
             assertTrue(feature.hideEditor(form.key))
             controller.showDirectory()
             val latest = presented().management!!
@@ -104,40 +104,53 @@ class TvChannelManagementTest {
         val runner = CoroutineScope(dispatcher + clock).launch { recomposer.runRecomposeAndApplyChanges() }
         var frame = 0L
         val root = activity.get().window.decorView
+        fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
+            (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
+        // Robolectric has no continuous vsync. Drive placement, drawing and
+        // recomposition even when no screenshot is requested (see TvRowViewportTest).
+        val screen = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(screen)
         fun settle() {
-            repeat(9) {
+            repeat(12) {
                 Snapshot.sendApplyNotifications()
                 dispatcher.scheduler.runCurrent()
-                clock.sendFrame(++frame * 24_000_000L)
+                clock.sendFrame(++frame * 16_000_000L)
                 dispatcher.scheduler.runCurrent()
-                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(24))
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(48))
+                views(root).forEach { it.forceLayout() }
                 root.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(540, View.MeasureSpec.EXACTLY))
                 root.layout(0, 0, 960, 540)
+                root.draw(canvas)
             }
         }
         fun picture(name: String) {
             val folder = System.getenv("FERREX_CHANNEL_CAPTURE_DIR")?.let(::File) ?: return
             folder.mkdirs()
-            val bitmap = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
-            root.draw(Canvas(bitmap))
-            File(folder, "tv-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            bitmap.recycle()
+            File(folder, "tv-$name.png").outputStream().use { screen.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
         fun press(code: Int) {
             activity.get().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
             activity.get().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
             settle()
         }
-        fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
-            (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
-        fun select(label: String) {
+        fun controls(): List<SemanticsNode> {
             fun tree(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::tree)
             val owner = views(root).firstNotNullOf { view ->
                 view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
                     ?.invoke(view) as? SemanticsOwner
             }
-            val nodes = tree(owner.rootSemanticsNode)
+            return tree(owner.rootSemanticsNode)
+        }
+        fun assertFocused(label: String) {
+            val targets = controls()
+                .filter { it.config.getOrNull(SemanticsProperties.Focused) == true }
+                .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+            assertTrue("Expected focus on $label, found $targets",
+                targets.any { it == label || it.startsWith("$label.") })
+        }
+        fun select(label: String) {
+            val nodes = controls()
             val match = nodes.firstOrNull { node ->
                 node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true &&
                     node.config.getOrNull(SemanticsActions.OnClick) != null
@@ -168,8 +181,12 @@ class TvChannelManagementTest {
             select("New channel")
             picture("create")
             // The create panel must focus a safe choice as soon as it appears.
+            assertFocused("Personal channel")
             press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            assertFocused("Build a lineup")
+            picture("second-choice")
             press(KeyEvent.KEYCODE_DPAD_LEFT)
+            assertFocused("Personal channel")
             press(KeyEvent.KEYCODE_DPAD_CENTER)
             val form = feature.snapshot().authoring!!.form
             assertTrue(form.draft is ChannelAuthoringDraft.Personal)
@@ -196,6 +213,7 @@ class TvChannelManagementTest {
             assertEquals(CH_CHANNEL, feature.snapshot().authoring!!.form.editingChannelId)
             assertTrue(transport.mutations.isEmpty())
         } finally {
+            screen.recycle()
             views(root).filterIsInstance<ComposeView>().forEach { it.disposeComposition() }
             recomposer.cancel()
             runner.cancel()

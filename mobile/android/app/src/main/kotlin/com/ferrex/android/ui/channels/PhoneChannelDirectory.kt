@@ -38,7 +38,7 @@ internal class GuideFilters {
             (selected != GuideFilter.Personal || row.kind == ChannelProgramKind.Personal) &&
                 (selected != GuideFilter.Finite || row.kind == ChannelProgramKind.Finite) &&
                 (row.title.contains(phrase, ignoreCase = true) || row.place?.title?.contains(phrase, ignoreCase = true) == true)
-        }
+        }.sortedByDescending { it.activeMode }
     }
 }
 
@@ -74,7 +74,7 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
                     ChannelHeading(if (empty) "Make your first channel" else "Your channels")
                     recovery()
                     if (empty) Text("Choose what plays together. Your place is saved when you leave.", color = ChannelPhoneColors.Muted)
-                    if (all.size + archived.size > 5 || filters.search.isNotEmpty()) {
+                    if (all.size + archived.size >= 4 || filters.search.isNotEmpty()) {
                         OutlinedTextField(filters.search, { filters.search = it }, singleLine = true,
                             label = { Text("Find a channel or programme") }, modifier = Modifier.fillMaxWidth(),
                             trailingIcon = if (filters.search.isEmpty()) null else ({ TextButton({ filters.search = "" }) { Text("Clear") } }))
@@ -113,8 +113,13 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
             if (directory != null && !directory.loading && !empty && matches.isEmpty() && directory.failure == null)
                 item("none", span = { GridItemSpan(maxLineSpan) }) {
                     Column {
-                        Text(if (filter == GuideFilter.Archive && filters.search.isBlank()) "No archived channels." else "No matching channels.")
-                        TextButton({ filters.search = ""; select(GuideFilter.All) }) { Text("Show all channels") }
+                        if (all.isEmpty() && archived.isNotEmpty() && filter == GuideFilter.All && filters.search.isBlank()) {
+                            Text("Your channels are archived. Restore one or make a new channel.")
+                            TextButton({ select(GuideFilter.Archive) }) { Text("View archived channels") }
+                        } else {
+                            Text(if (filter == GuideFilter.Archive && filters.search.isBlank()) "No archived channels." else "No matching channels.")
+                            TextButton({ filters.search = ""; select(GuideFilter.All) }) { Text("Show all channels") }
+                        }
                     }
                 }
             items(matches, key = { it.id }) { item ->
@@ -128,7 +133,7 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
             icon = { Icon(Icons.Default.Add, contentDescription = null) }, text = { Text("New channel") })
     }
     if (actionsOpen && canCreate) ModalBottomSheet(onDismissRequest = { actionsOpen = false },
-        containerColor = ChannelPhoneColors.Surface) {
+        containerColor = ChannelPhoneColors.Canvas, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         FerrexDialogSystemBars()
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -196,30 +201,29 @@ private fun GuideRow(item: ChannelDirectoryItem, editable: Boolean, open: () -> 
 private fun ChannelCreationOptions(directory: ChannelDirectoryReadModel, collections: Boolean,
     personal: () -> Unit, finite: () -> Unit, collection: () -> Unit, reruns: (() -> Unit)?, following: (() -> Unit)?) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (directory.canCreatePersonal) CreationOption("Personal channel",
-            if (collections) "Rotate through series and collections. New episodes join automatically."
-            else "Rotate through series. New episodes join automatically.", personal)
-        if (directory.canCreatePersonal && reruns != null) CreationOption("Favorite reruns",
-            "Shuffle your favorites one title at a time and repeat. Keep progress just for this channel.", reruns)
+        if (directory.canCreatePersonal) CreationOption(ChannelStarter.Personal, collections, personal)
+        if (directory.canCreatePersonal && reruns != null) CreationOption(ChannelStarter.Reruns, collections, reruns)
         if (directory.canCreateFinite) {
-            CreationOption("Build a lineup", "Pick titles or filter by genre, name and runtime. The lineup stops at the end.", finite)
-            if (collections) CreationOption("Lineup from a collection", "Start with an existing collection and review the play order.", collection)
+            CreationOption(ChannelStarter.Lineup, collections, finite)
+            if (collections) CreationOption(ChannelStarter.Collection, collections, collection)
         }
-        if (directory.canCreatePersonal && following != null) CreationOption("Follow a series",
-            "Keep new episodes together in Following, using your regular watch progress.", following)
+        if (directory.canCreatePersonal && following != null) CreationOption(ChannelStarter.Follow, collections, following)
     }
 }
 
 @Composable
-private fun CreationOption(title: String, subtitle: String, onClick: () -> Unit) {
-    Surface(onClick = onClick, color = ChannelPhoneColors.Surface, shape = MaterialTheme.shapes.medium) {
-        Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = ChannelPhoneColors.Accent)
-                Text(subtitle, style = MaterialTheme.typography.bodyMedium)
+private fun CreationOption(choice: ChannelStarter, collections: Boolean, onClick: () -> Unit) {
+    Surface(onClick = onClick, color = ChannelPhoneColors.Surface, shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(16.dp)) {
+            val spacious = maxWidth >= (274 * LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (spacious) StarterArtwork(choice, Modifier.size(46.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(choice.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = choice.ink)
+                    Text(choice.description(collections), style = MaterialTheme.typography.bodyMedium)
+                }
+                Text("›", style = MaterialTheme.typography.headlineSmall, color = ChannelPhoneColors.Accent)
             }
-            Text("›", style = MaterialTheme.typography.headlineSmall, color = ChannelPhoneColors.Accent)
         }
     }
 }
