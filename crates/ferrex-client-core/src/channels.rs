@@ -35,6 +35,7 @@ mod preview;
 mod programme;
 mod state;
 mod write;
+pub use playback::ChannelGuideSkip;
 pub use playback::{
     ChannelControl, ChannelPlayback, ChannelPlaybackCommand,
     ChannelPlaybackLineup, ChannelPlaybackView, ChannelSample, ChannelTune,

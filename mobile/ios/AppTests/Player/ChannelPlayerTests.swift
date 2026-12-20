@@ -144,19 +144,32 @@ final class ChannelPlayerTests: XCTestCase {
     func testGuideRequiresConfirmationForOtherDevicesAndFreshSessionForAnyAction() throws {
         func choice(_ revision: UInt64 = 1, kind: ChannelKind = .finite, generation: UInt64 = 1,
                     active: String? = nil, here: Bool = false, takeover: Bool = true, unstarted: Bool = false,
-                    updated: Bool = false, stale: Bool = false) -> GuideAction? {
+                    updated: Bool = false, stale: Bool = false, phase: ChannelPhase = .paused,
+                    skip: ChannelTune? = nil) -> GuideAction? {
             let card = ChannelCard(id: "a", revision: revision, title: "Nights", kind: kind, archived: false,
                                    unavailable: false, count: 2, following: false)
             func saved(_ revision: UInt64) -> ChannelSessionView {
-                ChannelSessionView(revision: revision, definitionRevision: 1, channelId: card.id, kind: .finite,
-                                   phase: .paused, item: nil, currentTitle: nil, positionMs: 0, durationMs: nil)
+                ChannelSessionView(revision: revision, definitionRevision: 1, channelId: card.id, kind: kind,
+                                   phase: phase, item: nil, currentTitle: nil, positionMs: 0, durationMs: nil)
             }
             let programme = ChannelSessionProgramme(session: saved(stale ? 2 : 1), current: nil, remaining: [], offset: 0,
                                                     canMoveFirst: unstarted, incomplete: false, independent: false)
             let mode = ChannelModeView(revision: 1, generation: generation, active: active,
                                        onThisDevice: here, sessions: [saved(1)])
-            return GuideAction(card, mode: mode, programme: programme, takeover: takeover, updated: updated)
+            return GuideAction(card, mode: mode, programme: programme, takeover: takeover, updated: updated, skip: skip)
         }
+        XCTAssertNil(choice(active: "a", here: true, skip: .skipTitle))
+        XCTAssertNil(choice(active: "a", phase: .needsAttention, skip: .skipTitle))
+        XCTAssertNil(choice(active: "a", here: true, stale: true, phase: .needsAttention, skip: .skipTitle))
+        XCTAssertNil(choice(active: "a", here: true, phase: .needsAttention, skip: .skipTurn))
+        let turn = choice(kind: .personal, active: "a", here: true, phase: .needsAttention, skip: .skipTurn)
+        let title = choice(kind: .personal, active: "a", here: true, phase: .needsAttention, skip: .skipTitle)
+        XCTAssertEqual(turn?.label, "Next turn")
+        XCTAssertEqual(title?.label, "Skip title")
+        XCTAssertNotEqual(turn?.confirmation, title?.confirmation)
+        let end = choice(active: "a", here: true, phase: .needsAttention, skip: .skipTitle)
+        XCTAssertEqual(end?.command, .skipTitle)
+        XCTAssertTrue(end?.confirmation?.contains("ends this lineup") == true)
         XCTAssertEqual(choice(unstarted: true)?.command, .start)
         XCTAssertNil(choice(unstarted: true, updated: true))
         XCTAssertEqual(choice(2, unstarted: true, updated: true)?.command, .start)

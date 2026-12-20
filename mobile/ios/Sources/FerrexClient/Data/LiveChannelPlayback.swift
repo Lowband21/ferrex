@@ -22,6 +22,7 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
     let features: LiveFeatureData
     let directory: ChannelDirectory
     let card: ChannelCard
+    private let skip: ChannelGuideSkipHandle?
     private var handle: ChannelPlaybackHandle?
     // Progress checkpoints leave a visible list in place. A withdrawal,
     // changed preview or replay target must replace that exact presentation.
@@ -43,10 +44,11 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
         return result
     }
 
-    init(features: LiveFeatureData, directory: ChannelDirectory, card: ChannelCard) {
+    init(features: LiveFeatureData, directory: ChannelDirectory, card: ChannelCard, skip: ChannelGuideSkipHandle? = nil) {
         self.features = features
         self.directory = directory
         self.card = card
+        self.skip = skip
     }
 
     var retainedResume: Bool { directory.client.support().retainedResume }
@@ -62,6 +64,11 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
 
     func tune(_ action: ChannelTune) async throws -> ChannelPlaybackView {
         let (data, device, mode) = try destination()
+        if let skip {
+            let command = try skip.prepare(grant: directory.session.grant, operation: data.makeRequestID(), device: device,
+                                           card: card, mode: mode, action: action)
+            return try await post(command)
+        }
         let command = try directory.client.tune(operation: data.makeRequestID(), device: device, card: card, mode: mode, action: action)
         return try await post(command)
     }

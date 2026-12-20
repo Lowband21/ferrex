@@ -1,13 +1,14 @@
-//! Correlated channel operations. Only an acknowledged Rust handle can
-//! produce an engine launch or retain a private execution ticket.
+//! Only an acknowledged command can launch an engine. A guide read can
+//! bind a skip to a failed delivery, without revealing its private ticket.
 use super::ChannelClientHandle;
 use ferrex_client_core::{
     ResponseError,
     channels::{
-        ChannelCard, ChannelControl, ChannelForecast, ChannelModeView,
-        ChannelPlayback, ChannelPlaybackCommand, ChannelPlaybackLineup,
-        ChannelPlaybackView, ChannelProgramme, ChannelSample,
-        ChannelSessionProgramme, ChannelSessionView, ChannelTune,
+        ChannelCard, ChannelControl, ChannelForecast, ChannelGuideSkip,
+        ChannelModeView, ChannelPlayback, ChannelPlaybackCommand,
+        ChannelPlaybackLineup, ChannelPlaybackView, ChannelProgramme,
+        ChannelSample, ChannelSessionProgramme, ChannelSessionView,
+        ChannelTune,
     },
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
     references::ContentId,
@@ -20,6 +21,8 @@ pub enum ChannelTune {
     Resume,
     Switch,
     TakeOver,
+    SkipTitle,
+    SkipTurn,
     Exit,
 }
 
@@ -98,6 +101,60 @@ impl ChannelClientHandle {
                 &operation, &device, &card, &mode, &programme, &order,
             )
             .map(|v| Arc::new(ChannelPlaybackCommandHandle(v)))
+    }
+}
+
+/// The supported actions for one failed occurrence. The opaque handle
+/// never exposes progress or an engine ticket.
+#[derive(Debug, uniffi::Object)]
+pub struct ChannelGuideSkipHandle(ChannelGuideSkip);
+
+#[derive(uniffi::Record)]
+pub struct ChannelGuideSession {
+    pub programme: ChannelSessionProgramme,
+    pub skip: Option<Arc<ChannelGuideSkipHandle>>,
+}
+
+#[uniffi::export]
+impl ChannelClientHandle {
+    pub fn decode_guide_session(
+        &self,
+        channel: String,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<ChannelGuideSession, ResponseError> {
+        let (programme, skip) = self.0.decode_guide_session(
+            &channel,
+            status,
+            retry_after.as_deref(),
+            &body,
+        )?;
+        Ok(ChannelGuideSession {
+            programme,
+            skip: skip.map(|skip| Arc::new(ChannelGuideSkipHandle(skip))),
+        })
+    }
+}
+
+#[uniffi::export]
+impl ChannelGuideSkipHandle {
+    pub fn actions(&self, mode: ChannelModeView) -> Vec<ChannelTune> {
+        self.0.actions(&mode)
+    }
+
+    pub fn prepare(
+        &self,
+        grant: FeatureGrant,
+        operation: String,
+        device: String,
+        card: ChannelCard,
+        mode: ChannelModeView,
+        action: ChannelTune,
+    ) -> Result<Arc<ChannelPlaybackCommandHandle>, FeatureRequestError> {
+        self.0
+            .prepare(&grant, &operation, &device, &card, &mode, action)
+            .map(|value| Arc::new(ChannelPlaybackCommandHandle(value)))
     }
 }
 

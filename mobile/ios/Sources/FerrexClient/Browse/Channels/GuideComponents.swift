@@ -117,7 +117,8 @@ struct GuideRow: View {
                         Text(card.kindText).font(.caption.weight(.medium)).foregroundStyle(GuideInk.accent)
                         Text(card.title).font(.headline).foregroundStyle(ShellPalette.text)
                         if let note { Text(note).font(.subheadline).foregroundStyle(GuideInk.quiet) }
-                        if !card.archived, !card.unavailable, let saved, saved.phase == .paused || saved.phase == .playing {
+                        if !card.archived, !card.unavailable, let saved, saved.item != nil,
+                           saved.phase == .paused || saved.phase == .playing {
                             if let programme { Text(programme).font(.subheadline).foregroundStyle(ShellPalette.text) }
                             ChannelProgress(position: saved.positionMs, duration: saved.durationMs)
                         }

@@ -31,6 +31,7 @@ struct ChannelSelection: Sendable {
     let programme: ChannelSessionProgramme?
     let committedCount: Int
     var savedSource: ChannelSavedSourceHandle? = nil
+    var skip: ChannelGuideSkipHandle? = nil
 
     var current: ChannelRow? {
         guard let key = programme?.current?.key, let row = rows.first, row.id == key else { return nil }
@@ -222,12 +223,14 @@ extension LiveFeatureData {
         // longer match the session being resumed, including after an edit.
         let saved = directory.mode?.sessions.first { $0.channelId == card.id && $0.kind == card.kind }
         var programme: ChannelSessionProgramme?
+        var skip: ChannelGuideSkipHandle?
         if let saved {
             let current = try await data.feature(client.session(channel: card.id), in: session) { a in
-                try client.decodeSessionProgramme(channel: card.id, status: a.status, retryAfter: a.retryAfter, body: a.body)
+                try client.decodeGuideSession(channel: card.id, status: a.status, retryAfter: a.retryAfter, body: a.body)
             }
-            guard current.session == saved else { throw ChannelDeliveryError.changed }
-            programme = current
+            guard current.programme.session == saved else { throw ChannelDeliveryError.changed }
+            programme = current.programme
+            skip = current.skip
         }
         let start = ContinuousClock.now
         var forecast: ChannelForecast?
@@ -260,7 +263,7 @@ extension LiveFeatureData {
             return saved
         }
         return ChannelSelection(detail: detail, rows: rows, forecast: forecast, playback: playback, validUntil: deadline,
-                                programme: programme, committedCount: committed.count, savedSource: target.saved)
+                                programme: programme, committedCount: committed.count, savedSource: target.saved, skip: skip)
     }
 
     func updatedLineup(_ order: [ChannelProgramme], for card: ChannelCard,

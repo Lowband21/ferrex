@@ -15,7 +15,7 @@ struct GuideAction: Equatable {
     let updated: Bool
 
     init?(_ card: ChannelCard, mode: ChannelModeView?, programme: ChannelSessionProgramme?, takeover: Bool,
-          updated: Bool = false) {
+          updated: Bool = false, skip: ChannelTune? = nil) {
         guard let mode, let programme, !card.unavailable, !card.archived,
               programme.session.channelId == card.id, programme.session.kind == card.kind,
               mode.sessions.contains(programme.session) else { return nil }
@@ -23,6 +23,23 @@ struct GuideAction: Equatable {
         selection = mode
         self.updated = updated
         let session = programme.session
+        if let skip {
+            guard !updated, session.phase == .needsAttention, mode.active == card.id, mode.onThisDevice else { return nil }
+            command = skip
+            switch skip {
+            case .skipTitle:
+                let last = card.kind == .finite && programme.remaining.isEmpty
+                label = last ? "Skip last title" : "Skip title"
+                confirmation = last
+                    ? "Skipping ends this lineup without marking the title as watched."
+                    : "Skip this title without marking it as watched and play the next available title."
+            case .skipTurn where card.kind == .personal:
+                label = "Next turn"
+                confirmation = "Leave this unfinished turn for later and play the next available turn."
+            default: return nil
+            }
+            return
+        }
         if updated {
             guard card.kind == .finite, mode.active == nil, card.revision > session.definitionRevision,
                   session.phase == .paused || session.phase == .exhausted else { return nil }
@@ -84,6 +101,13 @@ struct GuidePlaybackControls: View {
         GuideAction(card, mode: directory.mode, programme: selection.programme, takeover: directory.client.support().takeover)
     }
 
+    private var skips: [GuideAction] {
+        guard let mode = directory.mode, let choice = selection.skip else { return [] }
+        return choice.actions(mode: mode).compactMap { action in
+            GuideAction(card, mode: mode, programme: selection.programme, takeover: false, skip: action)
+        }
+    }
+
     private var update: GuideAction? {
         guard !selection.detail.programme.isEmpty else { return nil }
         return GuideAction(card, mode: directory.mode, programme: selection.programme, takeover: false, updated: true)
@@ -111,6 +135,12 @@ struct GuidePlaybackControls: View {
                 .tint(ShellPalette.accent)
                 .foregroundStyle(ShellPalette.canvas)
                 .disabled(!player.canTune)
+                ForEach(skips, id: \.command) { skip in
+                    Button(skip.label, systemImage: skip.command == .skipTitle ? "forward.end.fill" : "arrow.triangle.2.circlepath") {
+                        confirm = skip
+                    }
+                        .frame(minHeight: 44).disabled(!player.canTune)
+                }
                 if !reviewFirst, let update {
                     Button("Review updated lineup", systemImage: "list.number") { showReview(update) }
                         .frame(minHeight: 44).disabled(!player.canTune)
@@ -155,12 +185,15 @@ struct GuidePlaybackControls: View {
     }
 
     private func start(_ choice: GuideAction) {
-        guard let player, features.session == directory.session, choice == (choice.updated ? update : action),
+        let skipping = choice.command == .skipTitle || choice.command == .skipTurn
+        let expected = skipping ? skips.first(where: { $0.command == choice.command }) : (choice.updated ? update : action)
+        guard let player, features.session == directory.session, choice == expected,
               !busy, !releasing else {
             message = "Playback changed. Check the latest programme."
             return
         }
-        let port = LiveChannelPlayback(features: features, directory: directory, card: card)
+        let port = LiveChannelPlayback(features: features, directory: directory, card: card,
+                                       skip: skipping ? selection.skip : nil)
         message = nil
         if !player.playChannel(choice.command, title: card.title, caller: navigator.caller, port: port) {
             message = "Couldn’t open the player. Refresh and try again."

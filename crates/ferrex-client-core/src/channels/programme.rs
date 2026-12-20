@@ -1,5 +1,5 @@
 //! The retained session can have a different order and revision from the
-//! saved channel. Display it without issuing or copying a playback ticket.
+//! saved channel. The display projection never includes a playback ticket.
 use super::*;
 
 /// Current and remaining items in a finite lineup or a committed personal
@@ -98,8 +98,23 @@ impl ChannelClient {
         retry_after: Option<&str>,
         body: &[u8],
     ) -> Result<ChannelSessionProgramme, Refusal> {
+        self.decode_guide_session(channel, status, retry_after, body)
+            .map(|(programme, _)| programme)
+    }
+
+    /// An opaque skip, when available, is separate from the title list.
+    /// It can never be used to play the item whose delivery failed.
+    pub fn decode_guide_session(
+        &self,
+        channel: &str,
+        status: u16,
+        retry_after: Option<&str>,
+        body: &[u8],
+    ) -> Result<(ChannelSessionProgramme, Option<ChannelGuideSkip>), Refusal>
+    {
         let (document, session) =
             self.session_document(channel, status, retry_after, body)?;
+        let skip = ChannelGuideSkip::capture(self, &document, &session);
         let mut view = ChannelSessionProgramme {
             session,
             current: None,
@@ -152,6 +167,6 @@ impl ChannelClient {
             item.resume_ms = view.session.position_ms;
             item.duration_ms = view.session.duration_ms.or(item.duration_ms);
         }
-        Ok(view)
+        Ok((view, skip))
     }
 }

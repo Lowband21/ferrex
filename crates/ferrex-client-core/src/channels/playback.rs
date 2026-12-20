@@ -5,6 +5,8 @@ mod control;
 mod lineup;
 pub use lineup::ChannelPlaybackLineup;
 mod response_checks;
+mod skip;
+pub use skip::ChannelGuideSkip;
 
 /// The action shown in the guide, bound to a particular mode and session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +19,10 @@ pub enum ChannelTune {
     Switch,
     /// User confirmed moving the active account to this device.
     TakeOver,
+    /// Skip one failed item after confirming in the guide.
+    SkipTitle,
+    /// Set aside the remainder of a failed turn for later.
+    SkipTurn,
     /// Release a cold selection without claiming an observation.
     Exit,
 }
@@ -73,6 +79,8 @@ impl Intent {
                     | ChannelTune::Resume
                     | ChannelTune::Switch
                     | ChannelTune::TakeOver
+                    | ChannelTune::SkipTitle
+                    | ChannelTune::SkipTurn
             ) | Self::Control(
                 ChannelControl::Next
                     | ChannelControl::Previous
@@ -96,6 +104,7 @@ struct Target {
     definition: u64,
 }
 
+#[derive(Clone)]
 enum Command {
     Fixed(ChannelCommand),
     Personal(PersonalChannelCommand),

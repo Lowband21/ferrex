@@ -114,6 +114,223 @@ fn a_ticket_in_a_read_or_attention_response_cannot_launch() {
 }
 
 #[test]
+fn failed_load_can_only_be_skipped_on_the_same_selected_device_and_session() {
+    let operation = id(82).to_string();
+    for personal in [true, false] {
+        let mut r = fixture(personal);
+        let device = r["mode"]["device_id"].as_str().unwrap().to_owned();
+        r["session"]["session"]["status"] = json!("needs_attention");
+        let (card, mut mode) = setup(personal);
+        let (programme, skip) = client()
+            .decode_guide_session(&card.id, 200, None, &bytes(&r["session"]))
+            .unwrap();
+        let skip = skip.unwrap();
+        mode.revision = 5;
+        mode.generation = 2;
+        mode.sessions = vec![programme.session.clone()];
+        mode.active = Some(card.id.clone());
+        assert!(skip.actions(&mode).is_empty());
+        mode.on_this_device = true;
+        let action = ChannelTune::SkipTitle;
+        assert!(skip.actions(&mode).contains(&action));
+        // Normal tune cannot authorize a skip without the bound selection.
+        assert!(
+            client()
+                .tune(&operation, &device, &card, &mode, action)
+                .is_err()
+        );
+        assert!(
+            skip.prepare(
+                &grant(),
+                &operation,
+                &device,
+                &card,
+                &mode,
+                ChannelTune::Resume
+            )
+            .is_err()
+        );
+        let mut stale = mode.clone();
+        stale.generation += 1;
+        assert!(skip.actions(&stale).is_empty());
+        stale = mode.clone();
+        stale.sessions[0].revision += 1;
+        assert!(
+            skip.prepare(&grant(), &operation, &device, &card, &stale, action)
+                .is_err()
+        );
+        let mut other = grant();
+        other.policy_revision += 1;
+        assert!(
+            skip.prepare(&other, &operation, &device, &card, &mode, action)
+                .is_err()
+        );
+        let command = skip
+            .prepare(&grant(), &operation, &device, &card, &mode, action)
+            .unwrap();
+        let sent: Value = serde_json::from_slice(
+            &command.request(&grant()).unwrap().body.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            sent["command"]["ticket"],
+            r["session"]["session"]["ticket"]
+        );
+        assert!(sent["command"]["observation"].is_null());
+        assert_eq!(sent["expected_mode_revision"], 5);
+        assert_eq!(sent["expected_session_revision"], 4);
+        if personal {
+            assert_eq!(sent["command"]["kind"], "next_item");
+            let turn = skip
+                .prepare(
+                    &grant(),
+                    &id(83).to_string(),
+                    &device,
+                    &card,
+                    &mode,
+                    ChannelTune::SkipTurn,
+                )
+                .unwrap();
+            let second: Value = serde_json::from_slice(
+                &turn.request(&grant()).unwrap().body.unwrap(),
+            )
+            .unwrap();
+            assert_eq!(second["command"]["ticket"], sent["command"]["ticket"]);
+            assert_eq!(second["command"]["kind"], "skip_turn");
+            assert!(second["command"]["observation"].is_null());
+            let mut older = caps();
+            older.item_navigation_version = None;
+            let old = ChannelClient::decode(grant(), 200, None, &bytes(&older))
+                .unwrap();
+            let (_, alternate) = old
+                .decode_guide_session(
+                    &card.id,
+                    200,
+                    None,
+                    &bytes(&r["session"]),
+                )
+                .unwrap();
+            assert_eq!(
+                alternate.unwrap().actions(&mode),
+                vec![ChannelTune::SkipTurn]
+            );
+            r["session"]["session"]["item_replay"] = json!(true);
+            let replay = client()
+                .decode_guide_session(
+                    &card.id,
+                    200,
+                    None,
+                    &bytes(&r["session"]),
+                )
+                .unwrap()
+                .1
+                .unwrap();
+            assert_eq!(replay.actions(&mode), vec![ChannelTune::SkipTitle]);
+            assert!(
+                replay
+                    .prepare(
+                        &grant(),
+                        &operation,
+                        &device,
+                        &card,
+                        &mode,
+                        ChannelTune::SkipTurn
+                    )
+                    .is_err()
+            );
+            assert!(
+                old.decode_guide_session(
+                    &card.id,
+                    200,
+                    None,
+                    &bytes(&r["session"])
+                )
+                .unwrap()
+                .1
+                .is_none()
+            );
+        } else {
+            assert_eq!(sent["command"]["kind"], "advance");
+            assert!(
+                skip.prepare(
+                    &grant(),
+                    &operation,
+                    &device,
+                    &card,
+                    &mode,
+                    ChannelTune::SkipTurn
+                )
+                .is_err()
+            );
+            assert_eq!(sent["command"]["reason"], "user_skip");
+        }
+        r["session"]["session"]["ticket"]["lease_epoch"] = json!(1);
+        assert!(
+            client()
+                .decode_guide_session(
+                    &card.id,
+                    200,
+                    None,
+                    &bytes(&r["session"])
+                )
+                .unwrap()
+                .1
+                .is_none()
+        );
+        let playing = playing(personal);
+        assert!(
+            client()
+                .decode_guide_session(
+                    &card.id,
+                    200,
+                    None,
+                    &bytes(&playing["session"])
+                )
+                .unwrap()
+                .1
+                .is_none()
+        );
+        assert!(command.decode(200, None, &bytes(&playing)).is_err());
+
+        // A fresh delivery for the following occurrence must pass the same
+        // checks as in-player navigation, including the personal binding.
+        let mut reply = playing;
+        reply["mode"]["revision"] = json!(6);
+        reply["mode"]["generation"] = json!(3);
+        reply["receipt"]["mode_revision"] = json!(6);
+        reply["receipt"]["session_revision"] = json!(5);
+        reply["receipt"]["command_id"] = json!(operation);
+        let mut ticket = reply["directive"]["ticket"].clone();
+        ticket["server_generation"] = json!(3);
+        ticket["directive_id"] = json!(id(84));
+        let run = &mut reply["session"]["session"];
+        run["revision"] = json!(5);
+        let next = if personal {
+            run["item_index"] = json!(2);
+            let entry = &run["current_turn"]["items"][2];
+            ticket["viewing_binding"]["viewing_id"] =
+                entry["viewing_id"].clone();
+            ticket["viewing_binding"]["canonical_media_key"] =
+                entry["canonical_media_key"].clone();
+            entry
+        } else {
+            run["cursor"] = json!(2);
+            &run["lineup"]["entries"][2]
+        };
+        ticket["occurrence_id"] = next["occurrence_id"].clone();
+        ticket["media_id"] = next["media_id"].clone();
+        run["ticket"] = ticket.clone();
+        reply["directive"]["ticket"] = ticket;
+        let next = command.decode(200, None, &bytes(&reply)).unwrap().view();
+        assert_eq!(next.session.current_title.as_deref(), Some("Episode 3"));
+        assert!(next.load.is_some());
+        assert_eq!(next.load, next.session.item);
+        reply["mode"]["device_id"] = json!(id(42));
+        assert!(command.decode(200, None, &bytes(&reply)).is_err());
+    }
+}
+
+#[test]
 fn only_the_acknowledged_device_and_exact_occurrence_can_play() {
     for p in [false, true] {
         let command = tune(p);
