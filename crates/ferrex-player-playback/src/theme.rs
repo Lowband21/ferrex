@@ -8,7 +8,7 @@ use iced::{
     widget::{button, container, pick_list, slider, text, toggler},
 };
 
-fn accent() -> iced::Color {
+pub(crate) fn accent() -> iced::Color {
     iced::Color::from_rgb8(133, 198, 200)
 }
 

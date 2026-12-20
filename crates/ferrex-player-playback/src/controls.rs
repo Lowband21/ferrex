@@ -14,6 +14,7 @@ use crate::{
     state::PlayerDomainState,
     ui_support::{icon_text, lucide_font},
 };
+use ferrex_presentation::queue::{QueueEntry, QueueEntryStatus, QueueSource};
 use iced::ContentFit;
 use iced::Theme;
 use iced::{
@@ -24,6 +25,86 @@ use iced::{
     },
 };
 use lucide_icons::Icon;
+
+/// A skipped title can precede the cursor without being watched. A
+/// forecast may change again before its turn is actually committed.
+pub fn lineup_status(entry: &QueueEntry, rotation: bool) -> &str {
+    match entry.status {
+        QueueEntryStatus::Played => "Earlier",
+        QueueEntryStatus::Upcoming if rotation && !entry.item.available => {
+            "Preview"
+        }
+        _ => &entry.status_label,
+    }
+}
+
+fn lineup_entry(
+    entry: &QueueEntry,
+    ordinal: u32,
+    rotation: bool,
+    scale: f32,
+) -> Element<'_, PlayerMessage, Theme> {
+    use iced::{Border, Color};
+    let muted = Color::from_rgb8(184, 201, 206);
+    let current = entry.is_current;
+    let accent = theme::accent();
+    let mut caption = vec![lineup_status(entry, rotation).to_owned()];
+    if !entry.item.subtitle.trim().is_empty() {
+        caption.push(entry.item.subtitle.clone());
+    }
+    if current {
+        caption.push(super::view::format_time(
+            entry.item.position_ms as f64 / 1000.,
+        ));
+    }
+    if let Some(ms) = entry.item.duration_ms {
+        caption.push(super::view::format_time(ms as f64 / 1000.));
+    }
+    let mut details = column![
+        text(&entry.item.title)
+            .size(18. * scale)
+            .color(Color::WHITE),
+        text(caption.join("  ·  "))
+            .size(14. * scale)
+            .color(if current { accent } else { muted }),
+    ]
+    .spacing(5. * scale)
+    .width(Length::Fill);
+    if current && let Some(progress) = entry.progress_bp {
+        details = details.push(
+            progress_bar(0.0..=10_000.0, progress as f32).girth(3. * scale),
+        );
+    }
+    container(
+        row![
+            text(format!("{ordinal:02}"))
+                .size(15. * scale)
+                .color(if current { accent } else { muted }),
+            details
+        ]
+        .spacing(14. * scale)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(12. * scale)
+    .style(move |_| container::Style {
+        background: Some(
+            if current {
+                Color::from_rgb8(31, 54, 60)
+            } else {
+                Color::from_rgb8(20, 35, 42)
+            }
+            .into(),
+        ),
+        border: Border {
+            radius: (8. * scale).into(),
+            width: if current { 1.5 * scale } else { 0. },
+            color: accent,
+        },
+        ..Default::default()
+    })
+    .into()
+}
 
 /// Helper function to create a control button with icon
 fn icon_button(
@@ -36,8 +117,6 @@ fn icon_button(
         Icon::House => "Home",
         Icon::Maximize2 => "Fullscreen (F)",
         Icon::Minimize2 => "Leave fullscreen (F)",
-        Icon::SkipBack => "Previous episode",
-        Icon::SkipForward => "Next episode",
         Icon::Rewind => "Seek back (Left)",
         Icon::FastForward => "Seek forward (Right)",
         Icon::Square => "Stop and return",
@@ -49,6 +128,16 @@ fn icon_button(
         Icon::ListVideo => "Channel lineup",
         _ => "Player control",
     };
+    labelled_icon_button(icon, message, scale, label)
+}
+
+fn labelled_icon_button(
+    icon: Icon,
+    message: Option<PlayerMessage>,
+    scale: f32,
+    label: impl Into<std::borrow::Cow<'static, str>>,
+) -> Element<'static, PlayerMessage, Theme, iced::Renderer> {
+    let label: std::borrow::Cow<'static, str> = label.into();
     let btn: iced::widget::Button<
         'static,
         PlayerMessage,
@@ -166,11 +255,12 @@ impl PlayerDomainState {
                 if self.seek_controls_enabled() {
                     Element::from(Space::new().height(0.0))
                 } else {
-                    Element::from(text(if self.channel_suspended {
-                        "Channel playback is paused while its control request is resolved."
+                    Element::from(container(text(if self.channel_suspended {
+                        "Playback paused while the channel updates."
                     } else {
-                        "Channel seeking is unavailable with this playback backend."
-                    }).size(12.0 * scale).style(theme::text_dim))
+                        "Seeking is unavailable for this title."
+                    }).size(14.0 * scale).style(theme::text_bright))
+                    .padding([4.0 * scale,crate::constants::player_controls::CONTROL_BUTTONS_PADDING * scale]))
                 },
                 // Spacer between seek bar and controls (40px to match bottom padding)
                 //Space::new().height(Length::Fixed(15.0 * scale)),
@@ -196,7 +286,15 @@ impl PlayerDomainState {
             .source_duration
             .unwrap_or(self.last_valid_duration)
             .max(0.0);
-        if !self.seek_controls_enabled() || duration <= 0.0 {
+        if duration.is_finite()
+            && duration > 0.0
+            && !self.seek_controls_enabled()
+        {
+            let fraction =
+                (self.last_valid_position / duration).clamp(0., 1.) as f32;
+            return progress_bar(0.0..=1.0, fraction).girth(4. * scale).into();
+        }
+        if !duration.is_finite() || duration <= 0.0 {
             return container(Space::new().height(4.0 * scale))
                 .width(Length::Fill)
                 .style(|theme| {
@@ -231,8 +329,8 @@ impl PlayerDomainState {
                         .map(|queue| queue.facts.title.clone())
                         .unwrap_or_else(|| "Play queue".into())
                 )
-                .size(24.0 * scale),
-                Space::new().width(Length::Fill),
+                .size(24.0 * scale)
+                .width(Length::Fill),
                 button(text("Close")).on_press(PlayerMessage::ToggleQueue)
             ]
             .align_y(Alignment::Center)
@@ -240,7 +338,32 @@ impl PlayerDomainState {
         .spacing(12.0 * scale);
         if let Some(queue) = &self.queue {
             let mut entries = column![].spacing(4.0 * scale);
-            for row in &queue.entries {
+            let channel = queue.facts.source == QueueSource::Channel;
+            // Keep the current programme in sight on open. Preserve the
+            // canonical order and row numbers, including earlier titles.
+            let first = if channel {
+                queue
+                    .entries
+                    .iter()
+                    .position(|e| e.is_current)
+                    .unwrap_or_default()
+            } else {
+                0
+            };
+            for index in (first..queue.entries.len()).chain(0..first) {
+                let row = &queue.entries[index];
+                if channel {
+                    entries = entries.push(lineup_entry(
+                        row,
+                        queue
+                            .offset
+                            .saturating_add(index as u32)
+                            .saturating_add(1),
+                        queue.facts.channel_next_turn,
+                        scale,
+                    ));
+                    continue;
+                }
                 let mut details = column![
                     text(row.item.subtitle.clone()).size(13.0 * scale),
                     text(row.item.title.clone()).size(18.0 * scale),
@@ -324,14 +447,30 @@ impl PlayerDomainState {
             })
             .size(14.0 * scale)
             .color(iced::Color::WHITE);
+            // A rotation advances to the next turn, even if more episodes
+            // remain in this turn. Match the guide and remote's action label.
+            let channel = self
+                .queue
+                .as_ref()
+                .filter(|queue| queue.facts.source == QueueSource::Channel);
             let transport = row![
-                icon_button(
+                labelled_icon_button(
                     Icon::SkipBack,
                     self.queue
                         .as_ref()
                         .is_some_and(|queue| queue.can_previous)
                         .then_some(PlayerMessage::PreviousEpisode),
-                    scale
+                    scale,
+                    channel.map_or_else(
+                        || "Previous episode".to_owned(),
+                        |queue| {
+                            if queue.can_previous {
+                                queue.previous_label.clone()
+                            } else {
+                                "Previous title unavailable".to_owned()
+                            }
+                        }
+                    )
                 ),
                 icon_button(
                     Icon::Rewind,
@@ -376,13 +515,22 @@ impl PlayerDomainState {
                     ),
                     scale
                 ),
-                icon_button(
+                labelled_icon_button(
                     Icon::SkipForward,
                     self.queue
                         .as_ref()
                         .is_some_and(|queue| queue.can_next)
                         .then_some(PlayerMessage::NextEpisode),
-                    scale
+                    scale,
+                    channel.map_or_else(
+                        || "Next episode".to_owned(),
+                        |queue| {
+                            queue
+                                .next_disabled_reason
+                                .clone()
+                                .unwrap_or_else(|| queue.next_label.clone())
+                        }
+                    )
                 ),
                 icon_button(Icon::Square, Some(PlayerMessage::Stop), scale),
             ]
@@ -406,9 +554,7 @@ impl PlayerDomainState {
                     Some(PlayerMessage::OpenOutputPicker),
                     scale
                 ),
-                if self.queue.as_ref().is_some_and(|queue| queue.facts.source
-                    == ferrex_presentation::queue::QueueSource::Channel)
-                {
+                if channel.is_some() {
                     icon_button(
                         Icon::ListVideo,
                         Some(PlayerMessage::ToggleQueue),

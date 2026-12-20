@@ -441,7 +441,7 @@ fn native_channel_paused_next_natural_eof_restart_stop_returns_to_guide() {
         &mut emulator,
         &program,
         &mut receiver,
-        "click \"Start channel\"",
+        "click \"Start again\"",
     );
     pump_until(
         &mut emulator,

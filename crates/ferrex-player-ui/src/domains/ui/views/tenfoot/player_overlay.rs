@@ -1136,6 +1136,19 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
     let width = (viewport.width * 0.48)
         .clamp(320.0 * scale, 900.0 * scale)
         .min((viewport.width - 48.0 * scale).max(1.0));
+    let counter = if menu == PlayerMenu::Queue && channel_lineup(player) {
+        let total = player
+            .queue
+            .as_ref()
+            .map_or(0, |queue| queue.facts.total_entries);
+        if total == 1 {
+            "1 title".to_owned()
+        } else {
+            format!("{total} titles")
+        }
+    } else {
+        format!("{}–{} of {}", start + 1, end, snapshot.choices.len())
+    };
     let mut body = column![
         text(match menu {
             PlayerMenu::Subtitles => "Subtitles",
@@ -1147,13 +1160,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             PlayerMenu::Queue => "Play queue",
         })
         .size(30.0 * scale),
-        text(format!(
-            "{}–{} of {}",
-            start + 1,
-            end,
-            snapshot.choices.len()
-        ))
-        .size(18.0 * scale),
+        text(counter).size(18.0 * scale),
     ]
     .spacing(8.0 * scale);
     if menu == PlayerMenu::Audio && player.available_audio_tracks.is_empty() {
@@ -1167,9 +1174,21 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             TrackChoice::Subtitle(None) => "Off".to_owned(),
             TrackChoice::Subtitle(Some(id)) => player.available_subtitle_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_subtitle_track),
             TrackChoice::Audio(id) => player.available_audio_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_audio_track),
-            TrackChoice::Queue(key, _) => player.queue.as_ref().and_then(|queue| queue.entries.iter().find(|row| row.item.key == *key))
-                .map(|row| format!("{} · {} · {}{}", row.item.subtitle, row.item.title, row.status_label,
-                    row.progress_bp.filter(|_| row.is_current).map(|progress| format!(" · {}%", progress / 100)).unwrap_or_default())).unwrap_or_default(),
+            TrackChoice::Queue(key, _) => player.queue.as_ref().and_then(|queue|{
+                let row=queue.entries.iter().find(|row| row.item.key == *key)?;
+                let channel=channel_lineup(player);
+                let status=if channel{ferrex_player_playback::controls::lineup_status(row,queue.facts.channel_next_turn)}
+                    else{&row.status_label};
+                let mut parts=Vec::new();
+                if channel{parts.push(format!("{:02}",queue.offset.saturating_add(position as u32).saturating_add(1)));}
+                if !row.item.subtitle.trim().is_empty(){parts.push(row.item.subtitle.clone());}
+                parts.push(row.item.title.clone());
+                parts.push(status.to_owned());
+                if row.is_current && let Some(progress)=row.progress_bp{
+                    parts.push(format!("{}%",progress/100));
+                }
+                Some(parts.join(" · "))
+            }).unwrap_or_default(),
             TrackChoice::QueuePage(offset) => if *offset < player.queue_offset { "Earlier".into() } else { "Later".into() },
             TrackChoice::Close(_) => "Back".to_owned(),
         };

@@ -150,6 +150,30 @@ impl std::fmt::Display for ChannelChoice<'_> {
     }
 }
 
+fn start_label(session: Option<&ChannelSession>) -> &'static str {
+    if session.is_some_and(|s| s.status == ChannelSessionStatus::Exhausted) {
+        "Start again"
+    } else {
+        "Start channel"
+    }
+}
+
+fn skip_label(session: Option<&ChannelSession>) -> Option<&'static str> {
+    let session = session?;
+    if session.ticket.is_none()
+        || session.status == ChannelSessionStatus::Exhausted
+    {
+        return None;
+    }
+    Some(
+        if session.cursor.saturating_add(1) >= session.lineup.entries.len() {
+            "Skip last title"
+        } else {
+            "Next title"
+        },
+    )
+}
+
 fn board_controls(
     s: &super::ChannelsState,
     d: &ChannelDefinition,
@@ -190,7 +214,7 @@ fn board_controls(
         }) {
             ("Resume channel", ChannelsMessage::Resume)
         } else {
-            ("Start channel", ChannelsMessage::Start)
+            (start_label(session), ChannelsMessage::Start)
         };
         let update = s.saved_order();
         let reviewing_first =
@@ -199,15 +223,14 @@ fn board_controls(
             controls.push(FiniteControl::new(title, message, idle, true));
         }
         if s.mode.mode.active_channel_id == s.selected {
-            controls.push(FiniteControl::new(
-                "Next title",
-                ChannelsMessage::Next,
-                idle && session.is_some_and(|v| {
-                    v.ticket.is_some()
-                        && v.status != ChannelSessionStatus::Exhausted
-                }),
-                false,
-            ));
+            if let Some(label) = skip_label(session) {
+                controls.push(FiniteControl::new(
+                    label,
+                    ChannelsMessage::Next,
+                    idle,
+                    false,
+                ));
+            }
             controls.push(FiniteControl::new(
                 "Exit channel",
                 ChannelsMessage::Exit,
@@ -238,7 +261,7 @@ fn board_controls(
             false,
         ));
     }
-    if session.is_some() && !d.archived {
+    if session.is_some_and(super::has_editable_upcoming) && !d.archived {
         controls.push(FiniteControl::new(
             "Edit upcoming",
             ChannelsMessage::BeginTailEdit,

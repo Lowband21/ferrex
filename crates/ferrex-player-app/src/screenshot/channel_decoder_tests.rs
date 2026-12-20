@@ -244,6 +244,8 @@ fn state_record(state: &State) -> Value {
         "selected":channels.selected,
         "mode":channels.mode,
         "busy":channels.busy,
+        "queue_open":player.queue_open,
+        "tenfoot":state.interface_mode.is_tenfoot(),
         "draft":channels.draft.is_some(),
         "preview":channels.preview.is_some(),
         "save_phase":channels.save_attempt.as_ref().map(|a|format!("{:?}",a.phase)),
@@ -413,10 +415,12 @@ where
                 .screenshot(size, 1.0, style.background_color);
         let mut region_hash = 0xcbf29ce484222325u64;
         let mut colored_pixels = 0usize;
-        // Fixed diagnostic-only region inside the640x360 video, away from
-        // player text, seekbar and buttons. It is never written back to pixels.
-        for y in 70..190usize {
-            for x in 110..540usize {
+        // Measure the centre of the supplied clip independently of its
+        // dimensions, away from player chrome and outside the letterbox.
+        let middle_x = size.width as usize / 2;
+        let middle_y = size.height as usize / 2;
+        for y in middle_y - 60..middle_y + 60 {
+            for x in middle_x - 215..middle_x + 215 {
                 let offset = (y * size.width as usize + x) * 4;
                 let rgb = &pixels[offset..offset + 3];
                 if rgb.iter().max().unwrap() - rgb.iter().min().unwrap() > 48 {
@@ -791,6 +795,60 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
         &probe,
         &evidence.join("05-paused.png"),
     );
+    // A low-resolution clip used to shrink the whole overlay. Exercise
+    // both actual lineup buttons on the same paused channel occurrence.
+    let toggle_layout = || {
+        DomainMessage::Ui(
+            crate::domains::ui::shell_ui::UiShellMessage::ToggleInterfaceMode
+                .into(),
+        )
+    };
+    let lineup_button =
+        format!(r#"click "{}""#, lucide_icons::Icon::ListVideo.unicode());
+    for (tenfoot, layout) in [(false, "desktop"), (true, "tenfoot")] {
+        if tenfoot {
+            emulator.update(&program, toggle_layout());
+        }
+        emulator.update(
+            &program,
+            DomainMessage::Player(PlayerMessage::ShowControls),
+        );
+        capture(
+            &mut emulator,
+            &program,
+            &probe,
+            &evidence.join(format!("05a-{layout}-controls.png")),
+        );
+        click(&mut emulator, &program, &mut receiver, &lineup_button);
+        {
+            let current = probe.lock().unwrap();
+            assert_eq!(current.latest["tenfoot"], tenfoot);
+            assert_eq!(
+                current.latest["queue_open"], true,
+                "Lineup must be reachable on the {layout} controls"
+            );
+            assert_eq!(current.latest["generation"], first_generation);
+        }
+        capture(
+            &mut emulator,
+            &program,
+            &probe,
+            &evidence.join(format!("05b-{layout}-lineup.png")),
+        );
+        click(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            if tenfoot {
+                r#"click "Back""#
+            } else {
+                r#"click "Close""#
+            },
+        );
+        assert_eq!(probe.lock().unwrap().latest["queue_open"], false);
+    }
+    emulator.update(&program, toggle_layout());
+    assert_eq!(session().ticket.as_ref(), Some(&first_ticket));
     let effects_before_hold = api.channel_acceptance_effects().len();
     settle(&mut emulator, &program, &mut receiver, 1200).unwrap();
     assert_eq!(
@@ -1094,7 +1152,7 @@ fn native_channel_real_decoder_resume_stop_preserves_cursor_and_explicit_pause()
             "paced native position: generation{generation}, wall{wall}, media{media}"
         );
     }
-    let report = json!({"status":"real decoder/controller gate passed; pixels require separate review","elapsed_seconds":started.elapsed().as_secs_f64(),"clip":clip,"clip_provenance":"target/design-study/channel-native-decoder-002/clip-provenance.json","mapping":mapping,"requests":requests,"first_ticket":first_ticket,"resume_ticket":resumed_ticket,"interrupted_resume_ticket":interrupted_ticket,"second_paused":second_paused,"paused":paused,"stopped":stopped,"commands":api.channel_acceptance_command_requests(),"effects":effects,"observations":probe.observations,"captures":probe.captures,"presentations":probe.presentations,"limits":["Isolated in-memory channel authority; no live account/database or provider.","Generated diagnostic clip substitutes for named library media; it proves decoding/presentation, not real-title availability.","One continuous Emulator lifetime with production playback/UI subscriptions; unrelated account/catalog background subscriptions excluded. Normal production video-widget redraws drain the actual GStreamer bus in a retained renderer; captures borrow current State. No injected position/duration/EOF or resolver bypass.","Save/Start/Resume use pointer instructions. Pause/Back/Stop/ShowControls are production messages, not claimed keyboard/pointer coverage.","No EOF/Next/Switch/broadcast/MPV/HDR/platform acceptance.","Applied watch_observation effects are recorded; durable watch-state persistence is untested."]});
+    let report = json!({"status":"real decoder/controller gate passed; pixels require separate review","elapsed_seconds":started.elapsed().as_secs_f64(),"clip":clip,"clip_provenance":"target/design-study/channel-native-decoder-002/clip-provenance.json","mapping":mapping,"requests":requests,"first_ticket":first_ticket,"resume_ticket":resumed_ticket,"interrupted_resume_ticket":interrupted_ticket,"second_paused":second_paused,"paused":paused,"stopped":stopped,"commands":api.channel_acceptance_command_requests(),"effects":effects,"observations":probe.observations,"captures":probe.captures,"presentations":probe.presentations,"limits":["Isolated in-memory channel authority; no live account/database or provider.","Generated diagnostic clip substitutes for named library media; it proves decoding/presentation, not real-title availability.","One continuous Emulator lifetime with production playback/UI subscriptions; unrelated account/catalog background subscriptions excluded. Normal production video-widget redraws drain the actual GStreamer bus in a retained renderer; captures borrow current State. No injected position/duration/EOF or resolver bypass.","Save/Start/Resume and viewing both player lineups use pointer instructions. Pause/Back/Stop/ShowControls are production messages, not claimed keyboard/pointer coverage.","No EOF/Next/Switch/broadcast/MPV/HDR/platform acceptance.","Applied watch_observation effects are recorded; durable watch-state persistence is untested."]});
     fs::write(
         evidence.join("run.json"),
         serde_json::to_vec_pretty(&report).unwrap(),

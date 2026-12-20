@@ -638,9 +638,17 @@ impl PlayerDomainState {
             iced_wgpu::Renderer,
         >,
     > {
-        self.video_opt
-            .as_ref()
-            .map(|session| session.widget(self.content_fit, native_host_window))
+        self.video_opt.as_ref().map(|session| {
+            // The first child establishes the overlay's bounds in both
+            // player layouts. Small embedded videos may request only
+            // their intrinsic size. Centre them without shrinking the
+            // transport controls, pointer hit area or lineup panel.
+            iced::widget::container(
+                session.widget(self.content_fit, native_host_window),
+            )
+            .center(iced::Length::Fill)
+            .into()
+        })
     }
 
     /// Whether the selected snapshot belongs to the retained external process.

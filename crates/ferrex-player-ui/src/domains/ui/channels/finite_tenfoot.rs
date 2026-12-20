@@ -118,16 +118,19 @@ pub fn finite_tenfoot_actions(
             && (resumable || order.is_none())
             && (resumable || !definition.preview.entries.is_empty())
         {
-            let (name, title, message) =
-                if s.mode.mode.active_channel_id.is_some()
-                    && s.mode.mode.active_channel_id != s.selected
-                {
-                    ("switch", "Switch channel", ChannelsMessage::Switch)
-                } else if resumable {
-                    ("resume", "Resume channel", ChannelsMessage::Resume)
-                } else {
-                    ("start", "Start channel", ChannelsMessage::Start)
-                };
+            let (name, title, message) = if s
+                .mode
+                .mode
+                .active_channel_id
+                .is_some()
+                && s.mode.mode.active_channel_id != s.selected
+            {
+                ("switch", "Switch channel", ChannelsMessage::Switch)
+            } else if resumable {
+                ("resume", "Resume channel", ChannelsMessage::Resume)
+            } else {
+                ("start", super::start_label(session), ChannelsMessage::Start)
+            };
             actions.push(action(
                 s,
                 name,
@@ -149,21 +152,20 @@ pub fn finite_tenfoot_actions(
         }
     }
     if s.selected.is_some() && s.mode.mode.active_channel_id == s.selected {
-        actions.push(action(
-            s,
-            "next",
-            "Next item",
-            ChannelsMessage::Next,
-            idle && session.is_some_and(|session| {
-                session.ticket.is_some()
-                    && session.status != ChannelSessionStatus::Exhausted
-            }),
-            false,
-        ));
+        if let Some(label) = super::skip_label(session) {
+            actions.push(action(
+                s,
+                "next",
+                label,
+                ChannelsMessage::Next,
+                idle,
+                false,
+            ));
+        }
         actions.push(action(
             s,
             "exit",
-            "Exit channels",
+            "Exit channel",
             ChannelsMessage::Exit,
             idle,
             false,

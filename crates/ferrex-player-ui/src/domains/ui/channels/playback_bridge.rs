@@ -497,7 +497,7 @@ pub(super) fn play_acknowledged(
         )
     } else {
         state.domains.ui.state.channels.error = Some(
-            "This item is unavailable locally. Retry or choose Next item."
+            "This item is unavailable locally. Retry or skip this title."
                 .into(),
         );
         DomainUpdateResult::task(send_command(

@@ -2288,10 +2288,25 @@ fn move_row<T>(rows: &mut [T], index: usize, up: bool) {
         }
     }
 }
+fn has_editable_upcoming(session: &ChannelSession) -> bool {
+    if session.status == ChannelSessionStatus::Exhausted {
+        return false;
+    }
+    let remaining = session
+        .lineup
+        .entries
+        .get(upcoming_start(session)..)
+        .unwrap_or_default();
+    match remaining {
+        [] => false,
+        [last] => !last.locked,
+        _ => true,
+    }
+}
 fn upcoming_editable(s: &ChannelsState) -> bool {
     !s.busy
         && s.commands.pending.is_none()
-        && selected_session(s).is_some()
+        && selected_session(s).is_some_and(has_editable_upcoming)
         && s.upcoming
             .as_ref()
             .is_none_or(|draft| !draft.is_stale(selected_session(s)))
