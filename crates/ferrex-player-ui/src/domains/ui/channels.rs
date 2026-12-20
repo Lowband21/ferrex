@@ -328,8 +328,11 @@ pub enum ChannelsMessage {
     CommandFailed(Uuid, ferrex_player_api::channels::PersonalChannelError),
     TailRemove(usize),
     BeginTailEdit,
-    TailMove(usize, bool),
+    UpcomingAction(Uuid, Box<ChannelsMessage>),
+    /// Current and destination positions within the editable part of this run.
+    TailMove(usize, usize),
     UndoTail,
+    TailDiscardPrompt(bool),
     DiscardTail,
     ReviewTail,
     EditTail,
@@ -956,6 +959,16 @@ pub fn update(
             ..Default::default()
         };
     }
+    if let ChannelsMessage::UpcomingAction(action, message) = message {
+        let channels = &state.domains.ui.state.channels;
+        if channels.upcoming.as_ref().is_some_and(|draft| {
+            draft.action_id == action
+                && channels.selected == Some(draft.base.channel_id)
+        }) {
+            return update(state, *message);
+        }
+        return DomainUpdateResult::task(Task::none());
+    }
     if let ChannelsMessage::Scoped(epoch, message) = message {
         if epoch != state.domains.ui.state.channels.epoch
             || state.domains.ui.state.channels.server_url.as_ref()
@@ -1276,6 +1289,7 @@ pub fn update(
     }
     match message {
         ChannelsMessage::Scoped(..)
+        | ChannelsMessage::UpcomingAction(..)
         | ChannelsMessage::FiniteReviewMenu(_)
         | ChannelsMessage::Personal(_)
         | ChannelsMessage::WatchRecordEscape { .. }
@@ -2248,14 +2262,21 @@ pub fn update(
         ChannelsMessage::TailRemove(index) => {
             edit_upcoming(s, |draft| draft.remove_entry(index));
         }
-        ChannelsMessage::TailMove(index, up) => {
-            edit_upcoming(s, |draft| draft.move_entry(index, up));
+        ChannelsMessage::TailMove(from, to) => {
+            edit_upcoming(s, |draft| draft.move_entry(from, to));
         }
         ChannelsMessage::UndoTail => {
             if upcoming_editable(s) {
                 if let Some(draft) = &mut s.upcoming {
                     draft.undo();
                 }
+            }
+        }
+        ChannelsMessage::TailDiscardPrompt(show) => {
+            if (upcoming_editable(s) || !show)
+                && let Some(draft) = &mut s.upcoming
+            {
+                draft.discard_prompt(show);
             }
         }
         ChannelsMessage::DiscardTail => {
@@ -2812,6 +2833,7 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
                         | ChannelsMessage::Edit
                         | ChannelsMessage::ApplyTail
                         | ChannelsMessage::UndoTail
+                        | ChannelsMessage::TailDiscardPrompt(_)
                         | ChannelsMessage::DiscardTail
                         | ChannelsMessage::ReviewTail
                         | ChannelsMessage::EditTail
@@ -3473,7 +3495,7 @@ mod tests {
             ..Default::default()
         };
         state.mode.sessions.push(upcoming_session(id));
-        edit_upcoming(&mut state, |draft| draft.move_entry(0, true));
+        edit_upcoming(&mut state, |draft| draft.move_entry(0, 0));
         assert!(state.upcoming.is_none());
         edit_upcoming(&mut state, |draft| draft.remove_entry(2));
         assert!(
@@ -3484,7 +3506,7 @@ mod tests {
         edit_upcoming(&mut state, |draft| draft.remove_entry(0));
         assert!(state.upcoming.is_none());
         state.busy = false;
-        edit_upcoming(&mut state, |draft| draft.move_entry(1, false));
+        edit_upcoming(&mut state, |draft| draft.move_entry(1, 2));
         let order = state.upcoming.as_ref().unwrap().order.clone();
         state
             .commands
@@ -3510,6 +3532,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn late_upcoming_activation_cannot_remove_a_different_occurrence_or_apply_after_undo()
+     {
+        let id = Uuid::new_v4();
+        let mut state = State::new("http://127.0.0.1:9".into());
+        let s = &mut state.domains.ui.state.channels;
+        s.selected = Some(id);
+        let mut session = upcoming_session(id);
+        let repeated = session.lineup.entries[1].clone();
+        session.lineup.entries[2] = ChannelEntry {
+            occurrence_id: Uuid::new_v4(),
+            ..repeated
+        };
+        s.mode.sessions.push(session);
+        drop(update(&mut state, ChannelsMessage::BeginTailEdit));
+        let draft = state.domains.ui.state.channels.upcoming.as_ref().unwrap();
+        let order = draft.order.clone();
+        let remove = draft.bind(ChannelsMessage::TailRemove(0));
+        let down = draft.bind(ChannelsMessage::TailMove(0, 1));
+        drop(update(&mut state, down));
+        drop(update(&mut state, remove));
+        let draft = state.domains.ui.state.channels.upcoming.as_ref().unwrap();
+        assert_eq!(draft.order, [order[1], order[0], order[2], order[3]]);
+        let review = draft.bind(ChannelsMessage::ReviewTail);
+        drop(update(&mut state, review));
+        let draft = state.domains.ui.state.channels.upcoming.as_ref().unwrap();
+        assert!(draft.is_reviewed());
+        let apply = draft.bind(ChannelsMessage::ApplyTail);
+        drop(update(&mut state, ChannelsMessage::UndoTail));
+        drop(update(&mut state, ChannelsMessage::TailMove(1, 0)));
+        drop(update(&mut state, ChannelsMessage::ReviewTail));
+        drop(update(&mut state, apply));
+        let s = &state.domains.ui.state.channels;
+        assert!(s.upcoming.as_ref().unwrap().is_reviewed());
+        assert!(s.commands.pending.is_none());
+    }
+
+    #[tokio::test]
     async fn upcoming_apply_requires_exact_review_and_cannot_be_queued() {
         let id = Uuid::new_v4();
         let mut state = State::new("http://127.0.0.1:9".into());
@@ -3526,7 +3585,7 @@ mod tests {
             .mode
             .sessions
             .push(upcoming_session(id));
-        let _ = update(&mut state, ChannelsMessage::TailMove(1, false));
+        let _ = update(&mut state, ChannelsMessage::TailMove(1, 2));
         let _ = update(&mut state, ChannelsMessage::ApplyTail);
         assert!(state.domains.ui.state.channels.commands.pending.is_none());
         let _ = update(&mut state, ChannelsMessage::ReviewTail);
@@ -3571,7 +3630,7 @@ mod tests {
         );
         for message in [
             ChannelsMessage::TailRemove(0),
-            ChannelsMessage::TailMove(1, false),
+            ChannelsMessage::TailMove(1, 2),
             ChannelsMessage::UndoTail,
             ChannelsMessage::DiscardTail,
             ChannelsMessage::EditTail,
@@ -3599,7 +3658,7 @@ mod tests {
         };
         state.domains.ui.state.channels.mode.sessions =
             vec![upcoming_session(first), upcoming_session(second)];
-        let _ = update(&mut state, ChannelsMessage::TailMove(1, false));
+        let _ = update(&mut state, ChannelsMessage::TailMove(1, 2));
         let _ = update(&mut state, ChannelsMessage::ReviewTail);
         let _ = update(&mut state, ChannelsMessage::Select(second));
         let channels = &state.domains.ui.state.channels;
@@ -3609,7 +3668,7 @@ mod tests {
         let _ = update(&mut state, ChannelsMessage::Select(second));
         assert_eq!(state.domains.ui.state.channels.selected, Some(second));
         let _ = update(&mut state, ChannelsMessage::Select(first));
-        let _ = update(&mut state, ChannelsMessage::TailMove(1, false));
+        let _ = update(&mut state, ChannelsMessage::TailMove(1, 2));
         let _ = update(&mut state, ChannelsMessage::ReviewTail);
         let _ = update(&mut state, ChannelsMessage::ApplyTail);
         let pending = state
@@ -3676,7 +3735,7 @@ mod tests {
         let mut replacement = UpcomingDraft::new(
             &state.domains.ui.state.channels.mode.sessions[1],
         );
-        replacement.move_entry(1, false);
+        replacement.move_entry(1, 2);
         let replacement_id = replacement.id;
         let replacement_order = replacement.order.clone();
         state.domains.ui.state.channels.selected = Some(second);
@@ -3719,7 +3778,7 @@ mod tests {
         s.server_url = Some(state.server_url.clone());
         s.selected = Some(id);
         s.mode.sessions.push(upcoming_session(id));
-        drop(update(&mut state, ChannelsMessage::TailMove(1, false)));
+        drop(update(&mut state, ChannelsMessage::TailMove(1, 2)));
         drop(update(&mut state, ChannelsMessage::ReviewTail));
         drop(update(&mut state, ChannelsMessage::ApplyTail));
         let s = &state.domains.ui.state.channels;

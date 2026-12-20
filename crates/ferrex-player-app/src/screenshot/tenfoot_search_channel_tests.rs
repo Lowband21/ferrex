@@ -7,7 +7,8 @@
 //! and widget events through the existing Emulator stage helper.
 //!
 //! Pinned iced_test does not broadcast input to program subscriptions. This
-//! case uses visible widget-owned pointer/text actions and makes no claim about
+//! case enters through the Channels rail action, then uses visible widget-owned
+//! pointer/text actions. It makes no claim about
 //! global Escape, physical D-pad/controller input, personal playback or Retry.
 use super::collection_save_tests::{Step, stage};
 use super::*;
@@ -217,7 +218,16 @@ fn native_tenfoot_channel_editor_retains_draft_and_blocks_conflicting_channel()
     use Step::Input as I;
     let mut state = checkpoint(
         state,
-        &[I("click \"Channels\"")],
+        // The collapsed rail shows an icon. Use the real remote activation,
+        // then exercise the visible controls throughout the handoff.
+        &[Step::Message(DomainMessage::Ui(
+            crate::domains::ui::shell_ui::UiShellMessage::TenFoot(
+                tenfoot::Message::ActivateHeader(
+                    tenfoot::HeaderTarget::Channels,
+                ),
+            )
+            .into(),
+        ))],
         &output,
         "01-authority-bound-directory",
         &mut trace,
@@ -249,7 +259,10 @@ fn native_tenfoot_channel_editor_retains_draft_and_blocks_conflicting_channel()
 
     state = checkpoint(
         state,
-        &[I("click \"Sources and settings · Desktop mode\"")],
+        &[
+            I("click \"Schedule\""),
+            I("click \"Edit sources & schedule in Desktop mode\""),
+        ],
         &output,
         "03-desktop-editor-a",
         &mut trace,
@@ -296,7 +309,10 @@ fn native_tenfoot_channel_editor_retains_draft_and_blocks_conflicting_channel()
     // Same-channel entry reuses the controller's edited draft.
     state = checkpoint(
         state,
-        &[I("click \"Sources and settings · Desktop mode\"")],
+        &[
+            I("click \"Schedule\""),
+            I("click \"Edit sources & schedule in Desktop mode\""),
+        ],
         &output,
         "06-same-channel-reopen",
         &mut trace,
@@ -313,7 +329,7 @@ fn native_tenfoot_channel_editor_retains_draft_and_blocks_conflicting_channel()
     assert_eq!(draft_identity(&state), edited);
     state = checkpoint(
         state,
-        &[I("click \"Back to channels\"")],
+        &[I("click \"All channels\"")],
         &output,
         "08-visible-back-to-directory",
         &mut trace,
@@ -346,7 +362,10 @@ fn native_tenfoot_channel_editor_retains_draft_and_blocks_conflicting_channel()
     // focused owner checks, not mislabeled as physical native input here.
     state = checkpoint(
         state,
-        &[I("click \"Sources and settings · Desktop mode\"")],
+        &[
+            I("click \"Schedule\""),
+            I("click \"Edit sources & schedule in Desktop mode\""),
+        ],
         &output,
         "10-other-channel-control-blocked",
         &mut trace,

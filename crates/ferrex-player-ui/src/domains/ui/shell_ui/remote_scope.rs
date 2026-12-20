@@ -1975,6 +1975,15 @@ fn search_parameters(state: &State) -> (String, Option<Id>) {
 fn finite_channel_scene(
     channels: &crate::domains::ui::channels::ChannelsState,
 ) -> String {
+    if let Some(draft) = &channels.upcoming {
+        return format!(
+            "finite-order:{}:{}:{}:{}",
+            channels.epoch,
+            draft.id,
+            draft.is_reviewed(),
+            draft.discarding()
+        );
+    }
     format!(
         "finite-channel:{:?}:{}:{}",
         channels.selected,
@@ -2004,7 +2013,22 @@ pub fn channels<'a>(
                 channels, editor,
             ),
         );
-        return scope(state, content, scene, preferred, false);
+        let mut native = scope_widget(state, content, scene, preferred, false);
+        if channels.upcoming.is_some() {
+            native.reveal_on_layout = true;
+            native.reveal_on_reflow = true;
+        }
+        // Opening a review again must not restore focus to Apply or Start.
+        // Keep the previous focus and offset in the editable list itself.
+        if channels
+            .upcoming
+            .as_ref()
+            .is_some_and(|draft| draft.is_reviewed() || draft.discarding())
+            || channels.reviewing_saved_order().is_some()
+        {
+            native.saved = None;
+        }
+        return Element::new(native);
     }
     let current = &state.domains.ui.state.channels.personal;
     let scene = channel_scene(current);

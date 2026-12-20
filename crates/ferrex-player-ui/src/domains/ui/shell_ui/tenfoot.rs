@@ -1696,9 +1696,24 @@ pub fn content_input(
             )
         }
         Some(Route::Channels) if action == SpatialAction::Back => {
-            let back = if let Some(order) =
-                state.domains.ui.state.channels.reviewing_saved_order()
-            {
+            let channels = &state.domains.ui.state.channels;
+            let back = if let Some(draft) = &channels.upcoming {
+                if draft.discarding() {
+                    ChannelsMessage::TailDiscardPrompt(false)
+                } else if draft.is_reviewed()
+                    && channels.commands.pending.is_none()
+                    && !channels.busy
+                {
+                    ChannelsMessage::EditTail
+                } else if !draft.is_dirty()
+                    && channels.commands.pending.is_none()
+                    && !channels.busy
+                {
+                    ChannelsMessage::DiscardTail
+                } else {
+                    ChannelsMessage::PersonalDirectory
+                }
+            } else if let Some(order) = channels.reviewing_saved_order() {
                 ChannelsMessage::SavedOrder(
                     channels::lineup::OrderAction::Cancel(order),
                 )

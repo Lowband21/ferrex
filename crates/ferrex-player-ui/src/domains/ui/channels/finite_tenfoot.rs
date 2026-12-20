@@ -1,5 +1,7 @@
 //! Couch projection of the existing finite controller. Editor actions are
 //! supplied by Foundation's typed FiniteChannel editor/return admission.
+#[path = "finite_tenfoot_upcoming.rs"]
+mod upcoming;
 use super::{Palette, entry_row_with_mode, label, status};
 use crate::{
     common::messages::DomainMessage,
@@ -56,6 +58,9 @@ pub fn finite_tenfoot_actions(
     s: &ChannelsState,
     editor: Option<DomainMessage>,
 ) -> Vec<FiniteAction> {
+    if let Some(draft) = &s.upcoming {
+        return upcoming::actions(s, draft);
+    }
     if let Some(order) = s.reviewing_saved_order() {
         return vec![
             action(
@@ -138,6 +143,22 @@ pub fn finite_tenfoot_actions(
                 message,
                 idle && !s.device_id.is_nil(),
                 true,
+            ));
+        }
+        if s.available
+            && !definition.archived
+            && s.draft.is_none()
+            && session.is_some_and(
+                crate::domains::ui::channels::has_editable_upcoming,
+            )
+        {
+            actions.push(action(
+                s,
+                "upcoming",
+                "Edit upcoming",
+                ChannelsMessage::BeginTailEdit,
+                idle && crate::domains::ui::channels::upcoming_editable(s),
+                false,
             ));
         }
         if let Some(order) = order {
@@ -230,7 +251,7 @@ pub fn finite_tenfoot_actions(
     }
     actions.push(FiniteAction {
         id: id(s.selected, "editor"),
-        title: if s.draft.is_some() || s.upcoming.is_some() {
+        title: if s.draft.is_some() {
             "Continue edit in Desktop mode".into()
         } else {
             "Edit lineup in Desktop mode".into()
@@ -275,6 +296,9 @@ pub fn finite_tenfoot_preferred_focus(
     s: &ChannelsState,
     editor: Option<DomainMessage>,
 ) -> Id {
+    if let Some(draft) = &s.upcoming {
+        return upcoming::preferred(s, draft);
+    }
     let actions = finite_tenfoot_actions(s, editor);
     actions
         .iter()
@@ -340,14 +364,17 @@ fn control<'a>(
     }
 }
 
-/// Always renders native recovery/Back. No legacy desktop fallback or inline
-/// editor can be selected for a finite couch child.
+/// Session edits use the remote. Changes to the saved source keep the typed
+/// desktop editor handoff and its return location.
 pub fn finite_tenfoot_view<'a>(
     root: &'a State,
     editor: Option<DomainMessage>,
     editor_reason: Option<&'a str>,
 ) -> Element<'a, DomainMessage> {
     let s = &root.domains.ui.state.channels;
+    if let Some(draft) = &s.upcoming {
+        return upcoming::view(root, draft);
+    }
     let p = Palette::new(root);
     let sizes = &root.domains.ui.state.size_provider;
     let definition = s
@@ -433,7 +460,13 @@ pub fn finite_tenfoot_view<'a>(
             24.0,
         ));
     }
-    if s.draft.is_some() || s.upcoming.is_some() {
+    if s.upcoming_applied {
+        content = content.push(
+            c.label("Upcoming changes applied to this run.", 23.)
+                .color(p.accent),
+        );
+    }
+    if s.draft.is_some() {
         content = content.push(
             label(root, "Your edits are kept but haven’t been applied.", 24.0)
                 .color(p.muted),

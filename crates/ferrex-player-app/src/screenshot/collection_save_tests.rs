@@ -22,6 +22,22 @@ pub(super) enum Step<'a> {
     Frames(u16),
 }
 
+impl Step<'_> {
+    /// Send a directional press through the same focus dispatcher as a remote.
+    pub(super) fn move_focus(
+        direction: crate::common::focus::SpatialDirection,
+    ) -> Self {
+        use crate::common::focus::SpatialAction;
+        use crate::domains::ui::shell_ui::{UiShellMessage, tenfoot};
+        Step::Message(DomainMessage::Ui(
+            UiShellMessage::TenFoot(tenfoot::Message::Input(
+                SpatialAction::Move(direction),
+            ))
+            .into(),
+        ))
+    }
+}
+
 /// Retain the exact State and API across stages; recreate the interaction
 /// renderer, then render the retained production view after its shader fade.
 pub(super) fn stage(

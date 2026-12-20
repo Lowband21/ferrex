@@ -496,6 +496,24 @@ pub(super) fn control<'a>(
         ChannelsMessage::Library(id) => format!("library:{id:?}"),
         _ => title.to_owned(),
     };
+    let intent = match c.root.domains.ui.state.channels.upcoming.as_ref() {
+        Some(draft)
+            if matches!(
+                intent,
+                ChannelsMessage::TailMove(..)
+                    | ChannelsMessage::TailRemove(_)
+                    | ChannelsMessage::ReviewTail
+                    | ChannelsMessage::EditTail
+                    | ChannelsMessage::TailDiscardPrompt(_)
+                    | ChannelsMessage::UndoTail
+                    | ChannelsMessage::DiscardTail
+                    | ChannelsMessage::ApplyTail
+            ) =>
+        {
+            draft.bind(intent)
+        }
+        _ => intent,
+    };
     let event: UiMessage = intent.into();
     let b = button(
         text(title).size(c.root.domains.ui.state.size_provider.scale_font(15.)),

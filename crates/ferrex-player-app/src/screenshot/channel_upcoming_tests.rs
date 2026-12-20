@@ -15,6 +15,203 @@ fn message(value: ChannelsMessage) -> Step<'static> {
 
 #[test]
 #[ignore = "requires native renderer and isolated XDG directories"]
+fn native_tenfoot_upcoming_changes_preserve_the_current_title_and_saved_order()
+{
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let temp = tempfile::tempdir().unwrap();
+    let evidence = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp.path().join("evidence"));
+    fs::create_dir_all(&evidence).unwrap();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let mut state = PlayerScenario::TenFootChannelsLineup.build(&config);
+    state.domains.ui.state.tenfoot_shell.header_focus = None;
+    let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
+    let s = &mut state.domains.ui.state.channels;
+    s.mode.sessions[0].lineup.entries[2].locked = true;
+    s.definitions[1].preview.entries[2].locked = true;
+    let original = s.mode.sessions[0].clone();
+    let definitions = s.definitions.clone();
+    api.set_channel_fixture(definitions.clone(), s.mode.clone())
+        .unwrap();
+    state.api_service = api.clone();
+    use Step::Input as I;
+    let size = Size::new(1280., 720.);
+    state = stage(
+        state,
+        &[I("click \"Edit upcoming\"")],
+        &evidence.join("tv-order-edit.png"),
+        size,
+    );
+    assert!(state.interface_mode.is_tenfoot());
+    assert!(state.domains.ui.state.channels.upcoming.is_some());
+    state = stage_live(
+        state,
+        &[
+            I("click \"Remove\""),
+            I("click \"Undo\""),
+            I("click \"Down\""),
+            I("type enter"),
+        ],
+        &evidence.join("tv-order-move.png"),
+        size,
+    );
+    let ids = [2, 1].map(|index| original.lineup.entries[index].occurrence_id);
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .upcoming
+            .as_ref()
+            .unwrap()
+            .order,
+        ids
+    );
+    use crate::common::focus::SpatialDirection::{Left, Right};
+    state = stage_live(
+        state,
+        &[Step::move_focus(Left), I("type enter"), I("type enter")],
+        &evidence.join("tv-order-original.png"),
+        size,
+    );
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .channels
+            .upcoming
+            .as_ref()
+            .unwrap()
+            .is_dirty()
+    );
+    state = stage_live(
+        state,
+        &[Step::move_focus(Right), I("type enter")],
+        &evidence.join("tv-order-redo.png"),
+        size,
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .upcoming
+            .as_ref()
+            .unwrap()
+            .order,
+        ids
+    );
+    state = stage(
+        state,
+        &[
+            I("click \"Discard changes…\""),
+            Step::move_focus(Right),
+            I("type escape"),
+        ],
+        &evidence.join("tv-order-keep.png"),
+        size,
+    );
+    let draft = state.domains.ui.state.channels.upcoming.as_ref().unwrap();
+    assert_eq!(draft.order, ids);
+    state = stage(
+        state,
+        &[I("click \"Discard changes…\""), I("type enter")],
+        &evidence.join("tv-order-keep-again.png"),
+        size,
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .upcoming
+            .as_ref()
+            .unwrap()
+            .order,
+        ids
+    );
+    state = stage(
+        state,
+        &[I("click \"Review changes\"")],
+        &evidence.join("tv-order-review.png"),
+        size,
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .upcoming
+            .as_ref()
+            .unwrap()
+            .is_reviewed()
+    );
+    assert!(api.channel_fixture_requests().is_empty());
+    // Leave the focus on Apply, go back and reopen. Pressing OK twice
+    // must return to editing without sending a change.
+    use super::collection_save_tests::stage_live;
+    state = stage_live(
+        state,
+        &[Step::move_focus(Right), I("type escape")],
+        &evidence.join("tv-order-back.png"),
+        size,
+    );
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .channels
+            .upcoming
+            .as_ref()
+            .unwrap()
+            .is_reviewed()
+    );
+    state = stage_live(
+        state,
+        &[I("click \"Review changes\""), I("type enter")],
+        &evidence.join("tv-order-repeated.png"),
+        size,
+    );
+    let draft = state.domains.ui.state.channels.upcoming.as_ref().unwrap();
+    assert!(!draft.is_reviewed());
+    assert_eq!(draft.order, ids);
+    assert!(api.channel_fixture_requests().is_empty());
+    state = stage_live(
+        state,
+        &[
+            I("click \"Review changes\""),
+            Step::move_focus(Right),
+            I("type enter"),
+        ],
+        &evidence.join("tv-order-applied.png"),
+        size,
+    );
+    assert!(state.interface_mode.is_tenfoot());
+    assert!(state.domains.ui.state.channels.upcoming.is_none());
+    let saved = executor::block_on(api.channel_mode()).unwrap();
+    let session = &saved.sessions[0];
+    assert_eq!(session.position_ms, original.position_ms);
+    assert_eq!(session.lineup.entries[0], original.lineup.entries[0]);
+    assert_eq!(session.lineup.entries[1], original.lineup.entries[2]);
+    assert_eq!(session.lineup.entries[2], original.lineup.entries[1]);
+    assert_eq!(
+        executor::block_on(api.list_channels()).unwrap(),
+        definitions
+    );
+    assert_eq!(api.channel_fixture_requests().len(), 1);
+}
+
+#[test]
+#[ignore = "requires native renderer and isolated XDG directories"]
 fn native_upcoming_review_applies_only_reviewed_future_and_recovers_conflict() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
@@ -49,7 +246,7 @@ fn native_upcoming_review_applies_only_reviewed_future_and_recovers_conflict() {
     state = stage(
         state,
         &[
-            message(ChannelsMessage::TailMove(1, false)),
+            message(ChannelsMessage::TailMove(1, 2)),
             message(ChannelsMessage::TailRemove(3)),
         ],
         &evidence.join("02-local-changes.png"),
@@ -59,9 +256,11 @@ fn native_upcoming_review_applies_only_reviewed_future_and_recovers_conflict() {
     state = stage(
         state,
         &[
+            I("click \"Discard changes…\""),
+            I("click \"Keep editing\""),
             I("click \"Undo last change\""),
             I("click \"Undo last change\""),
-            message(ChannelsMessage::TailMove(1, false)),
+            message(ChannelsMessage::TailMove(1, 2)),
             message(ChannelsMessage::TailRemove(3)),
             I("click \"Review changes\""),
         ],
@@ -105,7 +304,7 @@ fn native_upcoming_review_applies_only_reviewed_future_and_recovers_conflict() {
     state = stage(
         state,
         &[
-            message(ChannelsMessage::TailMove(2, true)),
+            message(ChannelsMessage::TailMove(2, 1)),
             I("click \"Review changes\""),
         ],
         &evidence.join("05-second-review.png"),

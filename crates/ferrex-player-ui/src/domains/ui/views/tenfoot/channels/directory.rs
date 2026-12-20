@@ -107,6 +107,15 @@ fn contents<'a>(
         ));
     }
     let mut content = column![top.wrap()].spacing(c.scale(18.));
+    if !choosing && finite.upcoming.is_some() {
+        content = content.push(controls::action(
+            c,
+            "Continue upcoming changes",
+            Message::Guide(Action::ContinueLineup),
+            true,
+            true,
+        ));
+    }
     if choosing {
         content = content.push(creation(state, c, editor, resume));
     }
@@ -232,9 +241,12 @@ fn creation<'a>(
         ));
     }
     let lineup = EditorTarget::Lineup { resume };
+    let order = c.root.domains.ui.state.channels.upcoming.is_some();
     choices = choices.push(choice(
         Starter::Lineup,
-        if resume {
+        if order {
+            "Continue upcoming changes"
+        } else if resume {
             "Continue lineup"
         } else {
             "Build a lineup"
@@ -247,7 +259,11 @@ fn creation<'a>(
             "Choose a fixed play order that stops at the end."
         },
         "tenfoot-lineup-editor",
-        editor(lineup),
+        if order {
+            Some(controls::message(Message::Guide(Action::ContinueLineup)))
+        } else {
+            editor(lineup)
+        },
     ));
     if state.draft.is_none() {
         for (preset, id, label, hint) in [
@@ -293,7 +309,7 @@ fn creation<'a>(
     }
     column![
         c.muted(
-            "Choose a starting point. The editor opens in Desktop mode.",
+            "Choose a starting point. Source and schedule editors open in Desktop mode.",
             23.
         ),
         choices.wrap()

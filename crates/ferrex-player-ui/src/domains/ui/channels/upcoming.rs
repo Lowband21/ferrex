@@ -6,16 +6,21 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub struct UpcomingDraft {
     pub id: Uuid,
+    // Advance on every edit and review transition. Delayed activations of an
+    // old row must not act on a different occurrence at the same index.
+    pub(super) action_id: Uuid,
     pub base: ChannelSession,
     pub order: Vec<Uuid>,
     history: Vec<Vec<Uuid>>,
     reviewed: Option<Vec<Uuid>>,
+    discard_prompt: bool,
 }
 
 impl UpcomingDraft {
     pub fn new(session: &ChannelSession) -> Self {
         Self {
             id: Uuid::new_v4(),
+            action_id: Uuid::new_v4(),
             base: session.clone(),
             order: session
                 .lineup
@@ -26,6 +31,7 @@ impl UpcomingDraft {
                 .collect(),
             history: Vec::new(),
             reviewed: None,
+            discard_prompt: false,
         }
     }
 
@@ -53,6 +59,14 @@ impl UpcomingDraft {
             .eq(self.before().iter().map(|entry| entry.occurrence_id))
     }
 
+    // A move can also put an item back where it started.
+    pub(super) fn just_moved(&self, index: usize) -> bool {
+        self.history.last().is_some_and(|previous| {
+            previous.len() == self.order.len()
+                && previous.get(index) != self.order.get(index)
+        })
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.history.is_empty()
     }
@@ -65,24 +79,50 @@ impl UpcomingDraft {
         session != Some(&self.base)
     }
 
-    pub fn invalidate_review(&mut self) {
-        self.reviewed = None;
+    pub(super) fn bind(
+        &self,
+        message: super::ChannelsMessage,
+    ) -> super::ChannelsMessage {
+        super::ChannelsMessage::UpcomingAction(
+            self.action_id,
+            Box::new(message),
+        )
     }
 
-    pub fn move_entry(&mut self, index: usize, up: bool) -> bool {
-        let Some(other) = (if up {
-            index.checked_sub(1)
-        } else {
-            index.checked_add(1)
-        }) else {
-            return false;
-        };
-        if index >= self.order.len() || other >= self.order.len() {
+    pub(crate) fn discarding(&self) -> bool {
+        self.discard_prompt
+    }
+
+    pub(super) fn discard_prompt(&mut self, show: bool) {
+        let show = show && self.is_dirty();
+        if self.discard_prompt != show {
+            self.discard_prompt = show;
+            // An activation from before the prompt cannot confirm a discard.
+            self.action_id = Uuid::new_v4();
+        }
+    }
+
+    pub fn invalidate_review(&mut self) {
+        self.discard_prompt(false);
+        if self.reviewed.take().is_some() {
+            self.action_id = Uuid::new_v4();
+        }
+    }
+
+    fn changed(&mut self) {
+        self.discard_prompt = false;
+        self.reviewed = None;
+        self.action_id = Uuid::new_v4();
+    }
+
+    pub fn move_entry(&mut self, from: usize, to: usize) -> bool {
+        if from == to || from >= self.order.len() || to >= self.order.len() {
             return false;
         }
         self.history.push(self.order.clone());
-        self.order.swap(index, other);
-        self.invalidate_review();
+        let occurrence = self.order.remove(from);
+        self.order.insert(to, occurrence);
+        self.changed();
         true
     }
 
@@ -95,7 +135,7 @@ impl UpcomingDraft {
         }
         self.history.push(self.order.clone());
         self.order.remove(index);
-        self.invalidate_review();
+        self.changed();
         true
     }
 
@@ -104,7 +144,7 @@ impl UpcomingDraft {
             return false;
         };
         self.order = previous;
-        self.invalidate_review();
+        self.changed();
         true
     }
 
@@ -116,6 +156,9 @@ impl UpcomingDraft {
             return Err(
                 "This session changed. Your draft is still shown; discard it and reload before editing again.",
             );
+        }
+        if self.order.is_empty() && !self.base.has_started {
+            return Err("Keep at least one title to start this lineup.");
         }
         let mut seen = HashSet::new();
         for id in &self.order {
@@ -144,6 +187,7 @@ impl UpcomingDraft {
     ) -> Result<(), &'static str> {
         self.validate(session)?;
         self.reviewed = Some(self.order.clone());
+        self.action_id = Uuid::new_v4();
         Ok(())
     }
 
@@ -152,7 +196,7 @@ impl UpcomingDraft {
         session: Option<&ChannelSession>,
     ) -> Result<(), &'static str> {
         self.validate(session)?;
-        if !self.is_reviewed() {
+        if self.discarding() || !self.is_reviewed() {
             return Err("Review the upcoming changes before applying them.");
         }
         Ok(())
@@ -265,11 +309,56 @@ mod tests {
     }
 
     #[test]
+    fn stop_after_current_is_only_possible_once_there_is_a_current_title() {
+        let mut base = session();
+        base.lineup.entries.truncate(2);
+        base.has_started = false;
+        let mut draft = UpcomingDraft::new(&base);
+        assert!(draft.remove_entry(0));
+        assert!(draft.remove_entry(0));
+        assert!(draft.review(Some(&base)).is_err());
+        assert!(draft.undo());
+        draft.review(Some(&base)).unwrap();
+
+        base.has_started = true;
+        let mut draft = UpcomingDraft::new(&base);
+        assert!(draft.remove_entry(0));
+        assert!(draft.order.is_empty());
+        draft.review(Some(&base)).unwrap();
+        assert!(draft.validate_apply(Some(&base)).is_ok());
+    }
+
+    #[test]
+    fn jumping_with_a_required_title_keeps_the_intervening_order_and_undo_history()
+     {
+        let base = session();
+        let mut draft = UpcomingDraft::new(&base);
+        let original = draft.order.clone();
+        let required = original[2];
+        assert!(draft.move_entry(2, 0));
+        assert_eq!(
+            draft.order,
+            [required, original[0], original[1], original[3]]
+        );
+        assert!(!draft.remove_entry(0));
+        draft.review(Some(&base)).unwrap();
+        assert!(draft.move_entry(0, 3));
+        assert!(!draft.is_reviewed());
+        assert_eq!(
+            draft.order,
+            [original[0], original[1], original[3], required]
+        );
+        assert!(draft.undo());
+        assert!(draft.undo());
+        assert_eq!(draft.order, original);
+    }
+
+    #[test]
     fn undo_is_local_and_every_edit_invalidates_review() {
         let base = session();
         let mut draft = UpcomingDraft::new(&base);
         let original = draft.order.clone();
-        assert!(draft.move_entry(1, false));
+        assert!(draft.move_entry(1, 2));
         let reordered = draft.order.clone();
         draft.review(Some(&base)).unwrap();
         assert!(draft.is_reviewed());
@@ -290,9 +379,9 @@ mod tests {
     fn invalid_moves_and_locked_removal_create_no_history() {
         let base = session();
         let mut draft = UpcomingDraft::new(&base);
-        assert!(!draft.move_entry(0, true));
-        assert!(!draft.move_entry(3, false));
-        assert!(!draft.move_entry(usize::MAX, false));
+        assert!(!draft.move_entry(0, 0));
+        assert!(!draft.move_entry(3, 4));
+        assert!(!draft.move_entry(usize::MAX, 0));
         assert!(!draft.remove_entry(usize::MAX));
         assert!(!draft.remove_entry(2));
         assert!(!draft.can_undo());
@@ -303,7 +392,7 @@ mod tests {
     fn apply_requires_review_current_session_and_preserved_locked_membership() {
         let base = session();
         let mut draft = UpcomingDraft::new(&base);
-        draft.move_entry(1, false);
+        draft.move_entry(1, 2);
         assert!(draft.validate_apply(Some(&base)).is_err());
         draft.review(Some(&base)).unwrap();
         assert!(draft.validate_apply(Some(&base)).is_ok());

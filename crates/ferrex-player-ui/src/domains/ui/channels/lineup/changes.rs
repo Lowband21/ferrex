@@ -17,6 +17,32 @@ pub(in crate::domains::ui::channels) fn view<'a>(
     let review = !stale && draft.is_reviewed();
     let editable = !stale && upcoming_editable(s);
     let pending = s.commands.pending.is_some();
+    if draft.discarding() && !pending && !stale {
+        let choices = row![
+            control(
+                c,
+                "Keep editing",
+                ChannelsMessage::TailDiscardPrompt(false),
+                true,
+                true
+            ),
+            control(
+                c,
+                "Discard changes",
+                ChannelsMessage::DiscardTail,
+                editable,
+                false
+            ),
+        ]
+        .spacing(c.scale(12.))
+        .wrap();
+        return dialog(
+            c,
+            "Discard upcoming changes?".into(),
+            "You’ll lose the moves and removals in this draft. Your current run will stay as it is.",
+            choices.into(),
+        );
+    }
     let gap = c.scale(12.);
     let mut body = column![].width(Length::Fill).spacing(gap);
     let mut controls = row![].spacing(c.scale(8.)).align_y(Alignment::Center);
@@ -88,7 +114,7 @@ pub(in crate::domains::ui::channels) fn view<'a>(
                 c,
                 "Review changes",
                 ChannelsMessage::ReviewTail,
-                editable && draft.is_dirty(),
+                editable && draft.validate(current).is_ok(),
                 true,
             )
         };
@@ -112,8 +138,16 @@ pub(in crate::domains::ui::channels) fn view<'a>(
             ))
             .push(control(
                 c,
-                "Discard changes",
-                ChannelsMessage::DiscardTail,
+                if draft.is_dirty() {
+                    "Discard changes…"
+                } else {
+                    "Cancel"
+                },
+                if draft.is_dirty() {
+                    ChannelsMessage::TailDiscardPrompt(true)
+                } else {
+                    ChannelsMessage::DiscardTail
+                },
                 editable,
                 false,
             ))
@@ -153,7 +187,7 @@ pub(in crate::domains::ui::channels) fn view<'a>(
                     if session.has_started {
                         "Playback will stop after the current title."
                     } else {
-                        "No titles remain in this session."
+                        "Undo a removal to keep at least one title."
                     },
                     16.,
                 ));
@@ -229,19 +263,36 @@ fn edit_row<'a>(
         control(
             c,
             "Up",
-            ChannelsMessage::TailMove(index, true),
+            ChannelsMessage::TailMove(index, index.saturating_sub(1)),
             editable && index > 0,
             false
         ),
         control(
             c,
             "Down",
-            ChannelsMessage::TailMove(index, false),
+            ChannelsMessage::TailMove(index, index + 1),
             editable && index + 1 < count,
             false
         ),
     ]
     .spacing(c.scale(6.));
+    if count >= 4 {
+        actions = actions
+            .push(control(
+                c,
+                "To start",
+                ChannelsMessage::TailMove(index, 0),
+                editable && index > 0,
+                false,
+            ))
+            .push(control(
+                c,
+                "To end",
+                ChannelsMessage::TailMove(index, count - 1),
+                editable && index + 1 < count,
+                false,
+            ));
+    }
     if !entry.locked {
         actions = actions.push(control(
             c,
@@ -251,14 +302,15 @@ fn edit_row<'a>(
             false,
         ));
     }
-    let row: Element<'a, UiMessage> = if compact {
-        column![info, actions.wrap()].spacing(c.scale(8.)).into()
-    } else {
-        row![info, actions]
-            .spacing(c.scale(12.))
-            .align_y(Alignment::Center)
-            .into()
-    };
+    let row: Element<'a, UiMessage> =
+        if compact || (count >= 4 && c.bounds.width < c.scale(840.)) {
+            column![info, actions.wrap()].spacing(c.scale(8.)).into()
+        } else {
+            row![info, actions]
+                .spacing(c.scale(12.))
+                .align_y(Alignment::Center)
+                .into()
+        };
     panel(c, row)
 }
 
