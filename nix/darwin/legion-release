@@ -1,0 +1,36 @@
+#!/bin/sh
+# The ferrex Space's `macos` release recipe (installed by the nix repository's
+# ferrex-macos-release service). It builds the aarch64-darwin player on a Nix builder
+# for that system (kitkat-pro, configured on the workstation) and leaves the outputs the
+# recipe names under build/legion:
+#   ferrex-player-macos-aarch64.zip  the portable, self-contained Ferrex Player.app
+#   ferrex-player-macos.json         {"store_path": ...} of the Nix app, for Macs with Nix
+# The release worker sets LEGION_RELEASE_COMMIT, LEGION_RELEASE_VERSION and
+# LEGION_RELEASE_CODE; they become the package's build info, as for the desktop player.
+set -eu
+
+out=build/legion
+mkdir -p "$out"
+info=$(mktemp -d)
+trap 'rm -rf "$info"' EXIT
+json() { if [ -n "$2" ]; then printf '"%s": %s' "$1" "$2"; else printf '"%s": null' "$1"; fi; }
+quoted() { if [ -n "$1" ]; then printf '"%s"' "$1"; fi; }
+version=${LEGION_RELEASE_VERSION:-}
+code=${LEGION_RELEASE_CODE:-}
+commit=${LEGION_RELEASE_COMMIT:-}
+case "$version$code$commit" in *[!0-9A-Za-z.+-]*) echo "unexpected release identity" >&2; exit 1 ;; esac
+case "$code" in *[!0-9]*) echo "unexpected release code" >&2; exit 1 ;; esac
+printf '{"schema": "ferrex-build-info/1", %s, %s, %s}\n' \
+  "$(json version "$(quoted "$version")")" "$(json code "$code")" \
+  "$(json revision "$(quoted "$commit")")" > "$info/build-info.json"
+
+# The slot checkout is a Git repository: only tracked files enter the build.
+flake=.
+set -- --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
+  --no-write-lock-file --override-input build-info "path:$info"
+player=$(nix "$@" "$flake#packages.aarch64-darwin.ferrex-player")
+bundle=$(nix "$@" "$flake#packages.aarch64-darwin.ferrex-player-macos-zip")
+
+cp "$bundle/ferrex-player-macos-aarch64.zip" "$out/ferrex-player-macos-aarch64.zip"
+chmod 0644 "$out/ferrex-player-macos-aarch64.zip"
+printf '{"store_path": "%s"}\n' "$player" > "$out/ferrex-player-macos.json"
