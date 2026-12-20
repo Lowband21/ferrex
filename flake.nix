@@ -462,6 +462,8 @@
               filter =
                 path: type:
                 !(isGeneratedSource path)
+                # The standalone Mac probe has its own Cargo workspace.
+                && toString path != "${sourceRoot}/spikes/mpv-vulkan-render/moltenvk-probe"
                 && (
                   (sqlxFilter path type)
                   || (migrationsFilter path type)
@@ -892,6 +894,42 @@
           # GStreamer stays linked (playback always depends on it); its plugins come from the
           # pinned 1.28.4 set without the Linux-specific plugins-bad build.
           darwinMpv = pkgsPlayer.ferrexMpv_0_41_0;
+          darwinVulkanMpv = mpvVulkanRenderPrototype.mpv;
+          darwinIcd = "${pkgsPlayer.moltenvk}/share/vulkan/icd.d/MoltenVK_icd.json";
+          darwinVulkanProbe = craneLibPlayer.mkCargoDerivation {
+            inherit src;
+            pname = "ferrex-moltenvk-probe";
+            version = workspaceVersion;
+            strictDeps = true;
+            cargoArtifacts = null;
+            cargoVendorDir = stableCargoVendorDir;
+            nativeBuildInputs = [ pkgsPlayer.pkg-config pkgsPlayer.makeWrapper ];
+            buildInputs = [ darwinVulkanMpv darwinVulkanMpv.dev pkgsPlayer.vulkan-loader ];
+            doInstallCargoArtifacts = false;
+            CARGO_PROFILE = "dev";
+            CARGO_PROFILE_DEV_DEBUG = "0";
+            buildPhaseCargoCommand = ''
+              dir=spikes/mpv-vulkan-render/moltenvk-probe
+              mkdir -p "$dir"
+              cp ${./spikes/mpv-vulkan-render/moltenvk-probe/Cargo.toml} "$dir/Cargo.toml"
+              cp -R ${./spikes/mpv-vulkan-render/moltenvk-probe/src} "$dir/src"
+              cp Cargo.lock "$dir"
+              cargoWithProfile build --offline --manifest-path "$dir/Cargo.toml" --target-dir target
+            '';
+            installPhaseCommand = ''
+              install -Dm755 target/debug/ferrex-moltenvk-probe "$out/bin/ferrex-moltenvk-probe"
+              wrapProgram "$out/bin/ferrex-moltenvk-probe" \
+                --set VK_DRIVER_FILES "${darwinIcd}" \
+                --prefix DYLD_FALLBACK_LIBRARY_PATH : "${pkgsPlayer.vulkan-loader}/lib"
+            '';
+          };
+          darwinVulkanProbeCheck = pkgsPlayer.runCommand "ferrex-moltenvk-import" { } ''
+            mkdir -p "$out"
+            export HOME="$TMPDIR"
+            set -o pipefail
+            ${pkgsPlayer.coreutils}/bin/timeout 90 ${darwinVulkanProbe}/bin/ferrex-moltenvk-probe \
+              | tee "$out/capabilities"
+          '';
           # gst-libav decodes through the same LGPL-only FFmpeg as libmpv, so neither the
           # Nix package nor the portable bundle carries GPL FFmpeg code.
           darwinGstPlugins = [
@@ -1036,6 +1074,9 @@
           darwinPlayerPackages = {
             ferrex-player-macos-zip = darwinPortableZip;
             libmpv = darwinMpv;
+            libmpv-vulkan-render = darwinVulkanMpv;
+            ferrex-moltenvk-probe = darwinVulkanProbe;
+            ferrex-moltenvk-import = darwinVulkanProbeCheck;
             gstreamer_1_28_4 = gst.gstreamer;
             ferrex-player-bin = darwinPlayerBin;
             ferrex-player = darwinPlayer;

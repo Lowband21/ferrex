@@ -98,12 +98,30 @@ mpvUpstreamBase.overrideAttrs (old: {
     EOF
   '';
 
-  doInstallCheck = stdenv.hostPlatform.isLinux;
-  nativeInstallCheckInputs = (old.nativeInstallCheckInputs or [ ]) ++ [
-    binutils
-    python3
+  doInstallCheck = stdenv.hostPlatform.isLinux || stdenv.hostPlatform.isDarwin;
+  mesonFlags = (old.mesonFlags or [ ]) ++ lib.optionals stdenv.hostPlatform.isDarwin [
+    "-Dvulkan=enabled"
   ];
-  installCheckPhase = lib.optionalString stdenv.hostPlatform.isLinux ''
+  nativeInstallCheckInputs = (old.nativeInstallCheckInputs or [ ])
+    ++ lib.optional stdenv.hostPlatform.isLinux binutils ++ [ python3 ];
+  installCheckPhase = if stdenv.hostPlatform.isDarwin then (old.installCheckPhase + ''
+    # Never start the Cocoa executable in a builder without a WindowServer.
+    test -e "$dev/include/mpv/render_vk.h"
+    grep -Fq '#define MPV_CLIENT_API_VERSION MPV_MAKE_VERSION(2, 6)' "$dev/include/mpv/client.h"
+    grep -Fq 'Version: 2.6.0' "$dev/lib/pkgconfig/mpv.pc"
+    grep -q '^#define PL_API_VER 362$' '${libplaceboApi362}/include/libplacebo/config.h'
+    grep -q '^#define PL_HAVE_VULKAN 1' '${libplaceboApi362}/include/libplacebo/config.h'
+    python3 - "$out/lib/libmpv.2.dylib" <<'PY'
+    import ctypes
+    import sys
+
+    mpv = ctypes.CDLL(sys.argv[1])
+    mpv.mpv_client_api_version.restype = ctypes.c_ulong
+    if mpv.mpv_client_api_version() != (2 << 16) | 6:
+        raise SystemExit("expected libmpv client API 2.6")
+    PY
+    echo 'validated Darwin libmpv Vulkan render API 2.6 with libplacebo 362'
+  '') else lib.optionalString stdenv.hostPlatform.isLinux ''
     runHook preInstallCheck
 
     mpv_version="$($out/bin/mpv --no-config --version)"

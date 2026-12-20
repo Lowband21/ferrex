@@ -1,0 +1,16 @@
+[package]
+name = "ferrex-moltenvk-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Separate from the application workspace so Linux never builds this Mac probe.
+[workspace]
+
+[dependencies]
+ash = { version = "0.38", default-features = false, features = ["debug"] }
+ferrex-player-mpv = { path = "../../../crates/ferrex-player-mpv", features = ["linked", "vulkan-render"] }
+foreign-types = "0.5"
+metal = "0.32"
+pollster = "0.4"
+wgpu = { version = "=27.0.1", default-features = false, features = ["std", "metal", "vulkan-portability"] }
