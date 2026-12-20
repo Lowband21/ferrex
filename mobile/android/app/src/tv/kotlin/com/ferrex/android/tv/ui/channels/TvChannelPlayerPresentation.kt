@@ -4,7 +4,7 @@ import com.ferrex.android.core.channels.ChannelBoardReadModel
 import com.ferrex.android.core.channels.ChannelPlaybackContext
 
 /** Presentation of the same admitted Next action; root additionally fences the displayed native host. */
-internal data class TvChannelPlayerPresentation(val nextLabel: String, val nextEnabled: Boolean, val next: () -> Unit)
+internal data class TvChannelPlayerPresentation(val nextLabel: String, val nextEnabled: Boolean, val next: () -> Unit, val confirmation: String? = null)
 
 internal fun tvChannelPlayerPresentation(presentation: TvChannelPresentation, nativeContext: ChannelPlaybackContext): TvChannelPlayerPresentation? {
     if (presentation.model.fence?.binding != nativeContext.binding) return null
@@ -14,6 +14,7 @@ internal fun tvChannelPlayerPresentation(presentation: TvChannelPresentation, na
         null -> false
     }
     if (!matches) return null
-    val label = presentation.board?.advanceLabel ?: return null
-    return TvChannelPlayerPresentation(label, presentation.nextTurnBound, { presentation.actions.nextTurn(); Unit })
+    val board = presentation.board ?: return null
+    return TvChannelPlayerPresentation(board.advanceLabel, presentation.nextTurnBound,
+        next = { presentation.actions.nextTurn() }, confirmation = board.advanceConfirmation)
 }

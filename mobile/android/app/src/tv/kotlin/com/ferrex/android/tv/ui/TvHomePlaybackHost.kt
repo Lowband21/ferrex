@@ -1,6 +1,18 @@
 package com.ferrex.android.tv.ui
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import com.ferrex.android.ui.components.RemoteDialogFocus
+import com.ferrex.android.ui.components.remoteFocusRing
 import androidx.compose.runtime.collectAsState
 import com.ferrex.android.core.playback.PlaybackProgressReporter
 import com.ferrex.android.core.playback.PlaybackResumeProgressProvider
@@ -38,8 +50,27 @@ internal fun TvHomePlaybackHost(
 
     val partyOpen = watchParty?.panel?.collectAsState()?.value == true
     val inParty = watchParty?.state?.collectAsState()?.value?.current != null
+    // Before the queue is attached the compact player may use the board's
+    // Next action. Keep its confirmation tied to the original native launch.
+    val consequence = channelNext?.confirmation
+    var confirmNext by remember(playbackSession, playbackSession.host.launchId, consequence, channelNext?.nextEnabled) {
+        mutableStateOf<(() -> Unit)?>(null)
+    }
+    if (channelNext != null && consequence != null) confirmNext?.let { advance ->
+        val cancel = remember { FocusRequester() }
+        AlertDialog(onDismissRequest = { confirmNext = null },
+            title = { Text(channelNext.nextLabel + "?") },
+            text = { Text(consequence) },
+            dismissButton = {
+                RemoteDialogFocus(true, cancel)
+                TextButton({ confirmNext = null }, Modifier.focusRequester(cancel).remoteFocusRing(true)) { Text("Cancel") }
+            },
+            confirmButton = {
+                TextButton({ confirmNext = null; advance() }, Modifier.remoteFocusRing(true)) { Text(channelNext.nextLabel) }
+            })
+    }
     PlayerScreen(
-        tvDialogVisible = partyOpen,
+        tvDialogVisible = partyOpen || confirmNext != null,
         session = playbackSession,
         chrome = PlayerChrome.Tv,
         onBack = onBack,
@@ -51,7 +82,12 @@ internal fun TvHomePlaybackHost(
 
             TvCompactPlayerControls(position, duration, playing, audio, subtitle, safeFocus,
                 back, seekBack, toggle, seekForward, openAudio, openSubtitle,
-                channelNext = channelNext?.let { next -> next.copy(next = { guarded(next.next) }) },
+                channelNext = channelNext?.let { action ->
+                    action.copy(next = {
+                        if (consequence == null) guarded(action.next)
+                        else guarded { confirmNext = { guarded(action.next) } }
+                    })
+                },
                 onWatchParty = watchParty?.let { { guarded(it::open) } },
                 partyOpen = partyOpen, inParty = inParty,
                 queue = queue.takeUnless { inParty }, onPrevious = previous, onNext = next, onQueue = openQueue, bufferedPositionMs = buffered)

@@ -97,7 +97,20 @@ internal sealed interface ChannelBoardReadModel {
     val board: ChannelBoardPresentation
     val localPlay: ChannelLocalPlayPlan
     val canNextTurn: Boolean
+    val endsRun: Boolean get() = this is Finite && session?.let {
+        it.has_started && it.cursor == it.lineup.entries.lastIndex && it.ticket != null
+    } == true
+    val advanceConfirmation: String? get() = when {
+        endsRun -> "Skipping ends this lineup without marking the title as watched."
+        this is Finite && session?.status == FiniteSessionStatus.NeedsAttention ->
+            "Skip this title without marking it as watched and play the next available title."
+        this is Personal && session?.status == PersonalSessionStatus.NeedsAttention ->
+            if (advanceOne) "Skip this title and continue the replay." else "Leave this unfinished turn for later and play the next available turn."
+        else -> null
+    }
     val advanceLabel: String get() = when {
+        endsRun -> "Skip last title"
+        this is Finite && session?.status == FiniteSessionStatus.NeedsAttention -> "Skip title"
         this is Finite -> "Next title"
         this is Personal && session?.status == PersonalSessionStatus.Waiting -> "Check for episodes"
         this is Personal && advanceOne -> "Next title"
@@ -163,7 +176,24 @@ internal sealed interface ChannelAuthoringReadModel {
 }
 internal data class ChannelFeatureReadModel(val fence: ChannelFeatureFence?, val directory: ChannelDirectoryReadModel?,
     val board: ChannelBoardReadModel?, val authoring: ChannelAuthoringReadModel?, val recovery: ChannelPendingRecord?,
-    val failure: ChannelFailure?, val forecastFailure: ChannelFailure?, val ownedPlayback: Boolean = false)
+    val failure: ChannelFailure?, val forecastFailure: ChannelFailure?, val ownedPlayback: Boolean = false,
+    val playbackMode: ChannelMode? = null) {
+    /** A visit can outlast several deliveries. Metadata and forecast refreshes
+     * may repaint the board without changing the action the viewer saw. */
+    fun samePlaybackAs(shown: ChannelFeatureReadModel): Boolean {
+        val now = board ?: return false
+        val before = shown.board ?: return false
+        if (fence == null || fence != shown.fence || playbackMode != shown.playbackMode ||
+            ownedPlayback != shown.ownedPlayback || now.localPlay != before.localPlay ||
+            now.canNextTurn != before.canNextTurn) return false
+        return when (now) {
+            is ChannelBoardReadModel.Finite -> before is ChannelBoardReadModel.Finite &&
+                now.definition == before.definition && now.session == before.session && now.updated == before.updated
+            is ChannelBoardReadModel.Personal -> before is ChannelBoardReadModel.Personal &&
+                now.definition == before.definition && now.session == before.session && now.advanceOne == before.advanceOne
+        }
+    }
+}
 
 private fun ChannelFeatureState.actionsReady() = binding != null && recoveryRestored && pending == null && !sending &&
     capabilities != null && status !in setOf(ChannelFeatureStatus.Detached, ChannelFeatureStatus.Unsupported)
@@ -251,7 +281,8 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
                 (state.preview as? ChannelAuthoringPreview.Finite)?.value?.takeIf { previewMatches }, canPreview, canPreview && ready && fresh && state.preview is ChannelAuthoringPreview.Finite)
         }
     }
-    return ChannelFeatureReadModel(ChannelFeatureFence(binding, state.scene), directory, board, authoring, state.pending, state.failure, state.forecastFailure, board?.canNextTurn == true && owned != null)
+    return ChannelFeatureReadModel(ChannelFeatureFence(binding, state.scene), directory, board, authoring, state.pending, state.failure, state.forecastFailure, board?.canNextTurn == true && owned != null,
+        playbackMode = state.mode.takeIf { board != null })
 }
 
 private fun localPlayPlan(state: ChannelFeatureState, runtime: ChannelRuntimeReadState): ChannelLocalPlayPlan {

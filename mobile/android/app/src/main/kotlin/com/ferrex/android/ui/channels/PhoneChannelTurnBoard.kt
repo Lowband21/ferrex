@@ -185,7 +185,9 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
     val remote = displayedRemotePlay?.takeIf { it.matches(fence, model) }
     val action = model.localPlay.action
     val otherDevice = model.localPlay.reason == "channel_playback_owned_by_another_device"
-    var confirm by remember(fence, action, otherDevice) { mutableStateOf(false) }
+    var confirm by remember(fence, model, otherDevice) { mutableStateOf(false) }
+    var confirmNext by remember(fence, model) { mutableStateOf(false) }
+    val consequence = model.advanceConfirmation
     val reviewFirst = update != null && !update.canResume
     val label = if (reviewFirst) "Review updated lineup" else if (selectedRemote) "Play channel" else when (action) {
         ChannelLocalPlayAction.TakeOver -> if (otherDevice) "Play here" else "Switch here"
@@ -210,7 +212,9 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
         }
         if (update?.canResume == true) ChannelButton("Review updated lineup") { reviewing = true }
         if (!selectedRemote && !otherDevice && model.canNextTurn) {
-            ChannelButton(model.advanceLabel, onClick = onNext)
+            ChannelButton(model.advanceLabel) {
+                if (consequence == null) onNext() else confirmNext = true
+            }
         }
     }
     val reason = when {
@@ -223,6 +227,11 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
         else -> null
     }
     if (reason != null) Text(reason, color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+    if (confirmNext && consequence != null) AlertDialog(
+        onDismissRequest = { confirmNext = false },
+        title = { Text(model.advanceLabel + "?") }, text = { Text(consequence) },
+        confirmButton = { TextButton({ confirmNext = false; onNext() }) { Text(model.advanceLabel) } },
+        dismissButton = { TextButton({ confirmNext = false }) { Text("Cancel") } })
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Play on this device?") },
         text = { Text("This takes control from the other device and uses the last saved position.") },
         confirmButton = { TextButton({ confirm = false; onPlay() }) { Text("Play here") } },

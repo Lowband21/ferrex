@@ -97,6 +97,10 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
             // slot changes must not hide a retained draft or replace its return scene.
         }
     }
+    fun dispatch(action: (ChannelFeatureFence) -> Unit) {
+        if (fence != null && activeVisit === visit && feature.snapshot().samePlaybackAs(model)) action(fence)
+        else notice = "Playback changed. Check this channel again."
+    }
     val visitingBoard = fence?.scene?.surface == ChannelSurface.TurnBoard
     fun back() {
         if (visitingBoard && (fence == null || onBackFromBoard?.invoke(fence) != true)) feature.controller.showDirectory()
@@ -131,10 +135,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                             notice = "Finish or discard the draft in Channels before editing another channel."
                         else fence?.let(feature::editSelected)
                     },
-                        {
-                            if (fence != null && feature.snapshot().let { it.fence == fence && it.board?.localPlay == model.board.localPlay }) onPlay(fence)
-                            else notice = "Playback changed. Check this channel again."
-                        }, { fence?.let(onNextTurn) }, { if (model.board is ChannelBoardReadModel.Personal) feature.controller.refreshForecast() else fence?.let(feature::reload) }, artwork, recovery,
+                        { dispatch(onPlay) }, { dispatch(onNextTurn) }, { if (model.board is ChannelBoardReadModel.Personal) feature.controller.refreshForecast() else fence?.let(feature::reload) }, artwork, recovery,
                         currentFence = fence, reads = feature.controller.programmeReads, options = options,
                         onUpdated = onUpdated?.let { start -> { choice ->
                             if (!start(choice)) notice = "Couldn’t start this order. Check the selected player and refresh the guide."

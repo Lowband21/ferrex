@@ -30,6 +30,18 @@ class TvChannelPresentationTest {
         null -> error("fixture needs session")
     }
 
+    @Test fun onlyTheLastFiniteDeliveryExplainsThatSkippingEndsTheRun() {
+        val active = model(finite()).board as ChannelBoardReadModel.Finite
+        assertEquals("Skip last title", active.advanceLabel)
+        assertNotNull(active.advanceConfirmation)
+        val session = active.session!!
+        val original = session.lineup.entries.first()
+        val next = original.copy(occurrence_id = CH_SOURCE)
+        val continuing = active.copy(session = session.copy(lineup = session.lineup.copy(entries = listOf(original, next))))
+        assertEquals("Next title", continuing.advanceLabel)
+        assertNull(continuing.advanceConfirmation)
+    }
+
     @Test fun sourceRecoveryRequiresTheExactDisplayedPhaseAndMountedVisit() {
         val original = personal()
         val pending = ChannelPendingRecord(ChannelJournalScope.from(original.binding!!), 1, 2, personalSkip(), true,
@@ -132,8 +144,19 @@ class TvChannelPresentationTest {
         fun view() = tvChannelPresentation({ state }, { model(state, ChannelRuntimeReadState(true, owned(state))) },
             TvChannelPlaybackActions(nextTurn = { advances++; true }), { visible }, { _, _ -> true }, { true }, { false }, {})
         val finiteContext = owned(state) as ChannelPlaybackContext.Finite
+        val last = tvChannelPlayerPresentation(view(), finiteContext)!!
+        assertEquals("Skip last title", last.nextLabel)
+        assertTrue(last.nextEnabled)
+        assertNotNull(last.confirmation)
+        val session = (state.session as ChannelSessionDocument.Finite).session
+        val entry = session.lineup.entries.single()
+        val order = session.lineup.copy(entries = listOf(entry, entry.copy(occurrence_id = CH_SOURCE)))
+        state = state.copy(session = ChannelSessionDocument.Finite(session.copy(lineup = order)))
+        last.next()
+        assertEquals(0, advances)
         val finiteNext = tvChannelPlayerPresentation(view(), finiteContext)!!
         assertEquals("Next title", finiteNext.nextLabel); assertTrue(finiteNext.nextEnabled)
+        assertNull(finiteNext.confirmation)
         finiteNext.next(); assertEquals(1, advances)
         assertNull(tvChannelPlayerPresentation(view(), finiteContext.copy(binding = finiteContext.binding.copy(policyRevision = 99))))
         state = personal()

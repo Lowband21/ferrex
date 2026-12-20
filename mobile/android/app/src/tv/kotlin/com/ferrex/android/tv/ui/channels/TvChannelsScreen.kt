@@ -107,7 +107,7 @@ internal fun TvChannelsScreen(
             if (manager != null && p.board != null) ChannelTools(p, manager, panels, options, focus)
             when (val board = p.board) {
                 is ChannelBoardReadModel.Finite -> ChannelBoard(board.board, p, panels, focus, images, imageLoader, scope,
-                    currentLabel = if (board.updated?.canResume == true) "Current lineup" else "Saved lineup", futureLabel = "Up next", nextLabel = "Next title", forecastList, currentScroll,
+                    currentLabel = if (board.updated?.canResume == true) "Current lineup" else "Saved lineup", futureLabel = "Up next", nextLabel = board.advanceLabel, forecastList, currentScroll,
                     modifier = Modifier.weight(1f))
                 is ChannelBoardReadModel.Personal -> ChannelBoard(board.board, p, panels, focus, images, imageLoader, scope,
                     currentLabel = if (board.session?.replayingItem == true) "Replay" else "Personal channel", futureLabel = "Up next", nextLabel = board.advanceLabel, forecastList, currentScroll,
@@ -409,12 +409,27 @@ private fun PlaybackActions(p: TvChannelPresentation, panels: TvChannelPanels, f
         TvCompactText("Exit the selected channel to start the updated lineup.", TvCompactTextRole.Metadata, maxLines = 3)
     val elsewhere = p.board?.localPlay?.reason == "channel_playback_owned_by_another_device"
     var confirming by remember(p.model.fence, elsewhere, p.state.mode?.revision) { mutableStateOf(false) }
+    var confirmNext by remember(p.model.fence, p.board, p.state.mode?.revision) { mutableStateOf(false) }
+    val consequence = p.board?.advanceConfirmation
+    fun advance() { if (p.nextTurnBound) p.actions.nextTurn() else p.actions.advanceSaved() }
+    if (confirmNext && consequence != null) {
+        androidx.activity.compose.BackHandler { confirmNext = false }
+        TvCompactText(consequence, maxLines = 4)
+        TvButtonRow(listOf(
+            TvButtonAction("cancel", "Cancel", TvActionRole.Back) { confirmNext = false },
+            TvButtonAction("next", nextLabel, TvActionRole.Primary, (p.nextTurnBound || p.savedAdvanceBound) && !elsewhere) {
+                confirmNext = false
+                advance()
+            },
+        ), surfaceKey = "channel-confirm-advance", autoFocus = true, compact = true)
+        return
+    }
     if (elsewhere) TvCompactText(if (confirming) "Take control from the other device?" else "Selected on another device", TvCompactTextRole.Metadata)
     if (confirming) {
         TvButtonRow(listOf(
             TvButtonAction("cancel", "Cancel", TvActionRole.Back) { confirming = false },
             TvButtonAction("takeover", "Play here", TvActionRole.Primary, enabled = p.playBound) { confirming = false; p.actions.play() }
-        ), focusRestorer = focus, surfaceKey = "channel-takeover", autoFocus = true, compact = true)
+        ), surfaceKey = "channel-takeover", autoFocus = true, compact = true)
         return
     }
     TvButtonRow(listOf(
@@ -430,7 +445,7 @@ private fun PlaybackActions(p: TvChannelPresentation, panels: TvChannelPanels, f
             else if (elsewhere) confirming = true else p.actions.play()
         },
         TvButtonAction("next-turn", nextLabel, TvActionRole.Cache, enabled = (p.nextTurnBound || p.savedAdvanceBound) && !elsewhere) {
-            if (p.nextTurnBound) p.actions.nextTurn() else p.actions.advanceSaved()
+            if (consequence == null) advance() else confirmNext = true
         },
     ), focusRestorer = focus, surfaceKey = "channel-playback",
         autoFocus = p.playBound && preferred !in setOf("channel-tools", "channel-current", "channel-upcoming",

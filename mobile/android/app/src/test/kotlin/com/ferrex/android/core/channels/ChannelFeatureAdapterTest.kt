@@ -1393,6 +1393,24 @@ class ChannelFeatureAdapterTest {
             .advanceOne(rig.transport.capability))
     }
 
+    @Test fun delayedGuideActionsCannotUseANewerTicketOrTakeOverAfterASourceChange() = runTest {
+        val rig = FeatureRig(backgroundScope)
+        rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
+        val shown = rig.adapter.snapshot()
+        val board = shown.board as ChannelBoardReadModel.Personal
+        assertTrue(board.canNextTurn)
+        assertNotNull(board.localPlay.action)
+        val expired = shown.copy(board = board.copy(session = board.session!!.copy(
+            ticket = personalTicket().copy(ticket = personalTicket().ticket.copy(directive_id = CH_SOURCE)))))
+        assertTrue(rig.adapter.nextTurn(rig.fence(), expired) is ApiResult.HttpError)
+        val moved = shown.copy(playbackMode = shown.playbackMode!!.copy(device_id = CH_SOURCE))
+        assertTrue(rig.adapter.playLocal(rig.fence(), moved) is ApiResult.HttpError)
+        rig.runtime.owned = ChannelPlaybackContext.Personal(rig.active, 3, 2, personalTicket())
+        assertTrue(rig.adapter.nextTurn(rig.fence(), shown) is ApiResult.HttpError)
+        assertTrue(rig.transport.mutations.isEmpty())
+        assertTrue(rig.runtime.received.isEmpty())
+    }
+
     @Test fun nextTurnUsesTheCapturedActualRuntimeContextWithoutCreatingAnotherCommand() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
         val expected = ChannelPlaybackContext.Personal(rig.active, 3, 2, personalTicket())

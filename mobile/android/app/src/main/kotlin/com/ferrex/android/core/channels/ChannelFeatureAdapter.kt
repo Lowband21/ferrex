@@ -409,13 +409,14 @@ internal class ChannelFeatureAdapter(
         edit(formKey, ChannelFormEdit.ManualMedia(manual.media_ids + option.mediaId))
     }
     /** Success reports local admission, never HTTP acknowledgement or observed native playback. */
-    suspend fun playLocal(fence: ChannelFeatureFence): ApiResult<Unit> {
+    suspend fun playLocal(fence: ChannelFeatureFence, shown: ChannelFeatureReadModel? = null): ApiResult<Unit> {
         val plan = synchronized(lock) {
             if (!accepts(fence)) null else {
                 val owned = runtime.readState()
                 val state = controller.admittedState()
-                val model = channelFeatureReadModel(state, form.value, names.values.toList(), owned, identityResolver, now()).board
-                model?.takeIf { it.localPlay.action != null }?.let { it to owned }
+                val model = channelFeatureReadModel(state, form.value, names.values.toList(), owned, identityResolver, now())
+                model.board?.takeIf { it.localPlay.action != null && (shown == null || model.samePlaybackAs(shown)) }
+                    ?.let { it to owned }
             }
         } ?: return ApiResult.HttpError(409, "Current channel action is unavailable")
         val model = plan.first; val outgoing = plan.second.ownedContext
@@ -458,8 +459,10 @@ internal class ChannelFeatureAdapter(
         else ApiResult.HttpError(409, "Lineup changed. Review it again.")
     }
 
-    suspend fun nextTurn(fence: ChannelFeatureFence): ApiResult<Unit> {
-        val model = synchronized(lock) { if (!accepts(fence)) null else snapshot().board } ?: return ApiResult.HttpError(409, "Current channel is unavailable")
+    suspend fun nextTurn(fence: ChannelFeatureFence, shown: ChannelFeatureReadModel? = null): ApiResult<Unit> {
+        val model = synchronized(lock) {
+            if (!accepts(fence)) null else snapshot().takeIf { shown == null || it.samePlaybackAs(shown) }?.board
+        } ?: return ApiResult.HttpError(409, "Current channel is unavailable")
         if (!model.canNextTurn) return ApiResult.HttpError(409, "Current channel action is unavailable")
         val owned = runtime.readState().ownedContext
         if (owned != null) {

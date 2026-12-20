@@ -212,7 +212,7 @@ internal class AndroidConnectedPlaybackRoot(
                 if (!host.resolveSourceChange()) ApiResult.NetworkError("Transfer source outcome is still unconfirmed")
                 else if (updated != null && remote.party.continuous) ApiResult.HttpError(409, "A watch party is active")
                 else if (updated != null) channelFeature.playUpdated(updated)
-                else if (nextTurn) channelFeature.nextTurn(fence) else channelFeature.playLocal(fence)
+                else if (nextTurn) channelFeature.nextTurn(fence, model) else channelFeature.playLocal(fence, model)
             }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { ApiResult.NetworkError("Channel action unavailable") }
