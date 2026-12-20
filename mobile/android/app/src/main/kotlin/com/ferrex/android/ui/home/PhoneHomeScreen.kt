@@ -346,7 +346,7 @@ internal fun PhoneHomeScreen(
                 is com.ferrex.android.core.channels.ChannelPlaybackContext.Personal -> owned.ticket.ticket.channel_id
             }
             if (owned.binding == request.binding && id == request.scene.channelId &&
-                channelFeature?.currentFence()?.binding == request.binding && routes.selectedDetailRoute == null &&
+                channelFeature?.currentFence() == request && routes.selectedDetailRoute == null &&
                 routes.selectedDestination == (if (fromHome) PhoneShellDestination.Home else PhoneShellDestination.Channels)) {
                 playbackSession.activeRoute?.let {
                     if (!fromHome) channelReturnId = id

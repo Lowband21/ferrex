@@ -671,7 +671,13 @@ internal class ChannelController(
                         fail("channel_response_invalid", ChannelDelivery.ReadOnly); return@launch
                     }
                     val retained = retainedSessions[id]
-                    if (retained != null && retained.revision > session.revision) return@launch
+                    if (retained != null && retained.revision > session.revision) {
+                        // The mode or a checkpoint is newer than this board. A Home play
+                        // waits for Loading to end, so finish the read without replacing it.
+                        if (mutableState.value.pending == null && !mutableState.value.sending)
+                            fail("channel_session_revision_changed", ChannelDelivery.ReadOnly)
+                        return@launch
+                    }
                     retainedSessions[id] = session
                     val future = (session as? ChannelSessionDocument.Personal)?.session?.future
                     change { it.copy(selected = definition, session = session,
@@ -822,6 +828,15 @@ internal class ChannelController(
             (retainedSessions[expected.channel_id] as? ChannelSessionDocument.Finite)?.session != expected ||
             (state.session as? ChannelSessionDocument.Finite)?.session != expected || !expected.acceptsUpcoming(order)) return false
         finite(fence.binding, expected.channel_id, FiniteCommand.ApplyUpcoming(expected.channel_id, order))
+    }
+
+    /** A local source handoff can fail before there is a command to recover.
+     * Leave server errors and in-flight commands under their own recovery UI. */
+    fun playbackDispatchFailed(fence: ChannelFeatureFence) = synchronized(lock) {
+        val state = admittedState()
+        if (state.binding == fence.binding && state.scene == fence.scene && state.scene.surface == ChannelSurface.TurnBoard &&
+            state.status == ChannelFeatureStatus.Ready && state.failure == null && state.pending == null && !state.sending)
+            fail("channel_dispatch_failed")
     }
 
     fun releaseSelection(fence: ChannelFeatureFence, mode: ChannelMode): Boolean = synchronized(lock) {

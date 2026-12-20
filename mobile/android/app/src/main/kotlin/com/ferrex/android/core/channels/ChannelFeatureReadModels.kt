@@ -165,13 +165,20 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
         ready && capabilities?.finiteSupported == true, ready && capabilities?.personalSupported == true, archived)
     val owned = runtime.ownedContext?.takeIf { it.binding == binding }
     val board = state.board(resolver)?.let { presentation ->
-        val play = if (runtime.localDestinationSelected) localPlayPlan(state, runtime) else ChannelLocalPlayPlan(null, "channel_selected_destination_requires_companion")
+        val checking = state.status == ChannelFeatureStatus.Loading || state.failure?.let {
+            it.code == "channel_session_revision_changed" && it.delivery == ChannelDelivery.ReadOnly
+        } == true
+        val play = when {
+            checking -> ChannelLocalPlayPlan(null, "channel_waiting_for_current_session")
+            runtime.localDestinationSelected -> localPlayPlan(state, runtime)
+            else -> ChannelLocalPlayPlan(null, "channel_selected_destination_requires_companion")
+        }
         val owns = when (owned) {
             is ChannelPlaybackContext.Finite -> owned.ticket.channel_id == presentation.channelId && (state.session as? ChannelSessionDocument.Finite)?.session?.ticket == owned.ticket
             is ChannelPlaybackContext.Personal -> owned.ticket.ticket.channel_id == presentation.channelId && (state.session as? ChannelSessionDocument.Personal)?.session?.ticket == owned.ticket
             null -> false
         }
-        val canAdvance = ready && runtime.localDestinationSelected && (runtime.ownedContext == null || owns) &&
+        val canAdvance = ready && !checking && runtime.localDestinationSelected && (runtime.ownedContext == null || owns) &&
             state.mode?.active_channel_id == presentation.channelId && state.mode.device_id == binding.deviceId
         when (val definition = state.selected) {
             is ChannelDocument.Finite -> {

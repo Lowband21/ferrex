@@ -98,10 +98,11 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
             // slot changes must not hide a retained draft or replace its return scene.
         }
     }
+    val visitingBoard = fence?.scene?.surface == ChannelSurface.TurnBoard
     fun back() {
-        if (model.board != null && (fence == null || onBackFromBoard?.invoke(fence) != true)) feature.controller.showDirectory()
+        if (visitingBoard && (fence == null || onBackFromBoard?.invoke(fence) != true)) feature.controller.showDirectory()
     }
-    BackHandler(enabled = form == null && model.board != null) { back() }
+    BackHandler(enabled = form == null && visitingBoard) { back() }
     PhoneChannelTheme {
         val artwork: PhoneChannelArtwork = { key, title, artModifier ->
             DisposableEffect(binding, key) {
@@ -160,6 +161,17 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                         }),
                         displayedRemotePlay = fence?.let { displayedRemotePlay(it, model.board!!) },
                         onVisibleProgramme = { keys -> fence?.let { feature.showProgrammeViewport(it, keys) } })
+                }
+                visitingBoard -> Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    TextButton(::back) { Text("‹ Channels") }
+                    recovery()
+                    if (state.status == ChannelFeatureStatus.Loading) {
+                        ChannelHeading("Checking this channel…")
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    } else if (model.failure == null && model.recovery == null && state.status != ChannelFeatureStatus.Unsupported) {
+                        Text("This channel is unavailable.")
+                        ChannelButton("Reload", onClick = { fence?.let(feature::reload) })
+                    }
                 }
                 choosingFollow && canFollow && fence != null -> FollowSeriesPicker(feature, fence, library, artwork,
                     active = { activeVisit === visit }, onBack = { choosingFollow = false })

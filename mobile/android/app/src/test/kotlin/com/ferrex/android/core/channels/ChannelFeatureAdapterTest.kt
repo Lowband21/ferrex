@@ -1381,6 +1381,40 @@ class ChannelFeatureAdapterTest {
         assertEquals(listOf(expected, expected), rig.runtime.launchRetries); assertEquals(expected, rig.runtime.owned)
         assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
     }
+    @Test fun lateSessionReadFinishesLoadingWithoutEnablingPlaybackOrBorrowingAnotherVisit() = runTest {
+        val delegate = FakeChannelTransport()
+        var revision = 1L
+        val transport = object : ChannelTransport by delegate {
+            override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) =
+                ChannelResult.Success(ChannelSessionDocument.Personal(personalSession(binding, revision = revision)))
+        }
+        val controller = ChannelController(transport, MemoryChannelStore(), backgroundScope, { true }, RecordingChannelEffects())
+        val feature = ChannelFeatureAdapter(controller, FeatureSources(), FeatureRuntime(), { _, _, _ -> null }, backgroundScope)
+        controller.bind(channelBinding()); runCurrent()
+        controller.open(CH_CHANNEL)
+        val initial = feature.snapshot()
+        assertEquals(ChannelFeatureStatus.Loading, controller.admittedState().status)
+        assertNull(initial.board!!.localPlay.action)
+        assertFalse(initial.board!!.canNextTurn)
+        runCurrent()
+        assertEquals(ChannelFeatureStatus.Failed, controller.admittedState().status)
+        assertEquals("channel_session_revision_changed", feature.snapshot().failure?.code)
+        assertEquals(2L, controller.retainedSession(CH_CHANNEL)!!.revision)
+        assertTrue(feature.playLocal(initial.fence!!) is ApiResult.HttpError)
+        assertFalse(feature.snapshot().board!!.canNextTurn)
+        controller.playbackDispatchFailed(initial.fence!!)
+        assertEquals("channel_session_revision_changed", feature.snapshot().failure?.code)
+        revision = 2
+        assertTrue(feature.reload(initial.fence!!)); runCurrent()
+        assertNotNull(feature.snapshot().board!!.localPlay.action)
+        controller.playbackDispatchFailed(initial.fence!!)
+        assertEquals("channel_dispatch_failed", feature.snapshot().failure?.code)
+        controller.open(CH_CHANNEL); runCurrent()
+        controller.playbackDispatchFailed(initial.fence!!)
+        assertNull(feature.snapshot().failure)
+        assertTrue(delegate.mutations.isEmpty())
+    }
+
     @Test fun updatedOrderRequiresAnExplicitCurrentReviewAndResumeKeepsTheOldRun() = runTest {
         val media = CollectionMediaId("movie", CH_MEDIA)
         val first = FiniteEntry(CH_OCCURRENCE, media, "Before", 100_000, 0, media)

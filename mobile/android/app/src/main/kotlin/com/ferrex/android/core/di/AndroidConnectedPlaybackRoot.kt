@@ -216,8 +216,10 @@ internal class AndroidConnectedPlaybackRoot(
             }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { ApiResult.NetworkError("Channel action unavailable") }
-            if (result !is ApiResult.Success && !closed.get() && current(fence.binding) && channelFeature.currentFence() == fence)
+            if (result !is ApiResult.Success && !closed.get() && current(fence.binding) && channelFeature.currentFence() == fence) {
                 channelDispatchFailureMutable.value = ChannelDispatchFailure(fence, nextTurn)
+                channels.playbackDispatchFailed(fence)
+            }
         }
         return true
     }
