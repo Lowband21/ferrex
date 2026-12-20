@@ -1,6 +1,9 @@
 //! Local guide preferences and server facts. Titles in this table are only
 //! the current authorized occurrence. Forecasts belong to the board.
 use super::{Effect, Message, PersonalState, ReadRequest, model::*};
+use crate::domains::search::keyboard::{
+    QueryEdit, TenFootKeyboardAction, TenFootKeyboardKey, TenFootKeyboardState,
+};
 use ferrex_core::api::types::channels as wire;
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -129,6 +132,7 @@ pub struct Archive {
 pub struct Guide {
     pub filter: Filter,
     pub query: String,
+    pub finding: Option<(Uuid, String)>,
     pub creating: bool,
     pub generation: Uuid,
     pub facts: GuideFacts,
@@ -139,7 +143,14 @@ pub struct Guide {
 
 impl Guide {
     pub fn rows<'a>(&self, rows: &'a [ChannelRow]) -> Vec<&'a ChannelRow> {
-        let query = self.query.trim().to_lowercase();
+        self.matching(rows, &self.query)
+    }
+    pub fn matching<'a>(
+        &self,
+        rows: &'a [ChannelRow],
+        phrase: &str,
+    ) -> Vec<&'a ChannelRow> {
+        let query = phrase.trim().to_lowercase();
         let mut result = rows
             .iter()
             .filter(|row| {
@@ -176,6 +187,8 @@ impl Guide {
 #[derive(Debug, Clone)]
 pub enum Action {
     Search(String),
+    Find,
+    Key(Uuid, TenFootKeyboardKey),
     Show(Filter),
     Create,
     Ask(Archive),
@@ -206,6 +219,28 @@ fn valid(state: &PersonalState, change: Archive) -> bool {
             .find(|r| r.id == change.id)
             .and_then(|r| state.guide.offer(r))
             == Some(change)
+}
+
+/// A finite lineup can also have unsaved work in its own editor. Recheck
+/// at dispatch time as well as when the guide is drawn.
+pub(crate) fn can_archive(
+    state: &PersonalState,
+    root: &crate::state::State,
+    change: Archive,
+) -> bool {
+    if !valid(state, change) || state.authority.is_none() {
+        return false;
+    }
+    let finite = &root.domains.ui.state.channels;
+    change.personal
+        || (!finite.busy
+            && finite
+                .draft
+                .as_ref()
+                .and_then(|d| d.editing)
+                .is_none_or(|(id, _)| id != change.id)
+            && (finite.selected != Some(change.id)
+                || finite.upcoming.is_none()))
 }
 
 pub fn update(state: &mut PersonalState, action: Action) -> Vec<Effect> {
@@ -271,7 +306,39 @@ pub fn update(state: &mut PersonalState, action: Action) -> Vec<Effect> {
         return vec![];
     }
     match action {
-        Action::Search(s) => state.guide.query = s,
+        Action::Search(s) => {
+            state.guide.finding = None;
+            state.guide.query = s;
+        }
+        Action::Find if state.visible => {
+            state.guide.finding =
+                Some((Uuid::new_v4(), state.guide.query.clone()));
+        }
+        Action::Key(visit, key) => {
+            let Some((owner, query)) = &mut state.guide.finding else {
+                return vec![];
+            };
+            if !state.visible || visit != *owner {
+                return vec![];
+            }
+            match TenFootKeyboardState::action_for_key(key) {
+                TenFootKeyboardAction::Edit(edit) => match edit {
+                    QueryEdit::Insert(text) => query.push_str(&text),
+                    QueryEdit::Backspace => {
+                        query.pop();
+                    }
+                    QueryEdit::Clear => query.clear(),
+                },
+                TenFootKeyboardAction::ExecuteSearch => {
+                    state.guide.query = query.trim().to_owned();
+                    state.guide.finding = None;
+                }
+                TenFootKeyboardAction::CloseKeyboard => {
+                    state.guide.finding = None
+                }
+            }
+        }
+        Action::Cancel => state.guide.finding = None,
         Action::Show(filter) => state.guide.filter = filter,
         Action::Create => state.guide.creating = !state.guide.creating,
         Action::Ask(change) if valid(state, change) => {
@@ -371,6 +438,37 @@ mod tests {
         assert!(s.guide.rows(&s.channels).is_empty());
         update(&mut s, Action::Search("morning".into()));
         assert_eq!(s.guide.rows(&s.channels)[0].id, one);
+    }
+
+    #[test]
+    fn couch_find_cancels_locally_and_ignores_late_keystrokes() {
+        use TenFootKeyboardKey as K;
+        let (mut s, one, _) = populated();
+        update(&mut s, Action::Search("train".into()));
+        update(&mut s, Action::Find);
+        let first = s.guide.finding.as_ref().unwrap().0;
+        for key in [K::Clear, K::Character('T'), K::Done] {
+            assert!(update(&mut s, Action::Key(first, key)).is_empty());
+        }
+        assert_eq!(s.guide.query, "train");
+        assert!(s.guide.finding.is_none());
+        update(&mut s, Action::Find);
+        let second = s.guide.finding.as_ref().unwrap().0;
+        update(&mut s, Action::Key(first, K::Clear));
+        assert_eq!(s.guide.finding.as_ref().unwrap().1, "train");
+        for key in [
+            K::Clear,
+            K::Character('X'),
+            K::Backspace,
+            K::Character('D'),
+            K::Character('O'),
+            K::Search,
+        ] {
+            assert!(update(&mut s, Action::Key(second, key)).is_empty());
+        }
+        assert_eq!(s.guide.query, "do");
+        assert!(!s.guide.rows(&s.channels).iter().any(|row| row.id == one));
+        assert_eq!(s.guide.rows(&s.channels).len(), 1);
     }
 
     #[test]

@@ -19,8 +19,24 @@ pub fn key_id(row: usize, column: usize) -> iced::widget::Id {
 }
 
 pub fn view(state: &State) -> Element<'_, DomainMessage> {
-    let sizes = &state.domains.ui.state.size_provider;
     let keyboard = &state.domains.search.state.tenfoot_keyboard;
+    render(state, key_id, |key| {
+        (
+            search_keyboard::key_label(state, key),
+            search_keyboard::key_message(state, key),
+            keyboard.is_focused(key),
+        )
+    })
+}
+
+/// Let each surface keep its own query and lifetime while reusing the TV
+/// keyboard layout. Guide keystrokes must never reach global search.
+pub(in crate::domains::ui::views::tenfoot) fn render(
+    state: &State,
+    id: impl Fn(usize, usize) -> iced::widget::Id,
+    control: impl Fn(TenFootKeyboardKey) -> (String, DomainMessage, bool),
+) -> Element<'_, DomainMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
     let surfaces = SurfaceTokens::from_sizes(sizes);
     let mut keys = column![].spacing(sizes.scale(6.0));
     for (row_index, keys_in_row) in
@@ -36,13 +52,14 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                 | TenFootKeyboardKey::Done => 2,
                 _ => 1,
             };
+            let (label, message, selected) = control(key);
             line = line.push(
                 container(controls::action_with_width(
                     state,
-                    key_id(row_index, column_index),
-                    search_keyboard::key_label(state, key),
-                    Some(search_keyboard::key_message(state, key)),
-                    keyboard.is_focused(key),
+                    id(row_index, column_index),
+                    label,
+                    Some(message),
+                    selected,
                     Length::Fill,
                 ))
                 .width(Length::FillPortion(portion)),

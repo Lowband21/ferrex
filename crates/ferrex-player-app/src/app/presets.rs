@@ -151,6 +151,14 @@ pub enum PlayerScenario {
     SettingsDevices,
     /// 10-foot home surface with seeded rails.
     TenFootHome,
+    /// Remote guide with an active channel and several saved positions.
+    TenFootChannelsBrowse,
+    /// Remote channel starters with a handoff to each editor.
+    TenFootChannelsCreate,
+    /// Remote programme with saved progress and a multi-item turn.
+    TenFootChannelsTurn,
+    /// Remote fixed lineup with its original session.
+    TenFootChannelsLineup,
     /// 10-foot movie detail surface with seeded media.
     TenFootDetail,
     /// 10-foot season detail surface restored to its episode rail.
@@ -185,7 +193,7 @@ impl std::fmt::Display for PlayerScenario {
 
 impl PlayerScenario {
     /// Canonical scenarios exposed to agents.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 45] = [
         Self::FirstRunAuth,
         Self::UserSelection,
         Self::DesktopLibraryHome,
@@ -215,6 +223,10 @@ impl PlayerScenario {
         Self::DesktopEpisodeDetailScrolled,
         Self::SettingsDevices,
         Self::TenFootHome,
+        Self::TenFootChannelsBrowse,
+        Self::TenFootChannelsCreate,
+        Self::TenFootChannelsTurn,
+        Self::TenFootChannelsLineup,
         Self::TenFootDetail,
         Self::TenFootSeasonDetailScrolled,
         Self::PlayerLoadingOverlay,
@@ -271,6 +283,10 @@ impl PlayerScenario {
             }
             Self::SettingsDevices => "SettingsDevices",
             Self::TenFootHome => "TenFootHome",
+            Self::TenFootChannelsBrowse => "TenFootChannelsBrowse",
+            Self::TenFootChannelsCreate => "TenFootChannelsCreate",
+            Self::TenFootChannelsTurn => "TenFootChannelsTurn",
+            Self::TenFootChannelsLineup => "TenFootChannelsLineup",
             Self::TenFootDetail => "TenFootDetail",
             Self::TenFootSeasonDetailScrolled => "TenFootSeasonDetailScrolled",
             Self::PlayerLoadingOverlay => "PlayerLoadingOverlay",
@@ -373,6 +389,18 @@ impl PlayerScenario {
             }
             Self::SettingsDevices => {
                 "Authenticated settings surface showing deterministic devices"
+            }
+            Self::TenFootChannelsCreate => {
+                "Remote starting points for setup in the desktop editor"
+            }
+            Self::TenFootChannelsBrowse => {
+                "Remote guide with personal channels and fixed lineups"
+            }
+            Self::TenFootChannelsTurn => {
+                "Remote programme with a committed turn and preview"
+            }
+            Self::TenFootChannelsLineup => {
+                "Remote lineup controls with a saved position"
             }
             Self::TenFootHome => {
                 "10-foot home screen with populated hero, media, and library rails"
@@ -523,7 +551,11 @@ impl PlayerScenario {
             Self::DesktopPairDiscovery | Self::DesktopPairComparison => {
                 pair::state(config)
             }
-            Self::DesktopChannelsBrowse
+            Self::TenFootChannelsBrowse
+            | Self::TenFootChannelsCreate
+            | Self::TenFootChannelsTurn
+            | Self::TenFootChannelsLineup
+            | Self::DesktopChannelsBrowse
             | Self::DesktopChannelsTurn
             | Self::DesktopChannelsSchedule
             | Self::DesktopChannelsCreate

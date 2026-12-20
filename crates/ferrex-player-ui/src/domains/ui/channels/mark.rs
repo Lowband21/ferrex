@@ -97,3 +97,85 @@ pub(crate) fn mark<'a, M: 'a>(
     })
     .into()
 }
+
+/// Match the first choices on phone and TV. A single control covers both
+/// the heading and explanation, with one focus target per offered choice.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Starter {
+    Personal,
+    Lineup,
+    Reruns,
+    Following,
+}
+impl Starter {
+    pub(crate) fn view<'a, M: Clone + 'static>(
+        self,
+        c: super::authoring::personal::PresentationContext<'a>,
+        title: &'static str,
+        explanation: &'static str,
+        message: Option<M>,
+        id: iced::widget::Id,
+    ) -> Element<'a, M> {
+        use crate::common::ui_utils::{Icon, icon_text_with_size};
+        use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
+        use iced::{
+            Alignment, Border,
+            widget::{button, column, row},
+        };
+        let enabled = message.is_some();
+        let remote = c.root.interface_mode.is_tenfoot();
+        let scale = if remote { 1.5 } else { 1. };
+        let p = c.palette;
+        let (glyph, ink) = match self {
+            Self::Personal => (Icon::Repeat, Color::from_rgb8(114, 221, 204)),
+            Self::Reruns => (Icon::Star, Color::from_rgb8(243, 181, 137)),
+            Self::Following => (Icon::Tv, Color::from_rgb8(195, 220, 145)),
+            Self::Lineup => (Icon::ListVideo, Color::from_rgb8(168, 186, 255)),
+        };
+        let ink = if enabled { ink } else { p.muted };
+        let header = row![
+            icon_text_with_size(glyph, c.scale(21. * scale)).color(ink),
+            c.label(title, 17. * scale)
+                .font(Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..Font::DEFAULT
+                })
+                .width(Length::Fill),
+            icon_text_with_size(Icon::ChevronRight, c.scale(17. * scale))
+                .color(ink)
+        ]
+        .align_y(Alignment::Center)
+        .spacing(c.scale(10. * scale));
+        let body = column![header, c.muted(explanation, 14. * scale)]
+            .width(Length::Fill)
+            .spacing(c.scale(7. * scale));
+        let action = button(body)
+            .padding(c.scale(14. * scale))
+            .width(Length::Fill)
+            .on_press_maybe(message.clone())
+            .style(move |_, status| {
+                let hovered = matches!(
+                    status,
+                    button::Status::Hovered | button::Status::Pressed
+                );
+                button::Style {
+                    background: Some(
+                        if hovered { p.raised } else { p.panel }.into(),
+                    ),
+                    text_color: p.ink,
+                    border: Border {
+                        color: if hovered { ink } else { p.line },
+                        width: 1.,
+                        radius: 10.0.into(),
+                    },
+                    ..Default::default()
+                }
+            });
+        let action = container(action).id(id.clone()).width(Length::Fill);
+        if let Some(message) = message {
+            keyboard_action_with_id(action, message, c.scale(1.), id)
+        } else {
+            action.into()
+        }
+    }
+}

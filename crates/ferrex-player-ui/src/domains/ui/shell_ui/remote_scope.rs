@@ -679,6 +679,24 @@ struct NativeOperation {
     action: crate::common::focus::SpatialAction,
     result: Option<NativeOutcome>,
 }
+// Native operations and the rendered scope must agree, including on the
+// confirmation and the guide keyboard. Text never belongs in a scene ID.
+fn channel_scene(
+    personal: &crate::domains::ui::channels::authoring::personal::PersonalState,
+) -> String {
+    let base = format!("channels:{:?}", personal.presentation.route);
+    if personal.guide.finding.is_some() {
+        format!("{base}:find")
+    } else if let Some(pending) = personal.guide.confirm {
+        format!("{base}:confirm:{}", pending.id)
+    } else if personal.channels.is_empty() && matches!(personal.presentation.route,crate::domains::ui::channels::authoring::personal::model::Route::Directory) {
+        format!("{base}:empty")
+    } else if personal.guide.creating {
+        format!("{base}:create")
+    } else {
+        base
+    }
+}
 pub fn current_scene(state: &State) -> Option<String> {
     if crate::domains::ui::channels::player_recovery_visible(state) {
         return Some(format!(
@@ -708,7 +726,7 @@ pub fn current_scene(state: &State) -> Option<String> {
     Some(if channels.personal_finite {
         format!("finite-channel:{:?}:{}", channels.selected, channels.epoch)
     } else {
-        format!("channels:{:?}", channels.personal.presentation.route)
+        channel_scene(&channels.personal)
     })
 }
 pub fn input(
@@ -1981,14 +1999,83 @@ pub fn channels<'a>(
         return scope(state, content, scene, preferred, false);
     }
     let current = &state.domains.ui.state.channels.personal;
-    let scene = format!("channels:{:?}", current.presentation.route);
+    let scene = channel_scene(current);
     let preferred =
         if crate::domains::ui::channels::playback_recovery_available(state) {
             Some(crate::domains::ui::channels::playback_recovery_id())
+        } else if current.guide.finding.is_some() {
+            Some(Id::from("channel-guide-key:0:0"))
+        } else if current.guide.confirm.is_some()
+            && matches!(
+                current.presentation.route,
+                personal::model::Route::Directory
+            )
+        {
+            Some(personal::action_id(&personal::Message::Guide(
+                personal::guide::Action::Cancel,
+            )))
+        } else if matches!(
+            current.presentation.route,
+            personal::model::Route::Directory
+        ) && (current.guide.creating || current.channels.is_empty())
+        {
+            Some(Id::from(if current.draft.is_some() {
+                "tenfoot-channels-retained-draft"
+            } else if current.limits.is_some() {
+                "tenfoot-personal-editor"
+            } else {
+                "tenfoot-lineup-editor"
+            }))
+        } else if current.current_board().is_some()
+            && current.section != personal::programme::Section::Programme
+        {
+            Some(personal::action_id(&personal::Message::Programme(
+                personal::programme::Action::Switch {
+                    scene: current.scene,
+                    section: current.section,
+                },
+            )))
         } else if let Some(board) = current.current_board() {
             Some(personal::action_id(&personal::Message::Play(
                 board.channel_id,
             )))
+        } else if matches!(
+            current.presentation.route,
+            personal::model::Route::Directory
+        ) {
+            // Keep the last opener when returning from its board. On first
+            // entry use the selected programme at the top of the guide.
+            let rows = current.guide.rows(&current.channels);
+            let mut available = rows.iter().copied().filter(|row| {
+                !row.archived && (!row.personal || current.limits.is_some())
+            });
+            let first = available.next();
+            let last = match current.presentation.focus {
+                Some(personal::model::FocusKey::Channel(id)) => Some(id),
+                _ => None,
+            };
+            available
+                .find(|row| Some(row.id) == last)
+                .or(first)
+                .map(|row| {
+                    personal::focus_id(&personal::model::FocusKey::Channel(
+                        row.id,
+                    ))
+                })
+                .or_else(|| {
+                    rows.first().and_then(|row| current.guide.offer(row)).map(
+                        |change| {
+                            personal::action_id(&personal::Message::Guide(
+                                personal::guide::Action::Ask(change),
+                            ))
+                        },
+                    )
+                })
+                .or_else(|| {
+                    Some(personal::action_id(&personal::Message::Guide(
+                        personal::guide::Action::Show(current.guide.filter),
+                    )))
+                })
         } else {
             current.presentation.focus.as_ref().map(personal::focus_id)
         };

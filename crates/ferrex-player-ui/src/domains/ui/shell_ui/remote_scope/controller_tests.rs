@@ -2848,6 +2848,169 @@ async fn d6_home_native_rows_reveal_current_occurrence_after_resize_and_menu_ret
 }
 
 #[tokio::test]
+async fn channels_guide_remote_find_and_archive_have_their_own_back_target() {
+    use crate::domains::ui::{
+        channels::{
+            self,
+            authoring::personal::{
+                self,
+                guide::{Action, Facts},
+                model::*,
+            },
+        },
+        types::ViewState,
+    };
+    let mut state = Box::new(
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await,
+    );
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.ui.state.view = ViewState::Channels;
+    state
+        .windows
+        .set(WindowKind::Main, iced::window::Id::unique());
+    drop(channels::personal_root::synchronize(&mut state));
+    let ask = {
+        let channels = &mut state.domains.ui.state.channels;
+        channels.personal_io = None;
+        channels.personal_runtime = None;
+        let p = &mut channels.personal;
+        p.reads = Default::default();
+        p.capability_checked = true;
+        p.presentation.route = Route::Directory;
+        for title in ["Early shows", "Afternoon", "Evening films", "Late night"]
+        {
+            let id = uuid::Uuid::new_v4();
+            p.channels.push(ChannelRow {
+                id,
+                title: title.into(),
+                personal: false,
+                archived: false,
+            });
+            p.guide.facts.insert(id, Facts::new(1, 2));
+        }
+        p.guide.facts.get_mut(&p.channels[2].id).unwrap().selected = true;
+        p.presentation.focus = Some(FocusKey::NewChannel);
+        p.guide.offer(&p.channels[0]).unwrap()
+    };
+    let mut frame = Frame::new(state).await;
+    frame.size = Size::new(1440., 900.);
+    frame.state.window_size = frame.size;
+    frame.state.domains.ui.state.size_provider =
+        SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    let active = frame.state.domains.ui.state.channels.personal.channels[2].id;
+    let first = personal::focus_id(&FocusKey::Channel(active));
+    frame.assert_native_action_visible(&first);
+    assert!(
+        frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|node| node.id == first && node.focused)
+    );
+    let id = |action| personal::action_id(&personal::Message::Guide(action));
+    frame.click_input_control(id(Action::Find)).await;
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    frame.assert_native_action_visible(&Id::from("channel-guide-key:0:0"));
+    frame.controller(SpatialAction::Activate).await;
+    assert_eq!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .guide
+            .finding
+            .as_ref()
+            .unwrap()
+            .1,
+        "a"
+    );
+    frame.controller(SpatialAction::Back).await;
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    assert!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .guide
+            .finding
+            .is_none()
+    );
+    assert!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .guide
+            .query
+            .is_empty()
+    );
+    frame.click_input_control(id(Action::Ask(ask))).await;
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    frame.assert_native_action_visible(&id(Action::Cancel));
+    frame.controller(SpatialAction::Back).await;
+    let channels = &frame.state.domains.ui.state.channels.personal;
+    assert_eq!(channels.presentation.route, Route::Directory);
+    assert!(
+        channels.guide.confirm.is_none() && channels.guide.sending.is_none()
+    );
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::Channels
+    ));
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    frame
+        .click_input_control(personal::focus_id(&FocusKey::NewChannel))
+        .await;
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    assert!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .guide
+            .creating
+    );
+    frame.controller(SpatialAction::Back).await;
+    assert!(
+        !frame
+            .state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .guide
+            .creating
+    );
+    assert!(frame.state.interface_mode.is_tenfoot());
+}
+
+#[tokio::test]
 async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_current_guards()
  {
     use crate::domains::ui::{

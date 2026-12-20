@@ -250,6 +250,23 @@ impl<'a> Context<'a> {
     pub fn item_subtitle(self, item: &ItemView) -> Option<String> {
         self.media_subtitle(item.media_id, item.subtitle.as_deref())
     }
+    pub fn turn_caption(
+        self,
+        turn: &super::model::TurnView,
+        item: &ItemView,
+    ) -> String {
+        let progress = progress_label(turn.progress);
+        let source = turn.source_title.trim();
+        if self.item_subtitle(item).is_some_and(|label| {
+            label.trim().strip_prefix(source).is_some_and(|tail| {
+                tail.is_empty() || tail.trim_start().starts_with('·')
+            })
+        }) {
+            progress.to_owned()
+        } else {
+            format!("{}  ·  {progress}", turn.source_title)
+        }
+    }
     pub fn media_subtitle(
         self,
         media: MediaID,

@@ -22,7 +22,23 @@ fn id(index: u128) -> Uuid {
 }
 
 pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
-    let mut state = desktop_library_home_state(config);
+    let creating = scenario == PlayerScenario::TenFootChannelsCreate;
+    let (mut state, scenario) = match scenario {
+        PlayerScenario::TenFootChannelsCreate
+        | PlayerScenario::TenFootChannelsBrowse => (
+            tenfoot_home_state(config),
+            PlayerScenario::DesktopChannelsBrowse,
+        ),
+        PlayerScenario::TenFootChannelsTurn => (
+            tenfoot_home_state(config),
+            PlayerScenario::DesktopChannelsTurn,
+        ),
+        PlayerScenario::TenFootChannelsLineup => (
+            tenfoot_home_state(config),
+            PlayerScenario::DesktopChannelsManage,
+        ),
+        other => (desktop_library_home_state(config), other),
+    };
     state.domains.ui.state.view = ViewState::Channels;
 
     // Reuse the generated media catalogue: all IDs refer to synthetic records.
@@ -189,6 +205,7 @@ pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
             | PlayerScenario::DesktopChannelsSchedule
     ) {
         guide::seed(&mut state, scenario);
+        state.domains.ui.state.channels.personal.guide.creating = creating;
     } else {
         s.open_lineup();
     }

@@ -37,6 +37,8 @@ pub enum EditorTarget {
     Collection(CollectionId),
     Channel(Uuid),
     NewPersonalChannel,
+    ChannelPreset(ferrex_player_api::channels::ChannelPresetV1),
+    Lineup { resume: bool },
     ChannelSettings(Uuid),
     ChannelSource { channel_id: Uuid, source_id: Uuid },
     RetainedChannelDraft,
@@ -470,8 +472,46 @@ pub fn editor_available(state: &State, target: EditorTarget) -> bool {
         EditorTarget::NewPersonalChannel => {
             personal.limits.is_some() && personal.draft.is_none()
         }
+        EditorTarget::ChannelPreset(preset) => {
+            matches!(state.domains.ui.state.view, ViewState::Channels)
+                && !state.domains.ui.state.channels.personal_finite
+                && personal.visible
+                && matches!(
+                    personal.presentation.route,
+                    personal::model::Route::Directory
+                )
+                && personal.draft.is_none()
+                && personal::standard::available(personal, preset)
+                && (preset
+                    != ferrex_player_api::channels::ChannelPresetV1::Following
+                    || personal.following_channel.is_none())
+        }
         EditorTarget::RetainedChannelDraft => {
             personal.limits.is_some() && personal.draft.is_some()
+        }
+        EditorTarget::Lineup { resume } => {
+            let finite = &state.domains.ui.state.channels;
+            matches!(state.domains.ui.state.view, ViewState::Channels)
+                && !finite.personal_finite
+                && personal.visible
+                && matches!(
+                    personal.presentation.route,
+                    personal::model::Route::Directory
+                )
+                && if resume {
+                    finite.draft.is_some() || finite.upcoming.is_some()
+                } else {
+                    !finite.busy
+                        && finite.draft.is_none()
+                        && finite.upcoming.is_none()
+                        && state
+                            .domains
+                            .library
+                            .state
+                            .libraries
+                            .iter()
+                            .any(|l| l.enabled)
+                }
         }
         EditorTarget::FiniteChannel(id) => finite_available(state, id),
         EditorTarget::Settings(section) => match section {
@@ -507,7 +547,7 @@ pub fn editor_blocked_reason(
         EditorTarget::Channel(id) if !finite_available(state, id) => Some(id),
         EditorTarget::ChannelSettings(id) => Some(id),
         EditorTarget::ChannelSource { channel_id, .. } => Some(channel_id),
-        EditorTarget::NewPersonalChannel => {
+        EditorTarget::NewPersonalChannel | EditorTarget::ChannelPreset(_) => {
             return Some("A channel draft is open in Desktop mode.");
         }
         _ => None,
@@ -602,6 +642,9 @@ pub fn enter_editor(
         Task::none()
     };
     state.interface_mode = InterfaceMode::Desktop;
+    if matches!(state.domains.ui.state.view, ViewState::Channels) {
+        state.domains.ui.state.channels.personal.guide.creating = false;
+    }
     state.domains.ui.state.tenfoot_shell.notice = None;
     let mut result = match target {
         EditorTarget::Collection(id) => {
@@ -619,6 +662,18 @@ pub fn enter_editor(
         }
         EditorTarget::Channel(id) if finite_available(state, id) => {
             enter_finite(state, id)
+        }
+        EditorTarget::Lineup { resume } => {
+            state.domains.ui.state.view = ViewState::Channels;
+            let action = if resume {
+                personal::guide::Action::ContinueLineup
+            } else {
+                personal::guide::Action::NewLineup
+            };
+            channels::update(
+                state,
+                ChannelsMessage::Personal(personal::Message::Guide(action)),
+            )
         }
         EditorTarget::FiniteChannel(id) => enter_finite(state, id),
         EditorTarget::Channel(id) => {
@@ -654,6 +709,13 @@ pub fn enter_editor(
                 }),
             )
         }
+        EditorTarget::ChannelPreset(preset) => {
+            state.domains.ui.state.view = ViewState::Channels;
+            channels::update(
+                state,
+                ChannelsMessage::Personal(personal::Message::NewPreset(preset)),
+            )
+        }
         EditorTarget::NewPersonalChannel => {
             state.domains.ui.state.view = ViewState::Channels;
             channels::update(
@@ -663,25 +725,20 @@ pub fn enter_editor(
         }
         EditorTarget::RetainedChannelDraft => {
             state.domains.ui.state.view = ViewState::Channels;
-            let personal = &mut state.domains.ui.state.channels.personal;
-            if let (Some(draft), Some(mut presentation)) =
-                (personal.draft.as_ref(), personal.presentation_return())
-            {
-                if !matches!(
-                    presentation.token.presentation.route,
-                    personal::model::Route::Sources(_)
-                        | personal::model::Route::Picker(_)
-                        | personal::model::Route::SourceSettings(_, _)
-                        | personal::model::Route::TurnSettings(_)
-                ) {
-                    presentation.token.presentation.route =
-                        personal::model::Route::Sources(draft.id);
-                    presentation.token.presentation.focus =
-                        Some(personal::model::FocusKey::Name(draft.id));
-                    personal.restore_presentation(&presentation);
-                }
+            if matches!(
+                state.domains.ui.state.channels.personal.presentation.route,
+                personal::model::Route::Board(_)
+                    | personal::model::Route::Directory
+            ) {
+                channels::update(
+                    state,
+                    ChannelsMessage::Personal(personal::Message::Guide(
+                        personal::guide::Action::ContinueDraft,
+                    )),
+                )
+            } else {
+                DomainUpdateResult::task(Task::none())
             }
-            DomainUpdateResult::task(Task::none())
         }
         EditorTarget::Settings(section) => {
             state.domains.ui.state.view = ViewState::UserSettings;
@@ -765,6 +822,13 @@ pub fn return_from_editor(state: &mut State) -> DomainUpdateResult {
     }
     state.domains.ui.state.tenfoot_shell.header_focus = saved.header_focus;
     let mut tasks = vec![returned];
+    if matches!(saved.target, EditorTarget::Lineup { .. })
+        && state.domains.ui.state.channels.personal_finite
+    {
+        tasks.push(
+            channels::update(state, ChannelsMessage::PersonalDirectory).task,
+        );
+    }
     if let Some(personal) = saved.personal.as_ref() {
         let current = &mut state.domains.ui.state.channels.personal;
         let mut presentation = personal.clone();
@@ -1601,6 +1665,26 @@ pub fn content_input(
             if state.domains.ui.state.channels.personal.presentation.route
                 == personal::model::Route::Directory
             {
+                let guide = &state.domains.ui.state.channels.personal.guide;
+                if guide.creating
+                    && guide.finding.is_none()
+                    && guide.confirm.is_none()
+                {
+                    return channels::update(
+                        state,
+                        ChannelsMessage::Personal(personal::Message::Guide(
+                            personal::guide::Action::Create,
+                        )),
+                    );
+                }
+                if guide.finding.is_some() || guide.confirm.is_some() {
+                    return channels::update(
+                        state,
+                        ChannelsMessage::Personal(personal::Message::Guide(
+                            personal::guide::Action::Cancel,
+                        )),
+                    );
+                }
                 return super::update_shell_ui(
                     state,
                     UiShellMessage::NavigateBack,

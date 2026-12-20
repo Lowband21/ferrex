@@ -20,7 +20,7 @@ use iced::{
 };
 use uuid::Uuid;
 
-pub(super) fn cover<'a>(
+pub(crate) fn cover<'a>(
     c: Context<'a>,
     id: Uuid,
     title: &str,
@@ -66,7 +66,7 @@ pub(super) fn cover<'a>(
     }
 }
 
-pub(super) fn clock(ms: u64) -> String {
+pub(crate) fn clock(ms: u64) -> String {
     let s = ms / 1000;
     if s >= 3600 {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
@@ -101,6 +101,107 @@ fn details(row: &ChannelRow, facts: Option<&Facts>) -> String {
     title
 }
 
+/// Install the action outside any message mapping. The controller reads
+/// the concrete DomainMessage from the same focus target as the pointer.
+pub(crate) fn programme_link<'a, M: Clone + 'static>(
+    state: &'a PersonalState,
+    c: Context<'a>,
+    channel: &'a ChannelRow,
+    route: fn(Message) -> M,
+) -> Element<'a, M> {
+    let p = c.palette;
+    let info = state.guide.facts.get(&channel.id);
+    let current = info.is_some_and(|f| f.selected);
+    let remote = c.root.interface_mode.is_tenfoot();
+    let text_scale = if remote { 1.5 } else { 1. };
+    let density = if remote { 1.4 } else { 1. };
+    let compact = c.bounds.width < c.scale(if remote { 720. } else { 540. });
+    let mut labels = column![
+        c.label(details(channel, info), 13. * text_scale)
+            .color(if current { p.accent } else { p.muted }),
+        c.label(&channel.title, 20. * text_scale).font(Font {
+            weight: iced::font::Weight::Semibold,
+            ..Font::DEFAULT
+        })
+    ]
+    .spacing(c.scale(4. * density))
+    .width(Length::Fill);
+    if !channel.archived
+        && let Some(f) = info
+    {
+        if let Some(title) = &f.title {
+            labels = labels.push(c.muted(title, 15. * text_scale));
+        }
+        if f.position >= 1000 {
+            let mut line = row![
+                c.label(
+                    format!("Resume at {}", clock(f.position)),
+                    13. * text_scale
+                )
+                .color(p.accent)
+            ]
+            .spacing(c.scale(12. * density))
+            .align_y(Alignment::Center);
+            if let Some(duration) = f.duration.filter(|d| *d > 0)
+                && !compact
+            {
+                line = line.push(
+                    progress_bar(
+                        0.0..=1.0,
+                        (f.position as f32 / duration as f32).min(1.),
+                    )
+                    .girth(c.scale(4. * density))
+                    .length(c.scale(94. * density)),
+                );
+            }
+            labels = labels.push(line);
+        }
+    }
+    let mut content = row![]
+        .spacing(c.scale(18. * density))
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+    if !compact {
+        content = content.push(cover(
+            c,
+            channel.id,
+            &channel.title,
+            c.scale(112. * density),
+            c.scale(76. * density),
+        ));
+    }
+    content = content.push(labels);
+
+    let content: Element<'a, Message> = content.into();
+    let content = content.map(route);
+    if channel.archived
+        || state.guide.sending.is_some_and(|(_, a)| a.id == channel.id)
+        || remote && channel.personal && state.limits.is_none()
+    {
+        return content;
+    }
+    let event = Message::Open(channel.id);
+    let id = super::action_id(&event);
+    let event = route(event);
+    let button = button(content)
+        .padding(c.scale(if remote { 10. } else { 4. }))
+        .width(Length::Fill)
+        .on_press(event.clone())
+        .style(move |_: &Theme, status| button::Style {
+            text_color: p.ink,
+            background: (status == button::Status::Hovered)
+                .then_some(p.raised.into()),
+            border: iced::border::rounded(6.0),
+            ..Default::default()
+        });
+    keyboard_action_with_id(
+        container(button).width(Length::Fill).id(id.clone()),
+        event,
+        c.scale(if remote { 1.5 } else { 1. }),
+        id,
+    )
+}
+
 fn entry<'a>(
     state: &'a PersonalState,
     c: Context<'a>,
@@ -111,82 +212,10 @@ fn entry<'a>(
     let info = guide.facts.get(&channel.id);
     let current = info.is_some_and(|f| f.selected);
     let compact = c.bounds.width < c.scale(540.);
-    let mut labels = column![
-        c.label(details(channel, info), 13.).color(if current {
-            p.accent
-        } else {
-            p.muted
-        }),
-        c.label(&channel.title, 20.).font(Font {
-            weight: iced::font::Weight::Semibold,
-            ..Font::DEFAULT
-        })
-    ]
-    .spacing(c.scale(4.))
-    .width(Length::Fill);
-    if !channel.archived
-        && let Some(f) = info
-    {
-        if let Some(title) = &f.title {
-            labels = labels.push(c.muted(title, 15.));
-        }
-        if f.position >= 1000 {
-            let mut line = row![
-                c.label(format!("Resume at {}", clock(f.position)), 13.)
-                    .color(p.accent)
-            ]
-            .spacing(c.scale(12.))
-            .align_y(Alignment::Center);
-            if let Some(duration) = f.duration.filter(|d| *d > 0)
-                && !compact
-            {
-                line = line.push(
-                    progress_bar(
-                        0.0..=1.0,
-                        (f.position as f32 / duration as f32).min(1.),
-                    )
-                    .girth(c.scale(4.))
-                    .length(c.scale(94.)),
-                );
-            }
-            labels = labels.push(line);
-        }
-    }
-    let mut content = row![]
-        .spacing(c.scale(18.))
-        .align_y(Alignment::Center)
-        .width(Length::Fill);
-    if !compact {
-        content = content.push(cover(
-            c,
-            channel.id,
-            &channel.title,
-            c.scale(112.),
-            c.scale(76.),
-        ));
-    }
-    content = content.push(labels);
     let offer = guide.offer(channel);
-    let waiting = state.reads.in_flight(&ReadTarget::Directory);
     let sending = guide.sending.is_some_and(|(_, a)| a.id == channel.id);
-    let editing = if channel.personal {
-        state
-            .draft
-            .as_ref()
-            .and_then(|d| d.editing)
-            .is_some_and(|(id, _)| id == channel.id)
-    } else {
-        let s = &c.root.domains.ui.state.channels;
-        s.draft
-            .as_ref()
-            .and_then(|d| d.editing)
-            .is_some_and(|(id, _)| id == channel.id)
-            || (s.selected == Some(channel.id) && s.upcoming.is_some())
-    };
-    let busy = waiting
-        || guide.sending.is_some()
-        || state.playback_pending.is_some()
-        || editing;
+    let busy =
+        offer.is_none_or(|change| !super::can_archive(state, c.root, change));
     let confirm = guide.confirm.filter(|change| change.id == channel.id);
     let mut panel = column![].spacing(c.scale(12.)).width(Length::Fill);
     let option = offer.filter(|_| confirm.is_none()).map(|change| {
@@ -201,28 +230,7 @@ fn entry<'a>(
             false,
         )
     });
-    let event = Message::Open(channel.id);
-    let body: Element<'a, Message> = if channel.archived || sending {
-        content.into()
-    } else {
-        let button = button(content)
-            .padding(c.scale(4.))
-            .width(Length::Fill)
-            .on_press(event.clone())
-            .style(move |_: &Theme, status| button::Style {
-                text_color: p.ink,
-                background: (status == button::Status::Hovered)
-                    .then_some(p.raised.into()),
-                border: iced::border::rounded(6.0),
-                ..Default::default()
-            });
-        keyboard_action_with_id(
-            button,
-            event.clone(),
-            c.scale(1.),
-            super::action_id(&event),
-        )
-    };
+    let body = programme_link(state, c, channel, std::convert::identity);
     if let Some(option) = option {
         if compact {
             panel = panel.push(body).push(option);
@@ -287,63 +295,18 @@ fn starter<'a>(
     message: Message,
     enabled: bool,
 ) -> Element<'a, Message> {
-    use crate::common::ui_utils::{Icon, icon_text_with_size};
-    use iced::Color;
-    let p = c.palette;
-    let (glyph, ink) = match message {
-        Message::New => (Icon::Repeat, Color::from_rgb8(114, 221, 204)),
+    let style = match message {
+        Message::New => mark::Starter::Personal,
         Message::NewPreset(ChannelPresetV1::FavoriteReruns) => {
-            (Icon::Star, Color::from_rgb8(243, 181, 137))
+            mark::Starter::Reruns
         }
         Message::NewPreset(ChannelPresetV1::Following) => {
-            (Icon::Tv, Color::from_rgb8(195, 220, 145))
+            mark::Starter::Following
         }
-        _ => (Icon::ListVideo, Color::from_rgb8(168, 186, 255)),
+        _ => mark::Starter::Lineup,
     };
-    let ink = if enabled { ink } else { p.muted };
-    let header = row![
-        icon_text_with_size(glyph, c.scale(21.)).color(ink),
-        c.label(title, 17.)
-            .font(Font {
-                weight: iced::font::Weight::Semibold,
-                ..Font::DEFAULT
-            })
-            .width(Length::Fill),
-        icon_text_with_size(Icon::ChevronRight, c.scale(17.)).color(ink)
-    ]
-    .align_y(Alignment::Center)
-    .spacing(c.scale(10.));
-    let body = column![header, c.muted(explanation, 14.)]
-        .width(Length::Fill)
-        .spacing(c.scale(7.));
-    let action = button(body)
-        .padding(c.scale(14.))
-        .width(Length::Fill)
-        .on_press_maybe(enabled.then(|| message.clone()))
-        .style(move |_, status| {
-            let hovered = matches!(
-                status,
-                button::Status::Hovered | button::Status::Pressed
-            );
-            button::Style {
-                background: Some(
-                    if hovered { p.raised } else { p.panel }.into(),
-                ),
-                text_color: p.ink,
-                border: Border {
-                    color: if hovered { ink } else { p.line },
-                    width: 1.,
-                    radius: 10.0.into(),
-                },
-                ..Default::default()
-            }
-        });
-    if enabled {
-        let id = super::action_id(&message);
-        keyboard_action_with_id(action, message, c.scale(1.), id)
-    } else {
-        action.into()
-    }
+    let id = super::action_id(&message);
+    style.view(c, title, explanation, enabled.then_some(message), id)
 }
 
 fn creation<'a>(

@@ -1,14 +1,16 @@
+//! Remote-first browsing shares the same rows, selection and archive guard
+//! as the desktop guide. Only the explicit editor handoff changes modes.
 use super::{EditorTarget, controls};
-use crate::domains::ui::artwork::{self, Entity, Variant};
 use crate::{
     common::messages::DomainMessage,
     domains::ui::channels::authoring::personal::{
-        Message, PersonalState, PresentationContext,
-        model::{ReadTarget, Route},
+        self, Message, PersonalState, PresentationContext,
+        guide::{Action, Filter},
+        model::{ChannelRow, FocusKey, ReadTarget},
     },
 };
 use iced::{
-    Alignment, Element, Length,
+    Alignment, Border, Element, Length,
     widget::{column, container, responsive, row, scrollable},
 };
 
@@ -17,126 +19,382 @@ pub(super) fn view<'a>(
     c: PresentationContext<'a>,
     editor: impl Fn(EditorTarget) -> Option<DomainMessage> + Copy + 'a,
 ) -> Element<'a, DomainMessage> {
-    responsive(move |bounds| contents(state, c, editor, bounds.width)).into()
+    responsive(move |bounds| contents(state, c.measured(bounds), editor)).into()
 }
 
 fn contents<'a>(
     state: &'a PersonalState,
     c: PresentationContext<'a>,
     editor: impl Fn(EditorTarget) -> Option<DomainMessage> + Copy + 'a,
-    viewport_width: f32,
 ) -> Element<'a, DomainMessage> {
-    let narrow = viewport_width < c.scale(720.0);
-    let mut content = column![row![
-        c.label("Channels", 40.0),
-        controls::domain_action(c, crate::domains::ui::channels::authoring::personal::focus_id(&crate::domains::ui::channels::authoring::personal::model::FocusKey::NewChannel), "New channel in Desktop mode", editor(EditorTarget::NewPersonalChannel), false),
-        controls::action(c, "Refresh", Message::Load, true, false),
-    ].spacing(c.scale(24.0)).align_y(Alignment::Center).wrap()]
-        .spacing(c.scale(24.0));
-    if state.draft.is_some() {
-        content = content.push(controls::domain_action(
+    let narrow = c.bounds.width < c.scale(720.0);
+    let loading = state.reads.in_flight(&ReadTarget::Directory);
+    let guide = &state.guide;
+    if let Some((visit, query)) = &guide.finding {
+        use crate::domains::search::keyboard::TenFootKeyboardKey as K;
+        let count = guide.matching(&state.channels, query).len();
+        let keyboard =
+            crate::domains::ui::views::tenfoot::search::keyboard::render(
+                c.root,
+                |row, col| {
+                    iced::widget::Id::from(format!(
+                        "channel-guide-key:{row}:{col}"
+                    ))
+                },
+                |key| {
+                    let label = if key == K::Done {
+                        "Cancel".into()
+                    } else {
+                        key.label()
+                    };
+                    (
+                        label,
+                        controls::message(Message::Guide(Action::Key(
+                            *visit, key,
+                        ))),
+                        false,
+                    )
+                },
+            );
+        let text = if query.is_empty() {
+            "Find a channel or programme".into()
+        } else {
+            query.clone()
+        };
+        let view = column![
+            c.muted(
+                format!(
+                    "{}   ·   {count} {}",
+                    guide.filter.label(),
+                    if count == 1 { "match" } else { "matches" }
+                ),
+                21.
+            ),
+            c.label(text, 32.),
+            keyboard,
+        ]
+        .spacing(c.scale(18.));
+        return container(scrollable(view).id("tenfoot-channels-find"))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(c.scale(24.))
+            .style(move |_| c.palette.panel(c.palette.background))
+            .into();
+    }
+    let mut top = row![
+        c.label("Your channels", 38.0),
+        controls::action(c, "Refresh", Message::Load, !loading, false),
+    ]
+    .spacing(c.scale(22.0))
+    .align_y(Alignment::Center);
+    let finite = &c.root.domains.ui.state.channels;
+    let resume = finite.draft.is_some() || finite.upcoming.is_some();
+    let has_draft = state.draft.is_some() || resume;
+    let choosing = guide.creating || state.channels.is_empty() && !loading;
+    if !state.channels.is_empty() {
+        top = top.push(controls::domain_action(
             c,
-            iced::widget::Id::from("tenfoot-channels-retained-draft"),
-            "Continue channel draft in Desktop mode",
-            editor(EditorTarget::RetainedChannelDraft),
+            personal::focus_id(&FocusKey::NewChannel),
+            if choosing {
+                "Show guide"
+            } else if has_draft {
+                "Continue or create"
+            } else {
+                "New channel"
+            },
+            Some(controls::message(Message::Guide(Action::Create))),
             false,
         ));
     }
-    if let Some(reason) =
-        crate::domains::ui::shell_ui::tenfoot::editor_blocked_reason(
-            c.root,
-            EditorTarget::NewPersonalChannel,
-        )
-    {
-        content = content.push(c.muted(reason, 24.0));
+    let mut content = column![top.wrap()].spacing(c.scale(18.));
+    if choosing {
+        content = content.push(creation(state, c, editor, resume));
     }
-    if !state.capability_checked
-        || state.reads.in_flight(&ReadTarget::Directory)
-    {
-        content = content.push(c.muted("Loading channels…", 26.0));
-    } else if state.limits.is_none() {
+    if loading || !state.capability_checked && state.error.is_none() {
+        content = content.push(c.muted("Checking channels…", 24.0));
+    } else if state.capability_checked && state.limits.is_none() {
         content = content.push(
-            c.muted("Personal channels unavailable on this server", 26.0),
+            c.muted("Only fixed lineups are available on this server.", 22.0),
         );
     }
-    let channels: Vec<_> = state
-        .channels
-        .iter()
-        .filter(|channel| !channel.archived)
-        .collect();
-    if channels.is_empty()
-        && state.capability_checked
-        && !state.reads.in_flight(&ReadTarget::Directory)
-        && state.error.is_none()
-        && state.limits.is_some()
-    {
-        content = content.push(c.muted("No channels yet", 26.0));
+    if let Some(feedback) = &guide.feedback {
+        content = content.push(c.muted(feedback, 22.));
     }
-    for channel in channels {
-        let selected = matches!(state.presentation.route, Route::Board(id) if id == channel.id);
-        let mut card = column![controls::action(
-            c,
-            &channel.title,
-            Message::Open(channel.id),
-            !channel.personal || state.limits.is_some(),
-            selected
-        )]
-        .spacing(c.scale(10.0));
-        if let Some(board) = state.boards.get(&channel.id) {
-            if let Some(turn) = &board.current {
-                if let Some(item) = turn.items.get(board.item_index) {
-                    card = card.push(c.label(&item.title, 28.0));
-                    if let Some(subtitle) = c.item_subtitle(item) {
-                        card = card.push(c.muted(subtitle, 24.0));
-                    }
-                    card = card.push(c.muted(
-                        if board.has_started {
-                            "Saved place"
-                        } else {
-                            "Ready to play"
-                        },
-                        22.0,
-                    ));
-                }
-            } else if board.sources.is_empty() {
-                card = card.push(c.muted("No sources · Channel kept", 22.0));
-            }
+    if !choosing && !state.channels.is_empty() {
+        let mut filters = row![].spacing(c.scale(12.));
+        for filter in Filter::ALL {
+            filters = filters.push(controls::action(
+                c,
+                filter.label(),
+                Message::Guide(Action::Show(filter)),
+                true,
+                guide.filter == filter,
+            ));
         }
-        let poster = artwork::entity_image(
-            c.root,
-            Entity::Channel(channel.id),
-            Variant::Poster,
-            None,
-            c.scale(80.0),
-            c.scale(120.0),
-        )
-        .map(DomainMessage::Ui);
-        let card = card.width(Length::Fill);
-        // Preserve the action's full native text width at large UI scales.
-        // Its stable focus ID and read-only channel opener remain unchanged.
-        let body: Element<'a, DomainMessage> = if narrow {
-            column![poster, card].spacing(c.scale(22.0)).into()
+        if state.channels.len() >= 4 || !guide.query.trim().is_empty() {
+            filters = filters.push(controls::action(
+                c,
+                "Find",
+                Message::Guide(Action::Find),
+                true,
+                false,
+            ));
+        }
+        if !guide.query.trim().is_empty() {
+            filters = filters.push(controls::action(
+                c,
+                format!("Clear search “{}”", guide.query.trim()),
+                Message::Guide(Action::Search(String::new())),
+                true,
+                false,
+            ));
+        }
+        content = content.push(filters.wrap());
+    }
+    let channels = guide.rows(&state.channels);
+    if !choosing
+        && channels.is_empty()
+        && state.capability_checked
+        && !loading
+        && state.error.is_none()
+    {
+        let copy = if guide.filter == Filter::All
+            && guide.query.is_empty()
+            && state.channels.iter().all(|row| row.archived)
+        {
+            "All your channels are archived. Choose Archived to restore one."
+        } else if guide.filter == Filter::Archived && guide.query.is_empty() {
+            "No archived channels. Archive one from the guide to keep it here."
         } else {
-            row![poster, card]
-                .spacing(c.scale(22.0))
-                .align_y(Alignment::Center)
-                .into()
+            "No matching channels. Try All or clear your search."
         };
-        content = content.push(
-            container(body)
-                .padding(c.scale(22.0))
-                .width(Length::Fill)
-                .style(move |_| c.palette.panel(c.palette.panel)),
-        );
+        content = content.push(c.muted(copy, 24.));
+    }
+    if !choosing {
+        for channel in channels {
+            content = content.push(channel_card(state, c, channel, narrow));
+        }
     }
     content = content.push(controls::errors(state, c));
-    // Keep decorative vertical gutters in the scroll content so large UI
-    // scales retain the full viewport for the selected native action.
     let content = container(content)
-        .padding([c.scale(32.0), c.scale(if narrow { 16.0 } else { 32.0 })]);
+        .padding([c.scale(24.0), c.scale(if narrow { 16.0 } else { 32.0 })]);
     container(scrollable(content).id("tenfoot-channels-directory"))
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| c.palette.panel(c.palette.background))
+        .into()
+}
+
+fn creation<'a>(
+    state: &'a PersonalState,
+    c: PresentationContext<'a>,
+    editor: impl Fn(EditorTarget) -> Option<DomainMessage>,
+    resume: bool,
+) -> Element<'a, DomainMessage> {
+    use crate::domains::ui::channels::mark::Starter;
+    use ferrex_player_api::channels::ChannelPresetV1;
+    let gap = c.scale(20.);
+    let width = if c.bounds.width >= c.scale(860.) {
+        (c.bounds.width - c.scale(66.) - gap) / 2.
+    } else {
+        c.bounds.width - c.scale(66.)
+    };
+    let mut choices = row![].spacing(gap);
+    let choice = |style: Starter,
+                  label: &'static str,
+                  description: &'static str,
+                  id: &'static str,
+                  action: Option<DomainMessage>| {
+        container(style.view(
+            c,
+            label,
+            description,
+            action,
+            iced::widget::Id::from(id),
+        ))
+        .width(width.max(1.))
+    };
+    if state.draft.is_some() {
+        choices = choices.push(choice(
+            Starter::Personal,
+            "Continue draft",
+            "Keep editing your personal channel.",
+            "tenfoot-channels-retained-draft",
+            editor(EditorTarget::RetainedChannelDraft),
+        ));
+    } else if state.limits.is_some() {
+        choices = choices.push(choice(
+            Starter::Personal,
+            "Personal channel",
+            "Alternate shows as new episodes arrive.",
+            "tenfoot-personal-editor",
+            editor(EditorTarget::NewPersonalChannel),
+        ));
+    }
+    let lineup = EditorTarget::Lineup { resume };
+    choices = choices.push(choice(
+        Starter::Lineup,
+        if resume {
+            "Continue lineup"
+        } else {
+            "Build a lineup"
+        },
+        if resume {
+            "Return to your changes."
+        } else if editor(lineup).is_none() {
+            "Enable a library to make a lineup."
+        } else {
+            "Choose a fixed play order that stops at the end."
+        },
+        "tenfoot-lineup-editor",
+        editor(lineup),
+    ));
+    if state.draft.is_none() {
+        for (preset, id, label, hint) in [
+            (
+                ChannelPresetV1::Following,
+                "tenfoot-follow",
+                if state.following_channel.is_some() {
+                    "Open Following"
+                } else {
+                    "Follow a series"
+                },
+                "Keep up with shows using library progress.",
+            ),
+            (
+                ChannelPresetV1::FavoriteReruns,
+                "tenfoot-reruns",
+                "Favorite reruns",
+                "Shuffle favorites with separate progress.",
+            ),
+        ] {
+            let action = if preset == ChannelPresetV1::Following
+                && state.following_channel.is_some()
+                && personal::standard::available(state, preset)
+            {
+                Some(controls::message(Message::NewPreset(preset)))
+            } else {
+                editor(EditorTarget::ChannelPreset(preset))
+            };
+            if action.is_some() {
+                choices = choices.push(choice(
+                    if preset == ChannelPresetV1::Following {
+                        Starter::Following
+                    } else {
+                        Starter::Reruns
+                    },
+                    label,
+                    hint,
+                    id,
+                    action,
+                ));
+            }
+        }
+    }
+    column![
+        c.muted(
+            "Choose a starting point. The editor opens in Desktop mode.",
+            23.
+        ),
+        choices.wrap()
+    ]
+    .spacing(c.scale(18.))
+    .width(Length::Fill)
+    .into()
+}
+
+fn channel_card<'a>(
+    state: &'a PersonalState,
+    c: PresentationContext<'a>,
+    channel: &'a ChannelRow,
+    narrow: bool,
+) -> Element<'a, DomainMessage> {
+    let guide = &state.guide;
+    let facts = guide.facts.get(&channel.id);
+    let active = facts.is_some_and(|f| f.selected);
+    let sending = guide
+        .sending
+        .is_some_and(|(_, change)| change.id == channel.id);
+    let card = personal::programme_link(state, c, channel, controls::message);
+    let mut panel = column![].spacing(c.scale(14.));
+    let choice = guide.offer(channel);
+    let confirm = guide.confirm.filter(|a| a.id == channel.id);
+    if let Some(change) = choice.filter(|_| confirm.is_none()) {
+        let enabled = personal::can_archive(state, c.root, change);
+        let action = controls::action(
+            c,
+            if channel.archived {
+                "Restore"
+            } else {
+                "Archive"
+            },
+            Message::Guide(Action::Ask(change)),
+            enabled,
+            false,
+        );
+        if narrow {
+            panel = panel.push(card).push(action);
+        } else {
+            panel = panel.push(
+                row![card, action]
+                    .align_y(Alignment::Center)
+                    .spacing(c.scale(14.)),
+            );
+        }
+    } else {
+        panel = panel.push(card);
+    }
+    if let Some(change) = confirm {
+        panel = panel
+            .push(c.label(
+                if change.archived {
+                    "Move this channel to Archived? You can restore it later."
+                } else {
+                    "Return this channel to your guide?"
+                },
+                23.,
+            ))
+            .push(
+                row![
+                    controls::action(
+                        c,
+                        "Cancel",
+                        Message::Guide(Action::Cancel),
+                        true,
+                        true
+                    ),
+                    controls::action(
+                        c,
+                        if change.archived {
+                            "Archive channel"
+                        } else {
+                            "Restore channel"
+                        },
+                        Message::Guide(Action::Apply(change)),
+                        personal::can_archive(state, c.root, change),
+                        false
+                    )
+                ]
+                .spacing(c.scale(16.))
+                .wrap(),
+            );
+    } else if sending {
+        panel = panel.push(c.muted("Updating channel…", 22.));
+    }
+    container(panel)
+        .padding(c.scale(10.0))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            border: Border {
+                color: c.palette.line,
+                width: 1.,
+                radius: 12.0.into(),
+            },
+            ..c.palette.panel(if active {
+                c.palette.raised
+            } else {
+                c.palette.panel
+            })
+        })
         .into()
 }

@@ -21,6 +21,10 @@ pub use watch::watch_control;
 pub mod activity;
 #[path = "personal/directory.rs"]
 mod directory;
+pub(crate) use directory::{
+    clock as guide_clock, cover as guide_cover, programme_link,
+};
+pub(crate) use guide::can_archive;
 #[path = "personal/episodes.rs"]
 pub mod episodes;
 #[path = "personal/guide.rs"]
@@ -672,6 +676,7 @@ impl PersonalState {
                 self.parents.push(saved);
             }
         }
+        self.guide.finding = None;
         self.episodes = None;
         self.discard = None;
         self.presentation.route = route;
@@ -927,6 +932,8 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             }
             state.episodes = None;
             state.discard = None;
+            state.guide.finding = None;
+            state.guide.confirm = None;
             state.visible = visible;
             state.scene = Uuid::new_v4();
             state.reads.leave_scene();
@@ -1089,6 +1096,7 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             state.settings_snapshot = None;
             update(state, Message::Back)
         }
+        Message::Back if state.guide.confirm.take().is_some() => vec![],
         Message::Back if state.episodes.is_some() => {
             state.episodes = None;
             vec![]

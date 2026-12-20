@@ -49,7 +49,13 @@ pub(super) fn retained_domain_action<'a>(
     retain_disabled_focus: bool,
 ) -> Element<'a, DomainMessage> {
     let p = c.palette;
-    let control = button(c.label(label.into(), 24.0))
+    let enabled = action.is_some();
+    let text = c.label(label.into(), 24.0).color(if enabled {
+        p.ink
+    } else {
+        p.muted.scale_alpha(0.55)
+    });
+    let control = button(text)
         .on_press_maybe(action.clone())
         .padding([c.scale(12.0), c.scale(18.0)])
         .style(move |_, status| button::Style {
@@ -60,13 +66,15 @@ pub(super) fn retained_domain_action<'a>(
                 p.ink
             },
             border: Border {
-                color: if status == button::Status::Hovered {
+                color: if (selected && enabled)
+                    || status == button::Status::Hovered
+                {
                     p.accent
                 } else {
                     p.line
                 },
-                width: 1.0,
-                radius: 6.0.into(),
+                width: if selected { 2.0 } else { 1.0 },
+                radius: 10.0.into(),
             },
             ..Default::default()
         });

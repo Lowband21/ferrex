@@ -262,6 +262,19 @@ pub(super) fn update(
     {
         return bound;
     }
+    if let personal::Message::Guide(
+        personal::guide::Action::Ask(change)
+        | personal::guide::Action::Apply(change),
+    ) = &message
+        && !personal::can_archive(
+            &state.domains.ui.state.channels.personal,
+            state,
+            *change,
+        )
+    {
+        state.domains.ui.state.channels.personal.guide.confirm = None;
+        return bound;
+    }
     let effects = personal::update(
         &mut state.domains.ui.state.channels.personal,
         message,

@@ -456,17 +456,7 @@ fn spotlight<'a>(
                         if c.short() { 82. } else { 116. },
                     ));
                 }
-                let subtitle = c.item_subtitle(item);
-                let series = subtitle
-                    .as_deref()
-                    .and_then(|detail| detail.split('·').next())
-                    .map(str::trim);
-                let progress = visual::progress_label(turn.progress);
-                let source = if series == Some(turn.source_title.trim()) {
-                    progress.to_owned()
-                } else {
-                    format!("{}  ·  {progress}", turn.source_title)
-                };
+                let source = c.turn_caption(turn, item);
                 body = body
                     .push(c.muted(labels(c, item), 15.))
                     .push(c.muted(source, 14.));

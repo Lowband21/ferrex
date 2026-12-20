@@ -18,6 +18,12 @@ pub(super) fn primary(
 ) -> (&'static str, Option<Message>) {
     let supported = state.limits.is_some() && state.authority.is_some();
     let idle = state.playback_pending.is_none();
+    if state.takeover_offered(board.channel_id) {
+        return (
+            "Move playback here",
+            (supported && idle).then_some(Message::TakeOver(board.channel_id)),
+        );
+    }
     if board.status == PlaybackStatus::NeedsAttention {
         return (
             "Retry item",
@@ -50,6 +56,7 @@ pub(super) fn next_turn(
     (state.limits.is_some()
         && state.authority.is_some()
         && state.playback_pending.is_none()
+        && !state.takeover_offered(board.channel_id)
         && board
             .current
             .as_ref()
@@ -108,69 +115,118 @@ fn board_contents<'a>(
             .into(),
         );
     };
-    let identity = row![
-        crate::domains::ui::artwork::entity_image(
-            c.root,
-            crate::domains::ui::artwork::Entity::Channel(id),
-            crate::domains::ui::artwork::Variant::Poster,
-            None,
-            c.scale(80.0),
-            c.scale(120.0),
-        )
-        .map(DomainMessage::Ui),
-        row![
-            c.label(&board.title, 40.0),
-            controls::action(c, "Back to channels", Message::Back, true, false)
-        ]
-        .spacing(c.scale(24.0))
-        .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .wrap(),
-    ]
-    .spacing(c.scale(24.0))
-    .align_y(Alignment::Center);
-    let mut content = column![
-        identity,
-        row![
-            c.muted(personal::order_label(board.source_order), 22.0),
-            c.muted(personal::turn_label(board.turn_size), 22.0),
-            controls::domain_action(
+    use personal::programme::{Action, Section};
+    let mut heading = row![].spacing(c.scale(20.)).align_y(Alignment::Center);
+    if viewport_width >= c.scale(760.) {
+        heading = heading.push(
+            personal::guide_cover(
                 c,
-                personal::focus_id(&FocusKey::Sources(id)),
-                "Sources and settings · Desktop mode",
-                editor(EditorTarget::Channel(id)),
-                false
-            ),
+                id,
+                &board.title,
+                c.scale(120.),
+                c.scale(80.),
+            )
+            .map(controls::message),
+        );
+    }
+    heading = heading.push(
+        column![
+            c.label(&board.title, 36.),
+            c.muted(
+                format!(
+                    "{}   ·   {}",
+                    personal::order_label(board.source_order),
+                    personal::turn_label(board.turn_size)
+                ),
+                22.
+            )
         ]
-        .spacing(c.scale(24.0))
-        .align_y(Alignment::Center)
-        .wrap(),
-    ]
-    .spacing(c.scale(24.0));
-    let mut sources = row![].spacing(c.scale(12.0));
-    for source in &board.sources {
-        sources = sources.push(controls::domain_action(
-            c,
-            personal::focus_id(&FocusKey::BoardSource(id, source.id)),
-            source.title.clone(),
-            editor(EditorTarget::ChannelSource {
-                channel_id: id,
-                source_id: source.id,
-            }),
-            board
+        .spacing(c.scale(4.))
+        .width(Length::Fill),
+    );
+    let activity = personal::activity::advertised(state);
+    let section = if !activity && state.section == Section::Activity {
+        Section::Programme
+    } else {
+        state.section
+    };
+    let mut navigation = row![controls::action(
+        c,
+        "All channels",
+        Message::Back,
+        true,
+        false
+    )]
+    .align_y(Alignment::Center)
+    .spacing(c.scale(14.));
+    for (target, label) in [
+        (Section::Programme, "Programme"),
+        (Section::Schedule, "Schedule"),
+        (Section::Activity, "Recent activity"),
+    ] {
+        if target != Section::Activity || activity {
+            navigation = navigation.push(controls::action(
+                c,
+                label,
+                Message::Programme(Action::Switch {
+                    scene: state.scene,
+                    section: target,
+                }),
+                true,
+                target == section,
+            ));
+        }
+    }
+    let mut content = column![navigation.wrap(), heading].spacing(c.scale(18.));
+    if section == Section::Activity {
+        content = content
+            .push(super::supplement::activity(state, c, id))
+            .push(controls::errors(state, c));
+        return board_page(c, id, content.into());
+    }
+    if section == Section::Schedule {
+        content=content.push(controls::domain_action(
+            c,personal::focus_id(&FocusKey::Sources(id)),
+            "Edit sources & schedule in Desktop mode",editor(EditorTarget::Channel(id)),false
+        )).push(c.muted(if board.sources.is_empty(){"Add a series or collection to start a turn."}else{"Each source gets a turn. Select a source to edit it in Desktop mode."},22.));
+        for (index, source) in board.sources.iter().enumerate() {
+            let selected = board
                 .current
                 .as_ref()
-                .is_some_and(|turn| turn.source_id == source.id),
-        ));
-    }
-    content = content.push(sources.wrap());
-    let blocked_reason =
-        crate::domains::ui::shell_ui::tenfoot::editor_blocked_reason(
-            c.root,
-            EditorTarget::Channel(id),
-        )
-        .or_else(|| {
-            board.sources.iter().find_map(|source| {
+                .is_some_and(|turn| turn.source_id == source.id);
+            let label = format!(
+                "{:02}   {}   ·   {}{}{}",
+                index + 1,
+                source.title,
+                personal::progress_label(source.progress),
+                if source.caught_up == CaughtUp::Repeat {
+                    "   ·   Repeat when caught up"
+                } else {
+                    ""
+                },
+                if selected { "   ·   Current turn" } else { "" }
+            );
+            content = content.push(controls::domain_action(
+                c,
+                personal::focus_id(&FocusKey::BoardSource(id, source.id)),
+                label,
+                editor(EditorTarget::ChannelSource {
+                    channel_id: id,
+                    source_id: source.id,
+                }),
+                selected,
+            ));
+        }
+        if let Some(choices) = super::supplement::choices(state, c, board) {
+            content = content.push(choices);
+        }
+        let blocked_reason =
+            crate::domains::ui::shell_ui::tenfoot::editor_blocked_reason(
+                c.root,
+                EditorTarget::Channel(id),
+            )
+            .or_else(|| {
+                board.sources.iter().find_map(|source| {
                 crate::domains::ui::shell_ui::tenfoot::editor_blocked_reason(
                     c.root,
                     EditorTarget::ChannelSource {
@@ -179,25 +235,40 @@ fn board_contents<'a>(
                     },
                 )
             })
-        });
-    if let Some(reason) = blocked_reason {
-        content = content.push(
-            column![
-                c.muted(reason, 24.0),
-                controls::domain_action(
-                    c,
-                    iced::widget::Id::from(format!(
-                        "tenfoot-channel-retained-draft:{id}"
-                    )),
-                    "Continue channel draft in Desktop mode",
-                    editor(EditorTarget::RetainedChannelDraft),
-                    false
-                ),
-            ]
-            .spacing(c.scale(14.0)),
+            });
+        if let Some(reason) = blocked_reason {
+            content = content.push(
+                column![
+                    c.muted(reason, 24.0),
+                    controls::domain_action(
+                        c,
+                        iced::widget::Id::from(format!(
+                            "tenfoot-channel-retained-draft:{id}"
+                        )),
+                        "Continue channel draft in Desktop mode",
+                        editor(EditorTarget::RetainedChannelDraft),
+                        false
+                    ),
+                ]
+                .spacing(c.scale(14.0)),
+            );
+        }
+        return board_page(
+            c,
+            id,
+            content.push(controls::errors(state, c)).into(),
         );
     }
     let (label, play) = primary(state, board);
+    let takeover = state.takeover_offered(id);
+    let retained=crate::domains::ui::channels::playback_bridge::personal::retained_ticket(c.root)
+        .is_some_and(|ticket|ticket.ticket.channel_id==id);
+    let selected = state
+        .guide
+        .facts
+        .get(&id)
+        .is_some_and(|facts| facts.selected)
+        || retained;
     let idle = state.limits.is_some()
         && state.authority.is_some()
         && state.playback_pending.is_none();
@@ -207,6 +278,7 @@ fn board_contents<'a>(
         .and_then(|(_, intent)| match intent {
             personal::PlaybackIntent::Play(channel)
             | personal::PlaybackIntent::Resume(channel)
+            | personal::PlaybackIntent::TakeOver(channel)
             | personal::PlaybackIntent::Retry(channel)
                 if channel == id =>
             {
@@ -222,14 +294,25 @@ fn board_contents<'a>(
         });
     let mut current = column![
         row![
-            c.label("Current turn", 30.0),
-            c.muted(
-                if board.status == PlaybackStatus::Playing {
-                    "Playing"
+            c.label(
+                if board.has_started {
+                    "Current programme"
                 } else {
-                    "Saved place"
+                    "First up"
                 },
-                22.0
+                30.
+            )
+            .color(c.palette.accent),
+            c.muted(
+                match board.status {
+                    PlaybackStatus::Playing if retained => "In player",
+                    PlaybackStatus::Playing => "Saved place",
+                    PlaybackStatus::NeedsAttention => "Needs attention",
+                    PlaybackStatus::Waiting => "Waiting for new episodes",
+                    _ if board.has_started => "Saved place",
+                    _ => "Ready to play",
+                },
+                22.
             )
         ]
         .spacing(c.scale(20.0))
@@ -237,6 +320,9 @@ fn board_contents<'a>(
         .wrap()
     ]
     .spacing(c.scale(20.0));
+    if takeover {
+        current=current.push(c.muted("Another device is using Channels. Moving playback here will stop it there.",22.));
+    }
     current = current.push(
         row![
             controls::retained_domain_action(
@@ -244,7 +330,7 @@ fn board_contents<'a>(
                 personal::focus_id(&FocusKey::Play(id)),
                 label,
                 play.map(controls::message),
-                false,
+                true,
                 pending_focus.as_ref()
                     == Some(&personal::focus_id(&FocusKey::Play(id)))
             ),
@@ -261,7 +347,7 @@ fn board_contents<'a>(
                 c,
                 personal::action_id(&Message::Exit(id)),
                 "Exit channel",
-                (idle && board.has_started)
+                (idle && !takeover && selected && board.has_started)
                     .then(|| controls::message(Message::Exit(id))),
                 false,
                 pending_focus.as_ref()
@@ -272,21 +358,16 @@ fn board_contents<'a>(
         .wrap(),
     );
     if let Some(turn) = &board.current {
-        current = current.push(
-            row![
-                c.label(&turn.source_title, 26.0),
-                c.muted(personal::progress_label(turn.progress), 22.0)
-            ]
-            .spacing(c.scale(20.0))
-            .wrap(),
-        );
-        for (index, item) in turn.items.iter().enumerate() {
+        if let Some(item) = turn.items.get(board.item_index) {
+            current = current.push(c.muted(c.turn_caption(turn, item), 22.));
             current = current.push(item_row(
+                state,
                 c,
                 item,
                 &turn.key,
-                index,
                 board.item_index,
+                board.item_index,
+                viewport_width,
             ));
         }
     } else {
@@ -314,7 +395,41 @@ fn board_contents<'a>(
                 ..c.palette.panel(c.palette.panel)
             }),
     );
-    content = content.push(playback_status(state, c));
+    content = content.push(playback_status(state, c, id));
+    if let Some(turn) = &board.current {
+        if turn.items.len() > board.item_index.saturating_add(1) {
+            content = content.push(c.label("Next in this turn", 28.));
+            for (index, item) in
+                turn.items.iter().enumerate().skip(board.item_index + 1)
+            {
+                content = content.push(item_row(
+                    state,
+                    c,
+                    item,
+                    &turn.key,
+                    index,
+                    board.item_index,
+                    viewport_width,
+                ));
+            }
+        }
+        if board.item_index > 0 {
+            content = content.push(c.label("Earlier in this turn", 28.));
+            for (index, item) in
+                turn.items.iter().enumerate().take(board.item_index)
+            {
+                content = content.push(item_row(
+                    state,
+                    c,
+                    item,
+                    &turn.key,
+                    index,
+                    board.item_index,
+                    viewport_width,
+                ));
+            }
+        }
+    }
     content = content.push(forecast(state, c, board, viewport_width));
     content = content.push(controls::errors(state, c));
     board_page(c, id, content.into())
@@ -348,39 +463,26 @@ fn board_page<'a>(
 }
 
 fn item_row<'a>(
+    state: &'a PersonalState,
     c: PresentationContext<'a>,
     item: &'a ItemView,
     turn: &str,
     index: usize,
     item_index: usize,
+    viewport_width: f32,
 ) -> Element<'a, DomainMessage> {
     let current = index == item_index;
-    let mut copy = column![
-        c.muted(
-            if current {
-                "Current item"
-            } else if index < item_index {
-                "Earlier in this turn"
-            } else {
-                "Then, in this turn"
-            },
-            22.0
-        ),
-        c.label(&item.title, if current { 32.0 } else { 28.0 })
-    ]
-    .spacing(c.scale(8.0))
-    .width(Length::Fill);
+    let mut copy =
+        column![c.label(&item.title, if current { 32.0 } else { 28.0 })]
+            .spacing(c.scale(8.0))
+            .width(Length::Fill);
     if let Some(subtitle) = c.item_subtitle(item) {
         copy = copy.push(c.muted(subtitle, 24.0));
     }
     copy = copy.push(c.muted(personal::duration(item.duration_ms), 22.0));
-    if current && item.position_ms > 0 {
+    if current && item.position_ms >= 1000 {
         copy = copy.push(c.muted(
-            format!(
-                "Resume at {}:{:02}",
-                item.position_ms / 60_000,
-                item.position_ms / 1000 % 60
-            ),
+            format!("Resume at {}", personal::guide_clock(item.position_ms)),
             24.0,
         ));
     }
@@ -388,29 +490,41 @@ fn item_row<'a>(
         .occurrence_id
         .map(|id| id.to_string())
         .unwrap_or_else(|| format!("{index}:{:?}", item.media_id));
-    copy = copy.push(controls::domain_action(
+    let mut links = row![].spacing(c.scale(12.));
+    if item.occurrence_id.is_some() {
+        links = links.push(controls::action(
+            c,
+            "Details",
+            detail(state, item, turn, index),
+            true,
+            false,
+        ));
+    }
+    links = links.push(controls::domain_action(
         c,
         iced::widget::Id::from(format!("tenfoot-watch:{turn}:{occurrence}")),
         "Watch record",
         Some(controls::message(Message::Watch(item.media_id))),
         false,
     ));
-    let content: Element<'a, DomainMessage> = if current {
-        row![
-            c.artwork(
-                item.media_id,
-                format!("personal-turn:{turn}:{:?}", item.media_id),
-                144.0
-            )
-            .map(|_| controls::message(Message::Noop)),
-            copy
-        ]
-        .spacing(c.scale(24.0))
-        .align_y(Alignment::Center)
-        .into()
-    } else {
-        copy.into()
-    };
+    copy = copy.push(links.wrap());
+    let content: Element<'a, DomainMessage> =
+        if current && viewport_width >= c.scale(720.) {
+            row![
+                c.artwork(
+                    item.media_id,
+                    format!("personal-turn:{turn}:{:?}", item.media_id),
+                    144.0
+                )
+                .map(|_| controls::message(Message::Noop)),
+                copy
+            ]
+            .spacing(c.scale(24.0))
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            copy.into()
+        };
     container(content)
         .id(iced::widget::Id::from(format!(
             "tenfoot-committed:{turn}:{occurrence}"
@@ -427,9 +541,25 @@ fn item_row<'a>(
         .into()
 }
 
+pub(super) fn detail(
+    state: &PersonalState,
+    item: &ItemView,
+    turn: &str,
+    position: usize,
+) -> Message {
+    Message::Programme(personal::programme::Action::Details {
+        scene: state.scene,
+        turn: turn.to_owned(),
+        position,
+        media: item.media_id,
+        occurrence: item.occurrence_id,
+    })
+}
+
 fn playback_status<'a>(
     state: &'a PersonalState,
     c: PresentationContext<'a>,
+    id: Uuid,
 ) -> Element<'a, DomainMessage> {
     let mut content = column![].spacing(c.scale(14.0));
     if state.playback_pending.is_some() {
@@ -442,7 +572,9 @@ fn playback_status<'a>(
             24.0,
         ));
     }
-    if let Some(error) = &state.playback_error {
+    if let Some(error) = state.playback_error_for(id)
+        && !state.takeover_offered(id)
+    {
         content = content.push(c.label(error.to_string(), 24.0));
         content = content.push(if state.playback_pending.is_some() {
             controls::action(
@@ -511,6 +643,9 @@ fn forecast<'a>(
     } else if future.stale {
         content = content.push(c.muted("Upcoming out of date", 24.0));
     }
+    if future.stale || state.forecast_error.is_some() {
+        return content.into();
+    }
     let columns = ((viewport_width - c.scale(64.0)) / c.scale(520.0))
         .floor()
         .clamp(1.0, 3.0) as usize;
@@ -527,22 +662,27 @@ fn forecast<'a>(
                 .wrap()
             ]
             .spacing(c.scale(12.0));
-            for item in &turn.items {
+            for (index, item) in turn.items.iter().enumerate() {
                 let mut labels =
                     column![c.label(&item.title, 26.0)].spacing(c.scale(6.0));
                 if let Some(subtitle) = c.item_subtitle(item) {
                     labels = labels.push(c.muted(subtitle, 24.0));
                 }
-                group =
-                    group.push(labels.push(
-                        c.muted(personal::duration(item.duration_ms), 22.0),
-                    ));
+                labels = labels
+                    .push(c.muted(personal::duration(item.duration_ms), 22.));
+                labels = labels.push(controls::action(
+                    c,
+                    "Details",
+                    detail(state, item, &turn.key, index),
+                    true,
+                    false,
+                ));
+                group = group.push(labels);
             }
             if turn.partial {
                 group = group.push(c.muted("Preview continues", 22.0));
             }
-            let id =
-                iced::widget::Id::from(format!("tenfoot-future:{}", turn.key));
+
             let reading = container(group)
                 .id(iced::widget::Id::from(format!(
                     "tenfoot-future:{}",
@@ -551,10 +691,7 @@ fn forecast<'a>(
                 .padding(c.scale(20.0))
                 .width(Length::FillPortion(1))
                 .style(move |_| c.palette.panel(c.palette.panel));
-            // A read-only turn remains reachable below the viewport. OK has
-            // no playback/watch effect; focus only reveals its current text.
-            groups = groups.push(crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                reading, DomainMessage::NoOp, c.scale(1.0), id));
+            groups = groups.push(reading);
         }
         content = content.push(groups);
     }

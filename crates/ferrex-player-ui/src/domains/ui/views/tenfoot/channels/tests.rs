@@ -76,6 +76,34 @@ fn board() -> Board {
 }
 
 #[test]
+fn programme_details_require_the_same_occurrence_and_leave_playback_alone() {
+    let mut state = state();
+    let mut board = board();
+    let id = board.channel_id;
+    state.visible = true;
+    state.presentation.route = Route::Board(id);
+    let turn = board.current.as_mut().unwrap();
+    let position = board.item_index;
+    let open = super::board::detail(
+        &state,
+        &turn.items[position],
+        &turn.key,
+        position,
+    );
+    let item = turn.items[position].media_id;
+    state.boards.insert(id, board.clone());
+    assert!(
+        matches!(personal::update(&mut state,open.clone()).as_slice(),[personal::Effect::Details(media)]if *media==item)
+    );
+    // A second showing of the same media must have its own UI target.
+    board.current.as_mut().unwrap().items[position].occurrence_id =
+        Some(Uuid::new_v4());
+    state.boards.insert(id, board);
+    assert!(personal::update(&mut state, open).is_empty());
+    assert!(state.playback_pending.is_none() && state.writes.is_empty());
+}
+
+#[test]
 fn current_turn_remains_resumable_after_final_source_removal_and_future_failure()
  {
     let mut state = state();
@@ -115,6 +143,49 @@ fn pending_skip_blocks_repeat_play_and_captures_one_existing_next_turn_intent()
             .position_ms,
         75_000
     );
+}
+
+#[test]
+fn a_refused_resume_only_offers_takeover_on_the_requested_board() {
+    use ferrex_player_api::channels::{
+        PersonalChannelCode, PersonalChannelError, PersonalDelivery,
+    };
+    let mut state = state();
+    let board = board();
+    let channel = board.channel_id;
+    let mut other = board.clone();
+    other.channel_id = Uuid::new_v4();
+    let _ = personal::update(&mut state, Message::Resume(channel));
+    let (intent_id, _) = state.playback_pending.expect("resume intent");
+    let authority = state.authority.clone().unwrap();
+    let error = PersonalChannelError {
+        code: PersonalChannelCode::OtherServer(
+            "channel_playback_owned_by_another_device".into(),
+        ),
+        delivery: PersonalDelivery::Rejected,
+        status: Some(409),
+        message: None,
+    };
+    let effects = personal::update(
+        &mut state,
+        Message::PlaybackCompleted {
+            authority,
+            intent_id,
+            result: Err(error),
+        },
+    );
+    assert!(effects.is_empty());
+    assert!(board::next_turn(&state, &board).is_none());
+    assert!(
+        matches!(board::primary(&state,&other).1,Some(Message::Resume(id)) if id==other.channel_id)
+    );
+    let action = board::primary(&state, &board).1.expect("explicit takeover");
+    assert!(matches!(action,Message::TakeOver(id) if id==channel));
+    let effects = personal::update(&mut state, action);
+    assert!(
+        matches!(effects.as_slice(),[personal::Effect::Playback{intent:PlaybackIntent::TakeOver(id),..}] if *id==channel)
+    );
+    assert!(board::primary(&state, &board).1.is_none());
 }
 
 #[test]

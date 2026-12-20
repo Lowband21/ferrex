@@ -1,8 +1,9 @@
-//! Viewing-only couch leaves over the canonical personal-channel facade.
+//! Remote-first channel guide using the same authoring and playback state as desktop.
 mod board;
 mod controls;
 mod directory;
 mod follow;
+mod supplement;
 mod watch;
 
 pub use crate::domains::ui::shell_ui::tenfoot::EditorTarget;
