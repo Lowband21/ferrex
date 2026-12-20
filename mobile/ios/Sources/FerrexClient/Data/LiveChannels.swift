@@ -381,6 +381,8 @@ struct ChannelArtwork {
     let route: BrowseDetailRoute
     let image: BrowseImageKey?
     let subtitle: String?
+    var backdrop: BrowseImageKey?
+    var still: BrowseImageKey?
 }
 
 extension LiveFeatureData {
@@ -394,18 +396,24 @@ extension LiveFeatureData {
                   let movie = index.movieById(id), movie.libraryId.canonical == library,
                   (try? current(session)) != nil else { return nil }
             let poster = movie.details?.primaryPosterIid.map { BrowseImageKey(iid: $0.canonical, category: .poster) }
-            return ChannelArtwork(route: route, image: poster, subtitle: nil)
+            let backdrop = movie.details?.primaryBackdropIid.map { BrowseImageKey(iid: $0.canonical, category: .backdrop) }
+            return ChannelArtwork(route: route, image: poster, subtitle: nil, backdrop: backdrop)
         }
-        guard route.kind == .episode, let series = route.series?.value,
+        guard route.kind == .episode || route.kind == .series,
+              let series = route.kind == .series ? id : route.series?.value,
               let index = await data.repository.series(session.scope, library: library),
               let show = index.seriesById(series), show.libraryId.canonical == library,
               (try? current(session)) != nil else { return nil }
         let title = LibraryWire.text(show.titleSegmentArray)
         let poster = show.details?.primaryPosterIid.map { BrowseImageKey(iid: $0.canonical, category: .poster) }
-        guard let episode = index.episodeById(id), episode.seriesId.canonical == series, episode.libraryId.canonical == library else {
-            return ChannelArtwork(route: route, image: poster, subtitle: title)
+        let backdrop = show.details?.primaryBackdropIid.map { BrowseImageKey(iid: $0.canonical, category: .backdrop) }
+        guard route.kind == .episode, let episode = index.episodeById(id),
+              episode.seriesId.canonical == series, episode.libraryId.canonical == library else {
+            return ChannelArtwork(route: route, image: poster, subtitle: title, backdrop: backdrop)
         }
         let number = String(format: "S%02u E%02u", UInt32(episode.seasonNumber), UInt32(episode.episodeNumber))
-        return ChannelArtwork(route: route, image: poster, subtitle: [title, number].compactMap { $0 }.joined(separator: " · "))
+        let still = episode.details?.primaryStillIid.map { BrowseImageKey(iid: $0.canonical, category: .episode) }
+        return ChannelArtwork(route: route, image: poster, subtitle: [title, number].compactMap { $0 }.joined(separator: " · "),
+                              backdrop: backdrop, still: still)
     }
 }

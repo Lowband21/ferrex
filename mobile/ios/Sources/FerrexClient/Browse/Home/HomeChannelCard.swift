@@ -13,7 +13,7 @@ struct HomeChannelCard: View {
 
     var body: some View {
         let wide = card.resumeIndex != nil
-        let size = min(width, wide ? 496 : 328)
+        let size = wide ? min(width, 496) : min(width / 2, 248)
         let unavailable = reads.unavailable.contains(card.id)
         let detail = reads.details[card.id]
         let title = unavailable ? "Channel unavailable" : (detail?.title ?? card.title)
@@ -59,9 +59,10 @@ struct HomeChannelCard: View {
     @ViewBuilder private func art(wide: Bool, size: CGFloat, title: String, hidden: Bool) -> some View {
         let source = wide ? card.backdrop : card.poster
         let crop = wide ? card.slot?.backdrop : card.slot?.poster
-        let ratio: CGFloat = wide ? 16.0 / 9.0 : 1.5
+        let ratio: CGFloat = wide ? 16.0 / 9.0 : 2.0 / 3.0
         if !hidden, let source, let crop {
             HomeChannelArt(key: source, crop: crop, images: images, title: title, width: size, ratio: ratio)
+                .id(source)
         } else {
             ChannelMark(title: title, ratio: ratio)
         }
@@ -100,6 +101,10 @@ struct HomeChannelArt: View {
     }
 
     static func placement(_ image: CGSize, crop: HomeChannelArtwork, in target: CGSize) -> CGRect {
+        placement(image, crop: ChannelCrop(crop), in: target)
+    }
+
+    static func placement(_ image: CGSize, crop: ChannelCrop, in target: CGSize) -> CGRect {
         let width = image.width * CGFloat(crop.width) / 10000
         let height = image.height * CGFloat(crop.height) / 10000
         guard width > 0, height > 0 else { return .zero }

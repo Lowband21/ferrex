@@ -550,7 +550,7 @@ pub struct HomeChannelArtwork {
     pub height: u16,
 }
 
-fn channel_art(
+pub(crate) fn channel_art(
     value: &ferrex_api_types::api::types::artwork::ArtworkVariant,
 ) -> Option<HomeChannelArtwork> {
     use ferrex_api_types::api::types::artwork::{

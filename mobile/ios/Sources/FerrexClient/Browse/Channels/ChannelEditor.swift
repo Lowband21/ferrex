@@ -113,7 +113,7 @@ struct ChannelEditor: View {
             .onDelete { model.sources.remove(atOffsets: $0) }
             if model.sources.count < Int(model.options.maxSources) {
                 NavigationLink {
-                    ChannelPicker(model: model, features: features, session: directory.session)
+                    ChannelPicker(purpose: .edit(model), features: features, session: directory.session)
                 } label: { Label("Add series", systemImage: "plus.circle") }
                 if model.support.collections {
                     NavigationLink {
@@ -214,7 +214,7 @@ struct ChannelEditor: View {
             .onDelete { model.items.remove(atOffsets: $0) }
             if model.items.count < 50 {
                 NavigationLink {
-                    ChannelPicker(model: model, features: features, session: directory.session)
+                    ChannelPicker(purpose: .edit(model), features: features, session: directory.session)
                 } label: { Label("Add titles", systemImage: "plus.circle") }
             }
             if model.items.contains(where: { $0.route == nil }) {

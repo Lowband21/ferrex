@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 import SwiftUI
+import UIKit
 import FerrexFoundation
 import FerrexConnectFfi
 import FerrexPresentationCore
@@ -37,6 +38,91 @@ final class LiveChannelTests: XCTestCase {
         fixture.json.answer(root, corpus: ClientCoreCorpus.channelDirectory)
         fixture.json.answer(mode, corpus: ClientCoreCorpus.channelMode)
         return try await fixture.data.features.channels(in: XCTUnwrap(fixture.data.featureSession))
+    }
+
+    @MainActor
+    func testChannelArtChecksTheCurrentGrantAndNeverRetriesALostAcknowledgement() async throws {
+        let fixture = CorpusDataFixture()
+        let directory = try await load(fixture)
+        let features = fixture.data.features
+        let card = directory.cards[0]
+        func answer(_ data: [String: Any]) throws -> NativeResponse {
+            NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: ["status": "success", "data": data]))
+        }
+        fixture.json.answer("api/v1/native-capabilities", try answer([
+            "schema_version": 1, "server_id": directory.session.grant.serverId,
+            "artwork": ["version": 1, "source_metadata_version": 1],
+        ]))
+        let issued = try await features.channelCovers(directory)
+        let service = try XCTUnwrap(issued)
+        let path = "api/v1/artwork/channel/" + card.id
+        let stage = "api/v1/artwork/uploads/" + id(0xbeef)
+        fixture.json.answer(path, try answer(["revision": 7]), NativeResponse(status: 503))
+        fixture.json.answer(stage, try answer(["upload_id": id(0xbeef), "iid": id(0xf00),
+                                              "width": 400, "height": 200, "expires_at": "2026-12-29T12:00:00Z"]))
+        let base = try await features.channelCover(card, service: service, in: directory)
+        XCTAssertEqual(fixture.json.count(stage), 0)
+        let selected = ChannelCoverChoice.photo(Data([1, 2, 3]), ChannelCrop(x: 12, y: 1, width: 8000, height: 7500))
+        do {
+            _ = try await features.saveChannelCover(selected, slot: .backdrop, base: base, in: directory.session)
+            XCTFail("An unconfirmed edit cannot be presented as saved")
+        } catch {}
+        let writes = fixture.json.requests.filter { !$0.replayAfterRefresh && ($0.path == path || $0.path == stage) }
+        XCTAssertEqual(writes.map(\.method), [.post, .put, .delete])
+        XCTAssertEqual(writes.map(\.path), [stage, path, stage])
+        XCTAssertEqual(writes.first?.body, .artwork(Data([1, 2, 3])))
+        let captured = fixture.json.requests
+        fixture.data.follow(.signedOut(server: LibraryFixtures.server, reason: .signedOut))
+        await fixture.ready()
+        do {
+            _ = try await features.saveChannelCover(.automatic, slot: .poster, base: base, in: directory.session)
+            XCTFail("An old cover escaped its login")
+        } catch NativeRequestError.stale {}
+        XCTAssertEqual(captured.count, fixture.json.requests.count)
+    }
+
+    @MainActor
+    func testArtworkSearchKeepsImageKindsAndCannotMixThePreviousSeriesWithTheNewChoice() {
+        let route = BrowseDetailRoute(kind: .episode, media: BrowseFixture.id(32), series: BrowseFixture.id(31),
+                                      library: BrowseFixture.shows.id)
+        let poster = BrowseImageKey(iid: id(223), category: .poster)
+        let wide = BrowseImageKey(iid: id(224), category: .backdrop)
+        let still = BrowseImageKey(iid: id(225), category: .episode)
+        let row = MediaSearchResult(kind: .episode, media: route.media, title: "Light", subtitle: "S01 E01",
+                                    poster: still, route: route, isEpisodeMatch: true)
+        let images = ChannelArtwork(route: route, image: poster, subtitle: nil, backdrop: wide, still: still)
+        XCTAssertEqual(ChannelLibraryArtwork.images(for: row, detail: images, slot: .thumbnail), [still, wide, poster])
+        XCTAssertEqual(ChannelLibraryArtwork.images(for: row, detail: images, slot: .backdrop), [wide, still, poster])
+        XCTAssertEqual(ChannelLibraryArtwork.images(for: row, detail: images, slot: .poster).first, poster)
+        XCTAssertEqual(ChannelLibraryArtwork.images(for: row, detail: nil, slot: .poster), [still])
+        let another = BrowseDetailRoute(kind: .episode, media: route.media, series: BrowseFixture.id(47),
+                                        library: BrowseFixture.shows.id)
+        let old = ChannelArtwork(route: another, image: poster, subtitle: nil)
+        XCTAssertTrue(ChannelLibraryArtwork.images(for: row, detail: old, slot: .poster).isEmpty)
+    }
+
+    @MainActor
+    func testPhotoOrientationAndFramingRoundTripFromTallPosterToWideChannel() throws {
+        let original = ArtworkFixtures.image(width: 3200, height: 1600, orientation: 6)
+        let jpeg = try ChannelPhoto.prepare(original)
+        let image = try XCTUnwrap(UIImage(data: jpeg))
+        XCTAssertEqual(image.size, CGSize(width: 1024, height: 2048))
+        XCTAssertEqual(image.imageOrientation, .up)
+        XCTAssertThrowsError(try ChannelPhoto.prepare(Data("no photo".utf8)))
+        let target = CGSize(width: 320, height: 180)
+        let ratio = target.width / target.height
+        var edits = ChannelFraming()
+        edits.zoom = 1.8
+        let first = edits.crop(image.size, ratio: ratio)
+        let moved = edits.moved(CGSize(width: 400, height: -2400), from: target, crop: first)
+        let crop = moved.crop(image.size, ratio: ratio)
+        XCTAssertEqual(Int(crop.height) + Int(crop.y), 10000)
+        XCTAssertEqual(crop.x, 0)
+        let again = ChannelFraming(source: image.size, ratio: ratio, saved: crop).crop(image.size, ratio: ratio)
+        XCTAssertLessThanOrEqual(abs(Int(again.height) - Int(crop.height)), 1)
+        let frame = HomeChannelArt.placement(image.size, crop: crop, in: target)
+        XCTAssertLessThanOrEqual(frame.minX, 0.1)
+        XCTAssertGreaterThanOrEqual(frame.maxY, target.height - 0.1)
     }
 
     @MainActor

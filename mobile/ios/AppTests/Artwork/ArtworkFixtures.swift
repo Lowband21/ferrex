@@ -228,6 +228,7 @@ final class FakeArtworkServer {
         var sized = false
         if isManifest {
             switch request.body {
+            case .artwork?: throw NativeRequestError.undecodable
             case .flatBuffers(let body)?: keys = try ArtworkFixtures.requestedKeys(body)
             case .json(let body)?:
                 keys = try ArtworkFixtures.requestedSizedKeys(body)

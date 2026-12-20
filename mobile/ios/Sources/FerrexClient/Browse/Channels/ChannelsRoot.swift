@@ -56,6 +56,7 @@ private struct ChannelList: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var type
     @State private var directory: ChannelDirectory?
+    @State private var art = ChannelGuideArt()
     @State private var titles: [String: String] = [:]
     @State private var selected: ChannelSelection?
     @State private var archive: ChannelCard?
@@ -97,6 +98,8 @@ private struct ChannelList: View {
                 guide
             }
         }
+        .environment(art)
+        .task(id: directory?.visit) { await art.bind(directory, features: features) }
         .background(ShellPalette.canvas)
         .tint(GuideInk.accent)
         .task {
@@ -108,7 +111,7 @@ private struct ChannelList: View {
             if !editing && !writing { Task { await load(id: guideState.selectedID) } }
         }
         .onChange(of: phase) { _, next in
-            if next == .active && !busy && !editing { reload(selected?.detail.card.id) }
+            if next == .active && !busy && !editing && !art.editing { reload(selected?.detail.card.id) }
         }
         .confirmationDialog(archive?.archived == true ? "Restore channel?" : "Archive channel?",
                             isPresented: Binding(get: { archive != nil }, set: { if !$0 { archive = nil } }),
@@ -120,11 +123,11 @@ private struct ChannelList: View {
         .sheet(isPresented: $creator, onDismiss: finishChoosing) { creationPanel }
         .sheet(isPresented: $choosingFollow, onDismiss: finishFollowing) {
             NavigationStack {
-                ChannelPicker(model: nil, features: features, session: session, openFollowing: { id in
+                ChannelPicker(purpose: .follow { id in
                     guard choosingFollow, features.session == session else { return }
                     followedID = id
                     choosingFollow = false
-                })
+                }, features: features, session: session)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Cancel") { choosingFollow = false }
@@ -245,7 +248,7 @@ private struct ChannelList: View {
             }
         }
         ForEach(matching, id: \.id) { card in
-            GuideRow(card: card, mode: directory.mode, programme: titles[card.id], open: { open(card, from: directory) }, archive: {
+            GuideRow(card: card, mode: directory.mode, visit: directory.visit, programme: titles[card.id], open: { open(card, from: directory) }, archive: {
                 if draft?.replacing?.id == card.id { message = "Finish editing this channel before archiving it." }
                 else { archive = card }
             })

@@ -1,5 +1,7 @@
 //! Android, Swift and Rust replay the same server-produced channel documents.
 #[cfg(test)]
+mod cover;
+#[cfg(test)]
 mod extras;
 #[cfg(test)]
 mod playback;

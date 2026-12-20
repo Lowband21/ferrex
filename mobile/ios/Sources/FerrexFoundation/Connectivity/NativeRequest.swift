@@ -15,6 +15,8 @@ public struct NativeRequest: Sendable, Equatable {
     public enum Body: Sendable, Equatable {
         case json(Data)
         case flatBuffers(Data)
+        /// A bounded artwork upload. Never encoded as JSON or replayed.
+        case artwork(Data)
     }
 
     /// The representation asked for with `Accept`.
@@ -257,6 +259,10 @@ struct NativePreparedRequest: Sendable, Equatable {
         case .json(let data)?:
             headers["Content-Type"] = "application/json"
             payload = data
+        case .artwork(let data)?:
+            guard !data.isEmpty, data.count <= 8 * 1024 * 1024 else { throw NativeRequestError.tooLarge }
+            headers["Content-Type"] = "application/octet-stream"
+            payload = data
         case .flatBuffers(let data)?:
             headers["Content-Type"] = Self.flatBuffersMediaType
             payload = data
@@ -270,7 +276,8 @@ struct NativePreparedRequest: Sendable, Equatable {
         query = request.query
         self.headers = headers
         evidence = request.evidence
-        replayAfterRefresh = request.replayAfterRefresh
+        if case .artwork? = request.body { replayAfterRefresh = false }
+        else { replayAfterRefresh = request.replayAfterRefresh }
         responseLimit = Self.responseLimit(request.maximumResponseBytes)
     }
 

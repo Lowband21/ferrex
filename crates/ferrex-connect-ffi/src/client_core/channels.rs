@@ -12,6 +12,7 @@ use ferrex_client_core::{
 };
 use std::sync::Arc;
 mod authoring;
+mod cover;
 mod extras;
 mod playback;
 use ferrex_client_core::channels::ChannelSchedule;

@@ -49,6 +49,8 @@ struct ChannelBoard: View {
     let edit: () -> Void
     let refresh: () -> Void
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(ChannelGuideArt.self) private var art: ChannelGuideArt?
+    @State private var coverEditor = false
     @State private var now = ContinuousClock.now
     @State private var changingOrder = false
     @State private var supplement: GuideSupplement?
@@ -83,6 +85,11 @@ struct ChannelBoard: View {
             .frame(maxWidth: 740, alignment: .leading)
             .padding(20)
             .frame(maxWidth: .infinity)
+        }
+        .sheet(isPresented: $coverEditor, onDismiss: { art?.editing = false }) {
+            if let art {
+                ChannelArtEditor(features: features, directory: directory, selection: selection, art: art)
+            }
         }
         .sheet(item: $supplement) { kind in
             ChannelSupplement(kind: kind, features: features, directory: directory, card: card)
@@ -119,7 +126,7 @@ struct ChannelBoard: View {
                     .labelStyle(.iconOnly).frame(width: 44, height: 44).disabled(busy)
             }
             HStack(spacing: 14) {
-                if !type.isAccessibilitySize { ChannelMark(title: card.title).frame(width: 84) }
+                if !type.isAccessibilitySize { GuideCover(card: card, visit: directory.visit, width: 84) }
                 VStack(alignment: .leading, spacing: 5) {
                     Text(card.kindText).font(.subheadline).foregroundStyle(GuideInk.accent)
                     Text(card.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
@@ -237,6 +244,12 @@ struct ChannelBoard: View {
             } else {
                 Label("This channel uses saved programming. Its source settings are read-only here.",
                       systemImage: "lock").font(.callout).foregroundStyle(GuideInk.quiet)
+            }
+            if !card.archived, !card.unavailable, let art, art.visit == directory.visit, art.service != nil {
+                Button("Edit artwork", systemImage: "photo.on.rectangle.angled") {
+                    art.editing = true
+                    coverEditor = true
+                }.disabled(busy)
             }
         }
         .buttonStyle(.bordered)

@@ -16,6 +16,11 @@ use ferrex_api_types::{
 };
 use std::collections::HashSet;
 use uuid::Uuid;
+mod cover;
+pub use cover::{
+    ChannelCover, ChannelCoverPick, ChannelCoverSlot, ChannelCovers,
+    ChannelCrop,
+};
 mod extras;
 mod filter;
 mod home;

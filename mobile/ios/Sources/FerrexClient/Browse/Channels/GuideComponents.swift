@@ -86,6 +86,7 @@ struct ChannelProgress: View {
 struct GuideRow: View {
     let card: ChannelCard
     let mode: ChannelModeView?
+    var visit: UUID? = nil
     var programme: String? = nil
     let open: () -> Void
     let archive: () -> Void
@@ -110,7 +111,7 @@ struct GuideRow: View {
             Button(action: card.archived ? archive : open) {
                 HStack(spacing: 14) {
                     if !type.isAccessibilitySize {
-                        ChannelMark(title: card.title).frame(width: 92)
+                        GuideCover(card: card, visit: visit, width: 92)
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(card.kindText).font(.caption.weight(.medium)).foregroundStyle(GuideInk.accent)
