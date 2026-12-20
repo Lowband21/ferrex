@@ -38,7 +38,7 @@ import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.mediaart.*
-import com.ferrex.android.ui.components.FerrexCompactMissingPoster
+import com.ferrex.android.ui.artwork.ChannelCover
 import com.ferrex.android.ui.components.FerrexMediaArt
 import com.ferrex.android.ui.components.MediaArtPlaceholderRole
 import com.ferrex.android.ui.theme.ModernBrowseTheme
@@ -175,12 +175,12 @@ private fun PhoneHomeChannelCard(
                 }
                 Spacer(Modifier.height(9.dp))
                 Row(Modifier.fillMaxWidth().height(bodyHeight), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (featured != null || poster != null) Box(Modifier.width(56.dp).height(84.dp).clip(RoundedCornerShape(2.dp))) {
+                    if (card != null) Box(Modifier.width(56.dp).height(84.dp).clip(RoundedCornerShape(2.dp))) {
                         if (poster != null) com.ferrex.android.ui.artwork.ArtworkImage(poster,
-                            com.ferrex.android.core.artwork.ArtworkSlot.Poster, title, Modifier.fillMaxSize(), compactStatus = true)
-                        else if (art != null && imageLoader != null) FerrexMediaArt(art, resolution, imageLoader, "${featured?.title} poster",
+                            com.ferrex.android.core.artwork.ArtworkSlot.Poster, title, Modifier.fillMaxSize(), channelCover = true)
+                        else if (art?.requestKey != null && imageLoader != null && resolution !is ImageResolution.Failed) FerrexMediaArt(art, resolution, imageLoader, "${featured?.title} poster",
                             Modifier.fillMaxSize(), shape = RoundedCornerShape(2.dp), placeholderRole = MediaArtPlaceholderRole.CompactMissingPoster)
-                        else FerrexCompactMissingPoster(Modifier.fillMaxSize(), "Missing poster")
+                        else ChannelCover(title, Modifier.fillMaxSize())
                         progress?.let { MobileMediaProgressBar(it, "$title progress", Modifier.align(Alignment.BottomCenter)) }
                     }
                     if (card != null) Column(Modifier.weight(1f)) {

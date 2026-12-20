@@ -9,7 +9,6 @@ import android.view.ViewGroup
 import androidx.compose.ui.semantics.*
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Surface
@@ -26,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.ui.artwork.ChannelCover
 import com.ferrex.android.ui.theme.FerrexTheme
 import java.io.File
 import java.time.Duration
@@ -294,7 +294,7 @@ private fun CaptureScene(scene: String, longTitles: Boolean) {
     val next = current.copy(key = "next", title = "The Library", seriesTitle = "Seinfeld", episodeLabel = "S03 E05")
     val board = ChannelBoardPresentation(CH_CHANNEL, draft.title, ChannelTurnPresentation(CH_TURN, CH_SOURCE, ProgressPolicy.Ordinary, listOf(current), false),
         listOf(ChannelTurnPresentation("future", CH_SOURCE, ProgressPolicy.Independent, listOf(next), false)), emptyList(), false, false, true, true, true)
-    val artwork: PhoneChannelArtwork = { _, _, modifier -> Box(modifier.background(ChannelPhoneColors.Raised)) }
+    val artwork: PhoneChannelArtwork = { _, title, modifier -> ChannelCover(title.orEmpty(), modifier) }
     when (scene) {
         "guide", "empty" -> {
             val mix = ChannelDirectoryItem(CH_CHANNEL, 1, draft.title, ChannelProgramKind.Personal, null, 2, true,

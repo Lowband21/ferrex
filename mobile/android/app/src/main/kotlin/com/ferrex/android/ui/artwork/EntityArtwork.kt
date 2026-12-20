@@ -48,11 +48,12 @@ import kotlin.math.roundToInt
         missing()
     } else if (source == null && entity.kind == "channel") {
         ChannelCover(title, modifier)
-    } else ArtworkImage(source?.variant, source?.sourceSlot ?: slot, title, modifier, compactStatus = true)
+    } else ArtworkImage(source?.variant, source?.sourceSlot ?: slot, title, modifier, compactStatus = true,
+        channelCover = entity.kind == "channel")
 }
 
 @Composable internal fun ArtworkImage(variant: ArtworkVariant?, slot: ArtworkSlot, title: String, modifier: Modifier = Modifier, localPath: String? = null,
-    compactStatus: Boolean = false, sourceKey: ImageRequestKey? = null) {
+    compactStatus: Boolean = false, sourceKey: ImageRequestKey? = null, channelCover: Boolean = false) {
     val ui = LocalArtworkUi.current
     val context = LocalContext.current
     val state = ui?.controller?.state?.collectAsState()?.value
@@ -71,9 +72,16 @@ import kotlin.math.roundToInt
                 // Keep the normalized artwork crop in the single outer draw pass.
                 ImageRequest.Builder(context).data(source).crossfade(false).build()
             }
+            var failed by remember(request, ui.loader) { mutableStateOf(false) }
             AsyncImage(model = request,
-                imageLoader = ui.loader, contentDescription = title, modifier = Modifier.fillMaxSize(),
+                imageLoader = ui.loader, contentDescription = if (channelCover) null else title,
+                modifier = Modifier.fillMaxSize(),
+                onError = { failed = true }, onSuccess = { failed = false },
                 contentScale = remember(crop) { ArtworkCropScale(crop) }, alignment = remember(crop) { ArtworkCropAlignment(crop) })
+            if (channelCover && failed) ChannelCover(title, Modifier.fillMaxSize(), "Artwork unavailable")
+        } else if (channelCover) {
+            val loading = ui?.loader != null && key != null && (resolution == null || resolution is ImageResolution.Pending)
+            ChannelCover(title, Modifier.fillMaxSize(), if (loading) "Loading artwork…" else "Artwork unavailable")
         } else if(ui?.loader != null && resolution != null) FerrexAsyncImage(resolution, ui.loader, title, Modifier.fillMaxSize(), category = key?.category ?: slot.category,
             placeholderRole = if (compactStatus) com.ferrex.android.ui.components.MediaArtPlaceholderRole.CompactStatus else com.ferrex.android.ui.components.MediaArtPlaceholderRole.Default)
         else if (variant != null) {

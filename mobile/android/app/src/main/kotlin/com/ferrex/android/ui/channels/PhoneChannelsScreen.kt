@@ -1,7 +1,6 @@
 package com.ferrex.android.ui.channels
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.*
@@ -9,7 +8,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +18,7 @@ import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.*
+import com.ferrex.android.ui.artwork.ChannelCover
 import com.ferrex.android.ui.components.FerrexAsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -111,9 +110,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
             }
             if (imageLoader != null && key != null) FerrexAsyncImage(imageResolutions[key], imageLoader, title,
                 artModifier.clip(RoundedCornerShape(4.dp)), category = key.category)
-            else Box(artModifier.background(ChannelPhoneColors.Raised, RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
-                Text(title?.firstOrNull()?.uppercase() ?: "—", style = MaterialTheme.typography.headlineSmall, color = ChannelPhoneColors.Muted)
-            }
+            else ChannelCover(title.orEmpty(), artModifier)
         }
         val recovery: @Composable () -> Unit = {
             Column {

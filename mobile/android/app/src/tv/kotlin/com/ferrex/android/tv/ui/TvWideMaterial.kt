@@ -26,7 +26,10 @@ internal fun TvWideMaterial(entry: TvPosterEntry, images: Map<ImageRequestKey, I
         Box(Modifier.fillMaxWidth().then(if (artworkHeight == null) Modifier.aspectRatio(16f / 9f) else Modifier.height(artworkHeight)).clip(TvCompactGeometry.artShape)
             .then(if (artworkFocused) Modifier.border(1.5.dp, ModernBrowseTheme.Teal, TvCompactGeometry.artShape) else Modifier)) {
             if (entry.channelBackdrop != null) com.ferrex.android.ui.artwork.ArtworkImage(entry.channelBackdrop,
-                com.ferrex.android.core.artwork.ArtworkSlot.Backdrop, entry.title, Modifier.fillMaxSize(), compactStatus = true)
+                com.ferrex.android.core.artwork.ArtworkSlot.Backdrop, entry.title, Modifier.fillMaxSize(), channelCover = true)
+            else if (entry.channelId != null && entry.backdropFallbackPath == null &&
+                (entry.backdropKey == null || loader == null || entry.backdropKey?.let(images::get) is ImageResolution.Failed))
+                com.ferrex.android.ui.artwork.ChannelCover(entry.title, Modifier.fillMaxSize())
             else TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, images, loader, scope,
                 Modifier.fillMaxSize(), placeholderLabel = if (entry.artworkNotLoaded) "Artwork not loaded" else "No backdrop",
                 shape = RectangleShape, aspect = 16f / 9f) // exactly this Box's ratio: no subcomposition

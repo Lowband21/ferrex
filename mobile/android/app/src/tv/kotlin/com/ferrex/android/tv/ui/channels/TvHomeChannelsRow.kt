@@ -138,10 +138,12 @@ private fun TvHomeChannelCard(row: String, id: String, card: ChannelHomeCardPres
                 Column(Modifier.fillMaxWidth()) {
                     Box(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 5.dp), contentAlignment = Alignment.Center) {
                         Box(Modifier.size(56.dp, 84.dp), contentAlignment = Alignment.Center) {
-                            if (featured != null || poster != null) {
+                            if (card != null) {
                                 if (poster != null) com.ferrex.android.ui.artwork.ArtworkImage(poster,
-                                    com.ferrex.android.core.artwork.ArtworkSlot.Poster, title, Modifier.fillMaxSize(), compactStatus = true)
-                                else if (featured != null) TvArtworkForeground(art, "${featured.title} poster", Modifier.fillMaxSize())
+                                    com.ferrex.android.core.artwork.ArtworkSlot.Poster, title, Modifier.fillMaxSize(), channelCover = true)
+                                else if (featured != null && key != null && loader != null && images[key] !is ImageResolution.Failed) {
+                                    TvArtworkForeground(art, "${featured.title} poster", Modifier.fillMaxSize())
+                                } else com.ferrex.android.ui.artwork.ChannelCover(title, Modifier.fillMaxSize())
                                 progress?.let { MobileMediaProgressBar(it, "$title progress", Modifier.align(Alignment.BottomCenter)) }
                             }
                         }

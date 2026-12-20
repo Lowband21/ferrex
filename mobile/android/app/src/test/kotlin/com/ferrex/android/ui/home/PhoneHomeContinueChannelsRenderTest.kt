@@ -71,6 +71,7 @@ class PhoneHomeContinueChannelsRenderTest {
             val direct = nodes.single { it.config.getOrNull(SemanticsProperties.TestTag) == ordinaryTag }
             val description = channel.config[SemanticsProperties.ContentDescription].joinToString()
             assertTrue(description, "Weeknight mix" in description && "Leap to Faith" in description)
+            assertFalse(description, "No backdrop" in description)
             assertTrue(description, "25% watched" in description && "70% watched" !in description)
             assertTrue(direct.boundsInRoot.right <= channel.boundsInRoot.left)
             assertEquals(direct.boundsInRoot.top, channel.boundsInRoot.top, 1f)

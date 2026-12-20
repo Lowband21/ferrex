@@ -282,6 +282,8 @@ fun FerrexMobileContinueCard(
     }
     val progress = resumeLabel?.takeIf(String::isNotBlank) ?: state.progressLabel?.takeIf(String::isNotBlank)
     val unavailableBlocks = caption?.let { unavailableContinueCaptionBlocks(it, resumeLabel, state.progressLabel) }
+    val lettermark = channel && channelBackdrop == null && fallback == null &&
+        (art.requestKey == null || imageLoader == null || resolution is ImageResolution.Failed)
     Column(
         modifier = modifier
             .heightIn(min = 48.dp)
@@ -290,7 +292,7 @@ fun FerrexMobileContinueCard(
             .semantics(mergeDescendants = true) {
                 // An explicit channel backdrop owns its own image state. The
                 // absent programme request says nothing about that override.
-                val labels = if (channelBackdrop != null) emptyList()
+                val labels = if (channelBackdrop != null || lettermark) emptyList()
                     else MobileMediaCardPresenter.artworkLabels(art, resolution, fallback)
                 val channelProgress = state.progressFraction?.takeIf { channel }?.let { "${(it * 100).toInt()}% watched" }
                 contentDescription = state.copy(artworkLabels = labels)
@@ -299,9 +301,11 @@ fun FerrexMobileContinueCard(
             },
     ) {
         Box {
-            if (channelBackdrop == null) MobileMediaArtwork(art, resolution, imageLoader, fallback, title)
+            if (lettermark) com.ferrex.android.ui.artwork.ChannelCover(title,
+                Modifier.fillMaxWidth().aspectRatio(art.displaySize.aspectRatio))
+            else if (channelBackdrop == null) MobileMediaArtwork(art, resolution, imageLoader, fallback, title)
             else com.ferrex.android.ui.artwork.ArtworkImage(channelBackdrop, com.ferrex.android.core.artwork.ArtworkSlot.Backdrop,
-                title, Modifier.fillMaxWidth().aspectRatio(art.displaySize.aspectRatio).clip(RoundedCornerShape(4.dp)), compactStatus = true)
+                title, Modifier.fillMaxWidth().aspectRatio(art.displaySize.aspectRatio).clip(RoundedCornerShape(4.dp)), channelCover = true)
             if (channel) ChannelArtworkLabel(Modifier.align(Alignment.TopStart))
             state.progressFraction?.let {
                 // Source043 overlays the 2dp progress strip on the bottom of the artwork.
