@@ -275,7 +275,12 @@ internal fun PhoneHomeScreen(
     val artworkAuthority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey)
     val artworkController = com.ferrex.android.ui.artwork.rememberArtworkController(artworkAuthority, artworkTransport,
         current = { CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) == artworkAuthority && shell?.isAdmitted() != false },
-        changed = { entity -> if (entity.kind == "collection") { collectionSaveController?.loadDirectory(); collectionSaveController?.refreshInspection() } })
+        changed = { entity ->
+            if (entity.kind == "collection") {
+                collectionSaveController?.loadDirectory()
+                collectionSaveController?.refreshInspection()
+            } else refreshHomeChannelArtwork(homeController, artworkAuthority, entity)
+        })
     val artworkDemand = remember(artworkAuthority) { androidx.compose.runtime.mutableStateMapOf<ImageRequestKey, Int>() }
     val artworkImageKeys = artworkDemand.keys.toSet().take(96).toSet()
     val callerStateHolder = rememberSaveableStateHolder()

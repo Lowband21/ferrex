@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import com.ferrex.android.core.artwork.ArtworkEntity
 import com.ferrex.android.ui.artwork.EntityArtwork
+import com.ferrex.android.ui.artwork.LocalArtworkUi
 import com.ferrex.android.ui.artwork.ChannelCover
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 
@@ -257,6 +258,8 @@ private fun ChannelTools(p: TvChannelPresentation, manager: TvChannelManagement,
     val matches = held?.editingChannelId == board.board.channelId
     val mode = p.state.mode
     val fence = p.model.fence ?: return
+    val artwork = LocalArtworkUi.current?.controller
+    val cover = artwork?.state?.collectAsState()?.value
     val actions = buildList {
         if (board is ChannelBoardReadModel.Personal)
             add(TvButtonAction("schedule", "Schedule", TvActionRole.Cache) { panels.open(ChannelPanel.Info(ProgrammeSection.Schedule)) })
@@ -279,10 +282,19 @@ private fun ChannelTools(p: TvChannelPresentation, manager: TvChannelManagement,
         }, TvActionRole.Cache, board.board.canEdit && (matches || held == null)) {
             panels.act(manager.edit())
         })
+        if (artwork != null && cover?.supported == true) {
+            add(TvButtonAction("artwork", if (cover.busy) "Opening artwork…" else "Edit artwork", TvActionRole.Cache,
+                board.board.canEdit && !cover.busy && cover.draft == null) {
+                manager.currentForArtwork()?.let { current ->
+                    artwork.open(ArtworkEntity("channel", current.channelId), current.title)
+                }
+            })
+        }
         if (mode != null && manager.feature.canRelease(fence, mode))
             add(TvButtonAction("exit", "Exit and keep my place", TvActionRole.Cache) { panels.open(ChannelPanel.Release(mode)) })
     }
-    TvButtonRow(actions, focusRestorer = focus, surfaceKey = "channel-tools", compact = true,
+    TvButtonRow(actions, supportingText = cover?.takeIf { it.draft == null }?.message,
+        focusRestorer = focus, surfaceKey = "channel-tools", compact = true,
         autoFocus = focus.state.lastTarget(focus.screen)?.surface in setOf("channel-tools", "channel-records", "channel-order", "channel-edit-occurrence")
             || (!p.playBound && p.state.failure == null && p.state.pending == null))
 }

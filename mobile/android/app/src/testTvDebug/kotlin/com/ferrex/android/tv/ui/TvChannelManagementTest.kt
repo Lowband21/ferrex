@@ -9,6 +9,16 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.core.app.ActivityOptionsCompat
+import androidx.compose.ui.text.AnnotatedString
+import com.ferrex.android.core.image.BrowseImageCategory
+import com.ferrex.android.core.image.ImageRequestKey
+import com.ferrex.android.core.search.SearchMediaId
+import com.ferrex.android.core.search.SearchMediaType
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import com.ferrex.android.core.appearance.LocalSelectedBackground
@@ -16,7 +26,12 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.semantics.*
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.artwork.*
+import com.ferrex.android.core.collections.CollectionAuthority
 import com.ferrex.android.core.channels.*
+import com.ferrex.android.ui.artwork.ArtworkHost
+import org.robolectric.shadows.ShadowDialog
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.tv.ui.channels.*
 import com.ferrex.android.tv.ui.foundation.rememberTvFocusRestorer
@@ -78,10 +93,16 @@ class TvChannelManagementTest {
             controller.open(CH_CHANNEL)
             assertFalse(directory.begin(draft))
             val board = presented().management!!
+            assertEquals(CH_CHANNEL, board.currentForArtwork()?.channelId)
+            visible = false
+            assertNull(board.currentForArtwork())
+            visible = true
             assertTrue(board.edit())
+            assertNull(board.currentForArtwork())
             val form = requireNotNull(feature.snapshot().authoring) { "Select did not open the focused channel editor" }.form
             assertTrue(feature.hideEditor(form.key))
             controller.showDirectory()
+            assertNull(board.currentForArtwork())
             val latest = presented().management!!
             assertFalse(latest.begin(draft))
             assertTrue(latest.resume(form.key))
@@ -91,6 +112,7 @@ class TvChannelManagementTest {
         } finally { scope.cancel() }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test(timeout = 60_000)
     fun openCreateKeepAndResumeFromTheTelevisionGuide() {
         // As in TvRowViewportTest, disable host tracing during Compose measure.
@@ -104,6 +126,28 @@ class TvChannelManagementTest {
         val runner = CoroutineScope(dispatcher + clock).launch { recomposer.runRecomposeAndApplyChanges() }
         var frame = 0L
         val root = activity.get().window.decorView
+        val dialogs = mutableListOf<android.app.Dialog>()
+        fun dialog(): android.app.Dialog? {
+            ShadowDialog.getLatestDialog()?.takeIf { it.isShowing && it !in dialogs }?.let(dialogs::add)
+            return dialogs.lastOrNull { it.isShowing }
+        }
+        var focusedWindow = root
+        root.dispatchWindowFocusChanged(true)
+        val withoutPicker = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>,
+                    input: I, options: ActivityOptionsCompat?) {
+                    throw android.content.ActivityNotFoundException("TV has no document picker")
+                }
+            }
+        }
+        val artTransport = TvCoverTransport()
+        val artwork = ArtworkController(CollectionAuthority(binding.origin, binding.route.identity.accountId, "session"),
+            artTransport, CoroutineScope(scope.coroutineContext + dispatcher), object : ArtworkJournal {
+                private var stored: ArtworkDraft? = null
+                override fun load() = stored
+                override fun save(draft: ArtworkDraft?) { stored = draft }
+            }, current = { visible })
         fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
             (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
         // Robolectric has no continuous vsync. Drive placement, drawing and
@@ -117,11 +161,21 @@ class TvChannelManagementTest {
                 clock.sendFrame(++frame * 16_000_000L)
                 dispatcher.scheduler.runCurrent()
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(48))
-                views(root).forEach { it.forceLayout() }
-                root.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(540, View.MeasureSpec.EXACTLY))
-                root.layout(0, 0, 960, 540)
-                root.draw(canvas)
+                // Deliver window focus like the TV window manager, including when
+                // the discard sheet returns to the editor underneath it.
+                val front = dialog()?.window?.decorView ?: root
+                if (front !== focusedWindow) {
+                    focusedWindow.dispatchWindowFocusChanged(false)
+                    front.dispatchWindowFocusChanged(true)
+                    focusedWindow = front
+                }
+                for (panel in listOfNotNull(root, dialog()?.window?.decorView)) {
+                    views(panel).forEach { it.forceLayout() }
+                    panel.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(540, View.MeasureSpec.EXACTLY))
+                    panel.layout(0, 0, 960, 540)
+                    panel.draw(canvas)
+                }
             }
         }
         fun picture(name: String) {
@@ -130,31 +184,37 @@ class TvChannelManagementTest {
             File(folder, "tv-$name.png").outputStream().use { screen.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
         fun press(code: Int) {
-            activity.get().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-            activity.get().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            val target: android.view.Window.Callback = dialog() ?: activity.get()
+            target.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            target.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
             settle()
         }
         fun controls(): List<SemanticsNode> {
             fun tree(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::tree)
-            val owner = views(root).firstNotNullOf { view ->
+            val owner = views(dialog()?.window?.decorView ?: root).firstNotNullOf { view ->
                 view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
                     ?.invoke(view) as? SemanticsOwner
             }
             return tree(owner.rootSemanticsNode)
         }
+        fun SemanticsNode.labels(): List<String> = config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
+            config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
         fun assertFocused(label: String) {
             val targets = controls()
                 .filter { it.config.getOrNull(SemanticsProperties.Focused) == true }
-                .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
-            assertTrue("Expected focus on $label, found $targets",
+                .flatMap { it.labels() }
+            val state = controls().filter { it.config.getOrNull(SemanticsProperties.Focused) != null }
+                .map { it.labels() to it.config.getOrNull(SemanticsProperties.Focused) }
+            val front = dialog()?.window?.decorView ?: root
+            assertTrue("Expected $label, got $targets, focus=${front.hasWindowFocus()}, touch=${front.isInTouchMode}, options $state",
                 targets.any { it == label || it.startsWith("$label.") })
         }
         fun select(label: String) {
             val nodes = controls()
             val match = nodes.firstOrNull { node ->
-                node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true &&
+                label in node.labels() &&
                     node.config.getOrNull(SemanticsActions.OnClick) != null
-            } ?: error("Missing TV action $label: " + nodes.flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() })
+            } ?: error("Missing TV action $label: " + nodes.flatMap { it.labels() })
             assertTrue(match.config[SemanticsActions.OnClick].action!!.invoke())
             settle()
         }
@@ -167,10 +227,12 @@ class TvChannelManagementTest {
                 val channels = remember(serial) { presented() }
                 FerrexTheme {
                     // The shell already owns the selected background during a Channels visit.
-                    CompositionLocalProvider(LocalSelectedBackground provides true) {
-                        Surface(color = ModernBrowseTheme.Canvas) {
-                            TvChannelsScreen(channels, rememberTvFocusRestorer("guide"), emptyMap(), null, cache,
-                                onBack = {}, directoryAutoFocus = true)
+                    CompositionLocalProvider(LocalSelectedBackground provides true, LocalActivityResultRegistryOwner provides withoutPicker) {
+                        ArtworkHost(artwork, emptyMap(), null, remember { mutableStateMapOf() }, remote = true) {
+                            Surface(color = ModernBrowseTheme.Canvas) {
+                                TvChannelsScreen(channels, rememberTvFocusRestorer("guide"), emptyMap(), null, cache,
+                                    onBack = {}, directoryAutoFocus = true)
+                            }
                         }
                     }
                 }
@@ -209,10 +271,62 @@ class TvChannelManagementTest {
             select("Schedule")
             picture("schedule")
             select("Programme")
+            select("Edit artwork")
+            val original = requireNotNull(artwork.state.value.draft)
+            assertEquals(ArtworkEntity("channel", CH_CHANNEL), original.entity)
+            picture("artwork")
+            assertFocused("Backdrop")
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            assertFocused("Thumbnail")
+            picture("artwork-focus")
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            assertFocused("Backdrop")
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            select("Upload image")
+            assertFocused("Choose from library")
+            assertFalse(controls().any { "Upload image" in it.labels() })
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            val field = controls().single { it.config.getOrNull(SemanticsActions.SetText) != null }
+            assertTrue(field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Coast")))
+            settle()
+            dispatcher.scheduler.advanceTimeBy(300)
+            settle()
+            picture("artwork-search")
+            select("Coast Road")
+            assertFocused("Choose from library")
+            assertEquals("landscape", artwork.state.value.draft?.command?.backdrop?.source?.iid)
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            assertFocused("Artwork zoom")
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            val zoomed = requireNotNull(artwork.state.value.draft?.command?.backdrop)
+            assertTrue("Right zooms the selected image", zoomed.crop.width < 10_000)
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            assertFocused("Artwork horizontal position")
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            assertFocused("Artwork vertical position")
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            val changed = requireNotNull(artwork.state.value.draft?.command?.backdrop)
+            assertEquals(zoomed.crop.width, changed.crop.width)
+            assertTrue(changed.crop.x < zoomed.crop.x)
+            assertTrue(changed.crop.y > zoomed.crop.y)
+            picture("artwork-crop")
+            assertTrue(artTransport.saved.isEmpty())
+            select("Cancel")
+            picture("artwork-discard")
+            assertFocused("Keep editing")
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            select("Save artwork")
+            assertNull(artwork.state.value.draft)
+            val (entity, sent) = artTransport.saved.single()
+            assertEquals(original.entity, entity)
+            assertEquals(original.command.copy(backdrop = changed), sent)
+            assertNull(dialog())
             select("Edit sources & schedule")
             assertEquals(CH_CHANNEL, feature.snapshot().authoring!!.form.editingChannelId)
             assertTrue(transport.mutations.isEmpty())
         } finally {
+            artwork.close()
             screen.recycle()
             views(root).filterIsInstance<ComposeView>().forEach { it.disposeComposition() }
             recomposer.cancel()
@@ -223,4 +337,28 @@ class TvChannelManagementTest {
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(48))
         }
     }
+}
+
+private class TvCoverTransport : ArtworkTransport {
+    private var current = ArtworkPresentation(4, poster = ArtworkVariant("poster", "selected"),
+        backdrop = ArtworkVariant("backdrop", "uploaded", ArtworkCrop(1000, 500, 7500, 7500)))
+    val saved = mutableListOf<Pair<ArtworkEntity, ArtworkCommand>>()
+
+    override suspend fun candidates(authority: CollectionAuthority, slot: ArtworkSlot, query: String): ApiResult<ArtworkCandidatePage> {
+        assertEquals(ArtworkSlot.Backdrop, slot)
+        assertEquals("Coast", query)
+        return ApiResult.Success(ArtworkCandidatePage(listOf(ArtworkChoice("Coast Road",
+            ImageRequestKey("landscape", BrowseImageCategory.Backdrop),
+            SearchMediaId(SearchMediaType.Series, java.util.UUID.randomUUID().toString()), java.util.UUID.randomUUID().toString()))))
+    }
+    override suspend fun supported(authority: CollectionAuthority) = ApiResult.Success(true)
+    override suspend fun read(authority: CollectionAuthority, entity: ArtworkEntity) = ApiResult.Success(current)
+    override suspend fun save(authority: CollectionAuthority, entity: ArtworkEntity, command: ArtworkCommand): ApiResult<ArtworkPresentation> {
+        saved += entity to command
+        current = current.copy(revision = current.revision + 1,
+            backdrop = command.backdrop?.let { ArtworkVariant(requireNotNull(it.source.iid), "selected", it.crop) })
+        return ApiResult.Success(current)
+    }
+    override suspend fun upload(authority: CollectionAuthority, id: String, bytes: ByteArray, mime: String) = error("No upload")
+    override suspend fun cancel(authority: CollectionAuthority, id: String) = error("No staged uploads")
 }

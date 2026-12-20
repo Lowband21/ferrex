@@ -133,7 +133,7 @@ class TvChannelPresentationTest {
             TvChannelPlaybackActions(nextTurn = { advances++; true }), { visible }, { _, _ -> true }, { true }, { false }, {})
         val finiteContext = owned(state) as ChannelPlaybackContext.Finite
         val finiteNext = tvChannelPlayerPresentation(view(), finiteContext)!!
-        assertEquals("Next item", finiteNext.nextLabel); assertTrue(finiteNext.nextEnabled)
+        assertEquals("Next title", finiteNext.nextLabel); assertTrue(finiteNext.nextEnabled)
         finiteNext.next(); assertEquals(1, advances)
         assertNull(tvChannelPlayerPresentation(view(), finiteContext.copy(binding = finiteContext.binding.copy(policyRevision = 99))))
         state = personal()

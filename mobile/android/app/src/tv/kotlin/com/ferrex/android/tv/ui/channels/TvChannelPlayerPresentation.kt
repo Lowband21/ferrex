@@ -15,7 +15,7 @@ internal fun tvChannelPlayerPresentation(presentation: TvChannelPresentation, na
     }
     if (!matches) return null
     val label = when (presentation.board) {
-        is ChannelBoardReadModel.Finite -> "Next item"
+        is ChannelBoardReadModel.Finite -> "Next title"
         is ChannelBoardReadModel.Personal -> "Next turn"
         null -> return null
     }

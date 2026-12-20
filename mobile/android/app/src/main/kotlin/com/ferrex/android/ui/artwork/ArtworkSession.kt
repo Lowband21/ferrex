@@ -62,8 +62,8 @@ internal val LocalArtworkUi = staticCompositionLocalOf<ArtworkUi?> { null }
 
 /** Visible images join the existing manifest scheduler. No direct IID/public-CDN or additional loader. */
 @Composable internal fun ArtworkHost(controller: ArtworkController?, resolutions: Map<ImageRequestKey, ImageResolution>, loader: ImageLoader?,
-    demand: MutableMap<ImageRequestKey, Int>, content: @Composable () -> Unit) {
-    val ui = remember(controller, resolutions, loader) { ArtworkUi(controller, resolutions, loader, demand) }
+    demand: MutableMap<ImageRequestKey, Int>, remote: Boolean = false, content: @Composable () -> Unit) {
+    val ui = remember(controller, resolutions, loader, demand) { ArtworkUi(controller, resolutions, loader, demand) }
     CompositionLocalProvider(LocalArtworkUi provides ui) {
         content()
         controller?.let { owner ->
@@ -76,7 +76,7 @@ internal val LocalArtworkUi = staticCompositionLocalOf<ArtworkUi?> { null }
                         secondaryContainer = ModernBrowseTheme.DetailsAction, onSecondaryContainer = ModernBrowseTheme.Text,
                         surface = ModernBrowseTheme.Drawer, onSurface = ModernBrowseTheme.Text,
                         surfaceVariant = ModernBrowseTheme.DetailsAction, onSurfaceVariant = ModernBrowseTheme.Muted,
-                    )) { ArtworkEditor(owner, state, draft) }
+                    )) { ArtworkEditor(owner, state, draft, remote = remote) }
                 }
             }
         }

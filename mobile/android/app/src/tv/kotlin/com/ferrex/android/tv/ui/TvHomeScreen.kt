@@ -171,7 +171,17 @@ internal fun TvHomeScreen(
     val observedCollectionState by collectionSaveController?.state?.collectAsState() ?: emptyCollectionState
     val collectionAuthority = CollectionAuthority.fromVerifiedSession(state.serverUrl,state.user.id,state.sessionKey)
     val collectionState = observedCollectionState.takeIf { collectionAuthority != null && it.authority == collectionAuthority } ?: CollectionSaveState()
-    val artworkController = com.ferrex.android.tv.ui.channels.rememberTvArtworkController(collectionAuthority, artworkTransport)
+    val artworkController = com.ferrex.android.ui.artwork.rememberArtworkController(
+        collectionAuthority, artworkTransport,
+        current = {
+            collectionAuthority != null && CollectionAuthority.fromVerifiedSession(
+                state.serverUrl, state.user.id, state.sessionKey
+            ) == collectionAuthority
+        },
+        changed = { entity ->
+            com.ferrex.android.ui.home.refreshHomeChannelArtwork(homeController, collectionAuthority, entity)
+        },
+    )
     val artworkDemand = remember(collectionAuthority) { androidx.compose.runtime.mutableStateMapOf<com.ferrex.android.core.image.ImageRequestKey, Int>() }
     // Derived so demand-count updates that keep the same first 96 keys do not recompose the root.
     // The map itself is the SnapshotStateMap; a plain remember of its keys would freeze them.
@@ -1312,7 +1322,7 @@ internal fun TvHomeScreen(
     // The signed-in app follows the rows choice (live while the preview adjusts it); Home stays at the
     // display density inside homeStage. The player is not scaled yet.
     TvUiScaled(homeRowsAdjust?.shown ?: homeRows) {
-    com.ferrex.android.tv.ui.channels.TvArtworkReadHost(artworkController, imageResolutions, imageLoader, artworkDemand) {
+    com.ferrex.android.ui.artwork.ArtworkHost(artworkController, imageResolutions, imageLoader, artworkDemand, remote = true) {
     SelectedBackgroundHost(enabled = childScreen == null || childScreen is TvHomeChild.Grid || childScreen == TvHomeChild.Collections ||
         homeRowsAdjust != null) {
     Box(Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(focus)) {

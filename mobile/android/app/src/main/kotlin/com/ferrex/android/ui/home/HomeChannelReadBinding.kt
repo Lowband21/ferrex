@@ -6,6 +6,8 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.ferrex.android.core.artwork.ArtworkEntity
+import com.ferrex.android.core.collections.CollectionAuthority
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.home.*
 import com.ferrex.android.core.image.BrowseImageCategory
@@ -38,6 +40,16 @@ private fun homeChannelSource(state: HomeState, includeContinueChannels: Boolean
     return HomeChannelSourceFrame(home.server_id, home.authority, home.layout_revision, home.catalog_revision,
         row.copy(source = HomeSource.Channels(1, allIds)), configured?.row_key, configuredIds, continuing?.row_key, resumeIds, home.channelPlacements)
 }
+
+/** Home owns a copy of each card’s poster and backdrop. Refresh only a visible
+ * placement after the server acknowledges an artwork change for this account. */
+internal fun refreshHomeChannelArtwork(controller: HomeController?, owner: CollectionAuthority?, entity: ArtworkEntity) {
+    if (entity.kind != "channel" || controller == null || owner == null) return
+    val state = controller.admittedState(owner.serverUrl, owner.userId, owner.sessionKey)
+    val row = homeChannelSource(state, includeContinueChannels = true) ?: return
+    if (entity.id in row.configuredIds || entity.id in row.continueIds) controller.load()
+}
+
 private class HomeChannelReadVisit {
     var active = true
     var key: ChannelHomeReadKey? = null

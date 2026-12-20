@@ -34,6 +34,16 @@ internal class TvChannelManagement(
         return feature.hideEditor(key, discard = true)
     }
 
+    fun currentForArtwork(): ChannelBoardPresentation? {
+        val fence = ready() ?: return null
+        val board = displayed.board ?: return null
+        val selected = feature.controller.admittedState().selected ?: return null
+        return board.board.takeIf {
+            fence.scene.surface == ChannelSurface.TurnBoard && it.canEdit &&
+                selected.id == it.channelId && selected.revision == board.definitionRevision
+        }
+    }
+
     fun edit(): Boolean {
         val fence = ready() ?: return false
         val board = displayed.board ?: return false

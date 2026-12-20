@@ -76,8 +76,8 @@ import kotlin.math.roundToInt
                 contentScale = remember(crop) { ArtworkCropScale(crop) }, alignment = remember(crop) { ArtworkCropAlignment(crop) })
         } else if(ui?.loader != null && resolution != null) FerrexAsyncImage(resolution, ui.loader, title, Modifier.fillMaxSize(), category = key?.category ?: slot.category,
             placeholderRole = if (compactStatus) com.ferrex.android.ui.components.MediaArtPlaceholderRole.CompactStatus else com.ferrex.android.ui.components.MediaArtPlaceholderRole.Default)
-        else if (variant != null && key == null) {
-            val unavailableLabel = "Artwork unavailable"
+        else if (variant != null) {
+            val unavailableLabel = if (key != null && ui?.loader != null) "Loading artwork…" else "Artwork unavailable"
             Text(
                 text = unavailableLabel,
                 modifier = if (compactStatus) Modifier.fillMaxWidth().padding(FerrexDesignTokens.Space.Xs).semantics {
