@@ -13,7 +13,7 @@ pub(super) fn view<'a>(
     c: Context<'a>,
 ) -> Element<'a, Message> {
     if matches!(state.presentation.route, Route::Directory) {
-        return directory(state, c);
+        return super::directory::view(state, c);
     }
     let Route::Board(id) = state.presentation.route else {
         unreachable!()
@@ -222,100 +222,6 @@ pub(super) fn view<'a>(
     .height(Length::Fill)
     .style(move |_| p.panel(p.background))
     .into()
-}
-fn directory<'a>(
-    state: &'a PersonalState,
-    c: Context<'a>,
-) -> Element<'a, Message> {
-    let p = c.palette;
-    let mut content = column![
-        row![
-            c.label("Channels", 28.0),
-            c.action("New channel", Message::New, state.limits.is_some(), true)
-        ]
-        .spacing(c.scale(24.0))
-        .align_y(iced::Alignment::Center)
-    ]
-    .spacing(c.scale(18.0));
-    let mut presets = row![].spacing(c.scale(12.0));
-    let mut has_presets = false;
-    for (preset, title) in [
-        (
-            ferrex_player_api::channels::ChannelPresetV1::Following,
-            "Following",
-        ),
-        (
-            ferrex_player_api::channels::ChannelPresetV1::FavoriteReruns,
-            "Favorite reruns",
-        ),
-    ] {
-        if super::standard::descriptor(state, preset).is_some() {
-            has_presets = true;
-            presets = presets.push(c.action(
-                title,
-                Message::NewPreset(preset),
-                super::standard::available(state, preset),
-                false,
-            ));
-        }
-    }
-    if has_presets {
-        content = content.push(presets.wrap());
-    }
-    if state.capability_checked && state.limits.is_none() {
-        content = content.push(
-            c.muted("Personal channels aren’t available on this server.", 15.0),
-        );
-    }
-    if state.channels.is_empty()
-        && state.reads.in_flight(&ReadTarget::Directory)
-    {
-        content = content.push(c.muted("Loading channels…", 18.0));
-    }
-    for channel in state.channels.iter().filter(|c| !c.archived) {
-        let art = crate::domains::ui::artwork::entity_image(
-            c.root,
-            crate::domains::ui::artwork::Entity::Channel(channel.id),
-            crate::domains::ui::artwork::Variant::Poster,
-            None,
-            c.scale(84.0),
-            c.scale(126.0),
-        )
-        .map(|_| Message::Noop);
-        let event = Message::Open(channel.id);
-        let card = iced::widget::button(
-            row![
-                art,
-                column![
-                    c.label(&channel.title, 22.0),
-                    c.muted(
-                        if channel.personal {
-                            "Personal channel"
-                        } else {
-                            "Saved program"
-                        },
-                        14.0
-                    )
-                ]
-                .spacing(c.scale(8.0))
-            ]
-            .spacing(c.scale(20.0))
-            .align_y(iced::Alignment::Center),
-        )
-        .on_press(Message::Open(channel.id))
-        .padding(c.scale(14.0))
-        .width(Length::Fill)
-        .style(crate::domains::ui::theme::Button::MediaCard.style());
-        content = content.push(crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-            card,event.clone(),c.scale(1.0),super::action_id(&event)));
-    }
-    content = content.push(visual::errors(state, c));
-    container(scrollable(content).height(Length::Fill))
-        .padding(c.scale(28.0))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| p.panel(p.background))
-        .into()
 }
 pub(super) fn item_row<'a>(
     c: Context<'a>,

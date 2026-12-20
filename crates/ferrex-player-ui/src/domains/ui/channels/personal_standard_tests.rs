@@ -112,6 +112,30 @@ fn preview(state: &PersonalState, hint: InitializationHint) -> Preview {
         forecast: ForecastView::default(),
     }
 }
+#[test]
+fn the_guide_reopens_following_as_a_series_picker_without_writing_a_second_channel()
+ {
+    let mut state = standard_ready();
+    let effects =
+        update(&mut state, Message::NewPreset(ChannelPresetV1::Following));
+    let draft_id = state.draft.as_ref().unwrap().id;
+    let key = read_key(&effects, ReadTarget::Following);
+    membership(&mut state, key, vec![]);
+    update(&mut state, Message::Back);
+    assert_eq!(state.presentation.route, Route::Directory);
+    let resumed =
+        update(&mut state, Message::Guide(guide::Action::ContinueDraft));
+    assert_eq!(state.presentation.route, Route::Picker(draft_id));
+    assert_eq!(state.presentation.picker_tab, PickerTab::Series);
+    assert!(
+        resumed
+            .iter()
+            .all(|e| matches!(e, Effect::Focus(_) | Effect::Read { .. }))
+    );
+    assert!(state.writes.is_empty());
+    assert!(!state.save_enabled());
+}
+
 fn begin_follow() -> (PersonalState, SeriesID, Uuid) {
     let mut state = standard_ready();
     let effects =
@@ -281,6 +305,7 @@ fn standard_channel_reruns_retain_existing_cursor_and_keep_user_edits_during_cap
         Message::ReadCompleted {
             key,
             result: Ok(ReadResponse::DirectoryStandard {
+                facts: Default::default(),
                 limits,
                 channels: vec![],
                 standard,

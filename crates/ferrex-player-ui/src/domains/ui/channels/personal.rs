@@ -19,6 +19,10 @@ mod watch;
 pub use watch::watch_control;
 #[path = "personal/activity.rs"]
 pub mod activity;
+#[path = "personal/directory.rs"]
+mod directory;
+#[path = "personal/guide.rs"]
+pub mod guide;
 #[path = "personal_home.rs"]
 pub mod home;
 #[cfg(test)]
@@ -86,6 +90,7 @@ pub enum ReadResponse {
         channels: Vec<ChannelRow>,
     },
     DirectoryStandard {
+        facts: guide::GuideFacts,
         limits: Option<Limits>,
         channels: Vec<ChannelRow>,
         standard: Option<
@@ -196,6 +201,14 @@ pub enum Effect {
         intent_id: Uuid,
         intent: PlaybackIntent,
     },
+    Archive {
+        authority: Authority,
+        operation: Uuid,
+        change: guide::Archive,
+    },
+    Lineup {
+        resume: bool,
+    },
     OpenFinite(Uuid),
     /// Root opens Channels first, then feeds Open while visible. No playback.
     OpenPersonal(Uuid),
@@ -206,6 +219,7 @@ pub enum Effect {
 #[derive(Debug, Clone)]
 pub enum Message {
     Noop,
+    Guide(guide::Action),
     Bind(Authority),
     Visible(bool),
     Load,
@@ -311,6 +325,7 @@ pub struct PersonalState {
     pub selection: selection::State,
     pub activity: activity::State,
     pub channels: Vec<ChannelRow>,
+    pub guide: guide::Guide,
     pub boards: HashMap<Uuid, Board>,
     pub draft: Option<Draft>,
     pub preview: Option<Preview>,
@@ -661,6 +676,7 @@ impl PersonalState {
                 self.collections_picker.generation
             }
             ReadTarget::Following => self.following.generation,
+            ReadTarget::Directory => self.guide.generation,
             _ => Uuid::nil(),
         }
     }
@@ -853,6 +869,7 @@ impl PersonalState {
 pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
     match message {
         Message::Noop => Vec::new(),
+        Message::Guide(action) => guide::update(state, action),
         Message::Selection(message) => selection::update(state, message),
         Message::Activity(message) => activity::update(state, message),
         Message::Bind(authority) => {
@@ -878,6 +895,9 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             state.request(ReadTarget::Directory, ReadRequest::Directory)
         }
         Message::New => {
+            if guide::draft_in_use(state) {
+                return vec![];
+            }
             let Some(limits) = &state.limits else {
                 return Vec::new();
             };
@@ -898,6 +918,14 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
         }
         Message::NewPreset(preset) => standard::begin(state, preset),
         Message::Open(id) => {
+            state.guide.confirm = None;
+            if state
+                .channels
+                .iter()
+                .any(|row| row.id == id && row.archived)
+            {
+                return vec![];
+            }
             if state.channels.iter().any(|c| c.id == id && !c.personal) {
                 return vec![Effect::OpenFinite(id)];
             }
@@ -926,6 +954,14 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             effects
         }
         Message::Edit(id) => {
+            if state
+                .draft
+                .as_ref()
+                .is_some_and(|d| d.editing.map(|e| e.0) != Some(id))
+                && guide::draft_in_use(state)
+            {
+                return vec![];
+            }
             let Some(board) = state.boards.get(&id) else {
                 return Vec::new();
             };
@@ -963,6 +999,11 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
                 return Vec::new();
             }
             let mut effects = update(state, Message::Edit(channel_id));
+            if state.draft.as_ref().and_then(|d| d.editing).map(|e| e.0)
+                != Some(channel_id)
+            {
+                return effects;
+            }
             effects.retain(|e| !matches!(e, Effect::Focus(_)));
             if let Some(parent) = state.parents.last_mut() {
                 parent.token.presentation.focus =
@@ -1574,10 +1615,13 @@ fn read_completed(
                 state.channels = channels;
                 state.capability_checked = true;
                 state.standard = None;
+                state.guide.facts.clear();
+                state.guide.confirm = None;
                 state.following_channel = None;
                 state.error = None;
             }
             Ok(ReadResponse::DirectoryStandard {
+                facts,
                 limits,
                 channels,
                 standard,
@@ -1586,6 +1630,8 @@ fn read_completed(
                 state.limits = limits;
                 state.channels = channels;
                 state.standard = standard;
+                state.guide.facts = facts;
+                state.guide.confirm = None;
                 state.selection.missing_route = false;
                 state.following_channel = following_channel;
                 state.capability_checked = true;

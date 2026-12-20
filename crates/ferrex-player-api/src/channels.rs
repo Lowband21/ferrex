@@ -1840,6 +1840,50 @@ impl PersonalChannelApi {
         }
         Ok(Some(page))
     }
+    /// Archive has no replay key. Send it once under the captured lineage
+    /// and require an exact acknowledgement before invalidating the guide.
+    pub async fn archive_personal(
+        &self,
+        id: uuid::Uuid,
+        request: &ArchiveChannelRequest,
+    ) -> PersonalResult<()> {
+        self.check_current()?;
+        let revision = request
+            .expected_revision
+            .checked_add(1)
+            .filter(|_| !id.is_nil())
+            .ok_or_else(|| {
+                PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
+            })?;
+        let body = serde_json::to_vec(request).map_err(|_| {
+            PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
+        })?;
+        let receipt: CollectionChannelArchiveReceipt = self
+            .client
+            .personal_request(
+                &self.lineage,
+                reqwest::Method::POST,
+                &format!("/api/v1/channels/{id}/archive"),
+                &[
+                    ("personal_channels_version", "1".to_owned()),
+                    ("collection_source_version", "1".to_owned()),
+                ],
+                Some(&body),
+                true,
+            )
+            .await?;
+        self.check_current()?;
+        if receipt.channel_id != id
+            || receipt.archived != request.archived
+            || receipt.revision != revision
+        {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::Uncertain,
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn list(&self) -> PersonalResult<Vec<ChannelDocument>> {
         self.read("/api/v1/channels", true).await
     }

@@ -58,6 +58,52 @@ impl Io {
         effect: Effect,
     ) -> Result<Task<Message>, Effect> {
         match effect {
+            Effect::Archive {
+                authority,
+                operation,
+                change,
+            } => {
+                if authority != self.authority {
+                    return Ok(Task::none());
+                }
+                let api = self.api.clone();
+                let service = self.service.clone();
+                Ok(Task::perform(
+                    async move {
+                        if api.check_current().is_err() {
+                            return false;
+                        }
+                        let request = wire::ArchiveChannelRequest {
+                            expected_revision: change.revision,
+                            archived: change.archived,
+                        };
+                        if change.personal {
+                            api.archive_personal(change.id, &request)
+                                .await
+                                .is_ok()
+                        } else {
+                            let Ok(answer) = service
+                                .archive_channel(change.id, request)
+                                .await
+                            else {
+                                return false;
+                            };
+                            api.check_current().is_ok()
+                                && answer.id == change.id
+                                && answer.archived == change.archived
+                                && change.revision.checked_add(1)
+                                    == Some(answer.revision)
+                        }
+                    },
+                    move |success| {
+                        super::guide::send(super::guide::Action::Answer {
+                            authority: authority.clone(),
+                            operation,
+                            success,
+                        })
+                    },
+                ))
+            }
             Effect::Read { key, request } => {
                 if key.authority != self.authority {
                     return Ok(Task::none());
@@ -322,17 +368,27 @@ async fn read(
             };
             let mut following_channel = None;
             let mut ambiguous_following = false;
+            // A failure to read optional play positions must not prevent
+            // finding or editing a definition. The board re-reads on open.
+            let mut facts = super::guide::GuideFacts::new();
             let channels = if ready.is_some() {
-                api.list()
-                    .await?
+                let (definitions, mode) =
+                    futures::join!(api.list(), api.mode());
+                let rows = definitions?
                     .into_iter()
                     .map(|d| match d {
-                        wire::ChannelDocument::Finite(d) => ChannelRow {
-                            id: d.id,
-                            title: d.preview.request.title,
-                            personal: false,
-                            archived: d.archived,
-                        },
+                        wire::ChannelDocument::Finite(d) => {
+                            facts.insert(
+                                d.id,
+                                super::guide::Facts::from_lineup(&d),
+                            );
+                            ChannelRow {
+                                id: d.id,
+                                title: d.preview.request.title,
+                                personal: false,
+                                archived: d.archived,
+                            }
+                        }
                         wire::ChannelDocument::Personal(d) => {
                             if !d.archived
                                 && d.follow_role
@@ -343,6 +399,13 @@ async fn read(
                                 ambiguous_following |=
                                     following_channel.replace(d.id).is_some();
                             }
+                            facts.insert(
+                                d.id,
+                                super::guide::Facts::new(
+                                    d.revision,
+                                    d.sources.len(),
+                                ),
+                            );
                             ChannelRow {
                                 id: d.id,
                                 title: d.title,
@@ -351,26 +414,74 @@ async fn read(
                             }
                         }
                     })
-                    .collect()
+                    .collect::<Vec<_>>();
+                if let Ok(response) = mode {
+                    let active = response.mode.active_channel_id;
+                    for session in response.sessions {
+                        match session {
+                            wire::ChannelSessionDocument::Finite(s) => {
+                                if let Some(entry) =
+                                    facts.get_mut(&s.channel_id)
+                                {
+                                    entry.finite(
+                                        &s,
+                                        active == Some(s.channel_id),
+                                    );
+                                }
+                            }
+                            wire::ChannelSessionDocument::Personal(s) => {
+                                if let Some(entry) =
+                                    facts.get_mut(&s.channel_id)
+                                {
+                                    entry.personal(
+                                        &s,
+                                        active == Some(s.channel_id),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                rows
             } else {
-                service
-                    .list_channels()
-                    .await
+                let (definitions, mode) = futures::join!(
+                    service.list_channels(),
+                    service.channel_mode()
+                );
+                let rows = definitions
                     .map_err(read_error)?
                     .into_iter()
-                    .map(|d| ChannelRow {
-                        id: d.id,
-                        title: d.preview.request.title,
-                        personal: false,
-                        archived: d.archived,
+                    .map(|d| {
+                        facts
+                            .insert(d.id, super::guide::Facts::from_lineup(&d));
+                        ChannelRow {
+                            id: d.id,
+                            title: d.preview.request.title,
+                            personal: false,
+                            archived: d.archived,
+                        }
                     })
-                    .collect()
+                    .collect::<Vec<_>>();
+                if let Ok(response) = mode {
+                    for session in response.sessions {
+                        if let Some(entry) = facts.get_mut(&session.channel_id)
+                        {
+                            entry.finite(
+                                &session,
+                                response.mode.active_channel_id
+                                    == Some(session.channel_id),
+                            );
+                        }
+                    }
+                }
+                rows
             };
             if ambiguous_following {
                 return Err(protocol(false));
             }
             api.check_current()?;
             Ok(ReadResponse::DirectoryStandard {
+                facts,
                 limits: ready,
                 channels,
                 standard,

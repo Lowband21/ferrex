@@ -1,5 +1,6 @@
 //! Ordinary desktop channel authoring. Opening, previewing and saving stay silent.
 pub mod authoring;
+pub(crate) mod mark;
 pub(crate) mod ordinary_transition;
 pub(crate) mod personal_playback;
 pub(crate) mod personal_root;
@@ -84,6 +85,8 @@ pub struct ChannelsState {
     pub authoring_scope: Option<authoring::Scope>,
     pub personal: authoring::personal::PersonalState,
     pub(crate) personal_io: Option<authoring::personal::Io>,
+    pub(crate) personal_binding_error:
+        Option<ferrex_player_api::channels::PersonalChannelError>,
     pub(crate) personal_runtime: Option<authoring::personal::runtime::Runtime>,
     pub(crate) personal_content:
         Option<crate::common::messages::ContentTaskAuthority>,
@@ -124,6 +127,13 @@ pub struct ChannelsState {
     pub text_probe_fixture: bool,
     pub upcoming_applied: bool,
     pub available: bool,
+}
+impl ChannelsState {
+    /// Select the fixed-lineup workspace without losing its editor or
+    /// claiming playback. The guide owns the return context.
+    pub fn open_lineup(&mut self) {
+        self.personal_finite = true;
+    }
 }
 #[derive(Debug, Clone)]
 pub struct ChannelDraft {

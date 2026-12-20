@@ -111,6 +111,10 @@ pub enum PlayerScenario {
     DesktopPairComparison,
     /// Populated channel browse surface with a selected, not-started channel.
     DesktopChannelsBrowse,
+    /// Personal channel with one committed turn and three preview groups.
+    DesktopChannelsTurn,
+    /// A draft retaining per-source progress and a preview.
+    DesktopChannelsSchedule,
     /// Manual channel draft with synthetic movie and episode choices.
     DesktopChannelsCreate,
     /// Manual draft with a seeded preview and save control.
@@ -181,7 +185,7 @@ impl std::fmt::Display for PlayerScenario {
 
 impl PlayerScenario {
     /// Canonical scenarios exposed to agents.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 41] = [
         Self::FirstRunAuth,
         Self::UserSelection,
         Self::DesktopLibraryHome,
@@ -191,6 +195,8 @@ impl PlayerScenario {
         Self::DesktopPairDiscovery,
         Self::DesktopPairComparison,
         Self::DesktopChannelsBrowse,
+        Self::DesktopChannelsTurn,
+        Self::DesktopChannelsSchedule,
         Self::DesktopChannelsCreate,
         Self::DesktopChannelsPreview,
         Self::DesktopChannelsManage,
@@ -237,6 +243,8 @@ impl PlayerScenario {
             Self::DesktopPairDiscovery => "DesktopPairDiscovery",
             Self::DesktopPairComparison => "DesktopPairComparison",
             Self::DesktopChannelsBrowse => "DesktopChannelsBrowse",
+            Self::DesktopChannelsTurn => "DesktopChannelsTurn",
+            Self::DesktopChannelsSchedule => "DesktopChannelsSchedule",
             Self::DesktopChannelsCreate => "DesktopChannelsCreate",
             Self::DesktopChannelsPreview => "DesktopChannelsPreview",
             Self::DesktopChannelsManage => "DesktopChannelsManage",
@@ -305,6 +313,12 @@ impl PlayerScenario {
             }
             Self::DesktopLibraryHome => {
                 "Desktop home/library surface with seeded movie and series rails"
+            }
+            Self::DesktopChannelsTurn => {
+                "Personal channel with a saved position and a forecast"
+            }
+            Self::DesktopChannelsSchedule => {
+                "Personal channel editor with a synthetic forecast"
             }
             Self::DesktopChannelsBrowse => {
                 "Seeded channel browse with ready and paused channels; no live server actions"
@@ -510,6 +524,8 @@ impl PlayerScenario {
                 pair::state(config)
             }
             Self::DesktopChannelsBrowse
+            | Self::DesktopChannelsTurn
+            | Self::DesktopChannelsSchedule
             | Self::DesktopChannelsCreate
             | Self::DesktopChannelsPreview
             | Self::DesktopChannelsManage

@@ -309,7 +309,14 @@ pub fn view_continue<'a>(
         },
         ..Default::default()
     });
-    let mut art = stack![collage(artwork, size.width, art_height, ink, scale)];
+    let mut art = stack![collage(
+        artwork,
+        props.content.title,
+        size.width,
+        art_height,
+        ink,
+        scale
+    )];
     if art_height > 44.0 * scale {
         art = art.push(container(header).padding(12.0 * scale));
     }
@@ -413,6 +420,7 @@ fn caption_line<'a>(
 
 fn collage<'a>(
     artwork: Vec<Artwork>,
+    title: &str,
     width: f32,
     height: f32,
     ink: Color,
@@ -420,7 +428,7 @@ fn collage<'a>(
 ) -> Element<'a, UiMessage> {
     let count = artwork.len();
     if count == 0 {
-        return placeholder(width, height, ink, scale);
+        return crate::domains::ui::channels::mark::mark(title, width, height);
     }
     let mut tiles = row![];
     for art in artwork {
@@ -491,7 +499,11 @@ pub fn view<'a>(
         if let Some(art) = &artwork {
             art.image(width, height)
         } else {
-            placeholder(width, height, surfaces.background(INK), s)
+            crate::domains::ui::channels::mark::mark(
+                props.content.title,
+                width,
+                height,
+            )
         }
     };
     let body: Element<'a, UiMessage> = match props.layout {
@@ -525,34 +537,6 @@ pub fn view<'a>(
         .into(),
     };
     frame(props, body, size, false, sizes, surfaces)
-}
-
-fn placeholder<'a>(
-    width: f32,
-    height: f32,
-    ink: Color,
-    s: f32,
-) -> Element<'a, UiMessage> {
-    container(
-        icon_text_with_size(
-            lucide_icons::Icon::MonitorPlay,
-            (34.0 * s).min(width * 0.45).min(height * 0.45),
-        )
-        .color(FOCUS.scale_alpha(0.72)),
-    )
-    .center_x(width)
-    .center_y(height)
-    .style(move |_| container::Style {
-        background: Some(
-            iced::gradient::Linear::new(iced::Radians::PI / 3.0)
-                .add_stop(0.0, ink)
-                .add_stop(0.55, READING)
-                .add_stop(1.0, ink)
-                .into(),
-        ),
-        ..Default::default()
-    })
-    .into()
 }
 
 fn frame<'a>(

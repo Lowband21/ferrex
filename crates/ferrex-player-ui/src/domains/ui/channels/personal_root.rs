@@ -110,8 +110,6 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     let changed = state.domains.ui.state.channels.personal.authority.as_ref()
         != Some(&authority);
     if changed {
-        // Capture synchronously; no task may obtain a replacement login's handle.
-        let api = state.api_service.personal_channel_api();
         let content = ContentTaskAuthority::capture(state);
         let channels = &mut state.domains.ui.state.channels;
         channels.personal = personal::PersonalState::default();
@@ -120,29 +118,7 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
             personal::Message::Bind(authority.clone()),
         );
         channels.personal_content = content;
-        channels.personal_io = None;
-        channels.personal_runtime = None;
-        match api {
-            Ok(api) => {
-                channels.personal_playback =
-                    super::personal_playback::Controller::new(api.clone());
-                channels.personal_runtime =
-                    Some(personal::runtime::Runtime::new(api.clone()));
-                channels.personal_io = Some(personal::Io::new(
-                    authority,
-                    api,
-                    state.api_service.clone(),
-                    Arc::new(SearchService::new(
-                        Some(state.api_service.clone()),
-                        None,
-                    )),
-                ));
-            }
-            Err(error) => {
-                channels.personal.capability_checked = true;
-                channels.personal.error = Some(error.to_string());
-            }
-        }
+        bind_io(state, authority);
     }
     let visible = visible(state);
     let effects = personal::update(
@@ -150,6 +126,36 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
         personal::Message::Visible(visible),
     );
     apply(state, effects)
+}
+
+/// Capture only the current login. The directory's Reload action also
+/// comes through here if the initial handle couldn't be obtained.
+fn bind_io(state: &mut State, authority: personal::model::Authority) {
+    let channels = &mut state.domains.ui.state.channels;
+    channels.personal_io = None;
+    channels.personal_runtime = None;
+    channels.personal_binding_error = None;
+    match state.api_service.personal_channel_api() {
+        Ok(api) => {
+            channels.personal_playback =
+                super::personal_playback::Controller::new(api.clone());
+            channels.personal_runtime =
+                Some(personal::runtime::Runtime::new(api.clone()));
+            channels.personal_io = Some(personal::Io::new(
+                authority,
+                api,
+                state.api_service.clone(),
+                Arc::new(SearchService::new(
+                    Some(state.api_service.clone()),
+                    None,
+                )),
+            ));
+        }
+        Err(error) => {
+            channels.personal.error = Some(error.to_string());
+            channels.personal_binding_error = Some(error);
+        }
+    }
 }
 
 pub(super) fn update(
@@ -162,6 +168,20 @@ pub(super) fn update(
         || state.domains.ui.state.channels.personal.authority.is_none()
     {
         return bound;
+    }
+    if matches!(
+        message,
+        personal::Message::Load | personal::Message::Refresh
+    ) && state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_binding_error
+        .is_some()
+        && let Some(owner) = authority(state)
+    {
+        bind_io(state, owner);
     }
     if matches!(message, personal::Message::Back)
         && state
@@ -260,7 +280,47 @@ fn apply(
     effects: Vec<personal::Effect>,
 ) -> Task<DomainMessage> {
     let mut tasks = Vec::new();
-    for effect in effects {
+    let mut pending = std::collections::VecDeque::from(effects);
+    while let Some(effect) = pending.pop_front() {
+        // A failed login capture cannot dispatch a request. Settle the
+        // matching operation now so the page can offer Reload.
+        let channels = &mut state.domains.ui.state.channels;
+        if let Some(error) = channels.personal_binding_error.clone() {
+            let failure = match &effect {
+                personal::Effect::Read { key, .. } => {
+                    Some(personal::Message::ReadCompleted {
+                        key: key.clone(),
+                        result: Err(error),
+                    })
+                }
+                personal::Effect::Write {
+                    authority,
+                    command_id,
+                    ..
+                } => Some(personal::Message::WriteCompleted {
+                    authority: authority.clone(),
+                    command_id: *command_id,
+                    result: Err(error),
+                }),
+                personal::Effect::Archive {
+                    authority,
+                    operation,
+                    ..
+                } => Some(personal::guide::send(
+                    personal::guide::Action::Answer {
+                        authority: authority.clone(),
+                        operation: *operation,
+                        success: false,
+                    },
+                )),
+                _ => None,
+            };
+            if let Some(message) = failure {
+                pending
+                    .extend(personal::update(&mut channels.personal, message));
+                continue;
+            }
+        }
         let effect = match state.domains.ui.state.channels.personal_io.as_mut()
         {
             Some(io) => match io.dispatch(effect) {
@@ -277,8 +337,52 @@ fn apply(
                 crate::common::input_focus::main(personal::focus_id(&key)),
             ),
             personal::Effect::Restore(token) => tasks.push(restore(&token)),
+            personal::Effect::Lineup { resume } => {
+                if !visible(state) {
+                    continue;
+                }
+                let channels = &state.domains.ui.state.channels;
+                if resume {
+                    if channels.draft.is_none() && channels.upcoming.is_none() {
+                        continue;
+                    }
+                } else {
+                    if channels.draft.is_some() || channels.upcoming.is_some() {
+                        state.domains.ui.state.channels.personal.error=Some("Finish or discard your lineup changes before making a new one.".into());
+                        continue;
+                    }
+                    let Some(library) = state
+                        .domains
+                        .library
+                        .state
+                        .libraries
+                        .iter()
+                        .find(|l| l.enabled)
+                        .map(|l| l.id)
+                    else {
+                        state.domains.ui.state.channels.personal.error =
+                            Some("Enable a library to make a lineup.".into());
+                        continue;
+                    };
+                    tasks.push(
+                        super::update(state, ChannelsMessage::New(library))
+                            .task,
+                    );
+                    if state.domains.ui.state.channels.draft.is_none() {
+                        state.domains.ui.state.channels.personal.error=Some("A channel change is still in progress. Try again when it finishes.".into());
+                        continue;
+                    }
+                }
+                state.domains.ui.state.channels.open_lineup();
+                tasks.push(super::refresh(state));
+            }
             personal::Effect::OpenFinite(id) => {
-                state.domains.ui.state.channels.personal_finite = true;
+                let channels = &state.domains.ui.state.channels;
+                if channels.draft.is_some() || channels.upcoming.is_some() {
+                    state.domains.ui.state.channels.personal.error=Some("Continue or discard the current lineup changes before opening another lineup.".into());
+                    continue;
+                }
+                state.domains.ui.state.channels.open_lineup();
                 state.domains.ui.state.channels.selected = Some(id);
                 tasks.push(super::refresh(state));
             }
@@ -323,7 +427,9 @@ fn apply(
                     state, authority, intent_id, intent,
                 ));
             }
-            personal::Effect::Read { .. } | personal::Effect::Write { .. } => {}
+            personal::Effect::Archive { .. }
+            | personal::Effect::Read { .. }
+            | personal::Effect::Write { .. } => {}
         }
     }
     let channels = &mut state.domains.ui.state.channels;
@@ -482,6 +588,23 @@ mod tests {
         state.domains.ui.state.view = ViewState::Channels;
         let _ = synchronize(&mut state);
         state
+    }
+
+    #[tokio::test]
+    async fn guide_can_reload_after_a_missing_personal_handle_without_staying_busy()
+     {
+        use personal::model::ReadTarget;
+        let mut state = fixture().await;
+        for action in [personal::Message::Load, personal::Message::Refresh] {
+            let s = &state.domains.ui.state.channels;
+            assert!(s.personal.error.is_some());
+            assert!(!s.personal.reads.in_flight(&ReadTarget::Directory));
+            drop(update(&mut state, action));
+        }
+        let s = &state.domains.ui.state.channels;
+        assert!(!s.personal.reads.in_flight(&ReadTarget::Directory));
+        assert!(s.personal.writes.is_empty());
+        assert!(s.personal.playback_pending.is_none());
     }
 
     #[tokio::test]

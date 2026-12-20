@@ -5,6 +5,7 @@
 //! The separate acceptance fixture opts into memory-only authoring/runtime API
 //! authority with real work metadata and explicitly synthetic episode/file IDs.
 mod acceptance;
+mod guide;
 use super::*;
 use crate::domains::ui::channels::ChannelDraft;
 pub(crate) use acceptance::acceptance_fixture;
@@ -180,6 +181,16 @@ pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
             s.preview = Some(preview);
             s.save_command_id = Some(id(40));
         }
+    }
+    if matches!(
+        scenario,
+        PlayerScenario::DesktopChannelsBrowse
+            | PlayerScenario::DesktopChannelsTurn
+            | PlayerScenario::DesktopChannelsSchedule
+    ) {
+        guide::seed(&mut state, scenario);
+    } else {
+        s.open_lineup();
     }
     state
 }
