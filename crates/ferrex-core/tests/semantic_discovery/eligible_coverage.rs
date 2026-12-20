@@ -165,19 +165,7 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
         "fixture-local",
         "local",
     );
-    let local = IntelligenceRunManager::from_repositories(
-        IntelligenceRunManagerConfig {
-            enabled: true,
-            provider_name: "local-discovery-comparison".into(),
-            default_model: Some("fixture-local".into()),
-            model_timeout: Duration::from_secs(60),
-            total_timeout: Duration::from_secs(120),
-            ..Default::default()
-        },
-        Arc::new(PostgresIntelligenceRepository::new(pool.clone())),
-        Arc::new(PostgresQueryRepository::new(pool.clone())),
-        local_provider.clone(),
-    );
+    let local = local_manager(&pool, local_provider.clone());
     let run = local
         .prepare_discovery_comparison(
             f.corpus.clone(),

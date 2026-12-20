@@ -59,6 +59,7 @@ struct PipelineProvider {
     shared_targets: Mutex<Vec<MediaID>>,
     chats: AtomicUsize,
     classifications: AtomicUsize,
+    advice_calls: AtomicUsize,
     researches: AtomicUsize,
     selection_turns: AtomicUsize,
     rationale_annotations: AtomicUsize,
@@ -86,6 +87,7 @@ impl PipelineProvider {
             shared_targets: Mutex::new(Vec::new()),
             chats: AtomicUsize::new(0),
             classifications: AtomicUsize::new(0),
+            advice_calls: AtomicUsize::new(0),
             researches: AtomicUsize::new(0),
             selection_turns: AtomicUsize::new(0),
             rationale_annotations: AtomicUsize::new(0),
@@ -512,7 +514,7 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                 } else {
                     json!({"op":"criterion","id":"practical"})
                 };
-                Ok(complete(json!({
+                let mut plan = json!({
                     "version":4,"explicit_filters":wire_filters(&explicit),"hard_filters":wire_filters(&explicit),
                     "semantic_criteria":[{"id":"practical","question":"Does the supplied exact evidence support a practical-effects sensibility?",
                         "scope":"effects production for the requested work","positive_criteria":["practical-effects sensibility"],
@@ -524,7 +526,9 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                         "expression":expression,
                         "clause_mappings":[{"clause":original.prompt,"filter_ids":if era.is_some() {vec!["working-era"]} else {vec![]},"criterion_ids":["practical"]}],
                         "classification_disposition":if era.is_some() {"mixed"} else {"semantic"}}
-                })))
+                });
+                typed_scripted_provider::bind_intent_sources(&mut plan, &data);
+                Ok(complete(plan))
             }
             DiscoveryGenerationStage::Selection => {
                 let turn = self.selection_turns.fetch_add(1, Ordering::Relaxed);
@@ -767,6 +771,25 @@ impl DiscoveryPipelineProvider for PipelineProvider {
             }
         }
     }
+    fn classification_batch_size(&self) -> usize {
+        if self.mode == PipelineMode::SharedEvidence {
+            4
+        } else {
+            1
+        }
+    }
+    async fn classify_batch(
+        &self,
+        batch: Vec<ferrex_core::infra::PreparedDiscoveryClassification>,
+        options: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<Vec<DiscoveryClassificationResponse>> {
+        self.advice_calls.fetch_add(1, Ordering::Relaxed);
+        let mut replies = Vec::new();
+        for item in batch {
+            replies.push(self.classify_prepared(item, options.clone()).await?);
+        }
+        Ok(replies)
+    }
     async fn classify(
         &self,
         request: DiscoveryClassificationRequest,
@@ -916,7 +939,7 @@ impl DiscoveryPipelineProvider for PipelineProvider {
             vec![DiscoverySourceExcerpt {
             url:format!("https://fixture.invalid/evidence/{index}"),
             excerpt:"Identity-bound fixture production note supports practical effects.".into(),
-            retrieved_at:"2026-10-06T03:00:00Z".into(),
+            retrieved_at:chrono::Utc::now().to_rfc3339(),
         }]
         } else {
             Vec::new()
@@ -2039,12 +2062,26 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
         )
         .await
         .unwrap();
+    // A Remaining refinement constrains replacements. A reviewed Keep
+    // continues to satisfy the explicit controls regardless of the new era.
+    let kept = runtime.execute_discovery(conflicting_run).await.unwrap();
+    let retained = MediaID::Movie(MovieID(ids[1]));
     assert!(
-        matches!(
-            runtime.execute_discovery(conflicting_run).await,
-            Err(ferrex_core::error::MediaError::Conflict(_))
-        ),
-        "The previewed 1980s branch must reject a retained 1991 Keep"
+        kept.choices
+            .iter()
+            .any(|choice| choice.media_id == retained)
+    );
+    assert!(
+        kept.choices
+            .iter()
+            .any(|choice| choice.media_id != retained)
+    );
+    assert!(
+        kept.choices
+            .iter()
+            .filter(|choice| choice.media_id != retained)
+            .all(|choice| [term, MediaID::Movie(MovieID(ids[2])), dune]
+                .contains(&choice.media_id))
     );
     let refinement = DiscoveryRefinementRequest {
         continue_evaluation: false,
@@ -3358,6 +3395,11 @@ async fn shared_source_dispatch_is_deduplicated_with_exact_per_work_bindings(
     let runtime = pipeline_manager(&pool, provider.clone());
     let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
     assert_eq!(provider.researches.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        provider.advice_calls.load(Ordering::SeqCst),
+        2,
+        "a single grouped assessment before and after the shared lookup"
+    );
     assert_eq!(
         provider.classifications.load(Ordering::SeqCst),
         8,

@@ -166,27 +166,7 @@ pub(super) fn validate_draft(
         {
             rejection = Some(Rejection::logic(error));
         } else {
-            let kinds: Vec<_> = request
-                .filters
-                .media_kinds
-                .iter()
-                .map(|k| match k {
-                    LabMediaKind::Movie => IntelligenceMediaKind::Movie,
-                    LabMediaKind::Series => IntelligenceMediaKind::Series,
-                })
-                .collect();
-            if let Err(error) =
-                logic.validate_credit_scope_branches_detailed(&kinds)
-            {
-                rejection = Some(Rejection::logic(error));
-            } else if let Err(error) = logic
-                .validate_explicit_media_kind_clauses_detailed(
-                    &request.prompt,
-                    &kinds,
-                )
-            {
-                rejection = Some(Rejection::logic(error));
-            }
+            rejection = validate_scope(logic, request, &request.prompt).err();
         }
     }
     if let Some((bindings, unresolved)) = extras {
@@ -227,6 +207,36 @@ pub(super) fn validate_draft(
         plan,
         intent_coverage,
     }))
+}
+
+pub(super) fn validate_scope(
+    logic: &crate::query::discovery_logic::DiscoveryPlanLogic,
+    request: &DiscoveryRequest,
+    scope_text: &str,
+) -> std::result::Result<(), Rejection> {
+    let kinds = validate_credit_scope(logic, request)?;
+    logic
+        .validate_explicit_media_kind_clauses_detailed(scope_text, &kinds)
+        .map_err(Rejection::logic)
+}
+
+pub(super) fn validate_credit_scope(
+    logic: &crate::query::discovery_logic::DiscoveryPlanLogic,
+    request: &DiscoveryRequest,
+) -> std::result::Result<Vec<IntelligenceMediaKind>, Rejection> {
+    let kinds: Vec<_> = request
+        .filters
+        .media_kinds
+        .iter()
+        .map(|k| match k {
+            LabMediaKind::Movie => IntelligenceMediaKind::Movie,
+            LabMediaKind::Series => IntelligenceMediaKind::Series,
+        })
+        .collect();
+    logic
+        .validate_credit_scope_branches_detailed(&kinds)
+        .map_err(Rejection::logic)?;
+    Ok(kinds)
 }
 
 pub(super) fn tool_rejection(error: impl ToString) -> Value {

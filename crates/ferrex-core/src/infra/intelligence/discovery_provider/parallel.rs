@@ -60,11 +60,13 @@ struct Config {
     cap: u64,
     endpoint: String,
 }
+pub(super) fn enabled() -> bool {
+    std::env::var("FERREX_DISCOVERY_PARALLEL_ENABLED")
+        .is_ok_and(|v| v == "true" || v == "1")
+}
 impl Config {
     fn from_env() -> IntelligenceProviderResult<Self> {
-        if !std::env::var("FERREX_DISCOVERY_PARALLEL_ENABLED")
-            .is_ok_and(|v| v == "true" || v == "1")
-        {
+        if !enabled() {
             return Err(not_configured(
                 "Parallel search is disabled; independent configuration and funding are required",
             ));

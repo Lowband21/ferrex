@@ -140,6 +140,24 @@ pub(super) fn build(
         if queries.len() < 3 && !queries.contains(&query) {
             queries.push(query);
         }
+        // Keep the exact identity query. For a single title add a topical
+        // query in the same request, using only evidence already included in
+        // the objective. Leave all three slots for multi-work disambiguation.
+        if targets.len() == 1
+            && let Some(year) = row.year
+            && let Some(clue) = plan
+                .semantic_criteria
+                .iter()
+                .filter_map(|c| c.research_recipe.as_ref())
+                .flat_map(|r| &r.required_evidence)
+                .map(|v| v.trim())
+                .find(|v| !v.is_empty() && v.chars().count() <= 100)
+        {
+            let topical = format!("{} {year} {kind} {clue}", row.title);
+            if topical.chars().count() <= 200 && !queries.contains(&topical) {
+                queries.push(topical);
+            }
+        }
         let metadata = item
             .evidence
             .details
@@ -355,6 +373,13 @@ pub(super) mod tests {
                 }
             };
             assert_eq!(body["objective"], expected);
+            assert_eq!(
+                body["search_queries"],
+                json!([
+                    "Exact Work 2024 series TMDB 123456",
+                    "Exact Work 2024 series substantial performance rather than cameo"
+                ])
+            );
             assert_eq!(body["mode"], "turbo");
             assert_eq!(body["max_chars_total"], 8000);
             let response=json!({"search_id":"fixture","results":[{"url":"https://example.test/exact","excerpts":["Evidence about the exact role"]}],"usage":[{"name":"sku_search","count":1}]}).to_string();

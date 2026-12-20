@@ -69,6 +69,7 @@ async fn authorized_window(
     libraries: &[LibraryId],
     ids: Option<&[Uuid]>,
     after: Option<(&str, Uuid)>,
+    use_watch_history: bool,
 ) -> Result<Vec<AuthorizedQueryRow>> {
     let libraries: Vec<_> = corpus
         .intersect_libraries(libraries)
@@ -80,6 +81,10 @@ async fn authorized_window(
     }
     let after_kind = after.map(|v| v.0);
     let after_id = after.map(|v| v.1);
+    // Discovery can scan the entire catalog. With history off, never
+    // supply the viewer's identity to these status subqueries or fetch the
+    // cross-library watch projection. The caller omits WatchStatus below.
+    let viewer = use_watch_history.then(|| corpus.account_id());
     let mut rows=sqlx::query_as!(AuthorizedQueryRow,r#"
         WITH visible AS MATERIALIZED (
           (SELECT mr.id,'movie'::text kind,mr.title,EXTRACT(EPOCH FROM mr.discovered_at)::bigint discovered,EXTRACT(EPOCH FROM mr.created_at)::bigint created,(mf.technical_metadata->>'height')::int resolution,ARRAY[mr.id] watch_ids
@@ -108,12 +113,13 @@ async fn authorized_window(
           ELSE 'unwatched' END] AS "watch_status!"
         FROM visible v LEFT JOIN media_metadata_snapshots snap ON snap.media_kind=v.kind AND snap.media_id=v.id
         WHERE ($4::text IS NULL OR (v.kind,v.id)>($4,$5::uuid)) ORDER BY v.kind,v.id LIMIT 256
-    "#,&libraries,corpus.account_id(),ids,after_kind,after_id).fetch_all(&mut *connection).await?;
-    if super::global_watch_projection::is_ready_on(
-        connection,
-        corpus.account_id(),
-    )
-    .await?
+    "#,&libraries,viewer,ids,after_kind,after_id).fetch_all(&mut *connection).await?;
+    if use_watch_history
+        && super::global_watch_projection::is_ready_on(
+            connection,
+            corpus.account_id(),
+        )
+        .await?
     {
         let ids = rows
             .iter()
@@ -150,6 +156,18 @@ pub async fn query_metadata_for_ids_in_connection(
     corpus: &AuthorizedCorpus,
     ids: &[MediaID],
 ) -> Result<Vec<(MediaID, QueryMetadata)>> {
+    project_metadata_for_ids(connection, corpus, ids, true, |_| {}).await
+}
+
+/// Discovery also needs to distinguish omitted provider snapshots from
+/// snapshots with incomplete fields. Report that during the same scoped read.
+pub(super) async fn project_metadata_for_ids(
+    connection: &mut PgConnection,
+    corpus: &AuthorizedCorpus,
+    ids: &[MediaID],
+    use_watch_history: bool,
+    mut missing_snapshot: impl FnMut(MediaID),
+) -> Result<Vec<(MediaID, QueryMetadata)>> {
     if ids.len() > 100_000 {
         return Err(invalid("Metadata request exceeds 100000 identities"));
     }
@@ -164,6 +182,7 @@ pub async fn query_metadata_for_ids_in_connection(
                 &[],
                 Some(&uuids),
                 after.as_ref().map(|v| (v.0.as_str(), v.1)),
+                use_watch_history,
             )
             .await?;
             if rows.is_empty() {
@@ -172,7 +191,14 @@ pub async fn query_metadata_for_ids_in_connection(
             for row in &rows {
                 let id = row.media_id();
                 if chunk.contains(&id) {
-                    results.push((id, row.metadata()?));
+                    if row.payload.is_none() {
+                        missing_snapshot(id);
+                    }
+                    let mut metadata = row.metadata()?;
+                    if !use_watch_history {
+                        metadata.fields.remove(&QueryField::WatchStatus);
+                    }
+                    results.push((id, metadata));
                 }
             }
             let last = rows.last().unwrap();
@@ -233,6 +259,69 @@ impl PostgresQueryRepository {
 }
 
 impl PostgresQueryRepository {
+    /// Bind exact labels to unique identities in the requested libraries.
+    /// Missing and ambiguous labels both remain unresolved. A bounded list of
+    /// suggestions is insufficient for this because it can hide a namesake.
+    pub(crate) async fn resolve_query_names(
+        &self,
+        corpus: &AuthorizedCorpus,
+        libraries: &[LibraryId],
+        names: &std::collections::BTreeSet<(QueryEntityKind, String)>,
+    ) -> Result<std::collections::BTreeMap<(QueryEntityKind, String), i64>>
+    {
+        use std::collections::BTreeMap;
+        if names.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let libraries = corpus
+            .intersect_libraries(libraries)
+            .iter()
+            .map(|id| id.0)
+            .collect::<Vec<_>>();
+        let (fields, labels): (Vec<String>, Vec<_>) = names
+            .iter()
+            .map(|(kind, label)| {
+                let field = match kind {
+                    QueryEntityKind::Person => "person",
+                    QueryEntityKind::ProductionCompany => {
+                        "production_companies"
+                    }
+                    QueryEntityKind::Collection => "collection",
+                    QueryEntityKind::Keyword => "keywords",
+                    QueryEntityKind::Network => "networks",
+                };
+                (field.to_owned(), label.clone())
+            })
+            .unzip();
+        let rows = sqlx::query_file!(
+            "src/database/repositories/query_expression/resolve_names.sql",
+            &libraries,
+            &fields,
+            &labels,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut hits = BTreeMap::new();
+        for row in rows {
+            if let Some(id) = row.entity.as_i64().filter(|id| *id > 0) {
+                hits.entry(row.ordinal)
+                    .and_modify(|hit: &mut Option<i64>| {
+                        if *hit != Some(id) {
+                            *hit = None;
+                        }
+                    })
+                    .or_insert(Some(id));
+            }
+        }
+        Ok(names
+            .iter()
+            .zip(1_i64..)
+            .filter_map(|(name, ordinal)| {
+                Some((name.clone(), (*hits.get(&ordinal)?)?))
+            })
+            .collect())
+    }
+
     /// Resolve names only among server-authorized catalog metadata. Incomplete
     /// lookup is explicit; a caller may request provider resolution separately.
     pub async fn lookup_query_entities(
@@ -262,6 +351,7 @@ impl PostgresQueryRepository {
                 &[],
                 None,
                 after.as_ref().map(|v| (v.0.as_str(), v.1)),
+                true,
             )
             .await?;
             if rows.is_empty() {

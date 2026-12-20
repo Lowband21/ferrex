@@ -266,7 +266,9 @@ async fn retrieval_cursor_recovery_reranks_pending_and_preserves_claimed_history
     f.request.prompt = "Character-focused dramas".into();
     f.request.target_count = 8;
     f.request.pipeline.max_evaluated_candidates = 96;
-    let provider = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
+    // Stop before publishing any choices. Otherwise Continue must retain
+    // picks from the very window we simulate having never read.
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::PickNone]);
     let runtime = manager(&pool, provider, Duration::from_secs(120));
     let run = runtime
         .prepare_discovery(

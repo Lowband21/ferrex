@@ -862,6 +862,11 @@ fn build_discovery_run_manager(
         .model;
     let local = ferrex_core::infra::intelligence::QwenDiscovery::configured();
     let name = if local { "qwen4" } else { "openrouter" };
+    let model_timeout = if local {
+        ferrex_core::infra::intelligence::QwenDiscovery::REQUEST_TIMEOUT
+    } else {
+        Duration::from_secs(60)
+    };
     let api_key = if local {
         None
     } else {
@@ -877,7 +882,7 @@ fn build_discovery_run_manager(
         api_key,
         default_model: Some(model.clone()),
         provider_name: name.into(),
-        request_timeout: Duration::from_secs(60),
+        request_timeout: model_timeout,
         max_retries: 0,
         max_output_bytes: 32 * 1024,
         ..Default::default()
@@ -899,7 +904,7 @@ fn build_discovery_run_manager(
         enabled: true,
         provider_name: name.into(),
         default_model: Some(model.clone()),
-        model_timeout: Duration::from_secs(60),
+        model_timeout,
         total_timeout: Duration::from_secs(180),
         tool_timeout: Duration::from_secs(5),
         max_steps: 2,

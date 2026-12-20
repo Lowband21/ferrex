@@ -133,11 +133,46 @@ pub async fn operation(
     )))
 }
 
+/// Accept a short text adjustment without making a second storage or replay
+/// contract. The short form rejects all extra fields, including decisions
+/// which would otherwise be silently lost during normalization.
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum RefinementInput {
+    Reviewed(DiscoveryRefinementRequest),
+    FollowUp {
+        request_id: Uuid,
+        base_proposal_id: Uuid,
+        base_revision: String,
+        instruction: String,
+    },
+}
+
+impl RefinementInput {
+    fn into_request(self) -> DiscoveryRefinementRequest {
+        match self {
+            Self::Reviewed(request) => request,
+            Self::FollowUp {
+                request_id,
+                base_proposal_id,
+                base_revision,
+                instruction,
+            } => DiscoveryRefinementRequest::follow_up(
+                request_id,
+                base_proposal_id,
+                base_revision,
+                instruction,
+            ),
+        }
+    }
+}
+
 pub async fn refine(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
-    Json(request): Json<DiscoveryRefinementRequest>,
+    Json(request): Json<RefinementInput>,
 ) -> AppResult<Json<ApiResponse<DiscoveryStartResponse>>> {
+    let request = request.into_request();
     let repository = repository(&state);
     if let Some(record) =
         repository.lookup_refinement(&corpus, &request).await?
@@ -378,4 +413,36 @@ pub async fn evaluated_evidence(
             .diagnostic_evidence_export(&corpus, id, &query)
             .await?,
     )))
+}
+
+#[cfg(test)]
+#[test]
+fn plain_follow_up_has_one_replay_identity_and_cannot_discard_review_decisions()
+{
+    let mut text = serde_json::json!({"request_id":Uuid::now_v7(),"base_proposal_id":Uuid::now_v7(),
+        "base_revision":"reviewed","instruction":"Only the shorter ones"});
+    let input =
+        serde_json::from_value::<RefinementInput>(text.clone()).unwrap();
+    let reviewed = serde_json::to_value(input.into_request()).unwrap();
+    assert_eq!(reviewed["steering"]["target"]["kind"], "results");
+    assert_eq!(reviewed["scope"]["kind"], "remaining");
+    assert_eq!(reviewed["steering"]["instruction"], text["instruction"]);
+    let existing = serde_json::from_value::<RefinementInput>(reviewed.clone())
+        .unwrap()
+        .into_request();
+    assert_eq!(serde_json::to_value(existing).unwrap(), reviewed);
+    for field in [
+        "keep_media_ids",
+        "exclude_media_ids",
+        "reviewed_media_ids",
+        "scope",
+        "continue_evaluation",
+        "steering",
+    ] {
+        text[field] = serde_json::json!([]);
+        assert!(
+            serde_json::from_value::<RefinementInput>(text.clone()).is_err()
+        );
+        text.as_object_mut().unwrap().remove(field);
+    }
 }

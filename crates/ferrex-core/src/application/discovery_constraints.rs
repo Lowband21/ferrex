@@ -67,9 +67,8 @@ pub fn validate_discovery_request(request: &DiscoveryRequest) -> Result<()> {
             "Discovery requires a nonempty operation identity",
         ));
     }
-    if request.prompt.trim().is_empty()
-        || request.prompt.len() > 2048
-        || !(1..=10_000).contains(&request.target_count)
+    super::discovery_refinement::ExecutableIntent::parse(&request.prompt)?;
+    if !(1..=10_000).contains(&request.target_count)
         || request.reference_media_ids.len() > 8
         || request.pinned_media_ids.len() > request.target_count
         || request.library_ids.len() > 1024

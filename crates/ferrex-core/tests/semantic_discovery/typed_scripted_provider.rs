@@ -64,6 +64,9 @@ pub(super) fn bind_intent_sources(plan: &mut Value, packet: &Value) {
 
 #[async_trait]
 impl DiscoveryPipelineProvider for ScriptedProvider {
+    fn local_inference(&self) -> bool {
+        self.direct
+    }
     fn hosted_settings(
         &self,
         _stage: DiscoveryGenerationStage,
@@ -273,10 +276,21 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
     ) -> IntelligenceProviderResult<DiscoveryResearchResponse> {
         self.researches
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let sources =
+            if self.direct && request.identity.starts_with("planning:") {
+                vec![ferrex_core::infra::intelligence::DiscoverySourceExcerpt {
+                    url: "https://festival.invalid/categories".into(),
+                    excerpt: "The Cobalt retrospective covers films from 1994."
+                        .into(),
+                    retrieved_at: chrono::Utc::now().to_rfc3339(),
+                }]
+            } else {
+                Vec::new()
+            };
         Ok(DiscoveryResearchResponse {
             identity: request.identity,
             evidence_hash: request.evidence_hash,
-            sources: vec![],
+            sources,
             model_snapshot: "scripted-research-20261007".into(),
             usage: json!({"total_tokens":0}),
             cached: false,

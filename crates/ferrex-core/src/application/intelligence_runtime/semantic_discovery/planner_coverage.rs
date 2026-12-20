@@ -117,6 +117,57 @@ impl Obligations {
         plan: &DiscoveryQueryPlan,
         refs: &[Vec<String>],
     ) -> std::result::Result<Option<Receipt>, planner_feedback::Rejection> {
+        self.validate_bindings(plan, refs, |_| true)
+    }
+
+    pub fn compiled(
+        &self,
+        plan: &DiscoveryQueryPlan,
+        indices: &[Vec<usize>],
+        intent: &target_binding::BoundIntent,
+    ) -> std::result::Result<Option<Receipt>, planner_feedback::Rejection> {
+        let refs = self.source_refs();
+        let global_edit = intent.packet["semantic_steering"]
+            .as_array()
+            .and_then(|steps| steps.last())
+            .is_some_and(|step| step["target"]["kind"] == "results");
+        let mut mappings = Vec::new();
+        for sources in indices {
+            if global_edit && !sources.contains(&self.steering_count) {
+                return Err(planner_feedback::Rejection::new(
+                    DiscoveryFailureReason::ClauseMappings,
+                    "A branch ignored the latest edit. Return the current alternatives only and include the latest source number on each. Drop obsolete alternatives.",
+                ));
+            }
+            if sources.is_empty()
+                || sources.iter().any(|i| *i > self.steering_count)
+            {
+                return Err(planner_feedback::Rejection::new(
+                    DiscoveryFailureReason::ClauseMappings,
+                    "Use only the supplied source numbers, starting at 0",
+                ));
+            }
+            mappings.push(
+                sources
+                    .iter()
+                    .filter_map(|i| refs.get(*i).cloned())
+                    .collect(),
+            );
+        }
+        // A results-level correction can be entirely structural, e.g. a
+        // tighter year range. Title/quality instructions still require meaning.
+        self.validate_bindings(plan, &mappings, |index| {
+            intent.packet["semantic_steering"][index]["target"]["kind"]
+                != "results"
+        })
+    }
+
+    fn validate_bindings(
+        &self,
+        plan: &DiscoveryQueryPlan,
+        refs: &[Vec<String>],
+        requires_criterion: impl Fn(usize) -> bool,
+    ) -> std::result::Result<Option<Receipt>, planner_feedback::Rejection> {
         if self.steering_count == 0 {
             return Ok(None);
         }
@@ -155,8 +206,10 @@ impl Obligations {
                     );
                 }
             }
-            if (source_index == 0 && filters.is_empty() && criteria.is_empty())
-                || (source_index > 0 && criteria.is_empty())
+            if (filters.is_empty() && criteria.is_empty())
+                || (source_index > 0
+                    && requires_criterion(source_index - 1)
+                    && criteria.is_empty())
             {
                 missing.push(source_ref.clone());
             }

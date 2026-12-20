@@ -125,6 +125,30 @@ pub(crate) fn resolve(
     Ok(result)
 }
 
+pub(crate) const GENRE_ALIASES: &[(&str, &str)] = &[
+    ("science fiction", "Science Fiction"),
+    ("sci fi", "Science Fiction"),
+    ("animated", "Animation"),
+    ("animation", "Animation"),
+    ("comedies", "Comedy"),
+    ("comedy", "Comedy"),
+    ("dramas", "Drama"),
+    ("drama", "Drama"),
+    ("thrillers", "Thriller"),
+    ("thriller", "Thriller"),
+    ("horror", "Horror"),
+    ("action", "Action"),
+    ("adventure", "Adventure"),
+    ("fantasy", "Fantasy"),
+    ("romance", "Romance"),
+    ("romantic", "Romance"),
+    ("mystery", "Mystery"),
+    ("documentaries", "Documentary"),
+    ("documentary", "Documentary"),
+    ("westerns", "Western"),
+    ("western", "Western"),
+];
+
 fn recognize_genres<'a>(
     prompt: &'a str,
     result: &mut DiscoveryEligibility,
@@ -144,31 +168,9 @@ fn recognize_genres<'a>(
     let mut required = Vec::new();
     // Longest aliases first. This recognizes a leading genre noun phrase only,
     // not a genre mentioned in a synopsis or a description of another title.
-    let aliases = [
-        ("science fiction", "Science Fiction"),
-        ("sci fi", "Science Fiction"),
-        ("animated", "Animation"),
-        ("animation", "Animation"),
-        ("comedies", "Comedy"),
-        ("comedy", "Comedy"),
-        ("dramas", "Drama"),
-        ("drama", "Drama"),
-        ("thrillers", "Thriller"),
-        ("thriller", "Thriller"),
-        ("horror", "Horror"),
-        ("action", "Action"),
-        ("adventure", "Adventure"),
-        ("fantasy", "Fantasy"),
-        ("romance", "Romance"),
-        ("romantic", "Romance"),
-        ("mystery", "Mystery"),
-        ("documentaries", "Documentary"),
-        ("documentary", "Documentary"),
-        ("westerns", "Western"),
-        ("western", "Western"),
-    ];
+
     loop {
-        let found = aliases.iter().find_map(|(alias, genre)| {
+        let found = GENRE_ALIASES.iter().find_map(|(alias, genre)| {
             if rest == *alias {
                 Some(("", *genre))
             } else {

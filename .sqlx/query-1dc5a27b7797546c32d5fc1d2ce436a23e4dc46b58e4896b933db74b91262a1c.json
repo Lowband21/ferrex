@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Resolve all supplied names under one statement snapshot. Never send actor\n-- lists, full snapshots, or watch history to the planner to resolve names.\nWITH wanted AS (\n    SELECT field, lower(trim(label)) AS label, ordinal\n    FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS w(field, label, ordinal)\n), visible(kind, id) AS MATERIALIZED (\n    SELECT 'movie', m.id\n    FROM movie_references m JOIN media_files f ON f.id=m.file_id AND f.library_id=m.library_id\n    WHERE m.library_id=ANY($1) AND f.is_available AND f.tombstoned_at IS NULL\n    UNION ALL\n    SELECT 'series', s.id FROM series s WHERE s.library_id=ANY($1) AND EXISTS (\n        SELECT 1 FROM episode_references e JOIN media_files f ON f.id=e.file_id AND f.library_id=s.library_id\n        WHERE e.series_id=s.id AND f.is_available AND f.tombstoned_at IS NULL\n    )\n    UNION ALL\n    SELECT 'episode', e.id FROM episode_references e JOIN series s ON s.id=e.series_id\n    JOIN media_files f ON f.id=e.file_id AND f.library_id=s.library_id\n    WHERE s.library_id=ANY($1) AND f.is_available AND f.tombstoned_at IS NULL\n      AND EXISTS (SELECT 1 FROM wanted WHERE field='person')\n)\n-- Hydration writes the normalized credit index with the snapshot, including guests.\nSELECT w.ordinal AS \"ordinal!\", to_jsonb(p.tmdb_id) AS \"entity!\"\nFROM wanted w JOIN persons p ON w.field='person' AND lower(trim(p.name))=w.label\nJOIN media_credit_entries c ON c.person_tmdb_id=p.tmdb_id AND c.person_id=p.id\nJOIN visible v ON (v.kind,v.id)=(c.media_kind,c.media_id)\nUNION\n-- Older snapshots without a credit index and non-person entities.\nSELECT w.ordinal, item->'id'\nFROM (SELECT DISTINCT field FROM wanted) fields\nJOIN visible v ON CASE fields.field\n    WHEN 'person' THEN NOT EXISTS (\n        SELECT 1 FROM media_credit_entries c WHERE (c.media_kind,c.media_id)=(v.kind,v.id)\n    )\n    WHEN 'collection' THEN v.kind='movie'\n    WHEN 'networks' THEN v.kind='series'\n    ELSE v.kind<>'episode'\nEND\nJOIN media_metadata_snapshots s ON (s.media_kind,s.media_id)=(v.kind,v.id)\nCROSS JOIN LATERAL jsonb_array_elements(CASE\n    WHEN fields.field='person' THEN\n        coalesce(s.payload->'cast','[]') || coalesce(s.payload->'crew','[]') || coalesce(s.payload->'guest_stars','[]')\n    WHEN fields.field='collection' THEN jsonb_build_array(s.payload->'collection')\n    WHEN jsonb_typeof(s.payload->fields.field)='array' THEN s.payload->fields.field\n    ELSE '[]'::jsonb\nEND) item\nJOIN wanted w ON w.field=fields.field AND lower(trim(item->>'name'))=w.label\nWHERE item->'id' IS NOT NULL\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ordinal!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "entity!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "1dc5a27b7797546c32d5fc1d2ce436a23e4dc46b58e4896b933db74b91262a1c"
+}

@@ -87,12 +87,16 @@ fn tokenize(input: &str) -> Result<Vec<Token>, QueryValidationError> {
     }
     Ok(tokens)
 }
-struct Parser {
+type ResolveName<'a> =
+    dyn FnMut(QueryEntityKind, &str) -> Result<i64, QueryValidationError> + 'a;
+
+struct Parser<'a> {
+    resolve: Option<&'a mut ResolveName<'a>>,
     tokens: Vec<Token>,
     at: usize,
     depth: usize,
 }
-impl Parser {
+impl Parser<'_> {
     fn take(&mut self) -> Result<Token, QueryValidationError> {
         let t = self
             .tokens
@@ -149,11 +153,41 @@ impl Parser {
             _ => Err(invalid("Expected literal value")),
         }
     }
+    fn entity(
+        &mut self,
+        kind: QueryEntityKind,
+        value: QueryValue,
+    ) -> Result<i64, QueryValidationError> {
+        match (&mut self.resolve, value) {
+            (None, QueryValue::Integer(id)) => Ok(id),
+            (None, _) => Err(invalid("Expected a resolved numeric identity")),
+            (Some(resolve), QueryValue::Text(name))
+                if (2..=120).contains(&name.trim().len()) =>
+            {
+                resolve(kind, name.trim())
+            }
+            (Some(_), _) => {
+                Err(invalid("Supply an entity name in quotes, never an ID"))
+            }
+        }
+    }
     fn typed_value(
         &mut self,
         field: QueryField,
     ) -> Result<QueryValue, QueryValidationError> {
         let v = self.value()?;
+        let identity = match field {
+            QueryField::ProductionCompanyId => {
+                Some(QueryEntityKind::ProductionCompany)
+            }
+            QueryField::CollectionId => Some(QueryEntityKind::Collection),
+            QueryField::KeywordId => Some(QueryEntityKind::Keyword),
+            QueryField::NetworkId => Some(QueryEntityKind::Network),
+            _ => None,
+        };
+        if let Some(kind) = identity {
+            return self.entity(kind, v).map(QueryValue::Integer);
+        }
         Ok(match (field, v) {
             (
                 QueryField::ReleaseDate
@@ -214,12 +248,12 @@ impl Parser {
         let name = self.text()?;
         self.expect(Token::LParen)?;
         let expression = match name.as_str() {
-            "all" | "any" => {
+            "all" | "any" | "and" | "or" => {
                 let mut expressions = vec![self.expression()?];
                 while self.eat(&Token::Comma) {
                     expressions.push(self.expression()?);
                 }
-                if name == "all" {
+                if matches!(name.as_str(), "all" | "and") {
                     QueryExpression::All { expressions }
                 } else {
                     QueryExpression::Any { expressions }
@@ -283,14 +317,10 @@ impl Parser {
                                     "Repeated person identity",
                                 ));
                             }
-                            person_id = Some(match self.value()? {
-                                QueryValue::Integer(n) => n,
-                                _ => {
-                                    return Err(invalid(
-                                        "Credit requires resolved numeric person identity",
-                                    ));
-                                }
-                            });
+                            let person = self.value()?;
+                            person_id = Some(
+                                self.entity(QueryEntityKind::Person, person)?,
+                            );
                         }
                         "kind" => {
                             kind = Some(
@@ -375,7 +405,27 @@ impl Parser {
 pub fn compile_builder(
     input: &str,
 ) -> Result<QueryExpression, QueryValidationError> {
+    compile(input, None)
+}
+
+/// The same finite query language for an untrusted author. All entity literals
+/// must be names. Only the caller's scoped resolver can supply an ID.
+pub fn compile_named_builder(
+    input: &str,
+    mut resolve: impl FnMut(
+        QueryEntityKind,
+        &str,
+    ) -> Result<i64, QueryValidationError>,
+) -> Result<QueryExpression, QueryValidationError> {
+    compile(input, Some(&mut resolve))
+}
+
+fn compile<'a>(
+    input: &str,
+    resolve: Option<&'a mut ResolveName<'a>>,
+) -> Result<QueryExpression, QueryValidationError> {
     let mut p = Parser {
+        resolve,
         tokens: tokenize(input)?,
         at: 0,
         depth: 0,

@@ -73,6 +73,10 @@ mod identity_selection;
 #[path = "semantic_discovery/typed_scripted_provider.rs"]
 mod typed_scripted_provider;
 
+#[cfg(unix)]
+#[path = "semantic_discovery/live_qwen.rs"]
+mod live_qwen;
+
 #[path = "semantic_discovery/luna_only.rs"]
 mod hosted_only;
 
@@ -88,6 +92,7 @@ mod runtime_progress;
 #[derive(Clone)]
 enum Step {
     Plan,
+    MediaIntent(Value),
     OversizedResearchPlan,
     AnimationPlan,
     BadPlan,
@@ -105,6 +110,7 @@ enum Step {
     Unavailable,
 }
 struct ScriptedProvider {
+    direct: bool,
     research_limit: std::sync::atomic::AtomicUsize,
     research_actions: Mutex<HashMap<MediaID, &'static str>>,
     model: String,
@@ -137,6 +143,7 @@ impl ScriptedProvider {
         provider: &str,
     ) -> Arc<Self> {
         Arc::new(Self {
+            direct: matches!(steps.first(), Some(Step::MediaIntent(_))),
             research_limit: std::sync::atomic::AtomicUsize::new(8),
             model: model.into(),
             provider: provider.into(),
@@ -189,6 +196,7 @@ impl ScriptedProvider {
         let malformed = matches!(&step, Step::BadPlan) || invalid_selection;
         let content = match step {
             Step::Plan => typed_scripted_provider::plan_from_packet(&request),
+            Step::MediaIntent(intent) => intent,
             Step::OversizedResearchPlan => {
                 let mut plan =
                     typed_scripted_provider::plan_from_packet(&request);
@@ -488,6 +496,28 @@ async fn fixture(pool: &PgPool, count: i32) -> Fixture {
         },
     }
 }
+// Opt this scripted manager into frozen comparisons explicitly, independent
+// of any server routing policy in the test environment.
+fn local_manager(
+    pool: &PgPool,
+    provider: Arc<ScriptedProvider>,
+) -> IntelligenceRunManager {
+    IntelligenceRunManager::from_repositories(
+        IntelligenceRunManagerConfig {
+            enabled: true,
+            provider_name: "local-discovery-comparison".into(),
+            default_model: Some("fixture-local".into()),
+            model_timeout: Duration::from_secs(60),
+            total_timeout: Duration::from_secs(120),
+            ..Default::default()
+        },
+        Arc::new(PostgresIntelligenceRepository::new(pool.clone())),
+        Arc::new(PostgresQueryRepository::new(pool.clone())),
+        provider.clone(),
+    )
+    .with_discovery_pipeline_provider(provider)
+}
+
 fn manager(
     pool: &PgPool,
     provider: Arc<ScriptedProvider>,
@@ -1052,17 +1082,54 @@ async fn watch_context_respects_opt_in_and_completed_ledger(pool: PgPool) {
         )
         .await
         .unwrap();
-    let quiet = f
+    let mut quiet = f
         .repository
         .evidence_for_ids(&f.corpus, &f.request.library_ids, &[watched], false)
         .await
         .unwrap();
     assert!(quiet[0].evidence.watch_context.is_none());
-    let explicit = f
+    use ferrex_core::query::expression::{QueryField, QueryValue};
+    f.repository
+        .attach_catalog_details(&f.corpus, false, &mut quiet)
+        .await
+        .unwrap();
+    let details = quiet[0].evidence.details.as_ref().unwrap();
+    assert!(
+        !details
+            .structured_metadata
+            .as_ref()
+            .unwrap()
+            .fields
+            .contains_key(&QueryField::WatchStatus)
+    );
+    assert!(
+        details
+            .missing_information
+            .iter()
+            .any(|gap| gap == "complete_catalog_metadata_not_fetched")
+    );
+    let mut explicit = f
         .repository
         .evidence_for_ids(&f.corpus, &f.request.library_ids, &[watched], true)
         .await
         .unwrap();
+    f.repository
+        .attach_catalog_details(&f.corpus, true, &mut explicit)
+        .await
+        .unwrap();
+    let fields = &explicit[0]
+        .evidence
+        .details
+        .as_ref()
+        .unwrap()
+        .structured_metadata
+        .as_ref()
+        .unwrap()
+        .fields;
+    assert_eq!(
+        fields[&QueryField::WatchStatus].values,
+        [QueryValue::Text("completed".into())]
+    );
     assert_eq!(
         explicit[0].evidence.watch_context.as_deref(),
         Some("Previously watched or started")
@@ -1383,19 +1450,7 @@ async fn local_comparison_reuses_exact_packet_and_never_falls_back(
         "fixture-local",
         "local",
     );
-    let local_runtime = IntelligenceRunManager::from_repositories(
-        IntelligenceRunManagerConfig {
-            enabled: true,
-            provider_name: "local-discovery-comparison".into(),
-            default_model: Some("fixture-local".into()),
-            model_timeout: Duration::from_secs(60),
-            total_timeout: Duration::from_secs(120),
-            ..Default::default()
-        },
-        Arc::new(PostgresIntelligenceRepository::new(pool.clone())),
-        Arc::new(PostgresQueryRepository::new(pool.clone())),
-        local_provider.clone(),
-    );
+    let local_runtime = local_manager(&pool, local_provider.clone());
     assert!(super_runtime.local_discovery_profile().is_none());
     let operation = f
         .repository

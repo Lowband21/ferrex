@@ -8,25 +8,6 @@ use ferrex_core::{
     error::MediaError,
 };
 
-fn local_manager(
-    pool: &PgPool,
-    provider: Arc<ScriptedProvider>,
-) -> IntelligenceRunManager {
-    IntelligenceRunManager::from_repositories(
-        IntelligenceRunManagerConfig {
-            enabled: true,
-            provider_name: "local-discovery-comparison".into(),
-            default_model: Some("fixture-local".into()),
-            model_timeout: Duration::from_secs(60),
-            total_timeout: Duration::from_secs(120),
-            ..Default::default()
-        },
-        Arc::new(PostgresIntelligenceRepository::new(pool.clone())),
-        Arc::new(PostgresQueryRepository::new(pool.clone())),
-        provider,
-    )
-}
-
 fn assert_bound_target(
     call: &IntelligenceChatCompletionRequest,
     title: &str,

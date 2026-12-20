@@ -32,6 +32,7 @@ pub fn diagnostic_evidence_export_admitted(
     diagnostics::export_admitted(owner, proposal, query)
 }
 mod dispatch;
+#[cfg(test)]
 mod eligibility;
 pub mod pipeline;
 pub mod planning;
@@ -131,18 +132,37 @@ fn score(
     references: &[DiscoveryEvidence],
 ) -> usize {
     let row = &item.metadata;
-    let text = norm(&format!(
-        "{} {} {}",
-        row.title,
-        row.genres.join(" "),
-        row.summary.as_deref().unwrap_or("")
-    ));
+    // Retrieval only changes admission order. An absent clue never rejects a
+    // candidate, and a lexical hit is not evidence of semantic suitability.
+    let keywords = item
+        .details
+        .as_ref()
+        .map(|d| d.keywords.join(" "))
+        .unwrap_or_default();
+    let text = format!(
+        " {} ",
+        norm(&format!(
+            "{} {} {} {}",
+            row.title,
+            row.genres.join(" "),
+            keywords,
+            row.summary.as_deref().unwrap_or("")
+        ))
+    );
+    let words = text
+        .split_whitespace()
+        .collect::<std::collections::HashSet<_>>();
     themes
         .iter()
         .map(|theme| {
-            let words: Vec<_> =
-                theme.split_whitespace().filter(|w| w.len() > 2).collect();
-            words.iter().filter(|word| text.contains(**word)).count()
+            let matched = theme
+                .split_whitespace()
+                .filter(|w| w.len() > 2 && words.contains(w))
+                .count();
+            let exact = usize::from(
+                !theme.is_empty() && text.contains(&format!(" {theme} ")),
+            );
+            matched + 4 * exact
         })
         .sum::<usize>()
         * 4
@@ -395,9 +415,15 @@ impl IntelligenceRunManager {
                 || request.pipeline.selector_profile
                     != DiscoveryPipelineProfile::Hosted)
         {
-            return Err(invalid(
-                "Only the configured hosted discovery profile is enabled; start a new discovery",
-            ).into());
+            let message = if reliability
+                .as_ref()
+                .is_some_and(|p| p.local_inference())
+            {
+                "Only the configured local Discovery profile is enabled. Start a new discovery."
+            } else {
+                "Only the configured hosted discovery profile is enabled; start a new discovery"
+            };
+            return Err(invalid(message).into());
         }
         let eligibility = comparison
             .as_ref()
@@ -551,8 +577,15 @@ impl IntelligenceRunManager {
             diagnostics: diagnostics::Capture::default(),
             corpus,
             request,
+            provider_timeout: if reliability
+                .as_ref()
+                .is_some_and(|p| p.local_inference())
+            {
+                self.config.model_timeout
+            } else {
+                self.config.model_timeout.min(Duration::from_secs(90))
+            },
             reliability,
-            provider_timeout: self.config.model_timeout,
             eligibility,
             refinement,
             plan_edit,

@@ -70,6 +70,7 @@ async fn evaluate_bounded_on(
             &libraries,
             None,
             after.as_ref().map(|v| (v.0.as_str(), v.1)),
+            true,
         )
         .await?;
         if rows.is_empty() {

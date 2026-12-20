@@ -74,19 +74,7 @@ async fn all_eight_citation_failures_are_retained_without_correction_in_discover
         "fixture-local",
         "local",
     );
-    let local = IntelligenceRunManager::from_repositories(
-        IntelligenceRunManagerConfig {
-            enabled: true,
-            provider_name: "local-discovery-comparison".into(),
-            default_model: Some("fixture-local".into()),
-            model_timeout: Duration::from_secs(60),
-            total_timeout: Duration::from_secs(120),
-            ..Default::default()
-        },
-        Arc::new(PostgresIntelligenceRepository::new(pool.clone())),
-        Arc::new(PostgresQueryRepository::new(pool.clone())),
-        local_provider.clone(),
-    );
+    let local = local_manager(&pool, local_provider.clone());
     let run = local
         .prepare_discovery_comparison(
             f.corpus.clone(),

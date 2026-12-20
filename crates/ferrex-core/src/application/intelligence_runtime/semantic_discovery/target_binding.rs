@@ -1,20 +1,13 @@
 use super::*;
 
-/// The existing persisted envelope written by DiscoveryRule::to_request. Typed
-/// identities stay in the rule/request; only server-bound aliases reach the model.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExecutableIntent {
-    original_intent: String,
-    semantic_steering: Vec<DiscoverySteering>,
-}
+use crate::application::discovery_refinement::ExecutableIntent;
 
 /// The wire packet is unchanged. Only validated, authorized structured steps
 /// contribute to fresh planning obligations, including saved-policy discovery.
 #[derive(serde::Serialize)]
 #[serde(transparent)]
 pub(super) struct BoundIntent {
-    packet: Value,
+    pub(super) packet: Value,
     #[serde(skip)]
     pub(super) steering_count: usize,
 }
@@ -23,30 +16,16 @@ pub(super) fn model_intent(
     request: &DiscoveryRequest,
     references: &[DiscoveryEvidence],
 ) -> Result<BoundIntent> {
-    let value = serde_json::from_str::<Value>(&request.prompt).ok();
-    let Some(value) = value.filter(|value| {
-        value.get("original_intent").is_some()
-            && value.get("semantic_steering").is_some()
-    }) else {
+    let Some(intent) = ExecutableIntent::parse(&request.prompt)? else {
         return Ok(BoundIntent {
             packet: Value::String(request.prompt.clone()),
             steering_count: 0,
         });
     };
-    let intent: ExecutableIntent = serde_json::from_value(value)
-        .map_err(|_| invalid("Invalid structured discovery intent"))?;
-    if intent.semantic_steering.len() > 8 {
-        return Err(invalid("Too many discovery steering steps"));
-    }
     let steering = intent
         .semantic_steering
         .iter()
         .map(|step| {
-            if step.instruction.trim().is_empty()
-                || step.instruction.len() > 512
-            {
-                return Err(invalid("Invalid discovery steering instruction"));
-            }
             let (kind, id, quality) = match &step.target {
                 DiscoveryRefinementTarget::Results => {
                     return Ok(json!({"target":{"kind":"results"},"instruction":step.instruction}));
@@ -55,9 +34,6 @@ pub(super) fn model_intent(
                     ("title", media_id, None)
                 }
                 DiscoveryRefinementTarget::Quality { media_id, quality } => {
-                    if quality.trim().is_empty() || quality.len() > 160 {
-                        return Err(invalid("Invalid discovery steering quality"));
-                    }
                     ("quality", media_id, Some(quality))
                 }
             };

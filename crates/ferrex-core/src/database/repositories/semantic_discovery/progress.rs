@@ -59,6 +59,8 @@ impl DiscoveryProgress {
             .map(|c| Ok((canonical_hash(&(plan_revision, c.0))?, c.0)))
             .collect::<Result<Vec<_>>>()?;
         explore.sort_by(|a, b| a.0.cmp(&b.0));
+        let hashes: std::collections::HashMap<_, _> =
+            candidates.iter().map(|(id, hash, _)| (*id, hash)).collect();
         let mut seen = HashSet::new();
         let mut relevant = candidates.iter();
         let mut exploration = explore.iter();
@@ -77,10 +79,9 @@ impl DiscoveryProgress {
                 break;
             };
             seen.insert(id);
-            let c = candidates.iter().find(|c| c.0 == id).unwrap();
             queue.push(ProgressEntry {
                 id,
-                catalog_hash: c.1.clone(),
+                catalog_hash: hashes[&id].clone(),
                 operation: None,
                 evidence_proposal: None,
                 search_attempted: false,
@@ -139,7 +140,11 @@ impl DiscoveryProgress {
         Ok(())
     }
     fn merge_pending(&mut self, incoming: &Self) -> Result<()> {
-        let existing = self.queue.clone();
+        // Index durable attempts once, keeping the prefix and any
+        // temporarily absent identities in their original order.
+        let existing = std::mem::take(&mut self.queue);
+        let by_id: std::collections::HashMap<_, _> =
+            existing.iter().map(|entry| (entry.id, entry)).collect();
         let mut ordered: Vec<_> = existing
             .iter()
             .filter(|e| e.operation.is_some())
@@ -148,11 +153,8 @@ impl DiscoveryProgress {
         let mut seen: HashSet<_> = ordered.iter().map(|e| e.id).collect();
         for next in &incoming.queue {
             if seen.insert(next.id) {
-                let mut entry = existing
-                    .iter()
-                    .find(|e| e.id == next.id)
-                    .cloned()
-                    .unwrap_or_else(|| next.clone());
+                let mut entry =
+                    by_id.get(&next.id).copied().unwrap_or(next).clone();
                 entry.catalog_hash = next.catalog_hash.clone();
                 if entry.operation.is_none() {
                     entry.outcome = next.outcome.clone();
@@ -318,10 +320,11 @@ impl DiscoveryProgress {
                 .expect("operation policy")
                 .candidate_window,
         );
+        let eligible: HashSet<_> = eligible.iter().copied().collect();
         let mut admitted = Vec::new();
         for entry in &mut self.queue {
-            if eligible.contains(&entry.id)
-                && entry.operation.is_some_and(|op| resumable.contains(&op))
+            if entry.operation.is_some_and(|op| resumable.contains(&op))
+                && eligible.contains(&entry.id)
                 && (matches!(
                     entry.outcome.as_deref(),
                     Some(
@@ -410,7 +413,7 @@ impl SemanticDiscoveryRepository {
             serde_json::from_value(locked.state)?;
         state.validate()?;
         let result = action(&mut state)?;
-        sqlx::query!("UPDATE semantic_discovery_progress SET state=$2 WHERE proposal_id=$1",row.root_id,serde_json::to_value(state)?).execute(&mut *tx).await?;
+        sqlx::query!("UPDATE semantic_discovery_progress SET state=$2 WHERE proposal_id=$1",row.root_id,sqlx::types::Json(&state) as _).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(result)
     }
@@ -439,8 +442,17 @@ impl SemanticDiscoveryRepository {
         &self,
         proposal: Uuid,
     ) -> Result<DiscoveryProgress> {
-        self.update_progress(proposal, |state| Ok(state.clone()))
-            .await
+        // The root never changes. Readers can take a committed snapshot
+        // without locking and rewriting the entire evaluation queue.
+        let root = self.progress_root(proposal).await?;
+        let snapshot = sqlx::query!(
+            "SELECT state FROM semantic_discovery_progress WHERE proposal_id=$1",
+            root
+        ).fetch_one(&self.pool).await?;
+        let progress: DiscoveryProgress =
+            serde_json::from_value(snapshot.state)?;
+        progress.validate()?;
+        Ok(progress)
     }
     pub async fn extend_progress(
         &self,
@@ -496,6 +508,10 @@ impl SemanticDiscoveryRepository {
         proposal: Uuid,
         ids: &[MediaID],
     ) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let ids: HashSet<_> = ids.iter().copied().collect();
         self.update_progress(proposal, |state| {
             for entry in &mut state.queue {
                 if ids.contains(&entry.id) && entry.operation.is_none() {
@@ -552,6 +568,21 @@ impl SemanticDiscoveryRepository {
         })
         .await
     }
+    /// Reserve exactly the rows about to share a classifier dispatch under
+    /// one lock. A prior attempt or unchanged evidence stays fenced per row.
+    pub(crate) async fn claim_judgments(
+        &self,
+        proposal: Uuid,
+        evidence: &[(MediaID, &str)],
+    ) -> Result<Vec<bool>> {
+        self.update_progress(proposal, |state| {
+            evidence
+                .iter()
+                .map(|(id, hash)| state.claim_stage(proposal, *id, hash, false))
+                .collect()
+        })
+        .await
+    }
     pub async fn progress_root(&self, proposal: Uuid) -> Result<Uuid> {
         Ok(sqlx::query!("SELECT root_id FROM semantic_discovery_progress WHERE proposal_id=$1",proposal).fetch_one(&self.pool).await?.root_id)
     }
@@ -605,12 +636,21 @@ impl SemanticDiscoveryRepository {
         id: MediaID,
         outcome: &str,
     ) -> Result<()> {
+        self.finish_progress_batch(proposal, &[id], outcome).await
+    }
+    pub(crate) async fn finish_progress_batch(
+        &self,
+        proposal: Uuid,
+        ids: &[MediaID],
+        outcome: &str,
+    ) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
         self.update_progress(proposal, |state| {
-            if let Some(entry) = state
-                .queue
-                .iter_mut()
-                .find(|e| e.id == id && e.operation == Some(proposal))
-            {
+            for entry in state.queue.iter_mut().filter(|e| {
+                e.operation == Some(proposal) && ids.contains(&e.id)
+            }) {
                 entry.outcome = Some(outcome.into());
                 if matches!(
                     outcome,

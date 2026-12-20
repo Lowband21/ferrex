@@ -377,7 +377,29 @@ async fn audit(
     run_id: Uuid,
     owner: Uuid,
 ) -> Vec<Value> {
-    runtime.run_events(ferrex_core::api::types::intelligence::IntelligenceRunEventsRequest{run_id,after_sequence:None,limit:100},Some(owner)).await.unwrap().events.into_iter().map(|e|e.payload).collect()
+    use ferrex_core::api::types::intelligence::IntelligenceRunEventsRequest;
+    let mut after_sequence = None;
+    let mut events = Vec::new();
+    loop {
+        let response = runtime
+            .run_events(
+                IntelligenceRunEventsRequest {
+                    run_id,
+                    after_sequence,
+                    limit: 100,
+                },
+                Some(owner),
+            )
+            .await
+            .unwrap();
+        let last = response.events.last().map(|event| event.sequence);
+        events.extend(response.events.into_iter().map(|e| e.payload));
+        if !response.page.has_more {
+            return events;
+        }
+        assert!(last > after_sequence, "replay cursor did not advance");
+        after_sequence = last;
+    }
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn native_limit_recovery_then_clause_and_identity_repair_precedes_evaluation(

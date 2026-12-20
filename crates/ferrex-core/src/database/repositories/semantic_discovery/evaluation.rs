@@ -668,60 +668,45 @@ impl SemanticDiscoveryRepository {
     /// explicitly incomplete; it never receives a blanket semantic-negative label.
     pub async fn attach_catalog_details(
         &self,
+        corpus: &AuthorizedCorpus,
+        use_watch_history: bool,
         items: &mut [CorpusWindowItem],
     ) -> Result<()> {
-        use crate::database::repository_ports::tmdb_metadata::load_metadata_snapshot;
-        use crate::query::expression::{
-            QueryField, QueryMetadata, QueryValue, metadata_from_snapshot,
-        };
+        use crate::query::expression::{QueryField, QueryValue};
+        use std::collections::{HashMap, HashSet};
+        if items.is_empty() {
+            return Ok(());
+        }
+        // Use the same projection as expression evaluation and Save. The
+        // short synopsis, year and genres remain on evidence.metadata and
+        // never promote incomplete provider fields to catalog facts.
+        let ids: Vec<_> =
+            items.iter().map(|i| i.evidence.metadata.media_id).collect();
+        let mut absent = HashSet::new();
+        let mut values: HashMap<_, _> =
+            super::super::query_expression::project_metadata_for_ids(
+                &mut *self.pool.acquire().await?,
+                corpus,
+                &ids,
+                use_watch_history,
+                |id| {
+                    absent.insert(id);
+                },
+            )
+            .await?
+            .into_iter()
+            .collect();
         for item in items {
             let id = item.evidence.metadata.media_id;
-            let payload: Option<serde_json::Value> =
-                load_metadata_snapshot(&self.pool, kind(id), *id.as_uuid())
-                    .await?;
+            let metadata = values.remove(&id).ok_or_else(|| {
+                MediaError::Conflict(
+                    "Candidate authorization or availability changed".into(),
+                )
+            })?;
             let mut missing = Vec::new();
-            let mut metadata = match payload.as_ref() {
-                Some(payload) => metadata_from_snapshot(kind(id), payload)
-                    .map_err(|error| {
-                        MediaError::InvalidMedia(error.to_string())
-                    })?,
-                None => {
-                    missing.push(
-                        "complete_catalog_metadata_not_fetched".to_owned(),
-                    );
-                    QueryMetadata::default()
-                }
-            };
-            let row = &item.evidence.metadata;
-            metadata.known(
-                QueryField::MediaKind,
-                vec![QueryValue::Text(kind(id).into())],
-            );
-            metadata.known(
-                QueryField::Title,
-                vec![QueryValue::Text(row.title.clone())],
-            );
-            if !metadata.fields.contains_key(&QueryField::ReleaseYear)
-                && let Some(year) = row.year
-            {
-                metadata.observed(
-                    QueryField::ReleaseYear,
-                    vec![QueryValue::Integer(year.into())],
-                );
-            }
-            if !metadata.fields.contains_key(&QueryField::Description)
-                && let Some(summary) = &row.summary
-            {
-                metadata.observed(
-                    QueryField::Description,
-                    vec![QueryValue::Text(summary.clone())],
-                );
-            }
-            if !metadata.fields.contains_key(&QueryField::Genre) {
-                metadata.observed(
-                    QueryField::Genre,
-                    row.genres.iter().cloned().map(QueryValue::Text).collect(),
-                );
+            if absent.contains(&id) {
+                missing
+                    .push("complete_catalog_metadata_not_fetched".to_owned());
             }
             let keywords = metadata
                 .fields

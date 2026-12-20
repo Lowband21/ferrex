@@ -11,6 +11,73 @@ fn invalid(message: &str) -> MediaError {
     MediaError::InvalidMedia(message.into())
 }
 
+/// The persisted projection of a rule and its revisions. Bound the typed
+/// inputs separately so JSON escaping and history never eat the viewer's
+/// remaining prompt allowance. Identity and access checks follow at binding.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExecutableIntent {
+    pub original_intent: String,
+    pub semantic_steering: Vec<DiscoverySteering>,
+}
+
+impl ExecutableIntent {
+    pub fn parse(prompt: &str) -> Result<Option<Self>> {
+        // Includes up to six bytes of JSON escaping per input byte.
+        if prompt.len() > 64 * 1024 {
+            return Err(invalid("Discovery request exceeds its bounds"));
+        }
+        let value = serde_json::from_str::<serde_json::Value>(prompt).ok();
+        let Some(mut value) = value.filter(|v| {
+            v.get("original_intent").is_some()
+                && v.get("semantic_steering").is_some()
+        }) else {
+            if prompt.trim().is_empty() || prompt.len() > 2048 {
+                return Err(invalid("Discovery request exceeds its bounds"));
+            }
+            return Ok(None);
+        };
+        // Early saved adjustments contained just an instruction. Their
+        // scope was the results. Decode only that exact legacy shape and
+        // keep malformed targets and the public write contract strict.
+        if let Some(steps) = value["semantic_steering"].as_array_mut() {
+            for step in steps {
+                if let Some(fields) = step.as_object_mut()
+                    && fields.len() == 1
+                    && fields.contains_key("instruction")
+                {
+                    fields.insert(
+                        "target".into(),
+                        serde_json::json!(DiscoveryRefinementTarget::Results),
+                    );
+                }
+            }
+        }
+        let intent: Self = serde_json::from_value(value)
+            .map_err(|_| invalid("Invalid structured discovery intent"))?;
+        if intent.original_intent.trim().is_empty()
+            || intent.original_intent.len() > 2048
+            || intent.semantic_steering.len() > 8
+        {
+            return Err(invalid("Discovery request exceeds its bounds"));
+        }
+        for step in &intent.semantic_steering {
+            if step.instruction.trim().is_empty()
+                || step.instruction.len() > 512
+            {
+                return Err(invalid("Invalid discovery steering instruction"));
+            }
+            if let DiscoveryRefinementTarget::Quality { quality, .. } =
+                &step.target
+                && (quality.trim().is_empty() || quality.len() > 160)
+            {
+                return Err(invalid("Invalid discovery steering quality"));
+            }
+        }
+        Ok(Some(intent))
+    }
+}
+
 /// Builds the discovery request a persisted rule stands for. It lives here,
 /// not with [`DiscoveryRule`] in ferrex-api-types, because it answers with
 /// core's [`MediaError`].
@@ -341,3 +408,58 @@ pub fn order_reviewed_choices(
 
 #[cfg(test)]
 mod rationale_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::discovery_constraints::validate_discovery_request;
+
+    #[test]
+    fn revisions_do_not_consume_the_original_text_allowance_or_hide_oversized_inputs()
+     {
+        let mut rule = DiscoveryRule {
+            version: 1,
+            original_filters: None,
+            pipeline: Default::default(),
+            prompt: "\"".repeat(2048),
+            library_ids: vec![],
+            filters: Default::default(),
+            reference_media_ids: vec![],
+            target_count: 8,
+            use_watch_history: false,
+            language: None,
+            steering: vec![
+                DiscoverySteering {
+                    target: DiscoveryRefinementTarget::Results,
+                    instruction: "é".repeat(256)
+                };
+                8
+            ],
+        };
+        let mut valid = rule.to_request(Uuid::new_v4()).unwrap();
+        validate_discovery_request(&valid).unwrap();
+        let parsed = ExecutableIntent::parse(&valid.prompt).unwrap().unwrap();
+        assert_eq!(parsed.original_intent, rule.prompt);
+        assert_eq!(
+            parsed.semantic_steering[7].instruction,
+            rule.steering[7].instruction
+        );
+        valid.prompt = "a".repeat(2049);
+        assert!(validate_discovery_request(&valid).is_err());
+        rule.steering[0].instruction.push('x');
+        assert!(
+            validate_discovery_request(
+                &rule.to_request(Uuid::new_v4()).unwrap()
+            )
+            .is_err()
+        );
+        rule.steering[0].instruction = "Briefer".into();
+        rule.prompt.push('x');
+        assert!(
+            validate_discovery_request(
+                &rule.to_request(Uuid::new_v4()).unwrap()
+            )
+            .is_err()
+        );
+    }
+}

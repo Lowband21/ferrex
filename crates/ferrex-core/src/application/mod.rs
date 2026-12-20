@@ -26,6 +26,10 @@ pub mod collection_creation;
 /// Deterministic discovery filters and planning validation shared with clients.
 pub mod discovery_constraints;
 
+/// Compile a declarative media request separately from provider and database I/O.
+#[cfg(feature = "database")]
+pub(crate) mod media_intent;
+
 /// Deterministic typed plan preview and discovery-specific stored context.
 pub mod discovery_plan_edit;
 /// Structured discovery rules, proposal revisions and contextual refinement.

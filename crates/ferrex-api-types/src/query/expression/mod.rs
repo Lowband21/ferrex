@@ -11,7 +11,7 @@ pub use library::{filter_indices_query, library_expression};
 mod schema;
 mod snapshot;
 use chrono::NaiveDate;
-pub use parser::compile_builder;
+pub use parser::{compile_builder, compile_named_builder};
 pub use schema::{
     compile_builder_tool_schema, expression_json_schema, field_catalog,
 };

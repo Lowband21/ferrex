@@ -26,6 +26,28 @@ fn credit(person: i64, job: &str) -> QueryCredit {
     }
 }
 #[test]
+fn model_names_stay_bound_to_their_entity_kind_and_never_author_ids() {
+    let resolve = |kind, name: &str| match (kind, name) {
+        (QueryEntityKind::Person, "Jordan") => Ok(71),
+        (QueryEntityKind::ProductionCompany, "Jordan") => Ok(52),
+        _ => Err(QueryValidationError("No unique match".into())),
+    };
+    let plan = compile_named_builder("and(credit(person='Jordan', kind='cast'), not eq('production_company_id', 'Jordan'))",resolve).unwrap();
+    assert_eq!(plan,compile_builder("credit(person=71, kind='cast') and not eq('production_company_id', 52)").unwrap());
+    for expression in [
+        "credit(person=71,kind='cast')",
+        "eq('production_company_id',52)",
+        "one_of('network_id',[14,16])",
+        "not credit(person='Unresolved',kind='cast')",
+    ] {
+        assert!(
+            compile_named_builder(expression, resolve).is_err(),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
 fn unknown_remains_unknown_under_negation() {
     let expr =
         compile_builder("not one_of('genre', ['Horror', 'Comedy'])").unwrap();
