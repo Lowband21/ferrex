@@ -130,7 +130,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                         }
                     }
                 }
-                if (remainder.isNotEmpty()) item("remainder-title") { Text("Then in this turn", style = MaterialTheme.typography.titleMedium) }
+                if (remainder.isNotEmpty()) item("remainder-title") { Text(if (personal?.session?.replayNext != null) "Next title" else "Then in this turn", style = MaterialTheme.typography.titleMedium) }
                 items(remainder, key = { "current:${it.key}" }) { ChannelTurnItem(it, artwork, onDetails = onDetails) }
                 item("future-title") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -207,7 +207,7 @@ private fun PlaybackActions(model: ChannelBoardReadModel, fence: ChannelFeatureF
         }
         if (update?.canResume == true) ChannelButton("Review updated lineup") { reviewing = true }
         if (!selectedRemote && !otherDevice && model.canNextTurn) {
-            ChannelButton(if (model is ChannelBoardReadModel.Finite) "Next title" else "Next turn", onClick = onNext)
+            ChannelButton(model.advanceLabel, onClick = onNext)
         }
     }
     val reason = when {

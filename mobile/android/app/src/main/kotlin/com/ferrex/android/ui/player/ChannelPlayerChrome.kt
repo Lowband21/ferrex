@@ -79,7 +79,8 @@ internal fun ChannelStatusChrome(channel: ChannelPlayerStatus, onRetry: () -> Un
 internal fun ChannelLineupInformation(channel: ChannelPlayerStatus) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         channel.position?.let { position ->
-            Text("Item $position" + (channel.total?.let { " of $it" } ?: ""),
+            val place = if (channel.replaying) "Replay" else if (channel.personal) "This turn" else "Title"
+            Text("$place  ·  $position" + (channel.total?.let { " of $it" } ?: ""),
                 style = MaterialTheme.typography.bodyMedium)
         }
         channel.upNext?.takeIf { it.isNotBlank() }?.let { next ->

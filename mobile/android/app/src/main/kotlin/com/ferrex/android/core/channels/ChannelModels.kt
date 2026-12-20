@@ -283,6 +283,7 @@ internal object PersonalTicketSerializer : KSerializer<PersonalPlaybackTicket> {
     val item_index: Int, val position_ms: Long, val duration_ms: Long? = null, val ticket: PersonalPlaybackTicket? = null,
     val source_states: List<PersonalSourceState>, val future: ChannelForecast,
     val previous_item: CommittedTurnItem? = null, val next_item: CommittedTurnItem? = null,
+    val item_replay: Boolean = false,
 )
 @Serializable internal sealed class ChannelSessionDocument {
     @Serializable @SerialName("finite") data class Finite(val session: FiniteChannelSession) : ChannelSessionDocument()

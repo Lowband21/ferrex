@@ -116,15 +116,16 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
     var refreshedChannelQueue by remember(root, session?.id, session?.ownerRev, session?.item, session?.channel) {
         mutableStateOf<com.ferrex.android.core.playback.PlaybackQueueSnapshot?>(null)
     }
-    LaunchedEffect(root, queueOpen, session?.id, session?.ownerRev, session?.item, session?.channel, session?.rendering) {
+    LaunchedEffect(root, queueOpen, nowPlaying, session?.queue?.isNotEmpty(), session?.id, session?.ownerRev, session?.item, session?.channel, session?.rendering) {
         val current = session?.takeIf { it.channel != null } ?: return@LaunchedEffect
-        if (!queueOpen || root == null) return@LaunchedEffect
+        if (root == null || (!queueOpen && !(nowPlaying && current.queue.isNotEmpty()))) return@LaunchedEffect
         refreshedChannelQueue = null
         while (isActive) {
             val snapshot = root.refreshFollowedQueue(current)
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             refreshedChannelQueue = snapshot
             if (!queuePaged) queueOffset=com.ferrex.android.core.playback.followedQueueWindowOffset(snapshot)
+            if (!queueOpen) break
             // Repeated occurrences share media IDs and do not add an occurrence to
             // the link protocol. Refresh the open read-only lineup from its owner.
             delay(2_000)
@@ -136,7 +137,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
     } }
     // Only the open queue renders progress. Avoid rebuilding a whole queue window on every scrubber tick.
     val queueSnapshot = if (!queueOpen) baseQueueSnapshot else baseQueueSnapshot?.let { snapshot -> snapshot.copy(items = snapshot.items.map { item ->
-        if (item.key == snapshot.facts.currentKey) item.copy(positionMs=(position ?: 0).coerceAtLeast(0).toULong()/1000uL) else item
+        if (item.mediaId != null && item.key == snapshot.facts.currentKey) item.copy(positionMs=(position ?: 0).coerceAtLeast(0).toULong()/1000uL) else item
     }) }
     LaunchedEffect(session?.id, session?.channel?.channelId) {
         queuePaged=false
@@ -173,7 +174,16 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
         toggle={session?.let { runtime?.control(it.id,if(it.rendering==Rendering.PLAYING) Action.Pause else Action.Play) }},
         seekTo={us -> session?.let { runtime?.control(it.id,Action.Seek(it.item.id,us.coerceAtLeast(0).toULong())) }},
         skip={delta -> session?.let { runtime?.seekBy(it,delta) }},
-        next={session?.let {runtime?.control(it.id,Action.Next(it.item.id))}},
+        next = {
+            val owner = runtime?.roster?.roster?.value?.followedLeader(runtime.followed.value)
+            val live = owner?.state?.session
+            if (runtime != null && session != null && originCurrent() && leader?.key == owner?.key &&
+                live?.id == session.id && live.ownerRev == session.ownerRev && live.item == session.item &&
+                live.channel == session.channel && live.queue.isNotEmpty() &&
+                (live.channel == null || followedQueue?.canNext == true)) {
+                runtime.control(session.id, Action.Next(session.item.id))
+            }
+        },
         volume={level -> leader?.let { runtime?.volume(it.key,(level*1_000_000).toUInt()) }},
         chooseDevice=::choose,cancel=::cancelPending)
     val strip: (@Composable ()->Unit)? = if(playingUi!=null || pending!=null) { { PhoneRemoteBar(ui,{nowPlaying=true},actions) } } else null

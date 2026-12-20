@@ -4,7 +4,6 @@ import android.graphics.BitmapFactory
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -32,9 +31,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -48,6 +44,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.ferrex.android.core.artwork.*
+import com.ferrex.android.ui.components.RemoteDialogFocus
+import com.ferrex.android.ui.components.remoteFocusRing
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.BackdropImageSize
@@ -55,23 +53,6 @@ import com.ferrex.android.core.mediaart.MediaArtDisplaySize
 import kotlinx.coroutines.*
 import java.io.File
 import kotlin.math.roundToInt
-
-/** A dialog has its own input mode, even if the guide was using the D-pad. */
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-@Composable
-private fun RemoteArtworkFocus(remote: Boolean, requester: FocusRequester, ready: Boolean = true) {
-    if (!remote) return
-    val input = LocalInputModeManager.current
-    val focused = LocalWindowInfo.current.isWindowFocused
-    val canFocus by rememberUpdatedState(ready)
-    LaunchedEffect(requester, focused) {
-        if (focused) {
-            input.requestInputMode(InputMode.Keyboard)
-            withFrameNanos { }
-            if (canFocus) requester.requestFocus()
-        }
-    }
-}
 
 /** The remote uses a consistent axis for editing. Up/down always leave a slider. */
 @Composable
@@ -101,17 +82,7 @@ private fun ArtworkSlider(
         true
     } else Modifier
     Slider(value, adjust, valueRange = range, enabled = enabled,
-        modifier = arrows.artworkFocus(remote).semantics { contentDescription = description })
-}
-
-/** Keep the directional focus ring independent of the selected slot. */
-@Composable
-private fun Modifier.artworkFocus(remote: Boolean): Modifier {
-    if (!remote) return this
-    var focused by remember { mutableStateOf(false) }
-    val tracked = onFocusChanged { focused = it.hasFocus }
-    return if (focused) tracked.border(3.dp, MaterialTheme.colorScheme.onSurface,
-        MaterialTheme.shapes.small) else tracked
+        modifier = arrows.remoteFocusRing(remote).semantics { contentDescription = description })
 }
 
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -194,14 +165,14 @@ private fun Modifier.artworkFocus(remote: Boolean): Modifier {
     ArtworkEditorDialog(onDismissRequest = ::close, maxWidth = 880.dp) {
         ArtworkWorkspace(remote, preview = {
             val start = remember { FocusRequester() }
-            RemoteArtworkFocus(remote, start, !pickingExisting && !confirmDiscard)
+            RemoteDialogFocus(remote, start, !pickingExisting && !confirmDiscard)
             Text(if (draft.entity.kind == "channel") "Channel artwork" else "Artwork",
                 style = MaterialTheme.typography.headlineSmall)
             Text(draft.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ArtworkSlot.entries.forEach { variant ->
                     FilterChip(selected = slot == variant, onClick = { selected = variant.name; closePicker() },
-                        modifier = Modifier.then(if (variant == slot) Modifier.focusRequester(start) else Modifier).artworkFocus(remote),
+                        modifier = Modifier.then(if (variant == slot) Modifier.focusRequester(start) else Modifier).remoteFocusRing(remote),
                         label = { Text(variant.label) })
                 }
             }
@@ -227,7 +198,7 @@ private fun Modifier.artworkFocus(remote: Boolean): Modifier {
                 OutlinedButton({
                     if (pickingExisting) closePicker()
                     else { pickingExisting = true; queryFocused = remote }
-                }, enabled = enabled, modifier = Modifier.focusRequester(chooseFocus).artworkFocus(remote)) {
+                }, enabled = enabled, modifier = Modifier.focusRequester(chooseFocus).remoteFocusRing(remote)) {
                     Text(if (pickingExisting) "Close search" else if (remote) "Choose from library" else "Choose existing")
                 }
                 if (!pickerUnavailable) OutlinedButton({
@@ -243,10 +214,10 @@ private fun Modifier.artworkFocus(remote: Boolean): Modifier {
                         pickerUnavailable = true
                         restoreChooser = remote
                     }
-                }, enabled = enabled && draft.stages.size < 8, modifier = Modifier.artworkFocus(remote)) { Text("Upload image") }
-                TextButton({ owner.edit(slot, null) }, enabled = enabled, modifier = Modifier.artworkFocus(remote)) { Text("Automatic ${slot.label.lowercase()}") }
+                }, enabled = enabled && draft.stages.size < 8, modifier = Modifier.remoteFocusRing(remote)) { Text("Upload image") }
+                TextButton({ owner.edit(slot, null) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Automatic ${slot.label.lowercase()}") }
                 if(value == null) draft.base.variant(slot)?.let { current ->
-                    TextButton({ owner.edit(slot, ArtworkOverride(ArtworkSource("existing", iid = current.iid), current.crop)) }, enabled = enabled, modifier = Modifier.artworkFocus(remote)) { Text("Use current image") }
+                    TextButton({ owner.edit(slot, ArtworkOverride(ArtworkSource("existing", iid = current.iid), current.crop)) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Use current image") }
                 }
             }
             if (pickerUnavailable) {
@@ -269,7 +240,7 @@ private fun Modifier.artworkFocus(remote: Boolean): Modifier {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(choices, key = { it.key.iid }) { choice ->
                         Surface(onClick = { if (owner.selectCandidate(search.serial, choice)) { previewSources[slot] = choice.key; closePicker() } }, enabled = enabled && !search.loading,
-                            color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small, modifier = Modifier.artworkFocus(remote)) {
+                            color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small, modifier = Modifier.remoteFocusRing(remote)) {
                             Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 ArtworkImage(ArtworkVariant(choice.key.iid, "selected"), slot, choice.title, Modifier.size(60.dp, 72.dp), sourceKey = choice.key)
                                 Text(choice.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -283,7 +254,7 @@ private fun Modifier.artworkFocus(remote: Boolean): Modifier {
                         else -> "No matching artwork found. Try another title."
                     }) }
                 }
-                if (currentSearch && search.error != null) TextButton({ owner.searchCandidates(slot, query.text, retry = true) }, enabled = enabled, modifier = Modifier.artworkFocus(remote)) { Text("Retry search") }
+                if (currentSearch && search.error != null) TextButton({ owner.searchCandidates(slot, query.text, retry = true) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Retry search") }
                 if (currentSearch && search.more) Text("More titles match. Refine your search.")
             }
             if(value != null) {
@@ -310,22 +281,22 @@ private fun Modifier.artworkFocus(remote: Boolean): Modifier {
             }
             draft.stages.filter { it.uploaded == null }.forEach { stage ->
                 Text("Unfinished ${stage.slot.label.lowercase()} upload")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { TextButton({ owner.upload(stage.id) }, enabled = enabled, modifier = Modifier.artworkFocus(remote)) { Text("Retry upload") }; TextButton({ owner.discardStage(stage.id) }, enabled = enabled, modifier = Modifier.artworkFocus(remote)) { Text("Discard upload") } }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { TextButton({ owner.upload(stage.id) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Retry upload") }; TextButton({ owner.discardStage(stage.id) }, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Discard upload") } }
             }
             if(!state.supported) {
                 Text("Artwork editing is unavailable. Check the connection and server version.")
-                TextButton(owner::checkAvailability, modifier = Modifier.artworkFocus(remote)) { Text("Retry connection") }
+                TextButton(owner::checkAvailability, modifier = Modifier.remoteFocusRing(remote)) { Text("Retry connection") }
             }
             state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if(state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            TextButton(owner::reset, enabled = enabled, modifier = Modifier.artworkFocus(remote)) { Text("Reset all to automatic") }
+            TextButton(owner::reset, enabled = enabled, modifier = Modifier.remoteFocusRing(remote)) { Text("Reset all to automatic") }
         }, footer = {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement =
                 Arrangement.spacedBy(8.dp, if (remote) Alignment.End else Alignment.Start),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(::close, enabled = !state.busy, modifier = Modifier.artworkFocus(remote)) { Text("Cancel") }
-                if(draft.conflict) Button(owner::reload, enabled = !state.busy, modifier = Modifier.artworkFocus(remote)) { Text("Reload latest") }
-                else Button(owner::save, enabled = state.supported && !state.busy && draft.canSave(), modifier = Modifier.artworkFocus(remote)) { Text(if(draft.pending) "Retry save" else "Save artwork") }
+                TextButton(::close, enabled = !state.busy, modifier = Modifier.remoteFocusRing(remote)) { Text("Cancel") }
+                if(draft.conflict) Button(owner::reload, enabled = !state.busy, modifier = Modifier.remoteFocusRing(remote)) { Text("Reload latest") }
+                else Button(owner::save, enabled = state.supported && !state.busy && draft.canSave(), modifier = Modifier.remoteFocusRing(remote)) { Text(if(draft.pending) "Retry save" else "Save artwork") }
             }
         })
     }
@@ -335,9 +306,9 @@ private fun Modifier.artworkFocus(remote: Boolean): Modifier {
             Text("Your saved artwork will stay as it is.", style = MaterialTheme.typography.bodyMedium)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val keep = remember { FocusRequester() }
-                RemoteArtworkFocus(remote, keep)
-                TextButton({ confirmDiscard = false }, modifier = Modifier.focusRequester(keep).artworkFocus(remote)) { Text("Keep editing") }
-                TextButton({ confirmDiscard = false; owner.dismiss() }, modifier = Modifier.artworkFocus(remote)) { Text("Discard") }
+                RemoteDialogFocus(remote, keep)
+                TextButton({ confirmDiscard = false }, modifier = Modifier.focusRequester(keep).remoteFocusRing(remote)) { Text("Keep editing") }
+                TextButton({ confirmDiscard = false; owner.dismiss() }, modifier = Modifier.remoteFocusRing(remote)) { Text("Discard") }
             }
         }
     }

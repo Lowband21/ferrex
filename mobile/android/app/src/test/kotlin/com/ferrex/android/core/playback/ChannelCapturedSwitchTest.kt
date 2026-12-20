@@ -1,6 +1,8 @@
 @file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.ferrex.android.core.playback
 
+import androidx.media3.common.Player
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.channels.*
@@ -25,18 +27,23 @@ class ChannelCapturedSwitchTest {
         val destination = CH_OPERATION
         var position = 700L; var playing = true; var preparations = 0
         lateinit var events: SessionPlayer.Events
-        val native = Proxy.newProxyInstance(androidx.media3.common.Player::class.java.classLoader,
-            arrayOf(androidx.media3.common.Player::class.java)) { _, method, args -> when (method.name) {
+        val commands = Player.Commands.Builder().addAll(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_GET_VOLUME,
+            Player.COMMAND_SET_VOLUME, Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM).build()
+        val native = Proxy.newProxyInstance(Player::class.java.classLoader,
+            arrayOf(Player::class.java)) { _, method, args -> when (method.name) {
+                "getApplicationLooper" -> android.os.Looper.getMainLooper()
+                "getAvailableCommands" -> commands
+                "getCurrentMediaItemIndex" -> 0
                 "getCurrentPosition" -> position
                 "getVolume" -> 1f
-                "getPlayWhenReady" -> playing
+                "getPlayWhenReady", "isPlaying" -> playing
                 "getPlaybackState" -> androidx.media3.common.Player.STATE_READY
                 "setPlayWhenReady" -> { playing = args!![0] as Boolean; if (!playing) events.paused(); null }
                 "getDuration" -> 1000L
-                "isCommandAvailable" -> true
+                "isCommandAvailable" -> commands.contains(args!![0] as Int)
                 "pause" -> { playing = false; events.paused(); null }
                 else -> null
-            } } as androidx.media3.common.Player
+            } } as Player
         val host = PlaybackSessionHost({ error("No ordinary fallback") }, changes, {
             object : SessionPlayer {
                 override val media3 = native

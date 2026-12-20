@@ -110,7 +110,7 @@ internal fun TvChannelsScreen(
                     currentLabel = if (board.updated?.canResume == true) "Current lineup" else "Saved lineup", futureLabel = "Up next", nextLabel = "Next title", forecastList, currentScroll,
                     modifier = Modifier.weight(1f))
                 is ChannelBoardReadModel.Personal -> ChannelBoard(board.board, p, panels, focus, images, imageLoader, scope,
-                    currentLabel = "Personal channel", futureLabel = "Up next", nextLabel = "Next turn", forecastList, currentScroll,
+                    currentLabel = "Personal channel", futureLabel = "Up next", nextLabel = board.advanceLabel, forecastList, currentScroll,
                     modifier = Modifier.weight(1f))
                 null -> when (p.state.scene.surface) {
                     ChannelSurface.Directory -> Directory(p, focus, directoryList, directoryAutoFocus, Modifier.weight(1f), panels, filters, onBack)
@@ -344,7 +344,7 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                 PlaybackActions(p, panels, focus, nextLabel, preferred)
             }
             current.drop(1).forEach { item ->
-                TvCompactText("Then, in this turn", TvCompactTextRole.Metadata)
+                TvCompactText(if ((p.board as? ChannelBoardReadModel.Personal)?.session?.replayNext != null) "Next title" else "Then, in this turn", TvCompactTextRole.Metadata)
                 MediaRow(item, images, imageLoader, scope)
                 if (p.detailsBound && !item.unavailable) DetailsAction(item, p, focus)
             }

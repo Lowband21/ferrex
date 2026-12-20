@@ -54,6 +54,16 @@ class FollowedPlaybackQueueTest {
             val session=pushed(personal)
             val missing=followedPlaybackQueue(session,null,{null})
             assertTrue(missing.items.isEmpty());assertNull(missing.facts.currentKey)
+            for (mismatch in listOf(
+                session.copy(item = Item(second, Kind.VIDEO)),
+                pushed(!personal),
+                session.copy(channel = session.channel!!.copy(channelId = second)),
+            )) {
+                val crossed = followedPlaybackQueue(mismatch, null, { null }, definition to document)
+                assertTrue(crossed.items.isEmpty())
+                assertNull(crossed.facts.currentKey)
+                assertFalse(queueWindow(crossed.facts, 0u, crossed.items).canNext)
+            }
             val opened=refreshFollowedPlaybackQueue(controller,session) {null}
             assertEquals(CH_OCCURRENCE,opened.facts.currentKey)
             assertEquals(1,sessionReads)
@@ -129,12 +139,25 @@ class FollowedPlaybackQueueTest {
         val session=base.copy(ticket=null,current_turn=base.current_turn!!.copy(turn_length=TurnLength.EpisodeCount(2),items=listOf(a1,a2)),
             future=base.future.copy(turns=listOf(base.future.turns[0].copy(items=listOf(b1)))))
         for(index in 0..1) {
-            val snapshot=channelPlaybackQueue(ChannelDocument.Personal(personalDefinition()),
-                ChannelSessionDocument.Personal(session.copy(item_index=index)),listOf(a1,a2)[index].occurrence_id,true)
-            val queue=queueWindow(snapshot.facts,0u,snapshot.items)
+            val definition = ChannelDocument.Personal(personalDefinition())
+            val current = listOf(a1, a2)[index]
+            val doc = ChannelSessionDocument.Personal(session.copy(item_index = index))
+            val local = channelPlaybackQueue(definition, doc, current.occurrence_id, canSkip = true)
+            val titles = queueWindow(local.facts, 0u, local.items)
+            assertTrue(titles.nextLabel.startsWith("Next:"))
+            assertTrue(titles.nextLabel.endsWith(if (index == 0) "A2" else "B1"))
+            assertEquals(titles.facts.next, titles.facts.upNext)
+
+            val snapshot = followedPlaybackQueue(pushed(true), null, { null }, definition to doc)
+            val queue = queueWindow(snapshot.facts, 0u, snapshot.items)
             assertTrue(queue.nextLabel.startsWith("Next turn:"));assertTrue(queue.nextLabel.endsWith("B1"))
             assertTrue(queue.upNextLabel.endsWith(if(index==0) "A2" else "B1"))
             assertTrue(queue.canNext);assertFalse(queue.canJump)
         }
+        val replay = session.copy(current_turn = base.current_turn!!.copy(items = listOf(a1)), next_item = a2)
+        val history = followedPlaybackQueue(pushed(true), null, { null }, null to ChannelSessionDocument.Personal(replay))
+        assertFalse(queueWindow(history.facts, 0u, history.items).canNext)
+        assertNull(history.facts.next)
+        assertEquals("A2", history.facts.upNext?.title)
     }
 }

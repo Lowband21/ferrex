@@ -22,6 +22,7 @@ internal interface PlaybackQueuePort {
     fun window(offset: Int): Queue?
     fun canSubmit(control: PlaybackControl): Boolean
     fun submit(control: PlaybackControl, current: () -> Boolean, complete: (PlaybackControlResult) -> Unit): Boolean
+    fun admitsChannelAction(key: String): Boolean = false
     fun artwork(): PlaybackQueueArtwork? = null
     fun returnTarget(): QueueSeriesReturn? = null
     fun opened() {}
@@ -82,6 +83,9 @@ internal class PlaybackQueueBinding(
     private var projection: Projection? = null
     private var restart: Restart? = null
     override fun artwork() = queueArtwork()
+    override fun admitsChannelAction(key: String): Boolean = !pending && !follower() && mutable.value?.facts?.let {
+        it.source == QueueSource.CHANNEL && it.currentKey == key
+    } == true
     override fun returnTarget() = snapshot?.returnTarget
     override fun opened() { requestRefresh(); refresh() }
     fun upcomingMediaIds(): List<String> {
@@ -105,7 +109,7 @@ internal class PlaybackQueueBinding(
     private fun project(source: PlaybackQueueSnapshot, requestedOffset: Int): Queue {
         val start = requestedOffset.coerceIn(0, (source.items.size - 1).coerceAtLeast(0))
         val items = source.items.drop(start).take(256).map { item ->
-            if (item.key == source.facts.currentKey) item.copy(
+            if (item.key == source.facts.currentKey && item.mediaId != null) item.copy(
                 positionMs = (host.player?.currentPosition ?: item.positionMs.toLong()).coerceAtLeast(0).toULong(),
                 durationMs = host.player?.duration?.takeIf { it > 0 }?.toULong() ?: item.durationMs,
             ) else item

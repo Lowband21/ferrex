@@ -1353,6 +1353,37 @@ class ChannelFeatureAdapterTest {
         assertTrue(rig.new(draft)); assertFalse(rig.adapter.addPickedManualMedia(rig.key(), lateKey, item.key))
         assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
     }
+    @Test fun theNextDeliveryAfterPreviousStaysAheadOfForecastAndUsesItemNavigation() = runTest {
+        val initial = personalSession()
+        val replay = initial.current_turn!!.items.single()
+        val next = replay.copy(occurrence_id = CH_OPERATION, viewing_id = CH_OPERATION, title = "Back to the coast")
+        val doc = ChannelSessionDocument.Personal(initial.copy(next_item = next))
+        val rig = FeatureRig(backgroundScope) { source ->
+            source.capability = source.capability.copy(item_navigation_version = 1)
+            object : ChannelTransport by source {
+                override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) =
+                    ChannelResult.Success(ChannelModeResponse(ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(doc)))
+                override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) =
+                    ChannelResult.Success(doc)
+            }
+        }
+        rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
+        val programme = rig.adapter.snapshot().board as ChannelBoardReadModel.Personal
+        assertEquals(listOf(replay.title, next.title), programme.board.current!!.items.map { it.title })
+        assertTrue(programme.board.future.isNotEmpty())
+        assertTrue(programme.canNextTurn)
+        assertEquals("Next title", programme.advanceLabel)
+        assertTrue(rig.adapter.nextTurn(rig.fence()) is ApiResult.Success)
+        runCurrent()
+        val request = channelJson.decodeFromString<PersonalCommandRequest>(rig.transport.mutations.single().body)
+        assertEquals(PersonalCommand.NextItem(initial.ticket!!), request.command)
+        assertFalse(initial.advanceOne(rig.transport.capability))
+        assertTrue(initial.copy(item_replay = true).advanceOne(rig.transport.capability))
+        assertFalse(doc.session.advanceOne(rig.transport.capability.copy(item_navigation_version = null)))
+        assertFalse(initial.copy(current_turn = initial.current_turn!!.copy(items = listOf(replay, next)))
+            .advanceOne(rig.transport.capability))
+    }
+
     @Test fun nextTurnUsesTheCapturedActualRuntimeContextWithoutCreatingAnotherCommand() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
         val expected = ChannelPlaybackContext.Personal(rig.active, 3, 2, personalTicket())

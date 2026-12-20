@@ -689,6 +689,46 @@ class ChannelRuntimeControllerBindingTest {
         } finally { f.close() }
     }
 
+    @Test fun openLineupAdvanceBelongsOnlyToThisPlayerAndCapturesItsActualSample() = runTest(dispatcher) {
+        val f = Fixture(this, StandardTestDispatcher(testScheduler), native = terminalControlNative())
+        val gate = CompletableDeferred<Unit>()
+        var follower = true
+        try {
+            f.host.queueBinding = PlaybackQueueBinding(f.host, read = {
+                f.binding.channelQueueState()?.let { (definition, document) ->
+                    channelPlaybackQueue(definition, document, CH_OCCURRENCE, canSkip = false)
+                }
+            }, start = { _, _, _ -> error("No ordinary launch for a channel") }, follower = { follower })
+            f.transport.answer = { mutation ->
+                if (mutation.commandKind == "skip_turn") gate.await()
+                f.transport.acknowledge(mutation, directive = mutation.commandKind == "resume")
+            }
+            f.binding.controller.bind(channelBinding()); runCurrent()
+            f.binding.controller.open(CH_CHANNEL); runCurrent()
+            assertTrue(f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL)))
+            runCurrent()
+            f.host.queueBinding!!.opened()
+            val action = requireNotNull(f.host.channelStatus.value?.lineupAction)
+            assertEquals(ChannelLineupAction.Kind.NextTurn, action.kind)
+            assertFalse(f.host.advanceChannelLineup(action))
+            follower = false
+            f.host.queueBinding!!.opened()
+            assertFalse(f.host.advanceChannelLineup(action.copy(generation = action.generation + 1)))
+            assertFalse(f.host.advanceChannelLineup(action.copy(key = CH_OPERATION)))
+            assertEquals(listOf("resume"), f.kinds())
+            assertTrue(f.host.advanceChannelLineup(action))
+            assertFalse(f.host.advanceChannelLineup(action))
+            runCurrent()
+            assertEquals(listOf("resume", "skip_turn"), f.kinds())
+            val request = channelJson.decodeFromString<PersonalCommandRequest>(f.transport.mutations.last().body)
+            val command = request.command as PersonalCommand.SkipTurn
+            assertEquals(command.ticket, command.observation?.ticket)
+            assertEquals(700L, command.observation?.position_ms)
+            assertEquals(action.key, command.ticket.ticket.occurrence_id)
+            assertEquals(0, f.ordinary)
+        } finally { gate.complete(Unit); f.close() }
+    }
+
     @Test fun channelControlsRejectStaleIdentityBeforeNativeOrHttpAndCompleteRealLocalAndReceiverActions() = runTest(dispatcher) {
         var playing = true; var setters = 0
         val available = androidx.media3.common.Player.Commands.Builder().add(androidx.media3.common.Player.COMMAND_PLAY_PAUSE)

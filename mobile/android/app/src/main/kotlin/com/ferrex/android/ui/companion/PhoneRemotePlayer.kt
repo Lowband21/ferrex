@@ -191,7 +191,9 @@ internal fun PhoneRemoteNowPlayingPanel(ui: RemotePlayerUi, actions: RemotePlaye
                                 NowPlayingToggle(playing.playing, !ui.transferring, Modifier.testTag("remote-toggle"), actions.toggle)
                                 NowPlayingSkip(30, !ui.transferring && playing.positionUs != null,
                                     Modifier.testTag("remote-forward")) { actions.skip(30_000_000) }
-                                if (playing.hasNext) CompanionIconButton("next", queue?.nextLabel ?: "Next",
+                                val blockedChannel = queue?.facts?.source == com.ferrex.presentation.core.QueueSource.CHANNEL &&
+                                    (queue.facts.currentKey == null || !queue.canNext)
+                                if (playing.hasNext && !blockedChannel) CompanionIconButton("next", queue?.nextLabel ?: "Next",
                                     enabled = !ui.transferring, modifier = Modifier.size(48.dp), onClick = actions.next)
                             }
                             playing.volume?.let { RemoteVolume(it, playing.device, actions, !ui.transferring) }

@@ -87,17 +87,30 @@ internal fun ChannelFeatureState.updatedLineup(): UpdatedChannelLineup? {
     return UpdatedChannelLineup(ChannelFeatureFence(owner, scene), selection, saved.definition, run)
 }
 
+/** Only SkipTurn preserves an unfinished normal turn. A replay has
+ * suspended the schedule already, so only NextItem can advance it. */
+internal fun PersonalChannelSession.advanceOne(capabilities: ChannelCapabilities?): Boolean =
+    capabilities?.item_navigation_version == 1 && ticket != null &&
+        replayingItem
+
 internal sealed interface ChannelBoardReadModel {
     val board: ChannelBoardPresentation
     val localPlay: ChannelLocalPlayPlan
     val canNextTurn: Boolean
+    val advanceLabel: String get() = when {
+        this is Finite -> "Next title"
+        this is Personal && session?.status == PersonalSessionStatus.Waiting -> "Check for episodes"
+        this is Personal && advanceOne -> "Next title"
+        else -> "Next turn"
+    }
     data class Finite(val definition: FiniteChannelDefinition, val session: FiniteChannelSession?, override val board: ChannelBoardPresentation,
         override val localPlay: ChannelLocalPlayPlan, override val canNextTurn: Boolean,
         val updated: UpdatedChannelLineup? = null) : ChannelBoardReadModel {
         val hasNewerOrder get() = session?.let { definition.revision > it.lineup.definition_revision } == true
     }
     data class Personal(val definition: PersonalChannelDefinition, val session: PersonalChannelSession?, override val board: ChannelBoardPresentation,
-        override val localPlay: ChannelLocalPlayPlan, override val canNextTurn: Boolean) : ChannelBoardReadModel
+        override val localPlay: ChannelLocalPlayPlan, override val canNextTurn: Boolean,
+        val advanceOne: Boolean = false) : ChannelBoardReadModel
 }
 internal data class ChannelRemotePlayKey(val fence: ChannelFeatureFence, val channelId: String, val definitionRevision: Long)
 /** Root captures its exact displayed CompanionActionFence in stageDisplayed. No local session authority. */
@@ -188,7 +201,13 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
                 ChannelBoardReadModel.Finite(definition.definition, session, presentation, play,
                     canAdvance && (owns || session?.ticket != null), update)
             }
-            is ChannelDocument.Personal -> ChannelBoardReadModel.Personal(definition.definition, (state.session as? ChannelSessionDocument.Personal)?.session, presentation, play, canAdvance && (owns || (state.session as? ChannelSessionDocument.Personal)?.session?.let { it.ticket != null || it.status == PersonalSessionStatus.Waiting } == true))
+            is ChannelDocument.Personal -> {
+                val session = (state.session as? ChannelSessionDocument.Personal)?.session
+                ChannelBoardReadModel.Personal(definition.definition, session, presentation, play,
+                    canAdvance && (owns || session?.ticket != null || session?.status == PersonalSessionStatus.Waiting) &&
+                        (session?.replayingItem != true || capabilities?.item_navigation_version == 1),
+                    session?.advanceOne(capabilities) == true)
+            }
             null -> null
         }
     }

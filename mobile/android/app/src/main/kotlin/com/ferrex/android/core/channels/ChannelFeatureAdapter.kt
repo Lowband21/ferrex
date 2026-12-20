@@ -472,7 +472,8 @@ internal class ChannelFeatureAdapter(
         }
         val accepted = when (model) {
             is ChannelBoardReadModel.Finite -> model.session?.ticket?.let { controller.finite(fence.binding, model.definition.id, FiniteCommand.Advance(it, FiniteAdvanceReason.UserSkip)) } ?: false
-            is ChannelBoardReadModel.Personal -> model.session?.ticket?.let { controller.personal(fence.binding, model.definition.id, PersonalCommand.SkipTurn(it)) }
+            is ChannelBoardReadModel.Personal -> model.session?.ticket?.let { controller.personal(fence.binding, model.definition.id,
+                if (model.advanceOne) PersonalCommand.NextItem(it) else PersonalCommand.SkipTurn(it)) }
                 ?: controller.personal(fence.binding, model.definition.id, PersonalCommand.Resume(model.definition.id))
         }
         return if (accepted) ApiResult.Success(Unit) else ApiResult.HttpError(409, "Channel action was not sent. Reload and try again.")

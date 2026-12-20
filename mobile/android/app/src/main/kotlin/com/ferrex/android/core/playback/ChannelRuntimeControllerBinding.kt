@@ -201,17 +201,37 @@ internal class ChannelRuntimeControllerBinding(
             if (!controller.retryPending()) (host.context as? ChannelExecutionContext)?.channel?.let { resumeChannelLocal(it) }
         } }
         host.skipChannel = { scope.launch { skipCurrent() } }
+        host.lineupControl = advance@{ action ->
+            val expected = (host.context as? ChannelExecutionContext)?.channel ?: return@advance false
+            val state = controller.admittedState()
+            if (state.sending || state.pending != null || state.failure != null || host.remoteControlSelected ||
+                !adapter.canSteer(expected) || channelLineupAction(expected, channelQueueState()?.second,
+                    host.nativeGeneration, state.capabilities?.item_navigation_version == 1) != action) return@advance false
+            host.beforeLocalMutation()
+            // Claim the exact outgoing sample on this input turn, before a second D-pad press.
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { nextTurn(expected) }
+            true
+        }
         host.nextChannelItem = { scope.launch { adapter.navigateItem(previous = false) } }
         host.previousChannelItem = { scope.launch { adapter.navigateItem(previous = true) } }
         host.discardChannel = { controller.discardAndReload() }
         scope.launch {
-            combine(controller.state, host.updates, host.state) { state, _, _ -> state }.collect { state ->
+            combine(controller.state, host.updates, host.state, host.controlChanges) { state, _, _, _ -> state }.collect { state ->
                 val context = (host.context as? ChannelExecutionContext)?.channel
                 val id = when (context) { is ChannelPlaybackContext.Finite -> context.ticket.channel_id; is ChannelPlaybackContext.Personal -> context.ticket.ticket.channel_id; null -> null }
                 val definition = id?.let(controller::retainedDefinition)
                 val session = id?.let(controller::retainedSession)
                 val title = definition?.title ?: "Channel"
                 val moved = context != null && state.mode?.let { it.active_channel_id == id && it.device_id != null && it.device_id != context.binding.deviceId } == true
+                val rotation = (session as? ChannelSessionDocument.Personal)?.session
+                val following = rotation?.let { session ->
+                    val committed = session.current_turn?.items
+                    val target = session.next_item
+                    val next = if (target == null) committed?.getOrNull(session.item_index + 1)
+                        else committed?.firstOrNull { it.occurrence_id == target.occurrence_id } ?: target
+                    next?.let(session::displayItem)
+                }
+                val preview = rotation?.future?.takeUnless { it.stale }?.turns?.firstOrNull()?.items?.firstOrNull()
                 host.channelStatus.value = if (context == null) null else ChannelPlayerStatus(title,
                     state.failure?.displayMessage ?: when (session) {
                         is ChannelSessionDocument.Finite -> "The next item could not start. Retry, skip, or exit this channel.".takeIf { session.session.status == FiniteSessionStatus.NeedsAttention }
@@ -224,11 +244,15 @@ internal class ChannelRuntimeControllerBinding(
                     when (session) { is ChannelSessionDocument.Finite -> session.session.lineup.entries.size; is ChannelSessionDocument.Personal -> session.session.current_turn?.items?.size; null -> null },
                     when (session) {
                         is ChannelSessionDocument.Finite -> session.session.lineup.entries.getOrNull(session.session.cursor + 1)?.title
-                        is ChannelSessionDocument.Personal -> session.session.current_turn?.items?.getOrNull(session.session.item_index + 1)?.let { if (it.notice != null) "Unavailable item" else it.title }
-                            ?: session.session.future.turns.firstOrNull()?.items?.firstOrNull()?.title
+                        is ChannelSessionDocument.Personal -> following?.let {
+                            if (it.notice != null) "Unavailable programme" else it.title
+                        } ?: preview?.title
                         null -> null
                     },
-                    session is ChannelSessionDocument.Personal && session.session.current_turn?.items?.getOrNull(session.session.item_index + 1) == null)
+                    nextIsPreview = following == null && preview != null,
+                    personal = rotation != null, replaying = rotation?.replayingItem == true,
+                    lineupAction = if (moved || host.remoteControlSelected || !adapter.canSteer(context)) null
+                        else channelLineupAction(context, session, host.nativeGeneration, state.capabilities?.item_navigation_version == 1))
                 if (moved) {
                     val device = state.mode?.device_id?.let(host.channelDeviceName) ?: "another device"
                     val message = "This channel is now playing on $device."
@@ -290,10 +314,11 @@ internal class ChannelRuntimeControllerBinding(
         val session = controller.retainedSession(id)
         val sameTicket = when { context is ChannelPlaybackContext.Finite && session is ChannelSessionDocument.Finite -> context.ticket == session.session.ticket
             context is ChannelPlaybackContext.Personal && session is ChannelSessionDocument.Personal -> context.ticket == session.session.ticket; else -> false }
-        if (sameTicket && host.player != null && recoverySession(context) == null) return adapter.skipCurrent()
+        if (sameTicket && host.player != null && recoverySession(context) == null) return advanceCurrent(context)
         val accepted = when (session) {
             is ChannelSessionDocument.Finite -> session.session.ticket?.let { controller.finite(binding, id, FiniteCommand.Advance(it, FiniteAdvanceReason.UserSkip)) } ?: controller.finite(binding, id, FiniteCommand.Resume(id))
-            is ChannelSessionDocument.Personal -> session.session.ticket?.let { controller.personal(binding, id, PersonalCommand.SkipTurn(it)) } ?: controller.personal(binding, id, PersonalCommand.Resume(id))
+            is ChannelSessionDocument.Personal -> session.session.ticket?.let { controller.personal(binding, id,
+                if (session.session.advanceOne(controller.admittedState().capabilities)) PersonalCommand.NextItem(it) else PersonalCommand.SkipTurn(it)) } ?: controller.personal(binding, id, PersonalCommand.Resume(id))
             null -> false
         }
         return awaitCommand(accepted)
@@ -308,8 +333,19 @@ internal class ChannelRuntimeControllerBinding(
     override suspend fun nextTurn(expected: ChannelPlaybackContext): ApiResult<Unit> {
         if (!host.resolveSourceChange()) return stale()
         if (host.remoteControlSelected || !adapter.ownsPlayback(expected)) return stale()
+        return advanceCurrent(expected)
+    }
+
+    private suspend fun advanceCurrent(expected: ChannelPlaybackContext): ApiResult<Unit> {
+        if (expected is ChannelPlaybackContext.Personal) {
+            val session = (controller.retainedSession(expected.ticket.ticket.channel_id)
+                as? ChannelSessionDocument.Personal)?.session ?: return stale()
+            if (session.ticket != expected.ticket) return stale()
+            if (session.advanceOne(controller.admittedState().capabilities)) return adapter.navigateItem(previous = false)
+        }
         return adapter.skipCurrent()
     }
+
     override suspend fun switchChannel(expected: ChannelPlaybackContext, target: ChannelSwitchTarget): ApiResult<Unit> {
         if (!host.resolveSourceChange()) return stale()
         if (host.remoteControlSelected || !adapter.ownsPlayback(expected)) return stale()

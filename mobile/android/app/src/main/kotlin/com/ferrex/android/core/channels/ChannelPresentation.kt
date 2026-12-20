@@ -33,6 +33,25 @@ internal fun channelHomePresentation(state: ChannelHomeReadState, resolver: Chan
         state.summaries?.unavailable_channel_ids.orEmpty(), state.summaries?.mode, state.failure)
 }
 
+/** A replay turn contains just the replayed delivery. Forward navigation
+ * can point to an already delivered item before any future turns. */
+internal val PersonalChannelSession.replayingItem: Boolean
+    get() = item_replay || replayNext != null
+
+internal val PersonalChannelSession.replayNext: CommittedTurnItem?
+    get() = next_item?.takeIf { next ->
+        current_turn?.items?.none { it.occurrence_id == next.occurrence_id } == true
+    }
+
+/** Respect a withdrawal in either copy of the same occurrence. */
+internal fun PersonalChannelSession.displayItem(item: CommittedTurnItem): CommittedTurnItem {
+    if (item.notice != null) return item
+    val withdrawn = current_turn?.items?.firstOrNull { it.occurrence_id == item.occurrence_id && it.notice != null }?.notice
+        ?: next_item?.takeIf { it.occurrence_id == item.occurrence_id }?.notice
+        ?: previous_item?.takeIf { it.occurrence_id == item.occurrence_id }?.notice
+    return if (withdrawn == null) item else item.copy(notice = withdrawn)
+}
+
 /** Pure projection shared by phone/TV; list positions never become playable identities. */
 internal fun ChannelFeatureState.board(resolver: ChannelMediaIdentityResolver): ChannelBoardPresentation? {
     val binding = binding ?: return null; val document = selected ?: return null
@@ -55,7 +74,9 @@ internal fun ChannelFeatureState.board(resolver: ChannelMediaIdentityResolver): 
         is ChannelDocument.Personal -> {
             val session = (session as? ChannelSessionDocument.Personal)?.session
             val current = session?.current_turn?.let { turn ->
-                ChannelTurnPresentation(turn.turn_id, turn.source_id, turn.progress_policy, turn.items.drop(session.item_index).mapIndexed { index, item ->
+                val delivered = turn.items.drop(session.item_index) + listOfNotNull(session.replayNext)
+                ChannelTurnPresentation(turn.turn_id, turn.source_id, turn.progress_policy, delivered.mapIndexed { index, original ->
+                    val item = session.displayItem(original)
                     if (item.notice != null) {
                         // Preserve the slot, but don't rehydrate redacted data from an older library cache.
                         ChannelItemPresentation(item.occurrence_id, item.media_id, "Unavailable item", null, null, null,

@@ -1060,7 +1060,15 @@ private fun PlayerContent(
                 onDismiss = { queueOpen = false },
                 onJump = { key -> if (session.queueJump(key, exoPlayer)) queueOpen = false },
                 onPage = { session.queueWindow(it) }, artwork = session.host.queueBinding?.artwork(),
-                channelStatus = channelStatus)
+                channelStatus = channelStatus,
+                onAdvance = channelStatus?.lineupAction?.takeIf {
+                    session.host.queueBinding?.admitsChannelAction(it.key) == true
+                }?.let { captured ->
+                    { requested ->
+                        requested == captured && attachment?.let(session::attached) == true &&
+                            session.player === exoPlayer && session.host.advanceChannelLineup(captured)
+                    }
+                })
         }
 
         if (!videoOnly) (controlProblem ?: audioTrackWarning)?.let { warning ->

@@ -59,6 +59,19 @@ internal class PlaybackSessionHost(
     internal var channelDeviceName: (String) -> String? = { null }
     internal var retryChannel: () -> Unit = {}
     internal var skipChannel: () -> Unit = {}
+    internal var lineupControl: (ChannelLineupAction) -> Boolean = { false }
+
+    /** Local lineup actions belong to the source that displayed the sheet. */
+    internal fun advanceChannelLineup(action: ChannelLineupAction): Boolean {
+        val original = live ?: return false
+        val status = channelStatus.value ?: return false
+        if (status.lineupAction != action || status.sending || status.pending || status.moved || status.problem != null ||
+            remoteSelected || original.context !is ChannelExecutionContext || action.generation != nativeGeneration ||
+            !queueStartCurrent(original) || queueBinding?.admitsChannelAction(action.key) != true ||
+            partyControl?.invoke(PlaybackControl.Next) != null) return false
+        return lineupControl(action)
+    }
+
     internal var nextChannelItem: () -> Unit = {}
     internal var previousChannelItem: () -> Unit = {}
     internal var discardChannel: () -> Unit = {}

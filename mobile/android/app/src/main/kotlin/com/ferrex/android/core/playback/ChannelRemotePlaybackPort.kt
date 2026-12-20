@@ -15,4 +15,5 @@ internal interface ChannelRemotePlaybackPort {
 }
 internal data class ChannelPlayerStatus(val title: String, val problem: String?, val sending: Boolean,
     val pending: Boolean, val moved: Boolean = false, val position: Int? = null,
-    val total: Int? = null, val upNext: String? = null, val nextIsPreview: Boolean = false)
+    val total: Int? = null, val upNext: String? = null, val nextIsPreview: Boolean = false,
+    val personal: Boolean = false, val lineupAction: ChannelLineupAction? = null, val replaying: Boolean = false)
