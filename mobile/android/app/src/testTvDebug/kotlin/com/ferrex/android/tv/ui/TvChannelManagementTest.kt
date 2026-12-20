@@ -112,9 +112,14 @@ class TvChannelManagementTest {
         } finally { scope.cancel() }
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     @Test(timeout = 60_000)
-    fun openCreateKeepAndResumeFromTheTelevisionGuide() {
+    fun openCreateKeepAndResumeFromTheTelevisionGuide() = renderVisit(review = false)
+
+    @Test(timeout = 60_000)
+    fun aLongOrderCanBeReviewedThroughTheLastRemovalWithoutFocusingApply() = renderVisit(review = true)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun renderVisit(review: Boolean) {
         // As in TvRowViewportTest, disable host tracing during Compose measure.
         android.os.Trace::class.java.getDeclaredMethod("setAppTracingAllowed", Boolean::class.javaPrimitiveType)
             .apply { isAccessible = true }.invoke(null, false)
@@ -221,6 +226,7 @@ class TvChannelManagementTest {
         try {
             controller.bind(binding)
             val cache = ServerCacheScope.from(binding.origin, binding.route.identity.accountId)
+            var kept = false
             activity.get().setContent(parent = recomposer) {
                 val changes = remember { feature.changes.runningFold(0L) { n, _ -> n + 1 } }
                 val serial by changes.collectAsState(initial = 0L)
@@ -230,7 +236,19 @@ class TvChannelManagementTest {
                     CompositionLocalProvider(LocalSelectedBackground provides true, LocalActivityResultRegistryOwner provides withoutPicker) {
                         ArtworkHost(artwork, emptyMap(), null, remember { mutableStateMapOf() }, remote = true) {
                             Surface(color = ModernBrowseTheme.Canvas) {
-                                TvChannelsScreen(channels, rememberTvFocusRestorer("guide"), emptyMap(), null, cache,
+                                if (review) {
+                                    val edit = remember {
+                                        val media = finiteTicket().media_id
+                                        val rows = List(30) {
+                                            FiniteEntry(java.util.UUID(0, it + 1L).toString(), media,
+                                                "Repeated title", 1000, 0, media, it == 2)
+                                        }
+                                        val base = FiniteChannelSession(CH_SESSION, CH_CHANNEL, 1, ChannelLineup(CH_TURN, 1, "hash", rows),
+                                            0, false, 0, 1000, FiniteSessionStatus.Paused)
+                                        UpcomingEdit(base).move(0, 1).remove(29)
+                                    }
+                                    TvUpcomingReview(edit, back = { kept = true }, apply = { error("Unrequested apply") })
+                                } else TvChannelsScreen(channels, rememberTvFocusRestorer("guide"), emptyMap(), null, cache,
                                     onBack = {}, directoryAutoFocus = true)
                             }
                         }
@@ -239,6 +257,26 @@ class TvChannelManagementTest {
             }
             activity.visible()
             settle()
+            if (review) {
+                settle()
+                picture("review-begin")
+                assertFocused("Keep editing")
+                assertTrue(controls().any { node -> node.labels().any { it.endsWith("Previously 2") } })
+                fun last() = controls().any { node -> node.labels().any { it.startsWith("Previously 30 ") } }
+                assertFalse(last())
+                repeat(10) {
+                    if (!last()) {
+                        press(KeyEvent.KEYCODE_DPAD_DOWN)
+                        settle()
+                    }
+                }
+                assertTrue(last())
+                picture("review-end")
+                assertFocused("Keep editing")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertTrue(kept)
+                return
+            }
             picture("guide")
             select("New channel")
             picture("create")

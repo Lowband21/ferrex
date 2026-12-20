@@ -234,6 +234,12 @@ class ChannelFeatureAdapterTest {
         assertFalse(moved.remove(0).undo().undo().changed)
         assertFalse(session.acceptsUpcoming(listOf(CH_SOURCE)))
         assertEquals(listOf(second), session.copy(has_started = true).upcoming)
+        val unlocked = session.copy(lineup = session.lineup.copy(entries = listOf(first.copy(locked = false), second)))
+        val empty = UpcomingEdit(unlocked).remove(1).remove(0)
+        assertFalse(empty.canReview)
+        assertFalse(unlocked.acceptsUpcoming(empty.ids))
+        assertTrue(empty.undo().canReview)
+        assertTrue(UpcomingEdit(unlocked.copy(has_started = true)).remove(0).canReview)
     }
     @Test fun homeAdmissionFenceDoesNotResolveProgrammeAndRejectsRetiredAuthority() = runTest {
         val rig = FeatureRig(backgroundScope)

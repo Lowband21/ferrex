@@ -82,7 +82,8 @@ class PhoneChannelRenderTest {
                     ?.invoke(view) as? SemanticsOwner
             }
             val node = tree(owner.rootSemanticsNode).single { node ->
-                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
+                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true ||
+                    node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
             }
             assertNull(node.config.getOrNull(SemanticsProperties.Disabled))
             assertTrue(node.config[SemanticsActions.OnClick].action!!.invoke())
@@ -180,6 +181,43 @@ class PhoneChannelRenderTest {
             assertNotSame(next, visible)
         } finally { screen.close(); scope.cancel() }
     }
+    @Test fun moveOneRepeatedRequiredTitleToTheEndAndReviewOnlyThatOrder() {
+        val draft = upcomingDraft()
+        val original = draft.order
+        var applied: List<String>? = null
+        PhoneScreen {
+            FerrexTheme {
+                PhoneChannelTheme {
+                    UpcomingEditor(draft, stale = false, enabled = true, close = { error("Unexpected dismissal") }) {
+                        assertNull(applied)
+                        applied = it
+                    }
+                }
+            }
+        }.use { screen ->
+            val move = "Choose a new position, The Pilot at position 1"
+            screen.tap(move)
+            screen.tap("Cancel move")
+            assertSame(original, draft.order)
+            screen.tap(move)
+            screen.tap("After The Finale")
+            assertEquals(original.ids.drop(1) + original.ids.first(), draft.order.ids)
+            assertTrue(draft.order.rows.last().locked)
+            assertFalse(draft.update(original, original.remove(1)))
+            screen.tap("Undo")
+            assertEquals(original.ids, draft.order.ids)
+            screen.tap(move)
+            screen.tap("After The Finale")
+            screen.tap("Review changes")
+            assertTrue(draft.reviewing)
+            screen.tap("Back to edit")
+            screen.tap("Review changes")
+            assertNull(applied)
+            screen.tap("Apply to session")
+            assertEquals(original.ids.drop(1) + original.ids.first(), applied)
+        }
+    }
+
     @Test fun selectedEpisodesArePreviewedBeforeReturningToSave() {
         val series = QualifiedEpisodes(CanonicalSeriesKey("tmdb", 42), IncludedEpisodes.All, 3, 2, 1,
             CollectionMediaId("series", CH_MEDIA), "Evenings", true)
@@ -236,7 +274,7 @@ class PhoneChannelRenderTest {
         }
     }
     @Test fun captureApprovedProductionLeavesAtBothDeclaredPhoneProfiles() {
-        captureScenes(listOf("guide", "empty", "board", "sources", "review", "source-editor", "episodes", "filters"))
+        captureScenes(listOf("guide", "empty", "board", "sources", "review", "source-editor", "episodes", "filters", "lineup-edit", "lineup-move"))
     }
     @Test fun turnLengthAndValidationAtBothDeclaredProfiles() {
         captureScenes(listOf("turn-count", "turn-duration", "turn-count-error"))
@@ -278,6 +316,15 @@ class PhoneChannelRenderTest {
     private data class Profile(val width: Int, val height: Int, val dpi: Int, val fontScale: Float)
 }
 
+private fun upcomingDraft(): UpcomingDraft {
+    val media = finiteTicket().media_id
+    val rows = listOf("The Pilot", "The Pilot", "The Library", "The Reunion", "The Finale").mapIndexed { index, title ->
+        FiniteEntry(java.util.UUID(0, index + 1L).toString(), media, title, 1000, 0, media, index == 0)
+    }
+    return UpcomingDraft(FiniteChannelSession(CH_SESSION, CH_CHANNEL, 1, ChannelLineup(CH_TURN, 1, "hash", rows),
+        0, false, 0, 1000, FiniteSessionStatus.Paused))
+}
+
 @Composable
 private fun CaptureScene(scene: String, longTitles: Boolean) {
     val binding = channelBinding()
@@ -296,6 +343,12 @@ private fun CaptureScene(scene: String, longTitles: Boolean) {
         listOf(ChannelTurnPresentation("future", CH_SOURCE, ProgressPolicy.Independent, listOf(next), false)), emptyList(), false, false, true, true, true)
     val artwork: PhoneChannelArtwork = { _, title, modifier -> ChannelCover(title.orEmpty(), modifier) }
     when (scene) {
+        "lineup-edit", "lineup-move" -> {
+            val state = androidx.compose.runtime.remember {
+                upcomingDraft().also { if (scene == "lineup-move") it.moving = it.order.rows[2] }
+            }
+            UpcomingEditor(state, stale = false, enabled = true, close = {}, apply = {})
+        }
         "guide", "empty" -> {
             val mix = ChannelDirectoryItem(CH_CHANNEL, 1, draft.title, ChannelProgramKind.Personal, null, 2, true,
                 place = ChannelGuidePlace("The Good Place · Derek", 756_000, 1_320_000))

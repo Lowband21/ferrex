@@ -7,6 +7,7 @@ internal val FiniteChannelSession.upcoming: List<FiniteEntry>
 
 internal fun FiniteChannelSession.acceptsUpcoming(order: List<String>): Boolean {
     if (order.size > 50 || order.distinct().size != order.size || status == FiniteSessionStatus.Exhausted) return false
+    if (!has_started && order.isEmpty()) return false
     val available = upcoming
     return order.all { id -> available.any { it.occurrence_id == id } } &&
         available.none { it.locked && it.occurrence_id !in order }
@@ -20,6 +21,7 @@ internal data class UpcomingEdit(
 ) {
     val canUndo get() = history.isNotEmpty()
     val changed get() = rows != base.upcoming
+    val canReview get() = changed && base.acceptsUpcoming(ids)
     val removed get() = base.upcoming.filterNot { it in rows }
     val ids get() = rows.map { it.occurrence_id }
     fun undo() = history.lastOrNull()?.let { copy(rows = it, history = history.dropLast(1)) } ?: this
