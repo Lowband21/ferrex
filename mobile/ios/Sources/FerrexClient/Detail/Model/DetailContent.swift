@@ -46,6 +46,7 @@ struct DetailPlaybackSubject: Hashable, Sendable {
     var kind: ItemKind
     var library: LibraryKey?
     var file: DetailPlaybackFile
+    var series: MediaKey? = nil
 }
 
 /// One of the page's play subjects, resolved to what the player starts.

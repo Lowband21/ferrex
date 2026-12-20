@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import UIKit
 
 /// Local decoder transport follows the same owner-issued ticket contract as
 /// CookiePlaybackTransport. It has no independent login/refresh authority.
@@ -11,6 +12,7 @@ public final class LocalPlaybackTransport {
     private var generation = UUID()
     private var acquisition = UUID()
     private var bytes: ScopedMediaByteSource?
+    private let notifications = NativeNotificationSubscriptions()
     private var source: TicketSource?
     private var endpoint: URL?
     private var mediaID: UUID?
@@ -77,6 +79,9 @@ public final class LocalPlaybackTransport {
             guard generation == attempt, authorization() else { throw PlaybackTransportError.staleAuthority }
             let bytes = try ScopedMediaByteSource(lease: lease, validUntil: deadline, authorization: authorization)
             self.bytes = bytes
+            notifications.append(NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
+            ) { [weak bytes] _ in bytes?.conserveMemory() })
             let actualContainer: LocalMediaContainer
             if let container { actualContainer = container }
             else {
@@ -205,6 +210,7 @@ public final class LocalPlaybackTransport {
     }
     public func invalidate() {
         generation = UUID()
+        notifications.cancel()
         pending?.cancel(); pending = nil
         preflight?.cancel(); preflight = nil
         renewal?.cancel(); renewal = nil

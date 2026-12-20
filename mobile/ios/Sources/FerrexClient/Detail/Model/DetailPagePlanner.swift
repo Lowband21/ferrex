@@ -664,7 +664,8 @@ enum DetailPagePlanner {
 
     /// What an episode's Play starts: the episode and its file.
     private static func subject(_ episode: DetailEpisode, _ key: MediaKey) -> DetailPlaybackSubject? {
-        episode.file.map { DetailPlaybackSubject(media: key, kind: .episode, library: episode.library, file: $0) }
+        episode.file.map { DetailPlaybackSubject(media: key, kind: .episode, library: episode.library, file: $0,
+                                                 series: episode.series) }
     }
 
     private static func coordinates(_ episode: DetailEpisode) -> DetailEpisodeCoordinates {

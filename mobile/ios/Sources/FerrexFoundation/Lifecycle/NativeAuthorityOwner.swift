@@ -107,14 +107,14 @@ public final class NativeAuthorityOwner {
     private var refusedPrimary = false
     /// The local decoder's latest facts, also while a request is admitted.
     private(set) var localLatest: LocalPlaybackEngine.Observation?
-    private var localSyncRead: NativeMediaSession.Observation?
+    private var primaryVolume: Float?
 
     /// A prerolled decoder can still be short of its requested start. The
     /// follower needs its real position to correct it or start a running room.
     /// Progress and Now Playing keep their confirmed-start requirement.
     public var localSynchronizationObservation: NativeMediaSession.Observation? {
         guard lifetime?.isCurrent == true, activeEngine == .local, currentMedia != nil else { return nil }
-        return localSyncRead
+        return local.engine.synchronizationObservation
     }
     /// A local start position not yet confirmed by an observation: earlier
     /// positions are neither shown nor saved (the decoder seeks asynchronously).
@@ -139,6 +139,9 @@ public final class NativeAuthorityOwner {
     private var lastSoundSample: ContinuousClock.Instant?
     private var mediaAttempt = UUID() {
         didSet {
+            if let primaryVolume { player.volume = primaryVolume; self.primaryVolume = nil }
+            player.defaultRate = 1
+            if playback.rate != 1 { playback.rate = 1 }
             issuedPlay = false
             timeline.stop()
             cancelPrimaryObservations()
@@ -316,6 +319,11 @@ public final class NativeAuthorityOwner {
         }
         local.onAuthorityLoss = { [weak self] error in self?.localLost(error) }
         local.engine.onObservation = { [weak self] value in self?.localObserved(value) }
+        local.engine.onPictureCommand = { [weak self] command in
+            guard let self, self.activeEngine == .local, self.currentMedia != nil,
+                  self.lifetime?.isCurrent == true, self.media.routeUserCommand == nil else { return }
+            self.media.perform(command)
+        }
         // Only the end of the item that is loaded now is the end of playback; a
         // timer reaching the duration is not.
         itemEnds.append(NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
@@ -971,8 +979,7 @@ public final class NativeAuthorityOwner {
         }
         let sample = NativeMediaSession.Observation(
             positionUS: value.positionUS, durationUS: value.durationUS, playing: value.playing,
-            rate: value.playing ? 1 : 0, observedAtContinuousUS: HostClock.sample().continuousUS)
-        localSyncRead = sample
+            rate: value.playing ? Double(local.engine.rate) : 0, observedAtContinuousUS: HostClock.sample().continuousUS)
         if let start = pendingStartUS {
             guard value.positionUS + 1_500_000 >= start else {
                 // The start seek has not landed. A decoder that plays on from
@@ -1071,6 +1078,8 @@ public final class NativeAuthorityOwner {
         if playback.request != requested { playback.request = requested }
         let engine: NativePlaybackEngine? = currentMedia != nil ? activeEngine : (loading != nil ? loadingEngine : nil)
         if playback.engine != engine { playback.engine = engine }
+        let pip = activeEngine == .local && currentMedia != nil && local.engine.pictureInPictureAvailable
+        if playback.localPictureInPictureAvailable != pip { playback.localPictureInPictureAvailable = pip }
         if currentMedia == nil, playback.sound != nil { playback.sound = nil }
         if playback.observation != observation { playback.observation = observation }
         let ready = playbackSubstrateReady
@@ -1830,7 +1839,6 @@ public final class NativeAuthorityOwner {
         activeEngine = nil
         pendingStartUS = nil
         localLatest = nil
-        localSyncRead = nil
         observation = nil
         playbackStop = nil
         ended = false
@@ -2109,6 +2117,54 @@ public final class NativeAuthorityOwner {
         PlaybackDiagnostics.shared.report(.playerFailure, engine: engine, sound: sound, outcome: .failed)
     }
 
+    public var localVideoSize: CGSize {
+        guard activeEngine == .local, lifetime?.isCurrent == true else { return .zero }
+        return local.engine.videoSize
+    }
+
+    public func playbackTracks() async throws -> NativePlaybackTracks {
+        guard currentMedia != nil, lifetime?.isCurrent == true, let activeEngine else { throw LocalMediaError.revoked }
+        switch activeEngine {
+        case .local:
+            let engine = local.engine
+            return NativePlaybackTracks(generation: engine.generation, audio: engine.audioTracks,
+                                        subtitles: engine.subtitleTracks, canDisableSubtitles: true)
+        case .primary:
+            guard let item = player.currentItem, item.status == .readyToPlay,
+                  !transport.replacingItem else { throw LocalMediaError.unavailableTrack }
+            let attempt = mediaAttempt
+            primaryReady()
+            await inspectingAudio?.value
+            try Task.checkCancellation()
+            try await audioTracks.prepareSubtitles(for: item)
+            guard attempt == mediaAttempt, lifetime?.isCurrent == true, player.currentItem === item,
+                  !transport.replacingItem else { throw LocalMediaError.revoked }
+            return NativePlaybackTracks(generation: audioTracks.generation, audio: audioTracks.audioTracks,
+                                        subtitles: audioTracks.subtitleTracks,
+                                        canDisableSubtitles: audioTracks.canDisableSubtitles)
+        }
+    }
+
+    public func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) throws {
+        guard currentMedia != nil, lifetime?.isCurrent == true, let activeEngine else { throw LocalMediaError.revoked }
+        switch activeEngine {
+        case .local:
+            guard local.engine.generation == generation else { throw LocalMediaError.revoked }
+            switch choice {
+            case .audio(let id): try local.engine.selectAudio(id: id)
+            case .subtitle(let id): try local.engine.selectSubtitle(id: id)
+            }
+        case .primary:
+            guard generation == audioTracks.generation, !transport.replacingItem,
+                  let item = player.currentItem, inspectedItem === item else { throw LocalMediaError.revoked }
+            switch choice {
+            case .audio(let id): try audioTracks.selectAudio(id: id)
+            case .subtitle(let id): try audioTracks.selectSubtitle(id: id)
+            }
+        }
+        refreshPlaybackSound()
+    }
+
     /// A paused AVPlayer may have no periodic time callback. Opening the
     /// details view can still show a later mute or system volume change.
     public func refreshPlaybackSound() {
@@ -2148,7 +2204,16 @@ public final class NativeAuthorityOwner {
     /// authorized player methods without feeding another intent back.
     public var routePlaybackCommand: (@MainActor (NativeMediaSession.Command) -> Bool)? {
         get { media.routeUserCommand }
-        set { media.routeUserCommand = newValue }
+        set {
+            media.routeUserCommand = newValue
+            if newValue != nil { local.engine.stopPictureInPicture() }
+        }
+    }
+
+    public func startLocalPictureInPicture() {
+        guard activeEngine == .local, currentMedia != nil, lifetime?.isCurrent == true,
+              media.routeUserCommand == nil else { return }
+        local.engine.startPictureInPicture()
     }
 
     public var onPlaybackSafetyPause: (@MainActor () -> Void)? {
@@ -2167,6 +2232,34 @@ public final class NativeAuthorityOwner {
     public func seek(seconds: Double) { command(.seek(seconds: seconds)) }
     public func seekForSynchronization(seconds: Double) {
         command(.seek(seconds: seconds), precise: true)
+    }
+
+    /// Changing speed cannot activate audio, start a paused player or outlive
+    /// the installation it belongs to. Both engines start via playActiveEngine.
+    public func setPlaybackRate(_ rate: Float) {
+        guard (0.5...2).contains(rate), currentMedia != nil, lifetime?.isCurrent == true,
+              let activeEngine else { return }
+        switch activeEngine {
+        case .primary:
+            player.defaultRate = rate
+            if playIntent && player.rate > 0 && player.rate != rate { player.rate = rate }
+        case .local:
+            local.engine.setRate(rate)
+        }
+        if playback.rate != rate { playback.rate = rate }
+    }
+
+    public func setSynchronizationGain(_ gain: Float) {
+        guard (0...1).contains(gain), currentMedia != nil, lifetime?.isCurrent == true,
+              let activeEngine else { return }
+        switch activeEngine {
+        case .primary:
+            if gain != 1 && primaryVolume == nil { primaryVolume = player.volume }
+            if let primaryVolume { player.volume = primaryVolume * gain }
+            if gain == 1 { primaryVolume = nil }
+        case .local:
+            local.engine.setGain(gain)
+        }
     }
 
     private func command(_ command: NativeMediaSession.Command, precise: Bool = false) {
@@ -2201,9 +2294,10 @@ public final class NativeAuthorityOwner {
             guard seconds.isFinite, seconds >= 0 else { return }
             if activeEngine == .local {
                 timeline.seekingLocal(to: seconds)
-                if precise, pendingStartUS != nil, seconds * 1_000_000 < Double(UInt64.max) {
+                if pendingStartUS != nil, seconds * 1_000_000 < Double(UInt64.max) {
                     pendingStartUS = UInt64(seconds * 1_000_000)
-                    startSeekRepeated = false
+                    // The follower owns its settling window and retry policy.
+                    startSeekRepeated = precise
                 }
                 do { try local.engine.seek(seconds: seconds) } catch {
                     timeline.finishLocalSeek(.failed)
@@ -2234,8 +2328,9 @@ public final class NativeAuthorityOwner {
         if issuedPlay, value.playing { progress.observedPlaying() }
         if value.playing, activeEngine == .primary { passedFallbackThreshold = true }
         notePlayback()
+        // Position belongs to the observable playback state. Routing it
+        // through onChange also reevaluated the entire signed-in session.
         publishPlayback()
-        onChange?()
         if value.observedAtContinuousUS >= lastCheckpointUS + 5_000_000 { checkpoint() }
         if value.playing, value.observedAtContinuousUS >= lastProgressUS + progressCadenceUS { reportProgress() }
     }

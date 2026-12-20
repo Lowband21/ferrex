@@ -21,6 +21,11 @@ final class FakePlaybackOwner: PlaybackOwnerPort {
     var substrateReady = true
     let player = AVPlayer()
     let localSurface = UIView()
+    var localVideoSize: CGSize = .zero
+    let localPictureInPictureAvailable = false
+    func startLocalPictureInPicture() {}
+    func playbackTracks() async throws -> NativePlaybackTracks { throw LocalMediaError.unavailableTrack }
+    func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) throws { throw LocalMediaError.unavailableTrack }
     @ObservationIgnored private(set) var receivedTap = false
     @ObservationIgnored private(set) var plays: [NativePlaybackRequest] = []
     @ObservationIgnored var playError: (any Error)?
@@ -58,6 +63,12 @@ final class FakePlaybackOwner: PlaybackOwnerPort {
     func pause() { pauses += 1 }
     func resume() { resumes += 1 }
     func seek(seconds: Double) { seeks.append(seconds) }
+    func seekForSynchronization(seconds: Double) { seeks.append(seconds) }
+    var localClock: LocalPlaybackClock?
+    var rate: Float = 1
+    var gain: Float = 1
+    func setRate(_ rate: Float) { self.rate = rate }
+    func setSynchronizationGain(_ gain: Float) { self.gain = gain }
 }
 
 /// The shell's playback layer: opens one layer per launch unless told the
@@ -92,7 +103,7 @@ struct PlayerHarness {
     let server: FakeJSONServer
     let controller: PlayerController
 
-    init() {
+    init(records: (any DetailRecordSource)? = nil) {
         let owner = FakePlaybackOwner()
         let layers = FakeLayerHost()
         let readiness = FakePlayerReadiness()
@@ -103,7 +114,7 @@ struct PlayerHarness {
         self.server = server
         controller = PlayerController(owner: owner, readiness: readiness,
                                       send: { request in try await server.send(request) },
-                                      clock: FixedPlayerClock(), layers: layers)
+                                      clock: FixedPlayerClock(), layers: layers, records: records)
         controller.follow(.ready(Self.scope()))
     }
 

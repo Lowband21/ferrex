@@ -179,7 +179,7 @@ struct FerrexEngineeringApp: App {
                             Button("Pause") { model.owner.pause() }
                             Button("Resume") { model.owner.resume() }
                         }
-                        if let value = model.owner.observation {
+                        if let value = model.owner.playback.observation {
                             Text("Observed: \(Double(value.positionUS) / 1_000_000, specifier: "%.2f") s · \(value.playing ? "playing" : "paused")")
                         }
                         if let stop = model.owner.playbackStop { Text("Stopped: \(String(describing: stop))").font(.footnote) }

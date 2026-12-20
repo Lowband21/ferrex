@@ -111,6 +111,10 @@ public final class NativePlaybackState {
     public internal(set) var engine: NativePlaybackEngine?
     /// The active engine's last observation (position, duration, rate).
     public internal(set) var observation: NativeMediaSession.Observation?
+    /// Requested speed, including temporary watch-party trims. Pausing does
+    /// not discard the chosen speed.
+    public internal(set) var rate: Float = 1
+    public internal(set) var localPictureInPictureAvailable = false
     /// The active item only. Empty when it is released or replaced.
     public internal(set) var sound: PlaybackSound?
     public internal(set) var readiness = PlaybackReadiness()

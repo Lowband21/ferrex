@@ -46,6 +46,7 @@ public final class NativeMediaSession {
         public let playing: Bool
         public let rate: Double
         public let observedAtContinuousUS: UInt64
+        public internal(set) var timingUncertaintyUS: UInt64 = 0
     }
     /// A lock-screen or remote command, reduced to primitives on the system's
     /// callback executor.
@@ -91,6 +92,7 @@ public final class NativeMediaSession {
     private var lastPlaying = false
     private var lastPositionUS: UInt64?
     private var lastDurationUS: UInt64?
+    private var nowPlayingAnchor: (time: UInt64, position: UInt64, duration: UInt64?, rate: Double)?
     private var resumeAfterInterruption = false
     /// The engine can report its old rate after a pause, interruption or
     /// activation failure. Keep the controls paused until playback is allowed.
@@ -303,6 +305,7 @@ public final class NativeMediaSession {
 
     /// Only call with the current shared lease's conservative monotonic deadline.
     public func authorize(title: String, validUntilContinuousUS: UInt64, observationSource: ObservationSource = .avPlayer) {
+        if title != self.title { nowPlayingAnchor = nil }
         self.observationSource = observationSource
         self.title = title
         deadline = validUntilContinuousUS
@@ -358,6 +361,7 @@ public final class NativeMediaSession {
         lastPlaying = false
         lastPositionUS = nil
         lastDurationUS = nil
+        nowPlayingAnchor = nil
         remoteGate.revoke()
         timer?.invalidate()
         timer = nil
@@ -400,10 +404,20 @@ public final class NativeMediaSession {
         // The owner may revoke, park or replace the item while it consumes the
         // observation; never put the retired item back on the lock screen.
         guard leaseID == lease, deadline != nil, !parked else { return }
-        publishNowPlaying(positionUS: value.positionUS, durationUS: value.durationUS,
-                          rate: value.playing && !pauseInEffect ? value.rate : 0)
+        let rate = value.playing && !pauseInEffect ? value.rate : 0
+        // iOS advances elapsed time at the published rate. Keep every real
+        // observation for progress and skip commands, but only reset the
+        // system clock on a change or when it drifts from the decoder.
+        if let anchor = nowPlayingAnchor, anchor.rate == rate, anchor.duration == value.durationUS,
+           value.observedAtContinuousUS >= anchor.time {
+            let elapsed = value.observedAtContinuousUS - anchor.time
+            let expected = Double(anchor.position) + Double(elapsed) * rate
+            if abs(expected - Double(value.positionUS)) < (rate == 0 ? 1 : 250_000) { return }
+        }
+        publishNowPlaying(positionUS: value.positionUS, durationUS: value.durationUS, rate: rate)
     }
     private func publishNowPlaying(positionUS: UInt64, durationUS: UInt64?, rate: Double) {
+        nowPlayingAnchor = (HostClock.sample().continuousUS, positionUS, durationUS, rate)
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,

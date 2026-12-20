@@ -57,6 +57,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     let owner: any PlaybackOwnerPort
+    let preferences: (any FerrexPreferenceStore)?
+    private let records: (any DetailRecordSource)?
+    private(set) var episodes: PlayerEpisodeQueue?
     var party: WatchParty?
     var playbackGeneration: Int { generation }
     var partySource: NativePlaybackRequest? { launched }
@@ -81,7 +84,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     @ObservationIgnored private var reads: [OpId: Task<Void, Never>] = [:]
     @ObservationIgnored private var tap: PlaybackDiagnostics.Span?
     @ObservationIgnored private var playTask: Task<Void, Never>?
-    @ObservationIgnored private var generation = 0
+    private var generation = 0
     /// How long a closed playback's last progress write may hold the page's
     /// re-read (`changes`) before it reads anyway.
     @ObservationIgnored var progressWait: Duration = .seconds(2)
@@ -89,8 +92,11 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     @ObservationIgnored private var pendingChange: UUID?
 
     init(owner: any PlaybackOwnerPort, readiness: any DetailReadinessProviding, send: @escaping ClientRequestSend,
-         clock: any PresentationClock, layers: (any PlaybackLayerHost)?) {
+         clock: any PresentationClock, layers: (any PlaybackLayerHost)?,
+         records: (any DetailRecordSource)? = nil, preferences: (any FerrexPreferenceStore)? = nil) {
         self.owner = owner
+        self.records = records
+        self.preferences = preferences
         self.readiness = readiness
         self.send = send
         self.clock = clock
@@ -153,7 +159,8 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     /// The server has replaced this occurrence. Stop the previous owner
     /// immediately, retaining the cover until the new edition is resolved.
     func switchingPartyTitle(_ title: String) {
-        replaceCurrent()
+        replaceCurrent(keepLayer: false)
+        episodes = nil
         request = nil
         lastSeconds = nil
         self.title = title
@@ -164,11 +171,12 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         activate(request, paused: true)
     }
 
-    private func activate(_ request: DetailPlayRequest, paused: Bool) {
+    private func activate(_ request: DetailPlayRequest, paused: Bool, queue: PlayerEpisodeQueue? = nil) {
         guard let authority else { return }
         startPaused = paused
         let tap = PlaybackDiagnostics.shared.playStart()
-        replaceCurrent()
+        replaceCurrent(keepLayer: queue != nil)
+        episodes = queue
         self.tap = tap
         self.request = request
         title = request.title
@@ -211,6 +219,28 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     // MARK: Controls
 
+    /// Never launch an item from a dismissed sheet into a later installation,
+    /// or apply a local speed or episode change to a shared timeline.
+    var canChangePlayback: Bool {
+        guard party?.room == nil, party?.checking != true, owner.engine != nil else { return false }
+        return status == .playing || status == .paused || status == .buffering
+    }
+
+    func jump(to index: Int, generation: Int) {
+        guard generation == self.generation, canChangePlayback, layer != nil, let request,
+              var queue = episodes, queue.entries.indices.contains(index), queue.index != index else { return }
+        let entry = queue.entries[index]
+        queue.index = index
+        let next = DetailPlayRequest(target: .media(media: entry.id, progress: .absent), subject: entry.subject,
+                                     start: .fromBeginning, mpv: false, caller: request.caller, title: entry.title)
+        activate(next, paused: false, queue: queue)
+    }
+
+    func setRate(_ value: Float, generation: Int) {
+        guard generation == self.generation, canChangePlayback, (0.5...2).contains(value) else { return }
+        owner.setRate(value)
+    }
+
     func togglePlay() {
         if let party, party.controlling { party.toggle(); return }
         switch status {
@@ -220,8 +250,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         }
     }
 
-    /// Relative seek, as Android's player: back 10 s, forward 30 s.
+    /// Same increments as the phone player on Android and iOS Now Playing.
     func skip(by seconds: Double) {
+        if let party, party.controlling { party.skip(by: seconds); return }
         guard let position else { return }
         seek(to: position.seconds + seconds)
     }
@@ -312,7 +343,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
             fail(.failed)
             return
         }
-        guard let opened = layers?.playStarted(caller: request.caller) else {
+        guard let opened = layer ?? layers?.playStarted(caller: request.caller) else {
             // The page Play was pressed on is no longer on top: abandon it.
             step(.back)
             close()
@@ -346,6 +377,11 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
                 guard let self, self.generation == current else { return }
                 self.awaitingAdmission = false
                 self.ownerChanged()
+                if self.generation == current, self.episodes == nil, !self.startPaused, let records = self.records,
+                   let queue = await PlayerEpisodeQueue.load(subject, records: records),
+                   !Task.isCancelled, self.generation == current {
+                    self.episodes = queue
+                }
             } catch {
                 guard let self, self.generation == current else { return }
                 self.awaitingAdmission = false
@@ -399,10 +435,10 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         }
         switch phase {
         case .idle: break
-        case .loading: status = .loading
-        case .buffering: status = .buffering
-        case .playing: status = .playing
-        case .paused: status = .paused
+        case .loading: if status != .loading { status = .loading }
+        case .buffering: if status != .buffering { status = .buffering }
+        case .playing: if status != .playing { status = .playing }
+        case .paused: if status != .paused { status = .paused }
         case .ended: finish()
         case .stopped(let stop):
             party?.browse()
@@ -437,11 +473,11 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     /// A new Play replaces what plays.
-    private func replaceCurrent() {
+    private func replaceCurrent(keepLayer: Bool) {
         let played = launched != nil
         stopFollowing()
         if played { owner.stopPlayback() }
-        endLayer()
+        if !keepLayer { endLayer() }
         if played { playbackChanged() }
     }
 
@@ -492,6 +528,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         status = .idle
         title = ""
         request = nil
+        episodes = nil
         lastSeconds = nil
     }
 }

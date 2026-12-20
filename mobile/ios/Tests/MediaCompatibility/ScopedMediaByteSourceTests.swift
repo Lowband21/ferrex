@@ -18,7 +18,8 @@ final class ScopedMediaByteSourceTests: XCTestCase {
         server.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         server.arguments = ["python3", "-u", "-c", #"""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import re,time,sys
+import re,time,sys,threading
+arrived=threading.Event()
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args): pass
  def do_GET(self):
@@ -29,7 +30,30 @@ class Handler(BaseHTTPRequestHandler):
    self.send_response(302);self.send_header('Location','http://127.0.0.1:1/stolen');self.end_headers();return
   if mode=='slow': time.sleep(3)
   first,last=map(int,re.fullmatch(r'bytes=(\d+)-(\d+)',self.headers['Range']).groups())
-  size=3*1024*1024;last=min(last,size-1)
+  size=3*1024*1024
+  if mode=='reserve':
+   size=64*1024*1024
+   block=first//1048576
+   # One delayed range. Let it through only when five more blocks
+   # have been requested. The decoder cannot advance past it.
+   if block==22 and not arrived.wait(3):
+    self.send_error(503);return
+   if block==27: arrived.set()
+  if mode=='overlap':
+   size=12*1024**3
+   block=first//1048576
+   if first and self.headers.get('If-Range')!='"fixed"':
+    self.send_error(412);return
+   # Range one cannot complete until the next request is in flight.
+   if block==1 and not arrived.wait(2):
+    self.send_error(503);return
+   if block==2:
+    if first%1048576: # This range is already in flight. No second fetch.
+     self.send_error(409);return
+    arrived.set()
+   if block in (3,4): time.sleep(3)
+   if block==9*1024+1 and first%1048576==0: last=first+4095
+  last=min(last,size-1)
   if mode=='replacement' and first:
    if self.headers.get('If-Range')!='"fixed"':
     self.send_error(412);return
@@ -48,6 +72,12 @@ class Handler(BaseHTTPRequestHandler):
   self.send_header('ETag','"changed"' if mode=='changed' and first else '"fixed"')
   self.end_headers()
   try:
+   if mode in ('overlap','reserve'):
+    if mode=='overlap' and block==2:
+     self.wfile.write(bytes(4096)+bytes([2])*(last-first+1-4096))
+     return
+    self.wfile.write(bytes([block%251])*(last-first+1))
+    return
    if mode == 'cut':
     self.wfile.write(bytes.fromhex('1a45dfa3')+bytes(4092))
     self.wfile.flush()
@@ -90,6 +120,57 @@ server.serve_forever()
         XCTAssertThrowsError(try source.renew(lease: lease("other"), validUntil: ContinuousClock.now.advanced(by: .seconds(60))))
         source.invalidate()
         XCTAssertThrowsError(try source.read(offset: 3, count: 2))
+    }
+
+    func testSequentialRangesOverlapButASeekDoesNotQueueBehindOldReads() throws {
+        let fence = Fence()
+        let source = try ScopedMediaByteSource(lease: lease("overlap"), validUntil: .now.advanced(by: .seconds(60)),
+                                               authorization: { fence.valid })
+        defer { source.invalidate() }
+        let block: UInt64 = 1_048_576
+        XCTAssertEqual(try source.read(offset: 0, count: 4096), Data(repeating: 0, count: 4096))
+        XCTAssertEqual(try source.read(offset: 4096, count: 8), Data(repeating: 0, count: 8))
+        XCTAssertEqual(try source.read(offset: block, count: 8), Data(repeating: 1, count: 8))
+        XCTAssertEqual(try source.read(offset: block * 2 + 4092, count: 8), Data([0, 0, 0, 0, 2, 2, 2, 2]))
+        let far: UInt64 = 9 * 1024
+        let start = ContinuousClock.now
+        XCTAssertEqual(try source.read(offset: block * far, count: 8), Data(repeating: UInt8(far % 251), count: 8))
+        XCTAssertLessThan(start.duration(to: .now), .seconds(2))
+        _ = try source.read(offset: block * far + 8, count: 8)
+        // A valid capped response for the next block stops before
+        // the requested offset. The decoder still gets its exact byte.
+        let skipped = block * (far + 1) + 8192
+        XCTAssertEqual(try source.read(offset: skipped, count: 8), Data(repeating: UInt8((far + 1) % 251), count: 8))
+        _ = try source.read(offset: skipped + 8, count: 8)
+        fence.revoke()
+        XCTAssertThrowsError(try source.read(offset: skipped + block, count: 8)) {
+            XCTAssertEqual($0 as? LocalMediaError, .revoked)
+        }
+    }
+
+    func testSustainedReadsBuildAReserveAndSurviveMemoryPressure() throws {
+        let source = try ScopedMediaByteSource(lease: lease("reserve"), validUntil: .now.advanced(by: .seconds(60)),
+                                               authorization: { true })
+        defer { source.invalidate() }
+        for index in 0..<32 {
+            let data = try source.read(offset: UInt64(index) * 1_048_576, count: 1_048_576)
+            XCTAssertEqual(data.count, 1_048_576)
+            XCTAssertEqual(data.first, UInt8(index))
+            XCTAssertEqual(data.last, UInt8(index))
+            if index == 22 { source.conserveMemory() }
+            Thread.sleep(forTimeInterval: 0.040)
+        }
+    }
+
+    func testReadAheadCannotServeAChangedObject() throws {
+        let source = try ScopedMediaByteSource(lease: lease("changed"), validUntil: .now.advanced(by: .seconds(60)),
+                                               authorization: { true })
+        defer { source.invalidate() }
+        _ = try source.read(offset: 0, count: 8)
+        _ = try source.read(offset: 8, count: 8)
+        XCTAssertThrowsError(try source.read(offset: 1_048_576, count: 8)) {
+            XCTAssertEqual($0 as? LocalMediaError, .unreachable)
+        }
     }
 
     /// The server can answer If-Range with the full object when a replacement

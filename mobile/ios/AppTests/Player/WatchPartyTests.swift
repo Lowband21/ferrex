@@ -17,6 +17,7 @@ final class WatchPartyTests: XCTestCase {
         let room = UUID().uuidString.lowercased()
         var continuous = false
         var frames: [ClientFrame] = []
+        var playing = false
         private var queued: [NativeWebSocketMessage] = []
         private var waiting: CheckedContinuation<NativeWebSocketMessage, any Error>?
         private var closed = false
@@ -57,7 +58,7 @@ final class WatchPartyTests: XCTestCase {
                     "media": ["item": PlayerHarness.item, "file": PlayerHarness.file, "episode": true,
                               "title": "Episode", "duration_us": 60_000_000] as [String: Any],
                     "timeline": ["clock_id": boot, "anchor_us": 1_000_000, "position_us": 12_500_000,
-                                 "rate_ppm": 0] as [String: Any],
+                                 "rate_ppm": playing ? 1_000_000 : 0] as [String: Any],
                     "revision": revision, "sequence": revision]
         }
 
@@ -116,17 +117,18 @@ final class WatchPartyTests: XCTestCase {
     }
 
     @MainActor
-    private func makeParty(_ harness: PlayerHarness, peer: Peer, file: String) -> WatchParty {
+    private func makeParty(_ harness: PlayerHarness, peer: Peer, file: String,
+                           now: @escaping @MainActor () -> UInt64 = { 1_000_000 }) -> WatchParty {
         let episode = DetailEpisode(id: PlayerHarness.item, library: CorpusSession.shows,
                                     series: LibraryFixtures.id(39), seasonNumber: 1, episodeNumber: 3,
                                     title: "Episode", file: DetailPlaybackFile(id: file, fileName: "episode.mp4"))
         let records = FakeDetailRecords([.loaded(.episode(episode, series: nil, siblings: []), freshness: .fresh)])
-        let link = WatchPartyLink(now: { 1_000_000 }, identity: { CorpusSession.identity() }, dial: { request in
+        let link = WatchPartyLink(now: now, identity: { CorpusSession.identity() }, dial: { request in
             XCTAssertEqual(request.path, "/api/v1/remote")
             XCTAssertEqual(request.maximumMessageBytes, Int(remoteMessageLimit()))
             return peer
         })
-        let party = WatchParty(player: harness.controller, records: records, link: link, now: { 1_000_000 },
+        let party = WatchParty(player: harness.controller, records: records, link: link, now: now,
                                caller: { PlayerHarness.caller })
         harness.controller.party = party
         return party
@@ -221,6 +223,11 @@ final class WatchPartyTests: XCTestCase {
         try await playerEventually { !peer.controls.isEmpty }
         XCTAssertEqual(peer.controls, [.control(room: peer.room, revision: 2,
                                                 action: .seek(item: PlayerHarness.item, us: 27_500_000))])
+        player.owner.position = PlaybackPosition(seconds: 3, duration: 60, playing: false)
+        player.controller.skip(by: 30)
+        try await playerEventually { peer.controls.count == 2 }
+        XCTAssertEqual(peer.controls.last, .control(room: peer.room, revision: 2,
+                                                   action: .seek(item: PlayerHarness.item, us: 42_500_000)))
         XCTAssertTrue(player.owner.seeks.isEmpty)
         party.leave()
         player.controller.seek(to: 15)
@@ -295,6 +302,68 @@ final class WatchPartyTests: XCTestCase {
             }; return false }
         }
         XCTAssertEqual(party.room?.room, peer.room)
+    }
+
+    @MainActor
+    func testLocalClockSettlesWithSpeedAndReleasesTheRightOutputDuringAHardJump() async throws {
+        let harness = PlayerHarness()
+        let peer = Peer()
+        peer.playing = true
+        var time: UInt64 = 1_000_000
+        let party = makeParty(harness, peer: peer, file: PlayerHarness.file, now: { time })
+        defer { party.reset() }
+        party.open()
+        try await playerEventually { party.state.available }
+        party.edit("ABC234")
+        party.join()
+        try await playerEventually { !party.checking && !party.showing }
+        party.didDismiss()
+        let owner = harness.owner
+        try await playerEventually { owner.plays.count == 1 }
+        owner.engine = .local
+        owner.phase = .playing
+        owner.rate = 1.25
+        let before = owner.player.volume
+        var position = 12_420_000.0 // 80 ms behind the moving room
+        var fastest: Float = 1
+        var minimumGain: Float = 1
+        for tick in 0..<200 {
+            if tick % 2 == 0 {
+                owner.localClock = LocalPlaybackClock(observedUS: time, positionUS: UInt64(position),
+                                                     playing: true, rate: Double(owner.rate))
+            }
+            party.tick()
+            if fastest == 1 && owner.rate > 1 { party.resync() }
+            fastest = max(fastest, owner.rate)
+            minimumGain = min(minimumGain, owner.gain)
+            position += Double(owner.rate) * 25_000
+            time += 25_000
+        }
+        XCTAssertGreaterThan(fastest, 1)
+        XCTAssertLessThanOrEqual(fastest, 1.03)
+        XCTAssertEqual(minimumGain, 1, "restarting a gentle correction must stay audible")
+        XCTAssertEqual(owner.rate, 1)
+        XCTAssertEqual(position, 17_500_000, accuracy: 15_000)
+        XCTAssertTrue(owner.seeks.isEmpty)
+        XCTAssertEqual(owner.gain, 1)
+        // No decoder event during a stall. Re-dating the same position
+        // would turn that stationary clock into spurious seek requests.
+        for _ in 0..<40 { party.tick(); time += 25_000 }
+        XCTAssertTrue(owner.seeks.isEmpty)
+        // Fresh reads on a different part of the timeline require a seek.
+        for _ in 0..<30 {
+            owner.localClock = LocalPlaybackClock(observedUS: time, positionUS: time + 2_000_000,
+                                                 playing: true, rate: 1)
+            party.tick()
+            if !owner.seeks.isEmpty { break }
+            time += 50_000
+        }
+        XCTAssertEqual(owner.seeks.count, 1)
+        XCTAssertEqual(owner.gain, 0)
+        XCTAssertEqual(owner.player.volume, before, "local alignment must not touch the idle AVPlayer")
+        party.leave()
+        XCTAssertEqual(owner.rate, 1.25)
+        XCTAssertEqual(owner.gain, 1)
     }
 
     @MainActor

@@ -1,3 +1,5 @@
+import Foundation
+
 /// A native track identity is meaningful only within one prepared media generation.
 public struct NativePlaybackTrack: Sendable {
     public let id: String
@@ -5,4 +7,18 @@ public struct NativePlaybackTrack: Sendable {
     public let selected: Bool
     public let language: String?
     public let channels: UInt32?
+}
+
+/// Even an action without a track ID (Subtitles Off) must name the exact
+/// item that supplied the menu. AVPlayer can replace an item on renewal.
+public struct NativePlaybackTracks: Sendable {
+    public let generation: UUID
+    public let audio: [NativePlaybackTrack]
+    public let subtitles: [NativePlaybackTrack]
+    public let canDisableSubtitles: Bool
+
+    public enum Selection: Sendable {
+        case audio(String)
+        case subtitle(String?)
+    }
 }

@@ -15,9 +15,9 @@ final class WatchPartyOutput {
     private var engine: NativePlaybackEngine?
     private var lastServer: UInt64 = 0
     private var lastLocal: UInt64 = 0
-    private var volume: Float?
-    private var fading: UInt64?
-    private var changedSpeed = false
+    private var ordinaryRate: Float?
+    private enum Attenuation { case muted, fading(from: UInt64) }
+    private var attenuation: Attenuation?
     private var observed = false
 
     init?(_ player: PlayerController, media: PartyMedia, now: UInt64) {
@@ -46,18 +46,19 @@ final class WatchPartyOutput {
 
     func release(pause: Bool) {
         follower = nil
-        engine = nil
-        lastServer = 0
-        lastLocal = 0
         if let player, current {
             let owner = player.owner
             if pause { owner.pause() }
-            if changedSpeed && owner.player.rate > 0 { owner.player.rate = 1 }
-            if let volume { owner.player.volume = volume }
+            if let ordinaryRate, owner.engine == engine {
+                owner.setRate(ordinaryRate)
+                owner.setSynchronizationGain(1)
+            }
         }
-        changedSpeed = false
-        volume = nil
-        fading = nil
+        engine = nil
+        lastServer = 0
+        lastLocal = 0
+        ordinaryRate = nil
+        attenuation = nil
     }
 
     static func microseconds(_ seconds: Double) -> UInt64? {
@@ -66,16 +67,17 @@ final class WatchPartyOutput {
         return UInt64(value)
     }
 
-    /// AVPlayer exposes its presentation clock. The local decoder publishes
-    /// dated observations at 10 Hz. Never give an old VLC read a new timestamp.
-    private func sample(_ owner: any PlaybackOwnerPort, now: UInt64, link: WatchPartyLink) -> Sample? {
+    /// Poll AVPlayer's presentation clock directly. For VLCKit consume a
+    /// native event once, at its original time, even if several ticks pass.
+    private func sample(_ owner: any PlaybackOwnerPort, now: UInt64, link: WatchPartyLink) -> (UInt64, Sample)? {
         let time: UInt64
         let position: UInt64
         let rendering: Rendering
-        let rate: Int32
-        var outputUncertainty: UInt64 = 0
-        if engine == .primary, let item = owner.player.currentItem {
-            guard item.status == .readyToPlay, let us = Self.microseconds(item.currentTime().seconds) else { return nil }
+        let speed: Double
+        let uncertainty: UInt64
+        if engine == .primary {
+            guard let item = owner.player.currentItem, item.status == .readyToPlay,
+                  let us = Self.microseconds(item.currentTime().seconds) else { return nil }
             position = us
             time = now
             switch owner.player.timeControlStatus {
@@ -83,49 +85,52 @@ final class WatchPartyOutput {
             case .paused: rendering = .paused
             default: rendering = .buffering
             }
-            rate = rendering == .playing ? Int32((Double(owner.player.rate) * 1_000_000).rounded()) : 0
-            if owner.player.isExternalPlaybackActive { outputUncertainty = 250_000 }
-        } else if let live = owner as? LivePlaybackOwner {
-            guard engine == .local, let fact = live.owner.localSynchronizationObservation,
-                  fact.observedAtContinuousUS > lastLocal, fact.observedAtContinuousUS <= now else { return nil }
-            lastLocal = fact.observedAtContinuousUS
-            time = lastLocal
-            position = fact.positionUS
-            rendering = owner.phase == .buffering ? .buffering : (fact.playing ? .playing : .paused)
-            rate = fact.playing ? 1_000_000 : 0
-            outputUncertainty = 100_000
+            speed = Double(owner.player.rate)
+            uncertainty = owner.player.isExternalPlaybackActive ? 250_000 : 0
         } else {
-            guard let fact = owner.position, let us = Self.microseconds(fact.seconds) else { return nil }
-            position = us
-            time = now
-            rendering = owner.phase == .buffering ? .buffering : (fact.playing ? .playing : .paused)
-            rate = fact.playing ? 1_000_000 : 0
+            guard let fact = owner.localClock, fact.observedUS > lastLocal, fact.observedUS <= now else { return nil }
+            time = fact.observedUS
+            position = fact.positionUS
+            rendering = fact.playing ? .playing : (owner.phase == .buffering ? .buffering : .paused)
+            speed = fact.rate
+            // VLCTime rounds the decoder clock to milliseconds. Its timed
+            // callback does not certify physical speaker or panel latency.
+            uncertainty = fact.uncertaintyUS
         }
-        guard let clock = link.estimate(time) else { return nil }
+        guard speed.isFinite, abs(speed) < 100 else { return nil }
+        let rate = rendering == .playing ? Int32((speed * 1_000_000).rounded()) : 0
+        guard let clock = link.sample(observedUS: time, nowUS: now, positionUS: position, ratePPM: rate) else { return nil }
+        if engine == .local { lastLocal = time }
         observed = true
-        return Sample(requestedUs: clock.serverUs, serverUs: clock.serverUs, positionUs: position,
-                      rendering: rendering, ratePpm: rate,
-                      uncertaintyUs: clock.uncertaintyUs + min(outputUncertainty, .max - clock.uncertaintyUs))
+        let sample = Sample(requestedUs: clock.requestedUs, serverUs: clock.observedUs, positionUs: position,
+                            rendering: rendering, ratePpm: rate,
+                            uncertaintyUs: clock.uncertaintyUs + min(uncertainty, .max - clock.uncertaintyUs))
+        return (clock.nowUs, sample)
     }
 
     func advance(_ time: UInt64, room: PartySnapshot, link: WatchPartyLink) -> PartyHealth? {
-        guard current, let owner = player?.owner, let actual = owner.engine,
-              owner.phase != .loading, let now = link.estimate(time) else { return nil }
+        guard current, let owner = player?.owner, let actual = owner.engine, owner.phase != .loading else { return nil }
         if actual != engine || follower == nil {
             release(pause: false)
             engine = actual
+            ordinaryRate = owner.rate
+            if owner.rate != 1 { owner.setRate(1) }
             let seed = Lead(startUs: 300_000, seekUs: 200_000, settleUs: 1_000_000, rateGainPpm: 1_000_000,
                             startMeasured: false, seekMeasured: false, rateMeasured: false)
-            follower = PartyFollowerHandle(target: room.timeline, lead: seed, fine: actual == .primary)
+            follower = PartyFollowerHandle(target: room.timeline, lead: seed, fine: true)
         }
         guard let follower else { return nil }
-        if let fading, let volume {
-            let amount = min(1, Float(time - min(time, fading)) / 300_000)
-            owner.player.volume = amount * volume
-            if amount == 1 { self.fading = nil; self.volume = nil }
+        if case .fading(let start) = attenuation {
+            let amount = min(1, Float(time - min(time, start)) / 300_000)
+            owner.setSynchronizationGain(amount)
+            if amount == 1 { attenuation = nil }
         }
-        lastServer = max(now.serverUs, lastServer)
-        let output = follower.advance(nowUs: lastServer, sample: sample(owner, now: time, link: link))
+        let read = sample(owner, now: time, link: link)
+        guard let server = read?.0 ?? link.estimate(time)?.serverUs else { return nil }
+        lastServer = max(server, lastServer)
+        let output = read == nil && owner.phase == .buffering
+            ? follower.buffering(nowUs: lastServer, requestedUs: server)
+            : follower.advance(nowUs: lastServer, sample: read?.1)
         for action in output.actions {
             // A player operation can synchronously report an audio refusal,
             // releasing this follower before the next operation.
@@ -133,22 +138,14 @@ final class WatchPartyOutput {
             switch action {
             case .pause: owner.pause()
             case .play: owner.resume()
-            case .seek(let us):
-                let seconds = Double(us) / 1_000_000
-                if let live = owner as? LivePlaybackOwner { live.owner.seekForSynchronization(seconds: seconds) }
-                else { owner.seek(seconds: seconds) }
-            case .rate(let ppm):
-                // Setting a non-zero rate also starts AVPlayer. Never undo
-                // a system pause, parked item or refused audio activation.
-                if actual == .primary && owner.player.rate > 0 && owner.phase != .paused {
-                    changedSpeed = ppm != 1_000_000
-                    owner.player.rate = Float(ppm) / 1_000_000
-                }
+            case .seek(let us): owner.seekForSynchronization(seconds: Double(us) / 1_000_000)
+            case .rate(let ppm): owner.setRate(Float(ppm) / 1_000_000)
             case .mute:
-                if volume == nil { volume = owner.player.volume }
-                fading = nil
-                owner.player.volume = 0
-            case .unmute: fading = time
+                attenuation = .muted
+                owner.setSynchronizationGain(0)
+            case .unmute:
+                // Resetting an audible rate adjustment also sends Unmute.
+                if case .muted = attenuation { attenuation = .fading(from: time) }
             case .done: break
             }
         }

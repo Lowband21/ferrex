@@ -351,6 +351,118 @@ final class PlayerControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testEpisodeJumpUsesAnAuthorizedFileAndKeepsTheOriginalLayer() async throws {
+        let series = LibraryFixtures.id(39)
+        let show = DetailSeries(id: series, library: CorpusSession.shows, title: "Show")
+        var request = H.request(start: .fromBeginning)
+        request.subject.series = series
+        let current = DetailEpisode(id: H.item, library: CorpusSession.shows, series: series, seasonNumber: 1,
+                                    episodeNumber: 3, title: request.title, file: request.subject.file)
+        var next = current
+        next.id = LibraryFixtures.id(0x402)
+        next.file?.id = LibraryFixtures.id(0x922)
+        next.seasonNumber = 2
+        next.episodeNumber = 1
+        next.title = "Next season"
+        var otherLibrary = current
+        otherLibrary.id = LibraryFixtures.id(0x403)
+        otherLibrary.library = CorpusSession.movies
+        var special = current
+        special.id = LibraryFixtures.id(0x404)
+        special.seasonNumber = 0
+        var unavailable = current
+        unavailable.id = LibraryFixtures.id(0x405)
+        unavailable.file = nil
+        let record = DetailRecord.series(show, seasons: [], episodes: .available(
+            [next, special, unavailable, otherLibrary, current, next]))
+        let records = FakeDetailRecords([.loaded(record, freshness: .fresh)])
+        let harness = H(records: records)
+        let player = harness.controller
+        player.play(request)
+        try await playerEventually { player.episodes != nil }
+        harness.owner.phase = .playing
+        try await playerEventually { player.status == .playing }
+        XCTAssertEqual(player.episodes?.entries.map(\.id), [H.item, next.id])
+        let initial = player.playbackGeneration
+        player.jump(to: 1, generation: initial)
+        try await playerEventually { harness.owner.plays.count == 2 }
+        harness.owner.phase = .paused
+        try await playerEventually { player.status == .paused }
+        let second = try XCTUnwrap(harness.owner.plays.last)
+        XCTAssertEqual(second.logical.uuidString.lowercased(), next.id)
+        XCTAssertEqual(second.file.uuidString.lowercased(), next.file?.id)
+        XCTAssertEqual(second.startMS, 0)
+        XCTAssertEqual(records.requested.count, 1)
+        XCTAssertEqual(harness.layers.started, [H.caller])
+        XCTAssertTrue(harness.layers.ended.isEmpty)
+        player.jump(to: 0, generation: initial)
+        player.setRate(2, generation: initial)
+        XCTAssertEqual(player.episodes?.index, 1)
+        XCTAssertEqual(harness.owner.rate, 1)
+        player.close()
+        XCTAssertEqual(harness.layers.ended, [1])
+    }
+
+    @MainActor
+    func testDragSurvivesPlaybackTicksAndAStallThenSeeksOnce() async throws {
+        let harness = H()
+        let player = harness.controller
+        player.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.owner.plays.count == 1 }
+        harness.owner.position = PlaybackPosition(seconds: 10, duration: 3_300, playing: true)
+        harness.owner.phase = .playing
+        try await playerEventually { player.status == .playing }
+        let host = UIHostingController(rootView: PlayerScreen(controller: player))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let container = UIViewController()
+        window.rootViewController = container
+        window.isHidden = false
+        container.addChild(host)
+        container.view.addSubview(host.view)
+        host.view.frame = CGRect(x: 0, y: 0, width: 320, height: 568)
+        host.didMove(toParent: container)
+        defer { player.close(); window.isHidden = true }
+        func slider(in view: UIView) -> PlayerSlider? {
+            if let found = view as? PlayerSlider { return found }
+            for child in view.subviews {
+                if let found = slider(in: child) { return found }
+            }
+            return nil
+        }
+        host.view.layoutIfNeeded()
+        try await playerEventually { slider(in: host.view)?.window != nil }
+        let bar = try XCTUnwrap(slider(in: host.view))
+        XCTAssertTrue(bar.isEnabled)
+        let point = bar.convert(CGPoint(x: bar.bounds.midX, y: bar.bounds.midY), to: host.view)
+        let hit = try XCTUnwrap(host.view.hitTest(point, with: nil))
+        XCTAssertTrue(hit === bar || hit.isDescendant(of: bar), "the overlay intercepted the scrubber")
+        bar.sendActions(for: .touchDown)
+        bar.value = 1_245
+        bar.sendActions(for: .valueChanged)
+        // Hold across auto-hide, a size change and a new decoder position.
+        try await Task.sleep(for: .milliseconds(4_200))
+        host.view.frame = CGRect(x: 0, y: 0, width: 568, height: 320)
+        harness.owner.position = PlaybackPosition(seconds: 12, duration: 3_300, playing: false)
+        harness.owner.phase = .buffering
+        try await playerEventually { player.status == .buffering }
+        host.view.layoutIfNeeded()
+        XCTAssertTrue(slider(in: host.view) === bar)
+        let bounds = bar.convert(bar.bounds, to: host.view)
+        XCTAssertTrue(host.view.bounds.contains(bounds))
+        XCTAssertGreaterThanOrEqual(bounds.height, 44)
+        XCTAssertEqual(bar.value, 1_245)
+        XCTAssertTrue(harness.owner.seeks.isEmpty)
+        bar.sendActions(for: .touchUpOutside)
+        XCTAssertEqual(harness.owner.seeks, [1_245])
+        bar.sendActions(for: .touchDown)
+        bar.value = 200
+        bar.sendActions(for: .valueChanged)
+        bar.sendActions(for: .touchCancel)
+        XCTAssertEqual(harness.owner.seeks, [1_245])
+    }
+
+    @MainActor
     func testThePlayerScreenRendersEveryState() async throws {
         let harness = PlayerHarness()
         let host = UIHostingController(rootView: PlayerScreen(controller: harness.controller))

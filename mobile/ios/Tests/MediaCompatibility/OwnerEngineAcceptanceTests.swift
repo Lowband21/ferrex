@@ -137,6 +137,121 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
         }
     }
 
+    /// Consume a paced, multi-range MKV through the production ticket,
+    /// decoder and clock. A one-second cached timestamp cannot pass by
+    /// polling more often. Measure native clock events and pictures separately.
+    func testPacedLocalStreamProducesFreshClockEventsAndHonorsPausedSpeedChanges() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await MatchedAudioFixture.multiRangeMatroska(),
+                                                      pacedPieceBytes: 384 * 1024, strongValidator: true)
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        let host = try window(containing: owner.localSurface)
+        defer { host.isHidden = true }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        let name = "paced.mkv"
+        var input = request(file: origin.mediaID, authority: identity.authority, extension: name,
+                            video: "h264", audio: "aac", transfer: nil, startMS: 1_500)
+        input.startPaused = true
+        try await owner.play(input)
+        XCTAssertEqual(owner.playback.engine, .local)
+        // A room join must get its first clock before issuing Play.
+        try await eventually("paused party preroll has a clock") { owner.localSynchronizationObservation?.playing == false }
+        XCTAssertEqual(owner.playback.phase, .paused)
+        owner.resume()
+        try await frame(owner, name)
+        try await eventually("local clock reaches steady playback") {
+            (owner.localSynchronizationObservation?.positionUS ?? 0) >= 2_500_000
+        }
+        let tracks = try await owner.playbackTracks()
+        let audio = try XCTUnwrap(tracks.audio.first)
+        try owner.selectTrack(.audio(audio.id), generation: tracks.generation)
+        owner.pause()
+        try await eventually("paused decoder") { owner.localSynchronizationObservation?.playing == false }
+        let paused = try XCTUnwrap(owner.localSynchronizationObservation)
+        owner.setPlaybackRate(1.25)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(owner.playback.phase, .paused)
+        let held = try XCTUnwrap(owner.localSynchronizationObservation)
+        XCTAssertFalse(held.playing)
+        XCTAssertEqual(Double(held.positionUS), Double(paused.positionUS), accuracy: 50_000)
+        owner.resume()
+        try await eventually("resumed decoder") {
+            guard let sample = owner.localSynchronizationObservation else { return false }
+            return sample.playing && sample.positionUS > paused.positionUS + 500_000
+        }
+        let first = try XCTUnwrap(owner.localSynchronizationObservation)
+        let pictures = try XCTUnwrap(owner.localLatest).displayedPictures
+        var last = first
+        var samples = 0
+        var longest: UInt64 = 0
+        var lastPulse = ContinuousClock.now
+        var mainGap = Duration.zero
+        let until = ContinuousClock.now.advanced(by: .seconds(2))
+        while ContinuousClock.now < until {
+            try await Task.sleep(for: .milliseconds(15))
+            let pulse = ContinuousClock.now
+            mainGap = max(mainGap, lastPulse.duration(to: pulse))
+            lastPulse = pulse
+            guard let sample = owner.localSynchronizationObservation, sample.playing,
+                  sample.observedAtContinuousUS > last.observedAtContinuousUS,
+                  sample.positionUS > last.positionUS else { continue }
+            longest = max(longest, sample.observedAtContinuousUS - last.observedAtContinuousUS)
+            samples += 1
+            last = sample
+        }
+        longest = max(longest, HostClock.sample().continuousUS - last.observedAtContinuousUS)
+        let elapsed = max(1, last.observedAtContinuousUS - first.observedAtContinuousUS)
+        let pace = Double(last.positionUS - first.positionUS) / Double(elapsed)
+        let displayed = try XCTUnwrap(owner.localLatest).displayedPictures
+        let requests = origin.snapshot()
+        print("paced-local samples=\(samples) maxGapUS=\(longest) mainGap=\(mainGap) pace=\(pace) pictures=\(pictures)..\(displayed) ranges=\(requests.rangeRequests)")
+        XCTAssertGreaterThan(samples, 12)
+        // A gap this long puts the engine back in buffering. A burst
+        // of updates afterwards must not mask a blocked main actor.
+        XCTAssertLessThan(mainGap, .milliseconds(500))
+        XCTAssertLessThan(longest, 500_000)
+        XCTAssertEqual(pace, 1.25, accuracy: 0.18)
+        XCTAssertGreaterThan(displayed, pictures)
+        XCTAssertGreaterThan(requests.rangeRequests, 1)
+        XCTAssertEqual(requests.leakedAccountHeaders, 0)
+        XCTAssertEqual(requests.foreignCookies, 0)
+        XCTAssertEqual(fixture.tickets, 1)
+        owner.stopPlayback()
+        XCTAssertNil(owner.localSynchronizationObservation)
+        XCTAssertThrowsError(try owner.selectTrack(.subtitle(nil), generation: tracks.generation))
+        XCTAssertEqual(owner.playback.rate, 1)
+    }
+
+    func testPrimaryPlayerTrimsAndRestoresWithoutRestartingAPauseOrChangingMute() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await MatchedAudioFixture.syntheticMovie())
+        defer { origin.stop() }
+        let (owner, _) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        try await owner.play(request(file: origin.mediaID, authority: identity.authority, extension: "video.mp4",
+                                     video: "h264", audio: "aac", transfer: nil, startMS: 0))
+        try await eventually("primary clock playing", seconds: 15) { owner.playback.phase == .playing }
+        XCTAssertEqual(owner.playback.engine, .primary)
+        owner.player.volume = 0.45
+        owner.player.isMuted = true
+        owner.setSynchronizationGain(0)
+        XCTAssertEqual(owner.player.volume, 0)
+        owner.setSynchronizationGain(1)
+        XCTAssertEqual(owner.player.volume, 0.45, accuracy: 0.001)
+        XCTAssertTrue(owner.player.isMuted)
+        owner.pause()
+        owner.setPlaybackRate(1.25)
+        XCTAssertEqual(owner.player.rate, 0)
+        owner.resume()
+        try await eventually("requested speed after resume") { abs(owner.player.rate - 1.25) < 0.001 }
+        owner.setPlaybackRate(0.98)
+        try await eventually("primary speed trim") { abs(owner.player.rate - 0.98) < 0.001 }
+        owner.stopPlayback()
+        XCTAssertEqual(owner.player.defaultRate, 1)
+        XCTAssertEqual(owner.player.rate, 0)
+    }
+
     /// An actual silent AAC stream still has a selected track, decoded
     /// packets and played buffers. None is evidence that the listener heard it.
     func testSilentAACCanAdvanceBothLocalAudioCounters() async throws {

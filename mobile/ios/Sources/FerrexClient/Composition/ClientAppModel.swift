@@ -66,10 +66,11 @@ public final class ClientAppModel {
         self.integrations = integrations
         let links = IncomingLinks(session: session, shell: shell, panels: integrations)
         self.links = links
+        let owner = data.detailRecords != nil && data.detailWatch != nil ? composition.makePlayback(runtime) : nil
         var settings = AccountSettingsDependencies(
             preferences: composition.preferences, session: SessionAccountSettingsSession(session: session),
             account: data.account, profile: data.features, devices: data.features, signIns: data.features,
-            administration: data.features)
+            administration: data.features, playerOrientationEnabled: owner != nil)
         if let diagnostics {
             settings.diagnostics = diagnostics
             integrations.diagnostics = diagnostics.log
@@ -102,14 +103,14 @@ public final class ClientAppModel {
             browse = nil
         }
         if let records = data.detailRecords, let watch = data.detailWatch {
-            let owner = composition.makePlayback(runtime)
             let readiness = SessionDetailReadiness(session: session, playback: owner)
             let send: ClientRequestSend = { [weak session] request in
                 guard let session else { throw NativeRequestError.stale }
                 return try await session.send(request)
             }
             let player = owner.map {
-                PlayerController(owner: $0, readiness: readiness, send: send, clock: composition.clock, layers: shell)
+                PlayerController(owner: $0, readiness: readiness, send: send, clock: composition.clock, layers: shell,
+                                 records: records, preferences: composition.preferences)
             }
             if let player {
                 let clock = composition.clock

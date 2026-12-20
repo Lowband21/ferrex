@@ -52,13 +52,19 @@ struct MatchedAudioFixture {
         return try await matroska(from: mp4, verifySilence: true)
     }
 
-    private static func matroska(from mp4: Data, verifySilence: Bool = false) async throws -> Data {
+    /// Spread the same packets over many authenticated ranges. EBML Void
+    /// elements add transport load without changing the codec workload.
+    static func multiRangeMatroska() async throws -> Data {
+        try await matroska(from: syntheticMovie(), padding: 64 * 1024)
+    }
+
+    private static func matroska(from mp4: Data, verifySilence: Bool = false, padding: Int = 0) async throws -> Data {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: file) }
         try mp4.write(to: file)
         let asset = AVURLAsset(url: file)
         if verifySilence { try await verifyAudio(asset, signal: .silence) }
-        return try await remux(asset)
+        return try await remux(asset, padding: padding)
     }
 
     enum Failure: Error {
@@ -155,7 +161,7 @@ struct MatchedAudioFixture {
         }
     }
 
-    private static func remux(_ movie: AVURLAsset) async throws -> Data {
+    private static func remux(_ movie: AVURLAsset, padding: Int) async throws -> Data {
         var avc: Data?
         var packets = [FixtureMatroska.Packet]()
         for kind in [AVMediaType.video, .audio] {
@@ -204,7 +210,7 @@ struct MatchedAudioFixture {
             }
         }
         guard let avc else { throw Failure.missingAVCConfiguration }
-        return FixtureMatroska.make(avc: avc, packets: packets)
+        return FixtureMatroska.make(avc: avc, packets: packets, padding: padding)
     }
 }
 
@@ -249,7 +255,7 @@ enum FixtureMatroska {
         Data(bytes(id).drop(while: { $0 == 0 })) + bytes(0x1000_0000 | UInt32(payload.count)) + payload
     }
 
-    static func make(avc: Data, packets: [Packet]) -> Data {
+    static func make(avc: Data, packets: [Packet], padding: Int) -> Data {
         let name = Data("Ferrex tests".utf8)
         let header = element(0x4282, Data("matroska".utf8)) + element(0x4287, Data([4])) + element(0x4285, Data([2]))
         let info = element(0x2AD7B1, bytes(UInt32(1_000_000))) + element(0x4489, bytes(18_000.0.bitPattern))
@@ -267,6 +273,7 @@ enum FixtureMatroska {
         var cues = Data()
         var cluster = Data()
         var start = 0
+        let filler = padding == 0 ? Data() : element(0xEC, Data(count: padding))
         for packet in packets.sorted(by: { $0.ms < $1.ms }) {
             if cluster.isEmpty || (packet.video && packet.key && packet.ms > start) {
                 if !cluster.isEmpty { segment += element(0x1F43B675, cluster) }
@@ -281,6 +288,7 @@ enum FixtureMatroska {
             block.append(packet.key ? 0x80 : 0)
             block += packet.data
             cluster += element(0xA3, block)
+            if packet.video { cluster += filler }
         }
         segment += element(0x1F43B675, cluster)
         segment += element(0x1C53BB6B, cues)

@@ -38,6 +38,13 @@ public final class WatchPartyLink {
         return clock?.estimate(context: client.context, clientUs: time)
     }
 
+    /// Map the dated output and the tick in one call on this connection's
+    /// clock. This follower publishes health only, never a device timeline.
+    public func sample(observedUS: UInt64, nowUS: UInt64, positionUS: UInt64, ratePPM: Int32) -> RemoteSampleEstimate? {
+        clock?.sample(sampledUs: observedUS, nowUs: nowUS, requestedUs: observedUS, positionUs: positionUS,
+                      ratePpm: ratePPM, publishedAnchorUs: 0, publishedPositionUs: 0, publishedRatePpm: 0, shared: false)
+    }
+
     public func pump(needed: Bool) {
         let time = now()
         if !needed {

@@ -12,6 +12,16 @@ struct PlaybackPosition: Hashable, Sendable {
     var playing: Bool
 }
 
+/// The last clock event from the current local decoder. The overlay's
+/// lower-frequency progress observation is not an alignment sample.
+struct LocalPlaybackClock {
+    let observedUS: UInt64
+    let positionUS: UInt64
+    let playing: Bool
+    let rate: Double
+    var uncertaintyUS: UInt64 = 1_000
+}
+
 /// `NativeAuthorityOwner`'s playback as the player uses it, behind a protocol
 /// so the player runs on fakes (client tests never touch the network or
 /// `NativeAuthorityOwner.start`). Reads go through the owner's observable
@@ -31,6 +41,11 @@ protocol PlaybackOwnerPort: AnyObject {
     var substrateReady: Bool { get }
     var player: AVPlayer { get }
     var localSurface: UIView { get }
+    var localVideoSize: CGSize { get }
+    var localPictureInPictureAvailable: Bool { get }
+    func startLocalPictureInPicture()
+    func playbackTracks() async throws -> NativePlaybackTracks
+    func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) throws
     func play(_ request: NativePlaybackRequest, tap: PlaybackDiagnostics.Span?) async throws
     func stopPlayback()
     /// Waits for eligible progress attempts. Offline work remains queued.
@@ -38,6 +53,11 @@ protocol PlaybackOwnerPort: AnyObject {
     func pause()
     func resume()
     func seek(seconds: Double)
+    func seekForSynchronization(seconds: Double)
+    var localClock: LocalPlaybackClock? { get }
+    var rate: Float { get }
+    func setRate(_ rate: Float)
+    func setSynchronizationGain(_ gain: Float)
 }
 
 /// The live port over the product session's owner (`LiveSessionRuntime.owner`).
@@ -64,12 +84,29 @@ final class LivePlaybackOwner: PlaybackOwnerPort {
     var substrateReady: Bool { owner.playback.substrateReady }
     var player: AVPlayer { owner.player }
     var localSurface: UIView { owner.localSurface }
+    var localVideoSize: CGSize { owner.localVideoSize }
+    var localPictureInPictureAvailable: Bool { owner.playback.localPictureInPictureAvailable }
+    func startLocalPictureInPicture() { owner.startLocalPictureInPicture() }
+    func playbackTracks() async throws -> NativePlaybackTracks { try await owner.playbackTracks() }
+    func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) throws {
+        try owner.selectTrack(choice, generation: generation)
+    }
     func play(_ request: NativePlaybackRequest, tap: PlaybackDiagnostics.Span?) async throws { try await owner.play(request, tap: tap) }
     func stopPlayback() { owner.stopPlayback() }
     func progressWritten() async { await owner.progressWritten() }
     func pause() { owner.pause() }
     func resume() { owner.resume() }
     func seek(seconds: Double) { owner.seek(seconds: seconds) }
+    func seekForSynchronization(seconds: Double) { owner.seekForSynchronization(seconds: seconds) }
+    var localClock: LocalPlaybackClock? {
+        owner.localSynchronizationObservation.map {
+            LocalPlaybackClock(observedUS: $0.observedAtContinuousUS, positionUS: $0.positionUS,
+                               playing: $0.playing, rate: $0.rate, uncertaintyUS: $0.timingUncertaintyUS)
+        }
+    }
+    var rate: Float { owner.playback.rate }
+    func setRate(_ rate: Float) { owner.setPlaybackRate(rate) }
+    func setSynchronizationGain(_ gain: Float) { owner.setSynchronizationGain(gain) }
 }
 
 /// The shell's playback layer as the player drives it (Rust's `PlayStarted`

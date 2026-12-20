@@ -9,10 +9,11 @@ import FerrexPresentationFfi
 @MainActor
 public final class AVPlaybackTrackAdapter {
     public typealias Track = NativePlaybackTrack
-    private var generation = UUID()
+    private(set) var generation = UUID()
     private var item: AVPlayerItem?
     private var audible: AVMediaSelectionGroup?
     private var legible: AVMediaSelectionGroup?
+    private var inspectedSubtitles = false
     private var plainAudio: PlaybackSound.Tracks = .unknown
     private var recovery = AudioSelectionRecovery()
     private var authorization: (@Sendable () -> Bool)?
@@ -20,15 +21,23 @@ public final class AVPlaybackTrackAdapter {
 
     public func prepare(item: AVPlayerItem, authorization: @escaping @Sendable () -> Bool) async throws {
         try await prepareAudio(item: item, authorization: authorization, inspectPlain: false)
+        try await prepareSubtitles(for: item)
+    }
+
+    /// Subtitle enumeration is requested only when the menu opens. Keep
+    /// the independent audio inspection and recovery state intact.
+    func prepareSubtitles(for item: AVPlayerItem) async throws {
+        guard self.item === item, let authorization, authorization() else { throw LocalMediaError.revoked }
+        guard !inspectedSubtitles else { return }
         let attempt = generation
         do {
             let subtitles = try await item.asset.loadMediaSelectionGroup(for: .legible)
             try Task.checkCancellation()
             guard generation == attempt, authorization() else { throw LocalMediaError.revoked }
             legible = subtitles
+            inspectedSubtitles = true
         } catch {
             let revoked = generation != attempt || !authorization()
-            if generation == attempt { invalidate() }
             if error is CancellationError { throw CancellationError() }
             throw revoked ? LocalMediaError.revoked : LocalMediaError.invalidResponse
         }
@@ -72,6 +81,7 @@ public final class AVPlaybackTrackAdapter {
     }
     public func invalidate() {
         generation = UUID(); item = nil; audible = nil; legible = nil; authorization = nil
+        inspectedSubtitles = false
         plainAudio = .unknown
         recovery = AudioSelectionRecovery()
     }
@@ -85,11 +95,13 @@ public final class AVPlaybackTrackAdapter {
     private func tracks(_ group: AVMediaSelectionGroup?, audio: Bool) -> [Track] {
         guard authorization?() == true, let item, let group else { return [] }
         let selected = item.currentMediaSelection.selectedMediaOption(in: group)
-        return group.options.enumerated().map { index, option in
-            Track(id: id(index, audio: audio), name: option.displayName, selected: option == selected,
-                  language: option.extendedLanguageTag ?? option.locale?.identifier, channels: nil)
+        return group.options.enumerated().compactMap { index, option in
+            guard option.isPlayable else { return nil }
+            return Track(id: id(index, audio: audio), name: option.displayName, selected: option == selected,
+                         language: option.extendedLanguageTag ?? option.locale?.identifier, channels: nil)
         }
     }
+    var canDisableSubtitles: Bool { legible?.allowsEmptySelection == true }
     public var audioTracks: [Track] { tracks(audible, audio: true) }
     public var subtitleTracks: [Track] { tracks(legible, audio: false) }
     public func selectAudio(id: String) throws { try select(id: id, audio: true) }

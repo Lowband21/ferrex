@@ -316,15 +316,15 @@ with this change.
 
 ### Player
 
-`Sources/FerrexClient/Player/` is the foreground player for Play from Detail
-(slice 10; later slices add tracks, the queue, Picture in Picture and remote):
+`Sources/FerrexClient/Player/` presents the foreground player for Detail and
+watch parties. The signed-in session retains ownership of both playback engines.
 
 - **Intent.** `PlayerController` steps Rust's `PlayIntentHandle`. A Play with a
   saved start reads the item's progress fresh from the server
   (`Data/MediaProgressRead.swift`, Android's resume read); an explicit start
   (Resume at, Start over, Retry) keeps its position. A session change or a
   close reaches Rust before any late read (I2). The server's next-up read
-  belongs to the queue slice; the page's own pick plays meanwhile.
+  remains separate from manual episode selection. The page's own pick plays.
 - **Launch.** The launch opens the shell's playback layer over the page Play
   was pressed on (`PhoneShellModel.playStarted`), or is abandoned when that
   page is no longer on top. The owner (`NativeAuthorityOwner.play`) then loads
@@ -335,7 +335,21 @@ with this change.
 - **Local preflight.** To identify the container, the local decoder path
   requests 4 KiB. On a cache miss, `ScopedMediaByteSource` waits for a
   complete validated range of up to 1 MiB before returning that prefix.
-  An adjacent read can reuse the block. AVPlayer loads media separately.
+  The decoder reuses the same ephemeral session and block. Sequential reads
+  on a file with a strong ETag fetch up to three 1 MiB ranges at once.
+  Based on consumption, the decoder builds a reserve of 3 to 24 MiB for
+  short network stalls. A memory warning trims the reserve to 3 MiB for
+  that item. Every range must pass the same URL, range, length, validator
+  and lease checks. A distant seek cancels speculative reads. AVPlayer
+  loads media separately.
+- **Party timing.** AVPlayer supplies its presentation clock. VLCKit reports
+  timed positions every 50 ms during playback. If touch tracking suspends
+  those callbacks, a changed decoder timestamp between two polls carries
+  the extra timing uncertainty. Both engines use Android's Rust party
+  follower for small speed corrections and muted realignment after a jump.
+  Leaving restores the previous speed and gain. Only the active engine
+  receives corrections. The reported position measures the player clock,
+  without independently measuring the panel or speakers.
 - **Playback evidence.** The AVPlayer fallback cutoff is the owner's first
   observation of playback at a positive rate. The layer's
   [display readiness](https://developer.apple.com/documentation/AVFoundation/AVPlayerLayer/isReadyForDisplay)
@@ -344,11 +358,21 @@ with this change.
   increasing played-buffer count cannot confirm that a listener heard sound.
   The [listening comparison](Tests/MediaCompatibility/README.md#two-player-listening-comparison)
   uses the same AAC soundtrack in two containers.
-- **Screen.** `PlayerScreen` shows the engine's own surface (an
-  `AVPlayerLayer`, or the local decoder's view), Rust's resolving copy,
-  play and pause, back 10 s and forward 30 s, a scrubber that seeks on
-  release, and a failure panel in Android's wording (`PlayerFailure`) with
-  Retry where it helps and Close.
+- **Screen.** Tap the picture to show or hide controls. Play, pause, back
+  15 seconds and forward 30 seconds stay available while buffering. Party
+  skip buttons use the room's playhead even if this device is behind.
+  Continuous rooms show the shared queue in place of solo episodes. Drag
+  the timeline to preview a time and release to seek once. Audio and
+  subtitle choices belong to the current native item, even on renewal.
+  Fit, Zoom, Stretch and the phone's rotation lock keep the same decoder.
+  During solo playback the player also offers speed, system output routes
+  and Picture in Picture when available. The authenticated video asset
+  stays on this device. The player never supplies its URL to a receiver.
+- **Episodes.** After an episode opens, the player reads the authorized
+  series bundle once. Previous, Next and Episodes use the shared ordinary
+  episode order across seasons, excluding Specials and missing files.
+  Choosing an episode starts it from the beginning through a new play
+  intent and file admission, keeping the original return screen.
 - **Close.** Reaching the end of the file, choosing Close or leaving the
   playback layer stops the player. `PlaybackChanges` refreshes the detail
   page when eligible attempts finish or two seconds elapse. A later

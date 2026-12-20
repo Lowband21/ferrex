@@ -39,6 +39,7 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     /// When set, each media response body is sent in pieces of this many bytes,
     /// one piece every 100 ms, so the player's loading outlasts a short window.
     private let pacedPieceBytes: Int?
+    private let entityTag: String?
     private let parentID = UUID()
     /// The bridge-capability path segment; another origin may share it (and
     /// the media ID) to serve the very same path on another port.
@@ -70,8 +71,10 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     private var redirect: URL?
 
     init(bytes: Data, renewsInPlace: Bool = false, ticketLifetime: Int = 300, pacedPieceBytes: Int? = nil,
+         strongValidator: Bool = false,
          mediaID: UUID = UUID(), capability: String = UUID().uuidString.lowercased()) throws {
         self.bytes = bytes
+        entityTag = strongValidator ? "\"\(UUID().uuidString)\"" : nil
         self.mediaID = mediaID
         self.capability = capability
         self.renewsInPlace = renewsInPlace
@@ -255,6 +258,10 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
             if let firstWindowEnd, now > firstWindowEnd { mediaRequestsAfterFirstWindow += 1 }
             if let redirect { return (302, ["Location": redirect.absoluteString], Data()) }
             var result = ["Content-Type": "video/mp4", "Accept-Ranges": "bytes"]
+            if let entityTag {
+                result["ETag"] = entityTag
+                if let expected = headers["if-range"], expected != entityTag { return (200, result, bytes) }
+            }
             if let range = headers["range"] {
                 guard range.hasPrefix("bytes="), !range.contains(",") else { return (416, [:], Data()) }
                 let bounds = range.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)

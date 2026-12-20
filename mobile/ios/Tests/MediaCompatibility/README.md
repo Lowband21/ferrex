@@ -52,6 +52,16 @@ fixture values stay out. It prints elapsed milliseconds and saves the logs as
 XCTest attachments named `matched-primary-playback-log` and
 `matched-local-playback-log`.
 
+The paced playback check remuxes the generated packets with 64 KiB of EBML
+padding per video frame. It sends each range in 384 KiB pieces at 100 ms
+intervals. The test starts paused, checks the first clock reading, plays,
+pauses and changes speed before resuming. Its `paced-local` output reports
+distinct samples, maximum clock gap in microseconds, the longest interval
+between main actor wakeups, playback pace, displayed pictures and range
+count. Neither interval may reach the 500 ms stall threshold during the
+two-second measurement. Padding exercises delivery across
+many ranges without simulating the decode cost of high-resolution video.
+
 A separate control encodes zero samples as an AAC track, verifies both decoded
 channels are silent from seconds 2 to 4, then copies the packets to Matroska.
 It checks whether VLCKit can report both counters advancing while playing this

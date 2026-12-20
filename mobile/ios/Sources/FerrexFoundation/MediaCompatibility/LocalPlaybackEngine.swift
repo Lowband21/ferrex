@@ -1,4 +1,5 @@
 #if os(iOS)
+import AVKit
 import Foundation
 import UIKit
 import VLCKit
@@ -26,6 +27,11 @@ public final class LocalPlaybackEngine {
         public let ended: Bool
     }
     public let view = UIView()
+    private var drawable: LocalPlayerDrawable?
+    var onPictureCommand: (@MainActor (NativeMediaSession.RemoteCommand) -> Void)?
+    var pictureInPictureAvailable: Bool { authorized && drawable?.available == true }
+    func startPictureInPicture() { if authorized { drawable?.start() } }
+    func stopPictureInPicture() { drawable?.stop() }
     public var onObservation: (@MainActor (Observation) -> Void)?
     public var onFailure: (@MainActor (LocalMediaError) -> Void)?
     // Transport-only terminal hook: retire ticket timers after natural EOF.
@@ -35,7 +41,14 @@ public final class LocalPlaybackEngine {
     private var stream: SeekableMediaInputStream?
     private var retiring: VLCMediaPlayer?
     private var timer: Timer?
-    private var generation = UUID()
+    private let notifications = NativeNotificationSubscriptions()
+    private(set) var synchronizationObservation: NativeMediaSession.Observation?
+    private var priorPoll: (time: UInt64, position: UInt64)?
+    private(set) var rate: Float = 1
+    private var normalVolume: Int32?
+    private var gain: Float = 1
+    private(set) var generation = UUID()
+    var videoSize: CGSize { player?.videoSize ?? .zero }
     private var deadline: ContinuousClock.Instant?
     private var authorization: (@Sendable () -> Bool)?
     private let clock = ContinuousClock()
@@ -71,8 +84,41 @@ public final class LocalPlaybackEngine {
         media.addOption(":start-paused")
         // Require the modern CoreMedia output. Its native pixel-buffer color/HDR
         // metadata path must not silently fall back to the legacy OpenGL view.
-        let native = VLCMediaPlayer(options: ["--vout=samplebufferdisplay", "--no-video-title-show", "--no-sub-autodetect-file", "--avcodec-threads=2"])
-        let surface = UIView(frame: view.bounds)
+        // Leave software-decoder parallelism to VLC's CPU and codec limits.
+        // A fixed two-worker cap also applied to high-bitrate fallback video.
+        let native = VLCMediaPlayer(options: ["--vout=samplebufferdisplay", "--no-video-title-show", "--no-sub-autodetect-file"])
+        // VLCKit returns its last interpolated time, normally refreshed only
+        // once per second. Date each clock event where it arrives. Polling
+        // that cached value on the party timer creates artificial drift.
+        native.timeChangeUpdateInterval = 0.05
+        native.minimalTimePeriod = 100_000
+        notifications.append(NotificationCenter.default.addObserver(
+            forName: VLCMediaPlayer.timeChangedNotification, object: native, queue: nil
+        ) { @Sendable [weak self] _ in
+            // The interpolation timer runs on main. Discontinuities and
+            // preroll can post synchronously inside a libVLC operation.
+            // Sending those posts through OperationQueue.main would wait
+            // for the UI while the UI can be waiting for that same decoder.
+            // The common-mode poll below picks up changes between ticks.
+            guard Thread.isMainThread else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.generation == attempt else { return }
+                self.timeChanged()
+            }
+        })
+        let surface: UIView
+        if AVPictureInPictureController.isPictureInPictureSupported() {
+            let output = LocalPlayerDrawable(frame: view.bounds)
+            output.decoder = native
+            output.command = { [weak self] command in
+                guard let self, self.generation == attempt, self.authorized else { return }
+                self.onPictureCommand?(command)
+            }
+            drawable = output
+            surface = output
+        } else {
+            surface = UIView(frame: view.bounds)
+        }
         surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         surface.backgroundColor = .black
         view.addSubview(surface)
@@ -137,6 +183,44 @@ public final class LocalPlaybackEngine {
         guard player.isSeekable else { throw LocalMediaError.notSeekable }
         priorAudio = nil
         player.time = VLCTime(number: NSNumber(value: Int64(seconds * 1000)))
+        // Setting time can synchronously post the old clock before the
+        // asynchronous seek lands. Require a subsequent native observation.
+        synchronizationObservation = nil
+        priorPoll = nil
+    }
+
+    private func timeChanged() {
+        guard authorized, let player, player.state == .playing,
+              let milliseconds = player.time.value?.doubleValue,
+              milliseconds.isFinite, milliseconds >= 0, milliseconds < Double(UInt64.max) / 1000 else { return }
+        let position = UInt64(milliseconds * 1000)
+        if let last = synchronizationObservation, last.playing, last.positionUS == position { return }
+        synchronizationObservation = .init(positionUS: position, durationUS: nil, playing: true, rate: Double(rate),
+                                           observedAtContinuousUS: HostClock.sample().continuousUS, timingUncertaintyUS: 1_000)
+    }
+
+    func setRate(_ value: Float) {
+        guard authorized, let player, rate != value else { return }
+        player.rate = value
+        rate = value
+    }
+
+    // The acquisition envelope belongs only to this decoder. Do not change
+    // the system output, the user's mute choice, or the idle AVPlayer.
+    func setGain(_ value: Float) {
+        guard authorized else { return }
+        gain = value
+        applyGain()
+    }
+    private func applyGain() {
+        guard gain != 1 || normalVolume != nil, let audio = player?.audio else { return }
+        if normalVolume == nil {
+            let volume = audio.volume
+            guard volume >= 0 else { return } // audio output not installed yet
+            normalVolume = volume
+        }
+        if let normalVolume { audio.volume = Int32((Float(normalVolume) * gain).rounded()) }
+        if gain == 1 { normalVolume = nil }
     }
     private func rebaseAudio(_ player: VLCMediaPlayer) {
         let stats = player.media?.statistics
@@ -241,11 +325,19 @@ public final class LocalPlaybackEngine {
     /// synchronously denies reads, clears the visible frame and detaches output.
     public func invalidate() {
         generation = UUID()
+        notifications.cancel()
+        synchronizationObservation = nil
+        priorPoll = nil
+        rate = 1
+        normalVolume = nil
+        gain = 1
         recovery = AudioSelectionRecovery()
         priorAudio = nil
         explicitAudioChoice = false
         deadline = nil
         authorization = nil
+        drawable?.retire()
+        drawable = nil
         timer?.invalidate(); timer = nil
         stream?.close(); stream = nil
         if let player {
@@ -268,15 +360,44 @@ public final class LocalPlaybackEngine {
         guard authorized, let player else { invalidate(); onFailure?(.revoked); return }
         if let failure = Self.readFailure(stream) { invalidate(); onFailure?(failure); return }
         if player.state == .error { invalidate(); onFailure?(.invalidResponse); return }
-        let stats = player.media?.statistics
-        let milliseconds = player.time.value?.doubleValue ?? 0
-        let duration = player.media?.length.value?.doubleValue
+        if gain != 1 && normalVolume == nil { applyGain() }
+        let media = player.media
+        let stats = media?.statistics
+        let milliseconds = player.time.value?.doubleValue ?? .nan
+        let duration = media?.length.value?.doubleValue
         let durationUS = duration.flatMap { $0.isFinite && $0 > 0 && $0 < Double(UInt64.max) / 1000 ? UInt64($0 * 1000) : nil }
-        if player.isPlaying { didPlay = true }
-        let ended = didPlay && player.state == .stopped
+        let state = player.state
+        let validTime = milliseconds.isFinite && milliseconds >= 0 && milliseconds < Double(UInt64.max) / 1000
+        let position = validTime ? UInt64(milliseconds * 1000) : 0
+        let now = HostClock.sample().continuousUS
+        if state == .paused && validTime {
+            // A paused clock is stationary and its interpolation timer stops.
+            synchronizationObservation = .init(positionUS: position, durationUS: durationUS, playing: false,
+                                               rate: 0, observedAtContinuousUS: now, timingUncertaintyUS: 1_000)
+        } else if state == .playing, validTime, let previous = priorPoll, previous.position != position,
+                  now > previous.time, now - previous.time <= 250_000,
+                  synchronizationObservation?.positionUS != position,
+                  (synchronizationObservation?.observedAtContinuousUS ?? 0) < previous.time {
+            // VLCKit's interpolation timer runs in the default run-loop mode.
+            // During touch tracking only raw decoder updates may arrive. A
+            // changed timestamp belongs between these two common-mode polls.
+            // Carry that interval as uncertainty instead of claiming the
+            // precision of a timed callback or reporting a false stall.
+            let half = (now - previous.time) / 2
+            synchronizationObservation = .init(positionUS: position, durationUS: durationUS, playing: true,
+                                               rate: Double(rate), observedAtContinuousUS: now - half,
+                                               timingUncertaintyUS: half + 1_000)
+        }
+        priorPoll = state == .playing && validTime ? (now, position) : nil
+        let advancing = synchronizationObservation.map {
+            $0.playing && now >= $0.observedAtContinuousUS && now - $0.observedAtContinuousUS < 500_000
+        } ?? false
+        let playing = state == .playing && advancing
+        if playing { didPlay = true }
+        let ended = didPlay && state == .stopped
         let observedGeneration = generation
-        onObservation?(Observation(positionUS: milliseconds.isFinite && milliseconds >= 0 && milliseconds < Double(UInt64.max) / 1000 ? UInt64(milliseconds * 1000) : 0,
-                                   durationUS: durationUS, playing: player.isPlaying,
+        drawable?.observe(positionUS: position, durationUS: durationUS, playing: playing)
+        onObservation?(Observation(positionUS: position, durationUS: durationUS, playing: playing,
                                    decodedVideo: stats?.decodedVideo ?? 0, hasStatistics: stats != nil,
                                    decodedAudio: stats?.decodedAudio ?? 0,
                                    playedAudioBuffers: stats?.playedAudioBuffers ?? 0, readBytes: stats?.readBytes ?? 0,

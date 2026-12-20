@@ -189,6 +189,17 @@ final class WatchParty {
         control(.seek(item: media.item, us: us))
     }
 
+    /// During a stall the local frame can be far behind the room. A relative
+    /// skip should move everyone from the shared playhead, even before this
+    /// installation's first observed frame.
+    func skip(by delta: Double) {
+        guard let room, let media = room.media, delta.isFinite else { return }
+        guard let clock = link.estimate(now()) else { open(); return }
+        let us = remoteTimelinePosition(timeline: room.timeline, serverUs: clock.serverUs)
+        let target = max(0, Double(us) / 1_000_000 + delta)
+        seek(to: media.durationUs.map { min(target, Double($0) / 1_000_000) } ?? target)
+    }
+
     private func control(_ action: FerrexRemoteCoreFfi.Action) {
         guard let room else { return }
         guard canControl else { open(); return }

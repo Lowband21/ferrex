@@ -11,7 +11,9 @@ final class SeekableMediaInputStreamTests: XCTestCase {
             try lock.withLock {
                 guard !revoked else { throw LocalMediaError.revoked }
                 guard offset < data.count else { return Data() }
-                return data.subdata(in: Int(offset)..<min(Int(offset) + count, data.count))
+                // A cache hit can be a view into a validated block with a
+                // nonzero startIndex. The decoder must receive that slice.
+                return data[Int(offset)..<min(Int(offset) + count, data.count)]
             }
         }
         func invalidate() { lock.withLock { revoked = true } }

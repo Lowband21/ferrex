@@ -1,145 +1,173 @@
-import AVFoundation
 import SwiftUI
-import UIKit
+import FerrexDesign
 import FerrexFoundation
 
-/// The full-screen player: the engine's surface, Rust's resolving copy, the
-/// transport controls (play and pause, back 10 s and forward 30 s as
-/// Android's player, a scrubber that seeks on release and shows the player's
-/// own position), a buffering indicator and the failure panel. Controls hide
-/// after a few seconds of playing; a tap brings them back.
+/// The picture recognizer is a sibling behind the controls. A button, a
+/// sheet or a thumb drag never also toggles visibility.
 struct PlayerScreen: View {
     let controller: PlayerController
-    @State private var controlsVisible = true
-    @State private var scrub: Double?
-    @State private var showsEvidence = false
+    @State private var display = PlayerDisplay()
+    @State private var visible = true
+    @State private var scrubbing = false
+    @State private var choosingRoute = false
+    @State private var sheet: PlayerSheet?
+    @State private var interaction = 0
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            PlayerSurface(engine: controller.engine, owner: controller.owner)
+            PlayerSurface(controller: controller, display: display)
                 .ignoresSafeArea()
+                .allowsHitTesting(false)
                 .accessibilityHidden(true)
             content
             if let party = controller.party { WatchPartyStatus(party: party) }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { controlsVisible.toggle() }
-        .statusBarHidden(!controlsVisible)
+        .tint(.ferrex(.accent))
+        .statusBarHidden(!visible)
+        .persistentSystemOverlays(visible ? .automatic : .hidden)
         .watchPartySheet(controller.party, player: true)
-        .sheet(isPresented: $showsEvidence) { PlaybackEvidenceView(owner: controller.owner) }
-        .task(id: hideKey) {
-            guard controlsVisible, controller.status == .playing, scrub == nil, controller.party?.showing != true else { return }
-            try? await Task.sleep(for: .seconds(4))
-            if !Task.isCancelled { controlsVisible = false }
+        .sheet(item: $sheet) { choice in
+            PlayerOptions(choice: choice, controller: controller, display: display,
+                          generation: controller.playbackGeneration)
+        }
+        .alert("Playback", isPresented: Binding(get: { display.message != nil }, set: { if !$0 { display.message = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(display.message ?? "") }
+        .onChange(of: controller.playbackGeneration) { _, _ in
+            sheet = nil
+            scrubbing = false
+            choosingRoute = false
+            show()
+        }
+        .onChange(of: controller.status) { _, status in
+            if status != .playing && status != .buffering { show() }
+            if case .failed = status { sheet = nil }
+        }
+        .onChange(of: voiceOver) { _, enabled in if enabled { show() } }
+        .task(id: hideAfter) {
+            guard let ticket = hideAfter else { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            if ticket == hideAfter { visible = false }
         }
     }
 
-    /// Restarts the hide timer whenever what the controls show changes.
-    private var hideKey: String { "\(controlsVisible)-\(controller.status)-\(scrub != nil)-\(controller.party?.showing == true)" }
+    /// Only user activity or playback state affects this task. Position
+    /// updates are isolated to PlayerTimeline.
+    private var hideAfter: Int? {
+        guard visible, controller.status == .playing, !scrubbing, !voiceOver,
+              sheet == nil, !choosingRoute, controller.party?.showing != true,
+              display.message == nil else { return nil }
+        return interaction
+    }
+
+    private func show() {
+        interaction &+= 1
+        visible = true
+    }
 
     @ViewBuilder
     private var content: some View {
         switch controller.status {
         case .failed(let failure):
             PlayerFailurePanel(failure: failure, title: controller.title, canRetry: controller.canRetry,
-                               retry: { controller.retry() }, close: { controller.close() })
-        case .resolving(let copy):
-            VStack(spacing: 16) {
-                header
-                Spacer()
-                ProgressView().controlSize(.large).tint(.white)
-                Text(copy).font(.callout).foregroundStyle(.white.opacity(0.85))
-                Spacer()
+                               retry: controller.retry, close: controller.close)
+        case .idle, .resolving, .loading:
+            VStack(spacing: 12) {
+                ProgressView().controlSize(.large).tint(.white).accessibilityLabel("Loading")
+                if case .resolving(let copy) = controller.status { Text(copy).font(.callout) }
             }
+            .foregroundStyle(.white)
             .padding()
-        default:
-            ZStack {
-                if controller.status == .loading || controller.status == .buffering {
-                    ProgressView().controlSize(.large).tint(.white)
-                        .accessibilityLabel("Loading")
+            VStack { header; Spacer() }
+        case .buffering, .playing, .paused:
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
+                .onTapGesture {
+                    guard !scrubbing, !voiceOver else { return }
+                    if visible && !needsAudioRetry { visible = false } else { show() }
                 }
-                if controlsVisible || needsAudioRetry { controls }
-                if needsAudioRetry {
-                    VStack {
-                        Text("Audio could not start. Tap Play to retry.")
-                            .multilineTextAlignment(.center)
-                            .padding(10)
-                            .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
-                            .foregroundStyle(.white)
-                            .padding(.top, 80)
-                        Spacer()
-                    }
+                .accessibilityHidden(true)
+            if visible || needsAudioRetry {
+                controls
+            } else if controller.status == .buffering {
+                ProgressView().controlSize(.large).tint(.white)
+                    .accessibilityLabel("Buffering")
                     .allowsHitTesting(false)
-                }
             }
         }
     }
 
-    // The controls may have hidden before an automatic resume was refused.
     private var needsAudioRetry: Bool {
         guard controller.status == .paused, let session = controller.owner.sound?.session else { return false }
         return session == .configurationFailed || session == .activationFailed
     }
 
-    private var header: some View {
-        HStack(spacing: 12) {
-            Button { controller.close() } label: {
-                Image(systemName: "xmark")
-                    .font(.title3.weight(.semibold))
-                    .frame(width: 44, height: 44)
+    private var controls: some View {
+        VStack(spacing: 0) {
+            header
+            if needsAudioRetry {
+                Text("Audio could not start. Tap Play to retry.")
+                    .font(.callout).multilineTextAlignment(.center)
+                    .padding(8).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
+                    .allowsHitTesting(false)
             }
-            .accessibilityLabel(controller.party?.room?.programme == nil ? "Close player" : "Browse and stay in the party")
-            Text(controller.title)
-                .font(.headline)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            if let party = controller.party, controller.engine != nil || party.room != nil {
-                ShellIconButton(symbol: party.room == nil ? "person.2" : "person.2.fill",
-                                label: "Watch party", action: party.open)
-                    .accessibilityIdentifier("watch-party-open")
-            }
+            Spacer(minLength: 0)
+            transport
+            Spacer(minLength: 0)
             if controller.engine != nil {
-                Button { showsEvidence = true } label: {
-                    Image(systemName: "waveform.circle")
-                        .font(.title2)
-                        .frame(width: 44, height: 44)
+                VStack(spacing: 0) {
+                    PlayerTimeline(controller: controller, scrubbing: $scrubbing, interacted: show)
+                        .id(controller.playbackGeneration)
+                    actions
                 }
-                .accessibilityLabel("Playback details")
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 4)
+                .background {
+                    LinearGradient(colors: [.clear, .black.opacity(0.74), .black.opacity(0.9)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .ignoresSafeArea().allowsHitTesting(false)
+                }
             }
         }
         .foregroundStyle(.white)
     }
 
-    private var controls: some View {
-        VStack(spacing: 0) {
-            header
-                .padding(.horizontal)
-                .padding(.top, 8)
-                .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom))
-            Spacer()
-            HStack(spacing: 48) {
-                Button { controller.skip(by: -10) } label: {
-                    Image(systemName: "gobackward.10").font(.title)
-                }
-                .accessibilityLabel("Back 10 seconds")
-                Button { controller.togglePlay() } label: {
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill").font(.system(size: 44))
-                }
-                .accessibilityLabel(Text(verbatim: isPlaying ? "Pause" : "Play"))
-                Button { controller.skip(by: 30) } label: {
-                    Image(systemName: "goforward.30").font(.title)
-                }
-                .accessibilityLabel("Forward 30 seconds")
+    private var header: some View {
+        HStack(spacing: 4) {
+            button("xmark", controller.party?.room?.programme == nil ? "Close player" : "Browse and stay in the party",
+                   action: controller.close)
+            Text(controller.title)
+                .font(.headline).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+                .allowsHitTesting(false)
+            if controller.status == .buffering {
+                ProgressView().tint(.white).accessibilityLabel("Buffering").padding(.horizontal, 6)
+                    .allowsHitTesting(false)
             }
-            .foregroundStyle(.white)
-            .opacity(controller.status == .loading ? 0 : 1)
-            Spacer()
-            scrubber
-                .padding(.horizontal)
-                .padding(.bottom, 12)
-                .background(LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom))
+            if let store = controller.preferences {
+                let locked = store.value(SettingsPreferenceKeys.playerOrientation).locked
+                button(locked ? "lock.rotation" : "lock.open",
+                       locked ? "Unlock rotation" : "Lock rotation") { display.lock(store) }
+            }
+            if let party = controller.party, controller.engine != nil || party.room != nil {
+                button(party.room == nil ? "person.2" : "person.2.fill", "Watch party", action: party.open)
+                    .accessibilityIdentifier("watch-party-open")
+            }
+            if controller.engine != nil {
+                button("waveform.circle", "Playback details") { sheet = .details }
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background {
+            LinearGradient(colors: [.black.opacity(0.86), .clear], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea().allowsHitTesting(false)
         }
     }
 
@@ -148,146 +176,102 @@ struct PlayerScreen: View {
         return controller.status == .playing || controller.status == .buffering
     }
 
-    private var scrubber: some View {
-        let duration = controller.position?.duration ?? 0
-        let shown = scrub ?? controller.position?.seconds ?? 0
-        return VStack(spacing: 4) {
-            Slider(value: Binding(get: { min(shown, max(duration, 1)) }, set: { scrub = $0 }),
-                   in: 0...max(duration, 1),
-                   onEditingChanged: { editing in
-                       guard !editing, let target = scrub else { return }
-                       controller.seek(to: target)
-                       scrub = nil
-                   })
-                .tint(.white)
-                .disabled(duration <= 0)
-                .accessibilityLabel("Position")
-                .accessibilityValue("\(PlayerClock.label(shown)) of \(PlayerClock.label(duration))")
-            HStack {
-                Text(PlayerClock.label(shown))
-                Spacer()
-                Text("-" + PlayerClock.label(max(0, duration - shown)))
-            }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.85))
-            .accessibilityHidden(true)
-        }
-    }
-}
-
-/// Why playback stopped, with Retry when it can help and Close.
-struct PlayerFailurePanel: View {
-    let failure: PlayerFailure
-    let title: String
-    let canRetry: Bool
-    let retry: () -> Void
-    let close: () -> Void
-
-    var body: some View {
-        VStack(spacing: 20) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.largeTitle)
-                .accessibilityHidden(true)
-            if !title.isEmpty {
-                Text(title).font(.headline).multilineTextAlignment(.center)
-            }
-            Text(failure.message)
-                .font(.body)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.white.opacity(0.85))
-            HStack(spacing: 16) {
-                if canRetry {
-                    Button("Retry", action: retry)
-                        .buttonStyle(.borderedProminent)
+    private var transport: some View {
+        let queue = controller.canChangePlayback ? controller.episodes : nil
+        let generation = controller.playbackGeneration
+        return HStack(spacing: 0) {
+            if let queue {
+                button("backward.end.fill", "Previous episode", size: 48) {
+                    controller.jump(to: queue.index - 1, generation: generation)
                 }
-                Button("Close", action: close)
-                    .buttonStyle(.bordered)
+                .disabled(queue.index == 0)
             }
-        }
-        .foregroundStyle(.white)
-        .padding(32)
-        .frame(maxWidth: 480)
-    }
-}
-
-/// The engine's own surface: an `AVPlayerLayer` for AVPlayer, or the local
-/// decoder's view (its CoreMedia sample-buffer output), never both.
-struct PlayerSurface: UIViewRepresentable {
-    let engine: NativePlaybackEngine?
-    let owner: any PlaybackOwnerPort
-
-    func makeUIView(context: Context) -> PlayerSurfaceView { PlayerSurfaceView() }
-
-    func updateUIView(_ view: PlayerSurfaceView, context: Context) {
-        view.show(engine: engine, owner: owner)
-    }
-
-    static func dismantleUIView(_ view: PlayerSurfaceView, coordinator: ()) {
-        view.detach()
-    }
-}
-
-final class PlayerSurfaceView: UIView {
-    private let playerLayer = AVPlayerLayer()
-    private weak var hosted: UIView?
-    private weak var owner: (any PlaybackOwnerPort)?
-    private var displayObservation: NSKeyValueObservation?
-    private var binding = UUID()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .black
-        playerLayer.videoGravity = .resizeAspect
-        layer.addSublayer(playerLayer)
-    }
-
-    required init?(coder: NSCoder) {
-        nil
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        playerLayer.frame = bounds
-        hosted?.frame = bounds
-    }
-
-    func detach() {
-        binding = UUID()
-        displayObservation?.invalidate()
-        displayObservation = nil
-        playerLayer.player = nil
-        owner = nil
-        if let hosted, hosted.superview === self { hosted.removeFromSuperview() }
-        hosted = nil
-    }
-
-    func show(engine: NativePlaybackEngine?, owner: any PlaybackOwnerPort) {
-        if engine == .local {
-            if playerLayer.player != nil { detach() }
-            let local = owner.localSurface
-            if local.superview !== self {
-                local.removeFromSuperview()
-                local.frame = bounds
-                local.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                addSubview(local)
+            if controller.engine != nil {
+                Spacer(minLength: 4)
+                button("gobackward.15", "Back 15 seconds", size: 54) { controller.skip(by: -15) }
+                    .accessibilityIdentifier("player-back")
+                Spacer(minLength: 4)
             }
-            hosted = local
-        } else if engine == .primary {
-            guard self.owner !== owner || playerLayer.player !== owner.player else { return }
-            detach()
-            self.owner = owner
-            playerLayer.player = owner.player
-            let active = binding
-            displayObservation = playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] _, _ in
-                Task { @MainActor [weak self] in
-                    guard let self, self.binding == active, self.playerLayer.isReadyForDisplay,
-                          let owner = self.owner, self.playerLayer.player === owner.player,
-                          let item = owner.player.currentItem else { return }
-                    owner.primaryDisplayReady(item)
+            button(isPlaying ? "pause.fill" : "play.fill", isPlaying ? "Pause" : "Play",
+                   size: 68, action: controller.togglePlay)
+                .accessibilityIdentifier("player-play")
+            if controller.engine != nil {
+                Spacer(minLength: 4)
+                button("goforward.30", "Forward 30 seconds", size: 54) { controller.skip(by: 30) }
+                    .accessibilityIdentifier("player-forward")
+                Spacer(minLength: 4)
+            }
+            if let queue {
+                button("forward.end.fill", "Next episode", size: 48) {
+                    controller.jump(to: queue.index + 1, generation: generation)
                 }
+                .disabled(queue.index + 1 == queue.entries.count)
             }
-        } else {
-            detach()
         }
+        .frame(maxWidth: queue == nil ? 310 : 420)
+        .padding(.horizontal, 8)
+    }
+
+    private var actions: some View {
+        HStack(spacing: 0) {
+            button("captions.bubble", "Audio and subtitles") { sheet = .tracks }
+                .accessibilityIdentifier("player-tracks")
+            if controller.canChangePlayback {
+                Spacer(minLength: 0)
+                Button { show(); sheet = .speed } label: {
+                    Text(PlayerOptions.rateLabel(controller.owner.rate))
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Playback speed")
+                .accessibilityValue(PlayerOptions.rateLabel(controller.owner.rate))
+                if controller.episodes != nil {
+                    Spacer(minLength: 0)
+                    button("list.number", "Episodes") { sheet = .episodes }
+                }
+            } else if let party = controller.party, party.room?.programme != nil {
+                Spacer(minLength: 0)
+                button("list.number", "Watch party queue") {
+                    party.panel = .queue
+                    party.open()
+                }
+                .disabled(party.checking || party.state.reconnecting)
+            }
+            Spacer(minLength: 0)
+            button("arrow.up.left.and.arrow.down.right", "Picture size") { sheet = .sizing }
+                .accessibilityValue(display.sizing.rawValue)
+            if controller.canChangePlayback {
+                if controller.engine == .primary ? display.pictureInPicturePossible : controller.owner.localPictureInPictureAvailable {
+                    Spacer(minLength: 0)
+                    button("pip.enter", "Picture in Picture") {
+                        if controller.engine == .primary { display.surface?.startPictureInPicture() }
+                        else { controller.owner.startLocalPictureInPicture() }
+                    }
+                }
+                Spacer(minLength: 0)
+                PlayerRoutePicker(presented: $choosingRoute)
+                    .frame(width: 44, height: 44)
+                    .onDisappear { choosingRoute = false }
+            }
+        }
+        .frame(maxWidth: 540)
+    }
+
+    private func button(_ image: String, _ label: String, size: CGFloat = 44,
+                        action: @escaping @MainActor () -> Void) -> some View {
+        Button {
+            show()
+            action()
+        } label: {
+            Image(systemName: image)
+                .font(.system(size: size >= 60 ? 32 : (size >= 54 ? 27 : 19), weight: .semibold))
+                .frame(width: size, height: size)
+                .background(.black.opacity(size > 44 ? 0.62 : 0), in: Circle())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: label))
     }
 }
