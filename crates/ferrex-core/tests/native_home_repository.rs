@@ -1686,6 +1686,7 @@ async fn home_channels_empty(
             current_turn: None,
             previous_item: None,
             next_item: None,
+            item_replay: false,
             item_index: 0,
             position_ms: 0,
             duration_ms: None,

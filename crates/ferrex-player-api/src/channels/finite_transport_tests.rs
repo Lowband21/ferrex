@@ -366,6 +366,7 @@ async fn finite_mode_preserves_authoritative_mode_and_unwraps_only_finite_sessio
         },
         previous_item: None,
         next_item: None,
+        item_replay: false,
         current_turn: None,
         item_index: 0,
         position_ms: 0,

@@ -303,6 +303,10 @@ pub struct PersonalChannelSessionV2 {
     /// Committed forward navigation target, including replay history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_item: Option<CommittedTurnItem>,
+    /// The scheduler is suspended while navigating previously delivered
+    /// titles. NextItem is valid here, but SkipTurn would discard the cursor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub item_replay: bool,
     pub item_index: u16,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
@@ -310,6 +314,35 @@ pub struct PersonalChannelSessionV2 {
     pub source_states: Vec<PersonalSourceState>,
     pub future: ChannelForecastV2,
 }
+
+impl PersonalChannelSessionV2 {
+    /// A repeated title can be two independent deliveries. A withdrawal in
+    /// any copy of one occurrence suppresses all copies of that occurrence.
+    pub fn item_withdrawn(&self, occurrence: Uuid) -> bool {
+        self.current_turn
+            .iter()
+            .flat_map(|turn| &turn.items)
+            .chain(self.previous_item.iter())
+            .chain(self.next_item.iter())
+            .any(|item| {
+                item.occurrence_id == occurrence && item.notice.is_some()
+            })
+    }
+
+    /// Older servers only signal replay when the next delivery is
+    /// outside the current turn. A single-item turn alone is not a replay.
+    pub fn replaying_item(&self) -> bool {
+        self.item_replay
+            || self.next_item.as_ref().is_some_and(|next| {
+                self.current_turn.as_ref().is_some_and(|turn| {
+                    turn.items
+                        .iter()
+                        .all(|item| item.occurrence_id != next.occurrence_id)
+                })
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", content = "session", rename_all = "snake_case")]
 pub enum ChannelSessionDocument {

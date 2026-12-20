@@ -1988,6 +1988,8 @@ async fn item_next_stays_inside_turn_is_noncompleting_and_paused_previous_replay
     let original_turn = first.viewing_binding.turn_id;
     let mode = repo.mode_negotiated(user, negotiation()).await?.mode;
     let session = repo.personal_session(user, def.id, negotiation()).await?;
+    assert!(!session.replaying_item());
+    assert!(serde_json::to_value(&session)?.get("item_replay").is_none());
     assert!(session.previous_item.is_none());
     assert_eq!(session.next_item.unwrap().media_id, show.episodes[1]);
     let request = PersonalChannelCommandRequest {
@@ -2039,6 +2041,14 @@ async fn item_next_stays_inside_turn_is_noncompleting_and_paused_previous_replay
     )
     .await?;
     let first_replay = previous.directive.unwrap();
+    let retained = previous.session.as_ref().unwrap();
+    assert!(retained.item_replay);
+    let mut legacy = serde_json::to_value(retained)?;
+    legacy.as_object_mut().unwrap().remove("item_replay");
+    assert!(
+        serde_json::from_value::<PersonalChannelSessionV2>(legacy)?
+            .replaying_item()
+    );
     assert_eq!(first_replay.ticket.media_id, first.ticket.media_id);
     assert_eq!(first_replay.ticket.resume_position_ms, 0);
     assert_ne!(
@@ -2083,6 +2093,12 @@ async fn item_next_stays_inside_turn_is_noncompleting_and_paused_previous_replay
     .unwrap();
     assert_eq!(third.ticket.media_id, show.episodes[2]);
     assert_eq!(third.viewing_binding.turn_id, original_turn);
+    assert!(
+        !repo
+            .personal_session(user, def.id, negotiation())
+            .await?
+            .replaying_item()
+    );
     for media in &show.episodes {
         assert_eq!(global(&watch, &corpus, *media).await?.completion_count, 0);
     }
@@ -2159,6 +2175,8 @@ async fn previous_crosses_actual_turn_visits_and_fresh_replays_preserve_complete
         .directive
         .unwrap();
         assert_eq!(third.ticket.media_id, c.episodes[0]);
+        let live = repo.personal_session(user, def.id, negotiation()).await?;
+        assert!(live.next_item.is_none() && !live.replaying_item());
         let back_b = cmd(
             &repo,
             user,
@@ -2245,6 +2263,31 @@ async fn previous_crosses_actual_turn_visits_and_fresh_replays_preserve_complete
         .directive
         .unwrap();
         assert_eq!(forward_c.ticket.media_id, c.episodes[0]);
+        // Same programme, same one-title shape and neither has a next
+        // delivery. Only replay must hide the whole-turn skip.
+        let last = repo.personal_session(user, def.id, negotiation()).await?;
+        assert!(last.next_item.is_none() && last.item_replay);
+        assert!(last.replaying_item());
+        assert!(
+            cmd(
+                &repo,
+                user,
+                device,
+                &def,
+                PersonalChannelCommand::SkipTurn {
+                    ticket: forward_c.clone(),
+                    observation: None
+                },
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            repo.personal_session(user, def.id, negotiation())
+                .await?
+                .revision,
+            last.revision
+        );
         assert_ne!(
             forward_c.viewing_binding.viewing_id,
             third.viewing_binding.viewing_id

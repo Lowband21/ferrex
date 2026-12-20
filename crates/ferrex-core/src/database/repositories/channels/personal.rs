@@ -106,6 +106,7 @@ fn empty_session(
         current_turn: None,
         previous_item: None,
         next_item: None,
+        item_replay: false,
         item_index: 0,
         position_ms: 0,
         duration_ms: None,
@@ -2333,6 +2334,9 @@ async fn project_navigation_on(
     owner: Uuid,
     stored: &mut StoredPersonal,
 ) -> Result<()> {
+    // Clients must distinguish a suspended schedule from a normal
+    // one-title turn even when the final replay has no visible successor.
+    stored.session.item_replay = stored.navigation.frontier.is_some();
     stored.session.previous_item = None;
     stored.session.next_item = None;
     if let Some(visit) = stored

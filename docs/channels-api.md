@@ -21,7 +21,11 @@ The trusted proposal adapter additionally binds immutable authoring provenance a
 
 `GET /api/v1/channel-mode` returns mode and sessions, and `GET /api/v1/channels/{id}/session` returns one saved session. Restoring these responses never loads media. A persisted `playing` state records the last accepted command, not proof a player is alive; after restart the desktop requires explicit Resume.
 
-`POST /api/v1/channel-mode/commands` accepts a command ID, expected mode/session revisions, optional expected definition revision, stable device ID, and tagged command. Commands are Start, Resume, TakeOver, Switch, Pause, Exit, Checkpoint, Advance, ApplyUpcoming and LoadFailed.
+`POST /api/v1/channel-mode/commands` accepts a command ID, expected mode/session revisions, optional expected definition revision, stable device ID, and tagged command. The command set depends on channel kind and negotiated capabilities.
+
+With `item_navigation_version` 1, `PreviousItem` and `NextItem` address a delivery by ticket. On a personal channel, Previous follows delivered history and creates a new viewing. Next moves past one title without crediting completion. `SkipTurn` suspends the remainder for a later turn, even if the current title is the last one. Only the server decides where to continue.
+
+A personal session reports `item_replay: true` while playback is retracing earlier deliveries. During replay, use `NextItem` to move forward. The server rejects `SkipTurn` until the schedule resumes. The flag is omitted outside replay. On older servers a `next_item` outside the current turn can also identify a replay. A replay may have no visible successor. Never use a forecast as a substitute for an actual navigation target.
 
 Only an acknowledged `ChannelPlaybackTicket` can drive a channel load. Its directive ID is stable in the receipt; local delivery deduplicates it. Server generation and local engine generation are distinct. `lease_epoch` is optional and absent in v1: ownership changes use the existing generation; no lease timeout is used. Command device identity must match the authenticated device session's persisted client UUID; a payload cannot impersonate another active device. Legacy sessions without that mapping need device-aware sign-in before playback commands. Confirmed observations retain ticket, local generation and sequence; requested seek offsets are never recorded as if observed.
 
