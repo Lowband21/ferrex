@@ -69,7 +69,7 @@ async fn fixture() -> State {
     let ui = &mut state.domains.ui.state;
     ui.scope = Scope::Library(LIBRARY);
     ui.current_library_id = Some(LIBRARY);
-    // Library, then the series, season and episode open as frames.
+    // Season selection belongs to the series frame underneath the episode.
     crate::domains::ui::shell_ui::navigation::stack(
         &mut state,
         &[
@@ -97,12 +97,18 @@ fn assert_origin_restored(state: &State) {
     assert!(
         matches!(ui.view, ViewState::EpisodeDetail { episode_id, .. } if episode_id == EPISODE)
     );
-    assert_eq!(ui.navigation.depth(), 4);
+    assert_eq!(ui.navigation.depth(), 3);
     assert!(matches!(
         crate::domains::ui::shell_ui::navigation::below_view(state),
-        Some(ViewState::SeasonDetail { series_id, season_id })
-            if series_id == SERIES && season_id == SEASON
+        Some(ViewState::SeriesDetail { series_id }) if series_id == SERIES
     ));
+    let series = ui.navigation.view().below.as_ref().unwrap();
+    assert_eq!(
+        ferrex_presentation::navigation::series_selection(series)
+            .unwrap()
+            .season,
+        MediaKey(SEASON.to_uuid())
+    );
     assert_eq!(ui.scope, Scope::Library(LIBRARY));
     assert_eq!(ui.current_library_id, Some(LIBRARY));
     assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(LIBRARY));
@@ -346,8 +352,16 @@ async fn s10_browse_detail_play_stop_back_returns_to_grid_item_and_viewport() {
         );
         assert!(matches!(
             state.domains.ui.state.view,
-            ViewState::SeasonDetail { season_id, .. } if season_id == SEASON
+            ViewState::SeriesDetail { series_id } if series_id == SERIES
         ));
+        assert_eq!(
+            ferrex_presentation::navigation::series_selection(
+                &state.domains.ui.state.navigation.view().top
+            )
+            .unwrap()
+            .season,
+            MediaKey(SEASON.to_uuid())
+        );
         assert_eq!(state.domains.ui.state.navigation.depth(), 2);
         let season_scroll = detail_id(&state);
         assert_eq!(
@@ -394,8 +408,16 @@ async fn s10_browse_detail_play_stop_back_returns_to_grid_item_and_viewport() {
         let back = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
         assert!(matches!(
             state.domains.ui.state.view,
-            ViewState::SeasonDetail { season_id, .. } if season_id == SEASON
+            ViewState::SeriesDetail { series_id } if series_id == SERIES
         ));
+        assert_eq!(
+            ferrex_presentation::navigation::series_selection(
+                &state.domains.ui.state.navigation.view().top
+            )
+            .unwrap()
+            .season,
+            MediaKey(SEASON.to_uuid())
+        );
         assert_eq!(state.domains.ui.state.navigation.depth(), 2);
         assert_eq!(detail_y(&state), SEASON_Y, "{mode:?}");
         assert_eq!(detail_id(&state), season_scroll);
@@ -595,7 +617,7 @@ async fn completed_return_cannot_restore_an_old_user_server_or_api_context() {
             assert_eq!(depth, 1, "another account or server starts at Home");
             assert!(matches!(state.domains.ui.state.view, ViewState::Library));
         } else {
-            assert_eq!(depth, 4, "a new session keeps the frames");
+            assert_eq!(depth, 3, "a new session keeps the frames");
         }
     }
 }
