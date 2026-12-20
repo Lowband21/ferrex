@@ -321,6 +321,30 @@ impl PlayerDomainState {
 
     /// Reusable bounded queue panel; native shells retain focus/scroll ownership.
     pub fn queue_panel(&self, scale: f32) -> Element<'_, PlayerMessage, Theme> {
+        if let Some(token) = self.reviewing_lineup_end() {
+            let actions = row![
+                button(text("Cancel").size(16. * scale))
+                    .padding([10. * scale, 18. * scale])
+                    .on_press(PlayerMessage::CancelLineupEnd(token)),
+                button(text("Skip last title").size(16. * scale))
+                    .style(theme::button_player)
+                    .padding([10. * scale, 18. * scale])
+                    .on_press(PlayerMessage::FinishLineup(token)),
+            ]
+            .spacing(10. * scale)
+            .wrap();
+            let question = column![
+                text("Skip the last title?").size(24. * scale),
+                text("Skipping ends this lineup without marking the title as watched.").size(17. * scale).style(theme::text_muted),
+                actions
+            ].spacing(16. * scale);
+            return container(scrollable(question))
+                .padding(20. * scale)
+                .width(Length::Fixed(520. * scale))
+                .height(Length::Fill)
+                .style(theme::container_settings_panel)
+                .into();
+        }
         let mut content = column![
             row![
                 text(
@@ -333,6 +357,12 @@ impl PlayerDomainState {
                 .width(Length::Fill),
                 self.skip_turn_id().map(|id| button(text("Next turn"))
                     .on_press(PlayerMessage::SkipChannelTurn(id))),
+                self.last_title_id().map(|id| button(
+                    text("Skip last title").size(16. * scale)
+                )
+                .padding([8. * scale, 12. * scale])
+                .style(theme::button_player)
+                .on_press(PlayerMessage::ReviewLineupEnd(id))),
                 button(text("Close")).on_press(PlayerMessage::ToggleQueue)
             ]
             .spacing(8.0 * scale)

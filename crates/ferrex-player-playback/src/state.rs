@@ -71,6 +71,14 @@ impl std::hash::Hash for SeekAmounts {
     }
 }
 
+/// Optional extra control for the local lineup. A followed queue cannot
+/// acquire a control by copying the current row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelLineupAction {
+    SkipTurn,
+    LastTitle,
+}
+
 /// Mutable playback state owned by the playback domain.
 pub struct PlayerDomainState {
     pub(crate) companion_worker_joins:
@@ -187,7 +195,8 @@ pub struct PlayerDomainState {
     pub queue_items: Vec<ferrex_presentation::queue::QueueItem>,
     /// Projection of the server's channel transport capabilities for this queue.
     pub channel_item_navigation: bool,
-    pub channel_allows_turn_skip: bool,
+    pub channel_lineup_action: Option<ChannelLineupAction>,
+    pub(crate) lineup_end: Option<(uuid::Uuid, uuid::Uuid)>,
     pub queue_open: bool,
     pub queue_offset: u32,
     pub queue_catalogue_generation: Option<u64>,
@@ -403,7 +412,8 @@ impl Default for PlayerDomainState {
             queue: None,
             queue_items: Vec::new(),
             channel_item_navigation: false,
-            channel_allows_turn_skip: false,
+            channel_lineup_action: None,
+            lineup_end: None,
             queue_open: false,
             queue_offset: 0,
             queue_catalogue_generation: None,
@@ -443,6 +453,32 @@ impl Default for PlayerDomainState {
     profiling::all_functions
 )]
 impl PlayerDomainState {
+    /// The ordinary Next key stays disabled at the end. Explicitly
+    /// finishing a lineup is a separate choice inside the open panel.
+    pub fn last_title_id(&self) -> Option<uuid::Uuid> {
+        let PlaybackContext::Channel(ticket) = &self.playback_context else {
+            return None;
+        };
+        let queue = self.queue.as_ref()?;
+        (self.queue_open
+            && !self.channel_suspended
+            && self.identified_playback.is_none()
+            && self.channel_lineup_action
+                == Some(ChannelLineupAction::LastTitle)
+            && queue.facts.source
+                == ferrex_presentation::queue::QueueSource::Channel
+            && queue.facts.current_key.as_ref()
+                == Some(&ticket.occurrence_id.to_string()))
+        .then_some(ticket.directive_id)
+    }
+
+    /// A fresh prompt token keeps a late confirmation from answering a
+    /// later prompt, even when playback hasn't left this delivery.
+    pub fn reviewing_lineup_end(&self) -> Option<uuid::Uuid> {
+        let (prompt, delivery) = self.lineup_end?;
+        (self.last_title_id() == Some(delivery)).then_some(prompt)
+    }
+
     /// Keep Next turn separate from Next title. A turn can be
     /// suspended even on its last title, except during item replay.
     pub fn skip_turn_id(&self) -> Option<uuid::Uuid> {
@@ -452,7 +488,7 @@ impl PlayerDomainState {
             return None;
         };
         let queue = self.queue.as_ref()?;
-        (self.channel_item_navigation && self.channel_allows_turn_skip && !self.channel_suspended
+        (self.channel_item_navigation && self.channel_lineup_action == Some(ChannelLineupAction::SkipTurn) && !self.channel_suspended
             && queue.facts.source == ferrex_presentation::queue::QueueSource::Channel && queue.can_next
             && queue.facts.current_key.as_ref() == Some(&ticket.occurrence_id.to_string())
             && matches!(&self.identified_playback,
@@ -524,7 +560,8 @@ impl PlayerDomainState {
         self.channel_suspended = false;
         self.interrupted_channel_directive = None;
         self.channel_item_navigation = false;
-        self.channel_allows_turn_skip = false;
+        self.channel_lineup_action = None;
+        self.lineup_end = None;
         self.playback_context = Default::default();
         self.identified_playback = None;
         self.pending_identified_playback = None;

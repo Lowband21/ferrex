@@ -348,6 +348,7 @@ fn ordinary_input(input: &PlayerMessage) -> bool {
                 | PlayerMessage::NextEpisode
                 | PlayerMessage::PreviousEpisode
                 | PlayerMessage::SkipChannelTurn(_)
+                | PlayerMessage::FinishLineup(_)
                 | PlayerMessage::Reload
                 | PlayerMessage::ChapterSelected(_)
                 | PlayerMessage::EditionSelected(_)
@@ -373,6 +374,7 @@ fn generation_input(input: &PlayerMessage) -> bool {
             | PlayerMessage::NextEpisode
             | PlayerMessage::PreviousEpisode
             | PlayerMessage::SkipChannelTurn(_)
+            | PlayerMessage::FinishLineup(_)
             | PlayerMessage::Reload
             | PlayerMessage::Seek(_)
             | PlayerMessage::SeekTo(_)
@@ -677,6 +679,7 @@ fn changes_output(player: &PlayerMessage) -> bool {
             | PlayerMessage::NextEpisode
             | PlayerMessage::PreviousEpisode
             | PlayerMessage::SkipChannelTurn(_)
+            | PlayerMessage::FinishLineup(_)
             | PlayerMessage::Reload
             | PlayerMessage::PlayExternal
             | PlayerMessage::PlayExternalIfCurrent(_)

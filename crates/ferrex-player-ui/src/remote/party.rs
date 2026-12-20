@@ -1312,6 +1312,7 @@ pub fn intercept(
         | PlayerMessage::NextEpisode
         | PlayerMessage::PreviousEpisode
         | PlayerMessage::SkipChannelTurn(_)
+        | PlayerMessage::FinishLineup(_)
         | PlayerMessage::QueueJump(..)
         | PlayerMessage::PlayExternal
         | PlayerMessage::ToggleShuffle

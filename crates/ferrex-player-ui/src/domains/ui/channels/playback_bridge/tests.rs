@@ -102,6 +102,7 @@ enum DurableControl {
     Next,
     Previous,
     Turn(Uuid),
+    Finish(Uuid),
     Exit,
 }
 
@@ -133,6 +134,13 @@ async fn captured_control(
             crate::domains::player::update::update_player(
                 state,
                 PlayerMessage::PreviousEpisode,
+            )
+            .task
+        }
+        DurableControl::Finish(token) => {
+            crate::domains::player::update::update_player(
+                state,
+                PlayerMessage::FinishLineup(token),
             )
             .task
         }
@@ -508,6 +516,90 @@ async fn previous_replays_the_actual_lineup_occurrence_with_no_series_handoff()
         player.current_media_id = Some(target.media_id);
         active = target;
     }
+}
+
+#[tokio::test]
+async fn finishing_the_last_title_needs_the_current_question_and_never_credits_eof()
+ {
+    use crate::domains::player::update::update_player;
+    let (mut state, ticket) = playing();
+    state.domains.ui.state.channels.personal.item_navigation = true;
+    state.domains.ui.state.channels.mode.sessions[0]
+        .lineup
+        .entries
+        .truncate(1);
+    let mut saved = state.domains.ui.state.channels.mode.clone();
+    let ask = PlayerMessage::ReviewLineupEnd(ticket.directive_id);
+    drop(update_player(&mut state, PlayerMessage::ToggleQueue));
+    drop(update_player(&mut state, ask.clone()));
+    let first = state.domains.player.state.reviewing_lineup_end().unwrap();
+    drop(update_player(
+        &mut state,
+        PlayerMessage::CancelLineupEnd(first),
+    ));
+    drop(update_player(&mut state, ask));
+    let prompt = state.domains.player.state.reviewing_lineup_end().unwrap();
+    assert_ne!(prompt, first);
+    for ignored in [
+        PlayerMessage::FinishLineup(first),
+        PlayerMessage::NextEpisode,
+    ] {
+        let denied = update_player(&mut state, ignored);
+        assert!(iced_runtime::task::into_stream(denied.task).is_none());
+        assert!(!state.domains.player.state.channel_suspended);
+    }
+    assert!(state.domains.ui.state.channels.commands.pending.is_none());
+    let deliveries =
+        captured_control(&mut state, DurableControl::Finish(prompt)).await;
+    assert!(state.domains.player.state.reviewing_lineup_end().is_none());
+    assert_eq!(deliveries.len(), 1);
+    for delivery in deliveries {
+        drop(super::super::update(&mut state, delivery));
+    }
+    for checkpoint in [true, false] {
+        let request = state
+            .domains
+            .ui
+            .state
+            .channels
+            .commands
+            .pending
+            .clone()
+            .unwrap();
+        let transition = apply_channel_command(
+            &mut saved.mode,
+            &mut saved.sessions,
+            &request,
+        )
+        .unwrap();
+        if checkpoint {
+            assert_eq!(
+                transition.watch_observation.unwrap().position_ms,
+                42_000
+            );
+        } else {
+            assert!(matches!(
+                request.command,
+                ChannelCommand::Advance {
+                    reason: ChannelAdvanceReason::UserSkip,
+                    ..
+                }
+            ));
+            assert!(
+                transition.watch_observation.is_none()
+                    && transition.response.directive.is_none()
+            );
+        }
+        drop(super::super::update(
+            &mut state,
+            ChannelsMessage::CommandCompleted(
+                request.command_id,
+                Ok(transition.response),
+            ),
+        ));
+    }
+    assert_eq!(saved.sessions[0].status, ChannelSessionStatus::Exhausted);
+    assert!(state.domains.ui.state.channels.commands.pending.is_none());
 }
 
 #[tokio::test]

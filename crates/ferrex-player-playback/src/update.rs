@@ -739,7 +739,28 @@ where
         {
             return DomainUpdateResult::task(Task::none());
         }
+        PlayerMessage::ReviewLineupEnd(id) => {
+            if state.last_title_id() == Some(*id)
+                && state.reviewing_lineup_end().is_none()
+            {
+                state.lineup_end = Some((uuid::Uuid::new_v4(), *id));
+                state.controls = true;
+            }
+            return DomainUpdateResult::task(Task::none());
+        }
+        PlayerMessage::CancelLineupEnd(token) => {
+            if state.lineup_end.is_some_and(|(shown, _)| shown == *token) {
+                state.lineup_end = None;
+            }
+            return DomainUpdateResult::task(Task::none());
+        }
+        PlayerMessage::FinishLineup(token)
+            if state.reviewing_lineup_end() != Some(*token) =>
+        {
+            return DomainUpdateResult::task(Task::none());
+        }
         PlayerMessage::ToggleQueue => {
+            state.lineup_end = None;
             state.queue_open = !state.queue_open;
             state.controls = true;
             return DomainUpdateResult::task(Task::none());
@@ -818,6 +839,7 @@ where
             | PlayerMessage::NextEpisode
             | PlayerMessage::PreviousEpisode
             | PlayerMessage::SkipChannelTurn(_)
+            | PlayerMessage::FinishLineup(_)
             | PlayerMessage::Reload
             | PlayerMessage::PlayExternal
             | PlayerMessage::PlayExternalIfCurrent(_)
@@ -912,6 +934,14 @@ where
                     observation: None,
                 })
             }
+            PlayerMessage::FinishLineup(token)
+                if state.reviewing_lineup_end() == Some(*token) =>
+            {
+                Some(ChannelCommand::Skip {
+                    ticket: ticket.clone(),
+                    observation: None,
+                })
+            }
             PlayerMessage::SkipChannelTurn(bound)
                 if state.skip_turn_id() == Some(*bound) =>
             {
@@ -934,6 +964,7 @@ where
             // Series navigation/external handoff must never escape the exact lineup.
             PlayerMessage::PreviousEpisode
             | PlayerMessage::SkipChannelTurn(_)
+            | PlayerMessage::FinishLineup(_)
             | PlayerMessage::PlayExternal
             | PlayerMessage::PlayExternalIfCurrent(_)
             | PlayerMessage::ChapterSelected(_)
@@ -963,6 +994,7 @@ where
                 command,
                 ChannelCommand::Navigate { .. } | ChannelCommand::Skip { .. }
             ) {
+                state.lineup_end = None;
                 state.queue_open = false;
             }
             suspend_channel_control(state);
@@ -2288,7 +2320,10 @@ where
         }
 
         // Episode navigation: Next by ordering, Prev = restart or previous by ordering (<5%)
-        PlayerMessage::SkipChannelTurn(_) => {
+        PlayerMessage::FinishLineup(_)
+        | PlayerMessage::ReviewLineupEnd(_)
+        | PlayerMessage::CancelLineupEnd(_)
+        | PlayerMessage::SkipChannelTurn(_) => {
             return DomainUpdateResult::task(Task::none());
         }
         PlayerMessage::NextEpisode => {

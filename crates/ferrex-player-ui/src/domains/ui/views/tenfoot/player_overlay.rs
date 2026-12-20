@@ -96,6 +96,9 @@ enum TrackChoice {
     Queue(String, u64),
     QueuePage(u32),
     SkipTurn(uuid::Uuid),
+    ReviewEnd(uuid::Uuid),
+    CancelEnd(uuid::Uuid),
+    Finish(uuid::Uuid),
     Close(PlayerMenu),
 }
 impl TrackChoice {
@@ -109,6 +112,9 @@ impl TrackChoice {
                 PlayerMessage::QueueJump(key.clone(), *attempt)
             }
             Self::SkipTurn(id) => PlayerMessage::SkipChannelTurn(*id),
+            Self::ReviewEnd(id) => PlayerMessage::ReviewLineupEnd(*id),
+            Self::CancelEnd(token) => PlayerMessage::CancelLineupEnd(*token),
+            Self::Finish(token) => PlayerMessage::FinishLineup(*token),
             Self::QueuePage(offset) => PlayerMessage::QueuePage(*offset),
             Self::Close(PlayerMenu::Queue) => PlayerMessage::ToggleQueue,
             Self::Close(PlayerMenu::Subtitles) => {
@@ -137,6 +143,12 @@ fn track_choices(
 ) -> Vec<TrackChoice> {
     let mut choices = match menu {
         PlayerMenu::Queue => {
+            if let Some(token) = player.reviewing_lineup_end() {
+                return vec![
+                    TrackChoice::CancelEnd(token),
+                    TrackChoice::Finish(token),
+                ];
+            }
             let mut rows: Vec<_> = player
                 .queue
                 .as_ref()
@@ -159,6 +171,9 @@ fn track_choices(
                     queue.entries.iter().position(|row| row.is_current),
                 ) {
                     rows.insert(at + 1, TrackChoice::SkipTurn(id));
+                }
+                if let Some(id) = player.last_title_id() {
+                    rows.push(TrackChoice::ReviewEnd(id));
                 }
                 if queue.offset > 0 {
                     rows.push(TrackChoice::QueuePage(
@@ -197,7 +212,14 @@ fn menu_focus(
     selected: Option<&TrackChoice>,
 ) -> usize {
     let mut runtime = overlay_runtime();
-    let same = runtime.menu == Some(menu);
+    // A mouse click can replace the current remote menu. The first
+    // activation in any new question must land on Cancel.
+    let same = runtime.menu == Some(menu)
+        && (!matches!(choices.first(), Some(TrackChoice::CancelEnd(_)))
+            || runtime
+                .menu_focus
+                .as_ref()
+                .is_some_and(|focus| choices.contains(focus)));
     let index = if same {
         runtime
             .menu_focus
@@ -620,6 +642,9 @@ impl TenFootPlayerInputSnapshot {
                             TrackChoice::Close(_)
                                 | TrackChoice::Subtitle(_)
                                 | TrackChoice::SkipTurn(_)
+                                | TrackChoice::ReviewEnd(_)
+                                | TrackChoice::CancelEnd(_)
+                                | TrackChoice::Finish(_)
                         ) {
                             dismiss_menu_focus(menu);
                         }
@@ -628,7 +653,13 @@ impl TenFootPlayerInputSnapshot {
                 ),
                 SpatialAction::Back | SpatialAction::Menu => {
                     dismiss_menu_focus(menu);
-                    player_message(TrackChoice::Close(menu).message())
+                    if let Some(TrackChoice::CancelEnd(token)) =
+                        self.choices.first()
+                    {
+                        player_message(PlayerMessage::CancelLineupEnd(*token))
+                    } else {
+                        player_message(TrackChoice::Close(menu).message())
+                    }
                 }
                 SpatialAction::Search => {
                     DomainMessage::Ui(UiShellMessage::OpenSearchOverlay.into())
@@ -1146,7 +1177,12 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
     let width = (viewport.width * 0.48)
         .clamp(320.0 * scale, 900.0 * scale)
         .min((viewport.width - 48.0 * scale).max(1.0));
-    let counter = if menu == PlayerMenu::Queue && channel_lineup(player) {
+    let finishing =
+        menu == PlayerMenu::Queue && player.reviewing_lineup_end().is_some();
+    let counter = if finishing {
+        "Skipping ends this lineup without marking the title as watched."
+            .to_owned()
+    } else if menu == PlayerMenu::Queue && channel_lineup(player) {
         let total = player
             .queue
             .as_ref()
@@ -1163,6 +1199,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
         text(match menu {
             PlayerMenu::Subtitles => "Subtitles",
             PlayerMenu::Audio => "Audio tracks",
+            PlayerMenu::Queue if finishing => "Skip the last title?",
             PlayerMenu::Queue if channel_lineup(player) => player
                 .queue
                 .as_ref()
@@ -1185,6 +1222,8 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             TrackChoice::Subtitle(Some(id)) => player.available_subtitle_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_subtitle_track),
             TrackChoice::Audio(id) => player.available_audio_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_audio_track),
             TrackChoice::SkipTurn(_) => "Next turn · Save the rest for later".into(),
+            TrackChoice::ReviewEnd(_) | TrackChoice::Finish(_) => "Skip last title".into(),
+            TrackChoice::CancelEnd(_) => "Cancel".into(),
             TrackChoice::Queue(key, _) => player.queue.as_ref().and_then(|queue|{
                 let (index, row)=queue.entries.iter().enumerate().find(|(_,row)| row.item.key == *key)?;
                 let channel=channel_lineup(player);
@@ -2219,6 +2258,34 @@ mod tests {
             can_previous: true,
             can_next: true,
         }
+    }
+
+    #[test]
+    fn final_title_confirmation_starts_on_cancel_and_back_does_not_end_playback()
+     {
+        let _serial = PLAYER_RUNTIME_TEST_LOCK.lock().unwrap();
+        *overlay_runtime() = OverlayRuntime::default();
+        let token = uuid::Uuid::new_v4();
+        let menu = PlayerMenu::Queue;
+        let previous = [
+            TrackChoice::Queue("one".to_owned(), 1),
+            TrackChoice::ReviewEnd(token),
+        ];
+        menu_focus(menu, &previous, previous.get(1));
+        let prompt = completion_snapshot(
+            Some(menu),
+            vec![TrackChoice::CancelEnd(token), TrackChoice::Finish(token)],
+        );
+        assert!(matches!(prompt.handle_action(SpatialAction::Activate),
+            DomainMessage::Player(PlayerMessage::CancelLineupEnd(id)) if id == token));
+        let _ =
+            prompt.handle_action(SpatialAction::Move(SpatialDirection::Down));
+        assert!(matches!(prompt.handle_action(SpatialAction::Back),
+            DomainMessage::Player(PlayerMessage::CancelLineupEnd(id)) if id == token));
+        let _ =
+            prompt.handle_action(SpatialAction::Move(SpatialDirection::Down));
+        assert!(matches!(prompt.handle_action(SpatialAction::Activate),
+            DomainMessage::Player(PlayerMessage::FinishLineup(id)) if id == token));
     }
 
     #[test]

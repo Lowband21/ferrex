@@ -3,6 +3,7 @@
 use crate::state::State;
 use ferrex_core::player_prelude::{EpisodeID, MediaID, MediaIDLike};
 use ferrex_model::Media;
+use ferrex_player_playback::state::ChannelLineupAction;
 use ferrex_presentation::{
     play_intent::{EpisodeWatch, MediaKey, ms_from_seconds},
     queue::{
@@ -53,11 +54,11 @@ pub(crate) fn upcoming(state: &State) -> Vec<ferrex_remote_core::wire::Item> {
 pub(crate) fn refresh(state: &mut State) {
     let navigate = state.domains.ui.state.channels.personal.item_navigation;
     state.domains.player.state.channel_item_navigation = false;
-    state.domains.player.state.channel_allows_turn_skip = false;
-    if let Some((facts, items, turn_skip)) = channel_queue(state, navigate) {
+    state.domains.player.state.channel_lineup_action = None;
+    if let Some((facts, items, extra)) = channel_queue(state, navigate) {
         let player = &mut state.domains.player.state;
         player.channel_item_navigation = navigate;
-        player.channel_allows_turn_skip = turn_skip;
+        player.channel_lineup_action = extra;
         let cursor = items
             .iter()
             .position(|item| Some(&item.key) == facts.current_key.as_ref())
@@ -241,7 +242,7 @@ pub(crate) fn refresh(state: &mut State) {
 fn channel_queue(
     state: &State,
     navigate: bool,
-) -> Option<(QueueFacts, Vec<QueueItem>, bool)> {
+) -> Option<(QueueFacts, Vec<QueueItem>, Option<ChannelLineupAction>)> {
     use crate::domains::ui::channels::{
         playback_bridge::personal, remote_playback,
     };
@@ -258,18 +259,29 @@ fn channel_queue(
             _ => None,
         })
         .map(|key| key.to_string());
-    let turn_skip = matches!(&session,
-        ferrex_core::api::types::channels::ChannelSessionDocument::Personal(s)
-            if s.current_turn.is_some() && !s.replaying_item());
-    let (facts, items) = document_queue(
-        state,
-        session,
-        title,
-        current,
-        remote_playback::queue_can_next(state),
-        navigate,
-    )?;
-    Some((facts, items, turn_skip))
+    let allow_next = remote_playback::queue_can_next(state);
+    let extra = match &session {
+        ferrex_core::api::types::channels::ChannelSessionDocument::Personal(
+            s,
+        ) if allow_next && s.current_turn.is_some() && !s.replaying_item() => {
+            Some(ChannelLineupAction::SkipTurn)
+        }
+        ferrex_core::api::types::channels::ChannelSessionDocument::Finite(
+            s,
+        ) if allow_next
+            && s.has_started
+            && s.cursor.checked_add(1) == Some(s.lineup.entries.len())
+            && s.lineup.entries.get(s.cursor).is_some_and(|row| {
+                Some(&row.occurrence_id.to_string()) == current.as_ref()
+            }) =>
+        {
+            Some(ChannelLineupAction::LastTitle)
+        }
+        _ => None,
+    };
+    let (facts, items) =
+        document_queue(state, session, title, current, allow_next, navigate)?;
+    Some((facts, items, extra))
 }
 
 pub(crate) fn channel_document_queue(

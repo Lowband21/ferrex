@@ -250,6 +250,7 @@ pub fn update_player(
         PlayerMessage::NextEpisode
             | PlayerMessage::PreviousEpisode
             | PlayerMessage::SkipChannelTurn(_)
+            | PlayerMessage::FinishLineup(_)
     ) && matches!(
         state.domains.player.state.playback_context,
         ferrex_player_playback::channel_mode::PlaybackContext::Channel(_)
@@ -260,6 +261,9 @@ pub fn update_player(
                 == ferrex_presentation::queue::QueueSource::Channel
                 && match &message {
                     PlayerMessage::PreviousEpisode => queue.can_previous,
+                    PlayerMessage::FinishLineup(token) => {
+                        player.reviewing_lineup_end() == Some(*token)
+                    }
                     PlayerMessage::SkipChannelTurn(id) => {
                         player.skip_turn_id() == Some(*id)
                     }

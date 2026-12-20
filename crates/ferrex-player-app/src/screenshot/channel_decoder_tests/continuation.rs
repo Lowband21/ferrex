@@ -482,6 +482,78 @@ fn exercise_channel_end(interrupted: bool) {
         &probe,
         &evidence.join("05-episode-playing-b.png"),
     );
+    // Inspect and cancel the last skip in each real player while the
+    // decoder is held. Both surfaces must leave this delivery for EOF.
+    emulator.update(&program, DomainMessage::Player(PlayerMessage::Pause));
+    pump_until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &probe,
+        "paused last title",
+        Duration::from_secs(5),
+        |v| {
+            v["busy"] == false
+                && v["snapshot"]["state"] == "Paused"
+                && session().ticket.as_ref() == Some(&episode_ticket)
+                && session().position_ms > 0
+        },
+    );
+    let layout = || {
+        DomainMessage::Ui(
+            crate::domains::ui::shell_ui::UiShellMessage::ToggleInterfaceMode
+                .into(),
+        )
+    };
+    let lineup =
+        format!(r#"click "{}""#, lucide_icons::Icon::ListVideo.unicode());
+    for (tv, name) in [(false, "desktop"), (true, "tenfoot")] {
+        if tv {
+            emulator.update(&program, layout());
+        }
+        emulator.update(
+            &program,
+            DomainMessage::Player(PlayerMessage::ShowControls),
+        );
+        click(&mut emulator, &program, &mut receiver, &lineup);
+        click(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            r#"click "Skip last title""#,
+        );
+        capture(
+            &mut emulator,
+            &program,
+            &probe,
+            &evidence.join(format!("05c-{name}-confirm.png")),
+        );
+        // Escape should dismiss only the question, just like Cancel on TV.
+        click(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            if tv {
+                r#"click "Cancel""#
+            } else {
+                "type escape"
+            },
+        );
+        assert_eq!(probe.lock().unwrap().latest["queue_open"], true);
+        click(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            if tv {
+                r#"click "Back""#
+            } else {
+                r#"click "Close""#
+            },
+        );
+        assert_eq!(session().ticket.as_ref(), Some(&episode_ticket));
+    }
+    emulator.update(&program, layout());
+    emulator.update(&program, DomainMessage::Player(PlayerMessage::Play));
     pump_until(
         &mut emulator,
         &program,
