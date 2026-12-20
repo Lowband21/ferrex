@@ -14,7 +14,8 @@ the bundle runs on a Mac without Nix. All Mach-O files are then re-signed ad hoc
 load commands invalidates the linker's signature). It refuses if any load command still
 names /nix/store afterwards.
 
-Needs otool, install_name_tool and codesign on PATH (cctools and sigtool in nixpkgs).
+Needs otool, install_name_tool and codesign on PATH (cctools and sigtool in nixpkgs), with
+CODESIGN_ALLOCATE set for sigtool.
 """
 import argparse
 import json
@@ -159,7 +160,7 @@ def main():
         load = "\n".join(run("otool", "-l", str(target)).splitlines()[1:])
         if STORE in load:
             leaks.append(str(target))
-        run("codesign", "--force", "--sign", "-", str(target))
+        run("codesign", "-f", "-s", "-", str(target))
     if leaks:
         sys.exit("load commands still name /nix/store:\n  " + "\n  ".join(leaks))
     print(f"bundled {len(copied)} libraries and {len(list(plugins_dir.iterdir()))} plugins")

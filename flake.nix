@@ -1010,7 +1010,10 @@
             exec "$contents/MacOS/ferrex-player-bin" "$@"
           '';
           darwinPortableZip = pkgsPlayer.runCommand "ferrex-player-macos-aarch64-${darwinBundleVersion}" {
-            nativeBuildInputs = [ pkgsPlayer.python3 pkgsPlayer.darwin.sigtool pkgsPlayer.zip ];
+            # runCommand has no C toolchain: otool and install_name_tool come from cctools, and
+            # sigtool's codesign needs cctools' codesign_allocate (as nixpkgs' signing hook does).
+            nativeBuildInputs = [ pkgsPlayer.python3 pkgsPlayer.cctools pkgsPlayer.darwin.sigtool pkgsPlayer.zip ];
+            CODESIGN_ALLOCATE = "${pkgsPlayer.cctools}/bin/codesign_allocate";
             meta.platforms = nixpkgs.lib.platforms.darwin;
           } ''
             app="$TMPDIR/Ferrex Player.app"
