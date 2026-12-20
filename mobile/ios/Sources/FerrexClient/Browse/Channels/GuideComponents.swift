@@ -156,6 +156,7 @@ struct ProgrammeLine: View {
     let row: ChannelRow
     let number: Int
     var prominent = false
+    var compact = false
     var open: (() -> Void)?
     @Environment(BrowseStore.self) private var store: BrowseStore?
     @Environment(\.dynamicTypeSize) private var type
@@ -167,7 +168,7 @@ struct ProgrammeLine: View {
             if !prominent {
                 Text(String(format: "%02d", number)).font(.caption.monospacedDigit().bold()).foregroundStyle(GuideInk.accent)
             }
-            if let key = art?.image, let store, !type.isAccessibilitySize {
+            if let key = art?.image, let store, !type.isAccessibilitySize, !compact {
                 let width: CGFloat = prominent ? 74 : 46
                 BrowseArtwork(key: key, images: store.images, symbol: row.route?.kind == .episode ? "tv" : "film", width: width)
                     .frame(width: width, height: width * 1.5).clipShape(RoundedRectangle(cornerRadius: 6))

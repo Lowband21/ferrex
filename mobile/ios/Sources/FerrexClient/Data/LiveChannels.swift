@@ -13,7 +13,7 @@ struct ChannelDirectory: Sendable {
     let mode: ChannelModeView?
 }
 
-struct ChannelRow: Sendable, Identifiable {
+struct ChannelRow: Sendable, Identifiable, Equatable {
     let id: String
     let title: String?
     let route: BrowseDetailRoute?

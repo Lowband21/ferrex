@@ -616,6 +616,25 @@ fn takeover_is_explicit_and_required_occurrences_survive_reordering() {
             .is_err()
     );
     assert!(apply(std::slice::from_ref(key)).is_ok());
+
+    // It is fine to finish after the current title. Before first play,
+    // there must still be a first title to tune into.
+    let mut unlocked = programme.clone();
+    unlocked.remaining[0].locked = false;
+    let clear = |value: &crate::channels::ChannelSessionProgramme| {
+        c.edit_upcoming(
+            &id(9).to_string(),
+            &Uuid::from_u128(2).to_string(),
+            &card,
+            &mode,
+            value,
+            &[],
+        )
+    };
+    assert!(clear(&unlocked).is_ok());
+    unlocked.can_move_first = true;
+    unlocked.current.as_mut().unwrap().locked = false;
+    assert!(clear(&unlocked).is_err());
 }
 
 #[test]

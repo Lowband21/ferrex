@@ -340,6 +340,9 @@ impl ChannelClient {
         {
             return Err(Error::Stale);
         }
+        if programme.can_move_first && order.is_empty() {
+            return Err(Error::Invalid);
+        }
         let mut available = programme
             .current
             .iter()
