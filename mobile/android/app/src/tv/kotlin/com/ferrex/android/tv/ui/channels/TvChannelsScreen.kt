@@ -220,7 +220,8 @@ private fun Directory(
                 }, Modifier.weight(1f), enabled = !definition.unavailable && (!restore || ready),
                     focusRequester = requester,
                     contentDescription = listOfNotNull(if (restore) "Restore" else null, definition.title, definition.kindLabel,
-                        definition.statusLabel, definition.place?.title).joinToString(", "),
+                        definition.statusLabel, definition.place?.title,
+                        definition.place?.positionMs?.takeIf { it >= 1000 }?.let { "Resume at ${channelTime(it)}" }).joinToString(", "),
                     onFocused = { focus.record("channel-directory", definition.id) },
                     testTag = "tv-channel:${definition.id}") {
                     EntityArtwork(ArtworkEntity("channel", definition.id), definition.title, Modifier.width(108.dp).height(68.dp))
@@ -390,7 +391,7 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                     if (turn.partial) TvCompactText("Only part of this turn is shown.", TvCompactTextRole.Metadata)
                 }
                 if (board.hasMore) item(key = "channel:more-forecast") { TvCompactText("More turns will appear as you watch.") }
-                else if (board.future.isEmpty()) item(key = "channel:end") {
+                else if (!stale && board.future.isEmpty()) item(key = "channel:end") {
                     TvCompactText(if (p.board is ChannelBoardReadModel.Finite) "The lineup stops here." else "No upcoming turns.")
                 }
                 items(board.notices) { notice -> TvCompactText(notice.message) }

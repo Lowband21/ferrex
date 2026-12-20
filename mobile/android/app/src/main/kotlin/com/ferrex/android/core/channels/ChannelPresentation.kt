@@ -87,7 +87,10 @@ internal fun ChannelFeatureState.board(resolver: ChannelMediaIdentityResolver): 
                         if (index == 0) session.position_ms else item.initial_position_ms, item.progress_policy, resolver)
                 }, false)
             }
-            val forecast = (forecast ?: session?.future)?.takeIf { validForecast(binding, it, document.revision) }
+            // A stale projection cannot supply the next title or create new artwork demand.
+            // Keep the committed turn available while the guide offers a refresh.
+            val checked = (forecast ?: session?.future)?.takeIf { validForecast(binding, it, document.revision) }
+            val forecast = checked?.takeUnless { it.stale || forecastFailure != null }
             val future = forecast?.turns.orEmpty().map { turn ->
                 ChannelTurnPresentation(turn.preview_turn_key, turn.source_id, turn.progress_policy, turn.items.mapIndexed { index, item ->
                     channelItemPresentation(binding, "${turn.preview_turn_key}:$index", item.media_id, item.title, item.canonical_media_key,
@@ -95,7 +98,7 @@ internal fun ChannelFeatureState.board(resolver: ChannelMediaIdentityResolver): 
                         item.duration_ms, item.resume_position_ms, turn.progress_policy, resolver)
                 }, turn.partial)
             }
-            ChannelBoardPresentation(document.id, document.title, current, future, forecast?.notices.orEmpty(), forecast?.stale ?: true,
+            ChannelBoardPresentation(document.id, document.title, current, future, checked?.notices.orEmpty(), forecast == null,
                 forecast?.has_more ?: false, enabled && session != null, enabled && session?.ticket != null, enabled)
         }
     }

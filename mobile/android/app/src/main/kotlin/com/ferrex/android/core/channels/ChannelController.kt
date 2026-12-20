@@ -66,6 +66,45 @@ internal class ChannelController(
     }
     private var retainedMode: ChannelMode? = null
     private val retainedSessions = mutableMapOf<String, ChannelSessionDocument>()
+    // Player lineups can outlive a board and its polling job. Keep an
+    // independently expiring forecast for presentation, never for a command.
+    private data class Preview(val forecast: ChannelForecast, val received: Long)
+    private val queuePreviews = mutableMapOf<String, Preview>()
+
+    private fun retainSession(document: ChannelSessionDocument) {
+        retainedSessions[document.channelId] = document
+        retainPreview(document.channelId, (document as? ChannelSessionDocument.Personal)?.session?.future)
+    }
+
+    private fun retainPreview(id: String, value: ChannelForecast?) {
+        val binding = mutableState.value.binding
+        val session = (retainedSessions[id] as? ChannelSessionDocument.Personal)?.session
+        if (binding == null || session == null || value == null || value.stale ||
+            !validForecast(binding, value, session.definition_revision)) {
+            queuePreviews.remove(id)
+        } else {
+            queuePreviews[id] = Preview(value, now())
+        }
+    }
+
+    /** Use the board's later refresh if available. A timeout, failed
+     * refresh or changed definition must not revive the nested preview. */
+    fun queueSession(id: String): ChannelSessionDocument? = synchronized(lock) {
+        val state = admittedState()
+        if (state.binding == null) return@synchronized null
+        val document = retainedSessions[id]
+        if (document !is ChannelSessionDocument.Personal) return@synchronized document
+        val session = document.session
+        val definition = state.definitions.firstOrNull { it.id == id }
+        val preview = queuePreviews[id]?.takeIf {
+            (definition == null || definition.revision == it.forecast.definition_revision) &&
+                now() - it.received in 0L until it.forecast.refresh_after_ms
+        }?.forecast
+        if (preview === session.future) return@synchronized document
+        document.copy(session = session.copy(future = preview
+            ?: session.future.copy(stale = true, turns = emptyList(), has_more = false)))
+    }
+
     suspend fun refreshRuntime(channelId: String): ChannelResult<Unit> {
         val binding = admittedState().binding ?: return channelLocalFailure("channel_authority_changed")
         val capabilities = when (val result = transport.capabilities(binding)) { is ChannelResult.Success -> result.value; is ChannelResult.Failure -> return result }
@@ -78,8 +117,8 @@ internal class ChannelController(
         return synchronized(lock) {
             if (!current(binding)) return@synchronized channelLocalFailure("channel_authority_changed")
             if ((retainedMode?.revision ?: -1) <= mode.mode.revision) retainedMode = mode.mode
-            mode.sessions.forEach { if ((retainedSessions[it.channelId]?.revision ?: -1) <= it.revision) retainedSessions[it.channelId] = it }
-            if ((retainedSessions[channelId]?.revision ?: -1) <= session.revision) retainedSessions[channelId] = session
+            mode.sessions.forEach { if ((retainedSessions[it.channelId]?.revision ?: -1) <= it.revision) retainSession(it) }
+            if ((retainedSessions[channelId]?.revision ?: -1) <= session.revision) retainSession(session)
             change { it.copy(capabilities = capabilities, mode = retainedMode,
                 definitions = it.definitions.filterNot { d -> d.id == channelId } + definition,
                 selected = if (it.scene.channelId == channelId) definition else it.selected,
@@ -485,7 +524,7 @@ internal class ChannelController(
                 s.capabilities?.negotiation() != negotiation || (retainedMode?.revision ?: -1) > context.modeRevision ||
                 (retainedSessions[issued.channelId]?.revision ?: -1) > context.sessionRevision || !validPreparedFacts(issued, facts, session))
                 return@synchronized ChannelResult.Failure(ChannelFailure("channel_prepared_stale", null, ChannelDelivery.ReadOnly))
-            retainedMode = facts.mode; retainedSessions[issued.channelId] = session
+            retainedMode = facts.mode; retainSession(session)
             change { it.copy(mode = facts.mode, session = if (it.scene.channelId == issued.channelId) session else it.session, status = readyStatus(it.copy(mode = facts.mode))) }
             ChannelResult.Success(issued) // Preserve the exact initial seed/hint, with no effects callback.
         }
@@ -580,7 +619,7 @@ internal class ChannelController(
         homeJob?.cancel(); homeFlight = null; homeDirty = false; homeVisible = false
         mutableHome.value = ChannelHomeReadState(); standardKnown = false; standardCapability = null
         mutableFollowing.value = ChannelFollowingReadState(); sceneSerial++; readSerial++
-        retainedMode = null; retainedSessions.clear(); delivered.clear(); pendingOrigin = null; liveSource = null
+        retainedMode = null; retainedSessions.clear(); queuePreviews.clear(); delivered.clear(); pendingOrigin = null; liveSource = null
         val key = admitted?.let(ChannelJournalScope::from)
         if (journal?.key != key) { journal?.restoreJob?.cancel(); journal = key?.let(::JournalAdmission) }
         mutableState.value = ChannelFeatureState(binding = admitted, scene = ChannelScene(sceneSerial, ChannelSurface.Directory),
@@ -650,7 +689,7 @@ internal class ChannelController(
                 }
                 if (retainedMode == null || mode.mode.revision >= retainedMode!!.revision) {
                     retainedMode = mode.mode
-                    mode.sessions.forEach { session -> if ((retainedSessions[session.channelId]?.revision ?: -1) <= session.revision) retainedSessions[session.channelId] = session }
+                    mode.sessions.forEach { session -> if ((retainedSessions[session.channelId]?.revision ?: -1) <= session.revision) retainSession(session) }
                 }
                 change { it.copy(definitions = definitions ?: it.definitions, mode = retainedMode) }
             }
@@ -678,12 +717,12 @@ internal class ChannelController(
                             fail("channel_session_revision_changed", ChannelDelivery.ReadOnly)
                         return@launch
                     }
-                    retainedSessions[id] = session
+                    retainSession(session)
                     val future = (session as? ChannelSessionDocument.Personal)?.session?.future
                     change { it.copy(selected = definition, session = session,
                         definitions = it.definitions.filterNot { previous -> previous.id == id } + definition,
                         forecast = future?.takeIf { f -> validForecast(binding, f, definition.revision) },
-                        failure = null).let { next -> next.copy(status = readyStatus(next)) } }
+                        forecastFailure = null, failure = null).let { next -> next.copy(status = readyStatus(next)) } }
                 }
             } else synchronized(lock) { if (accepts(fence)) change { it.copy(failure = null).let { next -> next.copy(status = readyStatus(next)) } } }
         }
@@ -1000,8 +1039,8 @@ internal class ChannelController(
         synchronized(lock) {
             if (journal !== admission || admission.pending?.mutation?.operationId != mutation.operationId || !current(binding)) return true
             retainedMode = mode.mode
-            mode.sessions.forEach { retainedSessions[it.channelId] = it }
-            session?.let { retainedSessions[it.channelId] = it }
+            mode.sessions.forEach { retainSession(it) }
+            session?.let { retainSession(it) }
             admission.pending = null; admission.settled = null; pendingOrigin = null
             publishJournal(admission, sending = false)
             change { state -> state.copy(mode = mode.mode, session = retainedSessions[state.scene.channelId] ?: state.session,
@@ -1162,13 +1201,15 @@ internal class ChannelController(
                     // One exact live resume may pin its outgoing prepared source across this
                     // publication; the hook cannot mint a directive or bypass receipt admission.
                     runCatching { beforeCommandPublication(currentBinding, mutation, response) }
-                    retainedMode = response.mode; response.session?.let { retainedSessions[it.channelId] = it }
+                    retainedMode = response.mode; response.session?.let { retainSession(it) }
                     change { it.copy(mode = response.mode) }
-                    if (mutableState.value.scene == submission.scene) change { it.copy(mode = response.mode,
-                        session = response.session?.takeIf { session -> session.channelId == it.scene.channelId } ?: it.session,
-                        forecast = (response.session as? ChannelSessionDocument.Personal)?.session?.future?.takeIf { f ->
-                            validForecast(binding, f, it.selected?.revision ?: -1)
-                        } ?: it.forecast) }
+                    if (mutableState.value.scene == submission.scene) change { state ->
+                        val updated = response.session?.takeIf { it.channelId == state.scene.channelId }
+                            ?: return@change state
+                        val next = (updated as? ChannelSessionDocument.Personal)?.session?.future
+                        state.copy(session = updated, forecastFailure = null,
+                            forecast = next?.takeIf { validForecast(binding, it, state.selected?.revision ?: -1) })
+                    }
                     val directive = response.directive
                     val originCurrent = if (submission.sourceContinuation != null) response.receipt?.replayed != true &&
                         runCatching(submission.sourceContinuation.current).getOrDefault(false)
@@ -1225,6 +1266,7 @@ internal class ChannelController(
                     if (!validForecast(binding, result.value, definition.revision)) {
                         forecastFailure(fence, ChannelFailure("channel_response_invalid", null, ChannelDelivery.ReadOnly)); return@launch
                     }
+                    retainPreview(definition.id, result.value)
                     change { it.copy(forecast = result.value, forecastFailure = null) }
                 }
             }
@@ -1232,6 +1274,7 @@ internal class ChannelController(
     }
     private fun forecastFailure(fence: Fence, error: ChannelFailure) = synchronized(lock) {
         if (!accepts(fence)) return@synchronized
+        fence.scene.channelId?.let(queuePreviews::remove)
         // Future-only failure never replaces a mutation error or disables the current turn.
         change { it.copy(forecast = it.forecast?.copy(stale = true), forecastFailure = error) }
     }

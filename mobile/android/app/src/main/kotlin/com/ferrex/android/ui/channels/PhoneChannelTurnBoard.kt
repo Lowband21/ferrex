@@ -161,7 +161,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                     }
                 }
                 if (board.hasMore) item("more") { Text("More turns will appear as you watch.", color = ChannelPhoneColors.Muted) }
-                else if (board.future.size <= (if (next != null) 1 else 0)) item("future-empty") {
+                else if (!board.forecastStale && board.future.size <= (if (next != null) 1 else 0)) item("future-empty") {
                     Text(if (personal != null) "No more turns in this preview." else "Playback stops at the end of this lineup.", color = ChannelPhoneColors.Muted)
                 }
             }

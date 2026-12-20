@@ -561,6 +561,32 @@ class ChannelControllerTest {
         controller.preview(); runCurrent(); assertNotNull(controller.state.value.preview); assertFalse(controller.save()); assertTrue(transport.mutations.isEmpty())
         assertFalse(controller.updateDraft(controller.state.value.draftRevision, ChannelAuthoringDraft.Personal(next.copy(draft = next.draft.copy(turn_length = TurnLength.EpisodeCount(3))))))
     }
+    @Test fun playerAndFollowedLineupsOnlyShowFreshForecastsWithoutChangingTheTicket() = runTest {
+        var time = 1000L
+        var authorized = true
+        val transport = FakeChannelTransport()
+        val controller = ChannelController(transport, MemoryChannelStore(), backgroundScope, { authorized },
+            RecordingChannelEffects(), now = { time })
+        controller.bind(channelBinding()); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
+        fun lineup() = (controller.queueSession(CH_CHANNEL) as ChannelSessionDocument.Personal).session
+        val received = lineup()
+        assertEquals("Leap to Faith", received.future.turns.single().items.single().title)
+        time += received.future.refresh_after_ms
+        assertTrue(lineup().future.turns.isEmpty())
+        assertTrue(lineup().future.stale)
+        assertEquals(received.current_turn, lineup().current_turn)
+        assertEquals(received.ticket, lineup().ticket)
+        controller.refreshForecast(); runCurrent()
+        assertEquals(received.future, lineup().future)
+        transport.forecastFailure = true
+        controller.refreshForecast(); runCurrent()
+        assertTrue(lineup().future.turns.isEmpty())
+        assertEquals(received, (controller.retainedSession(CH_CHANNEL) as ChannelSessionDocument.Personal).session)
+        assertTrue(transport.mutations.isEmpty())
+        authorized = false
+        assertNull(controller.queueSession(CH_CHANNEL))
+    }
+
     @Test fun forecastFailurePreservesCurrentTurnAndEpisodeIdentityRemainsExplicit() = runTest {
         val transport = FakeChannelTransport(); val controller = ChannelController(transport, MemoryChannelStore(), backgroundScope, { true }, RecordingChannelEffects())
         controller.bind(channelBinding()); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
@@ -571,6 +597,16 @@ class ChannelControllerTest {
         val board = controller.admittedState().board { _, _, _ -> ChannelMediaIdentity("The Good Place", 99, 99, null) }!!
         val item = board.current!!.items.single()
         assertEquals("Derek", item.title); assertEquals("The Good Place", item.seriesTitle); assertEquals("S02 E04", item.episodeLabel)
+        assertTrue(board.forecastStale)
+        assertTrue(board.future.isEmpty())
+        assertEquals(listOf(item.mediaId), channelBoardProgrammeMedia(controller.admittedState(), null))
+        // A failed refresh cannot fall back to the older forecast nested in the session.
+        assertTrue(controller.admittedState().copy(forecast = null).board { _, _, _ -> null }!!.future.isEmpty())
+        transport.forecastFailure = false
+        controller.refreshForecast(); runCurrent()
+        val fresh = controller.admittedState().board { _, _, _ -> null }!!
+        assertFalse(fresh.forecastStale)
+        assertEquals(1, fresh.future.size)
         assertEquals(0, transport.mutations.size)
         val stale = controller.admittedState().copy(forecast = null, session = ChannelSessionDocument.Personal(personalSession().copy(future = channelForecast().copy(corpus_revision = 999))))
         assertTrue(stale.board { _, _, _ -> null }!!.future.isEmpty())

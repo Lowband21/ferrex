@@ -11,16 +11,16 @@ internal fun channelBoardProgrammeMedia(state: ChannelFeatureState, viewport: Ch
     val visible = viewport?.takeIf { it.fence == ChannelFeatureFence(state.binding ?: return emptyList(), state.scene) }?.visibleKeys.orEmpty()
     val current = board.current
     val firstFuture = board.future.firstOrNull()
-    val admitted = buildList {
-        current?.items?.firstOrNull()?.let { add(it.mediaId) }
-        firstFuture?.items?.firstOrNull()?.let { add(it.mediaId) }
+    val admitted = buildList<ChannelItemPresentation> {
+        current?.items?.firstOrNull()?.let { add(it) }
+        firstFuture?.items?.firstOrNull()?.let { add(it) }
         if ("current" in visible) {
-            current?.items.orEmpty().forEach { add(it.mediaId) }
+            current?.items.orEmpty().forEach { add(it) }
             // The expanded layout places Next alongside Current in the same lazy row.
-            firstFuture?.items.orEmpty().forEach { add(it.mediaId) }
+            firstFuture?.items.orEmpty().forEach { add(it) }
         }
-        current?.items.orEmpty().filter { "current:${it.key}" in visible }.forEach { add(it.mediaId) }
-        board.future.filter { "future:${it.key}" in visible }.forEach { turn -> turn.items.forEach { add(it.mediaId) } }
+        current?.items.orEmpty().filter { "current:${it.key}" in visible }.forEach { add(it) }
+        board.future.filter { "future:${it.key}" in visible }.forEach { turn -> turn.items.forEach { add(it) } }
     }
-    return admitted.distinct().take(24)
+    return admitted.asSequence().filterNot { it.unavailable }.map { it.mediaId }.distinct().take(24).toList()
 }

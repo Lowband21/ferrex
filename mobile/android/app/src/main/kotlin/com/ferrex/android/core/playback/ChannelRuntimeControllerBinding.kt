@@ -220,7 +220,7 @@ internal class ChannelRuntimeControllerBinding(
                 val context = (host.context as? ChannelExecutionContext)?.channel
                 val id = when (context) { is ChannelPlaybackContext.Finite -> context.ticket.channel_id; is ChannelPlaybackContext.Personal -> context.ticket.ticket.channel_id; null -> null }
                 val definition = id?.let(controller::retainedDefinition)
-                val session = id?.let(controller::retainedSession)
+                val session = id?.let(controller::queueSession)
                 val title = definition?.title ?: "Channel"
                 val moved = context != null && state.mode?.let { it.active_channel_id == id && it.device_id != null && it.device_id != context.binding.deviceId } == true
                 val rotation = (session as? ChannelSessionDocument.Personal)?.session
@@ -739,7 +739,7 @@ internal class ChannelRuntimeControllerBinding(
     fun channelQueueState(): Pair<ChannelDocument?, ChannelSessionDocument>? {
         val context = (host.context as? ChannelExecutionContext)?.channel ?: return null
         val id = when (context) { is ChannelPlaybackContext.Finite -> context.ticket.channel_id; is ChannelPlaybackContext.Personal -> context.ticket.ticket.channel_id }
-        return controller.retainedSession(id)?.let { controller.retainedDefinition(id) to it }
+        return controller.queueSession(id)?.let { controller.retainedDefinition(id) to it }
     }
 
     private suspend fun exitCaptured(context: ChannelPlaybackContext, command: ChannelRuntimeCommand): ApiResult<Unit> {

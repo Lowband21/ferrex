@@ -1,5 +1,7 @@
 package com.ferrex.android.core.channels
 
+import com.ferrex.android.core.collections.CollectionMediaId
+
 /** A saved place in the guide is descriptive only. A persisted "playing" session can outlive its player. */
 internal data class ChannelGuidePlace(
     val title: String? = null,
@@ -20,21 +22,33 @@ internal val ChannelDocument.archived: Boolean get() = when (this) {
 internal val ChannelDocument.unavailable: Boolean get() =
     this is ChannelDocument.Finite && definition.collection_source_state == "unavailable"
 
-internal fun ChannelDocument.guideItem(mode: ChannelMode?, device: String, session: ChannelSessionDocument?): ChannelDirectoryItem {
+internal fun ChannelDocument.guideItem(
+    mode: ChannelMode?, device: String, session: ChannelSessionDocument?,
+    identity: (CollectionMediaId, CanonicalSeriesKey?) -> ChannelMediaIdentity? = { _, _ -> null },
+): ChannelDirectoryItem {
+    // Only an admitted episode can use a series name. Guide rows never
+    // fetch a detail page or try to recover a withdrawn title from cache.
+    fun label(media: CollectionMediaId, title: String, series: CanonicalSeriesKey? = null): String {
+        if (media.kind != "episode") return title
+        val show = identity(media, series)?.seriesTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return title
+        return if (title.equals(show, ignoreCase = true) || title.startsWith("$show · ", ignoreCase = true)) title else "$show · $title"
+    }
     val active = mode?.active_channel_id == id
     val place = if (archived || unavailable || session?.channelId != id) null else when (this) {
         is ChannelDocument.Finite -> (session as? ChannelSessionDocument.Finite)?.session?.let { saved ->
             // Resume can still be pinned to an older lineup after a definition edit.
             if (saved.status == FiniteSessionStatus.Exhausted) ChannelGuidePlace(finished = true)
             else saved.lineup.entries.getOrNull(saved.cursor)?.let { item ->
-                ChannelGuidePlace(item.title, saved.position_ms, saved.duration_ms ?: item.duration_ms,
+                ChannelGuidePlace(if (saved.status == FiniteSessionStatus.NeedsAttention) item.title
+                    else label(item.media_id, item.title), saved.position_ms, saved.duration_ms ?: item.duration_ms,
                     needsAttention = saved.status == FiniteSessionStatus.NeedsAttention)
             }
         }
         is ChannelDocument.Personal -> (session as? ChannelSessionDocument.Personal)?.session?.let { saved ->
-            val row = saved.current_turn?.items?.getOrNull(saved.item_index)
+            val row = saved.current_turn?.items?.getOrNull(saved.item_index)?.let(saved::displayItem)
             val item = row?.takeIf { it.notice == null && saved.status in setOf(PersonalSessionStatus.Playing, PersonalSessionStatus.Paused) }
-            ChannelGuidePlace(item?.title, if (item == null) 0 else saved.position_ms, item?.let { saved.duration_ms ?: it.duration_ms },
+            ChannelGuidePlace(item?.let { label(it.media_id, it.title, it.canonical_series_key) },
+                if (item == null) 0 else saved.position_ms, item?.let { saved.duration_ms ?: it.duration_ms },
                 waiting = saved.status == PersonalSessionStatus.Waiting,
                 needsAttention = row?.notice != null || saved.status == PersonalSessionStatus.NeedsAttention)
         }

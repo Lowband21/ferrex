@@ -408,7 +408,7 @@ internal class AndroidConnectedPlaybackRoot(
 
     fun followedQueue(session: com.ferrex.remote.core.Session, positionUs: Long?): PlaybackQueueSnapshot =
         followedPlaybackQueue(session, positionUs, ::remoteMediaDisplay,
-            session.channel?.let { descriptor -> channels.retainedSession(descriptor.channelId)?.let { document ->
+            session.channel?.let { descriptor -> channels.queueSession(descriptor.channelId)?.let { document ->
                 channels.retainedDefinition(descriptor.channelId) to document
             } })
 

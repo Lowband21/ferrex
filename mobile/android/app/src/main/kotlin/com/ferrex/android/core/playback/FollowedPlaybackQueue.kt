@@ -50,7 +50,7 @@ internal suspend fun refreshFollowedPlaybackQueue(controller: ChannelController,
     display: (Item) -> CompanionDisplay?): PlaybackQueueSnapshot {
     val descriptor = session.channel ?: return followedPlaybackQueue(session, null, display)
     if (controller.refreshRuntime(descriptor.channelId) is ChannelResult.Failure) return unknownFollowedChannelQueue(session)
-    val document = controller.retainedSession(descriptor.channelId) ?: return unknownFollowedChannelQueue(session)
+    val document = controller.queueSession(descriptor.channelId) ?: return unknownFollowedChannelQueue(session)
     return followedPlaybackQueue(session, null, display, controller.retainedDefinition(descriptor.channelId) to document)
 }
 

@@ -173,7 +173,11 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
     val binding = state.binding ?: return ChannelFeatureReadModel(null, null, null, null, null, null, null)
     val capabilities = state.capabilities
     val ready = state.actionsReady()
-    val (archived, available) = state.definitions.map { it.guideItem(state.mode, binding.deviceId, guide[it.id]) }.partition { it.archived }
+    val (archived, available) = state.definitions.map { document ->
+        document.guideItem(state.mode, binding.deviceId, guide[document.id]) { media, series ->
+            resolver.resolve(binding, media, series)
+        }
+    }.partition { it.archived }
     val directory = ChannelDirectoryReadModel(available, state.status == ChannelFeatureStatus.Loading, state.failure,
         ready && capabilities?.finiteSupported == true, ready && capabilities?.personalSupported == true, archived)
     val owned = runtime.ownedContext?.takeIf { it.binding == binding }
