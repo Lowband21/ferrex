@@ -40,6 +40,8 @@
           pkgs = import nixpkgs {
             inherit system;
             overlays = [ rust-overlay.overlays.default ];
+            # The test image installs Windows from Microsoft's evaluation ISO (nix/windows/image).
+            config.allowUnfree = true;
           };
         in
         import ./nix/windows {
