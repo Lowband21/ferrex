@@ -60,6 +60,8 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     var openingDetails by remember(model.fence) { mutableStateOf(false) }
     val fence = model.fence
     val state = feature.controller.admittedState()
+    var choosingFollow by remember(fence) { mutableStateOf(false) }
+    val canFollow = state.capabilities?.personalSupported == true && state.capabilities.personal_channels?.follow == true
     var options by remember(feature, binding, state.capabilities) { mutableStateOf<StandardDesktopChannelsCapabilityV1?>(null) }
     LaunchedEffect(feature, binding, state.capabilities, fence?.scene?.surface) {
         if (binding != null && state.binding == binding && options == null)
@@ -155,6 +157,8 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                         displayedRemotePlay = fence?.let { displayedRemotePlay(it, model.board!!) },
                         onVisibleProgramme = { keys -> fence?.let { feature.showProgrammeViewport(it, keys) } })
                 }
+                choosingFollow && canFollow && fence != null -> FollowSeriesPicker(feature, fence, library, artwork,
+                    active = { activeVisit === visit }, onBack = { choosingFollow = false })
                 else -> {
                     val directory = model.directory
                     key(binding) {
@@ -170,7 +174,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                             onNewCollection = { fence?.let { feature.beginNew(it, emptyFiniteCollectionDraft("", FiniteChannelPolicy(state.capabilities?.max_entries ?: 50))) } },
                             onContinue = { if (retained != null) fence?.let { feature.resumeAuthoring(it, retained.key) } },
                             onDiscard = { retained?.let { feature.hideEditor(it.key, discard = true) } },
-                            filters = filters, following = state.capabilities?.personal_channels?.follow == true,
+                            filters = filters, following = if (canFollow) ({ choosingFollow = true }) else null,
                             onArchive = { item ->
                                 notice = if (fence?.let { feature.setArchived(it, item) } == true) null
                                     else "The channel changed. Check the latest guide before trying again."

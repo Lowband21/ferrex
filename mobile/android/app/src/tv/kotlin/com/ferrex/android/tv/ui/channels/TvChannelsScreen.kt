@@ -140,12 +140,16 @@ private fun Directory(
     val retained = manager?.feature?.retainedForm()
     val scope = rememberCoroutineScope()
     val filter = filters.selected
-    val rows = when (filter) {
-        GuideFilter.All -> all
-        GuideFilter.Archive -> archived
-        GuideFilter.Personal -> all.filter { it.kind == ChannelProgramKind.Personal }
-        GuideFilter.Finite -> all.filter { it.kind == ChannelProgramKind.Finite }
+    var finding by remember { mutableStateOf(false) }
+    if (finding && directory != null) {
+        TvGuideSearch(filters, directory, onClose = { finding = false }, onApply = { query ->
+            filters.search = query
+            finding = false
+            scope.launch { list.scrollToItem(0) }
+        })
+        return
     }
+    val rows = filters.rows(directory)
     val ready = p.state.status == ChannelFeatureStatus.Ready && p.state.pending == null && !p.state.sending && p.state.recoveryRestored
     val allowed = LocalTvFocusAllowed.current
     val lastSurface = focus.state.lastTarget(focus.screen)?.surface
@@ -157,6 +161,15 @@ private fun Directory(
             } else {
                 add(TvButtonAction("draft", "Continue draft", TvActionRole.Primary, ready) { panels.act(manager.resume(retained.key)) })
                 add(TvButtonAction("discard", "Discard draft…", TvActionRole.Cache, ready) { panels.open(ChannelPanel.Discard(retained.key)) })
+            }
+            if (all.size + archived.size > 5 || filters.search.isNotEmpty()) {
+                add(TvButtonAction("search", "Find", TvActionRole.Cache) { finding = true })
+                if (filters.search.isNotEmpty()) {
+                    add(TvButtonAction("clear", "Clear search", TvActionRole.Cache) {
+                        filters.search = ""
+                        scope.launch { list.scrollToItem(0) }
+                    })
+                }
             }
             for (group in GuideFilter.entries) {
                 if (group != filter && when (group) {
@@ -179,7 +192,9 @@ private fun Directory(
         TvButtonRow(choices, focusRestorer = focus, surfaceKey = "channel-filters", autoFocus = autoFocus && ready &&
             (rows.isEmpty() || lastSurface == "channel-filters"), compact = true)
     }
+    if (filters.search.isNotEmpty()) TvCompactText("Results for “${filters.search}”", TvCompactTextRole.Metadata)
     if (rows.isEmpty() && ready) TvCompactText(when {
+        filters.search.isNotEmpty() -> "No matches. Try another filter or clear your search."
         filter == GuideFilter.Archive -> "No archived channels."
         all.isNotEmpty() -> "No channels here. Choose All to see your guide."
         manager != null && archived.isNotEmpty() -> "Check Archived to restore a channel or start a new one."

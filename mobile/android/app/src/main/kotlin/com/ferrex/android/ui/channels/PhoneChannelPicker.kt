@@ -17,15 +17,17 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAuthoringReadModel, fence: ChannelFeatureFence,
+internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAuthoringReadModel?, fence: ChannelFeatureFence,
     libraries: List<LibraryInfo>, mode: String, pickerState: ChannelAuthoringPickerState,
     onPickerState: ((ChannelAuthoringPickerState) -> ChannelAuthoringPickerState) -> Unit,
     list: LazyListState, onBack: () -> Unit,
     onSource: (ChannelAuthoringSourceSelection) -> Unit, onLibrary: (String) -> Unit, artwork: PhoneChannelArtwork,
     cache: LibraryRepositoryState?, modifier: Modifier = Modifier) {
+    val editor = model?.form
+    if (editor == null && mode != "following") return
     val regular by feature.sourcePicker.collectAsState(); val manual by feature.manualMediaPicker.collectAsState()
     val latestSourceKey by rememberUpdatedState(regular.key)
-    DisposableEffect(feature, fence.binding, model.form.key.generation) {
+    DisposableEffect(feature, fence.binding, editor?.key?.generation) {
         onDispose { if (mode != "manual") latestSourceKey?.let(feature::cancelSourceRead) }
     }
     val text = pickerState.text
@@ -35,7 +37,7 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
     val seriesName = pickerState.seriesName
     val offset = pickerState.offset
     var refresh by remember { mutableIntStateOf(0) }
-    val manualDraft = (model.form.draft as? ChannelAuthoringDraft.Finite)?.request
+    val manualDraft = (editor?.draft as? ChannelAuthoringDraft.Finite)?.request
     val candidates = libraries.filter { info -> if (mode == "manual") info.id == manualDraft?.library_id || info.id in manualDraft?.additional_library_ids.orEmpty() else info.kind == LibraryKind.Series }
     val chosen = candidates.find { it.id == library } ?: candidates.firstOrNull()
     val selected = (manualDraft?.source as? FiniteSource.Manual)?.media_ids.orEmpty()
@@ -62,13 +64,13 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
     LaunchedEffect(manualQuery?.libraryId, refresh) {
         if (manualQuery != null && !syncing && (cached == null || refresh > 0)) onLibrary(manualQuery.libraryId)
     }
-    LaunchedEffect(sourceQuery, manualQuery, refresh, cached, syncing, model.form.key.generation) {
+    LaunchedEffect(sourceQuery, manualQuery, refresh, cached, syncing, editor?.key?.generation) {
         delay(200)
         sourceQuery?.let { feature.loadSources(fence, it, refresh != 0) }
         manualQuery?.let { feature.loadManualMedia(fence, it, refresh != 0) }
     }
     val sourcePage = regular.page?.takeIf { it.binding == fence.binding && it.query == sourceQuery }
-    val manualPage = manual.page?.takeIf { it.binding == fence.binding && it.query == manualQuery && manual.key?.formGeneration == model.form.key.generation }
+    val manualPage = manual.page?.takeIf { it.binding == fence.binding && it.query == manualQuery && manual.key?.formGeneration == editor?.key?.generation }
     val loading = if (mode == "manual") manual.loading || syncing else regular.loading
     val failed = if (mode == "manual") manual.failure != null else regular.failure != null
     Box(modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
@@ -76,7 +78,9 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 item("heading") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ChannelHeading(when (mode) { "manual" -> seriesName ?: "Add titles"; "collection" -> "Choose a collection"; else -> "Add source" }, "Channel settings", onBack)
+                        ChannelHeading(when (mode) { "manual" -> seriesName ?: "Add titles"; "collection" -> "Choose a collection"; "following" -> "Follow a series"; else -> "Add source" },
+                            if (mode == "following") "Channels" else "Channel settings", onBack)
+                        if (mode == "following") Text("Following keeps new episodes together and uses your regular watch progress. Choose a series to check its status.", color = ChannelPhoneColors.Muted)
                         if (mode == "personal" && collectionSupported) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(catalog == "collections", { change { it.copy(catalog = "collections", offset = 0, text = "") } }, label = { Text("Collections") })
                             FilterChip(catalog == "series", { change { it.copy(catalog = "series", offset = 0, text = "") } }, label = { Text("Series") })
@@ -112,7 +116,7 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
                 items(sourcePage?.items.orEmpty(), key = { it.key }) { option ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable {
                         val key = regular.key ?: return@clickable
-                        if (mode == "collection") { if (feature.addPickedSource(model.form.key, key, option.key, ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Ordinary, null, CaughtUp.Wait))) onBack() }
+                        if (mode == "collection" && editor != null) { if (feature.addPickedSource(editor.key, key, option.key, ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Ordinary, null, CaughtUp.Wait))) onBack() }
                         else onSource(ChannelAuthoringSourceSelection(key, option))
                     }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         PhoneChannelSourceArtwork(option.reference, option.collectionArtwork, option.posterId, option.title, Modifier.width(48.dp).aspectRatio(2f / 3f), artwork)
@@ -123,7 +127,7 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
                     }
                     HorizontalDivider(color = ChannelPhoneColors.Raised)
                 }
-                items(manualPage?.items.orEmpty(), key = { it.key }) { option ->
+                if (editor != null) items(manualPage?.items.orEmpty(), key = { it.key }) { option ->
                     Column {
                         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             artwork(option.imageKey, option.title, Modifier.width(48.dp).aspectRatio(if (option.mediaId.kind == "episode") 16f / 9f else 2f / 3f))
@@ -133,8 +137,8 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
                             }
                             val added = option.mediaId in selected
                             FilterChip(selected = added, enabled = added || selected.size < 50, onClick = {
-                                if (added) feature.edit(model.form.key, ChannelFormEdit.ManualMedia(selected - option.mediaId))
-                                else manual.key?.let { feature.addPickedManualMedia(model.form.key, it, option.key) }
+                                if (added) feature.edit(editor.key, ChannelFormEdit.ManualMedia(selected - option.mediaId))
+                                else manual.key?.let { feature.addPickedManualMedia(editor.key, it, option.key) }
                             }, label = { Text(if (added) "Remove" else "Add") })
                         }
                         if (option.mediaId.kind == "series") TextButton({ change { it.copy(seriesId = option.mediaId.id, seriesName = option.title, text = "", offset = 0) } }) { Text("Episodes") }

@@ -30,6 +30,16 @@ internal enum class GuideFilter(val label: String) { All("All"), Personal("Perso
 internal class GuideFilters {
     var selected by mutableStateOf(GuideFilter.All)
     var search by mutableStateOf("")
+
+    fun rows(directory: ChannelDirectoryReadModel?, query: String = search): List<ChannelDirectoryItem> {
+        val entries = if (selected == GuideFilter.Archive) directory?.archived else directory?.items
+        val phrase = query.trim()
+        return entries.orEmpty().filter { row ->
+            (selected != GuideFilter.Personal || row.kind == ChannelProgramKind.Personal) &&
+                (selected != GuideFilter.Finite || row.kind == ChannelProgramKind.Finite) &&
+                (row.title.contains(phrase, ignoreCase = true) || row.place?.title?.contains(phrase, ignoreCase = true) == true)
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -39,7 +49,7 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
     onNewPersonal: () -> Unit, onNewFinite: () -> Unit, onNewCollection: () -> Unit,
     onContinue: () -> Unit, onDiscard: () -> Unit, onOpen: (String) -> Unit,
     filters: GuideFilters, onArchive: (ChannelDirectoryItem) -> Unit, recovery: @Composable () -> Unit,
-    onNewReruns: (() -> Unit)? = null, following: Boolean = false) {
+    onNewReruns: (() -> Unit)? = null, following: (() -> Unit)? = null) {
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val scope = rememberCoroutineScope()
     var actionsOpen by remember { mutableStateOf(false) }
@@ -49,13 +59,8 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
     val all = directory?.items.orEmpty()
     val archived = directory?.archived.orEmpty()
     val filter = filters.selected
-    val search = filters.search.trim()
     val empty = directory != null && !directory.loading && directory.failure == null && all.isEmpty() && archived.isEmpty()
-    val matches = (if (filter == GuideFilter.Archive) archived else all).filter { row ->
-        (filter != GuideFilter.Personal || row.kind == ChannelProgramKind.Personal) &&
-            (filter != GuideFilter.Finite || row.kind == ChannelProgramKind.Finite) &&
-            (row.title.contains(search, ignoreCase = true) || row.place?.title?.contains(search, ignoreCase = true) == true)
-    }
+    val matches = filters.rows(directory)
     fun select(next: GuideFilter) {
         filters.selected = next
         scope.launch { list.scrollToItem(0) }
@@ -108,7 +113,7 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
             if (directory != null && !directory.loading && !empty && matches.isEmpty() && directory.failure == null)
                 item("none", span = { GridItemSpan(maxLineSpan) }) {
                     Column {
-                        Text(if (filter == GuideFilter.Archive && search.isEmpty()) "No archived channels." else "No matching channels.")
+                        Text(if (filter == GuideFilter.Archive && filters.search.isBlank()) "No archived channels." else "No matching channels.")
                         TextButton({ filters.search = ""; select(GuideFilter.All) }) { Text("Show all channels") }
                     }
                 }
@@ -130,7 +135,8 @@ internal fun PhoneChannelDirectory(directory: ChannelDirectoryReadModel?, list: 
             ChannelHeading("New channel")
             ChannelCreationOptions(directory, collectionSupported, { actionsOpen = false; onNewPersonal() },
                 { actionsOpen = false; onNewFinite() }, { actionsOpen = false; onNewCollection() },
-                onNewReruns?.let { reruns -> { actionsOpen = false; reruns() } }, following)
+                onNewReruns?.let { reruns -> { actionsOpen = false; reruns() } },
+                following?.let { follow -> { actionsOpen = false; follow() } })
             TextButton({ actionsOpen = false }, Modifier.align(Alignment.End)) { Text("Cancel") }
         }
     }
@@ -188,7 +194,7 @@ private fun GuideRow(item: ChannelDirectoryItem, editable: Boolean, open: () -> 
 
 @Composable
 private fun ChannelCreationOptions(directory: ChannelDirectoryReadModel, collections: Boolean,
-    personal: () -> Unit, finite: () -> Unit, collection: () -> Unit, reruns: (() -> Unit)?, following: Boolean) {
+    personal: () -> Unit, finite: () -> Unit, collection: () -> Unit, reruns: (() -> Unit)?, following: (() -> Unit)?) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (directory.canCreatePersonal) CreationOption("Personal channel",
             if (collections) "Rotate through series and collections. New episodes join automatically."
@@ -199,8 +205,8 @@ private fun ChannelCreationOptions(directory: ChannelDirectoryReadModel, collect
             CreationOption("Build a lineup", "Pick titles or filter by genre, name and runtime. The lineup stops at the end.", finite)
             if (collections) CreationOption("Lineup from a collection", "Start with an existing collection and review the play order.", collection)
         }
-        if (directory.canCreatePersonal && following) Text("To build your Following channel, open a series and choose Follow.",
-            color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodyMedium)
+        if (directory.canCreatePersonal && following != null) CreationOption("Follow a series",
+            "Keep new episodes together in Following, using your regular watch progress.", following)
     }
 }
 

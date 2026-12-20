@@ -304,7 +304,7 @@ private fun CaptureScene(scene: String, longTitles: Boolean) {
             val saved = mix.copy(id = CH_VIEWING, title = "Following", activeMode = false, place = ChannelGuidePlace(waiting = true))
             PhoneChannelDirectory(ChannelDirectoryReadModel(if (scene == "empty") emptyList() else listOf(mix, lineup, saved),
                 false, null, true, true), androidx.compose.foundation.lazy.grid.rememberLazyGridState(), true, null, true,
-                {}, {}, {}, {}, {}, {}, GuideFilters(), {}, {})
+                {}, {}, {}, {}, {}, {}, GuideFilters(), {}, {}, onNewReruns = {}, following = {})
         }
         "board" -> PhoneChannelTurnBoard(ChannelBoardReadModel.Personal(personalDefinition(), personalSession(), board, ChannelLocalPlayPlan(ChannelLocalPlayAction.Resume), true),
             rememberLazyListState(), {}, {}, {}, {}, {}, artwork, {})

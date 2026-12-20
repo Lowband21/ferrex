@@ -699,6 +699,43 @@ class ChannelFeatureAdapterTest {
         transport.capability = channelCapabilities().let { it.copy(personal_channels = it.personal_channels!!.copy(follow = true)) }
         transport.followingAnswer = { ChannelResult.Success(FollowingResponse(emptyList())) }
     }
+    @Test fun followingPickerCannotSubstituteASeriesOrTurnAnOutdatedOpenIntoFollow() = runTest {
+        val rig = FeatureRig(backgroundScope)
+        rig.enableFollow()
+        val target = followTarget()
+        val source = ChannelSourceOption("series", PersonalSource.Series(target.mediaId), "A series",
+            rig.active.route.permittedLibraries.first(), canonicalSeries = target.canonicalSeriesKey)
+        val query = ChannelSourceQuery(ChannelSourceCatalogKind.Series, source.libraryId)
+        rig.sources.answer = { binding, request ->
+            ChannelResult.Success(ChannelSourcePage(binding, request, listOf(source), 1, null, ChannelSourceCoverage.CachedOnly))
+        }
+        rig.bind()
+        runCurrent()
+        val guide = rig.fence()
+        rig.adapter.loadSources(guide, query)
+        rig.adapter.loadFollowing(rig.active)
+        runCurrent()
+        val old = rig.adapter.followControl(target).readKey!!
+        val pick = ChannelAuthoringSourceSelection(rig.adapter.sourcePicker.value.key!!, source)
+        assertFalse(rig.adapter.chooseFollowing(guide, pick.copy(option = source.copy(canonicalSeries = CanonicalSeriesKey("tmdb", 48))), old, null))
+        assertFalse(rig.adapter.chooseFollowing(guide, pick, old, CH_CHANNEL))
+        rig.transport.followingAnswer = { ChannelResult.Success(FollowingResponse(listOf(
+            FollowingMember(target.canonicalSeriesKey, CH_CHANNEL, CH_SOURCE),
+            FollowingMember(target.canonicalSeriesKey, CH_CHANNEL, CH_OPERATION),
+        ))) }
+        rig.adapter.loadFollowing(rig.active, refresh = true)
+        runCurrent()
+        assertFalse(rig.adapter.chooseFollowing(guide, pick, old, null))
+        val latest = rig.adapter.followControl(target).readKey!!
+        assertFalse(rig.adapter.chooseFollowing(guide, pick, latest, null))
+        assertTrue(rig.adapter.chooseFollowing(guide, pick, latest, CH_CHANNEL))
+        runCurrent()
+        assertEquals(CH_CHANNEL, rig.fence().scene.channelId)
+        assertFalse(rig.adapter.chooseFollowing(guide, pick, latest, CH_CHANNEL))
+        assertTrue(rig.transport.mutations.isEmpty())
+        assertNull(rig.runtime.owned)
+    }
+
     @Test fun followAckReloadsCurrentDefinitionAndFutureWithoutInstallingItsOlderSnapshot() = runTest {
         val initial = personalDefinition().copy(follow_role = "normal_personal")
         var actual = initial

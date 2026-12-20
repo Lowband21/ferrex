@@ -69,6 +69,24 @@ internal class ChannelFeatureAdapter(
     fun loadFollowing(binding: ChannelBinding, refresh: Boolean = false): Boolean = controller.loadFollowing(binding, refresh)
     fun followControl(target: ChannelFollowTarget): ChannelFollowReadModel = controller.followControl(target)
     fun follow(expected: ChannelFollowingReadKey, target: ChannelFollowTarget): Boolean = controller.follow(expected, target)
+    /** Follow and Open have different effects. Never turn an old Open into
+     * a write when membership changes or the picker has moved on. */
+    fun chooseFollowing(fence: ChannelFeatureFence, picked: ChannelAuthoringSourceSelection,
+        read: ChannelFollowingReadKey, existing: String?): Boolean = synchronized(lock) {
+        if (!accepts(fence) || fence.scene.surface != ChannelSurface.Directory || retainedForm() != null) return false
+        val page = picker.value.takeIf { it.key == picked.key }?.page ?: return false
+        val series = picked.option
+        val target = series.followTarget ?: return false
+        if (page.binding != fence.binding || page.query.kind != ChannelSourceCatalogKind.Series ||
+            series.libraryId == null || series.libraryId != page.query.libraryId || series.libraryId !in fence.binding.route.permittedLibraries ||
+            page.items.singleOrNull { it.key == series.key } != series) return false
+        val live = controller.admittedFollowing()
+        if (live.key != read || read.binding != fence.binding || !live.fresh || live.loading || live.failure != null) return false
+        val match = live.members.firstOrNull { it.canonical_series_key == target.canonicalSeriesKey }
+        if (existing != match?.channel_id) return false
+        if (existing != null) open(fence, existing) else follow(read, target)
+    }
+
     fun retryFollow(expected: ChannelFollowOperationKey): Boolean = controller.retryFollow(expected)
     private var formGeneration = 0L
     private var pickerGeneration = 0L

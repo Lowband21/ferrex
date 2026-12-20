@@ -12,9 +12,11 @@ import com.ferrex.android.core.channels.*
 import com.ferrex.android.tv.ui.*
 import com.ferrex.android.tv.ui.foundation.*
 import com.ferrex.android.ui.channels.*
+import com.ferrex.android.ui.artwork.ChannelCover
 
 internal sealed interface ChannelPanel {
     data object Create : ChannelPanel
+    data object Following : ChannelPanel
     data class Archive(val row: ChannelDirectoryItem) : ChannelPanel
     data class Discard(val draft: ChannelFormKey) : ChannelPanel
     data class Upcoming(val session: FiniteChannelSession) : ChannelPanel
@@ -44,6 +46,17 @@ internal fun TvChannelPanel(
     BackHandler(enabled = manager.active(), onBack = panels::back)
     val enabled = p.state.pending == null && !p.state.sending && p.state.recoveryRestored && manager.active()
     when (panel) {
+        ChannelPanel.Following -> {
+            Column(Modifier.fillMaxSize()) {
+                TvButtonRow(listOf(TvButtonAction("back", "Back to guide", TvActionRole.Back, onSelect = panels::back)),
+                    focusRestorer = focus, surfaceKey = "channel-follow", autoFocus = true, compact = true)
+                val fence = p.model.fence
+                if (fence != null) PhoneChannelTheme {
+                    FollowSeriesPicker(manager.feature, fence, library, { _, label, frame -> ChannelCover(label.orEmpty(), frame) },
+                        manager::active, panels::back, Modifier.weight(1f))
+                }
+            }
+        }
         is ChannelPanel.Info -> {
             val board = p.board
             val fence = p.model.fence
@@ -81,6 +94,10 @@ internal fun TvChannelPanel(
                                     panels.act(manager.begin(emptyFiniteCollectionDraft("", policy)))
                                 })
                         }
+                        if (caps?.personalSupported == true && caps.personal_channels?.follow == true)
+                            add(TvButtonAction("follow", "Follow a series", TvActionRole.Cache, enabled) {
+                                panels.open(ChannelPanel.Following)
+                            })
                         add(cancel)
                     }
                 }

@@ -20,7 +20,12 @@ internal data class ChannelSourceQuery(val kind: ChannelSourceCatalogKind, val l
 }
 internal data class ChannelSourceOption(val key: String, val reference: PersonalSource, val title: String,
     val libraryId: String? = null, val collectionRevision: Long? = null, val posterId: String? = null,
-    val collectionArtwork: CollectionArtwork? = null)
+    val collectionArtwork: CollectionArtwork? = null, val canonicalSeries: CanonicalSeriesKey? = null) {
+    val followTarget: ChannelFollowTarget? get() {
+        val media = (reference as? PersonalSource.Series)?.media_id ?: return null
+        return ChannelFollowTarget(media, canonicalSeries ?: return null).takeIf { runCatching { it.validate() }.isSuccess }
+    }
+}
 internal data class ChannelSourcePage(val binding: ChannelBinding, val query: ChannelSourceQuery, val items: List<ChannelSourceOption>,
     val matchingCount: Int, val nextOffset: Int?, val coverage: ChannelSourceCoverage)
 internal interface ChannelSourceReader {
@@ -113,7 +118,10 @@ internal class ReadOnlyChannelSources(
                         if (cached != null) cached else {
                             val value = accessor?.allSeriesReferences().orEmpty().filter { it.libraryId == library.id }.map { series ->
                                 ChannelSourceOption("series:${library.id}:${series.id}", PersonalSource.Series(CollectionMediaId("series", series.id)), series.title,
-                                    library.id, posterId = series.imageKey?.iid)
+                                    library.id, posterId = series.imageKey?.iid,
+                                    canonicalSeries = accessor?.seriesById(series.id)?.takeIf {
+                                        it.id.toUuidString() == series.id && it.libraryId.toUuidString() == library.id
+                                    }?.tmdbId?.toLong()?.takeIf { it > 0 }?.let { CanonicalSeriesKey("tmdb", it) })
                             }.distinctBy { it.key }
                             if (value.isEmpty() && state.selectedLibraryId == library.id && state.freshness != LibraryFreshness.Empty &&
                                 state.freshness !is LibraryFreshness.Fresh)
