@@ -371,6 +371,18 @@ async fn finite_review_native_tab_menu_and_disabled_actions_use_current_visible_
     let save = targets.focused();
     assert!(is_save(&targets.actions[&save.id]));
     targets.visible(save, frame.size);
+    // Global tools remain reachable even though a fresh review starts
+    // at its primary action.
+    frame.key(Named::Tab, true).await;
+    let header = frame.targets();
+    let previous = header.focused();
+    assert!(!matches!(
+        header.actions[&previous.id],
+        UiMessage::Channels(_)
+    ));
+    header.visible(previous, frame.size);
+    frame.key(Named::Tab, false).await;
+    assert_eq!(frame.targets().focused().id, save.id);
     frame.key(Named::Tab, false).await;
     let targets = frame.targets();
     assert_eq!(targets.focused().id, Id::new(REVIEW_ACTIONS));

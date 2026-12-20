@@ -2,6 +2,7 @@
 //! explicit upcoming-change review keep their existing behavior during migration.
 #[path = "finite_tenfoot.rs"]
 mod finite_tenfoot;
+mod review_navigation;
 use super::{
     ChannelDefinition, ChannelEntry, ChannelPreview, ChannelSession,
     ChannelSessionStatus, ChannelsMessage, MediaID, State, UiMessage,
@@ -28,6 +29,7 @@ use iced::{
         button, column, container, pick_list, responsive, row, scrollable, text,
     },
 };
+pub(crate) use review_navigation::review_tab;
 
 use iced_aw::menu::{Item, Menu, MenuBar};
 use rkyv::option::ArchivedOption;

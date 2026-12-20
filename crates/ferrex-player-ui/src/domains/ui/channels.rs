@@ -9,7 +9,7 @@ mod presentation;
 pub(crate) mod remote_playback;
 pub(crate) use presentation::{
     finite_review_tab_active, finite_tenfoot_preferred_focus,
-    finite_tenfoot_view,
+    finite_tenfoot_view, review_tab,
 };
 mod text_probe;
 pub mod upcoming;

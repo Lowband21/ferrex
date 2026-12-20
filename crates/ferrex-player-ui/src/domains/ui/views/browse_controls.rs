@@ -640,12 +640,16 @@ pub fn traverse_task(state: &State, backwards: bool) -> Task<DomainMessage> {
     else {
         return Task::none();
     };
-    let operation: Box<dyn iced::advanced::widget::Operation<()>> = if backwards
-    {
-        Box::new(iced::advanced::widget::operation::focusable::focus_previous())
-    } else {
-        Box::new(iced::advanced::widget::operation::focusable::focus_next())
-    };
+    let operation: Box<dyn iced::advanced::widget::Operation<()>> =
+        if crate::domains::ui::channels::finite_review_tab_active(state) {
+            crate::domains::ui::channels::review_tab(backwards)
+        } else if backwards {
+            Box::new(
+                iced::advanced::widget::operation::focusable::focus_previous(),
+            )
+        } else {
+            Box::new(iced::advanced::widget::operation::focusable::focus_next())
+        };
     iced::advanced::widget::operate(iced::advanced::widget::operation::scope(
         input_focus::scope_id(window, state.focus.input_generation()),
         operation,
