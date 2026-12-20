@@ -58,7 +58,14 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation, viewpor
         if (review.pending) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (review.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                Text(if (record?.cancelRequested == true) "Checking cancellation…" else if (review.busy) "Discovering…" else "Discover result needs checking")
+                Text(when {
+                    record?.cancelRequested == true -> "Checking cancellation…"
+                    !review.busy -> "Discover result needs checking"
+                    review.activeStage == "interpretation" -> "Interpreting your request…"
+                    review.activeStage == "evidence" -> "Checking titles…"
+                    review.activeStage == "picks" -> "Choosing suggestions…"
+                    else -> "Discovering…"
+                })
             }
             if (!review.busy) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FerrexActionButton("Check result", actions.onCheckDiscovery, enabled = !review.busy, role = FerrexActionRole.Retry,
@@ -68,8 +75,15 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation, viewpor
             }
         }
         if (review.editable && record?.draft == null && record?.saveTitle == null) {
+            record?.current?.let { operation ->
+                operation.interpretation?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                operation.rule.steering.lastOrNull()?.let {
+                    Text("Last change · ${it.instruction}", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                FerrexActionButton("Refine results", { actions.onRefineDiscovery(null) }, enabled = canEdit, role = FerrexActionRole.Secondary,
+                FerrexActionButton("Follow up", { actions.onRefineDiscovery(null) }, enabled = canEdit, role = FerrexActionRole.Secondary,
                     testTag = "phone-discovery-refine-results")
                 if (review.canContinueEvaluation) FerrexActionButton("Continue evaluating", actions.onContinueEvaluation, enabled = canEdit,
                     role = FerrexActionRole.Secondary, testTag = "phone-discovery-continue-evaluation")
@@ -198,7 +212,10 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation, viewpor
                                 label = { Text("Selection (${record.selected.size})") }, enabled = canEdit)
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FerrexActionButton("Review", { input.retire(); focus.clearFocus(); actions.onReviewRefinement() }, enabled = canEdit && !review.busy && review.draftError == null,
+                            FerrexActionButton(if (draft.isFollowUp) "Update picks" else "Review", {
+                                input.retire(); focus.clearFocus()
+                                if (draft.isFollowUp) actions.onContinueRefinement() else actions.onReviewRefinement()
+                            }, enabled = canEdit && !review.busy && review.draftError == null,
                                 testTag = "phone-discovery-refinement-review")
                             FerrexActionButton("Cancel", { input.retire(); focus.clearFocus(); actions.onCancelRefinement() }, enabled = canEdit, role = FerrexActionRole.Secondary,
                                 testTag = "phone-discovery-refinement-cancel")

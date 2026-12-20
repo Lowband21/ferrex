@@ -23,7 +23,9 @@ internal enum class DiscoveryReviewPhase { Restoring, Ready, Running, Unknown, F
     val instruction: String = "",
     val scope: DiscoveryDraftScope = DiscoveryDraftScope.Remaining,
     val reviewing: Boolean = false,
-)
+) {
+    val isFollowUp get() = target == DiscoveryRefinementTarget.Results && scope == DiscoveryDraftScope.Remaining
+}
 
 /** Only Discover/refine requests live here. Collection creation has its existing actor/journal. */
 @Serializable internal data class DiscoveryReviewRecord(
@@ -82,6 +84,7 @@ internal data class DiscoveryReviewState(
     val collectionRecovery: DiscoveryCollectionRecoveryOutcome? = null,
     val considered: DiscoveryConsideredState = DiscoveryConsideredState(),
     val additionsVerified: Boolean = true,
+    val activeStage: String? = null,
 ) {
     val editable get() = phase == DiscoveryReviewPhase.Ready && additionsVerified && !busy && record?.pending == null && record?.current != null
     val pending get() = record?.pending != null
@@ -95,6 +98,7 @@ internal data class DiscoveryReviewState(
     val canSave get() = editable && reviewedIds.isNotEmpty() && record?.current?.rule?.useWatchHistory == false
     val draftError: String? get() {
         val draft = record?.draft ?: return null
+        if (record.current?.rule?.steering.orEmpty().size >= 8) return "Start a new discovery to make more changes."
         if (draft.instruction.isBlank()) return "Describe what should change."
         if (draft.instruction.toByteArray(Charsets.UTF_8).size > 512) return "Use up to 512 UTF-8 bytes."
         val quality = (draft.target as? DiscoveryRefinementTarget.Quality)?.quality

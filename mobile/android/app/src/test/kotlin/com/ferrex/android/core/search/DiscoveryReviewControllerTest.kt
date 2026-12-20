@@ -75,7 +75,33 @@ class DiscoveryReviewControllerTest {
         }
     }
     private fun TestScope.owner(store: Store, transport: Transport, current: () -> Boolean = { true }) =
-        DiscoveryReviewController(backgroundScope, transport, store, { current() }, { access }, StandardTestDispatcher(testScheduler), pollMillis = 1, maxPolls = 3)
+        DiscoveryReviewController(backgroundScope, transport, store, { current() }, { access }, StandardTestDispatcher(testScheduler), pollMillis = 1)
+
+    @Test fun longRunningDiscoverySettlesWithoutResubmissionOrManualCheck() = runTest {
+        val store = Store()
+        val first = CompletableDeferred<DiscoveryOperation>()
+        val transport = Transport(store).apply { delayedRead = first }
+        val owner = DiscoveryReviewController(backgroundScope, transport, store, { true }, { access }, StandardTestDispatcher(testScheduler))
+        owner.bind(binding); runCurrent()
+        owner.start(query, filters); runCurrent()
+        val command = transport.posts.single()
+        val running = operation(command, "running").copy(activeStage = "evidence")
+        transport.operations[command.requestId] = running
+        transport.delayedRead = null
+        first.complete(running)
+        advanceTimeBy(300_000L)
+        assertEquals("evidence", owner.state.value.activeStage)
+        transport.readError = 503
+        runCurrent()
+        transport.readError = null
+        transport.operations[command.requestId] = operation(command)
+        advanceTimeBy(1500L); runCurrent()
+        assertEquals(command.requestId, store.record!!.current?.requestId)
+        assertEquals(DiscoveryReviewPhase.Ready, owner.state.value.phase)
+        assertEquals(listOf(command), transport.posts)
+        assertEquals(0, transport.cancels)
+        owner.close()
+    }
 
     @Test fun refinementKeepsHumanIntentAndDecisionsAndCancelDraftNeverSubmits() = runTest {
         val store = Store(); val transport = Transport(store); val owner = owner(store, transport)
@@ -144,7 +170,7 @@ class DiscoveryReviewControllerTest {
         owner.bind(binding); runCurrent(); owner.start(query, filters); runCurrent()
         val original = owner.state.value.record!!.current!!
         owner.toggleKeep(work(11)); runCurrent()
-        owner.refine(instruction = "Less bleak"); runCurrent(); owner.reviewDraft(); runCurrent()
+        owner.refine(instruction = "Less bleak"); runCurrent()
         transport.unknown = true; owner.continueRefinement(); runCurrent()
         val pending = store.record!!.pending!!
         owner.cancel(); runCurrent()
@@ -236,7 +262,7 @@ class DiscoveryReviewControllerTest {
             }
             var currentAccess = access
             val review = DiscoveryReviewController(backgroundScope, transport, durable, { true }, { currentAccess },
-                StandardTestDispatcher(testScheduler), pollMillis = 1, maxPolls = 3)
+                StandardTestDispatcher(testScheduler), pollMillis = 1)
             val phone = PhoneSearchController(backgroundScope,
                 search = { _, text, _, _ -> MediaSearchOutcome.NoResults(text) }, discover = { _, _, _ -> error("legacy inference must not run") },
                 current = { true }, permitted = { _, _ -> true }, debounceMillis = 0, review = review)
@@ -295,7 +321,7 @@ class DiscoveryReviewControllerTest {
         val original = owner(store, transport)
         original.bind(binding); runCurrent(); original.start(query, filters); runCurrent(); original.close()
         val newer = access.copy(policyRevision = 5)
-        val restored = DiscoveryReviewController(backgroundScope, transport, store, { true }, { newer }, StandardTestDispatcher(testScheduler), pollMillis = 1, maxPolls = 3)
+        val restored = DiscoveryReviewController(backgroundScope, transport, store, { true }, { newer }, StandardTestDispatcher(testScheduler), pollMillis = 1)
         restored.bind(binding.copy(route = binding.route.copy(epoch = 2))); runCurrent()
         assertEquals(DiscoveryReviewPhase.Blocked, restored.state.value.phase)
         assertTrue(restored.state.value.choices.isEmpty())

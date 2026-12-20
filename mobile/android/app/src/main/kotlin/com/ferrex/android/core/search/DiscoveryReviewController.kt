@@ -19,7 +19,6 @@ internal class DiscoveryReviewController(
     private val grant: (PhoneSearchBinding) -> ContentAccessSnapshot? = { ContentAccessAuthority.snapshot(it.scope) },
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val pollMillis: Long = 500,
-    private val maxPolls: Int = 380,
 ) {
     private var binding: PhoneSearchBinding? = null
     private var generation = 0L
@@ -121,7 +120,7 @@ internal class DiscoveryReviewController(
         mutable.value = state.value.copy(busy = true, message = null)
         job = jobs.launch {
             if (!persist(b, token, record)) return@launch
-            mutable.value = state.value.copy(record = record, phase = DiscoveryReviewPhase.Running)
+            mutable.value = state.value.copy(record = record, phase = DiscoveryReviewPhase.Running, activeStage = null)
             submit(b, token)
             if (valid(b, token)) reconcile(b, token, retry = false)
         }
@@ -168,17 +167,23 @@ internal class DiscoveryReviewController(
     }
 
     private suspend fun reconcile(b: PhoneSearchBinding, token: Long, retry: Boolean) {
-        val finished = withTimeoutOrNull(190_000L) { reconcileReads(b, token, retry); true }
-        if (finished == null && valid(b, token)) unknown("Discover is still unresolved. Check its status to continue waiting.")
-    }
-    private suspend fun reconcileReads(b: PhoneSearchBinding, token: Long, retry: Boolean) {
         var allowRetry = retry
         var cancellationSent: String? = null
-        repeat(maxPolls) {
-            if (!valid(b, token)) return
+        var tracking = false
+        while (valid(b, token)) {
             val record = state.value.record ?: return
             val command = record.pending ?: return
-            when (val result = transport.readDiscoveryOperation(b.scope, command.requestId)) {
+            val result = transport.readDiscoveryOperation(b.scope, command.requestId)
+            if (!valid(b, token)) return
+            // A missed status read after acceptance can recover without ever
+            // retrying the submission. Persistent failures keep the journal.
+            if (tracking && (result is ApiResult.NetworkError ||
+                    result is ApiResult.HttpError && result.code in listOf(408, 502, 503, 504))) {
+                tracking = false
+                delay(2 * pollMillis)
+                continue
+            }
+            when (result) {
                 is ApiResult.Success -> {
                     if (!valid(b, token)) return
                     val operation = result.data
@@ -186,6 +191,8 @@ internal class DiscoveryReviewController(
                     if (error != null) { unknown(error, blocked = true); return }
                     when (operation.record.status) {
                         "queued", "running" -> {
+                            tracking = true
+                            mutable.value = state.value.copy(activeStage = operation.activeStage)
                             val proposal = operation.record.proposalId!!
                             if (record.cancelRequested && cancellationSent != proposal) {
                                 transport.cancelReviewedDiscovery(b.scope, proposal); cancellationSent = proposal
@@ -207,7 +214,7 @@ internal class DiscoveryReviewController(
                                 history = if (success) record.archivedCurrent() else record.history,
                                 additions = if (success) emptyList() else record.additions, consideredView = null)
                             if (!persist(b, token, settled)) return
-                            mutable.value = state.value.copy(record = settled, busy = false,
+                            mutable.value = state.value.copy(record = settled, busy = false, activeStage = null,
                                 phase = if (settled.current != null) DiscoveryReviewPhase.Ready else DiscoveryReviewPhase.Failed,
                                 additionsVerified = success || state.value.additionsVerified,
                                 message = when { success -> null; record.cancelRequested -> "Discover cancelled. Your previous review is retained."
@@ -245,7 +252,6 @@ internal class DiscoveryReviewController(
             }
             delay(pollMillis)
         }
-        if (valid(b, token)) unknown("Discover is still unresolved. Check its status to continue waiting.")
     }
 
     private fun admission(operation: DiscoveryOperation, record: DiscoveryReviewRecord, requestId: String, b: PhoneSearchBinding): String? {
@@ -364,7 +370,8 @@ internal class DiscoveryReviewController(
     fun continueRefinement(evaluation: Boolean = false) {
         val review = state.value
         val record = review.record ?: return
-        if (!review.editable || evaluation && !review.canContinueEvaluation || !evaluation && (record.draft?.reviewing != true || review.draftError != null)) return
+        if (!review.editable || evaluation && !review.canContinueEvaluation) return
+        if (!evaluation && (review.draftError != null || record.draft?.let { it.reviewing || it.isFollowUp } != true)) return
         val operation = record.current ?: return
         val draft = record.draft
         if (!evaluation && (draft?.proposalId != operation.record.proposalId || draft?.proposalRevision != operation.proposalRevision)) return

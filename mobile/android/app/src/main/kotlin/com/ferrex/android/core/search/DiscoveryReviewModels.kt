@@ -82,7 +82,13 @@ data class DiscoveryOperation(
     val refinement: DiscoveryRefinementRequest? = null,
     val canonicalAuthority: JsonObject = DiscoveryCommandJson.encodeToJsonElement(authority).jsonObject,
     val canonicalRule: JsonObject = DiscoveryCommandJson.encodeToJsonElement(rule).jsonObject,
-)
+    // Status only for this read. Never part of a saved proposal or rule.
+    val activeStage: String? = null,
+) {
+    val interpretation: String? get() = (record.proposal?.queryPlan?.get("assumptions") as? JsonArray)
+        ?.filterIsInstance<JsonObject>()?.firstOrNull { (it["id"] as? JsonPrimitive)?.contentOrNull == "summary" }
+        ?.let { (it["interpretation"] as? JsonPrimitive)?.contentOrNull }?.take(1024)
+}
 
 /** Preserve the complete server objects, including which optional fields were actually present. */
 object DiscoveryOperationSerializer : KSerializer<DiscoveryOperation> {
@@ -92,11 +98,22 @@ object DiscoveryOperationSerializer : KSerializer<DiscoveryOperation> {
         val objectValue = input.decodeJsonElement().jsonObject
         val authority = objectValue.getValue("authority").jsonObject
         val rule = objectValue.getValue("rule").jsonObject
-        return DiscoveryOperation(objectValue.getValue("request_id").jsonPrimitive.content,
-            input.json.decodeFromJsonElement(authority), input.json.decodeFromJsonElement(objectValue.getValue("record")),
+        val id = objectValue.getValue("request_id").jsonPrimitive.content
+        val record = input.json.decodeFromJsonElement<DiscoveryRunRecord>(objectValue.getValue("record"))
+        val snapshot = (objectValue["progress"] as? JsonObject)?.get("snapshot") as? JsonObject
+        // Ignore unknown or mismatched progress without hiding an authoritative result.
+        val active = snapshot?.takeIf { record.status in setOf("queued", "running") && record.runId != null &&
+            (it["schema_version"] as? JsonPrimitive)?.intOrNull == 1 &&
+            (it["request_id"] as? JsonPrimitive)?.contentOrNull == id &&
+            (it["run_id"] as? JsonPrimitive)?.contentOrNull == record.runId }
+            ?.let { it["stages"] as? JsonArray }?.filterIsInstance<JsonObject>()
+            ?.lastOrNull { !(it["active"] as? JsonArray).isNullOrEmpty() }
+            ?.let { (it["stage"] as? JsonPrimitive)?.contentOrNull }
+        return DiscoveryOperation(id,
+            input.json.decodeFromJsonElement(authority), record,
             objectValue["proposal_revision"]?.jsonPrimitive?.contentOrNull,
             input.json.decodeFromJsonElement(rule),
-            objectValue["refinement"]?.takeUnless { it == JsonNull }?.let { input.json.decodeFromJsonElement(it) }, authority, rule)
+            objectValue["refinement"]?.takeUnless { it == JsonNull }?.let { input.json.decodeFromJsonElement(it) }, authority, rule, active)
     }
     override fun serialize(encoder: Encoder, value: DiscoveryOperation) {
         val output = encoder as? JsonEncoder ?: throw SerializationException("Discovery requires JSON")
