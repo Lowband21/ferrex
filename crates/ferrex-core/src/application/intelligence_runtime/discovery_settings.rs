@@ -39,8 +39,15 @@ impl IntelligenceRunManager {
             }
         })?;
         if cache.is_none() {
-            *cache = DiscoveryReliabilityProvider::from_env()?
-                .map(|p| Arc::new(p) as Arc<dyn DiscoveryPipelineProvider>);
+            *cache = if crate::infra::intelligence::QwenDiscovery::configured()
+            {
+                Some(Arc::new(
+                    crate::infra::intelligence::QwenDiscovery::from_env()?,
+                ))
+            } else {
+                DiscoveryReliabilityProvider::from_env()?
+                    .map(|p| Arc::new(p) as Arc<dyn DiscoveryPipelineProvider>)
+            };
         }
         cache
             .clone()

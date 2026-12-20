@@ -706,8 +706,9 @@ async fn wire_app_resources(
     // Read the durable override before publishing any Discovery runtime to HTTP.
     let discovery_settings = ferrex_core::database::repositories::discovery_settings::DiscoveryModelSettingsRepository::new(postgres_backend.pool().clone())
         .get().await.context("failed to load durable Discovery model settings")?;
-    if let (Some(runtime), Some(value)) =
-        (&discovery_runtime, &discovery_settings.model_override)
+    if !ferrex_core::infra::intelligence::QwenDiscovery::configured()
+        && let (Some(runtime), Some(value)) =
+            (&discovery_runtime, &discovery_settings.model_override)
     {
         let prepared = runtime
             .prepare_discovery_model_settings(Some(value))
@@ -859,24 +860,44 @@ fn build_discovery_run_manager(
     let model = DiscoveryReliabilityProvider::configured_stage("PLANNING")
         .context("invalid Discovery planning configuration")?
         .model;
-    let key = config.intelligence.discovery.api_key.clone().filter(|key| !key.trim().is_empty()).context("FERREX_DISCOVERY_ENABLED requires FERREX_DISCOVERY_API_KEY or FERREX_DISCOVERY_API_KEY_FILE")?;
+    let local = ferrex_core::infra::intelligence::QwenDiscovery::configured();
+    let name = if local { "qwen4" } else { "openrouter" };
+    let api_key = if local {
+        None
+    } else {
+        Some(config.intelligence.discovery.api_key.clone().filter(|key| !key.trim().is_empty()).context("FERREX_DISCOVERY_ENABLED requires FERREX_DISCOVERY_API_KEY or FERREX_DISCOVERY_API_KEY_FILE")?)
+    };
     let provider_config = OpenAiCompatibleProviderConfig {
-        base_url: "https://openrouter.ai/api/v1".into(),
-        api_key: Some(key),
+        base_url: if local {
+            "http://localhost/v1"
+        } else {
+            "https://openrouter.ai/api/v1"
+        }
+        .into(),
+        api_key,
         default_model: Some(model.clone()),
-        provider_name: "openrouter".into(),
+        provider_name: name.into(),
         request_timeout: Duration::from_secs(60),
         max_retries: 0,
         max_output_bytes: 32 * 1024,
         ..Default::default()
     };
-    let provider: Arc<dyn IntelligenceModelProvider> = Arc::new(
+    let provider = if local {
+        #[cfg(not(unix))]
+        anyhow::bail!("Qwen discovery needs a Unix socket");
+        #[cfg(unix)]
+        OpenAiCompatibleProvider::on_socket(
+            provider_config,
+            ferrex_core::infra::intelligence::QwenDiscovery::socket_path()?,
+        )
+    } else {
         OpenAiCompatibleProvider::new(provider_config)
-            .context("failed to initialize Discovery provider")?,
-    );
+    }
+    .context("failed to initialize Discovery provider")?;
+    let provider: Arc<dyn IntelligenceModelProvider> = Arc::new(provider);
     let manager_config = IntelligenceRunManagerConfig {
         enabled: true,
-        provider_name: "openrouter".into(),
+        provider_name: name.into(),
         default_model: Some(model.clone()),
         model_timeout: Duration::from_secs(60),
         total_timeout: Duration::from_secs(180),

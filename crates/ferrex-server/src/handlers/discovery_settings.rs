@@ -55,7 +55,10 @@ pub async fn get_model_settings(
     Extension(_admin): Extension<User>,
 ) -> AppResult<Json<ApiResponse<DiscoveryModelSettingsResponse>>> {
     let _guard = state.discovery_model_settings_lock.lock().await;
-    let stored = repository(&state).get().await?;
+    let mut stored = repository(&state).get().await?;
+    if ferrex_core::infra::intelligence::QwenDiscovery::configured() {
+        stored.model_override = None;
+    }
     let runtime = state.discovery_runtime();
     let effective = match &stored.model_override {
         Some(value) => DiscoveryEffectiveModels {
@@ -96,6 +99,11 @@ pub async fn update_model_settings(
     Extension(admin): Extension<User>,
     request: Result<Json<DiscoveryModelSettingsUpdate>, JsonRejection>,
 ) -> AppResult<Json<ApiResponse<DiscoveryModelSettingsResponse>>> {
+    if ferrex_core::infra::intelligence::QwenDiscovery::configured() {
+        return Err(AppError::conflict(
+            "Discovery is pinned to the workstation Qwen4 service.",
+        ));
+    }
     let Json(request)=request.map_err(|rejection| AppError::new(rejection.status(),"Invalid Discovery settings request. Supply a revision and an explicit override object or null."))?;
     request.validate().map_err(AppError::bad_request)?;
     let _guard = state.discovery_model_settings_lock.lock().await;

@@ -355,10 +355,13 @@ impl IntelligenceRunManager {
             .default_model
             .as_ref()
             .is_none_or(|model| model.trim().is_empty())
-            || self.config.provider_name != "openrouter"
+            || !matches!(
+                self.config.provider_name.as_str(),
+                "openrouter" | "qwen4"
+            )
         {
             return Err(invalid(
-                "Semantic discovery requires an explicitly configured supported OpenRouter model",
+                "Semantic discovery requires an explicitly configured supported model",
             ).into());
         }
         validate_discovery_request(&request)?;

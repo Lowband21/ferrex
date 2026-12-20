@@ -140,6 +140,9 @@ impl IntelligenceRunManager {
         {
             return settings;
         }
+        if self.config.provider_name == "qwen4" {
+            return crate::infra::intelligence::QwenDiscovery::settings();
+        }
         let name = match stage {
             DiscoveryGenerationStage::Planning => "PLANNING",
             DiscoveryGenerationStage::Selection => "SELECTION",
@@ -182,7 +185,10 @@ impl IntelligenceRunManager {
                 .is_ok_and(|value| matches!(value.as_str(), "1" | "true"));
         if !enabled
             || !self.config.enabled
-            || self.config.provider_name != "openrouter"
+            || !matches!(
+                self.config.provider_name.as_str(),
+                "openrouter" | "qwen4"
+            )
             || self
                 .config
                 .default_model

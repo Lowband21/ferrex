@@ -131,6 +131,20 @@ impl OpenAiCompatibleProvider {
         let transport = ReqwestOpenAiTransport::new(
             config.request_timeout,
             config.max_output_bytes,
+            reqwest::Client::builder(),
+        )?;
+        Ok(Self::with_transport(config, Arc::new(transport)))
+    }
+
+    #[cfg(unix)]
+    pub fn on_socket(
+        config: OpenAiCompatibleProviderConfig,
+        path: std::path::PathBuf,
+    ) -> IntelligenceProviderResult<Self> {
+        let transport = ReqwestOpenAiTransport::new(
+            config.request_timeout,
+            config.max_output_bytes,
+            reqwest::Client::builder().no_proxy().unix_socket(path),
         )?;
         Ok(Self::with_transport(config, Arc::new(transport)))
     }
@@ -628,8 +642,9 @@ impl ReqwestOpenAiTransport {
     fn new(
         timeout: Duration,
         max_output_bytes: usize,
+        builder: reqwest::ClientBuilder,
     ) -> IntelligenceProviderResult<Self> {
-        let client = reqwest::Client::builder()
+        let client = builder
             .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(timeout)

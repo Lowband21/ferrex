@@ -279,9 +279,9 @@ trait RouterTransport: Send + Sync {
     ) -> IntelligenceProviderResult<HttpResponse>;
 }
 
-struct HttpResponse {
-    status: u16,
-    body: Vec<u8>,
+pub(super) struct HttpResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
     retry_after: Option<Duration>,
 }
 
@@ -330,7 +330,7 @@ impl RouterTransport for ReqwestRouterTransport {
     }
 }
 
-async fn read_response(
+pub(super) async fn read_response(
     mut response: reqwest::Response,
     generation: bool,
 ) -> IntelligenceProviderResult<HttpResponse> {
@@ -366,7 +366,7 @@ async fn read_response(
     })
 }
 
-fn http_error(error: reqwest::Error) -> IntelligenceProviderError {
+pub(super) fn http_error(error: reqwest::Error) -> IntelligenceProviderError {
     // Do not persist URLs, headers, or provider error bodies in user artifacts.
     if error.is_timeout() {
         IntelligenceProviderError::Timeout {
@@ -1030,68 +1030,90 @@ impl RouterClient {
     }
 }
 
+pub(super) fn prepare_chat(
+    request: &DiscoveryChatTurnRequest,
+    settings: &DiscoveryStageSettings,
+) -> IntelligenceProviderResult<Value> {
+    if request.profile == DiscoveryModelProfile::Astra {
+        return Err(astra_disabled());
+    }
+    if request.messages.is_empty()
+        || (request.stage != DiscoveryGenerationStage::Selection
+            && request.messages.len() > 96)
+    {
+        return Err(invalid("unbounded discovery conversation or tools"));
+    }
+
+    if settings.model == LUNA_MODEL {
+        validate_luna_transcript(&request.messages)?;
+    }
+    let allowed: &[&str] = match request.stage {
+        DiscoveryGenerationStage::Planning => &[
+            "planning_clarification",
+            "supported_fields",
+            "entity_lookup",
+            "compile_query",
+            "expression_preview",
+            "catalog_facets",
+            "filter_preview",
+            "read_plan",
+            "edit_plan",
+            "submit_plan",
+        ],
+        DiscoveryGenerationStage::Selection => &[
+            "candidate_page",
+            "candidate_details",
+            "candidate_evidence",
+            "candidate_evidence_batch",
+        ],
+    };
+    if request.tools.len() > allowed.len() {
+        return Err(invalid(
+            "discovery request exceeds approved tool inventory",
+        ));
+    }
+    let mut names = BTreeSet::new();
+    for tool in &request.tools {
+        if !allowed.contains(&tool.name.as_str())
+            || !names.insert(tool.name.as_str())
+        {
+            return Err(invalid(
+                "discovery model tools must be distinct approved read-only tools",
+            ));
+        }
+    }
+    validate_messages(&request.messages)?;
+    let tools: Vec<_> = request.tools.iter().map(|tool| json!({"type":"function", "function": {
+            "name":tool.name,"description":tool.description,"parameters":tool.parameters}})).collect();
+    let mut body =
+        chat_body(settings, request.profile, &request.messages, tools);
+    if let Some(schema) = &request.response_schema {
+        body["response_format"] = json!({"type":"json_schema", "json_schema":{"name":"discovery_stage_result","strict":true,"schema":schema}});
+    }
+    Ok(body)
+}
+
+pub(super) fn restrict_replay(response: &mut DiscoveryChatTurnResponse) {
+    // Replay only bounded conversational fields; transport-specific
+    // annotations and hidden reasoning are not a new input modality.
+    if let Some(fields) = response.message.as_object_mut() {
+        fields.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "role" | "content" | "name" | "tool_calls" | "tool_call_id"
+            )
+        });
+    }
+}
+
 impl DiscoveryReliabilityProvider {
     pub async fn complete_chat_turn(
         &self,
         request: DiscoveryChatTurnRequest,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
-        if request.profile == DiscoveryModelProfile::Astra {
-            return Err(astra_disabled());
-        }
-        if request.messages.is_empty()
-            || (request.stage != DiscoveryGenerationStage::Selection
-                && request.messages.len() > 96)
-        {
-            return Err(invalid("unbounded discovery conversation or tools"));
-        }
         let settings = self.inner.settings(request.stage, request.profile)?;
-        if settings.model == LUNA_MODEL {
-            validate_luna_transcript(&request.messages)?;
-        }
-        let allowed: &[&str] = match request.stage {
-            DiscoveryGenerationStage::Planning => &[
-                "planning_clarification",
-                "supported_fields",
-                "entity_lookup",
-                "compile_query",
-                "expression_preview",
-                "catalog_facets",
-                "filter_preview",
-                "read_plan",
-                "edit_plan",
-                "submit_plan",
-            ],
-            DiscoveryGenerationStage::Selection => &[
-                "candidate_page",
-                "candidate_details",
-                "candidate_evidence",
-                "candidate_evidence_batch",
-            ],
-        };
-        if request.tools.len() > allowed.len() {
-            return Err(invalid(
-                "discovery request exceeds approved tool inventory",
-            ));
-        }
-        let mut names = BTreeSet::new();
-        for tool in &request.tools {
-            if !allowed.contains(&tool.name.as_str())
-                || !names.insert(tool.name.as_str())
-            {
-                return Err(invalid(
-                    "discovery model tools must be distinct approved read-only tools",
-                ));
-            }
-        }
-        validate_messages(&request.messages)?;
-        let tools: Vec<_> = request.tools.iter().map(|tool| json!({"type":"function", "function": {
-            "name":tool.name,"description":tool.description,"parameters":tool.parameters}})).collect();
-        let mut body =
-            chat_body(&settings, request.profile, &request.messages, tools);
-        if let Some(schema) = &request.response_schema {
-            body["response_format"] = json!({"type":"json_schema", "json_schema":{"name":"discovery_stage_result","strict":true,"schema":schema}});
-        }
+        let body = prepare_chat(&request, &settings)?;
         let paid = self
             .inner
             .execute(
@@ -1126,20 +1148,7 @@ impl DiscoveryReliabilityProvider {
             request.stage != DiscoveryGenerationStage::Planning,
         )?;
         if settings.model == LUNA_MODEL {
-            // Replay only bounded conversational fields; transport-specific
-            // annotations and hidden reasoning are not a new input modality.
-            if let Some(fields) = response.message.as_object_mut() {
-                fields.retain(|key, _| {
-                    matches!(
-                        key.as_str(),
-                        "role"
-                            | "content"
-                            | "name"
-                            | "tool_calls"
-                            | "tool_call_id"
-                    )
-                });
-            }
+            restrict_replay(&mut response);
         }
         Ok(response)
     }
@@ -1461,8 +1470,27 @@ fn parse_chat_contract(
     validate_arguments: bool,
 ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
     verify_response_identity(&paid.value, &paid.quote)?;
-    let choice = paid
-        .value
+    parse_completion(
+        paid.value,
+        paid.max_output_tokens,
+        paid.quote.model_snapshot,
+        paid.quote.provider_name,
+        tools,
+        schema,
+        validate_arguments,
+    )
+}
+
+pub(super) fn parse_completion(
+    value: Value,
+    max_output_tokens: u32,
+    model_snapshot: String,
+    provider_name: String,
+    tools: &[DiscoveryReadOnlyTool],
+    schema: Option<&Value>,
+    validate_arguments: bool,
+) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
+    let choice = value
         .pointer("/choices/0")
         .ok_or_else(|| malformed("router omitted chat choice"))?;
     let incomplete = match choice.get("finish_reason").and_then(Value::as_str) {
@@ -1479,18 +1507,15 @@ fn parse_chat_contract(
         // part of a truncated tool batch, even a syntactically complete call.
         return Err(IntelligenceProviderError::IncompleteOutput {
             reason,
-            max_output_tokens: paid.max_output_tokens,
+            max_output_tokens,
             usage: IntelligenceTokenUsage {
-                prompt_tokens: paid
-                    .value
+                prompt_tokens: value
                     .pointer("/usage/prompt_tokens")
                     .and_then(Value::as_u64),
-                completion_tokens: paid
-                    .value
+                completion_tokens: value
                     .pointer("/usage/completion_tokens")
                     .and_then(Value::as_u64),
-                total_tokens: paid
-                    .value
+                total_tokens: value
                     .pointer("/usage/total_tokens")
                     .and_then(Value::as_u64),
                 // The shared ledger already reconciled actual cost. Never
@@ -1512,7 +1537,7 @@ fn parse_chat_contract(
             .as_array()
             .ok_or_else(|| malformed("invalid tool call list"))?;
         if raw_calls.len() > 4 {
-            return Err(tool_contract_violation(&paid.value));
+            return Err(tool_contract_violation(&value));
         }
         if message.get("role").and_then(Value::as_str) != Some("assistant") {
             return Err(malformed("function calls require an assistant reply"));
@@ -1559,7 +1584,7 @@ fn parse_chat_contract(
             let spec = tools
                 .iter()
                 .find(|tool| tool.name == name)
-                .ok_or_else(|| tool_contract_violation(&paid.value))?;
+                .ok_or_else(|| tool_contract_violation(&value))?;
             approved.push((id, name, spec, call));
         }
         for (id, name, spec, call) in approved {
@@ -1570,7 +1595,7 @@ fn parse_chat_contract(
                             "tool call arguments require a JSON object string",
                         )
                     } else {
-                        planning_draft_rejected(&paid.value,
+                        planning_draft_rejected(&value,
                         IntelligencePlanningDraftRejectionReason::ToolArguments)
                     }
                 };
@@ -1617,7 +1642,7 @@ fn parse_chat_contract(
                 malformed("chat response has no content or tools")
             } else {
                 planning_draft_rejected(
-                    &paid.value,
+                    &value,
                     IntelligencePlanningDraftRejectionReason::ContentShape,
                 )
             }
@@ -1651,15 +1676,14 @@ fn parse_chat_contract(
         message,
         content,
         tool_calls: calls,
-        model_snapshot: paid.quote.model_snapshot,
-        response_model: paid
-            .value
+        model_snapshot,
+        response_model: value
             .get("model")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .into(),
-        provider: paid.quote.provider_name,
-        usage: paid.value.get("usage").cloned().unwrap_or(Value::Null),
+        provider: provider_name,
+        usage: value.get("usage").cloned().unwrap_or(Value::Null),
     })
 }
 
@@ -1977,7 +2001,7 @@ fn parse_nonnegative(value: &Value) -> IntelligenceProviderResult<f64> {
 fn parse_cost(value: &Value) -> IntelligenceProviderResult<u64> {
     usd_to_microusd(parse_nonnegative(value)?)
 }
-fn cancelled() -> IntelligenceProviderError {
+pub(super) fn cancelled() -> IntelligenceProviderError {
     IntelligenceProviderError::Cancelled { message: "discovery provider request cancelled; dispatched cost remains reserved".into() }
 }
 fn astra_model(model: &str) -> bool {

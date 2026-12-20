@@ -3,7 +3,11 @@
 
 mod jev;
 pub mod parallel;
+#[cfg(feature = "database")]
+mod qwen;
 mod router;
+#[cfg(feature = "database")]
+pub use qwen::QwenDiscovery;
 
 use std::{env, fmt, path::PathBuf, sync::Arc, time::Duration};
 
@@ -218,6 +222,10 @@ impl DiscoveryReliabilityProvider {
     pub fn configured_stage(
         name: &str,
     ) -> IntelligenceProviderResult<DiscoveryStageSettings> {
+        #[cfg(feature = "database")]
+        if QwenDiscovery::configured() {
+            return Ok(QwenDiscovery::settings());
+        }
         let settings = DiscoveryStageSettings {
             model: env::var(format!(
                 "FERREX_DISCOVERY_RELIABILITY_{name}_MODEL"

@@ -295,7 +295,7 @@ fn decisions_body(
             "untrusted_candidate_evidence":request.state}}))
 }
 
-fn parse_decisions(
+pub(super) fn parse_decisions(
     request: DiscoveryClassificationRequest,
     mut raw: Value,
 ) -> IntelligenceProviderResult<DiscoveryClassificationResponse> {
@@ -372,7 +372,7 @@ fn parse_decisions(
         query_plan_version: request.query_plan_version,
         rubric_revision: request.rubric_revision,
         evidence_hash: request.evidence_hash,
-        model_snapshot: JEV_SNAPSHOT.into(),
+        model_snapshot: raw["model"].as_str().unwrap_or(JEV_SNAPSHOT).into(),
         match_probability,
         evidence_sufficient: if request.query_plan_version >= 4 {
             None
