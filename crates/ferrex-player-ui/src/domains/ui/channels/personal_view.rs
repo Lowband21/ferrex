@@ -76,40 +76,62 @@ impl<'a> Context<'a> {
             28.0
         })
     }
+    /// Editors share layout and controls on desktop and TV. Every scroll
+    /// region on TV needs a stable target so moving focus reveals the field.
+    pub fn tv_editor(self) -> bool {
+        self.root.interface_mode.is_tenfoot()
+            && matches!(
+                self.root
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal
+                    .presentation
+                    .route,
+                Route::Sources(_)
+                    | Route::Picker(_)
+                    | Route::SourceSettings(..)
+                    | Route::TurnSettings(_)
+            )
+    }
     pub fn split(
         self,
         left: Element<'a, Message>,
         right: Element<'a, Message>,
         source_scroll: Option<iced::widget::Id>,
     ) -> Element<'a, Message> {
-        let scroll = |content, id: Option<iced::widget::Id>| {
-            let view = scrollable(
-                container(content)
-                    .padding(iced::Padding::ZERO.right(self.scale(16.)))
-                    .width(Length::Fill),
-            )
-            .height(Length::Fill);
-            match id {
-                Some(id) => view.id(id).on_scroll(|v| {
-                    Message::SourcesScrolled(v.absolute_offset().y)
-                }),
-                None => view,
-            }
-        };
+        let scroll =
+            |content, id: Option<iced::widget::Id>, region: &'static str| {
+                let view = scrollable(
+                    container(content)
+                        .padding(iced::Padding::ZERO.right(self.scale(16.)))
+                        .width(Length::Fill),
+                )
+                .height(Length::Fill);
+                match id {
+                    Some(id) => view.id(id).on_scroll(|v| {
+                        Message::SourcesScrolled(v.absolute_offset().y)
+                    }),
+                    None if self.tv_editor() => view.id(region),
+                    None => view,
+                }
+            };
         if self.bounds.width < self.scale(820.0) {
             // One body keeps each editor control usable on short windows.
             // Nested proportional viewports leave only a few text lines visible.
             scroll(
                 column![left, right].spacing(self.scale(24.0)).into(),
                 source_scroll,
+                "channel-form",
             )
             .into()
         } else {
             row![
-                container(scroll(left, source_scroll))
+                container(scroll(left, source_scroll, "channel-form-left"))
                     .width(Length::FillPortion(3))
                     .height(Length::Fill),
-                container(scroll(right, None))
+                container(scroll(right, None, "channel-form-right"))
                     .width(Length::FillPortion(2))
                     .height(Length::Fill)
             ]
@@ -126,6 +148,11 @@ impl<'a> Context<'a> {
         value: impl text::IntoFragment<'text>,
         size: f32,
     ) -> widget::Text<'text> {
+        let size = if self.tv_editor() {
+            (size * 1.25).max(19.)
+        } else {
+            size
+        };
         text(value)
             .font(Font::DEFAULT)
             .size(self.root.domains.ui.state.size_provider.scale_font(size))
@@ -195,7 +222,10 @@ impl<'a> Context<'a> {
                     ..Default::default()
                 }
             });
-        if enabled {
+        if enabled && primary && self.tv_editor() {
+            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring(
+                control,event,self.scale(1.),action_id,p.background)
+        } else if enabled {
             crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
                 control, event, self.scale(1.0), action_id)
         } else {
@@ -212,7 +242,19 @@ impl<'a> Context<'a> {
         let p = self.palette;
         let event = message.clone();
         let action_id = super::action_id(&event);
-        let control = button(self.label(title, 15.0))
+        let title = self.label(title, 15.0);
+        let content: Element<'text, Message> = if selected && self.tv_editor() {
+            row![
+                title.width(Length::Fill),
+                self.label("Selected", 14.).color(p.accent)
+            ]
+            .align_y(iced::Alignment::Center)
+            .spacing(self.scale(8.))
+            .into()
+        } else {
+            title.into()
+        };
+        let control = button(content)
             .padding(self.scale(12.0))
             .width(Length::Fill)
             .on_press_maybe(enabled.then_some(message))
@@ -237,7 +279,10 @@ impl<'a> Context<'a> {
                 },
                 ..Default::default()
             });
-        if enabled {
+        if enabled && self.tv_editor() {
+            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring(
+                control,event,self.scale(1.),action_id,p.ink)
+        } else if enabled {
             crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
                 control, event, self.scale(1.0), action_id)
         } else {

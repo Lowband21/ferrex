@@ -237,7 +237,9 @@ fn creation<'a>(
             "Continue draft",
             "Keep editing your personal channel.",
             "tenfoot-channels-retained-draft",
-            editor(EditorTarget::RetainedChannelDraft),
+            editor(EditorTarget::RetainedChannelDraft).map(|_| {
+                controls::message(Message::Guide(Action::ContinueDraft))
+            }),
         ));
     } else if state.limits.is_some() {
         choices = choices.push(choice(
@@ -245,7 +247,8 @@ fn creation<'a>(
             "Personal channel",
             "Alternate shows as new episodes arrive.",
             "tenfoot-personal-editor",
-            editor(EditorTarget::NewPersonalChannel),
+            editor(EditorTarget::NewPersonalChannel)
+                .map(|_| controls::message(Message::New)),
         ));
     }
     let lineup = EditorTarget::Lineup { resume };
@@ -294,6 +297,7 @@ fn creation<'a>(
                 })
             } else {
                 editor(EditorTarget::ChannelPreset(preset))
+                    .map(|_| controls::message(Message::NewPreset(preset)))
             };
             if action.is_some() {
                 choices = choices.push(choice(
@@ -324,7 +328,7 @@ fn creation<'a>(
     }
     column![
         c.muted(
-            "Choose a starting point. Source and schedule editors open in Desktop mode.",
+            "Use the remote to set up a personal channel. Fixed lineups open in Desktop mode.",
             23.
         ),
         choices.wrap()

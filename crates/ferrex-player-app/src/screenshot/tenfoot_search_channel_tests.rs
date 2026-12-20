@@ -508,3 +508,193 @@ fn native_tenfoot_adding_another_follow_stays_on_the_couch_and_waits_for_consent
     assert!(s.writes.is_empty() && s.playback_pending.is_none());
     assert!(state.interface_mode.is_tenfoot());
 }
+
+#[test]
+#[ignore = "requires native renderer and isolated XDG directories"]
+fn native_tenfoot_channel_remote_editor_returns_to_cancel_before_archiving() {
+    use super::collection_save_tests::stage_live;
+    use Step::Input as I;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let mut state = PlayerScenario::TenFootChannelsBrowse.build(&config);
+    let output =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&output).unwrap();
+    let size = Size::new(1280., 720.);
+    state.domains.ui.state.tenfoot_shell.header_focus = None;
+    let s = &mut state.domains.ui.state.channels.personal;
+    // This isolated guide has no transport to finish its initial refresh.
+    // Archiving is deliberately disabled until the guide has settled.
+    s.reads.leave_target(&ReadTarget::Directory);
+    s.capability_checked = true;
+    s.channels.retain(|row| row.title == "After hours");
+    let original = s.channels.clone();
+    assert_eq!(original.len(), 1);
+    state = stage_live(
+        state,
+        &[
+            I("click \"Archive\""),
+            Step::move_focus(crate::common::focus::SpatialDirection::Right),
+        ],
+        &output.join("channel-archive.png"),
+        size,
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .guide
+            .confirm
+            .is_some()
+    );
+    state = stage_live(
+        state,
+        &[I("type escape")],
+        &output.join("channel-archive-back.png"),
+        size,
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .guide
+            .confirm
+            .is_none()
+    );
+    state = stage_live(
+        state,
+        &[I("click \"Archive\""), I("type enter")],
+        &output.join("channel-archive-kept.png"),
+        size,
+    );
+    let s = &state.domains.ui.state.channels.personal;
+    assert_eq!(s.channels.len(), 1);
+    assert_eq!(s.channels[0].id, original[0].id);
+    assert!(!s.channels[0].archived);
+    assert!(
+        s.guide.confirm.is_none()
+            && s.guide.sending.is_none()
+            && s.guide.feedback.is_none()
+    );
+    assert!(s.writes.is_empty() && s.playback_pending.is_none());
+}
+
+#[test]
+#[ignore = "native WGPU and isolated XDG/capture directory required; no live services"]
+fn native_tenfoot_channel_remote_editor_retains_name_and_cancels_schedule() {
+    use super::collection_save_tests::stage_live;
+    use Step::Input as I;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let mut state = PlayerScenario::TenFootChannelsCreate.build(&config);
+    let output =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&output).unwrap();
+    let size = Size::new(1280., 720.);
+    state = stage_live(
+        state,
+        &[I("click \"Personal channel\"")],
+        &output.join("channel-form.png"),
+        size,
+    );
+    assert!(state.interface_mode.is_tenfoot());
+    let s = &state.domains.ui.state.channels.personal;
+    let draft = s.draft.as_ref().unwrap().id;
+    assert_eq!(s.presentation.route, Route::Sources(draft));
+    state = stage_live(
+        state,
+        &[
+            I("type enter"),
+            Step::move_focus(crate::common::focus::SpatialDirection::Right),
+            I("type enter"),
+        ],
+        &output.join("channel-name.png"),
+        size,
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .draft
+            .as_ref()
+            .unwrap()
+            .title
+            .is_empty()
+    );
+    state = stage_live(
+        state,
+        &[I("click \"Use name\""), I("click \"Edit schedule\"")],
+        &output.join("channel-schedule.png"),
+        size,
+    );
+    let s = &state.domains.ui.state.channels.personal;
+    assert_eq!(s.draft.as_ref().unwrap().title, "B");
+    assert_eq!(s.presentation.route, Route::TurnSettings(draft));
+    state = stage_live(
+        state,
+        &[I("click \"Cancel\""), I("click \"Add source\"")],
+        &output.join("channel-pick.png"),
+        size,
+    );
+    let s = &mut state.domains.ui.state.channels.personal;
+    assert_eq!(s.presentation.route, Route::Picker(draft));
+    s.reads.leave_scene();
+    s.error = None;
+    s.series_picker = PickerPage {
+        loaded: true,
+        items: vec![PickerItem {
+            target: SourceTarget::Series(SeriesID(Uuid::from_u128(
+                0x3000_0000_0000_7000_8000_0000_0000_0000,
+            ))),
+            series_key: None,
+            title: "Signal Grove".to_owned(),
+            subtitle: Some("Mystery · 2024".to_owned()),
+        }],
+        ..Default::default()
+    };
+    state = stage_live(
+        state,
+        &[I("click \"Add source\""), I("click \"Done\"")],
+        &output.join("channel-form-picked.png"),
+        size,
+    );
+    let s = &state.domains.ui.state.channels.personal;
+    assert_eq!(s.draft.as_ref().unwrap().sources.len(), 1);
+    assert_eq!(s.presentation.route, Route::Sources(draft));
+    state = stage_live(
+        state,
+        &[
+            I("click \"Discard…\""),
+            Step::move_focus(crate::common::focus::SpatialDirection::Right),
+            I("type escape"),
+        ],
+        &output.join("channel-back.png"),
+        size,
+    );
+    assert!(state.domains.ui.state.channels.personal.discard.is_none());
+    state = stage_live(
+        state,
+        &[I("click \"Discard…\""), I("type enter")],
+        &output.join("channel-kept.png"),
+        Size::new(960., 540.),
+    );
+    let s = &state.domains.ui.state.channels.personal;
+    assert_eq!(s.draft.as_ref().unwrap().title, "B");
+    assert!(
+        s.discard.is_none()
+            && s.writes.is_empty()
+            && s.playback_pending.is_none()
+    );
+    assert!(state.interface_mode.is_tenfoot());
+}

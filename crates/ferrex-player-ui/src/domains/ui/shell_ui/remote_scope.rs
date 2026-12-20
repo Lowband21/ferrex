@@ -573,8 +573,15 @@ impl Operation for Measure {
         state: &mut dyn std::any::Any,
     ) {
         use crate::domains::ui::widgets::keyboard_action::NativeAction;
+        // A mapped personal form exposes its native actions before Iced
+        // applies Element::map. Resolve its typed message just as a click does.
+        use crate::domains::ui::channels::{
+            ChannelsMessage, authoring::personal,
+        };
         let message = state.downcast_ref::<NativeAction<DomainMessage>>().map(|a| a.message.clone())
-            .or_else(|| state.downcast_ref::<NativeAction<crate::domains::ui::messages::UiMessage>>().map(|a| DomainMessage::Ui(a.message.clone())));
+            .or_else(|| state.downcast_ref::<NativeAction<crate::domains::ui::messages::UiMessage>>().map(|a| DomainMessage::Ui(a.message.clone())))
+            .or_else(|| state.downcast_ref::<NativeAction<personal::Message>>()
+                .map(|a| DomainMessage::Ui(ChannelsMessage::Personal(a.message.clone()).into())));
         if let (Some(id), Some(message)) = (id, message) {
             self.actions.insert(id.clone(), message);
         }
@@ -684,7 +691,13 @@ fn channel_scene(
     personal: &crate::domains::ui::channels::authoring::personal::PersonalState,
 ) -> String {
     let base = format!("channels:{:?}", personal.presentation.route);
-    if personal.guide.finding.is_some() {
+    if let Some(input)=personal.keypad() {
+        format!("{base}:input:{}",input.id)
+    } else if let Some((id,generation))=personal.discard {
+        format!("{base}:discard:{id:?}:{generation}")
+    } else if personal.episodes.is_some() {
+        format!("{base}:episodes")
+    } else if personal.guide.finding.is_some() {
         format!("{base}:find")
     } else if let Some((id,_))=&personal.guide.follow_choice {
         format!("{base}:follow:{id}")
@@ -2034,6 +2047,10 @@ pub fn channels<'a>(
     let preferred =
         if crate::domains::ui::channels::playback_recovery_available(state) {
             Some(crate::domains::ui::channels::playback_recovery_id())
+        } else if current.keypad().is_some() {
+            Some(Id::from("channel-entry:0:0"))
+        } else if let Some(id) = current.editor_focus() {
+            Some(id)
         } else if current.guide.finding.is_some() {
             Some(Id::from("channel-guide-key:0:0"))
         } else if personal::standard::following_picker(current) {
@@ -2131,7 +2148,36 @@ pub fn channels<'a>(
         } else {
             current.presentation.focus.as_ref().map(personal::focus_id)
         };
-    scope(state, content, scene, preferred, false)
+    let mut native = scope_widget(state, content, scene, preferred, false);
+    if current.guide.confirm.is_some() {
+        // The same channel can be archived or restored repeatedly. Always
+        // enter its confirmation at Cancel, including after pressing Back.
+        native.saved = None;
+    }
+    if matches!(
+        current.presentation.route,
+        personal::model::Route::Sources(_)
+            | personal::model::Route::TurnSettings(_)
+            | personal::model::Route::SourceSettings(..)
+            | personal::model::Route::Picker(_)
+    ) {
+        native.reveal_on_layout = true;
+        native.reveal_on_reflow = true;
+        if current.keypad().is_some() || current.discard.is_some() {
+            // Reopening a discard prompt must always start at Keep editing.
+            native.saved = None;
+            native.back = DomainMessage::Ui(
+                crate::domains::ui::channels::ChannelsMessage::Personal(
+                    personal::Message::Back,
+                )
+                .into(),
+            );
+            native.modal = true;
+            native.header = false;
+            native.allow_header = false;
+        }
+    }
+    Element::new(native)
 }
 
 #[cfg(test)]

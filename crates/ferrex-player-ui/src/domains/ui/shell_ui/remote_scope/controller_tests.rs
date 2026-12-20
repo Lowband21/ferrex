@@ -604,7 +604,11 @@ impl Frame {
 
     async fn click_input_control(&mut self, id: Id) {
         let measured = self.measurement();
-        let node = measured.nodes.iter().find(|node| node.id == id).unwrap();
+        let node = measured
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap_or_else(|| panic!("missing control {id:?}"));
         let position = clipped_bounds(
             node.bounds,
             &node.regions,
@@ -3124,7 +3128,31 @@ async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_
             personal_id,
         )))
         .await;
+    assert!(frame.state.interface_mode.is_tenfoot());
+    frame.layout_tick().await;
+    let draft_id = {
+        let p = &frame.state.domains.ui.state.channels.personal;
+        assert!(matches!(p.presentation.route, Route::Sources(_)));
+        p.draft.as_ref().expect("remote draft").id
+    };
+    frame
+        .click_input_control(Id::from("tenfoot-channel-editor"))
+        .await;
     assert!(!frame.state.interface_mode.is_tenfoot());
+    assert_eq!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .draft
+            .as_ref()
+            .expect("same draft in Desktop mode")
+            .id,
+        draft_id
+    );
     assert!(matches!(
         frame
             .state
@@ -3154,9 +3182,16 @@ async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_
             .draft
             .is_some()
     );
+    let p = &frame.state.domains.ui.state.channels.personal;
+    let (draft, generation) = p.discard.expect("discard prompt");
+    assert_eq!(draft, draft_id);
     frame
         .click_input_control(personal::action_id(
-            &personal::Message::CancelEditing,
+            &personal::Message::DiscardConfirmed {
+                scene: p.scene,
+                draft,
+                generation,
+            },
         ))
         .await;
     assert_eq!(
@@ -3176,6 +3211,18 @@ async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_
     ));
     frame.drain(task).await;
     assert!(frame.state.interface_mode.is_tenfoot());
+    assert_eq!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .presentation
+            .route,
+        Route::Board(personal_id)
+    );
     frame.layout_tick().await;
     frame
         .raw_input(

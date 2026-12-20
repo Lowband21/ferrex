@@ -186,10 +186,12 @@ fn board_contents<'a>(
         return board_page(c, id, content.into());
     }
     if section == Section::Schedule {
-        content=content.push(controls::domain_action(
-            c,personal::focus_id(&FocusKey::Sources(id)),
-            "Edit sources & schedule in Desktop mode",editor(EditorTarget::Channel(id)),false
-        )).push(c.muted(if board.sources.is_empty(){"Add a series or collection to start a turn."}else{"Each source gets a turn. Select a source to edit it in Desktop mode."},22.));
+        let desktop = editor(EditorTarget::Channel(id));
+        content=content.push(row![
+            controls::action(c,"Edit here",Message::Edit(id),desktop.is_some(),true),
+            controls::domain_action(c,iced::widget::Id::from("tenfoot-channel-desktop"),
+                "Edit sources & schedule in Desktop mode",desktop,false)
+        ].spacing(c.scale(12.)).wrap()).push(c.muted(if board.sources.is_empty(){"Add a series or collection to start a turn."}else{"Each source gets a turn. Select a source to change its progress and playback settings."},22.));
         for (index, source) in board.sources.iter().enumerate() {
             let selected = board
                 .current
@@ -214,6 +216,12 @@ fn board_contents<'a>(
                 editor(EditorTarget::ChannelSource {
                     channel_id: id,
                     source_id: source.id,
+                })
+                .map(|_| {
+                    controls::message(Message::EditSource {
+                        channel_id: id,
+                        source_id: source.id,
+                    })
                 }),
                 selected,
             ));
@@ -241,6 +249,13 @@ fn board_contents<'a>(
             content = content.push(
                 column![
                     c.muted(reason, 24.0),
+                    controls::action(
+                        c,
+                        "Continue draft here",
+                        Message::Guide(personal::guide::Action::ContinueDraft),
+                        true,
+                        true
+                    ),
                     controls::domain_action(
                         c,
                         iced::widget::Id::from(format!(
@@ -273,8 +288,7 @@ fn board_contents<'a>(
         let mut empty=column![
             c.label("Choose what plays here",30.).color(c.palette.accent),
             c.muted("Add a series or a collection to see the first turn. You can review the schedule before saving.",23.),
-            controls::domain_action(c,personal::focus_id(&FocusKey::Sources(id)),
-                "Add sources in Desktop mode",editor(EditorTarget::Channel(id)),true)
+            controls::action(c,"Add sources",Message::Edit(id),editor(EditorTarget::Channel(id)).is_some(),true)
         ].spacing(c.scale(16.));
         if let Some(hint) = hint {
             empty =

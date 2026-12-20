@@ -25,6 +25,8 @@ pub(crate) use directory::{
     clock as guide_clock, cover as guide_cover, programme_link,
 };
 pub(crate) use guide::can_archive;
+#[path = "personal/entry.rs"]
+pub mod entry;
 #[path = "personal/episodes.rs"]
 pub mod episodes;
 #[path = "personal/guide.rs"]
@@ -229,6 +231,20 @@ pub enum Effect {
 #[derive(Debug, Clone)]
 pub enum Message {
     Noop,
+    OpenDesktopEditor,
+    EditField(entry::Target),
+    Enter(Uuid, crate::domains::ui::channels::keypad::Key),
+    SaveReviewed {
+        scene: Uuid,
+        draft: DraftId,
+        generation: Uuid,
+        preview: Uuid,
+    },
+    DiscardConfirmed {
+        scene: Uuid,
+        draft: DraftId,
+        generation: Uuid,
+    },
     Guide(guide::Action),
     Programme(programme::Action),
     Bind(Authority),
@@ -340,6 +356,8 @@ pub struct PersonalState {
     pub preset_follow: Option<(DraftId, Uuid, SeriesID)>,
     pub selection: selection::State,
     pub episodes: Option<episodes::Editor>,
+    entry: Option<entry::Entry>,
+    last_entry: Option<entry::Target>,
     pub discard: Option<(DraftId, Uuid)>,
     pub activity: activity::State,
     pub channels: Vec<ChannelRow>,
@@ -400,6 +418,8 @@ impl PersonalState {
         if self.authority.as_ref() != Some(&saved.authority) {
             return false;
         }
+        self.entry = None;
+        self.last_entry = None;
         self.guide.finding = None;
         self.guide.follow_choice = None;
         self.presentation = saved.token.presentation.clone();
@@ -434,6 +454,14 @@ impl PersonalState {
         &mut self,
         saved: &EditorPresentationReturn,
     ) -> bool {
+        // Switching to Desktop from the TV form keeps the same draft.
+        // Save and Discard consume that form and its parent. Preserve the
+        // resulting board or directory and its remaining Back history.
+        if let Route::Sources(id) = saved.caller.token.presentation.route
+            && self.draft.as_ref().is_none_or(|draft| draft.id != id)
+        {
+            return false;
+        }
         if !self.restore_presentation(&saved.caller) {
             return false;
         }
@@ -682,6 +710,8 @@ impl PersonalState {
                 self.parents.push(saved);
             }
         }
+        self.entry = None;
+        self.last_entry = None;
         self.guide.finding = None;
         self.guide.follow_choice = None;
         self.episodes = None;
@@ -923,9 +953,11 @@ impl PersonalState {
 
 pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
     match message {
-        Message::Noop => Vec::new(),
+        Message::Noop | Message::OpenDesktopEditor => Vec::new(),
         Message::Programme(action) => programme::update(state, action),
         Message::Guide(action) => guide::update(state, action),
+        Message::EditField(target) => entry::begin(state, target),
+        Message::Enter(id, key) => entry::press(state, id, key),
         Message::Episodes(change) => episodes::update(state, change),
         Message::Selection(message) => selection::update(state, message),
         Message::Activity(message) => activity::update(state, message),
@@ -948,6 +980,8 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             state.guide.finding = None;
             state.guide.follow_choice = None;
             state.guide.confirm = None;
+            state.entry = None;
+            state.last_entry = None;
             state.visible = visible;
             state.scene = Uuid::new_v4();
             state.reads.leave_scene();
@@ -1109,6 +1143,10 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             state.preset_follow = None;
             state.settings_snapshot = None;
             update(state, Message::Back)
+        }
+        Message::Back if state.keypad().is_some() => {
+            state.entry = None;
+            vec![]
         }
         Message::Back if state.guide.finding.take().is_some() => vec![],
         Message::Back if state.guide.follow_choice.take().is_some() => vec![],
@@ -1369,6 +1407,49 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
         }
         Message::ReadCompleted { key, result } => {
             read_completed(state, key, result)
+        }
+        Message::SaveReviewed {
+            scene,
+            draft,
+            generation,
+            preview,
+        } => {
+            if state.visible
+                && state.scene == scene
+                && state.presentation.route == Route::Sources(draft)
+                && state.draft.as_ref().is_some_and(|d| {
+                    d.id == draft && d.generation == generation
+                })
+                && state.preview.as_ref().is_some_and(|p| {
+                    p.id == preview && p.generation == generation
+                })
+                && state.discard.is_none()
+                && state.episodes.is_none()
+                && state.keypad().is_none()
+            {
+                update(state, Message::Save)
+            } else {
+                vec![]
+            }
+        }
+        Message::DiscardConfirmed {
+            scene,
+            draft,
+            generation,
+        } => {
+            if state.visible
+                && state.scene == scene
+                && state.presentation.route == Route::Sources(draft)
+                && state.draft.as_ref().is_some_and(|d| {
+                    d.id == draft && d.generation == generation
+                })
+                && state.discard == Some((draft, generation))
+                && state.keypad().is_none()
+            {
+                update(state, Message::CancelEditing)
+            } else {
+                vec![]
+            }
         }
         Message::Save => {
             if let Some(reason) = state.save_blocked_reason() {
@@ -2834,6 +2915,10 @@ pub fn focus_id(key: &FocusKey) -> iced::widget::Id {
 pub fn action_id(message: &Message) -> iced::widget::Id {
     match message {
         Message::New => focus_id(&FocusKey::NewChannel),
+        Message::OpenDesktopEditor => {
+            iced::widget::Id::from("tenfoot-channel-editor")
+        }
+        Message::EditField(target) => target.id(),
         Message::Open(id) => focus_id(&FocusKey::Channel(*id)),
         Message::Edit(id) => focus_id(&FocusKey::Sources(*id)),
         Message::EditSource {
@@ -2863,7 +2948,9 @@ pub fn action_id(message: &Message) -> iced::widget::Id {
         }
         Message::NextTurn(id) => focus_id(&FocusKey::NextTurn(*id)),
         Message::Watch(id) => focus_id(&FocusKey::Watch(*id)),
-        Message::Save => focus_id(&FocusKey::Save),
+        Message::Save | Message::SaveReviewed { .. } => {
+            focus_id(&FocusKey::Save)
+        }
         Message::Back => focus_id(&FocusKey::Back),
         _ => iced::widget::Id::from(format!("personal-action:{message:?}")),
     }

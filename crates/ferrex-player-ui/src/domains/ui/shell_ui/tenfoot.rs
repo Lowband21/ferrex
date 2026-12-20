@@ -548,13 +548,15 @@ pub fn editor_blocked_reason(
         EditorTarget::ChannelSettings(id) => Some(id),
         EditorTarget::ChannelSource { channel_id, .. } => Some(channel_id),
         EditorTarget::NewPersonalChannel | EditorTarget::ChannelPreset(_) => {
-            return Some("A channel draft is open in Desktop mode.");
+            return Some(
+                "Finish or discard the other channel draft before editing this one.",
+            );
         }
         _ => None,
     };
     channel
         .filter(|id| draft.editing.map(|(editing, _)| editing) != Some(*id))
-        .map(|_| "A channel draft is open in Desktop mode.")
+        .map(|_| "Finish or discard the other channel draft before editing this one.")
 }
 
 fn finite_available(state: &State, id: Uuid) -> bool {

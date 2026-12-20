@@ -3,6 +3,7 @@ mod board;
 mod controls;
 mod directory;
 mod follow;
+mod input;
 mod supplement;
 mod watch;
 
@@ -20,10 +21,7 @@ use crate::{
     },
     state::State,
 };
-use iced::{
-    Element, Length,
-    widget::{column, container, scrollable},
-};
+use iced::Element;
 pub fn view(root: &State) -> Element<'_, DomainMessage> {
     view_with_editor(root, |target| {
         tenfoot::editor_available(root, target).then(|| {
@@ -51,31 +49,24 @@ pub fn view_with_editor<'a>(
     }
     let state = &root.domains.ui.state.channels.personal;
     let c = PresentationContext::new(root);
+    if let Some(entry) = state.keypad() {
+        return input::view(c, entry, |token, key| {
+            controls::message(Message::Enter(token, key))
+        });
+    }
     match state.presentation.route {
         Route::Directory => directory::view(state, c, editor),
         Route::Picker(_) if crate::domains::ui::channels::authoring::personal::standard::following_picker(state) => follow::picker(state,c),
         Route::Board(id) => board::view(state, c, id, editor),
         Route::WatchRecord(id) => watch::view(root, state, c, id),
-        _ => container(scrollable(
-            column![
-                c.label("Channel editor", 36.0),
-                controls::domain_action(
-                    c,
-                    iced::widget::Id::from("tenfoot-channel-editor"),
-                    "Open Desktop editor",
-                    editor(EditorTarget::RetainedChannelDraft),
-                    false
-                ),
-                controls::action(c, "Back", Message::Back, true, false),
-                controls::errors(state, c),
-            ]
-            .spacing(c.scale(22.0)),
-        ))
-        .padding(c.scale(32.0))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| c.palette.panel(c.palette.background))
-        .into(),
+        Route::Sources(_) | Route::SourceSettings(..) | Route::TurnSettings(_) | Route::Picker(_) => {
+            crate::domains::ui::channels::authoring::personal::view(state,root).map(move |message|{
+                if matches!(message,Message::OpenDesktopEditor) {
+                    return editor(EditorTarget::RetainedChannelDraft).unwrap_or_else(|| controls::message(Message::Noop))
+                }
+                controls::message(message)
+            })
+        }
     }
 }
 

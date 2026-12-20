@@ -32,9 +32,9 @@ pub(super) fn view<'a>(
             c.muted("You’ll lose your unsaved changes. Your saved channels and progress will stay as they are.",16.),
             row![
                 c.action("Keep editing",Message::AskDiscard(false),true,true),
-                c.action("Discard draft",Message::CancelEditing,true,false),
+                c.action("Discard draft",Message::DiscardConfirmed{scene:state.scene,draft:draft.id,generation:draft.generation},true,false),
             ].spacing(c.scale(10.)).wrap()
-        ].spacing(c.scale(16.)).max_width(c.scale(540.))))
+        ].spacing(c.scale(16.)).max_width(c.scale(540.))).id("personal-discard"))
             .padding(c.inset()).center(Length::Fill)
             .style(move |_|p.panel(p.background)).into();
     }
@@ -58,15 +58,24 @@ fn sources<'a>(
         .unwrap_or_else(|| "Check turn length".to_owned());
     let max = state.limits.as_ref().map_or(0, |l| l.max_sources);
     let mut list = column![
-        c.label("Channel name", 16.),
-        text_input("e.g. Sunday mysteries", &draft.title)
-            .id(iced::widget::Id::from(format!(
-                "personal-name:{:?}",
-                draft.id
-            )))
-            .on_input(Message::NameChanged)
-            .padding(c.scale(12.0))
-            .size(c.scale(22.0)),
+        if c.root.interface_mode.is_tenfoot() {
+            Element::from(iced::widget::Space::new())
+        } else {
+            Element::from(c.label("Channel name", 16.))
+        },
+        super::entry::field(
+            state,
+            c,
+            super::entry::Field::Name,
+            text_input("e.g. Sunday mysteries", &draft.title)
+                .id(iced::widget::Id::from(format!(
+                    "personal-name:{:?}",
+                    draft.id
+                )))
+                .on_input(Message::NameChanged)
+                .padding(c.scale(12.0))
+                .size(c.scale(22.0))
+        ),
         container(
             column![
                 c.label("Schedule", 18.),
@@ -203,29 +212,42 @@ fn sources<'a>(
     if let Some(reason) = save_blocked_reason {
         footer = footer.push(c.muted(reason, 15.0));
     }
-    let footer = footer.push(
-        row![
-            c.action(
-                if draft.editing.is_some() {
-                    "Save changes"
-                } else {
-                    "Create channel"
-                },
-                Message::Save,
-                save_blocked_reason.is_none(),
-                true
-            ),
-            c.action("Keep draft", Message::Back, true, false),
-            c.action(
-                "Discard…",
-                Message::AskDiscard(true),
-                !state.unresolved_save(draft.id),
-                false
-            )
-        ]
-        .spacing(c.scale(10.0))
-        .wrap(),
-    );
+    let mut actions = row![
+        c.action(
+            if draft.editing.is_some() {
+                "Save changes"
+            } else {
+                "Create channel"
+            },
+            state.preview.as_ref().map_or(Message::Noop, |preview| {
+                Message::SaveReviewed {
+                    scene: state.scene,
+                    draft: draft.id,
+                    generation: draft.generation,
+                    preview: preview.id,
+                }
+            }),
+            save_blocked_reason.is_none(),
+            true
+        ),
+        c.action("Keep draft", Message::Back, true, false),
+        c.action(
+            "Discard…",
+            Message::AskDiscard(true),
+            !state.unresolved_save(draft.id),
+            false
+        )
+    ]
+    .spacing(c.scale(10.0));
+    if c.tv_editor() {
+        actions = actions.push(c.action(
+            "Desktop editor",
+            Message::OpenDesktopEditor,
+            state.limits.is_some(),
+            false,
+        ));
+    }
+    let footer = footer.push(actions.wrap());
     container(
         column![
             visual::header(
@@ -577,7 +599,10 @@ fn turn_settings<'a>(
     }
     if draft.turn_kind == TurnKind::EpisodeCount {
         settings = settings
-            .push(
+            .push(super::entry::field(
+                state,
+                c,
+                super::entry::Field::Episodes,
                 text_input("Episodes per turn", &draft.episode_input)
                     .id(iced::widget::Id::from(format!(
                         "personal-episodes:{:?}",
@@ -585,7 +610,7 @@ fn turn_settings<'a>(
                     )))
                     .on_input(Message::EpisodeInput)
                     .padding(c.scale(12.0)),
-            )
+            ))
             .push(c.muted(
                 format!(
                     "Choose 1–{} episodes. A movie takes a whole turn.",
@@ -595,9 +620,9 @@ fn turn_settings<'a>(
             ));
     }
     if draft.turn_kind == TurnKind::ApproximateTime {
-        settings = settings.push(text_input("Minutes per turn", &draft.minute_input)
+        settings = settings.push(super::entry::field(state,c,super::entry::Field::Minutes,text_input("Minutes per turn", &draft.minute_input)
             .id(iced::widget::Id::from(format!("personal-minutes:{:?}", draft.id))).on_input(Message::MinuteInput)
-            .padding(c.scale(12.0))).push(c.muted("Turns end at a whole episode or movie. An item with unknown duration gets its own turn.", 12.0));
+            .padding(c.scale(12.0)))).push(c.muted("Turns end at a whole episode or movie. An item with unknown duration gets its own turn.", 12.0));
     }
     container(
         column![

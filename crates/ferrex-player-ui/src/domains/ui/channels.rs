@@ -1,5 +1,6 @@
 //! Ordinary desktop channel authoring. Opening, previewing and saving stay silent.
 pub mod authoring;
+pub mod keypad;
 pub mod lineup;
 pub(crate) mod mark;
 pub(crate) mod ordinary_transition;

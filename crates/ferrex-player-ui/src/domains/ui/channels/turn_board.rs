@@ -747,7 +747,15 @@ pub(super) fn forecast<'a>(
             if board {
                 line = line.push(detail(state, c, turn, index, item));
             }
-            group = group.push(line);
+            if c.tv_editor() {
+                // A preview row can be taller than the available pane.
+                // Give each title its own focus stop for directional reading.
+                group=group.push(crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+                    container(line).padding(c.scale(6.)).width(Length::Fill),
+                    Message::Noop,c.scale(1.),iced::widget::Id::from(format!("channel-preview:{}:{index}",turn.key))));
+            } else {
+                group = group.push(line);
+            }
         }
         if turn.partial {
             group = group

@@ -18,7 +18,7 @@ use iced::{
 };
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Season,
     Start,
@@ -52,6 +52,17 @@ pub struct Editor {
     last: String,
 }
 impl Editor {
+    pub(super) fn input(
+        &self,
+        state: &PersonalState,
+        field: Field,
+    ) -> Option<&str> {
+        self.current(state).then_some(match field {
+            Field::Season => &self.season,
+            Field::Start => &self.first,
+            Field::End => &self.last,
+        })
+    }
     fn pending(&self) -> bool {
         [&self.season, &self.first, &self.last]
             .iter()
@@ -273,12 +284,21 @@ pub(super) fn view<'a>(
     let input = |label: &'static str, text: &'a str, field| {
         column![
             c.muted(label, 14.),
-            text_input("", text)
-                .on_input(move |s| Message::Episodes(Change::Type(field, s)))
-                .id(iced::widget::Id::from(format!("episode-window-{field:?}")))
-                .size(c.scale(17.))
-                .padding(c.scale(10.))
-                .width(c.scale(118.))
+            super::entry::field(
+                state,
+                c,
+                super::entry::Field::Window(field),
+                text_input("", text)
+                    .on_input(move |s| Message::Episodes(Change::Type(
+                        field, s
+                    )))
+                    .id(iced::widget::Id::from(format!(
+                        "episode-window-{field:?}"
+                    )))
+                    .size(c.scale(17.))
+                    .padding(c.scale(10.))
+                    .width(c.scale(118.))
+            )
         ]
         .spacing(c.scale(6.))
     };

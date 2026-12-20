@@ -121,6 +121,9 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
         bind_io(state, authority);
     }
     let visible = visible(state);
+    if !state.interface_mode.is_tenfoot() {
+        state.domains.ui.state.channels.personal.close_keypad();
+    }
     let effects = personal::update(
         &mut state.domains.ui.state.channels.personal,
         personal::Message::Visible(visible),

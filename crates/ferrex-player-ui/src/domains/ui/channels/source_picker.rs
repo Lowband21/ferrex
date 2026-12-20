@@ -185,7 +185,7 @@ fn picker<'a>(
                     ),
                 ]
                 .spacing(c.scale(8.0)))},
-                text_input(
+                super::entry::field(state,c,super::entry::Field::Search(tab),text_input(
                     if tab == PickerTab::Series {
                         "Search series"
                     } else {
@@ -200,7 +200,7 @@ fn picker<'a>(
                 .on_input(Message::PickerQuery)
                 .on_submit(Message::PickerSearch)
                 .padding(c.scale(12.0))
-                .size(c.scale(15.0)),
+                .size(c.scale(15.0))),
                 results,
                 c.action(
                     if following && super::standard::pending_follow(state) {"Back to guide"} else if following { "Cancel" } else { "Done" },
