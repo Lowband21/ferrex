@@ -61,7 +61,7 @@ internal fun ChannelFeatureState.board(resolver: ChannelMediaIdentityResolver): 
         is ChannelDocument.Finite -> {
             val session = (session as? ChannelSessionDocument.Finite)?.session
             fun item(entry: FiniteEntry) = channelItemPresentation(binding, entry.occurrence_id, entry.media_id, entry.title, null, null,
-                entry.duration_ms, entry.resume_position_ms, ProgressPolicy.Ordinary, resolver)
+                entry.duration_ms, entry.resume_position_ms, ProgressPolicy.Ordinary, resolver).copy(required = entry.locked)
             val current = session?.lineup?.entries?.getOrNull(session.cursor)?.let { entry ->
                 ChannelTurnPresentation(entry.occurrence_id, null, ProgressPolicy.Ordinary, listOf(item(entry).copy(positionMs = session.position_ms)), false)
             }
@@ -69,7 +69,8 @@ internal fun ChannelFeatureState.board(resolver: ChannelMediaIdentityResolver): 
                 ChannelTurnPresentation(entry.occurrence_id, null, ProgressPolicy.Ordinary, listOf(item(entry)), false)
             }
             ChannelBoardPresentation(document.id, document.title, current, future, emptyList(), false, false,
-                enabled && session != null, enabled && session?.ticket != null, enabled)
+                enabled && session != null, enabled && session?.ticket != null, enabled,
+                sourceEditable = document.definition.preview.request.source !is FiniteSource.Proposal || capabilities?.proposal_authoring == true)
         }
         is ChannelDocument.Personal -> {
             val session = (session as? ChannelSessionDocument.Personal)?.session

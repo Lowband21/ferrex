@@ -89,7 +89,9 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                             }
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onManage, enabled = board.canEdit) { Text(if (personal != null) "Edit sources & schedule" else "Edit channel") }
+                            if (board.sourceEditable) TextButton(onManage, enabled = board.canEdit) {
+                                Text(if (personal != null) "Edit sources & schedule" else "Edit saved lineup")
+                            }
                             if (reads != null && currentFence != null) {
                                 if (personal != null) TextButton({ section = ProgrammeSection.Schedule }) { Text("Schedule") }
                                 if (options?.recent_activity_version == 1) TextButton({ section = ProgrammeSection.Activity }) { Text("Recent activity") }
@@ -106,6 +108,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                                 Text(when {
                                     finite != null && current != null -> "Title ${finite.cursor + 1} of ${finite.lineup.entries.size}"
                                     current == null -> "Channel status"
+                                    personal?.session?.replayingItem == true -> "Replay"
                                     remainder.isNotEmpty() -> "Current turn · ${remainder.size + 1} titles left"
                                     else -> "Current programme"
                                 }, style = MaterialTheme.typography.labelLarge, color = ChannelPhoneColors.Accent)
@@ -242,6 +245,7 @@ internal fun ChannelTurnItem(item: ChannelItemPresentation, artwork: PhoneChanne
             Text(item.seriesTitle ?: item.title, style = if (current) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
             if (item.seriesTitle != null) Text(listOfNotNull(item.episodeLabel, item.title).joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
             else item.episodeLabel?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            if (item.required) Text("Required", style = MaterialTheme.typography.labelMedium, color = ChannelPhoneColors.Accent)
             if (current || prominent) Text(item.progressPolicy.phoneLabel(), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
             ChannelProgress(item.positionMs, item.durationMs)
         }

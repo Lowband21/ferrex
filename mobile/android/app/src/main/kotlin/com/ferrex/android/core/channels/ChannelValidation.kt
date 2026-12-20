@@ -152,7 +152,7 @@ internal fun validDraft(draft: ChannelAuthoringDraft, capabilities: ChannelCapab
             when (val source = it.source) {
                 is FiniteSource.Manual -> require(source.media_ids.size in 1..50)
                 is FiniteSource.Filter -> require(source.rule.isNotEmpty())
-                is FiniteSource.Proposal -> { require(capabilities.proposal_authoring); channelUuid(source.proposal_id) }
+                is FiniteSource.Proposal -> { require(capabilities.proposal_authoring && it.additional_library_ids.isEmpty()); channelUuid(source.proposal_id) }
                 is FiniteSource.Collection -> error("Use negotiated collection preview")
             }
         }
@@ -178,6 +178,18 @@ internal fun validDraft(draft: ChannelAuthoringDraft, capabilities: ChannelCapab
         }
     }
 }.isSuccess
+/** A refreshed series can expand to different episodes and new occurrence IDs.
+ * The original accepted selection, policy and required sources must survive. */
+internal fun FiniteChannelPreview.preservesProgramme(saved: FiniteChannelPreview): Boolean {
+    if (saved.request.source !is FiniteSource.Proposal) return true
+    if (collection_source != null || saved.collection_source != null ||
+        request != saved.request.copy(title = request.title) ||
+        entries.size > saved.request.policy.max_entries || authoring_provenance != saved.authoring_provenance) return false
+    val required = saved.entries.filter { it.locked }.map { it.source_media_id }.toSet()
+    return required.all { source -> entries.any { it.source_media_id == source } } &&
+        entries.none { it.source_media_id in required && !it.locked }
+}
+
 internal fun validPreview(binding: ChannelBinding, draft: ChannelAuthoringDraft, preview: ChannelAuthoringPreview): Boolean = runCatching {
     channelUuid(preview.id); require(preview.expiresAtMillis > 0)
     when (preview) {

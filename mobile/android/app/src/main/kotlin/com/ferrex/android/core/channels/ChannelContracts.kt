@@ -30,6 +30,7 @@ internal data class ChannelFailure(val code: String?, val httpStatus: Int?, val 
         "watch_state_initialization_required" -> "Watch state setup is required before using this channel. Reload after setup."
         "channel_personal_upgrade_required", "channel_source_upgrade_required", "channel_capability_unavailable" -> "This server does not support this channel action."
         "channel_episode_choices_unavailable" -> "Episode choices are unavailable. Retry or undo your episode changes to continue."
+        "channel_programme_changed" -> "The preview changed the saved programming or its required titles. Reload the channel before editing."
         "channel_preview_stale" -> "The sources changed. Review a fresh forecast before saving."
         "channel_playback_owned_by_another_device" -> "This channel is playing on another device. Choose Play here to move it."
         "channel_stale_ticket" -> "This channel moved or advanced. Reload to continue."
@@ -152,6 +153,7 @@ internal data class ChannelItemPresentation(
     val episodeLabel: String?, val posterId: String?, val durationMs: Long?, val positionMs: Long,
     val progressPolicy: ProgressPolicy,
     val unavailable: Boolean = false,
+    val required: Boolean = false,
 ) {
     /** A server notice withdraws even a previously resolved occurrence. */
     fun canOpen(displayed: ChannelItemPresentation): Boolean =
@@ -173,4 +175,5 @@ internal data class ChannelBoardPresentation(
     val channelId: String, val title: String, val current: ChannelTurnPresentation?, val future: List<ChannelTurnPresentation>,
     val notices: List<SourceNotice>, val forecastStale: Boolean, val hasMore: Boolean,
     val canPlay: Boolean, val canSkip: Boolean, val canEdit: Boolean,
+    val sourceEditable: Boolean = true,
 )

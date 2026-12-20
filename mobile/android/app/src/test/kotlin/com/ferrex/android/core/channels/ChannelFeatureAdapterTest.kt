@@ -1152,6 +1152,9 @@ class ChannelFeatureAdapterTest {
             }
         } }
         rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
+        val board = rig.adapter.snapshot().board!!.board
+        assertFalse(board.current!!.items.single().required)
+        assertEquals(listOf(true, false, false), board.future.map { it.items.single().required })
         assertFalse(rig.adapter.applyUpcoming(rig.fence(), CH_TURN, listOf(CH_OPERATION))) // cannot remove protected
         assertFalse(rig.adapter.applyUpcoming(rig.fence(), CH_TURN, listOf(CH_SOURCE, CH_OCCURRENCE))) // current is immutable
         assertFalse(rig.adapter.applyUpcoming(rig.fence(), CH_TURN, listOf(CH_SOURCE, CH_SOURCE)))

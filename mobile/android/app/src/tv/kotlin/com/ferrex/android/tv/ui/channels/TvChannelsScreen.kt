@@ -110,7 +110,7 @@ internal fun TvChannelsScreen(
                     currentLabel = if (board.updated?.canResume == true) "Current lineup" else "Saved lineup", futureLabel = "Up next", nextLabel = "Next title", forecastList, currentScroll,
                     modifier = Modifier.weight(1f))
                 is ChannelBoardReadModel.Personal -> ChannelBoard(board.board, p, panels, focus, images, imageLoader, scope,
-                    currentLabel = "Personal channel", futureLabel = "Up next", nextLabel = board.advanceLabel, forecastList, currentScroll,
+                    currentLabel = if (board.session?.replayingItem == true) "Replay" else "Personal channel", futureLabel = "Up next", nextLabel = board.advanceLabel, forecastList, currentScroll,
                     modifier = Modifier.weight(1f))
                 null -> when (p.state.scene.surface) {
                     ChannelSurface.Directory -> Directory(p, focus, directoryList, directoryAutoFocus, Modifier.weight(1f), panels, filters, onBack)
@@ -274,11 +274,11 @@ private fun ChannelTools(p: TvChannelPresentation, manager: TvChannelManagement,
         }
         if (options?.recent_activity_version == 1)
             add(TvButtonAction("activity", "Recent activity", TvActionRole.Cache) { panels.open(ChannelPanel.Info(ProgrammeSection.Activity)) })
-        add(TvButtonAction("edit", when {
+        if (board.board.sourceEditable) add(TvButtonAction("edit", when {
             matches -> "Continue draft"
             held != null -> "Draft in Channels"
             board is ChannelBoardReadModel.Personal -> "Edit sources & schedule"
-            else -> "Edit channel"
+            else -> "Edit saved lineup"
         }, TvActionRole.Cache, board.board.canEdit && (matches || held == null)) {
             panels.act(manager.edit())
         })
@@ -453,6 +453,7 @@ private fun MediaRow(item: ChannelItemPresentation, images: Map<ImageRequestKey,
 
 @Composable
 private fun Identity(item: ChannelItemPresentation, primary: Boolean) {
+    if (item.required) TvCompactText("Required", TvCompactTextRole.Metadata)
     item.seriesTitle?.let { TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 2) }
     item.episodeLabel?.let { TvCompactText(it, TvCompactTextRole.Metadata) }
     Text(item.title, style = MaterialTheme.typography.titleMedium.copy(fontSize = if (primary) 24.sp else 16.sp,

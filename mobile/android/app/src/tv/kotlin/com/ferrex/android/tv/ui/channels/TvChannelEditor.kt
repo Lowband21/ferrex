@@ -85,7 +85,9 @@ internal fun TvChannelEditor(
                 step.picker != null -> "Choose a library or collection, then select a title."
                 step.sourceEditor != null || step.pickedSource != null -> "Choose how this source uses your progress."
                 model is ChannelAuthoringReadModel.Personal -> "Name the channel, add sources and choose how long each turn lasts."
-                else -> "Choose titles or a collection, then review the order."
+                model is ChannelAuthoringReadModel.Finite && model.source is FiniteSource.Proposal ->
+                    "Rename the lineup, then review the saved selection."
+                else -> "Choose titles, filters or a collection, then review the order."
             }, maxLines = 6)
             TvCompactText("Move right to edit. Select a text field to type.", TvCompactTextRole.Metadata, maxLines = 3)
         }

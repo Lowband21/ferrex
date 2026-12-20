@@ -11,6 +11,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.channels.*
@@ -185,7 +190,7 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                                 ChannelButton("Add titles", enabled = editable && draft.request.library_id.isNotBlank() && manual.media_ids.size < 50,
                                     primary = manual.media_ids.isEmpty(), onClick = onPick)
                             }
-                            Text("Add a series to include episodes, or choose specific episodes. Review the play order before saving.", color = ChannelPhoneColors.Muted)
+                            Text("A series adds available unwatched episodes. To rewatch an episode or include a special, pick it individually.", color = ChannelPhoneColors.Muted)
                         }
                         itemsIndexed(manual.media_ids, key = { index, media -> "$index:${media.kind}:${media.id}" }) { index, media ->
                             Column {
@@ -216,7 +221,14 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                                     Text("This lineup uses saved rules. Review runs them again and keeps the original filters and order.",
                                         color = ChannelPhoneColors.Muted)
                                 }
-                                is FiniteSource.Proposal -> Text("Saved programming · review required titles in the preview.")
+                                is FiniteSource.Proposal -> {
+                                    Text("Saved programming", style = MaterialTheme.typography.titleMedium)
+                                    if (draft is ChannelAuthoringDraft.Finite) {
+                                        Text(titleLimitLabel(draft.request.policy.max_entries), color = ChannelPhoneColors.Accent)
+                                    }
+                                    Text("You can rename this lineup. Review runs the saved selection again. Required titles stay in the lineup.",
+                                        color = ChannelPhoneColors.Muted)
+                                }
                                 else -> Text("Choose the source for your lineup.")
                             }
                         }
@@ -226,13 +238,10 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                         is ChannelAuthoringDraft.Collection -> draft.request.policy
                         else -> null
                     }
-                    if (policy != null && maxEntries > 1) item("limit") {
-                        Text("Up to ${policy.max_entries} titles", style = MaterialTheme.typography.titleMedium)
-                        Slider(value = policy.max_entries.toFloat(), onValueChange = {
-                            val next = it.roundToInt().coerceIn(1, maxEntries)
-                            if (next != policy.max_entries) onEdit(ChannelFormEdit.FinitePolicy(policy.copy(max_entries = next)))
-                        }, valueRange = 1f..maxEntries.toFloat(), steps = maxEntries - 2, enabled = editable)
-                        Text("The lineup stops after the last available title.", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+                    if (policy != null && maxEntries > 1 && model.source !is FiniteSource.Proposal) item("limit") {
+                        LineupLimit(policy.max_entries, maxEntries, manual?.media_ids?.size ?: 0, editable) { next ->
+                            onEdit(ChannelFormEdit.FinitePolicy(policy.copy(max_entries = next)))
+                        }
                     }
                 }
             }
@@ -241,6 +250,39 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
     if (confirmDiscard) AlertDialog(onDismissRequest = { confirmDiscard = false }, title = { Text("Discard these changes?") },
         confirmButton = { TextButton({ confirmDiscard = false; onCancel() }) { Text("Discard") } },
         dismissButton = { TextButton({ confirmDiscard = false }) { Text("Keep editing") } })
+}
+
+private fun titleLimitLabel(value: Int) = if (value == 1) "Up to 1 title" else "Up to $value titles"
+
+/** Keep slider steps for keyboard and accessibility adjustment. The buttons
+ * also let someone pick exactly one more episode on a narrow touch screen. */
+@Composable
+private fun LineupLimit(value: Int, maximum: Int, picks: Int, enabled: Boolean, change: (Int) -> Unit) {
+    Text(titleLimitLabel(value), style = MaterialTheme.typography.titleMedium)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalIconButton({ change(value - 1) }, enabled = enabled && value > 1) {
+            Text("−", Modifier.clearAndSetSemantics { contentDescription = "Decrease lineup limit" },
+                style = MaterialTheme.typography.titleLarge)
+        }
+        Slider(value = value.toFloat(), onValueChange = {
+            val next = it.roundToInt().coerceIn(1, maximum)
+            if (next != value) change(next)
+        }, modifier = Modifier.weight(1f).semantics {
+            contentDescription = "Lineup limit"
+            stateDescription = titleLimitLabel(value)
+        }, valueRange = 1f..maximum.toFloat(), steps = maximum - 2, enabled = enabled,
+            colors = SliderDefaults.colors(activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent))
+        FilledTonalIconButton({ change(value + 1) }, enabled = enabled && value < maximum) {
+            Text("+", Modifier.clearAndSetSemantics { contentDescription = "Increase lineup limit" },
+                style = MaterialTheme.typography.titleLarge)
+        }
+    }
+    if (picks > value) {
+        Text("You picked $picks titles. Raise the limit to give each pick room, or check which ones fit in the preview.",
+            color = ChannelPhoneColors.Accent, style = MaterialTheme.typography.bodyMedium)
+    } else {
+        Text("The lineup stops after the last available title.", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+    }
 }
 
 @Composable

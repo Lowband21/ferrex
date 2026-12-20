@@ -34,6 +34,34 @@ class ChannelLineupInputsTest {
         assertEquals(JsonPrimitive(90), clauses[1].jsonObject.getValue("value").jsonObject["value"])
     }
 
+    @Test fun savedProgrammingAllowsRenamingWithoutChangingPolicyScopeOrRequiredSeries() {
+        val draft = form(FiniteSource.Proposal(CH_OPERATION))
+        val request = (draft.draft as ChannelAuthoringDraft.Finite).request
+        val capabilities = channelCapabilities().copy(proposal_authoring = true)
+        assertTrue(validDraft(draft.draft, capabilities))
+        assertFalse(validDraft(ChannelAuthoringDraft.Finite(request.copy(additional_library_ids = listOf(CH_SOURCE))), capabilities))
+        assertNull(applyChannelAuthoringFormEdit(draft, ChannelFormEdit.Libraries(CH_SOURCE, emptyList())))
+        assertNull(applyChannelAuthoringFormEdit(draft, ChannelFormEdit.FinitePolicy(FiniteChannelPolicy(1))))
+        val renamed = (draft.change(ChannelFormEdit.Title("Later")).draft as ChannelAuthoringDraft.Finite).request
+        assertEquals(request.copy(title = "Later"), renamed)
+        val episode = FiniteEntry(CH_OCCURRENCE, finiteTicket().media_id, "First", 1000, 0, CollectionMediaId("series", CH_MEDIA), true)
+        val original = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "old", request, listOf(episode), emptyList(),
+            buildJsonObject { put("selection", 1) })
+        val later = episode.copy(occurrence_id = CH_VIEWING, media_id = CollectionMediaId("episode", CH_SOURCE))
+        val fresh = original.copy(preview_id = CH_CHANNEL, content_hash = "new", request = renamed, entries = listOf(later))
+        assertTrue(fresh.preservesProgramme(original))
+        assertFalse(fresh.copy(entries = emptyList()).preservesProgramme(original))
+        assertFalse(fresh.copy(entries = listOf(episode, later.copy(locked = false))).preservesProgramme(original))
+        assertFalse(fresh.copy(request = renamed.copy(library_id = CH_SOURCE)).preservesProgramme(original))
+        assertFalse(fresh.copy(request = renamed.copy(policy = FiniteChannelPolicy(2))).preservesProgramme(original))
+        val short = request.copy(policy = FiniteChannelPolicy(1))
+        assertFalse(fresh.copy(request = short, entries = listOf(episode, later))
+            .preservesProgramme(original.copy(request = short)))
+        assertFalse(fresh.preservesProgramme(original.copy(authoring_provenance = null)))
+        assertFalse(fresh.copy(authoring_provenance = null).preservesProgramme(original))
+        assertFalse(fresh.copy(authoring_provenance = buildJsonObject { put("selection", 2) }).preservesProgramme(original))
+    }
+
     @Test fun editingAnAdvancedRuleOrAuthoredSourceCannotDiscardUnrepresentedFields() {
         val filters = ChannelLineupInputs(genre = "Comedy", minutes = "45")
         val rule = filters.filter().rule

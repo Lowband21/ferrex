@@ -769,6 +769,11 @@ internal class ChannelController(
                     is ChannelResult.Failure -> readFailure(fence, result.error)
                     is ChannelResult.Success -> {
                         if (!validPreview(binding, draft, result.value)) { fail("channel_response_invalid", ChannelDelivery.ReadOnly); return@launch }
+                        val saved = (s.selected as? ChannelDocument.Finite)?.takeIf { s.scene.channelId == it.id }?.definition?.preview
+                        if (saved != null && result.value is ChannelAuthoringPreview.Finite && !result.value.value.preservesProgramme(saved)) {
+                            fail("channel_programme_changed", ChannelDelivery.ReadOnly)
+                            return@launch
+                        }
                         change { it.copy(preview = result.value, status = ChannelFeatureStatus.Ready) }
                     }
                 }

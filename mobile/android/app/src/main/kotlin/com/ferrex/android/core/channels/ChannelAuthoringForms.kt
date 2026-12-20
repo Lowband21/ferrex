@@ -104,6 +104,9 @@ internal fun emptyFiniteCollectionDraft(collectionId: String, policy: FiniteChan
 
 /** Reordering preserves source IDs; overlapping references deliberately remain distinct outer turns. */
 internal fun applyChannelFormEdit(draft: ChannelAuthoringDraft, edit: ChannelFormEdit, newSourceId: () -> String = { UUID.randomUUID().toString() }): ChannelAuthoringDraft? = runCatching {
+    if ((draft as? ChannelAuthoringDraft.Finite)?.request?.source is FiniteSource.Proposal) {
+        require(edit is ChannelFormEdit.Title)
+    }
     when (edit) {
         is ChannelFormEdit.Title -> when (draft) {
             is ChannelAuthoringDraft.Personal -> draft.copy(request = draft.request.copy(draft = draft.request.draft.copy(title = edit.value)))
