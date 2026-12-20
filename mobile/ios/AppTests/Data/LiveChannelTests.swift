@@ -231,6 +231,36 @@ final class LiveChannelTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchingByCachedSeriesRequiresAVisibleCurrentEpisode() async throws {
+        let fixture = CorpusDataFixture()
+        let directory = try await load(fixture)
+        await fixture.syncShows()
+        let card = directory.cards[1]
+        let key = ContentId(kind: .episode, mediaId: id(0x401))
+        let session = ChannelSessionView(revision: 3, definitionRevision: card.revision, channelId: card.id,
+                                         kind: card.kind, phase: .paused, item: key, currentTitle: "In Perpetuity",
+                                         positionMs: 30_000, durationMs: 3_000_000)
+        let mode = ChannelModeView(revision: 4, generation: 1, active: nil, onThisDevice: false, sessions: [session])
+        let guide = ChannelDirectory(session: directory.session, client: directory.client, cards: [card], mode: mode)
+        var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: ClientCoreCorpus.mediaReferences.body) as? [String: Any])
+        var data = try XCTUnwrap(envelope["data"] as? [String: Any])
+        let references = try XCTUnwrap(data["items"] as? [[String: Any]])
+        data["items"] = [references[3]]
+        envelope["data"] = data
+        fixture.json.answer(resolve, NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: envelope)))
+        let titles = try await fixture.data.features.currentChannelTitles(from: guide)
+        XCTAssertEqual(titles[card.id], "Severance · In Perpetuity")
+        XCTAssertTrue(GuideFilter.all.includes(card, search: "sever", programme: titles[card.id]))
+        data["items"] = [["media_id": ["Episode": key.mediaId], "library_id": NSNull(), "reference": NSNull()]] as [[String: Any]]
+        envelope["data"] = data
+        fixture.json.answer(resolve, NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: envelope)))
+        let redacted = try await fixture.data.features.currentChannelTitles(from: guide)
+        XCTAssertTrue(redacted.isEmpty)
+        XCTAssertEqual(fixture.json.count(resolve), 2)
+        XCTAssertEqual(fixture.json.count(self.mode + "/commands"), 0)
+    }
+
+    @MainActor
     func testFollowingOpensOneAuthoritativeChannelForRepeatedSourcesWithoutWriting() async throws {
         let fixture = CorpusDataFixture()
         let visit = try await load(fixture)

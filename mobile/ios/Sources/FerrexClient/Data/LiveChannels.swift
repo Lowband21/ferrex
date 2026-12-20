@@ -151,7 +151,7 @@ extension LiveFeatureData {
         }
     }
 
-    private func channelRows(_ programme: [ChannelProgramme], in session: FeatureSession) async throws -> [ChannelRow] {
+    func channelRows(_ programme: [ChannelProgramme], in session: FeatureSession) async throws -> [ChannelRow] {
         let data = try current(session)
         let routes = try await data.resolve(programme.map(\.item), in: session)
         return programme.map { item in
@@ -175,10 +175,27 @@ extension LiveFeatureData {
         }
         let routes = try await data.resolve(rows.compactMap(\.item), in: session)
         var titles = [String: String]()
+        var episodes = [String: [(channel: String, series: String)]]()
         for row in rows {
-            guard let key = row.item, routes[key]?.detailRoute != nil else { continue }
+            guard let key = row.item, let route = routes[key]?.detailRoute else { continue }
             titles[row.channelId] = row.currentTitle
+            if route.kind == .episode, let series = route.series {
+                episodes[route.library.value, default: []].append((row.channelId, series.value))
+            }
         }
+        // One cached lookup per library. Missing series metadata leaves the
+        // episode title searchable. A missing reference admits neither.
+        for (library, programmes) in episodes {
+            try Task.checkCancellation()
+            guard let index = await data.repository.series(session.scope, library: library) else { continue }
+            for (channel, series) in programmes {
+                guard let episode = titles[channel], let show = index.seriesById(series),
+                      show.libraryId.canonical == library, let name = LibraryWire.text(show.titleSegmentArray),
+                      !name.isEmpty, !episode.localizedCaseInsensitiveContains(name) else { continue }
+                titles[channel] = "\(name) · \(episode)"
+            }
+        }
+        try data.requireCurrent(session)
         return titles
     }
 
@@ -231,14 +248,15 @@ extension LiveFeatureData {
         } else {
             committed = detail.programme
         }
-        let rows = try await channelRows(committed + (forecast?.programme ?? []), in: session)
+        let deadline = forecast.map { start.advanced(by: .milliseconds(min($0.refreshAfterMs, 86_400_000))) }
+        let fresh = forecast?.stale == false && (deadline.map { .now < $0 } ?? false)
+        let rows = try await channelRows(committed + (fresh ? (forecast?.programme ?? []) : []), in: session)
         let playback: ChannelSessionView? = saved.flatMap { saved in
             guard let item = saved.item else { return saved }
             guard let first = rows.first, first.id == programme?.current?.key, let key = first.route?.item,
                   (try? ContentId(key)) == item else { return nil }
             return saved
         }
-        let deadline = forecast.map { start.advanced(by: .milliseconds(min($0.refreshAfterMs, 86_400_000))) }
         return ChannelSelection(detail: detail, rows: rows, forecast: forecast, playback: playback, validUntil: deadline,
                                 programme: programme, committedCount: committed.count)
     }

@@ -37,7 +37,7 @@ mod state;
 mod write;
 pub use playback::{
     ChannelControl, ChannelPlayback, ChannelPlaybackCommand,
-    ChannelPlaybackView, ChannelSample, ChannelTune,
+    ChannelPlaybackLineup, ChannelPlaybackView, ChannelSample, ChannelTune,
 };
 pub use preview::{
     ChannelDraft, ChannelEditorOptions, ChannelPreviewView, ChannelSchedule,

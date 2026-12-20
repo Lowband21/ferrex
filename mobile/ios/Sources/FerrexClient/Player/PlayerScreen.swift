@@ -13,6 +13,7 @@ struct PlayerScreen: View {
     @State private var choosingRoute = false
     @State private var sheet: PlayerSheet?
     @State private var interaction = 0
+    @State private var endingLineup: Int?
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     var body: some View {
@@ -36,7 +37,9 @@ struct PlayerScreen: View {
         .alert("Playback", isPresented: Binding(get: { display.message != nil }, set: { if !$0 { display.message = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(display.message ?? "") }
+        .confirmLineupEnd($endingLineup, controller: controller)
         .onChange(of: controller.playbackGeneration) { _, _ in
+            endingLineup = nil
             sheet = nil
             scrubbing = false
             choosingRoute = false
@@ -58,7 +61,7 @@ struct PlayerScreen: View {
     /// updates are isolated to PlayerTimeline.
     private var hideAfter: Int? {
         guard visible, controller.status == .playing, !scrubbing, !voiceOver,
-              sheet == nil, !choosingRoute, controller.party?.showing != true,
+              sheet == nil, endingLineup == nil, !choosingRoute, controller.party?.showing != true,
               display.message == nil else { return nil }
         return interaction
     }
@@ -161,6 +164,11 @@ struct PlayerScreen: View {
                 button(locked ? "lock.rotation" : "lock.open",
                        locked ? "Unlock rotation" : "Lock rotation") { display.lock(store) }
             }
+            if controller.channel != nil && controller.engine != nil {
+                button("list.number", "Channel lineup") { sheet = .lineup }
+                    .accessibilityIdentifier("player-channel-lineup")
+                    .disabled(controller.channel?.changing == true)
+            }
             if controller.channel == nil, let party = controller.party, controller.engine != nil || party.room != nil {
                 button(party.room == nil ? "person.2" : "person.2.fill", "Watch party", action: party.open)
                     .accessibilityIdentifier("watch-party-open")
@@ -233,10 +241,11 @@ struct PlayerScreen: View {
 
     private func advance(_ channel: ChannelPlayerSession) -> some View {
         let generation = controller.playbackGeneration
-        let label = channel.view?.session.kind == .finite ? "Skip title" : "Next turn"
+        let label = channel.advanceLabel
         return Button {
             show()
-            controller.changeProgramme(.skipTurn, generation: generation)
+            if channel.endsLineup { endingLineup = generation }
+            else { controller.changeProgramme(.skipTurn, generation: generation) }
         } label: {
             ViewThatFits(in: .horizontal) {
                 Label(label, systemImage: "forward.fill")

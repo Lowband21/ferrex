@@ -10,6 +10,23 @@ import FerrexPresentationCore
 @MainActor
 private final class ChannelPortDouble: ChannelPlaybackPort {
     var retainedResume = true
+    var lastInLineup = false
+    var lineupRevision: UInt64 = 0
+    var delayLineup = false
+
+    func playerOrder() async throws -> PlayerChannelOrder {
+        if delayLineup { await withCheckedContinuation { waiting = $0 } }
+        let item = ContentId(kind: .episode, mediaId: PlayerHarness.item)
+        func row(_ key: String) -> ChannelProgramme {
+            ChannelProgramme(item: item, key: key, title: "Coast", durationMs: 90_000, resumeMs: 12_000, locked: false)
+        }
+        let snapshot = ChannelPlaybackLineup(cursor: 1, replaying: false, entries: [nil, row("current"), row("repeat")],
+            forecast: ChannelForecast(programme: [row("preview")], refreshAfterMs: 1000, stale: false, more: true))
+        let rows = ["current", "repeat", "preview"].map {
+            ChannelRow(id: $0, title: "Coast", route: nil, resumeMS: nil, durationMS: nil, locked: false)
+        }
+        return try PlayerChannelOrder(order: snapshot, rows: rows, deadline: .now.advanced(by: .seconds(1)))
+    }
     var delayTune = false
     var delayCheckpoint = false
     var delayPause = false
@@ -202,6 +219,61 @@ final class ChannelPlayerTests: XCTestCase {
         XCTAssertEqual(port.writes.last?.1?.positionMs, 70_900)
         XCTAssertEqual(h.layers.started.count, 1)
         XCTAssertEqual(h.layers.ended.count, 1)
+    }
+
+    func testCheckpointWhichWithdrawsATitleInvalidatesTheOpenLineupWithoutReloadingTheEngine() async throws {
+        let port = ChannelPortDouble()
+        let h = start(port)
+        try await playerEventually { h.owner.plays.count == 1 }
+        let session = try XCTUnwrap(h.controller.channel)
+        let id = try XCTUnwrap(session.launch)
+        let start = ContinuousClock.now
+        session.observed(position(id, 70_000), now: start)
+        port.delayLineup = true
+        let read = Task { @MainActor in try await session.playerOrder() }
+        try await playerEventually { port.waiting != nil }
+        port.lineupRevision = 1
+        session.observed(position(id, 82_000), now: start.advanced(by: .seconds(12)))
+        try await playerEventually { session.lineupRevision == 1 }
+        port.answer()
+        do {
+            _ = try await read.value
+            XCTFail("A withdrawn programme survived a checkpoint")
+        } catch ChannelDeliveryError.changed {}
+        XCTAssertEqual(session.launch, id)
+        XCTAssertEqual(h.owner.plays.count, 1)
+        XCTAssertEqual(port.writes.map(\.0), [.checkpoint])
+        h.controller.close()
+        try await playerEventually { !port.finished.isEmpty }
+    }
+
+    func testPlayerLineupKeepsUnavailableSlotsAndRejectsALateOpenAcrossRepeatedMedia() async throws {
+        let port = ChannelPortDouble()
+        let h = start(port)
+        try await playerEventually { h.owner.plays.count == 1 }
+        let session = try XCTUnwrap(h.controller.channel)
+        let order = try await session.playerOrder()
+        XCTAssertEqual(order.earlier.count, 1)
+        XCTAssertNil(order.earlier.first?.title)
+        XCTAssertEqual(order.current.id, "current")
+        XCTAssertEqual(order.upcoming.map(\.id), ["repeat"])
+        let expires = try XCTUnwrap(order.deadline)
+        XCTAssertEqual(order.preview(at: expires.advanced(by: .milliseconds(-1))).map(\.id), ["preview"])
+        XCTAssertTrue(order.preview(at: expires).isEmpty)
+        XCTAssertTrue(port.writes.isEmpty)
+        port.delayLineup = true
+        let read = Task { @MainActor in try await session.playerOrder() }
+        try await playerEventually { port.waiting != nil }
+        h.controller.changeProgramme(.next, generation: h.controller.playbackGeneration)
+        try await playerEventually { h.owner.plays.count == 2 }
+        port.answer()
+        do {
+            _ = try await read.value
+            XCTFail("The older lineup outlived its occurrence")
+        } catch ChannelDeliveryError.changed {}
+        XCTAssertEqual(port.writes.map(\.0), [.next])
+        h.controller.close()
+        try await playerEventually { !port.finished.isEmpty }
     }
 
     func testCheckpointThenNextSerializesAndOldEngineCannotReportForNewOccurrence() async throws {

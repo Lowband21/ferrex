@@ -195,7 +195,7 @@ struct ChannelBoard: View {
 
     @ViewBuilder private var programme: some View {
         if !display.next.isEmpty {
-            Text(card.kind == .personal ? "In this turn" : "Up next")
+            Text("Up next")
                 .font(.title3.bold()).accessibilityAddTraits(.isHeader)
             rows(display.next, preview: false)
         }

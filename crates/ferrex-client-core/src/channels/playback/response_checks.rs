@@ -79,7 +79,7 @@ fn paused_binding(
         && row.progress_policy == binding.progress_policy
         && row.cursor_id == binding.cursor_id
         && row.cursor_cycle == binding.cursor_cycle
-        && row.notice.is_none()
+        && !s.item_withdrawn(row.occurrence_id)
 }
 
 fn retained_binding(
@@ -229,19 +229,15 @@ impl ChannelPlaybackCommand {
             ChannelSessionDocument::Personal(s) => {
                 // NextItem also crosses the turn boundary or returns from a
                 // replay. Only the server chooses the next playable item.
-                // Replays have a single-item turn and reject SkipTurn. Offer
-                // that separate action only when it can skip extra items.
-                let more_in_turn =
-                    s.current_turn.as_ref().is_some_and(|turn| {
-                        usize::from(s.item_index) + 1 < turn.items.len()
-                    });
+                // A normal turn can be suspended even on its last title.
+                // A replay keeps the scheduler suspended until it catches up.
                 (
                     s.previous_item
                         .as_ref()
-                        .is_some_and(|i| i.notice.is_none()),
+                        .is_some_and(|i| !s.item_withdrawn(i.occurrence_id)),
                     true,
                     session.phase == ChannelPhase::Playing
-                        && (!nav || more_in_turn),
+                        && !s.replaying_item(),
                 )
             }
         };
@@ -262,6 +258,9 @@ impl ChannelPlaybackCommand {
                 can_skip_turn,
                 can_exit: owned && self.intent != Intent::Apply,
             },
+            lineup: next
+                .as_ref()
+                .and_then(|_| expected.client.playback_lineup(doc)),
             ticket: next,
             last,
         })

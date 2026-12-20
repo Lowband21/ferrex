@@ -22,6 +22,7 @@ final class ChannelPlayerSession {
     private let port: any ChannelPlaybackPort
     @ObservationIgnored private weak var player: (any ChannelEngine)?
     private(set) var view: ChannelPlaybackView?
+    private(set) var lineupRevision: UInt64 = 0
     private(set) var launch: UUID?
     private(set) var changing = true
     private(set) var done = false
@@ -86,6 +87,21 @@ final class ChannelPlayerSession {
         }
         if view?.session.phase == .paused { submit(.resume) }
         else { player?.resumeConfirmed(self) }
+    }
+
+    var endsLineup: Bool { view?.session.kind == .finite && port.lastInLineup }
+
+    var advanceLabel: String {
+        guard view?.session.kind == .finite else { return "Next turn" }
+        return endsLineup ? "Skip last title" : "Next title"
+    }
+
+    func playerOrder() async throws -> PlayerChannelOrder {
+        guard !done, !closing, let launch else { throw ChannelDeliveryError.changed }
+        let revision = lineupRevision
+        let order = try await port.playerOrder()
+        guard !done, !closing, self.launch == launch, lineupRevision == revision else { throw ChannelDeliveryError.changed }
+        return order
     }
 
     func allows(_ action: ChannelControl) -> Bool {
@@ -180,6 +196,7 @@ final class ChannelPlayerSession {
 
     private func accepted(_ receipt: ChannelPlaybackView, for action: ChannelControl?) async {
         view = receipt
+        lineupRevision = port.lineupRevision
         if action == .exit { complete(); return }
         if action == .loadFailed {
             // Retain the server's needs-attention state for an explicit retry.

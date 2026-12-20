@@ -8,6 +8,7 @@ enum PlayerSheet: String, Identifiable {
     case tracks = "Audio and subtitles"
     case speed = "Playback speed"
     case episodes = "Episodes"
+    case lineup = "Channel lineup"
     case sizing = "Picture size"
     case details = "Playback details"
     var id: Self { self }
@@ -52,6 +53,11 @@ struct PlayerOptions: View {
                     controller.setRate(rate, generation: generation)
                     dismiss()
                 }
+            }
+        case .lineup:
+            if let session = controller.channel, generation == controller.playbackGeneration {
+                PlayerChannelLineup(controller: controller, session: session, generation: generation)
+                    .id(session.lineupRevision)
             }
         case .episodes:
             if let queue = controller.episodes {

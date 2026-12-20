@@ -239,6 +239,56 @@ fn checkpoint_continues_one_ticket_and_never_manufactures_an_end() {
 }
 
 #[test]
+fn player_lineup_keeps_actual_order_hides_revoked_rows_and_drops_expired_previews()
+ {
+    for personal in [false, true] {
+        let mut answer = playing(personal);
+        if personal {
+            let row =
+                &mut answer["session"]["session"]["current_turn"]["items"][2];
+            row["notice"] =
+                json!({"code": "hidden", "message": "Access changed"});
+        }
+        let active = tune(personal).decode(200, None, &bytes(&answer)).unwrap();
+        let mut changed = grant();
+        changed.policy_revision += 1;
+        assert!(active.lineup(&changed).is_err());
+        let lineup = active.lineup(&grant()).unwrap().unwrap();
+        assert!(!lineup.replaying);
+        assert_eq!(lineup.cursor, 1);
+        assert_eq!(lineup.entries.len(), 3);
+        assert_eq!(lineup.entries[0].as_ref().unwrap().title, "Episode 1");
+        assert_eq!(lineup.entries[1].as_ref().unwrap().title, "Episode 2");
+        assert_eq!(lineup.entries[2].is_none(), personal);
+        assert!(lineup.forecast.is_none());
+    }
+}
+
+#[test]
+fn navigation_cannot_reveal_a_title_withdrawn_in_another_copy_of_the_occurrence()
+ {
+    for neighbor in [false, true] {
+        let mut answer = playing(true);
+        let s = &mut answer["session"]["session"];
+        s["previous_item"] = s["current_turn"]["items"][0].clone();
+        let hidden = if neighbor {
+            &mut s["previous_item"]
+        } else {
+            &mut s["current_turn"]["items"][0]
+        };
+        hidden["notice"] = json!({"code":"hidden","message":"Unavailable"});
+        let active = tune(true).decode(200, None, &bytes(&answer)).unwrap();
+        assert!(!active.view().can_previous);
+        assert!(active.lineup(&grant()).unwrap().unwrap().entries[0].is_none());
+    }
+    let mut answer = playing(true);
+    let s = &mut answer["session"]["session"];
+    s["next_item"] = s["current_turn"]["items"][1].clone();
+    s["next_item"]["notice"] = json!({"code":"hidden","message":"Unavailable"});
+    assert!(tune(true).decode(200, None, &bytes(&answer)).is_err());
+}
+
+#[test]
 fn item_navigation_catches_up_from_replays_without_skipping_the_scheduler() {
     let mut answer = playing(true);
     let session = &mut answer["session"]["session"];
@@ -252,9 +302,36 @@ fn item_navigation_catches_up_from_replays_without_skipping_the_scheduler() {
     let session = &mut answer["session"]["session"];
     session["current_turn"]["items"] = json!([items[1]]);
     session["item_index"] = json!(0);
+    session["next_item"] = Value::Null;
+    let single = tune(true).decode(200, None, &bytes(&answer)).unwrap();
+    assert!(single.view().can_next && single.view().can_skip_turn);
+
     for target in [items[2].clone(), Value::Null] {
+        // An older response can still identify the replay by the
+        // successor. The last delivery needs the explicit server flag.
+        answer["session"]["session"]["item_replay"] = json!(target.is_null());
         answer["session"]["session"]["next_item"] = target;
         let replay = tune(true).decode(200, None, &bytes(&answer)).unwrap();
+        let lineup = replay.lineup(&grant()).unwrap().unwrap();
+        assert!(lineup.replaying);
+        let returning = !answer["session"]["session"]["next_item"].is_null();
+        let guide = client()
+            .decode_session_programme(
+                &replay.view().session.channel_id,
+                200,
+                None,
+                &bytes(&answer["session"]),
+            )
+            .unwrap();
+        assert_eq!(
+            guide.remaining.first(),
+            lineup.entries.get(1).and_then(Option::as_ref)
+        );
+        assert_eq!(lineup.cursor, 0);
+        assert_eq!(lineup.entries.len(), if returning { 2 } else { 1 });
+        if returning {
+            assert_eq!(lineup.entries[1].as_ref().unwrap().title, "Episode 3");
+        }
         assert!(replay.view().can_next);
         assert!(!replay.view().can_skip_turn);
         let command = replay

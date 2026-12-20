@@ -22,6 +22,48 @@ pub struct ChannelSessionProgramme {
     pub independent: bool,
 }
 
+/// Rows in both the guide and the player use one redaction and ordering
+/// rule. On a replay, next_item can refer to a different delivered turn.
+pub(super) fn delivered_rows(
+    session: &PersonalChannelSessionV2,
+) -> Option<Vec<Option<ChannelProgramme>>> {
+    let turn = session.current_turn.as_ref()?;
+    let mut entries: Vec<_> =
+        turn.items.iter().map(|row| item(session, row)).collect();
+    if let Some(next) = &session.next_item
+        && turn
+            .items
+            .iter()
+            .all(|row| row.occurrence_id != next.occurrence_id)
+    {
+        entries.push(item(session, next));
+    }
+    Some(entries)
+}
+
+fn item(
+    session: &PersonalChannelSessionV2,
+    row: &CommittedTurnItem,
+) -> Option<ChannelProgramme> {
+    if session.item_withdrawn(row.occurrence_id)
+        || row.occurrence_id.is_nil()
+        || row.viewing_id.is_nil()
+        || !present(&row.title, 4096)
+        || !valid_media(row.media_id, row.canonical_media_key)
+        || row.duration_ms == Some(0)
+    {
+        return None;
+    }
+    Some(ChannelProgramme {
+        key: row.occurrence_id.to_string(),
+        item: row.media_id.into(),
+        title: row.title.clone(),
+        duration_ms: row.duration_ms,
+        resume_ms: row.initial_position_ms,
+        locked: false,
+    })
+}
+
 impl ChannelClient {
     pub(super) fn session_document(
         &self,
@@ -84,31 +126,18 @@ impl ChannelClient {
             }
             ChannelSessionDocument::Personal(s) => {
                 view.offset = s.item_index;
-                if let Some(turn) = s.current_turn {
+                if let Some(turn) = &s.current_turn {
                     view.independent = turn.progress_policy
                         == ChannelProgressPolicy::Independent;
-                    for (index, row) in turn
-                        .items
+                    for (index, row) in delivered_rows(&s)
+                        .ok_or(Refusal::Malformed)?
                         .into_iter()
                         .skip(usize::from(s.item_index))
                         .enumerate()
                     {
-                        if row.notice.is_some() {
+                        let Some(item) = row else {
                             view.incomplete = true;
                             continue;
-                        }
-                        if !present(&row.title, 4096)
-                            || row.duration_ms == Some(0)
-                        {
-                            return Err(Refusal::Malformed);
-                        }
-                        let item = ChannelProgramme {
-                            item: row.media_id.into(),
-                            key: row.occurrence_id.to_string(),
-                            title: row.title,
-                            duration_ms: row.duration_ms,
-                            resume_ms: row.initial_position_ms,
-                            locked: false,
                         };
                         if index == 0 {
                             view.current = Some(item);

@@ -234,7 +234,7 @@ fn personal(
         PersonalSessionStatus::NeedsAttention => ChannelPhase::NeedsAttention,
     };
     let mut current_title = None;
-    let item = if let Some(turn) = s.current_turn {
+    let item = if let Some(turn) = &s.current_turn {
         let index = usize::from(s.item_index);
         let mut occurrences = HashSet::new();
         if turn.turn_id.is_nil()
@@ -253,9 +253,9 @@ fn personal(
             return Err(Refusal::Malformed);
         }
         let current = turn.items.get(index);
-        if let Some(t) = s.ticket {
+        if let Some(t) = &s.ticket {
             let entry = current.ok_or(Refusal::Malformed)?;
-            let binding = t.viewing_binding;
+            let binding = &t.viewing_binding;
             if !valid_ticket(
                 &t.ticket,
                 s.channel_id,
@@ -276,7 +276,7 @@ fn personal(
         }
         current
             .filter(|r| {
-                r.notice.is_none()
+                !s.item_withdrawn(r.occurrence_id)
                     && matches!(
                         phase,
                         ChannelPhase::Playing | ChannelPhase::Paused

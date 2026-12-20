@@ -8,6 +8,9 @@ import FerrexPresentationCore
 @MainActor
 protocol ChannelPlaybackPort: AnyObject {
     var retainedResume: Bool { get }
+    var lastInLineup: Bool { get }
+    var lineupRevision: UInt64 { get }
+    func playerOrder() async throws -> PlayerChannelOrder
     func tune(_ action: ChannelTune) async throws -> ChannelPlaybackView
     func control(_ action: ChannelControl, sample: ChannelSample?) async throws -> ChannelPlaybackView
     func resolve(_ item: ContentId) async throws -> (DetailPlaybackSubject, String)
@@ -20,6 +23,25 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
     let directory: ChannelDirectory
     let card: ChannelCard
     private var handle: ChannelPlaybackHandle?
+    // Progress checkpoints leave a visible list in place. A withdrawal,
+    // changed preview or replay target must replace that exact presentation.
+    private(set) var lineupRevision: UInt64 = 0
+    private var order: ChannelPlaybackLineup? {
+        didSet { if order != oldValue { lineupRevision &+= 1 } }
+    }
+    private var deadline: ContinuousClock.Instant?
+
+    var lastInLineup: Bool {
+        guard let order else { return false }
+        return Int(order.cursor) + 1 == order.entries.count
+    }
+
+    func playerOrder() async throws -> PlayerChannelOrder {
+        guard let order else { throw ChannelDeliveryError.changed }
+        let result = try await features.playerOrder(order, in: directory.session, deadline: deadline)
+        guard self.order == order else { throw ChannelDeliveryError.changed }
+        return result
+    }
 
     init(features: LiveFeatureData, directory: ChannelDirectory, card: ChannelCard) {
         self.features = features
@@ -65,11 +87,15 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
         let data = try features.current(session)
         let request = try command.request(grant: session.grant)
         handle = nil
+        let start = ContinuousClock.now
         let receipt = try await data.feature(request, in: session, content: false) { answer in
             try command.decode(status: answer.status, retryAfter: answer.retryAfter, body: answer.body)
         }
         try data.requireCurrent(session)
         handle = receipt
+        // A missing presentation must never turn a confirmed write into a retry.
+        order = try? receipt.lineup(grant: session.grant)
+        deadline = order?.forecast.map { start.advanced(by: .milliseconds(min($0.refreshAfterMs, 86_400_000))) }
         return receipt.view()
     }
 
@@ -108,6 +134,8 @@ final class LiveChannelPlayback: ChannelPlaybackPort {
 
     func finished(uncertain: Bool) {
         handle = nil
+        order = nil
+        deadline = nil
         guard features.session == directory.session else { return }
         features.channelHome?.invalidate()
         features.channelGuide.uncertainPlayback = uncertain

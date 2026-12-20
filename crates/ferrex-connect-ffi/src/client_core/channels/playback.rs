@@ -4,8 +4,9 @@ use super::ChannelClientHandle;
 use ferrex_client_core::{
     ResponseError,
     channels::{
-        ChannelCard, ChannelControl, ChannelModeView, ChannelPlayback,
-        ChannelPlaybackCommand, ChannelPlaybackView, ChannelSample,
+        ChannelCard, ChannelControl, ChannelForecast, ChannelModeView,
+        ChannelPlayback, ChannelPlaybackCommand, ChannelPlaybackLineup,
+        ChannelPlaybackView, ChannelProgramme, ChannelSample,
         ChannelSessionProgramme, ChannelSessionView, ChannelTune,
     },
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
@@ -41,6 +42,14 @@ pub struct ChannelSample {
     pub sequence: u64,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChannelPlaybackLineup {
+    pub cursor: u16,
+    pub replaying: bool,
+    pub entries: Vec<Option<ChannelProgramme>>,
+    pub forecast: Option<ChannelForecast>,
 }
 
 #[uniffi::remote(Record)]
@@ -115,6 +124,13 @@ impl ChannelPlaybackCommandHandle {
 
 #[uniffi::export]
 impl ChannelPlaybackHandle {
+    pub fn lineup(
+        &self,
+        grant: FeatureGrant,
+    ) -> Result<Option<ChannelPlaybackLineup>, FeatureRequestError> {
+        self.0.lineup(&grant)
+    }
+
     pub fn view(&self) -> ChannelPlaybackView {
         self.0.view()
     }

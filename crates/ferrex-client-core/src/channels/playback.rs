@@ -2,6 +2,8 @@
 //! path to an engine. Only a correlated acknowledgement can carry a load.
 use super::*;
 mod control;
+mod lineup;
+pub use lineup::ChannelPlaybackLineup;
 mod response_checks;
 
 /// The action shown in the guide, bound to a particular mode and session.
@@ -135,6 +137,7 @@ pub struct ChannelPlaybackView {
 pub struct ChannelPlayback {
     target: Target,
     view: ChannelPlaybackView,
+    lineup: Option<ChannelPlaybackLineup>,
     ticket: Option<ChannelPlaybackDirective>,
     last: Option<ChannelSample>,
 }
