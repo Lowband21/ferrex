@@ -29,7 +29,9 @@ in
   config = lib.mkIf cfg.enable {
     home.packages = [ cfg.package ];
 
-    xdg.dataFile = {
+    # The desktop entry and icons are XDG (Linux) integration. On macOS the package carries
+    # `Applications/Ferrex Player.app`, which Home Manager links into ~/Applications.
+    xdg.dataFile = lib.mkIf pkgs.stdenv.hostPlatform.isLinux ({
       "applications/io.github.lowband21.FerrexPlayer.desktop".text = ''
         [Desktop Entry]
         Name=Ferrex Player
@@ -49,7 +51,7 @@ in
       "icons/hicolor/128x128/apps/io.github.lowband21.FerrexPlayer.png".source = "${packageSrc}/flatpak/icons/128x128/apps/io.github.lowband21.FerrexPlayer.png";
       "icons/hicolor/192x192/apps/io.github.lowband21.FerrexPlayer.png".source = "${packageSrc}/flatpak/icons/192x192/apps/io.github.lowband21.FerrexPlayer.png";
       "icons/hicolor/512x512/apps/io.github.lowband21.FerrexPlayer.png".source = "${packageSrc}/flatpak/icons/512x512/apps/io.github.lowband21.FerrexPlayer.png";
-    };
+    });
 
     home.sessionVariables =
       lib.optionalAttrs (cfg.serverUrl != null) {

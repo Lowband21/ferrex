@@ -27,6 +27,9 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
+      # macOS gets only the desktop player (see `darwinPlayerPackages`): checks, apps other
+      # than the player, and development shells stay Linux-only.
+      darwinSystems = [ "aarch64-darwin" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f system);
 
       # GStreamer pin for Linux player builds.
@@ -179,7 +182,7 @@
                   raise SystemExit("Ferrex libmpv profile did not resolve gpl=false")
               PY
             '';
-            installCheckPhase = prev.lib.optionalString prev.stdenv.hostPlatform.isLinux ''
+            installCheckPhase = if prev.stdenv.hostPlatform.isLinux then ''
               mpv_version="$($out/bin/mpv --no-config --version)"
               printf '%s\n' "$mpv_version" | grep -q '^mpv v0\.41\.0 '
               test -e "$out/lib/libmpv.so.2"
@@ -192,6 +195,18 @@
                 exit 1
               fi
               echo "validated Ferrex LGPL-only mpv/FFmpeg profile"
+            '' else prev.lib.optionalString prev.stdenv.hostPlatform.isDarwin ''
+              # nixpkgs skips `mpv --version` on macOS (it can hang without a window server).
+              test -e "$out/lib/libmpv.2.dylib"
+
+              ffmpeg_license="$(${ffmpegLgpl.bin}/bin/ffmpeg -hide_banner -L 2>&1)"
+              printf '%s\n' "$ffmpeg_license" | grep -q 'GNU Lesser General Public'
+              ffmpeg_build="$(${ffmpegLgpl.bin}/bin/ffmpeg -hide_banner -buildconf 2>&1)"
+              if printf '%s\n' "$ffmpeg_build" | grep -Eq -- '--enable-(gpl|nonfree|version3)'; then
+                echo "Ferrex libmpv profile unexpectedly linked restricted FFmpeg options" >&2
+                exit 1
+              fi
+              echo "validated Ferrex LGPL-only mpv/FFmpeg profile (macOS)"
             '';
             passthru = (old.passthru or { }) // {
               ferrexLicenseProfile = "LGPL-2.1-or-later";
@@ -348,7 +363,7 @@
       overlays.gst_1_28_4 = gstOverlay_1_28_4;
       overlays.mpv_0_41_0_lgpl = mpvOverlay_0_41_0_lgpl;
 
-      packages = forAllSystems (
+      packages = nixpkgs.lib.genAttrs (systems ++ darwinSystems) (
         system:
         let
           pkgs = import nixpkgs {
@@ -871,7 +886,156 @@
             cargoExtraArgs = "--locked -p ferrex-connect-directory";
             doCheck = false;
           });
+          # macOS desktop player: in-process libmpv (the plain `mpv` feature) with mpv's own
+          # native window, built against the same LGPL libmpv profile. The Vulkan-composited
+          # host, Wayland patches, VA-API/DRM and PipeWire are Linux-only and are not used here.
+          # GStreamer stays linked (playback always depends on it); its plugins come from the
+          # pinned 1.28.4 set without the Linux-specific plugins-bad build.
+          darwinMpv = pkgsPlayer.ferrexMpv_0_41_0;
+          # gst-libav decodes through the same LGPL-only FFmpeg as libmpv, so neither the
+          # Nix package nor the portable bundle carries GPL FFmpeg code.
+          darwinGstPlugins = [
+            gst.gstreamer
+            gst.gst-plugins-base
+            gst.gst-plugins-good
+            (gst.gst-libav.override { ffmpeg-headless = darwinMpv.ferrexFfmpeg; })
+          ];
+          darwinGstPluginPath = nixpkgs.lib.concatMapStringsSep ":"
+            (plugin: "${plugin.out}/lib/gstreamer-1.0") darwinGstPlugins;
+          darwinPlayerArgs = {
+            inherit src;
+            strictDeps = true;
+            pname = "ferrex-player-mpv";
+            version = workspaceVersion;
+            cargoVendorDir = stableCargoVendorDir;
+            cargoExtraArgs = "--locked -p ferrex-player --features mpv";
+            nativeBuildInputs = [
+              pkgsPlayer.pkg-config
+              pkgsPlayer.llvmPackages.clang
+            ];
+            buildInputs = [
+              libclangPlayer
+              pkgsPlayer.openssl
+              darwinMpv
+              darwinMpv.dev
+              gst.gstreamer.dev
+              gst.gst-plugins-base.dev
+            ] ++ darwinGstPlugins;
+            SQLX_OFFLINE = "true";
+            LIBCLANG_PATH = "${libclangPlayer.lib}/lib";
+          };
+          darwinPlayerCargoArtifacts = craneLibPlayer.buildDepsOnly (darwinPlayerArgs // {
+            pname = "ferrex-player-mpv-deps";
+            extraDummyScript = restoreSubwaveDependencySource;
+          });
+          darwinPlayerBin = craneLibPlayer.buildPackage (darwinPlayerArgs // {
+            cargoArtifacts = darwinPlayerCargoArtifacts;
+            doCheck = false;
+          });
+          # CFBundleShortVersionString must be numeric: the queue's version, else the numeric
+          # part of the workspace's.
+          darwinBundleVersion =
+            let
+              numeric = version: builtins.match "([0-9]+(\\.[0-9]+)*).*" version;
+            in
+            if numeric releaseVersion != null then builtins.head (numeric releaseVersion)
+            else if numeric workspaceVersion != null then builtins.head (numeric workspaceVersion)
+            else "0.0.0";
+          darwinInfoPlist = pkgsPlayer.writeText "Info.plist" ''
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+              <key>CFBundleDevelopmentRegion</key><string>en</string>
+              <key>CFBundleDisplayName</key><string>Ferrex Player</string>
+              <key>CFBundleExecutable</key><string>ferrex-player</string>
+              <key>CFBundleIconFile</key><string>ferrex-player</string>
+              <key>CFBundleIdentifier</key><string>io.github.lowband21.FerrexPlayer</string>
+              <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+              <key>CFBundleName</key><string>Ferrex Player</string>
+              <key>CFBundlePackageType</key><string>APPL</string>
+              <key>CFBundleShortVersionString</key><string>${darwinBundleVersion}</string>
+              <key>CFBundleVersion</key><string>${darwinBundleVersion}</string>
+              <key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
+              <key>LSMinimumSystemVersion</key><string>13.0</string>
+              <key>NSHighResolutionCapable</key><true/>
+              <key>NSPrincipalClass</key><string>NSApplication</string>
+            </dict>
+            </plist>
+          '';
+          # The application bundle and a `bin/ferrex-player` command share one binary wrapper,
+          # which carries the plugin path and the release identity the queue assigned.
+          darwinPlayer = pkgsPlayer.runCommand "ferrex-player-${workspaceVersion}" {
+            nativeBuildInputs = [ pkgsPlayer.makeBinaryWrapper pkgsPlayer.python3 ];
+            passthru = {
+              bin = darwinPlayerBin;
+              libmpv = darwinMpv;
+            };
+            meta = {
+              mainProgram = "ferrex-player";
+              platforms = nixpkgs.lib.platforms.darwin;
+            };
+          } ''
+            contents="$out/Applications/Ferrex Player.app/Contents"
+            mkdir -p "$contents/MacOS" "$contents/Resources" "$out/bin"
+            makeWrapper "${darwinPlayerBin}/bin/ferrex-player" "$contents/MacOS/ferrex-player" \
+              --set GST_PLUGIN_SYSTEM_PATH_1_0 "${darwinGstPluginPath}" \
+              --set GST_PLUGIN_PATH_1_0 "${darwinGstPluginPath}" \
+              --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
+              --set FERREX_BUILD_REVISION ${nixpkgs.lib.escapeShellArg releaseRevision}
+            cp ${darwinInfoPlist} "$contents/Info.plist"
+            printf 'APPL????' > "$contents/PkgInfo"
+            python3 ${./nix/darwin/png-icns.py} "$contents/Resources/ferrex-player.icns" \
+              ic07=${./flatpak/icons/128x128/apps/io.github.lowband21.FerrexPlayer.png} \
+              ic09=${./flatpak/icons/512x512/apps/io.github.lowband21.FerrexPlayer.png}
+            ln -s "$contents/MacOS/ferrex-player" "$out/bin/ferrex-player"
+          '';
+          # Portable `Ferrex Player.app` for Macs without Nix: every library from /nix/store
+          # is copied into the bundle and referenced relatively (nix/darwin/bundle-app.py),
+          # and the result is ad-hoc signed. It is not notarized: Gatekeeper asks before the
+          # first launch of a downloaded copy.
+          darwinPortableLauncher = pkgsPlayer.writeText "ferrex-player-launcher" ''
+            #!/bin/sh
+            contents="$(cd "$(dirname "$0")/.." && pwd)"
+            export GST_PLUGIN_SYSTEM_PATH_1_0="$contents/Resources/gstreamer-1.0"
+            export GST_PLUGIN_PATH_1_0="$contents/Resources/gstreamer-1.0"
+            export GST_PLUGIN_SCANNER_1_0="$contents/MacOS/gst-plugin-scanner"
+            export VK_DRIVER_FILES="$contents/Resources/vulkan/icd.d/MoltenVK_icd.json"
+            export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
+            export FERREX_VERSION=${nixpkgs.lib.escapeShellArg releaseVersion}
+            export FERREX_BUILD_REVISION=${nixpkgs.lib.escapeShellArg releaseRevision}
+            exec "$contents/MacOS/ferrex-player-bin" "$@"
+          '';
+          darwinPortableZip = pkgsPlayer.runCommand "ferrex-player-macos-aarch64-${darwinBundleVersion}" {
+            nativeBuildInputs = [ pkgsPlayer.python3 pkgsPlayer.darwin.sigtool pkgsPlayer.zip ];
+            meta.platforms = nixpkgs.lib.platforms.darwin;
+          } ''
+            app="$TMPDIR/Ferrex Player.app"
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+            cp ${darwinInfoPlist} "$app/Contents/Info.plist"
+            printf 'APPL????' > "$app/Contents/PkgInfo"
+            install -m 0755 ${darwinPortableLauncher} "$app/Contents/MacOS/ferrex-player"
+            python3 ${./nix/darwin/png-icns.py} "$app/Contents/Resources/ferrex-player.icns" \
+              ic07=${./flatpak/icons/128x128/apps/io.github.lowband21.FerrexPlayer.png} \
+              ic09=${./flatpak/icons/512x512/apps/io.github.lowband21.FerrexPlayer.png}
+            python3 ${./nix/darwin/bundle-app.py} "$app" \
+              --binary ${darwinPlayerBin}/bin/ferrex-player \
+              --scanner ${gst.gstreamer.out}/libexec/gstreamer-1.0/gst-plugin-scanner \
+              --icd ${pkgsPlayer.moltenvk}/share/vulkan/icd.d/MoltenVK_icd.json \
+              ${nixpkgs.lib.concatMapStringsSep " " (plugin: "--plugins ${plugin.out}/lib/gstreamer-1.0") darwinGstPlugins}
+            mkdir -p "$out"
+            (cd "$TMPDIR" && zip -qry -X "$out/ferrex-player-macos-aarch64.zip" "Ferrex Player.app")
+          '';
+          darwinPlayerPackages = {
+            ferrex-player-macos-zip = darwinPortableZip;
+            libmpv = darwinMpv;
+            gstreamer_1_28_4 = gst.gstreamer;
+            ferrex-player-bin = darwinPlayerBin;
+            ferrex-player = darwinPlayer;
+            default = darwinPlayer;
+          };
         in
+        if pkgsPlayer.stdenv.hostPlatform.isDarwin then darwinPlayerPackages else
         {
           gstreamer_1_28_4 = gst.gstreamer;
           libmpv = pkgsPlayer.ferrexMpv_0_41_0;
@@ -994,7 +1158,15 @@
           };
           default = self.apps.${system}.ferrex-player;
         }
-      );
+      )
+      # macOS: only the player; `nix run .#ferrex-player` on a Mac.
+      // nixpkgs.lib.genAttrs darwinSystems (system: {
+        ferrex-player = {
+          type = "app";
+          program = "${self.packages.${system}.ferrex-player}/bin/ferrex-player";
+        };
+        default = self.apps.${system}.ferrex-player;
+      });
 
       nixosModules.ferrex-server = import ./nix/modules/ferrex-server.nix;
       nixosModules.ferrex-connect-directory = import ./nix/modules/ferrex-connect-directory.nix;
